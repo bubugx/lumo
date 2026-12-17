@@ -22,6 +22,7 @@ import { promisify } from "node:util";
 const execute = promisify(execFile);
 
 const automationRun = process.argv.includes("--automation");
+const workspacesOnly = process.argv.includes("--workspaces-only");
 const emptyOnly = process.argv.includes("--empty-only");
 const connectionsRun = process.argv.includes("--connections");
 const statusSyncRun = process.argv.includes("--status-sync");
@@ -85,6 +86,12 @@ const scratchRoot = process.env.LUMO_QA_TEMP_ROOT || tmpdir();
 await mkdir(scratchRoot, { recursive: true });
 const temp = await mkdtemp(join(scratchRoot, "lumo-task-board-"));
 const project = join(await realpath(temp), "project");
+const customWorkspace = join(await realpath(temp), "用户指定 workspace");
+const customProjectWorkspace = join(await realpath(temp), "selected project worktree");
+if (workspacesOnly) {
+  await mkdir(customWorkspace, { recursive: true });
+  await writeFile(join(customWorkspace, "existing.txt"), "USER_OWNED_ORIGINAL");
+}
 await mkdir(project, { recursive: true });
 await execute("git", ["init", "-q", project]);
 await writeFile(join(project, ".gitignore"), ".lumo/\n");
@@ -399,7 +406,58 @@ try {
   if (!process.argv.includes("--prepare-only")) {
     native = launch();
     await until(() => ready, "isolated native host", 90000);
-    if (automationRun) {
+    if (automationRun && workspacesOnly) {
+      const workspace = await rpc(
+        "automationWorkspaces",
+        {
+          customPath: customWorkspace,
+          projectPath: customProjectWorkspace,
+        },
+        150000,
+      );
+      pass("工作目录输入、原生执行路径、默认创建、目录保留与打开菜单", workspace);
+      for (const scenario of [
+        { theme: "light", width: 1440, height: 940 },
+        { theme: "dark", width: 1440, height: 940 },
+        { theme: "dark", width: 1050, height: 700 },
+      ]) {
+        pass(
+          "工作目录界面 " + scenario.theme + " " + scenario.width,
+          await rpc("automationWorkspaceLayout", { ...scenario, ...workspace }),
+        );
+      }
+      const turnsBefore = (await readFile(log, "utf8"))
+        .split("\n")
+        .filter((line) => line.includes('"kind":"turn"')).length;
+      await stop();
+      ready = false;
+      native = launch();
+      await until(() => ready, "workspace restart", 90000);
+      pass(
+        "工作目录重启保持、清理保护与删除后用户文件保留",
+        await rpc("automationWorkspaceRestart", workspace),
+      );
+      assert.equal(
+        await readFile(join(customWorkspace, "existing.txt"), "utf8"),
+        "USER_OWNED_ORIGINAL",
+      );
+      assert.match(
+        await readFile(join(customWorkspace, "automation-delivery.txt"), "utf8"),
+        /QUICK/,
+      );
+      const entries = (await readFile(log, "utf8"))
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      assert.equal(entries.filter((entry) => entry.kind === "turn").length, turnsBefore);
+      for (const cwd of [customWorkspace, customProjectWorkspace, workspace.autoPath]) {
+        assert(
+          entries.some((entry) => entry.kind === "turn" && entry.cwd === cwd),
+          "Actual executor did not use " + cwd,
+        );
+      }
+    } else if (automationRun) {
       pass(
         "真实宿主：等待切换、两次授权、原现场恢复、依赖验收",
         await rpc("automationLoop", {}, 150000),
@@ -411,6 +469,7 @@ try {
       const management = await rpc("automationManagement", {}, 150000);
       await assert.rejects(access(management.deletedPath));
       pass("批量预检、自定义队列门禁、归档恢复与清理", management);
+      pass("并发预设、自定义输入校验与原生保存", await rpc("automationConcurrencySettings"));
       for (const scenario of [
         { theme: "light", width: 1440, height: 940 },
         { theme: "dark", width: 1440, height: 940 },

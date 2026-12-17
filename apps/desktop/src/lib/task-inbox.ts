@@ -130,6 +130,7 @@ export const inboxDraft = (item?: TaskInboxItem): TaskInboxDraft => ({
   mentionIds: item?.mentionIds ? [...item.mentionIds] : undefined,
   attachments: item?.attachments ? [...item.attachments] : undefined,
   workspaceId: item?.workspaceId || "",
+  workspacePath: item?.workspacePath || "",
   agentId: item?.agentId || useHub.getState().detections.find((d) => d.installed)?.id || "",
   profileId: item?.profileId || "",
   nativeModel: item?.nativeModel,

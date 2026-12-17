@@ -435,6 +435,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       if (action === "archive" && entry.management?.archivedAt) reason = "已经归档";
       if (action === "unarchive" && !entry.management?.archivedAt) reason = "任务未归档";
       if (action === "release" && !entry.management?.workspace) reason = "没有独立工作区";
+      if (action === "release" && entry.management?.workspace?.custom)
+        reason = "用户指定目录由用户管理，保留原目录";
       if (["start", "enable-auto"].includes(action) && !reason)
         reason =
           taskInboxMissing(entry) ||
@@ -703,6 +705,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   disabled:
                     !!busy ||
                     !item.management?.workspace ||
+                    item.management.workspace.custom ||
                     item.management.workspace.status === "released" ||
                     taskInboxStage(item) === "running",
                   onSelect: () => {

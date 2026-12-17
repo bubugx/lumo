@@ -30,6 +30,9 @@ pub(super) fn apply(
         .clone()
         .ok_or("此任务没有独立工作区")?;
     let restore = request.action == "restore-workspace";
+    if original.custom {
+        return Err("用户指定的工作目录由用户管理，不参与释放或恢复；删除任务也会保留目录".into());
+    }
     if restore && original.status != "released" {
         return Err("工作区仍在保留中".into());
     }

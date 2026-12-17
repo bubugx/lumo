@@ -135,6 +135,11 @@ pub(super) fn start(
             workspace["filePath"].as_str().map(String::from),
         )
     };
+    // Preparation must use the reviewed draft, including an edited execution path.
+    item.draft = saved_draft.clone();
+    if let Some(reason) = super::automation::directory_conflict(&item, &super::automation::all(store)?) {
+        return Err(reason);
+    }
     let workspace = super::workspace::prepare(file, &item, &source, &session_id)?;
     let cwd = workspace.path.clone();
     item.management.workspace = Some(workspace);
@@ -332,6 +337,9 @@ fn continue_turn(
             .any(|p| p["id"] == draft.profile_id)
     {
         return Err("模型配置已移除".into());
+    }
+    if draft.workspace_path.trim() != item.draft.workspace_path.trim() {
+        return Err("任务已经开始，重试与返工复用原工作目录；更换目录请创建后续任务".into());
     }
     super::automation::snapshot_rules(store, &mut item, &draft)?;
     let saved_draft = draft.clone();

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button, Checkbox, ErrorState, Input, Textarea, message } from "@lumo/ui";
 import { Pause, Play, Settings2, X } from "lucide-react";
 import type {
@@ -17,6 +17,7 @@ import { saveTaskAutomation, useTaskAutomation, useTaskInbox } from "../lib/task
 import { Select } from "./Select";
 import { Modal } from "./Modal";
 import { inboxStages } from "./TaskInboxBoard";
+import { DirectoryOpenMenu } from "./ProjectOpenMenu";
 
 export const defaultTaskAutomation = (): TaskAutomation => ({
   enabled: false,
@@ -60,8 +61,10 @@ export function TaskAutomationFields({
           允许调度器自动开始与接续
         </label>
         <p className="inbox-muted">
-          开启执行电脑的自动调度后生效。交付仍需验收，操作权限沿用任务设置。项目工作区从当前 Git
-          提交建立；原目录的未提交文件留在原处。
+          开启执行电脑的自动调度后生效。交付仍需验收，操作权限沿用任务设置。
+          {draft.workspacePath?.trim()
+            ? "复用已有工作目录时，直接使用其中的文件与未提交改动。"
+            : "项目工作区从当前 Git 提交建立；原目录的未提交文件留在原处。"}
         </p>
         <div className="inbox-field-grid">
           <div className="inbox-field">
@@ -261,6 +264,13 @@ export function TaskAutomationToolbar({
     </>
   );
 }
+const concurrencyOptions = [
+  { value: "1", label: "1 个任务" },
+  { value: "3", label: "3 个任务" },
+  { value: "5", label: "5 个任务" },
+  { value: "custom", label: "自定义" },
+];
+
 function TaskAutomationSettingsDialog({
   value,
   error,
@@ -277,6 +287,15 @@ function TaskAutomationSettingsDialog({
   onSave: (value: TaskAutomationSettings) => Promise<void>;
 }) {
   const [draft, setDraft] = useState(() => structuredClone(value));
+  const [concurrencyMode, setConcurrencyMode] = useState(() =>
+    [1, 3, 5].includes(value.concurrency) ? String(value.concurrency) : "custom",
+  );
+  const [customConcurrency, setCustomConcurrency] = useState(String(value.concurrency));
+  const [concurrencyError, setConcurrencyError] = useState("");
+  const customConcurrencyInput = useRef<HTMLInputElement>(null);
+  const concurrencyButtons = useRef<Array<HTMLButtonElement | null>>([]);
+  const concurrencyHintId = useId();
+  const concurrencyErrorId = useId();
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [channelError, setChannelError] = useState("");
   useEffect(() => {
@@ -306,191 +325,291 @@ function TaskAutomationSettingsDialog({
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          void onSave(draft).catch(() => {});
+          if (busy) return;
+          const concurrency = Number(
+            concurrencyMode === "custom" ? customConcurrency : concurrencyMode,
+          );
+          if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
+            setConcurrencyError("请输入 1–8 之间的整数。");
+            customConcurrencyInput.current?.focus();
+            return;
+          }
+          void onSave({ ...draft, concurrency }).catch(() => {});
         }}
       >
-        <p className="inbox-muted">
-          设置作用于{deviceId ? "当前执行电脑" : "本机"}
-          。仅调度已允许自动执行的任务；等待用户处理时保留现场，继续安排其他任务。
-        </p>
-        <div className="inbox-field-grid">
-          <label className="inbox-field">
-            <span>同时执行任务数</span>
-            <Input
-              aria-label="同时执行任务数"
-              type="number"
-              min={1}
-              max={8}
-              required
-              value={draft.concurrency}
-              disabled={busy}
-              onChange={(event) => setDraft({ ...draft, concurrency: Number(event.target.value) })}
-            />
-          </label>
-          <label className="inbox-field">
-            <span>最多保留等待进程</span>
-            <Input
-              aria-label="最多保留等待进程"
-              type="number"
-              min={1}
-              max={16}
-              required
-              value={draft.maxWaiting}
-              disabled={busy}
-              onChange={(event) => setDraft({ ...draft, maxWaiting: Number(event.target.value) })}
-            />
-          </label>
-        </div>
-        <label className="inbox-field">
-          <span>执行电脑规则</span>
-          <Textarea
-            aria-label="执行电脑规则"
-            value={draft.rules}
-            maxLength={32000}
-            disabled={busy}
-            onChange={(event) => setDraft({ ...draft, rules: event.target.value })}
-            placeholder="所有任务每轮执行需遵守的要求…"
-          />
-        </label>
-        <p className="inbox-muted">
-          同一项目同时运行一个写入任务。每轮保存规则快照；修改规则从下一轮生效。等待授权的进程仍可能占用内存。
-        </p>
-        <fieldset disabled={busy}>
-          <legend>需要我处理时通知</legend>
-          <p className="inbox-muted">任务徽标和系统通知默认启用，可追加已配置的渠道。</p>
-          {channels
-            .filter((channel) => channel.enabled)
-            .map((channel) => (
-              <label className="inbox-check-label" key={channel.id}>
-                <Checkbox
-                  checked={draft.notificationChannelIds.includes(channel.id)}
-                  onChange={(event) =>
-                    setDraft({
-                      ...draft,
-                      notificationChannelIds: event.target.checked
-                        ? [...draft.notificationChannelIds, channel.id]
-                        : draft.notificationChannelIds.filter((id) => id !== channel.id),
-                    })
-                  }
-                />
-                {channel.name}
-              </label>
-            ))}
-          {channelError && (
-            <p className="inbox-operation-error" role="status">
-              通知渠道读取失败：{channelError}
-            </p>
-          )}
-        </fieldset>
-        <fieldset disabled={busy}>
-          <legend>自定义任务队列</legend>
+        <div className="task-automation-settings-fields">
           <p className="inbox-muted">
-            队列按真实阶段分类。“需要确认”会阻止自动开始，移回默认队列后可继续。
+            设置作用于{deviceId ? "当前执行电脑" : "本机"}
+            。仅调度已允许自动执行的任务；等待用户处理时保留现场，继续安排其他任务。
           </p>
-          {draft.columns.map((column, index) => (
-            <div className="inbox-workflow-row" key={column.id}>
+          <div className="inbox-field-grid">
+            <div className="inbox-field">
+              <span>同时执行任务数</span>
+              <div className="inbox-concurrency-controls">
+                <div
+                  className="inbox-concurrency-options"
+                  role="radiogroup"
+                  aria-label="同时执行任务数"
+                  onKeyDown={(event) => {
+                    if (busy) return;
+                    const index = concurrencyOptions.findIndex(
+                      (option) => option.value === concurrencyMode,
+                    );
+                    const next =
+                      event.key === "Home"
+                        ? 0
+                        : event.key === "End"
+                          ? concurrencyOptions.length - 1
+                          : ["ArrowRight", "ArrowDown"].includes(event.key)
+                            ? (index + 1) % concurrencyOptions.length
+                            : ["ArrowLeft", "ArrowUp"].includes(event.key)
+                              ? (index + concurrencyOptions.length - 1) % concurrencyOptions.length
+                              : undefined;
+                    if (next === undefined) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setConcurrencyMode(concurrencyOptions[next].value);
+                    setConcurrencyError("");
+                    concurrencyButtons.current[next]?.focus();
+                  }}
+                >
+                  {concurrencyOptions.map((option, index) => (
+                    <Button
+                      ref={(button) => {
+                        concurrencyButtons.current[index] = button;
+                      }}
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={concurrencyMode === option.value}
+                      tabIndex={concurrencyMode === option.value ? 0 : -1}
+                      disabled={busy}
+                      className={concurrencyMode === option.value ? "primary" : "secondary"}
+                      onClick={() => {
+                        setConcurrencyMode(option.value);
+                        setConcurrencyError("");
+                      }}
+                    >
+                      {option.label}
+                    </Button>
+                  ))}
+                </div>
+                {concurrencyMode === "custom" && (
+                  <Input
+                    ref={customConcurrencyInput}
+                    aria-label="自定义并发任务数"
+                    aria-describedby={`${concurrencyHintId}${concurrencyError ? ` ${concurrencyErrorId}` : ""}`}
+                    aria-invalid={!!concurrencyError}
+                    type="number"
+                    min={1}
+                    max={8}
+                    step={1}
+                    required
+                    value={customConcurrency}
+                    disabled={busy}
+                    placeholder="1–8"
+                    onInvalid={(event) => {
+                      event.preventDefault();
+                      setConcurrencyError("请输入 1–8 之间的整数。");
+                      event.currentTarget.focus();
+                    }}
+                    onChange={(event) => {
+                      setCustomConcurrency(event.target.value);
+                      setConcurrencyError("");
+                    }}
+                  />
+                )}
+              </div>
+              {concurrencyMode === "custom" && (
+                <p className="inbox-muted" id={concurrencyHintId}>
+                  可设置 1–8 个任务。
+                </p>
+              )}
+              {concurrencyError && (
+                <p className="inbox-operation-error" role="alert" id={concurrencyErrorId}>
+                  {concurrencyError}
+                </p>
+              )}
+            </div>
+            <label className="inbox-field">
+              <span>最多保留等待进程</span>
               <Input
-                aria-label={`队列名称 ${index + 1}`}
+                aria-label="最多保留等待进程"
+                type="number"
+                min={1}
+                max={16}
                 required
-                maxLength={30}
-                value={column.name}
-                onChange={(event) =>
-                  setDraft({
-                    ...draft,
-                    columns: draft.columns.map((entry) =>
-                      entry.id === column.id ? { ...entry, name: event.target.value } : entry,
-                    ),
-                  })
-                }
+                value={draft.maxWaiting}
+                disabled={busy}
+                onChange={(event) => setDraft({ ...draft, maxWaiting: Number(event.target.value) })}
               />
-              <Select
-                label={`队列阶段 ${index + 1}`}
-                value={column.stage}
-                onValueChange={(stage) =>
-                  setDraft({
-                    ...draft,
-                    columns: draft.columns.map((entry) =>
-                      entry.id === column.id
-                        ? { ...entry, stage: stage as typeof column.stage }
-                        : entry,
-                    ),
-                  })
-                }
-                options={inboxStages.map((stage) => ({ value: stage.id, label: stage.label }))}
+            </label>
+          </div>
+          <div className="inbox-settings-field-group">
+            <label className="inbox-field">
+              <span>执行电脑规则</span>
+              <Textarea
+                aria-label="执行电脑规则"
+                value={draft.rules}
+                maxLength={32000}
+                disabled={busy}
+                onChange={(event) => setDraft({ ...draft, rules: event.target.value })}
+                placeholder="所有任务每轮执行需遵守的要求…"
               />
-              <label className="inbox-check-label">
-                <Checkbox
-                  checked={!column.automatic}
-                  onChange={(event) =>
-                    setDraft({
-                      ...draft,
-                      columns: draft.columns.map((entry) =>
-                        entry.id === column.id
-                          ? { ...entry, automatic: !event.target.checked }
-                          : entry,
-                      ),
-                    })
-                  }
-                />
-                需要确认
-              </label>
+            </label>
+            <p className="inbox-muted">
+              同一项目同时运行一个写入任务。每轮保存规则快照；修改规则从下一轮生效。等待授权的进程仍可能占用内存。
+            </p>
+          </div>
+          <fieldset className="inbox-settings-section" disabled={busy}>
+            <legend>需要我处理时通知</legend>
+            <div className="inbox-settings-section-body">
+              <p className="inbox-muted">任务徽标和系统通知默认启用，可追加已配置的渠道。</p>
+              {channels
+                .filter((channel) => channel.enabled)
+                .map((channel) => (
+                  <label className="inbox-check-label" key={channel.id}>
+                    <Checkbox
+                      checked={draft.notificationChannelIds.includes(channel.id)}
+                      onChange={(event) =>
+                        setDraft({
+                          ...draft,
+                          notificationChannelIds: event.target.checked
+                            ? [...draft.notificationChannelIds, channel.id]
+                            : draft.notificationChannelIds.filter((id) => id !== channel.id),
+                        })
+                      }
+                    />
+                    {channel.name}
+                  </label>
+                ))}
+              {channelError && (
+                <p className="inbox-operation-error" role="status">
+                  通知渠道读取失败：{channelError}
+                </p>
+              )}
+            </div>
+          </fieldset>
+          <fieldset className="inbox-settings-section" disabled={busy}>
+            <legend>自定义任务队列</legend>
+            <div className="inbox-settings-section-body">
+              <p className="inbox-muted">
+                队列按真实阶段分类。“需要确认”会阻止自动开始，移回默认队列后可继续。
+              </p>
+              {draft.columns.map((column, index) => (
+                <div className="inbox-workflow-row" key={column.id}>
+                  <Input
+                    aria-label={`队列名称 ${index + 1}`}
+                    required
+                    maxLength={30}
+                    value={column.name}
+                    onChange={(event) =>
+                      setDraft({
+                        ...draft,
+                        columns: draft.columns.map((entry) =>
+                          entry.id === column.id ? { ...entry, name: event.target.value } : entry,
+                        ),
+                      })
+                    }
+                  />
+                  <Select
+                    label={`队列阶段 ${index + 1}`}
+                    disabled={busy}
+                    value={column.stage}
+                    onValueChange={(stage) =>
+                      setDraft({
+                        ...draft,
+                        columns: draft.columns.map((entry) =>
+                          entry.id === column.id
+                            ? { ...entry, stage: stage as typeof column.stage }
+                            : entry,
+                        ),
+                      })
+                    }
+                    options={inboxStages.map((stage) => ({ value: stage.id, label: stage.label }))}
+                  />
+                  <label className="inbox-check-label">
+                    <Checkbox
+                      checked={!column.automatic}
+                      onChange={(event) =>
+                        setDraft({
+                          ...draft,
+                          columns: draft.columns.map((entry) =>
+                            entry.id === column.id
+                              ? { ...entry, automatic: !event.target.checked }
+                              : entry,
+                          ),
+                        })
+                      }
+                    />
+                    需要确认
+                  </label>
+                  <Button
+                    type="button"
+                    className="icon-button"
+                    aria-label={`删除队列 ${index + 1}`}
+                    onClick={() =>
+                      setDraft({
+                        ...draft,
+                        columns: draft.columns.filter((entry) => entry.id !== column.id),
+                      })
+                    }
+                  >
+                    <X size={15} />
+                  </Button>
+                </div>
+              ))}
               <Button
                 type="button"
-                className="icon-button"
-                aria-label={`删除队列 ${index + 1}`}
+                className="secondary"
+                disabled={draft.columns.length >= 20}
                 onClick={() =>
                   setDraft({
                     ...draft,
-                    columns: draft.columns.filter((entry) => entry.id !== column.id),
+                    columns: [
+                      ...draft.columns,
+                      {
+                        id: `queue-${uid()}`,
+                        name: "待业务确认",
+                        stage: "ready",
+                        automatic: false,
+                      },
+                    ],
                   })
                 }
               >
-                <X size={15} />
+                添加队列
               </Button>
             </div>
-          ))}
-          <Button
-            type="button"
-            className="secondary"
-            disabled={draft.columns.length >= 20}
-            onClick={() =>
-              setDraft({
-                ...draft,
-                columns: [
-                  ...draft.columns,
-                  { id: `queue-${uid()}`, name: "待业务确认", stage: "ready", automatic: false },
-                ],
-              })
-            }
-          >
-            添加队列
-          </Button>
-        </fieldset>
-        <label className="inbox-field">
-          <span>自动释放已完成任务工作区</span>
-          <Select
-            label="工作区自动回收"
-            value={String(draft.retentionDays || "")}
-            disabled={busy}
-            onValueChange={(value) =>
-              setDraft({ ...draft, retentionDays: value ? Number(value) : undefined })
-            }
-            options={[
-              { value: "", label: "关闭 · 保留现场" },
-              { value: "7", label: "验收或归档 7 天后" },
-              { value: "30", label: "验收或归档 30 天后" },
-            ]}
-          />
-        </label>
-        <p className="inbox-muted">
-          只释放无活动执行和未完成依赖的现场。成果与 Git bundle
-          先保存；忽略文件、活动终端或保存失败会阻止清理。
-        </p>
-        {error && (
-          <p className="inbox-operation-error" role="alert">
-            {error}
-          </p>
-        )}
+          </fieldset>
+          <div className="inbox-settings-field-group">
+            <div className="inbox-field">
+              <span>自动释放已完成任务工作区</span>
+              <Select
+                label="工作区自动回收"
+                value={String(draft.retentionDays || "")}
+                disabled={busy}
+                onValueChange={(value) =>
+                  setDraft({ ...draft, retentionDays: value ? Number(value) : undefined })
+                }
+                options={[
+                  { value: "", label: "关闭 · 保留现场" },
+                  { value: "7", label: "验收或归档 7 天后" },
+                  { value: "30", label: "验收或归档 30 天后" },
+                ]}
+              />
+            </div>
+            <p className="inbox-muted">
+              只释放自动创建且无活动执行和未完成依赖的现场。用户指定的目录保留。成果与 Git bundle
+              先保存；忽略文件、活动终端或保存失败会阻止清理。
+            </p>
+          </div>
+          {error && (
+            <p className="inbox-operation-error" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
         <div className="modal-actions">
           <Button type="button" className="secondary" disabled={busy} onClick={onClose}>
             取消
@@ -507,6 +626,7 @@ function TaskAutomationSettingsDialog({
 export function TaskWorkspaceDetails({ item }: { item: TaskInboxItem }) {
   const management = item.management;
   const workspace = management?.workspace;
+  const retentionDays = useTaskAutomation((state) => state.settings?.retentionDays);
   return (
     <section className="inbox-workspace-details" aria-label="任务执行现场">
       <h3>任务执行现场</h3>
@@ -539,10 +659,22 @@ export function TaskWorkspaceDetails({ item }: { item: TaskInboxItem }) {
             <dd>
               {workspace.status === "released"
                 ? "现场已释放，成果保留"
-                : workspace.kind === "worktree"
-                  ? "独立 Git worktree"
-                  : "独立任务目录"}
+                : workspace.custom
+                  ? "用户指定的工作目录"
+                  : workspace.kind === "worktree"
+                    ? "自动创建 · 独立 Git worktree"
+                    : "自动创建 · 独立任务目录"}
               <code>{workspace.path}</code>
+            </dd>
+            <dt>清理方式</dt>
+            <dd>
+              {workspace.custom
+                ? "由你管理，自动回收、释放工作区和删除任务都不会删除此目录。"
+                : computerReference(item.id)
+                  ? "按执行电脑的调度设置回收；也可手动释放。成果继续保留。"
+                  : retentionDays
+                    ? `验收或归档 ${retentionDays} 天后自动回收，也可手动释放。存在活动执行或未完成依赖时保留，成果继续保留。`
+                    : "自动回收已关闭，完成和归档后保留；可手动释放。成果继续保留。"}
             </dd>
             <dt>持久成果</dt>
             <dd>
@@ -560,16 +692,24 @@ export function TaskWorkspaceDetails({ item }: { item: TaskInboxItem }) {
         )}
       </dl>
       {workspace && !computerReference(item.id) && (
-        <Button
-          className="secondary"
-          onClick={() =>
-            void call("reveal_workspace_file", { cwd: workspace.outputRoot, path: "." }).catch(
-              (reason) => message(errorText(reason), "error"),
-            )
-          }
-        >
-          打开持久成果目录
-        </Button>
+        <div className="inbox-workspace-actions">
+          <DirectoryOpenMenu path={workspace.path} disabled={workspace.status !== "ready"} />
+          <Button
+            className="secondary"
+            onClick={() =>
+              void call("open_project", { path: workspace.outputRoot, target: "folder" }).catch(
+                (reason) => message(errorText(reason), "error"),
+              )
+            }
+          >
+            打开持久成果目录
+          </Button>
+        </div>
+      )}
+      {workspace && computerReference(item.id) && (
+        <p className="inbox-muted">
+          工作目录位于执行电脑，请在该电脑上通过编辑器、终端或文件夹打开。
+        </p>
       )}
       {[
         management?.error,

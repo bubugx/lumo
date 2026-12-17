@@ -32,6 +32,8 @@ pub struct Draft {
     pub attachments: Vec<crate::types::Attachment>,
     #[serde(default)]
     pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workspace_path: String,
     #[serde(default)]
     pub agent_id: String,
     #[serde(default)]
@@ -173,6 +175,7 @@ pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
       .and_then(|_| automation::schema(store))
 }
 fn validate(draft: &Draft) -> Result<(), String> {
+    workspace::validate_path(&draft.workspace_path)?;
     if let Some(policy) = &draft.automation { automation::validate_policy(policy)?; }
     if draft.title.trim().is_empty()
         || draft.title.chars().count() > 160
@@ -531,6 +534,7 @@ pub(crate) async fn propose_from_run(
             mention_ids: vec![],
             attachments: vec![],
             workspace_id: session["workspaceId"].as_str().unwrap_or("").into(),
+            workspace_path: String::new(),
             agent_id: session["agentId"].as_str().unwrap_or("").into(),
             profile_id: session["profileId"].as_str().unwrap_or("").into(),
             native_model: None,

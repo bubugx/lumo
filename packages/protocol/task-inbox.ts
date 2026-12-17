@@ -28,6 +28,8 @@ export type TaskAutomationSettings = {
 };
 export type TaskWorkspace = {
   path: string;
+  /** User-selected directories are retained and never removed by task cleanup. */
+  custom?: boolean;
   source: string;
   kind: "directory" | "worktree";
   status: "ready" | "released" | "cleanup-error" | "releasing" | "restoring";
@@ -120,6 +122,8 @@ export type TaskInboxDraft = {
   mentionIds?: string[];
   attachments?: (Omit<Attachment, "preview"> & { preview?: string })[];
   workspaceId: string;
+  /** Absolute execution path on the execution computer; empty uses an isolated workspace. */
+  workspacePath?: string;
   agentId: string;
   profileId: string;
   nativeModel?: string;

@@ -559,7 +559,7 @@ async fn stop_before_action(app: &AppHandle, request: &Action) -> Result<(), Str
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 }
-fn release_failed_control(store: &HostStore, request: &Action) -> Result<(), String> {
+pub(super) fn release_failed_control(store: &HostStore, request: &Action) -> Result<(), String> {
     let db = store.connection()?;
     let tx = write_transaction(&db)?;
     if let Ok(mut item) = get_on(&tx, &request.id) {
@@ -583,7 +583,14 @@ pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, 
         {
             return Ok(prior);
         }
-        if let Err(failure) = stop_before_action(&app, &request).await {
+        let prepared = async {
+            stop_before_action(&app, &request).await?;
+            if request.action == "delete" {
+                super::automation::cleanup_before_delete(&app, &request).await?;
+            }
+            Ok::<(), String>(())
+        }.await;
+        if let Err(failure) = prepared {
             let store = app.state::<crate::Hub>().host.clone();
             let copy = request.clone();
             tauri::async_runtime::spawn_blocking(move || release_failed_control(&store, &copy))
@@ -593,7 +600,6 @@ pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, 
             return Err(failure);
         }
     }
-    if request.action == "delete" { super::automation::cleanup_before_delete(&app, &request).await?; }
     let next = app.clone();
     let item = tauri::async_runtime::spawn_blocking(move || {
         let hub = next.state::<crate::Hub>();

@@ -261,7 +261,18 @@ fn occupied(items: &[Item], except: Option<&str>) -> usize {
         })
         .count()
 }
+pub(super) fn directory_conflict(item: &Item, items: &[Item]) -> Option<String> {
+    let path = |entry: &Item| entry.management.workspace.as_ref()
+        .map(|workspace| std::path::PathBuf::from(&workspace.path))
+        .or_else(|| workspace::requested_path(&entry.draft.workspace_path).ok());
+    let requested = path(item)?;
+    items.iter().any(|other| other.id != item.id
+        && other.stage.as_deref() == Some("running")
+        && path(other).is_some_and(|active| workspace::overlaps(&requested, &active)))
+        .then(|| "工作目录与其他运行任务重叠，等待该任务结束后继续".into())
+}
 fn capacity(item: &Item, items: &[Item], config: &Settings) -> Result<(), String> {
+    if let Some(reason) = directory_conflict(item, items) { return Err(reason); }
     if occupied(items, Some(&item.id)) >= config.concurrency as usize {
         return Err("执行槽位已满，等待当前任务结束后继续".into());
     }
@@ -397,7 +408,9 @@ pub async fn start_item(
     if item.stage.as_deref() == Some("running") {
         return Ok(item.clone());
     }
-    if let Err(reason) = capacity(item, &items, &config) {
+    let mut candidate = item.clone();
+    candidate.draft = draft.clone();
+    if let Err(reason) = capacity(&candidate, &items, &config) {
         return if automatic { Ok(item.clone()) } else { Err(reason) };
     }
     if config.max_waiting > 0
@@ -414,8 +427,6 @@ pub async fn start_item(
     }
     validate(&draft)?;
     validate_dependencies(&store.connection()?, &id, draft.automation.as_ref())?;
-    let mut candidate = item.clone();
-    candidate.draft = draft.clone();
     if let Some(reason) = wait_reason(&candidate, &items, &config) {
         return Err(reason);
     }
@@ -501,7 +512,7 @@ pub(super) async fn cleanup_before_delete(
             let archived = item.management.archived_at;
             item.management.archived_at = Some(host_store::now());
             tx.commit().map_err(error)?;
-            workspace::release(&hub.file, &mut item)?;
+            workspace::before_delete(&hub.file, &mut item)?;
             item.management.archived_at = archived;
             let tx = write_transaction(&db)?;
             board::command_current(&tx, &request)?;
@@ -537,6 +548,7 @@ pub(crate) fn can_claim_on(db: &rusqlite::Connection, session: &str) -> Result<b
     else {
         return Ok(true);
     };
+    if directory_conflict(item, &items).is_some() { return Ok(false); }
     if item.management.archived_at.is_some()
         || item
             .management
@@ -882,7 +894,7 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
                 && i.management
                     .workspace
                     .as_ref()
-                    .is_some_and(|w| w.status == "ready" && w.error.is_none())
+                    .is_some_and(|w| !w.custom && w.status == "ready" && w.error.is_none())
         }) {
             let since = item
                 .management

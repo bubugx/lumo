@@ -181,6 +181,7 @@ export function computerTaskDraft(deviceId: string, item?: TaskInboxItem): TaskI
       mentionIds: item.mentionIds ? [...item.mentionIds] : undefined,
       attachments: item.attachments ? [...item.attachments] : undefined,
       workspaceId: item.workspaceId,
+      workspacePath: item.workspacePath,
       agentId: item.agentId,
       profileId: item.profileId,
       nativeModel: item.nativeModel,

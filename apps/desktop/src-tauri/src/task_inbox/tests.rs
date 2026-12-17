@@ -74,6 +74,7 @@ fn proposal(key: &str) -> Proposal {
             mention_ids: vec![],
             attachments: vec![],
             workspace_id: "".into(),
+            workspace_path: String::new(),
             agent_id: "codex".into(),
             profile_id: "".into(),
             native_model: None,
@@ -817,6 +818,26 @@ fn supplementary_inputs_reject_limits_missing_files_and_references_from_another_
 
 
 #[test]
+fn failed_delete_preparation_releases_only_its_control_owner() {
+    let (_dir, store) = store();
+    let item = submit(&store, ready_proposal("delete-retry"), source()).unwrap();
+    let failed = action(&item, "failed-delete-preparation", "delete");
+    board::pause_for_control(&store, &failed).unwrap();
+    assert_eq!(get_on(&store.connection().unwrap(), &item.id).unwrap().control_pending.as_deref(), Some(failed.command_id.as_str()));
+
+    board::release_failed_control(&store, &failed).unwrap();
+    let latest = get_on(&store.connection().unwrap(), &item.id).unwrap();
+    assert!(latest.control_pending.is_none());
+    let status: String = store.connection().unwrap().query_row("SELECT status FROM host_commands WHERE command_id=?1", [&failed.command_id], |row| row.get(0)).unwrap();
+    assert_eq!(status, "failed");
+
+    let retry = action(&latest, "retry-delete-preparation", "delete");
+    board::pause_for_control(&store, &retry).unwrap();
+    board::release_failed_control(&store, &failed).unwrap();
+    assert_eq!(get_on(&store.connection().unwrap(), &item.id).unwrap().control_pending.as_deref(), Some(retry.command_id.as_str()));
+}
+
+#[test]
 fn automation_dependencies_are_versioned_and_cycles_are_rejected() {
     let (dir, store) = store(); let file = launch_fixture(&dir);
     let a = submit(&store, ready_proposal("dep-a"), source()).unwrap();
@@ -889,6 +910,138 @@ fn ordinary_workspace_cannot_lose_files_outside_the_artifacts_folder() {
     workspace::release(&file, &mut item).unwrap();
     assert_eq!(std::fs::read_to_string(std::path::Path::new(&work.output_root).join("workspace/ordinary-run/important.txt")).unwrap(), "unique work");
     assert!(!std::path::Path::new(&work.path).exists());
+}
+
+fn custom_directory() -> Directory {
+    let dir = Directory(std::env::temp_dir().join(format!("lumo-custom-space-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(dir.path()).unwrap();
+    dir
+}
+
+#[test]
+fn reviewed_custom_path_is_the_actual_execution_directory_and_survives_delete_cleanup() {
+    let (dir, store) = store(); let file = launch_fixture(&dir);
+    let custom = custom_directory();
+    let path = custom.path().join("新任务 with spaces");
+    let item = submit(&store, ready_proposal("custom-reviewed"), source()).unwrap();
+    let mut draft = item.draft.clone();
+    draft.workspace_path = path.to_string_lossy().into();
+    let (mut started, _) = dispatch::start(&store, &file, &item.id, item.revision, draft, |_| Ok("unused".into())).unwrap();
+    let workspace = started.management.workspace.clone().unwrap();
+    assert!(workspace.custom);
+    assert_eq!(std::path::Path::new(&workspace.path), path.canonicalize().unwrap());
+    assert_eq!(started.draft.workspace_path, path.to_string_lossy());
+    let snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+    assert_eq!(snapshot["sessions"][0]["directory"], workspace.path);
+    std::fs::write(path.join("keep.txt"), "unique user work").unwrap();
+    complete_queue(&store, &started);
+    started.stage = Some("done".into());
+    assert!(workspace::release(&file, &mut started).unwrap_err().contains("用户管理"));
+    workspace::before_delete(&file, &mut started).unwrap();
+    assert_eq!(std::fs::read_to_string(path.join("keep.txt")).unwrap(), "unique user work");
+    let saved = std::path::Path::new(&workspace.output_root).join("workspace").join(started.run_id.as_ref().unwrap()).join("keep.txt");
+    assert_eq!(std::fs::read_to_string(saved).unwrap(), "unique user work");
+}
+
+#[test]
+fn existing_custom_directory_and_its_files_are_reused_without_replacement() {
+    let (dir, store) = store(); let file = launch_fixture(&dir); let custom = custom_directory();
+    std::fs::write(custom.path().join("existing.txt"), "original user file").unwrap();
+    let mut item = submit(&store, ready_proposal("custom-existing"), source()).unwrap();
+    item.draft.workspace_path = custom.path().to_string_lossy().into();
+    let workspace = workspace::prepare(&file, &item, "", "custom-existing-session").unwrap();
+    item.management.workspace = Some(workspace.clone());
+    assert_eq!(workspace::prepare(&file, &item, "", "custom-existing-session").unwrap().path, workspace.path);
+    assert_eq!(std::fs::read_to_string(custom.path().join("existing.txt")).unwrap(), "original user file");
+    item.draft.workspace_path = custom.path().join("different").to_string_lossy().into();
+    assert!(workspace::prepare(&file, &item, "", "custom-existing-session").unwrap_err().contains("归属"));
+}
+
+#[test]
+fn custom_project_worktree_is_created_at_requested_empty_directory_and_never_removed() {
+    let (dir, store) = store(); let file = launch_fixture(&dir); let custom = custom_directory();
+    let mut item = submit(&store, ready_proposal("custom-project"), source()).unwrap();
+    item.draft.workspace_path = custom.path().to_string_lossy().into();
+    let workspace = workspace::prepare(&file, &item, dir.path().to_str().unwrap(), "custom-project-session").unwrap();
+    assert!(workspace.custom); assert_eq!(workspace.kind, "worktree");
+    assert_eq!(std::fs::read_to_string(custom.path().join("baseline.txt")).unwrap(), "original baseline");
+    item.management.workspace = Some(workspace.clone());
+    item.session_id = Some("custom-project-session".into()); item.run_id = Some("custom-project-run".into()); item.stage = Some("done".into());
+    std::fs::write(custom.path().join("baseline.txt"), "task output").unwrap();
+    workspace::before_delete(&file, &mut item).unwrap();
+    assert!(custom.path().is_dir());
+    assert!(item.management.workspace.as_ref().unwrap().retained_commit.is_some());
+    assert_eq!(std::fs::read_to_string(dir.path().join("baseline.txt")).unwrap(), "original baseline");
+}
+
+#[test]
+fn custom_project_accepts_its_existing_repository_without_switching_branch_or_index() {
+    let (dir, store) = store(); let custom = custom_directory();
+    let project_file = launch_fixture(&custom);
+    let file = dir.path().join("workspace.json"); std::fs::copy(project_file, &file).unwrap();
+    let git = crate::host_team::workcopy::git;
+    let branch = git(custom.path(), &["symbolic-ref", "HEAD"]).unwrap();
+    std::fs::write(custom.path().join("baseline.txt"), "already edited").unwrap();
+    let status = git(custom.path(), &["status", "--porcelain"]).unwrap();
+    let mut item = submit(&store, ready_proposal("custom-original"), source()).unwrap();
+    item.draft.workspace_path = custom.path().to_string_lossy().into();
+    let workspace = workspace::prepare(&file, &item, custom.path().to_str().unwrap(), "custom-original-session").unwrap();
+    assert_eq!(workspace.kind, "worktree");
+    assert_eq!(git(custom.path(), &["symbolic-ref", "HEAD"]).unwrap(), branch);
+    assert_eq!(git(custom.path(), &["status", "--porcelain"]).unwrap(), status);
+    let unrelated = custom_directory(); launch_fixture(&unrelated);
+    item.id = "different-project-task".into();
+    assert!(workspace::prepare(&file, &item, unrelated.path().to_str().unwrap(), "unrelated-session").unwrap_err().contains("不属于"));
+}
+
+#[test]
+fn custom_directory_validation_and_missing_directory_recovery_preserve_user_ownership() {
+    let (dir, store) = store(); let file = launch_fixture(&dir); let custom = custom_directory();
+    for value in ["relative/path", "/tmp/../elsewhere", "/tmp/bad\nname"] {
+        assert!(workspace::validate_path(value).is_err());
+    }
+    let mut item = submit(&store, ready_proposal("custom-missing"), source()).unwrap();
+    item.draft.workspace_path = dir.path().to_string_lossy().into();
+    assert!(workspace::prepare(&file, &item, "", "custom-missing-session").unwrap_err().contains("应用数据"));
+    item.draft.workspace_path = custom.path().join("work").to_string_lossy().into();
+    let workspace = workspace::prepare(&file, &item, "", "custom-missing-session").unwrap();
+    item.management.workspace = Some(workspace.clone()); item.session_id = Some("custom-missing-session".into());
+    std::fs::remove_dir(&workspace.path).unwrap();
+    assert!(workspace::recover(&file, &item).unwrap_err().contains("不会自动重建"));
+    assert!(workspace::prepare(&file, &item, "", "custom-missing-session").unwrap_err().contains("未创建替代"));
+    assert!(workspace::before_delete(&file, &mut item).unwrap_err().contains("恢复并保存"));
+    assert!(!std::path::Path::new(&workspace.path).exists());
+}
+
+#[test]
+fn shared_and_nested_custom_directories_wait_even_when_other_task_is_suspended() {
+    let (_dir, store) = store(); let custom = custom_directory();
+    let mut a = submit(&store, ready_proposal("shared-a"), source()).unwrap();
+    a.draft.workspace_path = custom.path().to_string_lossy().into(); a.stage = Some("running".into());
+    a.execution_waiting = Some("permission".into()); a.management.waiting_suspended = true;
+    let mut b = submit(&store, ready_proposal("shared-b"), source()).unwrap();
+    for path in [custom.path().to_path_buf(), custom.path().join("new/nested")] {
+        b.draft.workspace_path = path.to_string_lossy().into();
+        assert!(automation::directory_conflict(&b, &[a.clone()]).is_some());
+    }
+    b.draft.workspace_path = custom.path().with_extension("neighbor").to_string_lossy().into();
+    assert!(automation::directory_conflict(&b, &[a.clone()]).is_none());
+    b.draft.workspace_path = custom.path().to_string_lossy().into(); a.stage = Some("review".into());
+    assert!(automation::directory_conflict(&b, &[a]).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn custom_directory_symlinks_cannot_redirect_an_owned_manifest() {
+    let (dir, store) = store(); let file = launch_fixture(&dir); let custom = custom_directory();
+    let mut item = submit(&store, ready_proposal("custom-symlink"), source()).unwrap();
+    let path = custom.path().join("work"); item.draft.workspace_path = path.to_string_lossy().into();
+    let workspace = workspace::prepare(&file, &item, "", "custom-link-session").unwrap();
+    item.management.workspace = Some(workspace); item.session_id = Some("custom-link-session".into());
+    std::fs::remove_dir(&path).unwrap();
+    std::os::unix::fs::symlink(custom.path(), &path).unwrap();
+    assert!(workspace::checkpoint(&file, &mut item).unwrap_err().contains("符号链接"));
+    assert!(custom.path().is_dir());
 }
 
 #[test]

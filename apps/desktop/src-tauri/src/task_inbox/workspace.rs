@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
     pub path: String,
+    #[serde(default)]
+    pub custom: bool,
     pub source: String,
     pub kind: String,
     pub status: String,
@@ -14,6 +16,42 @@ pub struct Workspace {
     pub retained_commit: Option<String>,
     pub output_root: String,
     pub error: Option<String>,
+}
+
+pub(super) fn validate_path(value: &str) -> Result<(), String> {
+    let path = Path::new(value.trim());
+    if !value.trim().is_empty()
+        && (value.len() > 16000 || value.chars().any(char::is_control)
+            || !path.is_absolute()
+            || path.components().any(|part| matches!(part, std::path::Component::ParentDir)))
+    {
+        return Err("工作目录请填写执行电脑上的绝对路径，不支持上级目录符号或控制字符".into());
+    }
+    Ok(())
+}
+
+// Resolve existing parents too, so missing destinations and aliases participate
+// in the same directory-conflict checks. Never follow a replaced final symlink.
+pub(super) fn requested_path(value: &str) -> Result<PathBuf, String> {
+    validate_path(value)?;
+    if value.trim().is_empty() { return Err("未指定工作目录".into()); }
+    let path = Path::new(value.trim());
+    if path.is_symlink() { return Err("任务工作目录不能是符号链接，请选择实际目录".into()); }
+    let mut ancestor = path;
+    let mut missing = Vec::new();
+    while !ancestor.exists() {
+        if ancestor.is_symlink() { return Err("工作目录包含失效的符号链接".into()); }
+        missing.push(ancestor.file_name().ok_or("工作目录无效")?.to_owned());
+        ancestor = ancestor.parent().ok_or("工作目录无效")?;
+    }
+    if !ancestor.is_dir() { return Err("工作目录或其父级是文件，请选择文件夹".into()); }
+    let mut resolved = dunce::canonicalize(ancestor).map_err(error)?;
+    for name in missing.into_iter().rev() { resolved.push(name); }
+    Ok(resolved)
+}
+
+pub(super) fn overlaps(left: &Path, right: &Path) -> bool {
+    left.starts_with(right) || right.starts_with(left)
 }
 
 fn owned_root(file: &Path, id: &str) -> Result<PathBuf, String> {
@@ -47,7 +85,15 @@ fn owned_root(file: &Path, id: &str) -> Result<PathBuf, String> {
 fn verify(file: &Path, item: &Item, workspace: &Workspace) -> Result<PathBuf, String> {
     let root = owned_root(file, &item.id)?;
     let path = PathBuf::from(&workspace.path);
-    if path != root.join("work") || path.is_symlink() {
+    if workspace.custom == item.draft.workspace_path.trim().is_empty() {
+        return Err("工作区创建方式与任务设置不一致，请核对原现场".into());
+    }
+    let expected = if workspace.custom {
+        requested_path(&item.draft.workspace_path)?
+    } else {
+        root.join("work")
+    };
+    if path != expected || path.is_symlink() {
         return Err("工作区归属不匹配，未修改目录".into());
     }
     let manifest: Value =
@@ -56,6 +102,7 @@ fn verify(file: &Path, item: &Item, workspace: &Workspace) -> Result<PathBuf, St
     if manifest["taskId"] != item.id
         || manifest["path"] != workspace.path
         || manifest["source"] != workspace.source
+        || manifest["workspace"]["custom"].as_bool().unwrap_or(false) != workspace.custom
     {
         return Err("工作区清单不匹配，未修改目录".into());
     }
@@ -123,6 +170,9 @@ pub(super) fn prepare(
             return Ok(existing.clone());
         }
     }
+    if !item.draft.workspace_path.trim().is_empty() {
+        return prepare_custom(file, item, source, session);
+    }
     let path = root.join("work");
     let mut copy_budget = 512 * 1024 * 1024;
     if path.exists() {
@@ -183,6 +233,7 @@ pub(super) fn prepare(
     }
     let workspace = Workspace {
         path: path.to_string_lossy().into(),
+        custom: false,
         source: source.into(),
         kind: kind.into(),
         status: "ready".into(),
@@ -197,6 +248,65 @@ pub(super) fn prepare(
             .workspace
             .as_ref()
             .and_then(|w| w.retained_commit.clone()),
+        output_root: output.to_string_lossy().into(),
+        error: None,
+    };
+    save_manifest(file, item, &workspace)?;
+    Ok(workspace)
+}
+
+fn prepare_custom(file: &Path, item: &Item, source: &str, session: &str) -> Result<Workspace, String> {
+    if item.management.workspace.is_some() {
+        return Err("用户指定的工作目录已不可用，请恢复原目录后重试；未创建替代现场".into());
+    }
+    let path = requested_path(&item.draft.workspace_path)?;
+    let app_root = dunce::canonicalize(file.parent().ok_or("应用目录不可用")?).map_err(error)?;
+    if overlaps(&path, &app_root) {
+        return Err("请选择应用数据目录之外的专用工作目录".into());
+    }
+    let output = output_root(file, source, session)?;
+    // A standalone snapshot must not contain its own persistent destination.
+    if source.is_empty() && overlaps(&path, &output) {
+        return Err("工作目录不能包含持久成果目录，请选择专用工作目录".into());
+    }
+    let empty = if path.is_dir() {
+        std::fs::read_dir(&path).map_err(error)?.next().is_none()
+    } else { true };
+    let (kind, base) = if !source.is_empty() && empty {
+        let source_root = workcopy::root(Path::new(source))?;
+        let base = workcopy::git(&source_root, &["rev-parse", "--verify", "HEAD^{commit}"])
+            .map_err(|_| "项目需要已提交的 Git 基线，才能在指定位置创建工作区")?;
+        std::fs::create_dir_all(path.parent().ok_or("工作目录无效")?).map_err(error)?;
+        // Git accepts an existing empty directory; it never replaces its contents.
+        workcopy::git(&source_root, &["worktree", "add", "--detach", "--", path.to_str().ok_or("路径编码无效")?, &base])?;
+        workcopy::git(&path, &["checkout", "-b", &format!("lumo/tasks/{}", item.id)])?;
+        ("worktree", Some(base))
+    } else if !source.is_empty() {
+        workcopy::root(&path).map_err(|_| "指定目录已有内容；请选择本项目的仓库根目录或空目录，普通文件夹可选择独立任务")?;
+        let common = |directory: &Path| -> Result<PathBuf, String> {
+            let value = workcopy::git(directory, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+            dunce::canonicalize(value).map_err(error)
+        };
+        if common(&path)? != common(&workcopy::root(Path::new(source))?)? {
+            return Err("指定工作目录不属于执行项目，请更换目录或执行项目".into());
+        }
+        let base = workcopy::git(&path, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        ("worktree", Some(base))
+    } else {
+        std::fs::create_dir_all(&path).map_err(error)?;
+        // Existing Git directories retain their branch, index and uncommitted files.
+        let base = workcopy::root(&path).ok().and_then(|_| workcopy::git(&path, &["rev-parse", "--verify", "HEAD^{commit}"]).ok());
+        if base.is_some() { ("worktree", base) } else { ("directory", None) }
+    };
+    let workspace = Workspace {
+        path: path.to_string_lossy().into(),
+        custom: true,
+        source: source.into(),
+        kind: kind.into(),
+        status: "ready".into(),
+        base_commit: base,
+        git_dir: if kind == "worktree" { Some(workcopy::git(&path, &["rev-parse", "--absolute-git-dir"])?) } else { None },
+        retained_commit: None,
         output_root: output.to_string_lossy().into(),
         error: None,
     };
@@ -233,6 +343,9 @@ pub(super) fn recover(file: &Path, item: &Item) -> Result<(Workspace, Option<Str
         };
         workspace.status = "ready".into();
     } else {
+        if workspace.custom {
+            return Err("用户指定的工作目录已丢失，请恢复原目录；应用不会自动重建或替换该目录".into());
+        }
         if workspace.kind == "worktree" {
             let commit = workspace
                 .retained_commit
@@ -396,6 +509,9 @@ pub(super) fn release(file: &Path, item: &mut Item) -> Result<(), String> {
         .workspace
         .clone()
         .ok_or("此任务没有独立工作区")?;
+    if workspace.custom {
+        return Err("用户指定的工作目录由用户管理，不参与工作区释放或自动清理".into());
+    }
     if workspace.status == "released" {
         return Ok(());
     }
@@ -457,4 +573,18 @@ pub(super) fn release(file: &Path, item: &mut Item) -> Result<(), String> {
     saved.error = None;
     save_manifest(file, item, item.management.workspace.as_ref().unwrap())?;
     Ok(())
+}
+
+pub(super) fn before_delete(file: &Path, item: &mut Item) -> Result<(), String> {
+    if let Some(workspace) = item.management.workspace.as_ref().filter(|workspace| workspace.custom) {
+        let path = verify(file, item, workspace)?;
+        if workspace.status != "ready" || !path.is_dir() {
+            return Err("用户指定目录暂不可用，请恢复并保存成果后再删除任务；目录未被修改".into());
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        let _lease = crate::checkpoints::activity::cleanup(path.to_str().ok_or("工作目录编码无效")?)?;
+        checkpoint(file, item)
+    } else {
+        release(file, item)
+    }
 }
