@@ -232,6 +232,7 @@ impl HostStore {
                 fingerprint TEXT NOT NULL, status TEXT NOT NULL, result TEXT NOT NULL DEFAULT 'null',
                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS host_commands_session ON host_commands(session_id, created_at);
+            CREATE INDEX IF NOT EXISTS host_commands_run ON host_commands(session_id, created_at) WHERE kind='agent.run';
             CREATE INDEX IF NOT EXISTS host_commands_live ON host_commands(kind, command_id)
                 WHERE status IN ('accepted','running');
             CREATE TABLE IF NOT EXISTS host_events (

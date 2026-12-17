@@ -34,6 +34,8 @@ pub fn propose(
             mention_ids: vec![],
             attachments: vec![],
             workspace_id: input.project_id,
+            workspace_ids: vec![],
+            workspace_mode: None,
             workspace_path: String::new(),
             agent_id: "".into(),
             profile_id: "".into(),

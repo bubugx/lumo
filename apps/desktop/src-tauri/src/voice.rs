@@ -1,0 +1,368 @@
+//! Native microphone lifetime is bounded independently of the renderer.
+use serde_json::{json, Value};
+use std::{
+    process::Stdio,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    sync::mpsc,
+};
+
+const SHORTCUT: &str = "CommandOrControl+Shift+Space";
+struct Active {
+    id: String,
+    control: mpsc::UnboundedSender<bool>,
+}
+#[derive(Default)]
+pub struct Voice {
+    active: Mutex<Option<Active>>,
+    shortcut: Mutex<bool>,
+}
+fn main_only(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("语音录制仅由主窗口发起".into())
+    }
+}
+fn publish(app: &AppHandle, id: &str, mut event: Value) {
+    event["id"] = json!(id);
+    let _ = app.emit_to("main", "voice-event", event);
+}
+#[tauri::command]
+pub async fn voice_start(
+    app: AppHandle,
+    window: WebviewWindow,
+    id: String,
+    language: String,
+) -> Result<(), String> {
+    main_only(&window)?;
+    if !["zh-CN", "en-US"].contains(&language.as_str()) || uuid::Uuid::parse_str(&id).is_err() {
+        return Err("无效的语音请求".into());
+    }
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    for _ in 0..100 {
+        if app
+            .state::<Voice>()
+            .active
+            .lock()
+            .map_err(|e| e.to_string())?
+            .is_none()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    {
+        let state = app.state::<Voice>();
+        let mut active = state.active.lock().map_err(|e| e.to_string())?;
+        if active.is_some() {
+            return Err("麦克风仍在释放，请稍后重试".into());
+        }
+        *active = Some(Active {
+            id: id.clone(),
+            control: tx,
+        });
+    }
+    let spawned = spawn_recognizer(&app, &language);
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => {
+            *app.state::<Voice>()
+                .active
+                .lock()
+                .map_err(|e| e.to_string())? = None;
+            return Err(error);
+        }
+    };
+    tauri::async_runtime::spawn(async move {
+        let stdout = child.stdout.take().expect("piped speech output");
+        let mut lines = BufReader::new(stdout).lines();
+        let mut stdin = child.stdin.take();
+        let started = Instant::now();
+        let mut stop_at: Option<Instant> = None;
+        let mut terminal = false;
+        let mut terminal_event = None;
+        let mut canceled = false;
+        loop {
+            tokio::select! {
+                control = rx.recv() => {
+                    match control {
+                        Some(true) | None => { canceled = true; break; }
+                        Some(false) => {
+                            if stop_at.is_none() {
+                                stop_at = Some(Instant::now());
+                                if let Some(input) = stdin.as_mut() { let _ = input.write_all(b"stop\n").await; }
+                            }
+                        }
+                    }
+                }
+                line = lines.next_line() => {
+                    match line {
+                        Ok(Some(line)) => {
+                            if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                                let kind = event["kind"].as_str().unwrap_or("");
+                                if ["ready", "partial", "utterance", "level", "final", "error"].contains(&kind) {
+                                    terminal = kind == "final" || kind == "error";
+                                    if terminal { terminal_event = Some(event); break; }
+                                    publish(&app, &id, event);
+                                }
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                _ = tokio::time::sleep(Duration::from_millis(150)) => {
+                    if started.elapsed() > Duration::from_secs(105) || stop_at.is_some_and(|t| t.elapsed() > Duration::from_secs(9)) { break; }
+                }
+            }
+        }
+        // EOF, cancellation, helper failure and timeout all release the native process.
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        if !terminal && !canceled {
+            publish(
+                &app,
+                &id,
+                json!({"kind":"error","text":"系统语音识别已中断。请检查麦克风权限及系统听写设置后重试。"}),
+            );
+        }
+        if let Ok(mut active) = app.state::<Voice>().active.lock() {
+            if active.as_ref().is_some_and(|active| active.id == id) {
+                *active = None;
+            }
+        };
+        if let Some(event) = terminal_event {
+            publish(&app, &id, event);
+        }
+    });
+    Ok(())
+}
+fn spawn_recognizer(app: &AppHandle, language: &str) -> Result<tokio::process::Child, String> {
+    let directory = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("system-speech");
+    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        use std::os::unix::fs::PermissionsExt;
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/lumo-speech"));
+        let path = directory.join("lumo-speech");
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+        let mut command = tokio::process::Command::new(path);
+        command.arg(language);
+        command
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let path = directory.join("recognizer.ps1");
+        // Windows PowerShell reads UTF-8 scripts reliably with a BOM.
+        let script = format!("\u{feff}{}", include_str!("voice/recognizer.ps1"));
+        std::fs::write(&path, script).map_err(|e| e.to_string())?;
+        let mut command = tokio::process::Command::new("powershell.exe");
+        command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(path)
+            .arg(language);
+        command.creation_flags(0x08000000);
+        command
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (directory, language);
+        return Err("当前系统尚未支持语音输入。请使用 macOS 或 Windows 桌面应用。".into());
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("无法启动系统语音识别：{e}"))
+}
+#[tauri::command]
+pub fn voice_stop(
+    app: AppHandle,
+    window: WebviewWindow,
+    id: String,
+    cancel: bool,
+) -> Result<(), String> {
+    main_only(&window)?;
+    let state = app.state::<Voice>();
+    let active = state.active.lock().map_err(|e| e.to_string())?;
+    if let Some(active) = active.as_ref().filter(|active| active.id == id) {
+        let _ = active.control.send(cancel);
+    }
+    Ok(())
+}
+#[tauri::command]
+pub fn voice_action(app: AppHandle, window: WebviewWindow, action: String) -> Result<(), String> {
+    if window.label() != "voice" {
+        return Err("语音操作来源无效".into());
+    }
+    if !["sync", "stop", "cancel", "record", "send"].contains(&action.as_str())
+        && !(action.starts_with("edit:") && action.len() <= 64005)
+    {
+        return Err("语音操作无效".into());
+    }
+    app.emit_to("main", "voice-action", action)
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub fn voice_shortcut(app: AppHandle, window: WebviewWindow, enabled: bool) -> Result<(), String> {
+    main_only(&window)?;
+    let state = app.state::<Voice>();
+    let mut current = state.shortcut.lock().map_err(|e| e.to_string())?;
+    if *current == enabled {
+        return Ok(());
+    }
+    if enabled {
+        app.global_shortcut()
+            .on_shortcut(SHORTCUT, |app, _, event| {
+                if event.state() == ShortcutState::Pressed {
+                    let _ = app.emit_to("main", "voice-action", "toggle");
+                }
+            })
+            .map_err(|e| format!("无法注册语音快捷键，可能已被其他应用占用：{e}"))?;
+    } else {
+        app.global_shortcut()
+            .unregister(SHORTCUT)
+            .map_err(|e| e.to_string())?;
+    }
+    *current = enabled;
+    Ok(())
+}
+#[tauri::command]
+pub fn voice_overlay(app: AppHandle, window: WebviewWindow, visible: bool) -> Result<(), String> {
+    main_only(&window)?;
+    if !visible {
+        if let Some(overlay) = app.get_webview_window("voice") {
+            overlay.hide().map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    let overlay = if let Some(overlay) = app.get_webview_window("voice") {
+        overlay
+    } else {
+        tauri::WebviewWindowBuilder::new(
+            &app,
+            "voice",
+            tauri::WebviewUrl::App("index.html?voice=1".into()),
+        )
+        .title("Lumo 语音输入")
+        .inner_size(420., 220.)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(false)
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+        .build()
+        .map_err(|e| e.to_string())?
+    };
+    if let Some(monitor) = window
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .or(app.primary_monitor().map_err(|e| e.to_string())?)
+    {
+        let factor = monitor.scale_factor();
+        let position = monitor.position().to_logical::<f64>(factor);
+        let size = monitor.size().to_logical::<f64>(factor);
+        let y = if cfg!(target_os = "macos") {
+            position.y
+        } else {
+            position.y + size.height - 180.
+        };
+        overlay
+            .set_position(tauri::LogicalPosition::new(
+                position.x + (size.width - 420.) / 2.,
+                y,
+            ))
+            .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        if safe_top(&overlay) == 0. {
+            overlay
+                .set_position(tauri::LogicalPosition::new(
+                    position.x + (size.width - 420.) / 2.,
+                    position.y + 36.,
+                ))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    overlay.show().map_err(|e| e.to_string())?;
+    overlay.set_focus().map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[tauri::command]
+pub fn voice_open_settings(window: WebviewWindow) -> Result<(), String> {
+    main_only(&window)?;
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    std::process::Command::new("explorer.exe")
+        .arg("ms-settings:speech")
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+pub fn shutdown(app: &AppHandle) {
+    if let Some(overlay) = app.get_webview_window("voice") {
+        let _ = overlay.hide();
+    }
+    if let Ok(active) = app.state::<Voice>().active.lock() {
+        if let Some(active) = active.as_ref() {
+            let _ = active.control.send(true);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn safe_top(window: &WebviewWindow) -> f64 {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSWindow;
+    let Some(_) = MainThreadMarker::new() else {
+        return 0.;
+    };
+    let Ok(pointer) = window.ns_window() else {
+        return 0.;
+    };
+    let native = unsafe { &*(pointer as *const NSWindow) };
+    native
+        .screen()
+        .map(|screen| screen.safeAreaInsets().top)
+        .unwrap_or(0.)
+}
+#[tauri::command]
+pub fn voice_geometry(window: WebviewWindow) -> Result<f64, String> {
+    if window.label() != "voice" {
+        return Err("语音窗口来源无效".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(safe_top(&window))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(0.)
+    }
+}

@@ -354,6 +354,8 @@ fn propose(
             mention_ids: vec![],
             attachments: vec![],
             workspace_id: channel.get("controlWorkspaceId").into(),
+            workspace_ids: vec![],
+            workspace_mode: None,
             workspace_path: String::new(),
             agent_id: channel.get("controlAgentId").into(),
             profile_id: "".into(),

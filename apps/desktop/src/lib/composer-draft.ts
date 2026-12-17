@@ -1,4 +1,21 @@
-import { useCallback, useMemo, useReducer, useRef } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+
+export function composerDraftKey(workspaceId: string, sessionId?: string) {
+  return "lumo.composer.draft.v1:" + (sessionId ? "chat:" + sessionId : "project:" + workspaceId);
+}
+export function readVoiceDraft(workspaceId: string, sessionId?: string): string {
+  const saved = JSON.parse(
+    localStorage.getItem(composerDraftKey(workspaceId, sessionId)) || "null",
+  );
+  return typeof saved?.text === "string" ? saved.text : "";
+}
+export function writeVoiceDraft(workspaceId: string, sessionId: string | undefined, text: string) {
+  const key = composerDraftKey(workspaceId, sessionId);
+  const saved = JSON.parse(localStorage.getItem(key) || "null");
+  const draft = { text, mentionIds: Array.isArray(saved?.mentionIds) ? saved.mentionIds : [] };
+  localStorage.setItem(key, JSON.stringify(draft));
+  window.dispatchEvent(new CustomEvent("lumo:draft-updated", { detail: { key, draft } }));
+}
 
 type ComposerDraft = { text: string; mentionIds: string[] };
 const emptyDraft: ComposerDraft = { text: "", mentionIds: [] };
@@ -23,6 +40,17 @@ export function useComposerDraft(workspaceId: string, sessionId?: string) {
   }, [key]);
   const drafts = useRef(new Map<string, ComposerDraft>());
   const [, redraw] = useReducer((revision: number) => revision + 1, 0);
+  useEffect(() => {
+    const receive = (event: Event) => {
+      const detail = (event as CustomEvent<{ key: string; draft: ComposerDraft }>).detail;
+      if (detail.key === key) {
+        drafts.current.set(key, detail.draft);
+        redraw();
+      }
+    };
+    window.addEventListener("lumo:draft-updated", receive);
+    return () => window.removeEventListener("lumo:draft-updated", receive);
+  }, [key]);
   const updateDraft = useCallback(
     (update: (current: ComposerDraft) => ComposerDraft) => {
       const previous = drafts.current.get(key) ?? storedDraft;

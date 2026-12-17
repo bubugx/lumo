@@ -135,7 +135,7 @@ pub(super) struct Selected {
 }
 pub(super) fn select(
     config: &Value,
-    workspace: Option<&Value>,
+    workspaces: &[&Value],
     last: &Value,
     prompt: &str,
 ) -> Selected {
@@ -153,7 +153,7 @@ pub(super) fn select(
         .filter(|r| {
             let explicit = ids.contains(string(r, "id"));
             (r["enabled"] == true || explicit)
-                && (workspace.is_some_and(|w| descendant(string(r, "path"), string(w, "path")))
+                && (workspaces.iter().any(|w| descendant(string(r, "path"), string(w, "path")))
                     || descendant(string(r, "path"), string(config, "libraryRoot")))
         })
         .collect();
@@ -175,7 +175,7 @@ pub(super) fn select(
                 if !applies(&rule, prompt, explicit) {
                     continue;
                 }
-                let label = if workspace.is_some_and(|w| descendant(path, string(w, "path"))) {
+                let label = if workspaces.iter().any(|w| descendant(path, string(w, "path"))) {
                     "项目规则"
                 } else {
                     "用户规则"

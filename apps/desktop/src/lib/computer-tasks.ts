@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
+import { taskInboxWorkspaceIds } from "@lumo/protocol/task-inbox";
 import type {
   TaskInboxAction,
   TaskInboxDraft,
@@ -34,6 +35,7 @@ const clients = new Map<string, TaskInboxClient>();
 export function mapComputerDraft(deviceId: string, draft: TaskInboxDraft): TaskInboxDraft {
   return {
     ...draft,
+    workspaceIds: draft.workspaceIds?.map((id) => computerObjectId(deviceId, id)),
     automation: draft.automation
       ? {
           ...draft.automation,
@@ -73,6 +75,7 @@ export function mapComputerTask(deviceId: string, item: TaskInboxItem): TaskInbo
 function sourceDraft(deviceId: string, draft: TaskInboxDraft) {
   return {
     ...draft,
+    workspaceIds: draft.workspaceIds?.map((id) => sourceObjectId(id, deviceId)),
     automation: draft.automation
       ? {
           ...draft.automation,
@@ -181,6 +184,8 @@ export function computerTaskDraft(deviceId: string, item?: TaskInboxItem): TaskI
       mentionIds: item.mentionIds ? [...item.mentionIds] : undefined,
       attachments: item.attachments ? [...item.attachments] : undefined,
       workspaceId: item.workspaceId,
+      workspaceIds: item.workspaceIds ? [...item.workspaceIds] : undefined,
+      workspaceMode: item.workspaceMode,
       workspacePath: item.workspacePath,
       agentId: item.agentId,
       profileId: item.profileId,
@@ -285,9 +290,9 @@ export function computerTaskUnavailable(
   if (!state.snapshot.agents.some((agent) => agent.id === computerReference(draft.agentId)?.id))
     return "执行电脑上的执行器不可用，请重新选择。";
   if (
-    draft.workspaceId &&
-    !state.snapshot.workspaces.some(
-      (workspace) => workspace.id === computerReference(draft.workspaceId)?.id,
+    taskInboxWorkspaceIds(draft).some(
+      (id) =>
+        !state.snapshot.workspaces.some((workspace) => workspace.id === computerReference(id)?.id),
     )
   )
     return "执行电脑上的项目尚未同步或已移除。";

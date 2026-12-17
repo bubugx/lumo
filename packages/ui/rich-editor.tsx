@@ -201,7 +201,7 @@ export const RichEditor = forwardRef<
           );
       };
       const escape = (event: KeyboardEvent) => {
-        if (event.key !== "Escape" || event.isComposing) return;
+        if (event.key !== "Escape" || event.isComposing || !suggestionRef.current) return;
         event.preventDefault();
         event.stopPropagation();
         closeSuggestions();
@@ -214,6 +214,13 @@ export const RichEditor = forwardRef<
         window.removeEventListener("resize", reposition);
         document.removeEventListener("scroll", reposition, true);
       };
+    }, [!!suggestion]);
+    useLayoutEffect(() => {
+      const popup = popupRef.current;
+      if (!suggestion || !popup) return;
+      // The top layer also escapes a dialog's animated containing block.
+      popup.showPopover?.();
+      return () => popup.hidePopover?.();
     }, [!!suggestion]);
     useLayoutEffect(() => {
       const instance = editorRef.current;
@@ -597,6 +604,15 @@ export const RichEditor = forwardRef<
         },
         handleKeyDown: (view, event) => {
           if (suggestionRef.current) return false;
+          if (event.key === "Escape" && !event.isComposing) {
+            const dialog = view.dom.closest("dialog");
+            if (dialog) {
+              // ProseMirror consumes Escape before the native dialog default.
+              event.preventDefault();
+              if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
+              return true;
+            }
+          }
           if (
             handlers.current.submitOnEnter &&
             event.key === "Enter" &&
@@ -681,6 +697,7 @@ export const RichEditor = forwardRef<
             <div
               ref={popupRef}
               className="mention-popup"
+              popover="manual"
               data-editor-suggestions="true"
               role="listbox"
               aria-label="引用与命令建议"
@@ -789,7 +806,7 @@ export const RichEditor = forwardRef<
                 </div>
               )}
             </div>,
-            document.body,
+            editor?.view.dom.closest("dialog") || document.body,
           )}
       </>
     );

@@ -22,6 +22,7 @@ export interface RunRequest {
   sessionId: string;
   agent: Agent;
   cwd: string;
+  additionalDirectories?: Array<string>;
   projectFile?: string | null;
   prompt: string;
   instructions?: string;

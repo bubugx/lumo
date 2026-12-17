@@ -797,7 +797,7 @@ export const useHub = create<Hub>((set, get) => ({
           ),
         });
       // Sidebar registration must never move the currently open conversation.
-      if (!associate) return;
+      if (!associate) return workspace;
       if (get().activeSession !== sourceSession) return;
       const current =
         get().sessions.find((t) => t.id === get().activeSession) || get().newSession();

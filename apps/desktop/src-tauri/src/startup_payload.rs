@@ -1,7 +1,7 @@
 //! Transfer workspace snapshots without materializing a large IPC JSON object.
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use serde_json::{json, Value};
-use std::io::{BufReader, BufWriter};
+use std::io::{BufWriter, Read};
 
 pub fn preview(snapshot: &Value, preferred_session: Option<&str>, preferred_workspace: Option<&str>) -> Option<Value> {
     let sessions = snapshot["sessions"].as_array()?;
@@ -50,8 +50,9 @@ pub fn encode(snapshot: &Value, gzip: bool) -> Result<Vec<u8>, String> {
 
 pub fn decode(bytes: &[u8]) -> Result<Value, String> {
     if bytes.starts_with(&[0x1f, 0x8b]) {
-        let reader = BufReader::with_capacity(64 * 1024, GzDecoder::new(bytes));
-        return serde_json::from_reader(reader).map_err(|e| e.to_string());
+        let mut json = Vec::new();
+        GzDecoder::new(bytes).read_to_end(&mut json).map_err(|e| e.to_string())?;
+        return serde_json::from_slice(&json).map_err(|e| e.to_string());
     }
     serde_json::from_slice(bytes).map_err(|e| e.to_string())
 }

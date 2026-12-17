@@ -8,6 +8,7 @@ import { Conversation } from "../../apps/desktop/src/components/Conversation";
 import { ActivityFloat } from "../../apps/desktop/src/components/ActivityFloat";
 import { SessionTaskDialog } from "../../apps/desktop/src/components/ConversationTask";
 import { taskAutomationChecks } from "./task-automation-checks";
+import { taskFileActionsChecks } from "./task-file-actions-checks";
 import { taskSummaryChecks } from "./task-summary-checks";
 import { call } from "../../apps/desktop/src/lib/bridge";
 import { initial } from "../../apps/desktop/src/lib/hub-defaults";
@@ -2487,6 +2488,7 @@ async function inspectDragFeedback({
 }
 
 const jobs: Record<string, (args: any) => Promise<unknown>> = {
+  ...taskFileActionsChecks({ click, fill, capture, all, until, errors, post }),
   ...taskAutomationChecks({
     click,
     fill,
@@ -2601,7 +2603,11 @@ void (async () => {
           plugins: [],
           workspaces: [
             { id: "project-a", name: "验收项目甲", path: bootstrap.project },
-            { id: "project-b", name: "验收项目乙", path: bootstrap.project },
+            {
+              id: "project-b",
+              name: "验收项目乙",
+              path: bootstrap.fileActionsRun ? bootstrap.otherGit : bootstrap.project,
+            },
             { id: "project-pending", name: "尚未执行的项目", path: bootstrap.project },
             { id: "project-empty", name: "空项目", path: bootstrap.project },
           ],

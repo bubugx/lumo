@@ -629,10 +629,6 @@ input.lumo-slider:disabled {
   border: 1px solid var(--input-border, var(--border, #dce0e5));
   border-radius: var(--ui-radius, 8px);
 }
-.lumo-composite-field:focus-within {
-  border-color: var(--control-focus, var(--accent, #596b80));
-  outline: none;
-}
 .lumo-search-input {
   gap: 7px;
   padding-inline-start: 9px;
@@ -879,9 +875,13 @@ input.lumo-input:not(
   outline: none;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent, #555) 65%, transparent);
 }
-:is(.lumo-input, .lumo-textarea, .lumo-select-trigger):focus-visible,
-.lumo-composite-field:focus-within {
+:is(.lumo-input, .lumo-textarea, .lumo-select-trigger):focus-visible {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent, #555) 45%, transparent);
+}
+.lumo-composite-field:focus-within {
+  border-color: var(--ui-field-border, transparent);
+  background: var(--ui-field-hover, var(--soft, #f5f5f7));
+  box-shadow: none;
 }
 .lumo-empty-art:has(> svg) {
   width: 48px;

@@ -1,3 +1,4 @@
+mod voice;
 mod file_access;
 mod agent_import;
 mod agent_history;
@@ -2570,6 +2571,7 @@ pub fn run() {
             if view.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
                 // The previous renderer may disappear without running React
                 // cleanup. Its native child views can still be attached.
+                voice::shutdown(view.app_handle());
                 browser::hide_workspace_browsers(view.app_handle());
                 plugin_surface::close_all(view.app_handle());
                 editor_extensions::close_all(view.app_handle());
@@ -2583,6 +2585,7 @@ pub fn run() {
                 }
             }
         })
+        .manage(voice::Voice::default())
         .manage(client_updates::Updates::default())
         .manage(html_preview::Previews::default())
         .manage(editor_extensions::Hosts::default())
@@ -2591,6 +2594,7 @@ pub fn run() {
         .manage(remote::Relay::default())
         .manage(device_controller::ControllerSockets::default())
         .manage(control_mcp::Control::default())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
@@ -3013,9 +3017,22 @@ pub fn run() {
             watch_pet_overlay,
             focus_main,
             set_app_theme,
-            open_browser
+            open_browser,
+            voice::voice_start,
+            voice::voice_stop,
+            voice::voice_shortcut,
+            voice::voice_overlay,
+            voice::voice_action,
+            voice::voice_geometry,
+            voice::voice_open_settings
         ])
         .on_window_event(|window, event| {
+            if window.label() == "voice" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.app_handle().emit_to("main", "voice-action", "cancel");
+                }
+            }
             if window.label() == "pet" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
@@ -3056,6 +3073,7 @@ pub fn run() {
                 let _ = focus_main(app.clone());
             }
             if let tauri::RunEvent::Exit = event {
+                voice::shutdown(app);
                 app.state::<diagnostics::Diagnostics>().phase("native_exit", std::time::Instant::now());
                 provider_connections::close_all();
                 editor_extensions::close_all(app);

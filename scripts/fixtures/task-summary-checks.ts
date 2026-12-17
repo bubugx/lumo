@@ -31,6 +31,10 @@ const current = () =>
   useTaskSummaries
     .getState()
     .jobs.find((job) => job.id === useTaskSummaries.getState().selectedId)!;
+const inlineDraft = () =>
+  document.querySelector<HTMLButtonElement>(
+    ".execution-float .conversation-task-link button:has(.conversation-task-draft-status)",
+  );
 async function source(name: string) {
   const session = useHub.getState().newSession("single", "project-a")!;
   useHub.getState().update({
@@ -90,15 +94,22 @@ export function taskSummaryChecks(qa: QA) {
         "Background action left blocking dialog open",
       );
       useHub.getState().update({ page: "inbox" });
-      await qa.until(
-        () => document.querySelector(".task-summary-tray"),
-        "persistent summary progress tray",
-      );
+      await sleep(100);
+      check(!document.querySelector(".task-summary-tray"), "A separate progress float remains");
       check(
         useTaskSummaries.getState().jobs.find((job) => job.id === id),
         "Background lost summary state",
       );
       check((await qa.all()).length === 0, "Generating created a task before review");
+      useHub.getState().update({ page: "workbench", activeSession: sourceId });
+      await qa.until(
+        () => inlineDraft()?.textContent?.includes("生成中"),
+        "integrated generating status",
+      );
+      check(
+        inlineDraft()!.textContent?.includes("跟进为任务"),
+        "Generation replaced the create action",
+      );
       await qa.capture("summary-background");
       return { id, sourceId, background: true, taskCount: 0 };
     },
@@ -107,13 +118,10 @@ export function taskSummaryChecks(qa: QA) {
         () => useTaskSummaries.getState().jobs.some((job) => job.phase === "ready"),
         "summary completed in background",
       );
-      check(
-        document.querySelector(".task-summary-tray")?.textContent?.includes("审查并创建"),
-        "Ready summary has no review reminder",
-      );
+      check(inlineDraft()?.textContent?.includes("待审查"), "Ready summary has no review reminder");
       check((await qa.all()).length === 0, "Ready summary auto-created a task");
       await qa.capture("summary-ready");
-      await qa.click("审查并创建");
+      await qa.click(inlineDraft()!.textContent!.trim());
       check(current().sessionId === sourceId, "Review switched source when active page changed");
       await qa.fill("任务名称", "审查后创建的独立事项");
       await qa.fill("任务说明", "补齐登录错误提示并检查键盘操作，保留原有成果。");
@@ -123,7 +131,7 @@ export function taskSummaryChecks(qa: QA) {
       check(option.checked, "Whole-conversation draft default should follow original chat");
       option.click();
       await qa.click("稍后审查");
-      await qa.click("审查并创建");
+      await qa.click(inlineDraft()!.textContent!.trim());
       check(field("任务名称").value === "审查后创建的独立事项", "Hiding dialog lost review edits");
       check(
         !document.querySelector<HTMLInputElement>(".session-task-option input")!.checked,
@@ -331,13 +339,14 @@ export function taskSummaryChecks(qa: QA) {
         () => innerWidth === width && document.documentElement.dataset.theme === theme,
         "summary theme and viewport",
       );
-      const tray = document.querySelector(".task-summary-tray")!.getBoundingClientRect();
+      const tray = document.querySelector(".execution-float")!.getBoundingClientRect();
       check(
         tray.left >= 0 && tray.right <= innerWidth && tray.bottom <= innerHeight,
-        "Summary tray overflows viewport",
+        "Integrated overview overflows viewport",
       );
-      await qa.capture(`summary-tray-${theme}-${width}`);
-      await qa.click("审查并创建");
+      await qa.capture(`summary-inline-${theme}-${width}`);
+      check(!document.querySelector(".task-summary-tray"), "Detached summary float returned");
+      await qa.click(inlineDraft()!.textContent!.trim());
       const buttons = [
         ...document.querySelectorAll(".session-task-form .modal-actions button"),
       ].map((button) => button.getBoundingClientRect());
@@ -361,7 +370,7 @@ export function taskSummaryChecks(qa: QA) {
         width,
         height,
         footerVisible: true,
-        trayVisible: true,
+        integratedOverviewVisible: true,
         runningJobs: useTaskSummaries.getState().jobs.filter(summaryRunning).length,
         reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
         animations,
@@ -396,27 +405,29 @@ export function taskSummaryChecks(qa: QA) {
       );
       await qa.capture("summary-reduced-motion");
       await qa.click("后台继续");
-      await qa.click("收起任务草稿");
       check(
-        document.querySelector<HTMLElement>(".task-summary-tray-list")!.hidden,
-        "Summary tray did not collapse",
+        inlineDraft() &&
+          getComputedStyle(inlineDraft()!.querySelector(".spin")!).animationName === "none",
+        "Inline generating spinner ignored reduced motion",
       );
+      useHub.getState().update({ activityFloatEnabled: false });
       await qa.until(
         () => useTaskSummaries.getState().jobs.find((job) => job.id === id)?.phase === "ready",
-        "collapsed summary completed",
+        "hidden overview summary completed",
       );
+      useHub.getState().update({ activityFloatEnabled: true });
       await qa.until(
-        () => !document.querySelector<HTMLElement>(".task-summary-tray-list")!.hidden,
-        "completion expands review reminder",
+        () => inlineDraft()?.textContent?.includes("待审查"),
+        "completion updates the original overview entry",
       );
-      await qa.capture("summary-reminder-expanded");
+      await qa.capture("summary-reminder-inline");
       await dismissTaskSummary(id);
       useTheme.getState().set({ motion: "system" });
       return {
         reducedMotion: true,
         checkboxAligned: true,
-        collapsedDuringGeneration: true,
-        expandedWhenReady: true,
+        overviewHiddenDuringGeneration: true,
+        reviewStatusRestoredInOriginalEntry: true,
         liveRegionExcludesTimer: true,
         errors: qa.errors,
       };

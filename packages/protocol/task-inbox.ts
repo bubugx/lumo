@@ -31,12 +31,13 @@ export type TaskWorkspace = {
   /** User-selected directories are retained and never removed by task cleanup. */
   custom?: boolean;
   source: string;
-  kind: "directory" | "worktree";
+  kind: "directory" | "worktree" | "project";
   status: "ready" | "released" | "cleanup-error" | "releasing" | "restoring";
   baseCommit?: string;
   retainedCommit?: string;
   outputRoot: string;
   error?: string;
+  additional?: TaskWorkspace[];
 };
 export type TaskManagement = {
   archivedAt?: number;
@@ -124,7 +125,11 @@ export type TaskInboxDraft = {
   mentionIds?: string[];
   attachments?: (Omit<Attachment, "preview"> & { preview?: string })[];
   workspaceId: string;
-  /** Absolute execution path on the execution computer; empty uses an isolated workspace. */
+  /** Selected projects, ordered with the primary execution project first. */
+  workspaceIds?: string[];
+  /** Projects run in place by default; worktree isolation is explicitly selected. */
+  workspaceMode?: "project" | "worktree";
+  /** Optional override on the execution computer. */
   workspacePath?: string;
   agentId: string;
   profileId: string;
@@ -133,6 +138,9 @@ export type TaskInboxDraft = {
   permissionMode: PermissionMode;
   parameters: Record<string, string>;
 };
+export function taskInboxWorkspaceIds(draft: Pick<TaskInboxDraft, "workspaceId" | "workspaceIds">) {
+  return [...new Set([draft.workspaceId, ...(draft.workspaceIds || [])].filter(Boolean))];
+}
 /** The editable Markdown retains reference IDs; readers see their selected labels. */
 export function taskInboxNoteText(note: string) {
   return note.replace(/\[@ [^\]]+\]/g, (token) => {

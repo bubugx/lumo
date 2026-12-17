@@ -1,7 +1,12 @@
 import { useId, useState } from "react";
 import { Button, Input, Textarea, message } from "@lumo/ui";
 import { FolderOpen } from "lucide-react";
-import type { TaskInboxDraft, TaskInboxItem } from "@lumo/protocol/task-inbox";
+import {
+  taskInboxWorkspaceIds,
+  type TaskInboxDraft,
+  type TaskInboxItem,
+} from "@lumo/protocol/task-inbox";
+import { TaskProjectPicker } from "./TaskProjectPicker";
 import { useHub } from "../lib/store";
 import { Select } from "./Select";
 import { ModelPicker } from "./ModelPicker";
@@ -30,12 +35,14 @@ export function TaskInboxFields({
   const hub = useHub();
   const workspaceHintId = useId();
   const [choosingDirectory, setChoosingDirectory] = useState(false);
+  const [choosingProject, setChoosingProject] = useState(false);
   const remote = useComputerConnection(computerId || "")?.snapshot;
   const workspaces = computerId
     ? (remote?.workspaces || []).map((workspace) => ({
         ...workspace,
         id: computerObjectId(computerId, workspace.id),
         hidden: false,
+        path: "",
       }))
     : hub.workspaces;
   const agents = computerId
@@ -74,17 +81,40 @@ export function TaskInboxFields({
       <div className="inbox-field-grid">
         <div className="inbox-field">
           <span>执行项目{item?.projectRequired && <small>必选</small>}</span>
-          <Select
-            label="执行项目"
-            value={draft.workspaceId}
-            onValueChange={(value) => onChange("workspaceId", value)}
+          <TaskProjectPicker
+            value={taskInboxWorkspaceIds(draft)}
+            workspaces={workspaces}
             disabled={disabled}
-            options={[
-              { value: "", label: item?.projectRequired ? "请选择项目" : "独立任务" },
-              ...workspaces
-                .filter((workspace) => !workspace.hidden)
-                .map((workspace) => ({ value: workspace.id, label: workspace.name })),
-            ]}
+            choosing={choosingProject || choosingDirectory}
+            onChange={(ids) => {
+              onChange("workspaceId", ids[0] || "");
+              onChange("workspaceIds", ids);
+              if (!ids.length) onChange("workspaceMode", undefined);
+              const previous = workspaces.find((workspace) => workspace.id === draft.workspaceId);
+              if (ids[0] !== draft.workspaceId && draft.workspacePath === previous?.path)
+                onChange("workspacePath", "");
+            }}
+            onBrowse={
+              !computerId && desktop
+                ? async () => {
+                    setChoosingProject(true);
+                    try {
+                      const workspace = await hub.addWorkspace("directory");
+                      if (!workspace) return;
+                      const ids = [
+                        workspace.id,
+                        ...taskInboxWorkspaceIds(draft).filter((id) => id !== workspace.id),
+                      ];
+                      onChange("workspaceId", ids[0]);
+                      onChange("workspaceIds", ids);
+                      onChange("workspacePath", "");
+                      onChange("workspaceMode", undefined);
+                    } finally {
+                      setChoosingProject(false);
+                    }
+                  }
+                : undefined
+            }
           />
           {item?.projectRequired && !draft.workspaceId && (
             <small className="inbox-field-hint">请选择执行项目后确认任务。</small>
@@ -107,49 +137,78 @@ export function TaskInboxFields({
           />
         </div>
       </div>
-      <div className="inbox-field">
-        <span>运行工作目录</span>
-        <div className="inbox-workspace-input">
-          <Input
-            aria-label="运行工作目录"
-            aria-describedby={workspaceHintId}
-            value={draft.workspacePath || ""}
-            maxLength={16000}
-            placeholder="留空，由 Lumo 自动创建独立工作区"
-            disabled={disabled || choosingDirectory}
-            onChange={(event) => onChange("workspacePath", event.target.value)}
-          />
-          {!computerId && desktop && (
-            <Button
-              type="button"
-              className="secondary"
-              aria-label="选择运行工作目录"
-              disabled={disabled || choosingDirectory}
-              loading={choosingDirectory}
-              onClick={async () => {
-                setChoosingDirectory(true);
-                try {
-                  const path = await chooseDirectory("选择任务运行工作目录");
-                  if (path) onChange("workspacePath", path);
-                } catch (reason) {
-                  message(errorText(reason), "error");
-                } finally {
-                  setChoosingDirectory(false);
-                }
-              }}
-            >
-              <FolderOpen size={15} />
-              选择文件夹
-            </Button>
-          )}
+      <details className="inbox-execution-settings inbox-workspace-settings">
+        <summary>
+          高级选项
+          <span>
+            {draft.workspaceMode === "worktree"
+              ? "独立 worktree"
+              : draft.workspacePath
+                ? "指定目录"
+                : "默认目录"}
+          </span>
+        </summary>
+        {draft.workspaceId && (
+          <div className="inbox-field">
+            <span>执行位置</span>
+            <Select
+              label="执行位置"
+              value={draft.workspaceMode || "project"}
+              disabled={disabled}
+              options={[
+                { value: "project", label: "在项目目录执行" },
+                { value: "worktree", label: "创建独立 worktree" },
+              ]}
+              onValueChange={(value) => onChange("workspaceMode", value as "project" | "worktree")}
+            />
+          </div>
+        )}
+        <div className="inbox-field">
+          <span>运行工作目录</span>
+          <div className="inbox-workspace-input">
+            <Input
+              aria-label="运行工作目录"
+              aria-describedby={workspaceHintId}
+              value={draft.workspacePath || ""}
+              maxLength={16000}
+              placeholder={draft.workspaceId ? "留空，使用项目目录" : "留空，自动创建任务目录"}
+              disabled={disabled || choosingDirectory || choosingProject}
+              onChange={(event) => onChange("workspacePath", event.target.value)}
+            />
+            {!computerId && desktop && (
+              <Button
+                type="button"
+                className="secondary"
+                aria-label="选择运行工作目录"
+                disabled={disabled || choosingDirectory || choosingProject}
+                loading={choosingDirectory}
+                onClick={async () => {
+                  setChoosingDirectory(true);
+                  try {
+                    const path = await chooseDirectory("选择任务运行工作目录");
+                    if (path) onChange("workspacePath", path);
+                  } catch (reason) {
+                    message(errorText(reason), "error");
+                  } finally {
+                    setChoosingDirectory(false);
+                  }
+                }}
+              >
+                <FolderOpen size={15} />
+                选择文件夹
+              </Button>
+            )}
+          </div>
+          <p className="inbox-field-hint" id={workspaceHintId}>
+            {draft.workspaceMode === "worktree"
+              ? "从已提交的 Git 版本创建独立 worktree。"
+              : draft.workspaceId
+                ? "默认直接在所选项目目录执行。"
+                : "未选择项目时自动创建任务目录。"}
+            {computerId && " 请填写执行电脑上的绝对路径。"}
+          </p>
         </div>
-        <p className="inbox-field-hint" id={workspaceHintId}>
-          {draft.workspacePath?.trim()
-            ? "直接在指定目录运行；目录不存在时创建。已有项目目录须属于所选项目，空目录会建立项目 worktree。该目录由你管理，清理或删除任务都会保留。"
-            : "项目任务从已提交的 Git 版本创建独立 worktree，独立任务创建专用文件夹。重试与返工复用原目录。"}
-          {computerId && " 请填写执行电脑上的绝对路径。"}
-        </p>
-      </div>
+      </details>
       {computerId ? (
         <ComputerModelPicker
           deviceId={computerId}

@@ -450,6 +450,8 @@ test("remote task editing retains source references and attachment paths when ro
     note: "补充说明",
     agentId: "codex",
     workspaceId: "source-project",
+    workspaceIds: ["source-project", "second-project"],
+    workspaceMode: "worktree",
     profileId: "",
     permissionMode: "ask",
     parameters: {},
@@ -466,6 +468,10 @@ test("remote task editing retains source references and attachment paths when ro
     ],
   } as any;
   const item = mapComputerTask("B", source);
+  expect(item.workspaceIds).toEqual([
+    computerObjectId("B", "source-project"),
+    computerObjectId("B", "second-project"),
+  ]);
   mock.request.mockImplementation(async (_id, method) =>
     method === "task_inbox_list"
       ? { items: [source], total: 1, counts: { pending: 1, started: 0, dismissed: 0 } }
@@ -479,6 +485,8 @@ test("remote task editing retains source references and attachment paths when ro
     agentId: "codex",
     mentionIds: source.mentionIds,
     attachments: source.attachments,
+    workspaceIds: source.workspaceIds,
+    workspaceMode: "worktree",
   });
   expect(mock.call).not.toHaveBeenCalledWith("import_attachment", expect.anything());
 });

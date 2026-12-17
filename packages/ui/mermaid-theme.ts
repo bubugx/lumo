@@ -4,6 +4,7 @@ import type { MermaidConfig } from "mermaid";
 export const mermaidTheme: MermaidConfig = {
   startOnLoad: false,
   securityLevel: "strict",
+  htmlLabels: false,
   theme: "base",
   suppressErrorRendering: true,
   fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
@@ -16,7 +17,7 @@ export const mermaidTheme: MermaidConfig = {
     secondaryColor: "#f1f1f1",
     tertiaryColor: "#fafafa",
   },
-  flowchart: { htmlLabels: false, curve: "basis", padding: 14, nodeSpacing: 28, rankSpacing: 36 },
+  flowchart: { curve: "basis", padding: 14, nodeSpacing: 28, rankSpacing: 36 },
   themeCSS: `
     .node rect, .node circle, .node ellipse, .node polygon, .node path {
       fill: var(--soft, #fafafa); stroke: var(--border, #e8e8e8); stroke-width: 1px;

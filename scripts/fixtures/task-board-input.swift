@@ -19,15 +19,20 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "--window",
     exit(0)
 }
 
-if CommandLine.arguments.count == 3, ["--key-enter", "--key-escape", "--key-tab"].contains(CommandLine.arguments[2]),
+if CommandLine.arguments.count == 3, ["--key-enter", "--key-escape", "--key-tab", "--cancel-picker"].contains(CommandLine.arguments[2]),
    let pid = Int32(CommandLine.arguments[1]),
    let app = NSRunningApplication(processIdentifier: pid) {
     app.activate(options: [])
     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
-    let key: CGKeyCode = CommandLine.arguments[2] == "--key-escape" ? 53 : CommandLine.arguments[2] == "--key-tab" ? 48 : 36
-    CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true)!.postToPid(pid)
-    Thread.sleep(forTimeInterval: 0.1)
-    CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)!.postToPid(pid)
+    let cancelPicker = CommandLine.arguments[2] == "--cancel-picker"
+    let key: CGKeyCode = cancelPicker || CommandLine.arguments[2] == "--key-escape" ? 53 : CommandLine.arguments[2] == "--key-tab" ? 48 : 36
+    for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)!
+        // NSOpenPanel receives keyboard input through its native modal loop.
+        if cancelPicker { event.post(tap: .cghidEventTap) }
+        else { event.postToPid(pid) }
+        Thread.sleep(forTimeInterval: 0.1)
+    }
     exit(0)
 }
 

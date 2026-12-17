@@ -41,6 +41,9 @@ pub struct RunRequest {
     pub session_id: String,
     pub agent: Agent,
     pub cwd: String,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub additional_directories: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_file: Option<String>,
     pub prompt: String,

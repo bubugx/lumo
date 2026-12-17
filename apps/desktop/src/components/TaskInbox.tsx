@@ -32,6 +32,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  taskInboxWorkspaceIds,
   taskInboxMissing,
   taskInboxNoteText,
   taskInboxStage,
@@ -74,11 +75,7 @@ import {
   inboxStageName,
   type InboxBoardStage,
 } from "./TaskInboxBoard";
-import {
-  TaskAutomationToolbar,
-  TaskAutomationFields,
-  TaskWorkspaceDetails,
-} from "./TaskAutomation";
+import { TaskAutomationToolbar, TaskAutomationFields } from "./TaskAutomation";
 import { TaskInboxFields } from "./TaskInboxFields";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerAttachmentList } from "@lumo/ui/composer";
@@ -598,7 +595,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         .filter(
           (entry) => entry.executionLinked && entry.sessionId && entry.runId && entry.workspaceId,
         )
-        .map((entry) => entry.workspaceId),
+        .flatMap(taskInboxWorkspaceIds),
     ),
   ];
   const matchesView = (entry: TaskInboxItem, scope: View) =>
@@ -611,7 +608,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     .filter(
       (entry) =>
         matchesView(entry, view) &&
-        (!project || entry.workspaceId === project) &&
+        (!project || taskInboxWorkspaceIds(entry).includes(project)) &&
         (!source || entry.source.kind === source) &&
         (!query ||
           `${entry.title} ${entry.instruction} ${entry.source.name}`
@@ -675,7 +672,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       <header className="inbox-task-detail-header">
         <div className="inbox-detail-topline">
           <span>
-            {projectName(item.workspaceId)} · {inboxStageName(item)}
+            {taskInboxWorkspaceIds(item).map(projectName).join("、") || projectName("")} ·{" "}
+            {inboxStageName(item)}
           </span>
           <div>
             {panel ? (
@@ -822,7 +820,13 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     )}
                     <Button
                       className="primary"
-                      aria-describedby="inbox-execution-hint"
+                      aria-describedby={
+                        importingResources ||
+                        executionUnavailable ||
+                        taskInboxMissing({ ...item, ...draft })
+                          ? "inbox-execution-hint"
+                          : undefined
+                      }
                       disabled={
                         !!busy ||
                         importingResources ||
@@ -835,14 +839,15 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                       {taskInboxStage(item) === "clarify" ? "确认并执行" : "开始执行"}
                     </Button>
                   </div>
-                  <p className="inbox-muted" id="inbox-execution-hint" role="status">
-                    {(importingResources && "正在添加附件，请完成后保存或执行。") ||
-                      taskInboxMissing({ ...item, ...draft }) ||
-                      executionUnavailable ||
-                      (taskInboxStage(item) === "clarify"
-                        ? "确认待执行仅调整状态；确认并执行会保存当前内容并启动 Agent。"
-                        : "开始执行会保存当前内容并启动 Agent。")}
-                  </p>
+                  {(importingResources ||
+                    taskInboxMissing({ ...item, ...draft }) ||
+                    executionUnavailable) && (
+                    <p className="inbox-muted" id="inbox-execution-hint" role="status">
+                      {(importingResources && "正在添加附件，请完成后保存或执行。") ||
+                        taskInboxMissing({ ...item, ...draft }) ||
+                        executionUnavailable}
+                    </p>
+                  )}
                 </footer>
               </>
             ) : (
@@ -872,7 +877,9 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 )}
                 <div className="inbox-task-facts">
                   <span>项目</span>
-                  <span>{projectName(item.workspaceId)}</span>
+                  <span>
+                    {taskInboxWorkspaceIds(item).map(projectName).join("、") || projectName("")}
+                  </span>
                   <span>执行器</span>
                   <span>{agentName(item.agentId)}</span>
                   <span>当前状态</span>
@@ -897,7 +904,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 )}
               </>
             )}
-            <TaskWorkspaceDetails item={item} />
             {!item.management?.archivedAt && (
               <>
                 {!editable && (
@@ -1228,7 +1234,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 {projects.map((id) => {
                   const entries = items.filter(
                     (entry) =>
-                      entry.workspaceId === id &&
+                      taskInboxWorkspaceIds(entry).includes(id) &&
                       entry.executionLinked &&
                       entry.sessionId &&
                       entry.runId,
@@ -1373,7 +1379,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     { value: "", label: "全部项目" },
                     ...hub.workspaces
                       .filter((workspace) =>
-                        items.some((entry) => entry.workspaceId === workspace.id),
+                        items.some((entry) => taskInboxWorkspaceIds(entry).includes(workspace.id)),
                       )
                       .map((workspace) => ({ value: workspace.id, label: workspace.name })),
                   ]}

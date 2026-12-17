@@ -7,6 +7,7 @@ import type {
   SendOptions,
   Message,
   Role,
+  Workspace,
 } from "./types";
 import type { AgentCommand } from "./commands";
 import type { WorkflowAnswer, WorkflowQuestion } from "./workflows";
@@ -31,7 +32,10 @@ export interface Hub extends Snapshot {
   init: () => Promise<void>;
   update: (data: Partial<Hub>) => void;
   notify: (text: string) => void;
-  addWorkspace: (kind?: "directory" | "file", associate?: boolean) => Promise<void>;
+  addWorkspace: (
+    kind?: "directory" | "file",
+    associate?: boolean,
+  ) => Promise<Workspace | undefined>;
   newSession: (
     mode?: "single" | "team",
     workspaceId?: string,

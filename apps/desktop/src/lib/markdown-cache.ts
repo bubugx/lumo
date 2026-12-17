@@ -1,4 +1,5 @@
 import type { Root } from "hast";
+import { parseMarkdown } from "./markdown-parser";
 
 type Parsed = { text: string; tree: Root };
 type Entry = {
@@ -34,6 +35,23 @@ export class MarkdownCache {
     private maxEntries = 128,
   ) {}
   read = (text: string) => this.entries.get(text)?.tree;
+  parse(text: string): Parsed | undefined {
+    let entry = this.entries.get(text);
+    if (!entry) {
+      entry = { id: ++this.sequence, text, bytes: text.length * 2, listeners: new Set() };
+      this.entries.set(text, entry);
+    }
+    if (!entry.parsed && !entry.failed) {
+      try {
+        entry.tree = parseMarkdown(text);
+        entry.parsed = { text, tree: entry.tree };
+        entry.bytes += JSON.stringify(entry.tree).length * 2;
+      } catch {
+        entry.failed = true;
+      }
+    }
+    return entry.parsed;
+  }
   readLatest = (text: string): Parsed | undefined => {
     if (this.unavailable || this.entries.get(text)?.failed) return undefined;
     const exact = this.entries.get(text)?.parsed;

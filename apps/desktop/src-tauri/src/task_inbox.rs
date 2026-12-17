@@ -5,6 +5,7 @@ mod dispatch;
 mod cleanup;
 pub(crate) mod automation;
 mod workspace;
+mod projects;
 mod roles;
 pub(crate) mod connections;
 pub(crate) mod summary;
@@ -32,6 +33,10 @@ pub struct Draft {
     pub attachments: Vec<crate::types::Attachment>,
     #[serde(default)]
     pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_mode: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub workspace_path: String,
     #[serde(default)]
@@ -170,12 +175,22 @@ pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
       state TEXT NOT NULL,revision INTEGER NOT NULL,document TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,
       UNIQUE(source_id,idempotency_key));
       CREATE INDEX IF NOT EXISTS task_inbox_state ON task_inbox(state,created_at DESC);
+      CREATE INDEX IF NOT EXISTS task_inbox_order ON task_inbox(COALESCE(json_extract(document,'$.order'),-created_at),id);
+      CREATE INDEX IF NOT EXISTS task_inbox_state_order ON task_inbox(state,COALESCE(json_extract(document,'$.order'),-created_at),id);
+      CREATE INDEX IF NOT EXISTS task_inbox_column ON task_inbox(json_extract(document,'$.automation.columnId'));
       CREATE INDEX IF NOT EXISTS task_inbox_session ON task_inbox(json_extract(document,'$.sessionId'));").map_err(error)
       .and_then(|_| board::schema(store))
       .and_then(|_| automation::schema(store))
 }
 fn validate(draft: &Draft) -> Result<(), String> {
     workspace::validate_path(&draft.workspace_path)?;
+    if draft.workspace_ids.len() > 12 || draft.workspace_mode.as_ref().is_some_and(|mode| !["project", "worktree"].contains(&mode.as_str())) {
+        return Err("最多选择 12 个执行项目，请核对执行位置设置".into());
+    }
+    if !draft.workspace_ids.is_empty() && (draft.workspace_id.is_empty() || draft.workspace_ids[0] != draft.workspace_id) {
+        return Err("请先选择主项目".into());
+    }
+    for id in &draft.workspace_ids { host_store::valid_id(id)?; }
     if let Some(policy) = &draft.automation { automation::validate_policy(policy)?; }
     if draft.title.trim().is_empty()
         || draft.title.chars().count() > 160
@@ -392,7 +407,12 @@ pub(crate) fn list(
     let total = state
         .map(|s| *counts.get(s).unwrap_or(&0))
         .unwrap_or_else(|| counts.values().sum());
-    let mut q=db.prepare("SELECT id FROM task_inbox WHERE (?1 IS NULL OR state=?1) ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id LIMIT ?2 OFFSET ?3").map_err(error)?;
+    let sql = if state.is_some() {
+        "SELECT id FROM task_inbox WHERE state=?1 ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id LIMIT ?2 OFFSET ?3"
+    } else {
+        "SELECT id FROM task_inbox ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id LIMIT ?2 OFFSET ?3"
+    };
+    let mut q = db.prepare(sql).map_err(error)?;
     let ids = q
         .query_map(params![state, limit as i64, offset as i64], |r| {
             r.get::<_, String>(0)
@@ -534,6 +554,8 @@ pub(crate) async fn propose_from_run(
             mention_ids: vec![],
             attachments: vec![],
             workspace_id: session["workspaceId"].as_str().unwrap_or("").into(),
+            workspace_ids: session["workspaceIds"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(String::from)).collect(),
+            workspace_mode: None,
             workspace_path: String::new(),
             agent_id: session["agentId"].as_str().unwrap_or("").into(),
             profile_id: session["profileId"].as_str().unwrap_or("").into(),

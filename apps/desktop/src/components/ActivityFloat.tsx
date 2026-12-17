@@ -11,6 +11,7 @@ import { openLiveTerminal, openSources, useTerminals, watchTerminals } from "../
 import { Menu } from "./Select";
 import { executionStarted, sessionBusy } from "../lib/sessions";
 import { executionFloatVisible, useExecutionFloat } from "../lib/execution-float-state";
+import { useTaskSummaries } from "../lib/task-summaries";
 
 function createArtifact(kind: string) {
   const hub = useHub.getState();
@@ -46,6 +47,7 @@ export function ActivityFloat() {
   const session = useHub((s) => s.sessions.find((t) => t.id === s.activeSession));
   const enabled = useHub((s) => s.activityFloatEnabled !== false);
   const page = useHub((s) => s.page);
+  const hasDraft = useTaskSummaries((s) => s.jobs.some((job) => job.sessionId === session?.id));
   const floatState = useExecutionFloat();
   const terminals = useTerminals((s) => s.items);
   const terminalError = useTerminals((s) => s.error);
@@ -118,7 +120,9 @@ export function ActivityFloat() {
     return () => useExecutionFloat.getState().reset();
   }, [session?.id, page]);
   const visible =
-    page === "workbench" && executionStarted(session) && executionFloatVisible(floatState, enabled);
+    page === "workbench" &&
+    (executionStarted(session) || hasDraft) &&
+    executionFloatVisible(floatState, enabled);
   useEffect(() => {
     const element = ref.current;
     let frame = 0;

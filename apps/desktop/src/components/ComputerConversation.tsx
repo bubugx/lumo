@@ -17,6 +17,7 @@ import type { MobileSession, RemoteComposerCatalog } from "@lumo/protocol/remote
 import { devices } from "../lib/devices";
 import { errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
+import { useConversationScroll } from "../lib/use-conversation-scroll";
 import type { Message, PermissionMode } from "../lib/types";
 import type { MentionCandidate } from "../lib/mention-suggestions";
 import { computerObjectId } from "../lib/computer-identity";
@@ -121,8 +122,7 @@ export function ComputerConversation({
   const [loading, setLoading] = useState(!!target.sessionId);
   const [queueEdit, setQueueEdit] = useState<{ id: string; revision: number; text: string }>();
   const operating = useRef(false);
-  const scroll = useRef<HTMLDivElement>(null);
-  const atBottom = useRef(true);
+  const { scroll, content } = useConversationScroll(computerObjectId(deviceId, target.sessionId));
   const capturedTarget = useRef(target);
   capturedTarget.current = target;
   const { files, setFiles, importing, addFiles, pickFiles, fileInput } = useComposerFiles(
@@ -199,9 +199,6 @@ export function ComputerConversation({
     agentId,
     workspaceId,
   ]);
-  useEffect(() => {
-    if (atBottom.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [session?.messages, session?.pendingApprovals, loading]);
   useEffect(() => {
     const toggle = () => setShowFiles((value) => !value);
     if (!embedded) window.addEventListener("lumo:computer-tools", toggle);
@@ -308,7 +305,10 @@ export function ComputerConversation({
         await update();
       }
     });
-  const messages = knownComputer ? session?.messages || [] : [];
+  const messages =
+    knownComputer && !(loading && session?.messageView === "preview")
+      ? session?.messages || []
+      : [];
   const approvals = new Map(
     (session?.pendingApprovals || []).map((item) => [item.messageId, item.approval]),
   );
@@ -574,27 +574,21 @@ export function ComputerConversation({
               </Button>
             </div>
           )}
-          <div
-            className="conversation-scroll"
-            ref={scroll}
-            onScroll={() => {
-              const node = scroll.current;
-              if (node)
-                atBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
-            }}
-          >
-            <div className="conversation-content">
+          <div className="conversation-scroll" ref={scroll}>
+            <div className="conversation-content" ref={content}>
               <div className="messages">
-                {session && (session.messageTotal || messages.length) > messages.length && (
-                  <Button
-                    className="plain"
-                    disabled={!online || historyLoading}
-                    loading={historyLoading}
-                    onClick={() => void loadHistory()}
-                  >
-                    加载更早的消息
-                  </Button>
-                )}
+                {session &&
+                  !!messages.length &&
+                  (session.messageTotal || messages.length) > messages.length && (
+                    <Button
+                      className="plain"
+                      disabled={!online || historyLoading}
+                      loading={historyLoading}
+                      onClick={() => void loadHistory()}
+                    >
+                      加载更早的消息
+                    </Button>
+                  )}
                 {loading && (
                   <p role="status" className="inbox-muted">
                     正在读取 {name} 的原会话…
@@ -625,7 +619,11 @@ export function ComputerConversation({
                   </Empty>
                 )}
                 {messages.map((message) => (
-                  <article className={`message ${message.role}`} key={message.id}>
+                  <article
+                    className={`message ${message.role}`}
+                    id={`message-${computerObjectId(deviceId, message.id)}`}
+                    key={message.id}
+                  >
                     <div className="message-avatar">
                       <Avatar
                         name={message.role === "user" ? "你" : message.name || "执行助手"}

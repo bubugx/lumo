@@ -38,6 +38,7 @@ impl PreparedSave {
         // fstat the owned file after rename: rename can update ctime. A later
         // atomic writer has a different inode, so remember still rejects it.
         if let Ok(metadata) = self.written.metadata() {
+            crate::host_snapshot::remember_saved(&self.path, &metadata, value);
             crate::plugin_authorization::remember(&self.path, &metadata, value);
         }
         Ok(())

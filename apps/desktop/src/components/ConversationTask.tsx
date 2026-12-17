@@ -1,16 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Checkbox, Input, Textarea, message } from "@lumo/ui";
-import {
-  PanelRightOpen,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  CircleAlert,
-  ListTodo,
-  LoaderCircle,
-  Plus,
-  X,
-} from "lucide-react";
+import { PanelRightOpen, Check, CircleAlert, ListTodo, LoaderCircle, Plus } from "lucide-react";
 import { taskInboxStatus } from "@lumo/protocol/task-inbox";
 import { desktop, errorText } from "../lib/bridge";
 import { inboxDraft, requestSessionTask, taskInbox, useTaskInbox } from "../lib/task-inbox";
@@ -30,14 +20,46 @@ import {
   summaryPhases,
   summaryRunning,
   useTaskSummaries,
+  type TaskSummaryEntry,
 } from "../lib/task-summaries";
+
+function TaskDraftStatus({ job }: { job: TaskSummaryEntry }) {
+  const running = summaryRunning(job);
+  const Icon = running ? LoaderCircle : job.phase === "ready" ? Check : CircleAlert;
+  return (
+    <small
+      className="conversation-task-draft-status"
+      data-phase={job.phase}
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      title={summaryPhases[job.phase]}
+    >
+      <Icon size={12} className={running ? "spin" : undefined} aria-hidden="true" />
+      <span key={job.phase} className="conversation-task-draft-label">
+        {running
+          ? "生成中"
+          : job.phase === "ready"
+            ? "待审查"
+            : job.phase === "error"
+              ? "生成失败"
+              : "已停止"}
+      </span>
+    </small>
+  );
+}
 
 export function ConversationTask({ session }: { session: Session }) {
   const item = useTaskInbox((s) => s.page.items.find((i) => i.sessionId === session.id));
+  const jobs = useTaskSummaries((s) => s.jobs);
+  const drafts = jobs.filter((job) => job.sessionId === session.id);
+  const primaryDraft = item ? undefined : drafts.find((job) => !job.messageId);
+  const otherDrafts = drafts.filter((job) => job !== primaryDraft);
   return (
     <div className="conversation-task-link">
       <Button
         className="plain"
+        title={primaryDraft ? `${summaryPhases[primaryDraft.phase]}，点击查看` : undefined}
         onClick={(event) =>
           item
             ? openConversationTask(session.id, item)
@@ -46,11 +68,34 @@ export function ConversationTask({ session }: { session: Session }) {
       >
         <ListTodo size={14} aria-hidden="true" />
         <span>{item ? item.title : "跟进为任务"}</span>
-        {item && <small>{taskInboxStatus(item)}</small>}
+        {primaryDraft ? (
+          <TaskDraftStatus job={primaryDraft} />
+        ) : (
+          item && <small>{taskInboxStatus(item)}</small>
+        )}
         <span className="conversation-task-action" aria-hidden="true">
           {item ? <PanelRightOpen size={15} /> : <Plus size={15} />}
         </span>
       </Button>
+      {otherDrafts.map((job, index) => (
+        <Button
+          key={job.id}
+          className="plain"
+          title={`${job.sourceName}${job.messageId ? " · 所选消息" : ""}：${summaryPhases[job.phase]}`}
+          onClick={(event) => requestSessionTask(session.id, job.messageId, event.currentTarget)}
+        >
+          <ListTodo size={14} aria-hidden="true" />
+          <span>
+            {job.messageId
+              ? `消息任务${otherDrafts.length > 1 ? ` ${index + 1}` : ""}`
+              : "任务草稿"}
+          </span>
+          <TaskDraftStatus job={job} />
+          <span className="conversation-task-action" aria-hidden="true">
+            <PanelRightOpen size={15} />
+          </span>
+        </Button>
+      ))}
     </div>
   );
 }
@@ -64,11 +109,6 @@ export function SessionTaskDialog() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now());
-  const [collapsed, setCollapsed] = useState(false);
-  const readyIds = jobs
-    .filter((entry) => entry.phase === "ready")
-    .map((entry) => entry.id)
-    .join(",");
   const pending = useRef(false);
   const returnFocus = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -81,6 +121,15 @@ export function SessionTaskDialog() {
         .getState()
         .sessions.find((session) => session.id === detail?.sessionId && !session.archivedAt);
       if (!session) return;
+      returnFocus.current = detail.returnFocus || (document.activeElement as HTMLElement | null);
+      setError("");
+      const draft = useTaskSummaries
+        .getState()
+        .jobs.find((job) => job.sessionId === session.id && job.messageId === detail.messageId);
+      if (draft) {
+        selectTaskSummary(draft.id);
+        return;
+      }
       const existing = useTaskInbox
         .getState()
         .page.items.find((item) => item.sessionId === session.id);
@@ -88,8 +137,6 @@ export function SessionTaskDialog() {
         openConversationTask(session.id, existing);
         return;
       }
-      returnFocus.current = detail.returnFocus || (document.activeElement as HTMLElement | null);
-      setError("");
       startTaskSummary(session, detail.messageId);
     };
     window.addEventListener("lumo:session-task", open);
@@ -117,7 +164,6 @@ export function SessionTaskDialog() {
     };
   }, []);
   useEffect(() => setError(""), [selectedId]);
-  useEffect(() => setCollapsed(false), [readyIds]);
   const hide = () => {
     if (!pending.current) selectTaskSummary(undefined);
   };
@@ -130,80 +176,8 @@ export function SessionTaskDialog() {
   };
   const generating = !!job && summaryRunning(job);
   const ready = !!job && (job.phase === "ready" || job.manual);
-  const background = jobs.filter((entry) => entry.id !== selectedId);
   return (
     <>
-      {!!background.length && (
-        <aside className="task-summary-tray" aria-label="任务草稿进度">
-          <header>
-            <ListTodo size={15} aria-hidden="true" />
-            <strong>任务草稿</strong>
-            <span>{background.length}</span>
-            <Button
-              className="plain icon-button"
-              aria-label={collapsed ? "展开任务草稿" : "收起任务草稿"}
-              aria-expanded={!collapsed}
-              aria-controls="task-summary-background-list"
-              onClick={() => setCollapsed((value) => !value)}
-            >
-              {collapsed ? (
-                <ChevronDown size={15} aria-hidden="true" />
-              ) : (
-                <ChevronUp size={15} aria-hidden="true" />
-              )}
-            </Button>
-          </header>
-          <div
-            id="task-summary-background-list"
-            className="task-summary-tray-list"
-            hidden={collapsed}
-          >
-            {background.map((entry) => (
-              <article key={entry.id} className={`task-summary-card is-${entry.phase}`}>
-                <div className="task-summary-card-heading">
-                  {summaryRunning(entry) ? (
-                    <LoaderCircle size={16} className="spin" aria-hidden="true" />
-                  ) : entry.phase === "ready" ? (
-                    <Check size={16} aria-hidden="true" />
-                  ) : (
-                    <CircleAlert size={16} aria-hidden="true" />
-                  )}
-                  <strong>
-                    {summaryRunning(entry) ? "正在整理任务" : summaryPhases[entry.phase]}
-                  </strong>
-                  <Button
-                    className="plain icon-button"
-                    aria-label={`关闭任务草稿：${entry.sourceName}`}
-                    title={summaryRunning(entry) ? "停止并关闭草稿" : "关闭草稿"}
-                    onClick={() => void action(() => dismissTaskSummary(entry.id))}
-                  >
-                    <X size={14} aria-hidden="true" />
-                  </Button>
-                </div>
-                <p title={entry.sourceName}>{entry.sourceName}</p>
-                <div className="task-summary-card-actions">
-                  <span>
-                    {summaryRunning(entry)
-                      ? `${summaryPhases[entry.phase]} · ${Math.max(0, Math.floor((now - entry.startedAt) / 1000))} 秒`
-                      : entry.phase === "ready"
-                        ? "等待你审查，尚未创建任务"
-                        : "可查看原因并重新生成"}
-                  </span>
-                  <Button
-                    className={entry.phase === "ready" ? "primary" : "secondary"}
-                    onClick={() => {
-                      returnFocus.current = document.activeElement as HTMLElement | null;
-                      selectTaskSummary(entry.id);
-                    }}
-                  >
-                    {entry.phase === "ready" ? "审查并创建" : "查看"}
-                  </Button>
-                </div>
-              </article>
-            ))}
-          </div>
-        </aside>
-      )}
       {job && (
         <Modal
           title="从会话创建任务"

@@ -9,6 +9,8 @@ import "./quick-starts.less";
 import { initDiagnostics } from "./lib/diagnostics";
 import { initializeTheme } from "./lib/theme";
 import { prepareOnboarding } from "./lib/onboarding";
+if (new URLSearchParams(location.search).has("voice"))
+  document.documentElement.classList.add("voice-root");
 if (new URLSearchParams(location.search).has("pet")) {
   document.documentElement.classList.add("pet-root");
 }
@@ -18,6 +20,11 @@ startupPhase("entry");
 const root = createRoot(document.getElementById("root")!);
 async function start() {
   try {
+    if (new URLSearchParams(location.search).has("voice")) {
+      const { VoiceOverlay } = await import("./components/VoiceInput");
+      root.render(<VoiceOverlay />);
+      return;
+    }
     const startMs = performance.now();
     const [module, onboarding] = await Promise.all([
       import("./App").then((module) => {

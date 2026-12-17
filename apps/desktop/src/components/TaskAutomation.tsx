@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Button, Checkbox, ErrorState, Input, Textarea, message } from "@lumo/ui";
-import { Pause, Play, Settings2, X } from "lucide-react";
+import { MoreHorizontal, Pause, Play, X } from "lucide-react";
 import type {
   TaskAutomation,
   TaskAutomationSettings,
@@ -12,12 +12,12 @@ import { computerRequest } from "../lib/computer-workspace";
 import { useComputerTasks } from "../lib/computer-tasks";
 import { computerReference } from "../lib/computer-identity";
 import { useHub } from "../lib/store";
-import { listNotificationChannels, type NotificationChannel } from "../lib/notifications";
 import { saveTaskAutomation, useTaskAutomation, useTaskInbox } from "../lib/task-inbox";
-import { Select } from "./Select";
+import { Menu, Select } from "./Select";
 import { Modal } from "./Modal";
 import { inboxStages } from "./TaskInboxBoard";
 import { DirectoryOpenMenu } from "./ProjectOpenMenu";
+import { ScheduleNotificationPicker } from "./ScheduleNotificationPicker";
 
 export const defaultTaskAutomation = (): TaskAutomation => ({
   enabled: false,
@@ -62,9 +62,11 @@ export function TaskAutomationFields({
         </label>
         <p className="inbox-muted">
           开启执行电脑的自动调度后生效。交付仍需验收，操作权限沿用任务设置。
-          {draft.workspacePath?.trim()
-            ? "复用已有工作目录时，直接使用其中的文件与未提交改动。"
-            : "项目工作区从当前 Git 提交建立；原目录的未提交文件留在原处。"}
+          {draft.workspaceMode === "worktree"
+            ? "独立 worktree 使用已提交的版本，原目录的未提交文件保留在原处。"
+            : draft.workspaceId
+              ? "直接在所选项目目录中执行。"
+              : "未选择项目时使用独立任务目录。"}
         </p>
         <div className="inbox-field-grid">
           <div className="inbox-field">
@@ -172,7 +174,7 @@ export function TaskAutomationToolbar({
   const local = useTaskAutomation((state) => state.settings);
   const [remote, setRemote] = useState<TaskAutomationSettings>();
   const [error, setError] = useState("");
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<"settings" | "create-queue" | "queues">();
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const settings = deviceId ? remote : local;
@@ -234,30 +236,58 @@ export function TaskAutomationToolbar({
         {settings?.enabled ? <Pause size={15} /> : <Play size={15} />}
         <span>{settings?.enabled ? "自动调度中" : "自动调度"}</span>
       </Button>
-      <Button
-        className="inbox-header-button"
-        aria-label="自动调度设置"
-        onClick={() => setOpen(true)}
-      >
-        <Settings2 size={15} />
-        <span>调度设置</span>
-      </Button>
+      <Menu
+        label="更多任务操作"
+        trigger={
+          <Button className="inbox-header-button" aria-label="更多任务操作">
+            <MoreHorizontal size={17} />
+          </Button>
+        }
+        items={[
+          { label: "自动调度设置", onSelect: () => setOpen("settings"), disabled: busy },
+          {
+            label: "创建任务队列",
+            onSelect: () => setOpen("create-queue"),
+            disabled: !settings || busy || settings.columns.length >= 20,
+          },
+          {
+            label: "管理任务队列",
+            onSelect: () => setOpen("queues"),
+            disabled: !settings || busy || !settings.columns.length,
+          },
+        ]}
+      />
       {open &&
         (settings ? (
-          <TaskAutomationSettingsDialog
-            key={deviceId || "local"}
-            value={settings}
-            error={error}
-            busy={busy}
-            deviceId={deviceId}
-            onClose={() => setOpen(false)}
-            onSave={async (value) => {
-              await save(value);
-              setOpen(false);
-            }}
-          />
+          open === "settings" ? (
+            <TaskAutomationSettingsDialog
+              key={deviceId || "local"}
+              value={settings}
+              error={error}
+              busy={busy}
+              deviceId={deviceId}
+              onClose={() => setOpen(undefined)}
+              onSave={async (value) => {
+                await save(value);
+                setOpen(undefined);
+              }}
+            />
+          ) : (
+            <TaskWorkflowDialog
+              key={`${deviceId || "local"}:${open}`}
+              value={settings}
+              creating={open === "create-queue"}
+              error={error}
+              busy={busy}
+              onClose={() => setOpen(undefined)}
+              onSave={async (value) => {
+                await save(value);
+                setOpen(undefined);
+              }}
+            />
+          )
         ) : (
-          <Modal title="自动调度设置" onClose={() => setOpen(false)}>
+          <Modal title="自动调度设置" onClose={() => setOpen(undefined)}>
             <ErrorState title="无法读取调度设置" error={error || "正在读取执行电脑的设置…"} />
           </Modal>
         ))}
@@ -296,24 +326,6 @@ function TaskAutomationSettingsDialog({
   const concurrencyButtons = useRef<Array<HTMLButtonElement | null>>([]);
   const concurrencyHintId = useId();
   const concurrencyErrorId = useId();
-  const [channels, setChannels] = useState<NotificationChannel[]>([]);
-  const [channelError, setChannelError] = useState("");
-  useEffect(() => {
-    let active = true;
-    const result = deviceId
-      ? computerRequest<NotificationChannel[]>(deviceId, "schedule_channels", {})
-      : listNotificationChannels();
-    void result
-      .then((channels) => {
-        if (active) setChannels(channels);
-      })
-      .catch((error) => {
-        if (active) setChannelError(errorText(error));
-      });
-    return () => {
-      active = false;
-    };
-  }, [deviceId]);
   return (
     <Modal
       title="自动调度设置"
@@ -461,35 +473,91 @@ function TaskAutomationSettingsDialog({
               同一项目同时运行一个写入任务。每轮保存规则快照；修改规则从下一轮生效。等待授权的进程仍可能占用内存。
             </p>
           </div>
-          <fieldset className="inbox-settings-section" disabled={busy}>
-            <legend>需要我处理时通知</legend>
-            <div className="inbox-settings-section-body">
-              <p className="inbox-muted">任务徽标和系统通知默认启用，可追加已配置的渠道。</p>
-              {channels
-                .filter((channel) => channel.enabled)
-                .map((channel) => (
-                  <label className="inbox-check-label" key={channel.id}>
-                    <Checkbox
-                      checked={draft.notificationChannelIds.includes(channel.id)}
-                      onChange={(event) =>
-                        setDraft({
-                          ...draft,
-                          notificationChannelIds: event.target.checked
-                            ? [...draft.notificationChannelIds, channel.id]
-                            : draft.notificationChannelIds.filter((id) => id !== channel.id),
-                        })
-                      }
-                    />
-                    {channel.name}
-                  </label>
-                ))}
-              {channelError && (
-                <p className="inbox-operation-error" role="status">
-                  通知渠道读取失败：{channelError}
-                </p>
-              )}
+          <ScheduleNotificationPicker
+            label="需要我处理时通知"
+            help="任务需要你处理时使用客户端系统通知，并同步发送到所选渠道。"
+            computerId={deviceId}
+            value={draft.notificationChannelIds}
+            disabled={busy}
+            onChange={(notificationChannelIds) => setDraft({ ...draft, notificationChannelIds })}
+          />
+          <div className="inbox-settings-field-group">
+            <div className="inbox-field">
+              <span>自动释放已完成任务工作区</span>
+              <Select
+                label="工作区自动回收"
+                value={String(draft.retentionDays || "")}
+                disabled={busy}
+                onValueChange={(value) =>
+                  setDraft({ ...draft, retentionDays: value ? Number(value) : undefined })
+                }
+                options={[
+                  { value: "", label: "关闭 · 保留现场" },
+                  { value: "7", label: "验收或归档 7 天后" },
+                  { value: "30", label: "验收或归档 30 天后" },
+                ]}
+              />
             </div>
-          </fieldset>
+            <p className="inbox-muted">
+              只释放自动创建且无活动执行和未完成依赖的现场。用户指定的目录保留。成果与 Git bundle
+              先保存；忽略文件、活动终端或保存失败会阻止清理。
+            </p>
+          </div>
+          {error && (
+            <p className="inbox-operation-error" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
+        <div className="modal-actions">
+          <Button type="button" className="secondary" disabled={busy} onClick={onClose}>
+            取消
+          </Button>
+          <Button className="primary" type="submit" disabled={busy} loading={busy}>
+            保存调度设置
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function TaskWorkflowDialog({
+  value,
+  creating,
+  error,
+  busy,
+  onClose,
+  onSave,
+}: {
+  value: TaskAutomationSettings;
+  creating: boolean;
+  error: string;
+  busy: boolean;
+  onClose: () => void;
+  onSave: (value: TaskAutomationSettings) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState(() => {
+    const draft = structuredClone(value);
+    if (creating && draft.columns.length < 20)
+      draft.columns.push({ id: `queue-${uid()}`, name: "", stage: "ready", automatic: false });
+    return draft;
+  });
+  return (
+    <Modal
+      title={creating ? "创建任务队列" : "管理任务队列"}
+      className="task-automation-settings-modal"
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy) void onSave(draft).catch(() => {});
+        }}
+      >
+        <div className="task-automation-settings-fields">
           <fieldset className="inbox-settings-section" disabled={busy}>
             <legend>自定义任务队列</legend>
             <div className="inbox-settings-section-body">
@@ -582,28 +650,6 @@ function TaskAutomationSettingsDialog({
               </Button>
             </div>
           </fieldset>
-          <div className="inbox-settings-field-group">
-            <div className="inbox-field">
-              <span>自动释放已完成任务工作区</span>
-              <Select
-                label="工作区自动回收"
-                value={String(draft.retentionDays || "")}
-                disabled={busy}
-                onValueChange={(value) =>
-                  setDraft({ ...draft, retentionDays: value ? Number(value) : undefined })
-                }
-                options={[
-                  { value: "", label: "关闭 · 保留现场" },
-                  { value: "7", label: "验收或归档 7 天后" },
-                  { value: "30", label: "验收或归档 30 天后" },
-                ]}
-              />
-            </div>
-            <p className="inbox-muted">
-              只释放自动创建且无活动执行和未完成依赖的现场。用户指定的目录保留。成果与 Git bundle
-              先保存；忽略文件、活动终端或保存失败会阻止清理。
-            </p>
-          </div>
           {error && (
             <p className="inbox-operation-error" role="alert">
               {error}
@@ -614,8 +660,8 @@ function TaskAutomationSettingsDialog({
           <Button type="button" className="secondary" disabled={busy} onClick={onClose}>
             取消
           </Button>
-          <Button className="primary" type="submit" disabled={busy} loading={busy}>
-            保存调度设置
+          <Button type="submit" className="primary" disabled={busy} loading={busy}>
+            保存任务队列
           </Button>
         </div>
       </form>

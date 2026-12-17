@@ -3,6 +3,37 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { parseMarkdown } from "../src/lib/markdown-parser";
 import { renderParsedMarkdown } from "../src/components/MessageMarkdown";
 import { MarkdownCache } from "../src/lib/markdown-cache";
+import { MessageMarkdown } from "../src/components/MessageMarkdown";
+import { createElement } from "react";
+
+it("formats completed local and remote history on the first render without waiting for a worker or visibility event", () => {
+  const text =
+    "# 首次切换\n\n**完成**\n\n| 设备 | 状态 |\n| --- | --- |\n| 本机 | 正常 |\n\n```ts\nconst ready = true;\n```";
+  for (const remote of [false, true]) {
+    const html = renderToStaticMarkup(createElement(MessageMarkdown, { text, remote }));
+    expect(html).toContain("<h1>首次切换</h1>");
+    expect(html).toContain("<strong>完成</strong>");
+    expect(html).toContain("<table>");
+    expect(html).toContain('class="language-ts"');
+    expect(html).not.toContain("# 首次切换");
+  }
+});
+
+it("completed history uses its exact text and shares its bounded parse cache with streaming", () => {
+  const cache = new MarkdownCache(1024, 2);
+  const prefix = cache.parse("**共享前缀**");
+  const complete = cache.parse("**共享前缀**\n\n完整的下一段");
+  expect(complete?.text).toBe("**共享前缀**\n\n完整的下一段");
+  expect(complete).not.toBe(prefix);
+  expect(cache.parse(complete!.text)).toBe(complete);
+  expect(cache.readLatest(complete!.text)).toBe(complete);
+  for (const text of ["one", "two", "three"]) {
+    cache.parse(text);
+    cache.subscribe(text, () => {})();
+  }
+  expect(cache.read("**共享前缀**")).toBeUndefined();
+  expect(cache.read("three")).toBeDefined();
+});
 
 it("keeps GFM, code, safe URLs and literal raw HTML when parsing outside React", () => {
   const tree = parseMarkdown(

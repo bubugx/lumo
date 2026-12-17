@@ -263,15 +263,17 @@ fn occupied(items: &[Item], except: Option<&str>) -> usize {
         .count()
 }
 pub(super) fn directory_conflict(item: &Item, items: &[Item]) -> Option<String> {
-    let path = |entry: &Item| entry.management.workspace.as_ref()
-        .map(|workspace| std::path::PathBuf::from(&workspace.path))
-        .or_else(|| workspace::requested_path(&entry.draft.workspace_path).ok());
-    let requested = path(item)?;
-    items.iter().any(|other| other.id != item.id
-        && other.stage.as_deref() == Some("running")
-        && path(other).is_some_and(|active| workspace::overlaps(&requested, &active)))
-        .then(|| "工作目录与其他运行任务重叠，等待该任务结束后继续".into())
+    let paths = |entry: &Item| -> Vec<std::path::PathBuf> {
+        if let Some(work) = &entry.management.workspace {
+            std::iter::once(work).chain(work.additional.iter()).map(|work| std::path::PathBuf::from(&work.path)).collect()
+        } else { workspace::requested_path(&entry.draft.workspace_path).ok().into_iter().collect() }
+    };
+    let requested = paths(item);
+    items.iter().any(|other| other.id != item.id && other.stage.as_deref() == Some("running")
+        && requested.iter().any(|path| paths(other).iter().any(|active| workspace::overlaps(path, active))))
+        .then(|| "工作目录或执行项目与其他运行任务重叠，等待该任务结束后继续".into())
 }
+
 fn capacity(item: &Item, items: &[Item], config: &Settings) -> Result<(), String> {
     if let Some(reason) = directory_conflict(item, items) { return Err(reason); }
     if occupied(items, Some(&item.id)) >= config.concurrency as usize {
@@ -280,7 +282,7 @@ fn capacity(item: &Item, items: &[Item], config: &Settings) -> Result<(), String
     if !item.draft.workspace_id.is_empty()
         && items.iter().any(|other| {
             other.id != item.id
-                && other.draft.workspace_id == item.draft.workspace_id
+                && super::projects::ids(&item.draft).iter().any(|id| super::projects::ids(&other.draft).contains(id))
                 && other.stage.as_deref() == Some("running")
                 && (other.execution_waiting.is_none() || !other.management.waiting_suspended)
         })
@@ -639,6 +641,14 @@ pub(crate) fn guard_request(
     if workspace.status != "ready" || actual != expected {
         return Err("执行目录与任务独立工作区不一致，请回到任务现场继续".into());
     }
+    let expected_projects = workspace.additional.iter().map(|work| {
+        if work.status != "ready" { return Err("附加项目工作区不可用，请先恢复现场".to_string()); }
+        std::path::Path::new(&work.path).canonicalize().map_err(|_| "附加项目目录已不可用".to_string())
+    }).collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    let actual_projects = request.additional_directories.iter().map(|path|
+        std::path::Path::new(path).canonicalize().map_err(|_| "附加项目目录已不可用".to_string())
+    ).collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    if expected_projects != actual_projects { return Err("附加执行目录与任务绑定项目不一致，请从任务中心继续".into()); }
     // A prepared task turn already carries its immutable policy snapshot.
     if item.management.rules_run.as_deref() != Some(&request.run_id) {
         let db = store.connection()?;

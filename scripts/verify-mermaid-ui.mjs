@@ -1,0 +1,264 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import { resolve, join } from "node:path";
+import { chromium } from "playwright";
+import { createServer } from "vite";
+
+const output = resolve(process.env.LUMO_MERMAID_QA_OUTPUT || "work/qa/mermaid");
+const baseline = process.argv.includes("--baseline");
+await mkdir(output, { recursive: true });
+const diagram = `flowchart LR
+  subgraph Client["客户端团队（wxa_lite_app）"]
+    A["合入 trunk_private"] --> B["提交变更<br>自动触发检查"]
+  end
+  subgraph Bot["自动化同步流水线 / Bot"]
+    C["同步分支<br/>准备构建"] --> D{"检查通过？"}
+    D -->|通过| E["发布候选包<br />等待验收"]
+  end
+  subgraph Owner["开发者工具研发（Owner）"]
+    F["适配 L4<br>确认版本"] --> G["复核变更"]
+  end
+  subgraph QA["测试与质量体系"]
+    H["回归测试<br>检查连线与标签"] --> I["发布放行"]
+  end
+  B --> C
+  E --> F
+  G --> H
+  D -->|失败| A
+  I --> E`;
+const source = `
+import React,{useState}from'react';import{createRoot}from'react-dom/client';
+import{MessageMarkdown}from'./components/MessageMarkdown';import{MermaidDiagram}from'@lumo/ui/mermaid';
+import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
+const source=${JSON.stringify(diagram)};
+window.mermaidQA={source};
+function App(){const[extra,setExtra]=useState(false),[text,setText]=useState(source);return <main style={{padding:24,maxWidth:1280,margin:'0 auto'}}>
+<div style={{display:'flex',gap:16}}><button onClick={()=>document.documentElement.dataset.theme=document.documentElement.dataset.theme==='dark'?'light':'dark'}>切换主题</button><button onClick={()=>setExtra(v=>!v)}>第二张图</button><button onClick={()=>setText('flowchart LR; Updated[更新后的开始] --> End[完成]')}>更新消息</button><button onClick={()=>setText('flowchart LR; A[未闭合')}>无效消息</button></div>
+<button onClick={()=>setText('%%{init: {"htmlLabels": true}}%%\\n'+source)}>HTML 标签</button>
+<h2>流程图会话</h2><MessageMarkdown text={'说明：同步、适配和发布流程。\\n\\n\x60\x60\x60mermaid\\n'+text+'\\n\x60\x60\x60'}/>
+{extra&&<MermaidDiagram source={'sequenceDiagram\\nAlice->>Bob: 中文消息\\nBob-->>Alice: 已收到'}/>}
+</main>};createRoot(document.getElementById('root')).render(<App/>);
+`;
+const vite = await createServer({
+  root: resolve("apps/desktop"),
+  configFile: resolve("apps/desktop/vite.config.ts"),
+  server: {
+    host: "127.0.0.1",
+    port: Number(process.env.LUMO_MERMAID_QA_PORT || 1495),
+    strictPort: true,
+  },
+  plugins: [
+    {
+      name: "mermaid-fixture",
+      enforce: "pre",
+      transform(code, id) {
+        if (id === resolve("apps/desktop/src/main.tsx")) return source;
+        if (
+          baseline &&
+          ["packages/ui/mermaid.tsx", "packages/ui/mermaid-theme.ts"].some((p) => id === resolve(p))
+        )
+          return execFileSync("git", ["show", "HEAD:" + id.slice(process.cwd().length + 1)], {
+            encoding: "utf8",
+          });
+      },
+      transformIndexHtml(html) {
+        return html.replace("__TAURI_STYLE_NONCE__", "mermaid-qa-nonce");
+      },
+    },
+  ],
+});
+await vite.listen();
+console.log("MERMAID_QA_URL " + vite.resolvedUrls.local[0]);
+if (process.argv.includes("--serve")) await new Promise(() => {});
+else {
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  const context = await browser.newContext({
+    viewport: { width: 1400, height: 940 },
+    recordVideo: { dir: output, size: { width: 1400, height: 940 } },
+  });
+  const page = await context.newPage(),
+    errors = [],
+    checks = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await context.addInitScript(() => {
+    window.mermaidCopy = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text) => {
+          if (window.mermaidCopyFails) throw Error("clipboard denied");
+          window.mermaidCopy.push(text);
+        },
+      },
+    });
+  });
+  page.setDefaultTimeout(15_000);
+  let passed = false;
+  try {
+    await page.goto(vite.resolvedUrls.local[0]);
+    const diagram = page.getByRole("img", { name: "Mermaid 流程图" }).first();
+    await diagram.waitFor();
+    const status = await diagram.evaluate((element) => ({
+      parserErrors: element.querySelectorAll("parsererror").length,
+      nodes: element.querySelectorAll(".node").length,
+      labels: [...element.querySelectorAll(".node")].map((n) => n.textContent),
+      svg: element.innerHTML,
+    }));
+    await writeFile(join(output, baseline ? "before.svg" : "after.svg"), status.svg);
+    await page.screenshot({ path: join(output, baseline ? "before.png" : "flowchart.png") });
+    if (baseline) {
+      console.log(JSON.stringify({ ...status, svg: undefined }));
+      assert(status.parserErrors > 0, "baseline should reproduce the SVG XML error");
+      checks.push("baseline reproduces invalid XML rendering");
+    } else {
+      assert.equal(status.parserErrors, 0);
+      assert.equal(status.nodes, 9);
+      assert(status.labels.every((label) => label.trim().length));
+      checks.push("all nine multiline nodes render without parser errors");
+      const geometry = await diagram.evaluate((element) => {
+        const nodes = [...element.querySelectorAll(".node")];
+        const labelOverflow = nodes
+          .filter((node) => {
+            const shape = node.querySelector(".label-container").getBoundingClientRect();
+            const label = node.querySelector(".label").getBoundingClientRect();
+            return (
+              label.left < shape.left - 1 ||
+              label.right > shape.right + 1 ||
+              label.top < shape.top - 1 ||
+              label.bottom > shape.bottom + 1
+            );
+          })
+          .map((node) => node.id);
+        const wrongEdges = [...element.querySelectorAll("path.flowchart-link")].flatMap((path) => {
+          const [, from, to] = path.dataset.id.split("_");
+          const errors = [];
+          for (const [id, length] of [
+            [from, 0],
+            [to, path.getTotalLength()],
+          ]) {
+            const point = path.getPointAtLength(length).matrixTransform(path.getScreenCTM());
+            const bounds = nodes
+              .find((node) => node.id.includes("-flowchart-" + id + "-"))
+              .querySelector(".label-container")
+              .getBoundingClientRect();
+            const outside = Math.hypot(
+              Math.max(bounds.left - point.x, 0, point.x - bounds.right),
+              Math.max(bounds.top - point.y, 0, point.y - bounds.bottom),
+            );
+            if (outside > 8) errors.push({ id, outside });
+          }
+          return errors;
+        });
+        return {
+          labelOverflow,
+          wrongEdges,
+          edges: element.querySelectorAll("path.flowchart-link").length,
+        };
+      });
+      assert.deepEqual(geometry.labelOverflow, []);
+      assert.deepEqual(geometry.wrongEdges, []);
+      assert.equal(geometry.edges, 10);
+      checks.push("all labels fit their nodes and all ten edges reach their intended endpoints");
+      const figure = page.locator("figure").first();
+      const rawSource = await page.evaluate(() => window.mermaidQA.source);
+      await figure.getByRole("button", { name: "查看流程图源码", exact: true }).click();
+      const code = figure.getByLabel("流程图源码", { exact: true });
+      assert.equal(await code.textContent(), rawSource);
+      assert.equal(await figure.getByRole("img").count(), 0);
+      await figure.getByRole("button", { name: "复制流程图源码", exact: true }).click();
+      await figure.getByRole("button", { name: "已复制流程图源码", exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => window.mermaidCopy.at(-1)), rawSource);
+      await page.screenshot({ path: join(output, "source-and-copy.png") });
+      await figure.getByRole("button", { name: "查看流程图", exact: true }).click();
+      await diagram.waitFor();
+      checks.push(
+        "source toggle preserves original Mermaid text and copy writes exactly that source",
+      );
+      await page.getByRole("button", { name: "切换主题", exact: true }).click();
+      const darkFill = await diagram
+        .locator(".node rect")
+        .first()
+        .evaluate((node) => getComputedStyle(node).fill);
+      assert.notEqual(darkFill, "rgb(250, 250, 250)");
+      await page.screenshot({ path: join(output, "flowchart-dark.png") });
+      for (const width of [390, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        const toolbar = figure
+          .getByRole("button", { name: "复制流程图源码", exact: true })
+          .or(figure.getByRole("button", { name: "已复制流程图源码", exact: true }));
+        const bounds = await toolbar.boundingBox();
+        assert(bounds.x >= 0 && bounds.x + bounds.width <= width);
+        assert(!(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)));
+      }
+      checks.push("theme changes and phone/desktop widths keep diagram and actions readable");
+      await page.getByRole("button", { name: "第二张图", exact: true }).click();
+      await page.getByRole("img", { name: "Mermaid 流程图" }).nth(1).locator("svg").waitFor();
+      const references = await page.evaluate(() => {
+        const ids = [...document.querySelectorAll('figure [role="img"] svg [id]')].map((n) => n.id);
+        const invalid = [...document.querySelectorAll("figure [marker-end]")].filter((n) => {
+          const id = n.getAttribute("marker-end").match(/#([^)]*)\)/)?.[1];
+          return id && !n.closest("svg").querySelector('[id="' + id + '"]');
+        });
+        return { duplicates: ids.length - new Set(ids).size, invalid: invalid.length };
+      });
+      assert.deepEqual(references, { duplicates: 0, invalid: 0 });
+      checks.push("flowchart and sequence diagram coexist with independent arrow markers");
+      await page.getByRole("button", { name: "HTML 标签", exact: true }).click();
+      await diagram.locator("foreignObject").first().waitFor();
+      const xmlError = await diagram.evaluate(
+        (el) =>
+          new DOMParser()
+            .parseFromString(
+              new XMLSerializer().serializeToString(el.querySelector("svg")),
+              "image/svg+xml",
+            )
+            .querySelector("parsererror")?.textContent || "",
+      );
+      assert.equal(xmlError, "");
+      assert.equal(await diagram.locator(".node").count(), 9);
+      checks.push("explicit HTML labels with br/br-slash remain valid SVG under the nonce path");
+      await page.getByRole("button", { name: "更新消息", exact: true }).click();
+      await diagram.getByText("更新后的开始", { exact: true }).waitFor();
+      await page.evaluate(() => (window.mermaidCopyFails = true));
+      await figure.getByRole("button", { name: "复制流程图源码", exact: true }).click();
+      await figure
+        .getByRole("alert")
+        .getByText("复制失败，请切换源码后手动复制。", { exact: true })
+        .waitFor();
+      await page.getByRole("button", { name: "无效消息", exact: true }).click();
+      await figure
+        .getByRole("status")
+        .getByText("图表暂无法解析，已保留源码。", { exact: true })
+        .waitFor();
+      assert.equal(
+        await figure.getByLabel("流程图源码", { exact: true }).textContent(),
+        "flowchart LR; A[未闭合",
+      );
+      await page.evaluate(() => (window.mermaidCopyFails = false));
+      await figure.getByRole("button", { name: "复制流程图源码", exact: true }).click();
+      await figure.getByRole("button", { name: "已复制流程图源码", exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => window.mermaidCopy.at(-1)), "flowchart LR; A[未闭合");
+      checks.push(
+        "message updates, parse failures, clipboard failures and retry preserve the source",
+      );
+      await page.getByRole("button", { name: "HTML 标签", exact: true }).click();
+      await diagram.locator(".node").nth(8).waitFor();
+      await page.getByRole("button", { name: "切换主题", exact: true }).click();
+    }
+    assert.deepEqual(errors, []);
+    passed = true;
+  } catch (error) {
+    await page.screenshot({ path: join(output, "failure.png") });
+    throw error;
+  } finally {
+    await writeFile(
+      join(output, baseline ? "baseline.json" : "verification.json"),
+      JSON.stringify({ passed, baseline, checks, errors }, null, 2),
+    );
+    await context.close();
+    await page.video()?.saveAs(join(output, baseline ? "before.webm" : "mermaid-demo.webm"));
+    await browser.close();
+    await vite.close();
+  }
+}

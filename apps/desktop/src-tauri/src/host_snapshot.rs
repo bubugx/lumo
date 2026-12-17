@@ -131,11 +131,33 @@ fn validated_cursor(snapshot: &Value) -> Result<Option<u64>, String> {
 }
 
 #[cfg(unix)]
+// Cache only a generation we durably wrote; external changes still require a full read.
+static SAVED_GENERATION: std::sync::Mutex<Option<(std::path::PathBuf, std::fs::Metadata, Option<u64>)>> = std::sync::Mutex::new(None);
+
+pub(crate) fn remember_saved(file: &Path, metadata: &std::fs::Metadata, snapshot: &Value) {
+    #[cfg(unix)]
+    if file.file_name().is_some_and(|name| name == "workspace.json") {
+        if let (Ok(cursor), Ok(mut saved)) = (validated_cursor(snapshot), SAVED_GENERATION.lock()) {
+            *saved = Some((file.to_path_buf(), metadata.clone(), cursor));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (file, metadata, snapshot);
+}
+
+#[cfg(unix)]
 fn previous_generation(file: &Path) -> Option<(std::fs::Metadata, Result<Option<u64>, String>)> {
     let mut handle = std::fs::File::open(file).ok()?;
     let metadata = handle.metadata().ok()?;
     if !metadata.is_file() {
         return None;
+    }
+    if let Ok(saved) = SAVED_GENERATION.lock() {
+        if let Some((path, stamp, cursor)) = saved.as_ref() {
+            if path == file && same_metadata(&metadata, stamp) {
+                return Some((metadata, Ok(*cursor)));
+            }
+        }
     }
     let mut bytes = Vec::new();
     let cursor = std::io::Read::read_to_end(&mut handle, &mut bytes)
@@ -147,11 +169,14 @@ fn previous_generation(file: &Path) -> Option<(std::fs::Metadata, Result<Option<
 
 #[cfg(unix)]
 fn same_generation(file: &Path, old: &std::fs::Metadata) -> bool {
+    std::fs::metadata(file).is_ok_and(|new| same_metadata(&new, old))
+}
+
+#[cfg(unix)]
+fn same_metadata(new: &std::fs::Metadata, old: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(file).is_ok_and(|new| {
-        (old.dev(), old.ino(), old.len(), old.ctime(), old.ctime_nsec(), old.mtime(), old.mtime_nsec()) ==
-        (new.dev(), new.ino(), new.len(), new.ctime(), new.ctime_nsec(), new.mtime(), new.mtime_nsec())
-    })
+    (old.dev(), old.ino(), old.len(), old.ctime(), old.ctime_nsec(), old.mtime(), old.mtime_nsec()) ==
+    (new.dev(), new.ino(), new.len(), new.ctime(), new.ctime_nsec(), new.mtime(), new.mtime_nsec())
 }
 
 pub(crate) fn prepare_save(file: &Path, snapshot: &mut Value) -> Result<PreparedSnapshot, String> {
@@ -371,6 +396,26 @@ mod tests {
             std::fs::read_to_string(&file).unwrap(),
             "original broken bytes"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn saved_cursor_cache_rejects_same_size_external_changes_even_with_restored_mtime() {
+        let (root, store, snapshot) = setup();
+        let file = root.join("workspace.json");
+        save(&file, &store, &mut snapshot.clone()).unwrap();
+        assert_eq!(previous_generation(&file).unwrap().1.unwrap(), Some(3));
+        let stamp = std::fs::metadata(&file).unwrap();
+        let mut external = snapshot.clone();
+        external["hostEventCursor"] = json!(4);
+        std::fs::write(&file, serde_json::to_vec(&external).unwrap()).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_times(
+            std::fs::FileTimes::new().set_modified(stamp.modified().unwrap())
+        ).unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), stamp.len());
+        assert_eq!(previous_generation(&file).unwrap().1.unwrap(), Some(4));
+        assert!(save(&file, &store, &mut snapshot.clone()).is_err());
+        assert_eq!(read(&file).unwrap().unwrap(), external);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

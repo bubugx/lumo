@@ -278,7 +278,7 @@ mod search_tests {
 /// Place standard controls on the same 24 pt center line as the 48 pt web header.
 /// Use AppKit coordinate conversion instead of a fixed OS-dependent inset.
 pub fn align_titlebar(app: &AppHandle) {
-    use objc2_app_kit::{NSWindow, NSWindowButton};
+    use objc2_app_kit::{NSWindow, NSWindowButton, NSWindowStyleMask};
     use tauri::Manager;
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -290,15 +290,35 @@ pub fn align_titlebar(app: &AppHandle) {
         };
         // This callback runs on AppKit's main thread, and Tauri owns the NSWindow.
         let native = unsafe { &*(pointer as *const NSWindow) };
+        if native.styleMask().contains(NSWindowStyleMask::FullScreen) {
+            return;
+        }
         let Some(content) = native.contentView() else {
             return;
         };
+        let Some(close) = native.standardWindowButton(NSWindowButton::CloseButton) else {
+            return;
+        };
+        let Some(parent) = (unsafe { close.superview() }) else {
+            return;
+        };
+        let Some(container) = (unsafe { parent.superview() }) else {
+            return;
+        };
+        // Own the container too: a configured Tauri inset would move it again on redraw.
+        let mut titlebar = container.frame();
+        titlebar.size.height = 48.0;
+        titlebar.origin.y = native.frame().size.height - titlebar.size.height;
+        container.setFrame(titlebar);
+        let spacing = native.standardWindowButton(NSWindowButton::MiniaturizeButton)
+            .map(|button| button.frame().origin.x - close.frame().origin.x)
+            .unwrap_or(20.0);
         let top = content.bounds().size.height;
-        for kind in [
+        for (index, kind) in [
             NSWindowButton::CloseButton,
             NSWindowButton::MiniaturizeButton,
             NSWindowButton::ZoomButton,
-        ] {
+        ].into_iter().enumerate() {
             let Some(button) = native.standardWindowButton(kind) else {
                 continue;
             };
@@ -313,7 +333,8 @@ pub fn align_titlebar(app: &AppHandle) {
             } else {
                 top - 24.0 - position.size.height / 2.0
             };
-            let adjusted = content.convertRect_toView(aligned, Some(&parent));
+            let mut adjusted = content.convertRect_toView(aligned, Some(&parent));
+            adjusted.origin.x = 12.0 + index as f64 * spacing;
             button.setFrameOrigin(adjusted.origin);
         }
     });

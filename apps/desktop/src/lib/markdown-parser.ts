@@ -9,7 +9,7 @@ const processor = unified()
   .use(remarkGfm)
   .use(remarkRehype, { allowDangerousHtml: true });
 
-/** Same CommonMark/GFM pipeline as react-markdown, executed in a worker. Raw
+/** Shared CommonMark/GFM pipeline for history and the streaming worker. Raw
  * HTML remains literal text; generated Markdown never becomes executable HTML. */
 export function parseMarkdown(text: string): Root {
   const tree = processor.runSync(processor.parse(text)) as Root;

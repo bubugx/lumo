@@ -13,7 +13,8 @@ fn load_snapshot(file: &Path, store: &HostStore) -> Result<Value, String> {
 }
 
 fn validate_inputs(file: &Path, snapshot: &Value, draft: &Draft) -> Result<(), String> {
-    let workspace = snapshot["workspaces"].as_array().into_iter().flatten().find(|w| w["id"] == draft.workspace_id);
+    let project_ids = super::projects::ids(draft);
+    let workspaces: Vec<_> = snapshot["workspaces"].as_array().into_iter().flatten().filter(|w| w["id"].as_str().is_some_and(|id| project_ids.contains(&id))).collect();
     for mention in &draft.mention_ids {
         if let Some(id) = mention.strip_prefix("resource:") {
             let resource = snapshot["resources"].as_array().into_iter().flatten().find(|r| r["id"] == id)
@@ -21,7 +22,7 @@ fn validate_inputs(file: &Path, snapshot: &Value, draft: &Draft) -> Result<(), S
             let path = Path::new(resource["path"].as_str().unwrap_or_default());
             let in_root = |root: &str| !root.is_empty() && path.starts_with(root) && path != Path::new(root);
             if !in_root(snapshot["libraryRoot"].as_str().unwrap_or_default())
-                && !workspace.is_some_and(|w| in_root(w["path"].as_str().unwrap_or_default()))
+                && !workspaces.iter().any(|w| in_root(w["path"].as_str().unwrap_or_default()))
             {
                 return Err("引用资源不属于执行项目或共享库，请重新选择".into());
             }
@@ -122,34 +123,21 @@ pub(super) fn start(
     let session_id = format!("inbox-thread-{id}");
     let run_id = format!("inbox-run-{id}");
     let message_id = format!("inbox.message.{id}");
-    let (source, file_path) = if draft.workspace_id.is_empty() {
-        let _ = directory(&session_id)?;
-        (String::new(), None)
-    } else {
-        let workspace = snapshot["workspaces"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|v| v["id"] == draft.workspace_id && v["hidden"] != true)
-            .ok_or("执行项目已移除，请重新选择")?;
-        let root = dunce::canonicalize(workspace["path"].as_str().ok_or("项目目录不可用")?)
-            .map_err(error)?;
-        if !root.is_dir() {
-            return Err("项目目录不可用".into());
-        }
-        (
-            root.to_string_lossy().into_owned(),
-            workspace["filePath"].as_str().map(String::from),
-        )
-    };
+    let projects = super::projects::resolve(&snapshot, &draft)?;
+    let file_path = snapshot["workspaces"].as_array().into_iter().flatten()
+        .find(|project| project["id"] == draft.workspace_id)
+        .and_then(|project| project["filePath"].as_str()).map(String::from);
+    if draft.workspace_id.is_empty() { let _ = directory(&session_id)?; }
     // Preparation must use the reviewed draft, including an edited execution path.
     item.draft = saved_draft.clone();
     if let Some(reason) = super::automation::directory_conflict(&item, &super::automation::all(store)?) {
         return Err(reason);
     }
-    let workspace = super::workspace::prepare(file, &item, &source, &session_id)?;
+    let workspace = super::projects::prepare(file, &item, &projects, &session_id)?;
     let cwd = workspace.path.clone();
+    let project_directories = super::projects::directories(&projects, &workspace);
     item.management.workspace = Some(workspace);
+    if let Some(reason) = super::automation::directory_conflict(&item, &super::automation::all(store)?) { return Err(reason); }
     item.management.attempt += 1;
     item.management.checkpoint_error = None;
     let time = host_store::now();
@@ -167,6 +155,8 @@ pub(super) fn start(
     let message = user_message(&message_id, &format!("inbox.body.{id}"), time, text, &draft);
     let mut session = json!({"id":session_id,"workspaceId":draft.workspace_id,"name":draft.title,"renamed":true,"agentId":draft.agent_id,"profileId":draft.profile_id,"nativeModel":draft.native_model,"reasoningEffort":draft.reasoning_effort,"mode":"single","roleIds":[],"permissionMode":draft.permission_mode,"nativeIds":{},"messages":[],"status":"idle","created":time,"inboxId":id});
     session["directory"] = json!(cwd);
+    session["workspaceIds"] = json!(super::projects::ids(&draft));
+    session["projectDirectories"] = json!(project_directories);
     if let Some(role) = item.management.role.as_ref().and_then(|r| r.id.as_ref()) { session["roleIds"] = json!([role]); }
     if let Some(path) = file_path {
         session["filePath"] = json!(path);
@@ -345,7 +335,9 @@ fn continue_turn(
     {
         return Err("模型配置已移除".into());
     }
-    if draft.workspace_path.trim() != item.draft.workspace_path.trim() {
+    if draft.workspace_path.trim() != item.draft.workspace_path.trim()
+        || draft.workspace_mode != item.draft.workspace_mode
+        || super::projects::ids(&draft) != super::projects::ids(&item.draft) {
         return Err("任务已经开始，重试与返工复用原工作目录；更换目录请创建后续任务".into());
     }
     super::automation::snapshot_rules(store, &mut item, &draft)?;
@@ -392,6 +384,7 @@ fn continue_turn(
         )
     };
     text.push_str(&super::connections::resource_context(file, &snapshot, &item)?);
+    super::projects::resolve(&snapshot, &draft)?;
     validate_inputs(file, &snapshot, &draft)?;
     if review.is_some() && !draft.note.trim().is_empty() {
         text.push_str(&format!("\n\n补充要求：\n{}", draft.note.trim()));

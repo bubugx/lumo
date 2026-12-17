@@ -134,7 +134,8 @@ pub fn schema(store: &HostStore) -> Result<(), String> {
             DROP TABLE host_queue_v0;").map_err(database)?;
     }
     tx.execute_batch(
-        "CREATE INDEX IF NOT EXISTS host_queue_session ON host_queue(session_id,status);",
+        "CREATE INDEX IF NOT EXISTS host_queue_session ON host_queue(session_id,status);
+         CREATE INDEX IF NOT EXISTS host_queue_history ON host_queue(session_id,position);",
     )
     .map_err(database)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS host_queue_jobs(

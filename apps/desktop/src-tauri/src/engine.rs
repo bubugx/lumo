@@ -1111,6 +1111,10 @@ pub(crate) fn provider_capabilities(protocol: &str) -> Result<providers::Capabil
     Ok(providers::adapter(protocol)?.capabilities())
 }
 pub(crate) fn validate_request(req: &RunRequest) -> Result<(), String> {
+    if req.additional_directories.len() > 12 || req.additional_directories.iter().any(|path|
+        path.len() > 16000 || !std::path::Path::new(path).is_absolute() || path.chars().any(char::is_control)) {
+        return Err("附加项目目录无效，请重新选择执行项目".into());
+    }
     crate::agent_storage::validate_instance(&req.agent)?;
     if req
         .project_file

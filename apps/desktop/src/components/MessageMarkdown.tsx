@@ -136,10 +136,15 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   mentionNames?: readonly string[];
 }) {
   const container = useRef<HTMLDivElement>(null);
+  // Completed history must be formatted on its first paint, including device switches.
+  const complete = useMemo(
+    () => (streaming ? undefined : markdownCache.parse(text)),
+    [text, streaming],
+  );
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const node = container.current;
-    if (!node) return;
+    if (!node || !streaming) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
@@ -151,15 +156,15 @@ export const MessageMarkdown = memo(function MessageMarkdown({
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
+  }, [streaming]);
   const parsed = useSyncExternalStore(
     useMemo(
       () => (listener: () => void) =>
-        visible ? markdownCache.subscribe(text, listener) : () => {},
-      [text, visible],
+        !streaming || visible ? markdownCache.subscribe(text, listener) : () => {},
+      [text, streaming, visible],
     ),
-    () => markdownCache.readLatest(text),
-    () => undefined,
+    () => complete ?? markdownCache.readLatest(text),
+    () => complete,
   );
   const content = useMemo(
     () => (parsed ? renderParsedMarkdown(parsed.tree, remote, mentionNames) : null),

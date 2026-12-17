@@ -55,7 +55,9 @@ pub(super) fn apply(
 
     let result = if restore {
         let session = item.session_id.as_deref().ok_or("缺少任务会话")?;
-        workspace::prepare(file, &item, &original.source, session)
+        let projects: Vec<_> = std::iter::once(&original).chain(original.additional.iter())
+            .map(|work| json!({"path":work.source})).collect();
+        super::projects::prepare(file, &item, &projects, session)
             .map(|workspace| item.management.workspace = Some(workspace))
     } else {
         workspace::release(file, &mut item)
@@ -93,7 +95,7 @@ pub(super) fn recover(store: &HostStore, file: &Path) -> Result<(), String> {
         let Some(workspace) = item.management.workspace.as_ref() else {
             continue;
         };
-        if !pending(&item) && (workspace.status != "ready" || Path::new(&workspace.path).is_dir()) {
+        if !pending(&item) && (workspace.status != "ready" || std::iter::once(workspace).chain(workspace.additional.iter()).all(|work| Path::new(&work.path).is_dir())) {
             continue;
         }
         let revision = item.revision;

@@ -134,6 +134,9 @@ impl ProviderAdapter for Codex {
                 params["config"]["mcp_servers"] = json!({});
                 params["config"]["web_search"] = json!("disabled");
             }
+            if !draft && !r.additional_directories.is_empty() {
+                params["config"]["sandbox_workspace_write"]["writable_roots"] = json!(r.additional_directories);
+            }
             let method = if let Some(id) = &r.resume_id {
                 params["threadId"] = json!(id);
                 // The UI already owns its history. Hydrating all native turns
@@ -228,10 +231,15 @@ impl ProviderAdapter for Codex {
                 *p.turn.lock().await = turn["turn"]["id"].as_str().unwrap_or("").into();
                 return Ok(());
             }
+            let mut turn_params = json!({"threadId":id,"input":input,"effort":r.reasoning_effort});
+            if !draft && !r.additional_directories.is_empty() && r.permission_mode != PermissionMode::Full {
+                let roots: Vec<_> = std::iter::once(&r.cwd).chain(r.additional_directories.iter()).collect();
+                turn_params["sandboxPolicy"] = json!({"type":"workspaceWrite","writableRoots":roots,"networkAccess":false,"excludeTmpdirEnvVar":false,"excludeSlashTmp":false});
+            }
             let turn = p
                 .rpc(
                     "turn/start",
-                    json!({"threadId":id,"input":input,"effort":r.reasoning_effort}),
+                    turn_params,
                 )
                 .await?;
             *p.turn.lock().await = turn["turn"]["id"].as_str().unwrap_or("").into();

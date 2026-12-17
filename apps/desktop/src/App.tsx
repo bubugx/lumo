@@ -1,3 +1,4 @@
+import { VoiceHost } from "./components/VoiceInput";
 import { useComputerTaskPage } from "./lib/computer-tasks";
 import { WorkspaceCode } from "./components/WorkspaceCode";
 import { createNavigationSelector } from "./lib/navigation-sessions";
@@ -58,6 +59,7 @@ import { initTaskInbox } from "./lib/task-inbox";
 import { taskInboxNeedsAttention } from "./lib/task-inbox-attention";
 import { SessionDialogs } from "./components/SessionDialogs";
 import { SessionTaskDialog } from "./components/ConversationTask";
+import { useTaskSummaries } from "./lib/task-summaries";
 import { SessionList } from "./components/SessionList";
 import { ToolPanel } from "./components/Tools";
 import { UsageViewer } from "./components/UsageViewer";
@@ -214,9 +216,12 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       )?.name || (remoteTarget.sessionId ? "远程会话" : "新会话")
     : "";
   const floatState = useExecutionFloat();
+  const hasTaskDraft = useTaskSummaries((state) =>
+    state.jobs.some((job) => job.sessionId === s.activeSession),
+  );
   const floatVisible =
     !remoteTarget &&
-    s.sessions.find((t) => t.id === s.activeSession)?.started &&
+    (s.sessions.find((t) => t.id === s.activeSession)?.started || hasTaskDraft) &&
     executionFloatVisible(floatState, s.activityFloatEnabled !== false);
   const [search, setSearch] = useState(0);
   const openSearch = useCallback(() => {
@@ -861,6 +866,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           />
         </Modal>
       )}
+      <VoiceHost />
       <ClientUpdateDialog />
       {feedback && (
         <Feedback

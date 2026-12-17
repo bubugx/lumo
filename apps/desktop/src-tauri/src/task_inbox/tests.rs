@@ -74,6 +74,8 @@ fn proposal(key: &str) -> Proposal {
             mention_ids: vec![],
             attachments: vec![],
             workspace_id: "".into(),
+            workspace_ids: vec![],
+            workspace_mode: None,
             workspace_path: String::new(),
             agent_id: "codex".into(),
             profile_id: "".into(),
@@ -115,6 +117,110 @@ fn store() -> (Directory, HostStore) {
     crate::host_queue::schema(&store).unwrap();
     schema(&store).unwrap();
     (dir, store)
+}
+
+fn seed_ordered_tasks(store: &HostStore, count: i64) {
+    let item = submit(store, ready_proposal("seed-template"), source()).unwrap();
+    let db = store.connection().unwrap();
+    db.execute("WITH RECURSIVE seq(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM seq WHERE x+1<?1)
+      INSERT INTO task_inbox SELECT 'seed-'||x,'seed',CAST(x AS TEXT),'seed',
+        CASE x%3 WHEN 0 THEN 'dismissed' WHEN 1 THEN 'pending' ELSE 'started' END,1,
+        json_set(?2,'$.id','seed-'||x,'$.state',CASE x%3 WHEN 0 THEN 'dismissed' WHEN 1 THEN 'pending' ELSE 'started' END,
+          '$.order',CASE x%7 WHEN 0 THEN NULL ELSE (x%19)*17 END),1000+x,1000+x FROM seq",
+      params![count, serde_json::to_string(&item).unwrap()]).unwrap();
+}
+
+#[test]
+fn indexed_pages_preserve_legacy_order_and_wal_readers_do_not_block_edits() {
+    let (_dir, store) = store();
+    seed_ordered_tasks(&store, 240);
+    let mut db = store.connection().unwrap();
+    let reader = db.transaction().unwrap();
+    for state in [None, Some("pending"), Some("started"), Some("dismissed")] {
+        for offset in [0, 50, 200] {
+            let expected: Vec<String> = reader.prepare("SELECT id FROM task_inbox WHERE (?1 IS NULL OR state=?1) ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id LIMIT 50 OFFSET ?2").unwrap()
+                .query_map(params![state, offset], |r| r.get(0)).unwrap().collect::<Result<_,_>>().unwrap();
+            let page = list(&store, state, offset as u64, 50).unwrap();
+            assert_eq!(page.items.iter().map(|i| &i.id).collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>());
+            assert_eq!(page.counts.values().sum::<u64>(), 241);
+        }
+    }
+    for (sql, index) in [
+        ("SELECT id FROM task_inbox ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id LIMIT 50", "task_inbox_order"),
+        ("SELECT id FROM task_inbox WHERE state='pending' ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id LIMIT 50", "task_inbox_state_order"),
+        ("SELECT COUNT(*) FROM task_inbox WHERE json_extract(document,'$.automation.columnId')='queue'", "task_inbox_column"),
+        ("SELECT command_id,status FROM host_commands WHERE session_id='session' AND kind='agent.run' ORDER BY created_at DESC,rowid DESC LIMIT 1", "host_commands_run"),
+        ("SELECT status FROM host_queue WHERE session_id='session' ORDER BY position DESC LIMIT 1", "host_queue_history"),
+    ] {
+        let plan = reader.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap().query_map([], |r| r.get::<_,String>(3)).unwrap().collect::<Result<Vec<_>,_>>().unwrap().join("\n");
+        assert!(plan.contains(index), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+    }
+    let first = get_on(&reader, "seed-1").unwrap();
+    let started = std::time::Instant::now();
+    let saved = update(&store, &first.id, 1, "edit", Some(first.draft)).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!(saved.revision, 2);
+    assert_eq!(get_on(&reader, &saved.id).unwrap().revision, 1);
+    reader.commit().unwrap();
+    assert_eq!(get_on(&db, &saved.id).unwrap().revision, 2);
+}
+
+#[test]
+#[ignore = "explicit local storage benchmark"]
+fn task_storage_benchmark() {
+    let (_dir, store) = store();
+    seed_ordered_tasks(&store, 20_000);
+    let db = store.connection().unwrap();
+    db.execute_batch("DROP INDEX task_inbox_order; DROP INDEX task_inbox_state_order;").unwrap();
+    let mut timings = serde_json::Map::new();
+    let mut baseline = Vec::new();
+    for (name, sql) in [
+        ("before", "SELECT id FROM task_inbox WHERE (?1 IS NULL OR state=?1) ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id LIMIT 100 OFFSET 1000"),
+        ("after", "SELECT id FROM task_inbox WHERE state=?1 ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id LIMIT 100 OFFSET 1000"),
+    ] {
+        if name == "after" { schema(&store).unwrap(); }
+        let mut samples = Vec::new();
+        for _ in 0..15 {
+            let start = std::time::Instant::now();
+            let ids = db.prepare(sql).unwrap().query_map(["pending"], |r| r.get::<_,String>(0)).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+            samples.push(start.elapsed().as_secs_f64()*1000.0);
+            if baseline.is_empty() { baseline = ids; } else { assert_eq!(ids, baseline); }
+        }
+        samples.sort_by(f64::total_cmp);
+        timings.insert(name.into(), json!({"medianMs":samples[7],"p95Ms":samples[14]}));
+    }
+    let start = std::time::Instant::now();
+    let page = list(&store, None, 0, 100).unwrap();
+    timings.insert("projectedPageMs".into(), json!(start.elapsed().as_secs_f64()*1000.0));
+    assert_eq!(page.items.len(), 100);
+    let mut revisions = get_on(&db, "seed-1").unwrap();
+    let mut writes = Vec::new();
+    for i in 0..30 {
+        revisions.draft.note = format!("saved-{i}");
+        let start = std::time::Instant::now();
+        revisions = update(&store, &revisions.id, revisions.revision, "edit", Some(revisions.draft)).unwrap();
+        writes.push(start.elapsed().as_secs_f64()*1000.0);
+    }
+    writes.sort_by(f64::total_cmp);
+    timings.insert("save".into(), json!({"medianMs":writes[15],"p95Ms":writes[28],"finalRevision":revisions.revision}));
+    eprintln!("TASK_STORAGE_BENCHMARK {}", Value::Object(timings));
+}
+
+#[test]
+fn task_links_only_need_public_text_and_compact_resource_metadata() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    let mut snapshot = crate::host_snapshot::load_compact(&file, &store).unwrap();
+    snapshot["sessions"] = json!([{"id":"source-chat","name":"会话","mode":"single","messages":[{"id":"source-message","role":"assistant","status":"completed","blocks":[
+        {"type":"text","text":"保留公开的交付说明"},
+        {"type":"tool","text":"工具摘要","textSource":"a".repeat(64)}
+    ]}]}]);
+    crate::storage::save(&file, &snapshot).unwrap();
+    assert!(crate::host_snapshot::load(&file, &store).is_err());
+    let compact = crate::host_snapshot::load_compact(&file, &store).unwrap();
+    let item = connections::from_session(&store, &compact, "source-chat", Some("source-message"), false, ready_proposal("compact-link")).unwrap();
+    assert_eq!(item.source.evidence.as_deref(), Some("保留公开的交付说明"));
 }
 #[test]
 fn durable_idempotency_and_revision_guards() {
@@ -347,6 +453,7 @@ fn started_fixture(dir: &Directory, store: &HostStore, key: &str) -> (std::path:
     let item = submit(store, proposal(key), source()).unwrap();
     let mut draft = item.draft.clone();
     draft.workspace_id = "project".into();
+    draft.workspace_mode = Some("worktree".into());
     let (started, _) = dispatch::start(
         store,
         &file,
@@ -1006,6 +1113,120 @@ fn existing_custom_directory_and_its_files_are_reused_without_replacement() {
 }
 
 #[test]
+fn selected_project_folders_execute_directly_and_keep_files_when_deleted() {
+    for mode in ["empty", "existing", "unborn-git"] {
+        let (dir, store) = store();
+        let file = launch_fixture(&dir);
+        let parent = custom_directory();
+        let selected = parent.path().join("用户目录 with spaces");
+        std::fs::create_dir(&selected).unwrap();
+        if mode == "existing" {
+            std::fs::write(selected.join("original.txt"), "existing user content").unwrap();
+        }
+        if mode == "unborn-git" {
+            crate::host_team::workcopy::git(&selected, &["init", "-q"]).unwrap();
+        }
+        let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+        snapshot["workspaces"][0]["path"] = json!(selected.to_string_lossy());
+        crate::storage::save(&file, &snapshot).unwrap();
+        let item = submit(&store, ready_proposal(&format!("selected-folder-{mode}")), source()).unwrap();
+        let mut draft = item.draft.clone();
+        draft.workspace_id = snapshot["workspaces"][0]["id"].as_str().unwrap().into();
+        draft.workspace_path = selected.to_string_lossy().into();
+        let (mut started, _) = dispatch::start(&store, &file, &item.id, item.revision, draft, |_| Ok("unused".into())).unwrap();
+        let work = started.management.workspace.clone().unwrap();
+        assert!(work.custom);
+        assert_eq!(work.kind, "directory");
+        assert_eq!(std::path::Path::new(&work.path), dunce::canonicalize(&selected).unwrap());
+        let saved = crate::host_snapshot::load(&file, &store).unwrap();
+        assert_eq!(saved["sessions"][0]["directory"], work.path);
+        std::fs::write(selected.join("output.txt"), "task result").unwrap();
+        complete_queue(&store, &started);
+        workspace::before_delete(&file, &mut started).unwrap();
+        // A repeat checkpoint must remain bounded when the backup lives inside
+        // the selected folder, and must never recursively copy itself.
+        workspace::before_delete(&file, &mut started).unwrap();
+        assert_eq!(std::fs::read_to_string(selected.join("output.txt")).unwrap(), "task result");
+        if mode == "existing" {
+            assert_eq!(std::fs::read_to_string(selected.join("original.txt")).unwrap(), "existing user content");
+        }
+        let backup = std::path::Path::new(&work.output_root).join("workspace").join(started.run_id.as_ref().unwrap());
+        assert_eq!(std::fs::read_to_string(backup.join("output.txt")).unwrap(), "task result");
+        let selected = dunce::canonicalize(&selected).unwrap();
+        let relative_output = std::path::Path::new(&work.output_root).strip_prefix(&selected).unwrap();
+        assert!(!backup.join(relative_output).exists());
+    }
+}
+
+#[test]
+fn multiple_projects_reach_native_scope_and_default_to_existing_directories() {
+    let (dir, store) = store(); let file = launch_fixture(&dir);
+    let second = custom_directory();
+    std::fs::write(second.path().join("original.txt"), "second original").unwrap();
+    let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+    snapshot["workspaces"].as_array_mut().unwrap().push(json!({"id":"second","name":"第二项目","path":second.path()}));
+    snapshot["resources"] = json!([{"id":"second-rule","name":"第二项目规则","kind":"rule","path":second.path().join(".lumo/rules/rule.md"),"enabled":true,"content":"SECOND_PROJECT_RULE"}]);
+    crate::storage::save(&file, &snapshot).unwrap();
+    let mut proposal = ready_proposal("multi-direct");
+    proposal.draft.workspace_id = "project".into();
+    proposal.draft.workspace_ids = vec!["project".into(), "second".into()];
+    proposal.draft.mention_ids = vec!["resource:second-rule".into()];
+    let pending = submit(&store, proposal, source()).unwrap();
+    let (mut started, _) = dispatch::start(&store, &file, &pending.id, pending.revision, pending.draft.clone(), |_| unreachable!()).unwrap();
+    let work = started.management.workspace.as_ref().unwrap();
+    assert_eq!(work.kind, "project"); assert_eq!(work.additional[0].kind, "project");
+    assert_eq!(std::path::Path::new(&work.path), dunce::canonicalize(dir.path()).unwrap());
+    let raw: String = store.connection().unwrap().query_row("SELECT document FROM host_queue_jobs LIMIT 1", [], |row| row.get(0)).unwrap();
+    let job: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(job["request"]["additionalDirectories"][0], dunce::canonicalize(second.path()).unwrap().to_string_lossy().as_ref());
+    assert!(job["request"]["instructions"].as_str().unwrap().contains("SECOND_PROJECT_RULE"));
+    let saved = crate::host_snapshot::load(&file, &store).unwrap();
+    let session = &saved["sessions"][0];
+    assert_eq!(session["projectDirectories"].as_array().unwrap().len(), 2);
+    assert!(crate::file_access::write_path(&saved, session["id"].as_str(), "", second.path().join("new.txt").to_str().unwrap()).is_ok());
+    let outside = custom_directory();
+    assert!(crate::file_access::write_path(&saved, session["id"].as_str(), "", outside.path().join("new.txt").to_str().unwrap()).is_err());
+    complete_queue(&store, &started);
+    workspace::before_delete(&file, &mut started).unwrap();
+    assert_eq!(std::fs::read_to_string(second.path().join("original.txt")).unwrap(), "second original");
+    assert_eq!(std::fs::read_to_string(dir.path().join("baseline.txt")).unwrap(), "original baseline");
+}
+
+#[test]
+fn explicit_multiple_worktrees_keep_originals_and_restore_all_project_files() {
+    let (dir, store) = store(); let file = launch_fixture(&dir);
+    let second = custom_directory(); launch_fixture(&second);
+    let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+    snapshot["workspaces"].as_array_mut().unwrap().push(json!({"id":"second","name":"第二项目","path":second.path()}));
+    crate::storage::save(&file, &snapshot).unwrap();
+    let mut proposal = ready_proposal("multi-worktree");
+    proposal.draft.workspace_id = "project".into();
+    proposal.draft.workspace_ids = vec!["project".into(), "second".into()];
+    proposal.draft.workspace_mode = Some("worktree".into());
+    let pending = submit(&store, proposal, source()).unwrap();
+    let (mut started, _) = dispatch::start(&store, &file, &pending.id, pending.revision, pending.draft.clone(), |_| unreachable!()).unwrap();
+    let work = started.management.workspace.as_ref().unwrap().clone();
+    let saved = crate::host_snapshot::load(&file, &store).unwrap();
+    let editable = crate::file_access::write_path(&saved, started.session_id.as_deref(), "", "baseline.txt").unwrap();
+    assert_eq!(editable, std::path::Path::new(&work.path).join("baseline.txt"));
+    for (index, work) in std::iter::once(&work).chain(work.additional.iter()).enumerate() {
+        assert_eq!(work.kind, "worktree"); assert!(!work.custom);
+        std::fs::write(std::path::Path::new(&work.path).join("baseline.txt"), format!("project result {index}")).unwrap();
+    }
+    complete_queue(&store, &started); started.stage = Some("done".into());
+    workspace::release(&file, &mut started).unwrap();
+    assert!(!std::path::Path::new(&work.path).exists());
+    assert!(!std::path::Path::new(&work.additional[0].path).exists());
+    assert_eq!(std::fs::read_to_string(dir.path().join("baseline.txt")).unwrap(), "original baseline");
+    assert_eq!(std::fs::read_to_string(second.path().join("baseline.txt")).unwrap(), "original baseline");
+    let projects = projects::resolve(&snapshot, &started.draft).unwrap();
+    let restored = projects::prepare(&file, &started, &projects, started.session_id.as_deref().unwrap()).unwrap();
+    for (index, work) in std::iter::once(&restored).chain(restored.additional.iter()).enumerate() {
+        assert_eq!(std::fs::read_to_string(std::path::Path::new(&work.path).join("baseline.txt")).unwrap(), format!("project result {index}"));
+    }
+}
+
+#[test]
 fn custom_project_worktree_is_created_at_requested_empty_directory_and_never_removed() {
     let (dir, store) = store(); let file = launch_fixture(&dir); let custom = custom_directory();
     let mut item = submit(&store, ready_proposal("custom-project"), source()).unwrap();
@@ -1037,6 +1258,10 @@ fn custom_project_accepts_its_existing_repository_without_switching_branch_or_in
     assert_eq!(workspace.kind, "worktree");
     assert_eq!(git(custom.path(), &["symbolic-ref", "HEAD"]).unwrap(), branch);
     assert_eq!(git(custom.path(), &["status", "--porcelain"]).unwrap(), status);
+    item.draft.workspace_mode = Some("worktree".into());
+    item.id = "cannot-isolate-in-original".into();
+    assert!(workspace::prepare(&file, &item, custom.path().to_str().unwrap(), "invalid-isolation").unwrap_err().contains("不能使用项目原目录"));
+    item.draft.workspace_mode = None;
     let unrelated = custom_directory(); launch_fixture(&unrelated);
     item.id = "different-project-task".into();
     assert!(workspace::prepare(&file, &item, unrelated.path().to_str().unwrap(), "unrelated-session").unwrap_err().contains("不属于"));

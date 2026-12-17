@@ -1,6 +1,6 @@
 [package]
 name = "lumo"
-version = "0.1.73"
+version = "0.1.74"
 description = "A cozy home for your agent team"
 authors = ["Lumo"]
 edition = "2021"
@@ -14,6 +14,7 @@ embed-resource = "3"
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api", "unstable"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-notification = "2"
@@ -67,7 +68,7 @@ portable-pty = { path = "vendor/portable-pty" }
 core-foundation = "0.10"
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSButton", "NSView", "NSResponder", "NSColor", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "objc2-quartz-core", "objc2-core-graphics", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSScreen", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSButton", "NSView", "NSResponder", "NSColor", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "objc2-quartz-core", "objc2-core-graphics", "block2"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSURL", "NSNotification", "NSOperation", "NSString", "block2"] }
 

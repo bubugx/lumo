@@ -84,6 +84,11 @@
         "type": "String"
       },
       {
+        "name": "additional_directories",
+        "type": "Vec<String>",
+        "serde": ["#[serde(default)]", "#[serde(skip_serializing_if = \"Vec::is_empty\")]"]
+      },
+      {
         "name": "project_file",
         "type": "Option<String>",
         "serde": ["#[serde(default, skip_serializing_if = \"Option::is_none\")]"]

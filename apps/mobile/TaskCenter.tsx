@@ -276,6 +276,9 @@ export function TaskCenter({
     instruction: entry?.instruction || "",
     note: entry?.note || "",
     workspaceId: entry?.workspaceId || "",
+    workspaceIds: entry?.workspaceIds ? [...entry.workspaceIds] : undefined,
+    workspaceMode: entry?.workspaceMode,
+    workspacePath: entry?.workspacePath,
     agentId: entry?.agentId || snapshot.agents[0]?.id || "",
     profileId: entry?.profileId || "",
     nativeModel: entry?.nativeModel,
@@ -738,7 +741,22 @@ export function TaskCenter({
                         item?.projectRequired
                           ? [{ value: "", label: "请选择项目" }, ...workspaceOptions.slice(1)]
                           : workspaceOptions,
-                        (v) => updateDraft("workspaceId", v),
+                        (v) =>
+                          setDraft(
+                            (current) =>
+                              current && {
+                                ...current,
+                                workspaceId: v,
+                                workspaceIds: v
+                                  ? [
+                                      v,
+                                      ...(current.workspaceIds || []).filter(
+                                        (id) => id !== v && id !== current.workspaceId,
+                                      ),
+                                    ]
+                                  : [],
+                              },
+                          ),
                       )}
                       {configField("执行器", draft.agentId, agentOptions, (agentId) =>
                         setDraft(

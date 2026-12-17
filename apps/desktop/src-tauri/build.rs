@@ -42,6 +42,37 @@ fn main() {
         .write_all(&std::fs::read(source).expect("Lumo model source"))
         .expect("compress Lumo model");
     encoder.finish().expect("finish model compression");
+    println!("cargo:rerun-if-changed=src/voice/recognizer.swift");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let speech = path.join("lumo-speech");
+        let target = std::env::var("TARGET").expect("target");
+        let arch = if target.starts_with("aarch64") {
+            "arm64"
+        } else {
+            "x86_64"
+        };
+        let status = std::process::Command::new("xcrun")
+            .args([
+                "swiftc",
+                "-O",
+                "-target",
+                &format!("{arch}-apple-macosx12.0"),
+                "src/voice/recognizer.swift",
+                "-Xlinker",
+                "-sectcreate",
+                "-Xlinker",
+                "__TEXT",
+                "-Xlinker",
+                "__info_plist",
+                "-Xlinker",
+                "Info.plist",
+                "-o",
+            ])
+            .arg(&speech)
+            .status()
+            .expect("Swift compiler required for system speech");
+        assert!(status.success(), "Apple speech helper compilation failed");
+    }
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let mut attributes = tauri_build::Attributes::new();
     if windows {

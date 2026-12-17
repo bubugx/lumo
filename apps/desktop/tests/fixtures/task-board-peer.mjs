@@ -86,6 +86,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       thread = value.params?.threadId || "board-thread-" + process.pid + "-" + ++sequence;
       log({
         kind: value.method,
+        additionalRoots: value.params?.config?.sandbox_workspace_write?.writable_roots,
+        instructions: value.params?.developerInstructions,
         thread,
         selectedSkill: !!value.params?.developerInstructions?.includes(
           "TASK_COMPOSER_SKILL_CONTENT",

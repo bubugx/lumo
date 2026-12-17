@@ -1187,6 +1187,9 @@ export function createHubRuntime(get: () => Hub) {
       cwd,
       projectFile,
       prompt,
+      additionalDirectories: session.projectDirectories
+        ?.map((project) => project.path)
+        .filter((path) => path !== cwd),
       instructions,
       ...(requestTitle ? { requestTitle: true } : {}),
       resourceInstallation: resourceInstallation(taskText),

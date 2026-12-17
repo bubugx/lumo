@@ -1,4 +1,8 @@
-import type { TaskInboxDraft, TaskInboxItem } from "@lumo/protocol/task-inbox";
+import {
+  taskInboxWorkspaceIds,
+  type TaskInboxDraft,
+  type TaskInboxItem,
+} from "@lumo/protocol/task-inbox";
 import type { Agent, Detection, Profile, Session, Workspace } from "./types";
 
 type ExecutionContext = {
@@ -12,6 +16,7 @@ type ExecutionContext = {
 /** Known missing configuration disables execution before dragging or submitting. */
 export function taskInboxExecutionUnavailable(
   draft: Pick<TaskInboxDraft, "agentId" | "workspaceId" | "profileId"> &
+    Partial<Pick<TaskInboxDraft, "workspaceIds">> &
     Partial<
       Pick<TaskInboxItem, "id" | "state" | "sessionId" | "controlPending" | "executionLinked">
     >,
@@ -25,8 +30,9 @@ export function taskInboxExecutionUnavailable(
   if (!detection?.installed) return "执行器未安装，请先安装或选择其他执行器。";
   if (detection.readiness === "unavailable") return "执行器当前不可用，请在设置中检查。";
   if (
-    draft.workspaceId &&
-    !context.workspaces.some((entry) => entry.id === draft.workspaceId && !entry.hidden)
+    taskInboxWorkspaceIds(draft).some(
+      (id) => !context.workspaces.some((entry) => entry.id === id && !entry.hidden),
+    )
   )
     return "关联项目已移除，请重新选择执行项目。";
   if (draft.profileId && !context.profiles.some((entry) => entry.id === draft.profileId))

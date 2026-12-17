@@ -21,6 +21,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 const execute = promisify(execFile);
 
+const fileActionsRun = process.argv.includes("--file-actions");
 const automationRun = process.argv.includes("--automation");
 const workspacesOnly = process.argv.includes("--workspaces-only");
 const showcaseOnly = process.argv.includes("--showcase-only");
@@ -31,7 +32,8 @@ const taskFixesRun = process.argv.includes("--task-fixes");
 const editingRun = process.argv.includes("--editing") || taskFixesRun;
 const refinementsRun = process.argv.includes("--refinements");
 const formsRun = process.argv.includes("--forms");
-const composerRun = process.argv.includes("--composer") || refinementsRun || formsRun;
+const composerRun =
+  process.argv.includes("--composer") || refinementsRun || formsRun || fileActionsRun;
 const summaryRun = process.argv.includes("--summary");
 const output = resolve(
   process.env.LUMO_TASK_BOARD_QA_OUTPUT ||
@@ -51,43 +53,70 @@ const output = resolve(
                   ? "work/qa/task-board-empty"
                   : "work/qa/task-board"),
 );
-const identifier = automationRun
-  ? "studio.lumo.qa.task-automation"
-  : summaryRun
-    ? "studio.lumo.qa.task-summary"
-    : composerRun
-      ? "studio.lumo.qa.task-composer"
-      : editingRun
-        ? "studio.lumo.qa.task-editing"
-        : statusSyncRun
-          ? "studio.lumo.qa.task-status-sync"
-          : connectionsRun
-            ? "studio.lumo.qa.task-connections"
-            : emptyOnly
-              ? "studio.lumo.qa.task-board-empty"
-              : "studio.lumo.qa.task-board";
-const applicationName = automationRun
-  ? "Lumo Task Automation QA"
-  : summaryRun
-    ? "Lumo Task Summary QA"
-    : composerRun
-      ? "Lumo Task Composer QA"
-      : editingRun
-        ? "Lumo Task Editing QA"
-        : statusSyncRun
-          ? "Lumo Task Status Sync QA"
-          : connectionsRun
-            ? "Lumo Task Connections QA"
-            : emptyOnly
-              ? "Lumo Task Board Empty QA"
-              : "Lumo Task Board QA";
-const qaBundle = join(output, applicationName + ".app");
+const buildRoot = resolve(process.env.LUMO_QA_BUILD_ROOT || output);
+const identifier = fileActionsRun
+  ? "studio.lumo.qa.task-file-actions"
+  : automationRun
+    ? "studio.lumo.qa.task-automation"
+    : summaryRun
+      ? "studio.lumo.qa.task-summary"
+      : composerRun
+        ? "studio.lumo.qa.task-composer"
+        : editingRun
+          ? "studio.lumo.qa.task-editing"
+          : statusSyncRun
+            ? "studio.lumo.qa.task-status-sync"
+            : connectionsRun
+              ? "studio.lumo.qa.task-connections"
+              : emptyOnly
+                ? "studio.lumo.qa.task-board-empty"
+                : "studio.lumo.qa.task-board";
+const applicationName = fileActionsRun
+  ? "Lumo Task Files QA"
+  : automationRun
+    ? "Lumo Task Automation QA"
+    : summaryRun
+      ? "Lumo Task Summary QA"
+      : composerRun
+        ? "Lumo Task Composer QA"
+        : editingRun
+          ? "Lumo Task Editing QA"
+          : statusSyncRun
+            ? "Lumo Task Status Sync QA"
+            : connectionsRun
+              ? "Lumo Task Connections QA"
+              : emptyOnly
+                ? "Lumo Task Board Empty QA"
+                : "Lumo Task Board QA";
+const qaBundle = join(buildRoot, applicationName + ".app");
 const qaExecutable = join(qaBundle, "Contents/MacOS/lumo");
 const instance = join(homedir(), ".lumo/instances", identifier);
 const scratchRoot = process.env.LUMO_QA_TEMP_ROOT || tmpdir();
 await mkdir(scratchRoot, { recursive: true });
 const temp = await mkdtemp(join(scratchRoot, "lumo-task-board-"));
 const project = join(await realpath(temp), "project");
+const otherProject = join(await realpath(temp), "另一个普通项目 with spaces");
+const otherGit = join(await realpath(temp), "another git project");
+if (fileActionsRun) {
+  await mkdir(otherProject, { recursive: true });
+  await writeFile(join(otherProject, "original.txt"), "USER_ORIGINAL");
+  await mkdir(otherGit, { recursive: true });
+  await execute("git", ["init", "-q", otherGit]);
+  await writeFile(join(otherGit, ".gitignore"), ".lumo/\n");
+  await writeFile(join(otherGit, "baseline.txt"), "SECOND_PROJECT_BASELINE");
+  await execute("git", ["-C", otherGit, "add", "."]);
+  await execute("git", [
+    "-C",
+    otherGit,
+    "-c",
+    "user.name=Lumo QA",
+    "-c",
+    "user.email=qa@local.invalid",
+    "commit",
+    "-qm",
+    "baseline",
+  ]);
+}
 const customWorkspace = join(await realpath(temp), "用户指定 workspace");
 const customProjectWorkspace = join(await realpath(temp), "selected project worktree");
 if (workspacesOnly) {
@@ -131,6 +160,7 @@ if (composerRun) {
   await writeFile(join(project, "task-file.txt"), "TASK_COMPOSER_FILE_CONTENT");
 }
 await mkdir(output, { recursive: true });
+await mkdir(buildRoot, { recursive: true });
 const log = join(output, "turns.jsonl");
 const pending = [];
 const receipts = new Map();
@@ -149,7 +179,8 @@ const broker = createServer(async (req, res) => {
     const name = JSON.parse(body).name.replace(/[^a-zA-Z0-9_-]/g, "");
     const movie = join(output, name + ".mov");
     await rm(movie, { force: true });
-    recording = spawn(join(output, "window-recorder"), [String(native.pid), movie], {
+    await rm(movie, { force: true });
+    recording = spawn(join(buildRoot, "window-recorder"), [String(native.pid), movie], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     const capture = recording;
@@ -285,6 +316,9 @@ const broker = createServer(async (req, res) => {
           color: "#777777",
         },
         project,
+        otherProject,
+        otherGit,
+        fileActionsRun,
       }),
     );
     return;
@@ -376,7 +410,7 @@ try {
       root: resolve("apps/desktop"),
       configFile: resolve("apps/desktop/vite.config.ts"),
       define: { __TASK_BOARD_QA_ENDPOINT__: JSON.stringify(endpoint) },
-      build: { outDir: join(output, "desktop"), emptyOutDir: true, reportCompressedSize: false },
+      build: { outDir: join(buildRoot, "desktop"), emptyOutDir: true, reportCompressedSize: false },
       plugins: [
         {
           name: "task-board-native-qa",
@@ -388,13 +422,13 @@ try {
         },
       ],
     });
-    const config = join(output, "tauri.qa.json");
+    const config = join(buildRoot, "tauri.qa.json");
     await writeFile(
       config,
       JSON.stringify(
         {
           identifier,
-          build: { beforeBuildCommand: "", frontendDist: join(output, "desktop") },
+          build: { beforeBuildCommand: "", frontendDist: join(buildRoot, "desktop") },
           bundle: { active: false, createUpdaterArtifacts: false },
           app: {
             windows: [
@@ -440,10 +474,10 @@ try {
       });
       await copyFile(
         resolve("apps/desktop/src-tauri/target/debug/lumo"),
-        join(output, "native-lumo"),
+        join(buildRoot, "native-lumo"),
       );
       await mkdir(join(qaBundle, "Contents/MacOS"), { recursive: true });
-      await copyFile(join(output, "native-lumo"), qaExecutable);
+      await copyFile(join(buildRoot, "native-lumo"), qaExecutable);
       await writeFile(
         join(qaBundle, "Contents/Info.plist"),
         `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${identifier}</string><key>CFBundleName</key><string>${applicationName}</string><key>CFBundleDisplayName</key><string>${applicationName}</string><key>CFBundleExecutable</key><string>lumo</string><key>CFBundlePackageType</key><string>APPL</string><key>NSHighResolutionCapable</key><true/></dict></plist>`,
@@ -457,14 +491,29 @@ try {
   if (!process.argv.includes("--prepare-only")) {
     native = launch();
     await until(() => ready, "isolated native host", 90000);
-    if (taskFixesRun) {
+    if (fileActionsRun) {
+      const { runTaskFileActionsQA } = await import("./lib/verify-task-file-actions.mjs");
+      await runTaskFileActionsQA({
+        rpc,
+        execute,
+        native,
+        pass,
+        output,
+        buildRoot,
+        endpoint,
+        project,
+        otherProject,
+        otherGit,
+        log,
+      });
+    } else if (taskFixesRun) {
       await execute(
         "swiftc",
         [
           "-parse-as-library",
           resolve("scripts/fixtures/task-window-record.swift"),
           "-o",
-          join(output, "window-recorder"),
+          join(buildRoot, "window-recorder"),
         ],
         { timeout: 60000 },
       );
@@ -524,7 +573,7 @@ try {
           "-parse-as-library",
           resolve("scripts/fixtures/task-window-record.swift"),
           "-o",
-          join(output, "window-recorder"),
+          join(buildRoot, "window-recorder"),
         ],
         { timeout: 60000 },
       );
@@ -671,7 +720,7 @@ try {
         [resolve("scripts/fixtures/task-board-input.swift"), String(native.pid), "--key-enter"],
         { timeout: 20000 },
       );
-      pass("原生键盘关闭弹窗并切换页面，后台进度保留且不创建任务", {
+      pass("原生键盘关闭弹窗并切换页面，进度融入会话概览且不创建任务", {
         ...prepared,
         ...(await rpc("summaryBackground")),
       });
@@ -693,7 +742,7 @@ try {
           "后台草稿与审查布局 " + scenario.theme + " " + scenario.width,
           await rpc("summaryLayout", scenario),
         );
-      pass("减少动态效果、进度浮层收起与完成自动展开", await rpc("summaryMotion"));
+      pass("减少动态效果、概览隐藏后继续生成与原入口审查状态恢复", await rpc("summaryMotion"));
       const logEntries = (await readFile(log, "utf8"))
         .trim()
         .split("\n")

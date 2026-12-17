@@ -221,7 +221,7 @@ pub async fn task_inbox_from_session(
     let item = tauri::async_runtime::spawn_blocking(move || {
         let hub = next.state::<crate::Hub>();
         let _lock = hub.save_lock.blocking_lock();
-        let snapshot = crate::host_snapshot::load(&hub.file, &hub.host)?;
+        let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
         from_session(
             &hub.host,
             &snapshot,
@@ -254,7 +254,7 @@ pub async fn task_inbox_resource(
     let item = tauri::async_runtime::spawn_blocking(move || {
         let hub = next.state::<crate::Hub>();
         let _lock = hub.save_lock.blocking_lock();
-        let snapshot = crate::host_snapshot::load(&hub.file, &hub.host)?;
+        let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
         resource(
             &hub.host,
             hub.file.parent().ok_or("资源目录不存在")?,
@@ -284,7 +284,7 @@ pub async fn task_inbox_resources(
     tauri::async_runtime::spawn_blocking(move || {
         let hub = app.state::<crate::Hub>();
         let _lock = hub.save_lock.blocking_lock();
-        let snapshot = crate::host_snapshot::load(&hub.file, &hub.host)?;
+        let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
         let item = get_on(&hub.host.connection()?, &id)?;
         Ok(resolve_resources(
             hub.file.parent().ok_or("资源目录不存在")?,

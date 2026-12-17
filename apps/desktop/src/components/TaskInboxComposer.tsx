@@ -5,7 +5,7 @@ import { readComposerFile, type ComposerFile } from "@lumo/ui/composer-files";
 import { Paperclip } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import type { TaskInboxDraft } from "@lumo/protocol/task-inbox";
+import { taskInboxWorkspaceIds, type TaskInboxDraft } from "@lumo/protocol/task-inbox";
 import type { RemoteComposerCatalog } from "@lumo/protocol/remote-types";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
@@ -40,21 +40,37 @@ export function TaskInboxComposer({
   const [fileDrop, setFileDrop] = useState(false);
   const [catalog, setCatalog] = useState<MentionCandidate[]>([]);
   const [catalogError, setCatalogError] = useState("");
-  const workspace = hub.workspaces.find((entry) => entry.id === draft.workspaceId);
+  const workspaceIds = taskInboxWorkspaceIds(draft);
+  const projectRoots = hub.workspaces
+    .filter((entry) => workspaceIds.includes(entry.id))
+    .map((entry) => entry.path);
+  const scope = JSON.stringify([workspaceIds, projectRoots]);
   useEffect(() => {
     let active = true;
     setCatalog([]);
     setCatalogError("");
     const load = computerId
-      ? computerRequest<RemoteComposerCatalog>(computerId, "composer_catalog", {
-          agentId: computerReference(draft.agentId)?.id || "",
-          workspaceId: computerReference(draft.workspaceId)?.id || "",
-        }).then((value) =>
-          value.mentions
-            .filter((entry) => entry.id.startsWith("resource:"))
-            .map((entry) => ({ ...entry, kind: entry.kind as MentionCandidate["kind"] })),
-        )
-      : hub.scan(workspace?.path || "").then(() => [] as MentionCandidate[]);
+      ? Promise.all(
+          (workspaceIds.length ? workspaceIds : [""]).map((id) =>
+            computerRequest<RemoteComposerCatalog>(computerId, "composer_catalog", {
+              agentId: computerReference(draft.agentId)?.id || "",
+              workspaceId: computerReference(id)?.id || "",
+            }),
+          ),
+        ).then((catalogs) => [
+          ...new Map(
+            catalogs
+              .flatMap((value) => value.mentions)
+              .filter((entry) => entry.id.startsWith("resource:"))
+              .map((entry) => [
+                entry.id,
+                { ...entry, kind: entry.kind as MentionCandidate["kind"] },
+              ]),
+          ).values(),
+        ])
+      : Promise.all((projectRoots.length ? projectRoots : [""]).map((root) => hub.scan(root))).then(
+          () => [] as MentionCandidate[],
+        );
     void load.then(
       (value) => {
         if (active) setCatalog(value);
@@ -66,7 +82,7 @@ export function TaskInboxComposer({
     return () => {
       active = false;
     };
-  }, [computerId, draft.agentId, draft.workspaceId, workspace?.path]);
+  }, [computerId, draft.agentId, scope]);
 
   const importRemote = async (input: File | string): Promise<Attachment> => {
     let file: ComposerFile;
@@ -195,7 +211,7 @@ export function TaskInboxComposer({
             resources={
               computerId
                 ? catalog
-                : resourceMentions(hub.resources, workspace?.path, hub.libraryRoot)
+                : resourceMentions(hub.resources, ...projectRoots, hub.libraryRoot)
             }
             fileActionsOnly
             onAdd={

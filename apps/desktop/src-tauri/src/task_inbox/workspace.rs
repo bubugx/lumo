@@ -16,6 +16,8 @@ pub struct Workspace {
     pub retained_commit: Option<String>,
     pub output_root: String,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional: Vec<Workspace>,
 }
 
 pub(super) fn validate_path(value: &str) -> Result<(), String> {
@@ -85,10 +87,12 @@ fn owned_root(file: &Path, id: &str) -> Result<PathBuf, String> {
 fn verify(file: &Path, item: &Item, workspace: &Workspace) -> Result<PathBuf, String> {
     let root = owned_root(file, &item.id)?;
     let path = PathBuf::from(&workspace.path);
-    if workspace.custom == item.draft.workspace_path.trim().is_empty() {
+    if workspace.kind != "project" && workspace.custom == item.draft.workspace_path.trim().is_empty() {
         return Err("工作区创建方式与任务设置不一致，请核对原现场".into());
     }
-    let expected = if workspace.custom {
+    let expected = if workspace.kind == "project" {
+        dunce::canonicalize(&workspace.source).map_err(error)?
+    } else if workspace.custom {
         requested_path(&item.draft.workspace_path)?
     } else {
         root.join("work")
@@ -170,6 +174,22 @@ pub(super) fn prepare(
             return Ok(existing.clone());
         }
     }
+    if !source.is_empty() && item.draft.workspace_path.trim().is_empty()
+        && item.draft.workspace_mode.as_deref() != Some("worktree")
+        && item.management.workspace.as_ref().is_none_or(|work| work.kind == "project")
+    {
+        let path = dunce::canonicalize(source).map_err(error)?;
+        if !path.is_dir() { return Err("项目目录不可用".into()); }
+        let workspace = Workspace {
+            path: path.to_string_lossy().into(), custom: true, source: source.into(),
+            kind: "project".into(), status: "ready".into(), base_commit: None,
+            git_dir: None, retained_commit: None,
+            output_root: output_root(file, source, session)?.to_string_lossy().into(),
+            error: None, additional: vec![],
+        };
+        save_manifest(file, item, &workspace)?;
+        return Ok(workspace);
+    }
     if !item.draft.workspace_path.trim().is_empty() {
         return prepare_custom(file, item, source, session);
     }
@@ -250,6 +270,7 @@ pub(super) fn prepare(
             .and_then(|w| w.retained_commit.clone()),
         output_root: output.to_string_lossy().into(),
         error: None,
+        additional: vec![],
     };
     save_manifest(file, item, &workspace)?;
     Ok(workspace)
@@ -272,7 +293,16 @@ fn prepare_custom(file: &Path, item: &Item, source: &str, session: &str) -> Resu
     let empty = if path.is_dir() {
         std::fs::read_dir(&path).map_err(error)?.next().is_none()
     } else { true };
-    let (kind, base) = if !source.is_empty() && empty {
+    let direct = !source.is_empty() && dunce::canonicalize(source).map_err(error)? == path;
+    if direct && item.draft.workspace_mode.as_deref() == Some("worktree") {
+        return Err("独立 worktree 不能使用项目原目录，请选择新目录或空目录".into());
+    }
+    let (kind, base) = if direct {
+        // A folder explicitly selected as both project and execution directory
+        // can be an ordinary directory or a repository without a first commit.
+        let base = workcopy::root(&path).ok().and_then(|_| workcopy::git(&path, &["rev-parse", "--verify", "HEAD^{commit}"]).ok());
+        if base.is_some() { ("worktree", base) } else { ("directory", None) }
+    } else if !source.is_empty() && empty {
         let source_root = workcopy::root(Path::new(source))?;
         let base = workcopy::git(&source_root, &["rev-parse", "--verify", "HEAD^{commit}"])
             .map_err(|_| "项目需要已提交的 Git 基线，才能在指定位置创建工作区")?;
@@ -309,12 +339,13 @@ fn prepare_custom(file: &Path, item: &Item, source: &str, session: &str) -> Resu
         retained_commit: None,
         output_root: output.to_string_lossy().into(),
         error: None,
+        additional: vec![],
     };
     save_manifest(file, item, &workspace)?;
     Ok(workspace)
 }
 
-fn save_manifest(file: &Path, item: &Item, workspace: &Workspace) -> Result<(), String> {
+pub(super) fn save_manifest(file: &Path, item: &Item, workspace: &Workspace) -> Result<(), String> {
     crate::storage::save(
         &owned_root(file, &item.id)?.join("manifest.json"),
         &json!({"taskId":item.id,"path":workspace.path,"source":workspace.source,"runId":item.run_id,"checkpointRun":item.management.checkpoint_run,"workspace":workspace}),
@@ -380,10 +411,19 @@ pub(super) fn recover(file: &Path, item: &Item) -> Result<(Workspace, Option<Str
         workspace.status = "released".into();
         workspace.error = None;
     }
+    for (index, extra) in workspace.additional.clone().iter().enumerate() {
+        let child = super::projects::companion(item, Some(extra), index);
+        workspace.additional[index] = recover(file, &child)?.0;
+    }
     Ok((workspace, run))
 }
 
 fn copy_files(source: &Path, destination: &Path, budget: &mut u64) -> Result<(), String> {
+    copy_files_except(source, destination, budget, None)
+}
+
+fn copy_files_except(source: &Path, destination: &Path, budget: &mut u64, excluded: Option<&Path>) -> Result<(), String> {
+    if excluded == Some(source) { return Ok(()); }
     if !source.exists() && !source.is_symlink() {
         return Ok(());
     }
@@ -401,7 +441,7 @@ fn copy_files(source: &Path, destination: &Path, budget: &mut u64) -> Result<(),
         std::fs::create_dir_all(destination).map_err(error)?;
         for entry in std::fs::read_dir(source).map_err(error)? {
             let entry = entry.map_err(error)?;
-            copy_files(&entry.path(), &destination.join(entry.file_name()), budget)?;
+            copy_files_except(&entry.path(), &destination.join(entry.file_name()), budget, excluded)?;
         }
     } else if meta.is_file() {
         #[cfg(unix)]
@@ -434,6 +474,17 @@ fn copy_files(source: &Path, destination: &Path, budget: &mut u64) -> Result<(),
 }
 
 pub(super) fn checkpoint(file: &Path, item: &mut Item) -> Result<(), String> {
+    if let Some(work) = item.management.workspace.clone() {
+        for (index, extra) in work.additional.iter().enumerate() {
+            let mut child = super::projects::companion(item, Some(extra), index);
+            checkpoint(file, &mut child)?;
+            item.management.workspace.as_mut().unwrap().additional[index] = child.management.workspace.unwrap();
+        }
+    }
+    checkpoint_one(file, item)
+}
+
+fn checkpoint_one(file: &Path, item: &mut Item) -> Result<(), String> {
     let Some(workspace) = item.management.workspace.clone() else {
         return Ok(());
     };
@@ -451,12 +502,13 @@ pub(super) fn checkpoint(file: &Path, item: &mut Item) -> Result<(), String> {
     )?;
     if workspace.kind == "directory" {
         let run = item.run_id.as_deref().ok_or("缺少成果轮次")?;
-        copy_files(
+        copy_files_except(
             &path,
             &Path::new(&workspace.output_root)
                 .join("workspace")
                 .join(run),
             &mut copy_budget,
+            Some(Path::new(&workspace.output_root)),
         )?;
     }
     if workspace.kind == "worktree" {
@@ -504,6 +556,17 @@ pub(super) fn checkpoint(file: &Path, item: &mut Item) -> Result<(), String> {
 }
 
 pub(super) fn release(file: &Path, item: &mut Item) -> Result<(), String> {
+    if let Some(work) = item.management.workspace.clone().filter(|work| !work.custom) {
+        for (index, extra) in work.additional.iter().enumerate() {
+            let mut child = super::projects::companion(item, Some(extra), index);
+            release(file, &mut child)?;
+            item.management.workspace.as_mut().unwrap().additional[index] = child.management.workspace.unwrap();
+        }
+    }
+    release_one(file, item)
+}
+
+fn release_one(file: &Path, item: &mut Item) -> Result<(), String> {
     let workspace = item
         .management
         .workspace
@@ -531,7 +594,7 @@ pub(super) fn release(file: &Path, item: &mut Item) -> Result<(), String> {
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let _lease = crate::checkpoints::activity::cleanup(&workspace.path)?;
     let before = workspace.retained_commit.clone();
-    checkpoint(file, item)?;
+    checkpoint_one(file, item)?;
     if workspace.kind == "worktree" {
         if let Some(before) = before.filter(|_| item.stage.as_deref() == Some("done")) {
             let after = item
@@ -576,6 +639,13 @@ pub(super) fn release(file: &Path, item: &mut Item) -> Result<(), String> {
 }
 
 pub(super) fn before_delete(file: &Path, item: &mut Item) -> Result<(), String> {
+    if let Some(work) = item.management.workspace.clone() {
+        for (index, extra) in work.additional.iter().enumerate() {
+            let mut child = super::projects::companion(item, Some(extra), index);
+            before_delete(file, &mut child)?;
+            item.management.workspace.as_mut().unwrap().additional[index] = child.management.workspace.unwrap();
+        }
+    }
     if let Some(workspace) = item.management.workspace.as_ref().filter(|workspace| workspace.custom) {
         let path = verify(file, item, workspace)?;
         if workspace.status != "ready" || !path.is_dir() {
@@ -583,8 +653,8 @@ pub(super) fn before_delete(file: &Path, item: &mut Item) -> Result<(), String> 
         }
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let _lease = crate::checkpoints::activity::cleanup(path.to_str().ok_or("工作目录编码无效")?)?;
-        checkpoint(file, item)
+        checkpoint_one(file, item)
     } else {
-        release(file, item)
+        release_one(file, item)
     }
 }

@@ -501,6 +501,50 @@
     bottom: 9px;
     color: var(--muted);
   }
+  .inbox-task-drag-preview.is-deleting {
+    opacity: 0;
+  }
+  .inbox-board-recycle {
+    position: absolute;
+    z-index: 10;
+    inset: auto 20px 20px;
+    margin-inline: auto;
+    width: min(260px, calc(100% - 40px));
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 12px;
+    pointer-events: auto;
+    cursor: grabbing;
+    animation: inbox-recycle-enter var(--motion-enter) var(--motion-ease-out);
+    transition:
+      background-color var(--motion-fast),
+      border-color var(--motion-fast),
+      color var(--motion-fast);
+    &.is-active {
+      border-style: solid;
+      border-color: color-mix(in srgb, var(--diff-removed-text) 30%, var(--border));
+      background: color-mix(in srgb, var(--diff-removed-text) 4%, var(--surface));
+      color: var(--diff-removed-text);
+    }
+  }
+  @keyframes inbox-recycle-enter {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
   .inbox-board-scroll.is-dragging,
   .inbox-board-scroll.is-dragging .inbox-task-open {
     cursor: grabbing;
@@ -1392,6 +1436,118 @@
   }
   button {
     flex-shrink: 0;
+  }
+}
+.inbox-project-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  .select-trigger {
+    flex: 1;
+    min-width: 0;
+    justify-content: space-between;
+    > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+  .lumo-button {
+    flex-shrink: 0;
+  }
+}
+.popover-content.inbox-project-picker {
+  width: min(420px, calc(100vw - 40px));
+  padding: 8px;
+  .inbox-project-browse {
+    width: 100%;
+    min-height: 36px;
+    margin-top: 6px;
+    padding: 8px;
+    gap: 9px;
+    justify-content: flex-start;
+    color: var(--text);
+    font-size: 13px;
+  }
+}
+.inbox-project-list-label {
+  margin: 8px 8px 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 20px;
+}
+.inbox-project-options {
+  max-height: 280px;
+  overflow: auto;
+  margin-top: 6px;
+}
+.inbox-project-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 13px;
+  &:hover,
+  &:focus-within {
+    background: var(--hover);
+  }
+  > svg {
+    flex-shrink: 0;
+    color: var(--muted);
+  }
+  > span {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  small {
+    display: block;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  > span > small {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+.inbox-project-picker-footer {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 8px;
+  margin-top: 6px;
+  border-top: 1px solid var(--border);
+  align-items: center;
+  gap: 6px;
+}
+.inbox-selected-projects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  > span {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    background: var(--soft);
+    border-radius: 5px;
+  }
+  .text-button {
+    min-width: 0;
+    font-size: 11px;
+    padding: 4px 6px;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .icon-button {
+    width: 22px;
+    height: 24px;
+  }
+  small {
+    color: var(--muted);
+    font-size: 10px;
+    margin-left: 5px;
   }
 }
 .inbox-workspace-actions {

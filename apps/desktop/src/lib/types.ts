@@ -379,6 +379,8 @@ export interface Session {
   titleStatus?: "pending" | "generated";
   forkedFrom?: string;
   workspaceId: string;
+  workspaceIds?: string[];
+  projectDirectories?: { id: string; name: string; path: string }[];
   directory?: string;
   filePath?: string;
   scheduleId?: string;

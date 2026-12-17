@@ -1,0 +1,6 @@
+{
+  "identifier": "voice",
+  "description": "System voice overlay event transport",
+  "windows": ["voice"],
+  "permissions": ["core:event:default"]
+}

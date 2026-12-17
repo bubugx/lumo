@@ -1,3 +1,4 @@
+import { VoiceSettingsPanel } from "./VoiceInput";
 import { RefreshButton } from "./RefreshButton";
 import { useShallow } from "zustand/react/shallow";
 import { Empty } from "@lumo/ui";
@@ -245,6 +246,7 @@ function General() {
     <>
       <Heading title="通用" />
       <Appearance />
+      <VoiceSettingsPanel />
       <section className="setting-section">
         <h2>资源存储</h2>
         <div className="setting-row">

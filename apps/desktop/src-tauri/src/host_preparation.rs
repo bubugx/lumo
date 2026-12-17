@@ -229,6 +229,13 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     let workspace = array(config, "workspaces")
         .iter()
         .find(|w| w["id"] == session["workspaceId"]);
+    let workspaces: Vec<_> = array(config, "workspaces").iter().filter(|project|
+        project["id"] == session["workspaceId"] || array(session, "workspaceIds").contains(&project["id"])
+    ).collect();
+    let additional_directories: Vec<String> = array(session, "projectDirectories").iter()
+        .filter_map(|project| project["path"].as_str())
+        .filter(|path| *path != input.cwd)
+        .map(String::from).collect();
     let saved_agent = array(config, "agents")
         .iter()
         .find(|a| a["id"] == agent_id)
@@ -283,7 +290,7 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     // select automatic rules or trigger shared resource installation advice.
     let combined = command_expanded.then(|| format!("{body}\n{expanded}"));
     let task_text = combined.as_deref().unwrap_or(&body);
-    let selected = resources::select(config, workspace, &resource_message, task_text);
+    let selected = resources::select(config, &workspaces, &resource_message, task_text);
     let mut key = format!(
         "{}{}/{}/{}",
         agent.id,
@@ -338,6 +345,12 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         crate::resource_policy::defaults().to_owned(),
     ];
     instructions.extend(selected.instructions);
+    if !array(session, "projectDirectories").is_empty() {
+        let projects = array(session, "projectDirectories").iter().map(|project|
+            format!("- {}：{}", string(project, "name"), json!(string(project, "path")))
+        ).collect::<Vec<_>>().join("\n");
+        instructions.push(format!("## 当前任务的执行项目\n{projects}\n请在以上实际目录中完成本任务涉及的修改。主项目是当前工作目录，其余项目使用上述绝对路径；保持各项目已有文件与未提交修改。"));
+    }
     let catalog_position = instructions.len();
     if let Some(guide) = crate::tool_catalog::lumo::reference_instructions(&mentions) {
         instructions.push(guide);
@@ -467,6 +480,7 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         session_id: string(session, "id").into(),
         agent,
         cwd: input.cwd,
+        additional_directories,
         project_file,
         prompt,
         instructions,

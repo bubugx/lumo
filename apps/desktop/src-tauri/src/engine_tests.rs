@@ -1236,6 +1236,7 @@ async fn configured_peer(
         run_id: format!("{protocol}-{mode}"),
         session_id: "test-session".into(),
         cwd: root.to_string_lossy().into(),
+        additional_directories: vec![],
         prompt: "local fixture task".into(),
         request_title: None,
         resource_installation: None,

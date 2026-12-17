@@ -93,16 +93,28 @@ pub fn write_path(
         .as_array()
         .and_then(|items| items.iter().find(|s| s["id"] == id))
         .ok_or("会话不存在")?;
-    let root = snapshot["workspaces"]
+    let project_root = snapshot["workspaces"]
         .as_array()
         .and_then(|items| items.iter().find(|w| w["id"] == session["workspaceId"]))
         .and_then(|w| w["path"].as_str())
         .or_else(|| session["directory"].as_str())
         .filter(|s| !s.is_empty());
+    let root = if session["inboxId"].is_string() {
+        session["directory"].as_str().filter(|path| !path.is_empty()).or(project_root)
+    } else { project_root };
     let base = root.unwrap_or(cwd);
     let target = preview_path(base, path)?;
     if session["permissionMode"] == "full" {
         return Ok(target);
+    }
+    if session["inboxId"].is_string() {
+        for directory in session["projectDirectories"].as_array().into_iter().flatten()
+            .filter_map(|project| project["path"].as_str())
+            .chain(session["directory"].as_str())
+        {
+            if let Ok(path) = crate::storage::within(directory, &target.to_string_lossy()) { return Ok(path); }
+        }
+        return Err("当前任务只能编辑已绑定项目的执行目录内文件".into());
     }
     let root = root.ok_or("编辑文件需要会话目录，或将当前会话设为完全访问")?;
     crate::storage::within(root, &target.to_string_lossy()).map_err(|_| {

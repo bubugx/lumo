@@ -19,11 +19,15 @@ export function ScheduleNotificationPicker({
   onChange,
   disabled,
   computerId,
+  label = "接收通知",
+  help,
 }: {
   value: string[];
   onChange: (ids: string[]) => void;
   disabled: boolean;
   computerId?: string;
+  label?: string;
+  help?: string;
 }) {
   const [channels, setChannels] = useState<
     Pick<NotificationChannel, "id" | "name" | "kind" | "enabled">[]
@@ -71,11 +75,12 @@ export function ScheduleNotificationPicker({
   const missing = value.filter((id) => !channels.some((c) => c.id === id));
   return (
     <fieldset className="schedule-notification-picker" disabled={disabled}>
-      <legend>接收通知</legend>
+      <legend>{label}</legend>
       <p className="notification-help">
-        {value.length
-          ? "任务结束后发送到所选渠道；发送失败时通过系统通知提醒。"
-          : "默认使用客户端系统通知，也可以绑定下面的接收渠道。"}
+        {help ||
+          (value.length
+            ? "任务结束后发送到所选渠道；发送失败时通过系统通知提醒。"
+            : "默认使用客户端系统通知，也可以绑定下面的接收渠道。")}
       </p>
       {loading ? (
         <p role="status">正在加载通知渠道…</p>
