@@ -112,6 +112,8 @@ GitHub 读取请求遇到网络错误、429、部分 5xx 或明确限流的 403 
 
 ## 构建速度与缓存
 
+Intel macOS runner 可通过仓库变量 `LUMO_MACOS_INTEL_RUNNER` 统一选择，未设置时使用 `macos-26-intel`。此变量同时作用于原生 Verify、签名预检、Intel 客户端构建，以及未单独配置 `LUMO_MACOS_ARM64_RUNNER` 时的 ARM64 交叉构建主机。遇到 GitHub 报告无法获取 hosted runner 时，可选择官方支持的 `macos-15-intel` 作为备用，并先验证对应的主分支提交。 runner 切换不改变客户端目标架构、签名证书、公钥或来源 SHA。
+
 | 平台 | Runner | 构建与缓存 |
 | --- | --- | --- |
 | macOS ARM64 | 默认 `macos-26-intel`；可通过 `LUMO_MACOS_ARM64_RUNNER` 显式选择已验证的原生 ARM runner | 目标固定为 `aarch64-apple-darwin`，使用 Rust 依赖缓存；默认配置优先保证 runner 可分配 |
