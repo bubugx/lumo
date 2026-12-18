@@ -1,12 +1,5 @@
+@import "../../../packages/ui/mention-tag.less";
+
 .markdown .message-mention {
-  padding: 1px 5px;
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-  color: var(--accent);
-  font-size: 0.94em;
-  font-weight: 600;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
-  overflow-wrap: anywhere;
+  .mention-tag();
 }

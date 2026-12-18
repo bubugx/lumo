@@ -45,7 +45,7 @@ window.settingsQA={writes,native:async(command,args={})=>{
  return null;
 }};
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
-useTheme.getState().set({mode:new URLSearchParams(location.search).get('theme')||'light',motion:'reduce'});
+useTheme.getState().set({mode:new URLSearchParams(location.search).get('theme')||'light'});
 const role={id:'reviewer',name:'代码审阅',agentId:'codex',profileId:'',identity:'检查实现与验收',color:'#637084'};
 useHub.setState({ready:true,workspaces:[{id:'project',name:'Lumo',path:'/workspace/Lumo'}],sessions:[],activeWorkspace:'project',resources:[],plugins:[plugin],roles:[role],libraryRoot:'~/.lumo',profiles:[{id:'qa-model',name:'工作模型',model:'gpt-5',protocol:'responses',baseUrl:'https://api.openai.com/v1',hasKey:true}],detections:[{id:'codex',installed:true,readiness:'ready',version:'0.80.0',detail:'可运行任务'}],save:async()=>{writes.push({command:'save'})},notify:()=>{}});
 const params=new URLSearchParams(location.search),panel=params.get('panel')||'general';
@@ -231,6 +231,23 @@ else {
       }
       if (phase === "after") {
         await open("general");
+        assert.equal(
+          await page.getByRole("combobox", { name: "动态效果", exact: true }).count(),
+          0,
+        );
+        assert(
+          !/动态效果|系统动效|减少动态效果/.test(
+            await page.locator(".appearance-settings").innerText(),
+          ),
+        );
+        assert(
+          await page.getByRole("radio", { name: "亮色", exact: true }).evaluate((element) =>
+            getComputedStyle(element)
+              .transitionDuration.split(",")
+              .some((duration) => parseFloat(duration) > 0),
+          ),
+        );
+        checks.push("motion setting and old copy are absent; theme buttons retain transitions");
         const language = page.getByRole("combobox", { name: "语音识别语言", exact: true });
         await language.click();
         await page.getByRole("option", { name: "English (US)", exact: true }).click();
@@ -250,15 +267,35 @@ else {
         await page.getByRole("dialog", { name: "语音输入使用说明" }).waitFor();
         await shot("voice-help-popover");
         await page.keyboard.press("Escape");
-        assert.equal(await page.getByRole("dialog", { name: "语音输入使用说明" }).count(), 0);
+        await page.getByRole("dialog", { name: "语音输入使用说明" }).waitFor({ state: "detached" });
         checks.push(
           "voice instructions open in a keyboard-accessible popover and close with Escape",
         );
         await page.getByRole("radio", { name: "自定义", exact: true }).click();
         await page.getByRole("combobox", { name: "自定义主题基础外观", exact: true }).click();
         await page.getByRole("option", { name: "暗色", exact: true }).click();
+        await page.getByRole("button", { name: "湖水蓝主题色", exact: true }).click();
+        assert.deepEqual(
+          await page.evaluate(() => JSON.parse(localStorage.getItem("lumo.appearance"))),
+          {
+            mode: "custom",
+            base: "dark",
+            accent: "#347fa0",
+          },
+        );
         await shot("general-custom-expanded");
-        checks.push("custom appearance expands and changes theme");
+        await page.getByRole("button", { name: "重置自定义配色", exact: true }).click();
+        assert.deepEqual(
+          await page.evaluate(() => JSON.parse(localStorage.getItem("lumo.appearance"))),
+          {
+            mode: "custom",
+            base: "system",
+            accent: "#7769b2",
+          },
+        );
+        checks.push(
+          "custom appearance changes and resets colors, saving only current theme fields",
+        );
         await open("permissions");
         await page.getByRole("switch", { name: "仅后台执行", exact: true }).click();
         await page.waitForFunction(() =>

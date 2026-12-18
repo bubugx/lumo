@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScheduledTask, Session } from "../src/lib/types";
 // Delivery has separate transport/recovery tests. Keep schedule lifecycle failure
 // injection independent from network side effects and asynchronous receipt saves.
@@ -755,4 +755,113 @@ it("custom schedule profiles do not inherit stale native model overrides", async
   expect(session().profileId).toBe("custom");
   expect(session().nativeModel).toBeUndefined();
   expect(session().reasoningEffort).toBeUndefined();
+});
+
+describe("automatic schedule exclusion lifecycle", () => {
+  const at = (value: string) => new Date(value).getTime();
+  beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(at("2026-12-18T22:05"));
+    fixture.state.schedules = [
+      plan({
+        frequency: "interval",
+        intervalMinutes: 15,
+        nextRun: at("2026-12-18T21:45"),
+        exclusions: [{ kind: "daily", start: "22:00", end: "08:00" }],
+      }),
+    ];
+  });
+  afterEach(() => vi.restoreAllMocks());
+  it("skips when the actual start enters a disabled window and consumes no session or run", async () => {
+    await runScheduledTask("plan");
+    expect(fixture.state.send).not.toHaveBeenCalled();
+    expect(fixture.state.sessions).toEqual([]);
+    expect(task().runs).toEqual([]);
+    expect(task().nextRun).toBe(at("2026-12-19T08:00"));
+    expect(task().lastTriggeredAt).toBeUndefined();
+    expect(fixture.state.save).toHaveBeenCalledTimes(1);
+  });
+  it("does not replay a blocked occurrence after the computer wakes outside the window", async () => {
+    vi.mocked(Date.now).mockReturnValue(at("2026-12-19T08:05"));
+    task().nextRun = at("2026-12-18T22:15");
+    await runScheduledTask("plan");
+    expect(fixture.state.send).not.toHaveBeenCalled();
+    expect(task().nextRun).toBe(at("2026-12-19T08:15"));
+    await runScheduledTask("plan");
+    expect(fixture.state.save).toHaveBeenCalledTimes(1);
+  });
+  it("lets an explicit manual run bypass exclusions while preserving the automatic plan", async () => {
+    const nextRun = task().nextRun;
+    await runScheduledTask("plan", true);
+    expect(fixture.state.send).toHaveBeenCalledTimes(1);
+    expect(task().nextRun).toBe(nextRun);
+    expect(task().enabled).toBe(true);
+    expect(task().lastTriggeredAt).toBeUndefined();
+  });
+  it("consumes an excluded one-off without starting it", async () => {
+    fixture.state.schedules = [
+      plan({
+        frequency: "once",
+        time: "2026-12-18T22:00",
+        nextRun: at("2026-12-18T22:00"),
+        exclusions: [{ kind: "once", at: "2026-12-18T22:00" }],
+      }),
+    ];
+    await runScheduledTask("plan");
+    expect(task().enabled).toBe(false);
+    expect(task().nextRun).toBe(0);
+    expect(task().runs).toEqual([]);
+    expect(fixture.state.send).not.toHaveBeenCalled();
+  });
+  it("rechecks the boundary after the durable claim and before starting the agent", async () => {
+    vi.mocked(Date.now).mockReturnValue(at("2026-12-18T21:59"));
+    fixture.state.save.mockImplementationOnce(async () => {
+      vi.mocked(Date.now).mockReturnValue(at("2026-12-18T22:00"));
+    });
+    await runScheduledTask("plan");
+    expect(fixture.state.send).not.toHaveBeenCalled();
+    expect(task().runs[0]).toMatchObject({
+      status: "idle",
+      dispatchState: "not-started",
+      detail: expect.stringContaining("禁用时间"),
+    });
+  });
+  it("pauses malformed persisted rules and releases its lock after a failed save", async () => {
+    task().exclusions = [{ kind: "invalid" } as any];
+    fixture.state.save.mockRejectedValueOnce(Error("disk full"));
+    await runScheduledTask("plan");
+    expect(task().enabled).toBe(false);
+    expect(task().nextRun).toBe(0);
+    expect(fixture.state.send).not.toHaveBeenCalled();
+    expect(fixture.state.notify).toHaveBeenCalledWith(expect.stringContaining("保存未确认"));
+    expect(isScheduledTaskBusy("plan")).toBe(false);
+  });
+  it("recomputes exclusions without moving a future interval grid, then persists clearing rules", async () => {
+    vi.mocked(Date.now).mockReturnValue(at("2026-12-18T21:50"));
+    const original = plan({
+      frequency: "interval",
+      intervalMinutes: 15,
+      nextRun: at("2026-12-18T21:52"),
+    });
+    fixture.state.schedules = [original];
+    await saveScheduledTask(
+      { ...original, exclusions: [{ kind: "daily", start: "21:50", end: "22:00" }] },
+      original,
+    );
+    expect(task().nextRun).toBe(at("2026-12-18T22:07"));
+    const saved = structuredClone(task());
+    await saveScheduledTask({ ...saved, exclusions: [] }, saved);
+    expect(task().exclusions).toEqual([]);
+    expect(task().nextRun).toBe(at("2026-12-18T22:07"));
+  });
+  it("rejects contradictory exclusions before mutating the saved plan", async () => {
+    const original = structuredClone(task());
+    await expect(
+      saveScheduledTask(
+        { ...original, exclusions: [{ kind: "daily", start: "00:00", end: "00:00" }] },
+        original,
+      ),
+    ).rejects.toThrow("缩小禁用范围");
+    expect(task()).toEqual(original);
+    expect(fixture.state.save).not.toHaveBeenCalled();
+  });
 });

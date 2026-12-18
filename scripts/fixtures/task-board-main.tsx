@@ -2434,10 +2434,8 @@ async function refinedTaskFormLayout({
 
 async function prepareDragFeedback({ scenario }: { scenario: string }) {
   await close();
-  useTheme.getState().set({
-    mode: scenario === "cancel" ? "dark" : "light",
-    motion: scenario === "cancel" ? "reduce" : "system",
-  });
+  useTheme.getState().set({ mode: scenario === "cancel" ? "dark" : "light" });
+  document.documentElement.dataset.motion = scenario === "cancel" ? "reduce" : "system";
   await getCurrentWindow().setSize(new LogicalSize(1440, 940));
   await until(() => innerWidth === 1440, "drag feedback viewport");
   return prepareNativeDrag({ scenario });

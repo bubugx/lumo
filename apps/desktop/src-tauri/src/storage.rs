@@ -193,7 +193,7 @@ pub fn scan(cwd: &str) -> Vec<Resource> {
         };
         if let Ok(dir) = within(cwd, directory) {
             if let Ok(entries) = fs::read_dir(dir) {
-                for entry in entries.flatten().take(100) {
+                for entry in entries.flatten() {
                     let path = entry.path();
                     let expected = if kind == "rule" || kind == "knowledge" {
                         "md"

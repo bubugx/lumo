@@ -44,6 +44,60 @@ beforeEach(() => {
 });
 afterEach(() => useHub.setState(previous, true));
 describe("remote task center trust boundary", () => {
+  test("exclusions roundtrip in remote settings and participate in revision checks", async () => {
+    const task: ScheduledTask = {
+      ...settings,
+      id: "exclusion-plan",
+      enabled: true,
+      nextRun: 1,
+      runs: [],
+      exclusions: [{ kind: "weekly", weekdays: [6, 0], start: "00:00", end: "00:00" }],
+    };
+    useHub.getState().update({ schedules: [task] });
+    expect(remoteSchedule(task, true).exclusions).toEqual(task.exclusions);
+    const revision = scheduleRevision(task);
+    useHub.getState().update({ schedules: [{ ...task, exclusions: [] }] });
+    await expect(
+      manageTaskCenter("schedule_action", { id: task.id, revision, action: "run" }),
+    ).rejects.toThrow("已更新");
+    await expect(
+      manageTaskCenter("schedule_action", {
+        id: "invalid-rules",
+        action: "create",
+        draft: {
+          ...settings,
+          exclusions: [{ kind: "weekly", weekdays: [], start: "00:00", end: "00:00" }],
+        },
+      }),
+    ).rejects.toThrow("至少选择一个星期");
+    expect(runScheduledTask).not.toHaveBeenCalled();
+  });
+  test("an older remote form preserves exclusions while an explicit empty list clears them", async () => {
+    const task: ScheduledTask = {
+      ...settings,
+      id: "legacy-mobile-plan",
+      enabled: true,
+      nextRun: 1,
+      runs: [],
+      exclusions: [{ kind: "daily", start: "22:00", end: "08:00" }],
+    };
+    useHub.getState().update({ schedules: [task] });
+    await manageTaskCenter("schedule_action", {
+      id: task.id,
+      revision: scheduleRevision(task),
+      action: "save",
+      draft: settings,
+    });
+    expect(useHub.getState().schedules![0].exclusions).toEqual(task.exclusions);
+    const current = useHub.getState().schedules![0];
+    await manageTaskCenter("schedule_action", {
+      id: task.id,
+      revision: scheduleRevision(current),
+      action: "save",
+      draft: { ...settings, exclusions: [] },
+    });
+    expect(useHub.getState().schedules![0].exclusions).toEqual([]);
+  });
   test("legacy mobile start confirms saved clarification using the caller revision before dispatch", async () => {
     const entry = {
       id: "clarification",

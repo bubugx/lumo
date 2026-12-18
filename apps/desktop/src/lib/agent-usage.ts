@@ -71,6 +71,72 @@ export function quotaWindows(quota?: AgentQuota) {
 }
 const numeric = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= Number.MAX_SAFE_INTEGER;
+
+const usageNumber = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+const usageCompactNumber = new Intl.NumberFormat("zh-CN", {
+  maximumFractionDigits: 2,
+  useGrouping: false,
+});
+const usageUnits = [
+  { value: 1e12, label: "万亿" },
+  { value: 1e8, label: "亿" },
+  { value: 1e7, label: "千万" },
+  { value: 1e4, label: "万" },
+];
+
+/** Keep large usage values readable without losing their full value in the accessible label. */
+export function formatUsageNumber(value: number) {
+  if (!Number.isFinite(value) || value < 0) return "—";
+  if (value < 1e4) return usageNumber.format(value);
+  // Select after rounding so values near a boundary never read as "10千万".
+  const index = usageUnits.findIndex((unit) => value >= unit.value);
+  const unit = usageUnits[index];
+  const formatted = usageCompactNumber.format(value / unit.value);
+  const larger = usageUnits[index - 1];
+  return larger && Number(formatted) * unit.value >= larger.value
+    ? `${usageCompactNumber.format(value / larger.value)}${larger.label}`
+    : `${formatted}${unit.label}`;
+}
+
+export interface UsageTrendPoint {
+  at: number;
+  tokens: number;
+  cacheRatio?: number;
+}
+
+/**
+ * Recent scope snapshots ordered by update time. A resumed thread replaces
+ * its previous measurement; this is a per-scope trend, not daily consumption.
+ */
+export function usageTrend(records: UsageRecord[], pointCount = 14): UsageTrendPoint[] {
+  const count = Number.isFinite(pointCount) ? Math.max(1, Math.floor(pointCount)) : 14;
+  const measured = records
+    .filter(
+      (record) =>
+        record.scope !== "context" &&
+        numeric(record.totalTokens) &&
+        numeric(record.updatedAt || record.firstSeen),
+    )
+    .sort((a, b) => (a.updatedAt || a.firstSeen) - (b.updatedAt || b.firstSeen))
+    .slice(-count);
+  return measured.map((record) => {
+    const cacheMeasured =
+      numeric(record.inputTokens) &&
+      numeric(record.cacheReportedInputTokens) &&
+      record.cacheReportedInputTokens > 0 &&
+      numeric(record.cachedInputTokens) &&
+      record.cacheReportedInputTokens <= record.inputTokens &&
+      record.cachedInputTokens <= record.cacheReportedInputTokens;
+    return {
+      at: record.updatedAt || record.firstSeen,
+      tokens: record.totalTokens!,
+      ...(cacheMeasured
+        ? { cacheRatio: record.cachedInputTokens! / record.cacheReportedInputTokens! }
+        : {}),
+    };
+  });
+}
+
 export function recordUsage(
   records: Record<string, UsageRecord>,
   agentId: string,

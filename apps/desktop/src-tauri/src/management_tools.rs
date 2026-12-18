@@ -1,0 +1,81 @@
+//! Resource management shares the live-run gate and the desktop's existing stores.
+use serde_json::{json, Value};
+use tauri::{AppHandle, Manager};
+
+fn spec(name: &str, description: &str, properties: Value, required: &[&str], read: bool) -> Value {
+    json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read,"destructiveHint":!read}})
+}
+pub(crate) fn tools() -> Vec<Value> {
+    let id = json!({"type":"string","minLength":1,"maxLength":4000});
+    let revision = json!({"type":"string","minLength":1,"maxLength":100000});
+    let page = json!({"offset":{"type":"integer","minimum":0,"maximum":100000},"limit":{"type":"integer","minimum":1,"maximum":50}});
+    let role = json!({"type":"object","properties":{
+        "name":{"type":"string","minLength":1,"maxLength":100},"identity":{"type":"string","maxLength":16000},
+        "agentId":{"type":"string","maxLength":200},"profileId":{"type":"string","maxLength":200},
+        "nativeModel":{"type":"string","maxLength":250},"reasoningEffort":{"type":"string","maxLength":250},
+        "providerInstanceId":{"type":"string","maxLength":200},"color":{"type":"string","pattern":"^#[a-fA-F0-9]{6}$"},
+        "mentionIds":{"type":"array","maxItems":100,"items":{"type":"string","maxLength":4000}},
+        "automaticPaused":{"type":"boolean"}
+    },"additionalProperties":false});
+    let definition = json!({"type":"object","description":"最小定义示例：{\"version\":1,\"id\":\"demo\",\"name\":\"Demo\",\"description\":\"\",\"start\":\"one\",\"maxSteps\":10,\"knowledgeIds\":[],\"nodes\":[{\"id\":\"one\",\"name\":\"Work\",\"kind\":\"task\",\"prompt\":\"完成目标\",\"roleId\":\"\",\"agentId\":\"\",\"skillIds\":[],\"mcpIds\":[],\"knowledgeIds\":[],\"next\":\"\",\"pass\":\"\",\"fail\":\"\",\"x\":0,\"y\":0}]}。next/pass/fail 为空表示结束；节点类型及结构以已有定义为准。"});
+    let mut tools = vec![
+        spec("role_list","分页查询角色摘要和可选执行器、模型 ID，不返回职责全文、凭据或命令。",page.clone(),&[],true),
+        spec("role_get","读取角色配置及 revision；更新、归档或删除前先读取。",json!({"id":id}),&["id"],true),
+        spec("role_create","创建持久化角色。id 使用稳定标识，重复 ID 不覆盖；省略执行器和模型时继承当前会话。不启动角色。",json!({"id":id,"role":role}),&["id","role"],false),
+        spec("role_update","按最新 revision 合并角色字段；archived 控制归档或恢复，保留历史执行。",json!({"id":id,"revision":revision,"role":role,"archived":{"type":"boolean"}}),&["id","revision"],false),
+        spec("role_delete","删除角色定义，保留历史记录；仍被会话、任务或工作流引用时拒绝，通常优先归档。",json!({"id":id,"revision":revision}),&["id","revision"],false),
+        spec("workflow_list","分页查询已启用工作流插件内的工作流摘要，不注入节点全文。",page.clone(),&[],true),
+        spec("workflow_get","读取工作流定义和 revision。definition 使用与工作流画布相同的数据结构和校验。",json!({"id":id}),&["id"],true),
+        spec("workflow_create","创建工作流定义，不运行。definition 含 version、id、name、description、start、maxSteps、knowledgeIds、nodes；先查询现有工作流作为结构参考。已有 ID 拒绝覆盖。",json!({"definition":definition}),&["definition"],false),
+        spec("workflow_update","用完整 definition 更新工作流，必须提供 get 返回的最新 revision，保留 definition.id。",json!({"id":id,"revision":revision,"definition":definition}),&["id","revision","definition"],false),
+        spec("workflow_delete","删除工作流定义；仍被父工作流引用时拒绝。不停止或回滚已运行任务。",json!({"id":id,"revision":revision}),&["id","revision"],false),
+        spec("task_inbox_list","分页查询任务摘要，不读取指令全文。创建任务使用 task_inbox_propose，提交后等待确认。",page.clone(),&[],true),
+        spec("task_inbox_get","读取完整任务字段和 revision；任务字段位于返回对象顶层。",json!({"id":id}),&["id"],true),
+        spec("task_inbox_update","更新任务或删除；先 get 最新 revision。edit 的 patch 仅修改标题、指令、补充说明；不启动任务或开启自动执行。",json!({"id":id,"revision":{"type":"integer","minimum":0},"action":{"type":"string","enum":["edit","dismiss","restore","delete"]},"patch":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":160},"instruction":{"type":"string","maxLength":64000},"note":{"type":"string","maxLength":64000}},"additionalProperties":false}}),&["id","revision","action"],false),
+        spec("schedule_get","读取定时任务完整设置及最新 revision，更新或删除前先读取。",json!({"id":id}),&["id"],true),
+        spec("schedule_update","按最新 revision 修改计划。patch 可修改名称、指令、频率、时间和输出目标；enabled 启停未来调度，不立刻执行；patch 和 enabled 分开调用，每次先 get 最新 revision。",json!({"id":id,"revision":revision,"enabled":{"type":"boolean"},"patch":{"type":"object","properties":{},"additionalProperties":false}}),&["id","revision"],false),
+        spec("schedule_delete","按最新 revision 删除定时任务，沿用客户端对运行中计划的保护。",json!({"id":id,"revision":revision}),&["id","revision"],false),
+    ];
+    let create = crate::schedule_tools::tools().remove(1);
+    let props = create["inputSchema"]["properties"].as_object().unwrap();
+    tools
+        .iter_mut()
+        .find(|t| t["name"] == "schedule_update")
+        .unwrap()["inputSchema"]["properties"]["patch"]["properties"] = Value::Object(
+        props
+            .iter()
+            .filter(|(k, _)| k.as_str() != "requestId")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    );
+    tools
+}
+
+pub(crate) async fn dispatch(
+    app: &AppHandle,
+    run_id: &str,
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let spec = tools()
+        .into_iter()
+        .find(|t| t["name"] == name)
+        .ok_or("未知管理工具")?;
+    crate::plugin_tools::validate_input(&spec["inputSchema"], args, 0)?;
+    let run = app
+        .state::<crate::Hub>()
+        .runs
+        .lock()
+        .await
+        .get(run_id)
+        .cloned()
+        .ok_or("任务已结束")?;
+    if *run.done.borrow() || *run.cancel.borrow() {
+        return Err("任务已结束".into());
+    }
+    if spec["annotations"]["readOnlyHint"] != true {
+        run.authorize_host_operation("管理 Lumo 资源", json!({"method":name,"args":args}))
+            .await?;
+    }
+    crate::schedule_tools::request(app, &run, name, args.clone()).await
+}

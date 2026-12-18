@@ -8,7 +8,9 @@ import { build } from "vite";
 import { build as bundle } from "esbuild";
 
 const baseline = process.argv.includes("--baseline");
-const artifacts = resolve("work/qa/interaction-experience-20261213");
+const artifacts = resolve(
+  process.env.LUMO_INTERACTION_OUTPUT || "work/qa/interaction-experience-20261213",
+);
 const output = await mkdtemp(join(tmpdir(), "lumo-interaction-"));
 await mkdir(artifacts, { recursive: true });
 const source = `
@@ -275,6 +277,17 @@ try {
       "80 pointer moves coalesce into one final resize; final position and Home/End keyboard alternatives are preserved",
     );
 
+    assert.equal(await page.getByRole("combobox", { name: "动态效果", exact: true }).count(), 0);
+    await page.evaluate(() =>
+      localStorage.setItem(
+        "lumo.appearance",
+        JSON.stringify({ ...window.__qa.theme.getState().settings, motion: "reduce" }),
+      ),
+    );
+    await page.reload();
+    await page.waitForFunction(() => window.__qa.motion === true);
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.motion), undefined);
+
     const probe = await bundle({
       stdin: {
         contents: `import{canAnimate,subscribeMotion}from'@lumo/ui/motion';const update=()=>document.querySelector('#policy').textContent=String(canAnimate());subscribeMotion(update);update();window.lumo.on('surface.changed',()=>{});`,
@@ -358,10 +371,16 @@ try {
     );
     await page.evaluate(() => window.__qa.theme.getState().set({ mode: "light" }));
     await plugin.locator('html:not(.dark)[data-theme="light"]').waitFor();
-    await page.getByRole("combobox", { name: "动态效果", exact: true }).click();
-    await page.getByRole("option", { name: "减少动态效果", exact: true }).click();
+    assert.notEqual(
+      await plugin
+        .locator(".lumo-button-spinner")
+        .evaluate((element) => getComputedStyle(element).animationName),
+      "none",
+    );
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.waitForFunction(() => window.__qa.motion === false);
+    await plugin.locator('html[data-motion="reduce"]').waitFor();
     await plugin.locator("#policy").filter({ hasText: "false" }).waitFor();
-    assert.equal(await page.evaluate(() => window.__qa.motion), false);
     assert.equal(
       await plugin
         .locator(".lumo-button-spinner")
@@ -371,18 +390,18 @@ try {
     await trigger.click();
     assert.equal(await menu.evaluate((element) => getComputedStyle(element).animationName), "none");
     await page.keyboard.press("Escape");
-    await page.reload();
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.motion), "reduce");
-    await page.evaluate(() => window.__qa.theme.getState().set({ motion: "system" }));
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await page.waitForFunction(() => window.__qa.motion === false);
-    await trigger.click();
-    assert.equal(await menu.evaluate((element) => getComputedStyle(element).animationName), "none");
-    await page.keyboard.press("Escape");
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.waitForFunction(() => window.__qa.motion === true);
+    await plugin.locator('html[data-motion="system"]').waitFor();
+    await plugin.locator("#policy").filter({ hasText: "true" }).waitFor();
+    assert.notEqual(
+      await plugin
+        .locator(".lumo-button-spinner")
+        .evaluate((element) => getComputedStyle(element).animationName),
+      "none",
+    );
     result.checks.push(
-      "Real opaque plugin sandbox receives live host motion policy and visibility; CSS and JS agree; preference persists and OS reduction cannot be overridden",
+      "Motion setting is absent, legacy app reduction is ignored, and real opaque plugins receive OS motion policy and visibility consistently",
     );
 
     await page.getByRole("button", { name: "模拟设计更新", exact: true }).click();
@@ -391,13 +410,13 @@ try {
         .locator(".agent-outline")
         .evaluate((element) => element.getAnimations().length > 0),
     );
-    await page.evaluate(() => window.__qa.theme.getState().set({ motion: "reduce" }));
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.waitForFunction(() =>
       [...document.querySelectorAll('.agent-outline,[data-node-id="qa-node"]')].every(
         (element) => element.getAnimations().length === 0,
       ),
     );
-    await page.evaluate(() => window.__qa.theme.getState().set({ motion: "system" }));
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     result.checks.push(
       "The real Design construction component cancels active Web Animations when the host reduces motion, without replaying an old update",
     );

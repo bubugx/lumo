@@ -44,6 +44,8 @@ mod host_snapshot;
 mod host_store;
 mod task_inbox;
 mod schedule_tools;
+mod management_tools;
+mod resource_tools;
 mod host_team;
 mod host_team_runtime;
 mod html_preview;

@@ -59,6 +59,8 @@ import {
   useComputerWorkspace,
 } from "../src/lib/computer-workspace";
 import { computerSessionIndex, computerExecutionToken } from "../src/lib/computer-session-index";
+import { projectQueue } from "../src/lib/host-queue";
+import { projectExecution } from "../src/lib/host-execution";
 import {
   computerDraft,
   updateComputerDraft,
@@ -310,8 +312,68 @@ test("source pagination retries a changing version and execution tokens distingu
   expect(
     computerExecutionToken({ ...base, messages: [{ ...base.messages[0], runId: "run-2" }] }),
   ).toBe("run-2");
-  expect(computerSessionIndex([base], 0, 1).items[0]).not.toHaveProperty("messages");
+  const stableSessions = [base];
+  const firstIndex = computerSessionIndex(stableSessions, 0, 1);
+  expect(computerSessionIndex(stableSessions, 0, 1).version).toBe(firstIndex.version);
+  expect(computerSessionIndex([{ ...base, name: "changed" }], 0, 1).version).not.toBe(
+    firstIndex.version,
+  );
+  expect(firstIndex.items[0]).not.toHaveProperty("messages");
   expect(() => computerSessionIndex([base], -1)).toThrow();
+});
+
+test("cached session indexes follow store edits, host projections, order and deletion", () => {
+  const session = useHub.getState().newSession()!;
+  const original = useHub.getState().sessions;
+  const first = computerSessionIndex(original);
+  useHub.getState().update({ notice: "unrelated update" });
+  expect(useHub.getState().sessions).toBe(original);
+  expect(computerSessionIndex(original)).toEqual(first);
+
+  useHub.getState().renameSession(session.id, "renamed");
+  const renamed = useHub.getState().sessions;
+  const renamedIndex = computerSessionIndex(renamed);
+  expect(renamed).not.toBe(original);
+  expect(renamedIndex.items[0].name).toBe("renamed");
+  expect(renamedIndex.version).not.toBe(first.version);
+
+  Object.freeze(renamed);
+  Object.freeze(renamed[0]);
+  Object.freeze(renamed[0].messages);
+  const paused = projectQueue(renamed, {
+    kind: "queue.paused",
+    sessionId: session.id,
+    sequence: 1,
+    data: { reason: "paused" },
+  });
+  expect(paused).not.toBe(renamed);
+  expect(computerSessionIndex(paused).items[0].queuePaused).toBe(true);
+  expect(computerSessionIndex(paused).version).not.toBe(computerSessionIndex(renamed).version);
+  const running = projectExecution(paused, {
+    kind: "execution.turn",
+    sessionId: session.id,
+    data: {
+      message: { id: "host-message", role: "assistant", status: "thinking", time: 2, blocks: [] },
+    },
+  });
+  const runningIndex = computerSessionIndex(running);
+  expect(runningIndex.items[0]).toMatchObject({ status: "thinking", messageTotal: 1, busy: true });
+  expect(runningIndex.version).not.toBe(computerSessionIndex(paused).version);
+  expect(computerSessionIndex(renamed)).toEqual(renamedIndex);
+
+  const other = { ...session, id: "other" };
+  const both = computerSessionIndex([...running, other]);
+  expect(computerSessionIndex([other, ...running]).version).not.toBe(both.version);
+  const reordered = [other, ...running];
+  const page = computerSessionIndex(reordered, 1, 1);
+  expect(page.items.map((item) => item.id)).toEqual([session.id]);
+  expect(page.total).toBe(2);
+  page.items.length = 0;
+  expect(computerSessionIndex(reordered, 1, 1).items).toHaveLength(1);
+
+  useHub.getState().removeSession(session.id);
+  expect(computerSessionIndex(useHub.getState().sessions)).toMatchObject({ total: 0, items: [] });
+  expect(computerSessionIndex(original)).toEqual(first);
 });
 
 test("accepted remote send clears only submitted content, preserving later edits and files", async () => {

@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+export function createMobileMessageStatusFixture(useHub) {
+  const failure =
+    "模型服务连接失败，连续 2 分钟重连未恢复进展，本轮已停止。已保留文件和执行记录；请检查模型服务或切换可用配置后继续。不会自动重跑工具或写入。";
+  const message = (id, text, role = "assistant", extra = {}) => ({
+    id,
+    role,
+    name: role === "user" ? "你" : "Codex",
+    time: Date.now(),
+    status: "completed",
+    blocks: [{ id: `${id}-text`, type: "text", text }],
+    ...extra,
+  });
+  const base = (id, name, status, messages) => ({
+    id,
+    name,
+    renamed: true,
+    agentId: "codex",
+    workspaceId: "message-ui-project",
+    profileId: "",
+    mode: "single",
+    permissionMode: "ask",
+    status,
+    nativeIds: {},
+    roleIds: [],
+    created: Date.now(),
+    messages,
+  });
+  const error = message("ui-diagnostic", failure, "assistant", {
+    status: "error",
+    sendError: failure,
+  });
+  const longName = "reference-".repeat(24) + "end";
+  useHub.setState({
+    scan: async () => {},
+    libraryRoot: "/qa",
+    workspaces: [{ id: "message-ui-project", name: "Lumo", path: "/qa" }],
+    resources: [
+      { id: "ui-skill", name: "unslop", kind: "skill", path: "/qa/unslop/SKILL.md", content: "" },
+      { id: "ui-guide", name: "架构 说明", kind: "knowledge", path: "/qa/guide.md", content: "" },
+    ],
+    sessions: [
+      base("ui-error", "修复加载图标与拖动边线", "error", [
+        message("ui-question", "让加载提示融入页面背景，使用 @unslop 检查细节。", "user", {
+          mentionIds: ["resource:ui-skill"],
+        }),
+        {
+          ...error,
+          blocks: [
+            { id: "ui-partial", type: "text", text: "已调整加载提示的布局，并保留当前文件改动。" },
+            {
+              id: "ui-process",
+              type: "tool",
+              text: '{"command":"pnpm check","output":"检查通过"}',
+              status: "completed",
+            },
+            ...error.blocks,
+          ],
+        },
+      ]),
+      base("ui-running", "继续检查移动端布局", "thinking", [error]),
+      base("ui-approval", "等待目录访问授权", "approval", [error]),
+      base("ui-completed", "已完成的样式调整", "completed", [
+        error,
+        message("ui-success", "调整已完成"),
+      ]),
+      base("ui-idle-error", "消息发送失败", "idle", [
+        message("ui-send-failed", "检查项目", "user", {
+          status: "error",
+          sendError: "电脑暂时无法接收，请重试。",
+        }),
+      ]),
+      base("ui-edges", "引用内容与换行", "completed", [
+        message(
+          "ui-edge-question",
+          "参考 @架构 说明进行实现，检查 @设计 说明.md 和 @src/，历史引用 @old-skill。\n\n保持 user@example.com、`@literal`、@scope/package、[@link](https://example.com) 不变。\n\n**@strong**\n\n- @list\n\n```text\n@code\n```",
+          "user",
+          { mentionIds: ["resource:ui-guide", "file:/qa/设计 说明.md", "directory:/qa/src/"] },
+        ),
+        message("ui-edge-answer", "Agent 正文中的 @assistant 保持原样。"),
+        message("ui-long", "长引用 @" + longName, "user"),
+      ]),
+    ],
+  });
+  return { failure, message, longName };
+}
+
+export async function verifyMobileMessageStatus({
+  page,
+  fixture,
+  useHub,
+  dispatch,
+  send,
+  output,
+  engine,
+}) {
+  const result = { passed: false, engine, fixtureOnly: true, checks: [] };
+  const pass = (name, data) => {
+    result.checks.push({ name, ...data });
+    console.log("PASS", name);
+  };
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const drawer = page.getByRole("dialog", { name: "会话列表", exact: true });
+  const open = async (name) => {
+    await button("切换会话").click();
+    await button(`打开会话：${name}`).click();
+    await drawer.waitFor({ state: "hidden" });
+  };
+  const description = (name) =>
+    button(`打开会话：${name}`).evaluate(
+      (node) => document.getElementById(node.getAttribute("aria-describedby"))?.textContent,
+    );
+  const shot = (name) => page.screenshot({ path: join(output, `${name}-${engine}.png`) });
+  const update = async (status, complete = false) => {
+    useHub.setState({
+      sessions: useHub.getState().sessions.map((session) =>
+        session.id !== "ui-error"
+          ? session
+          : {
+              ...session,
+              status,
+              ...(complete
+                ? {
+                    messages: [
+                      ...session.messages,
+                      fixture.message("ui-recovered", "已恢复执行并完成检查。"),
+                    ],
+                  }
+                : {}),
+            },
+      ),
+    });
+    send({
+      type: "snapshot",
+      result: await dispatch({
+        type: "request",
+        method: "snapshot",
+        args: { sessionId: "ui-error" },
+      }),
+    });
+  };
+  const tag = (name) => page.getByLabel(`内容引用：${name}`, { exact: true });
+  try {
+    await button("切换会话").click();
+    await button("打开会话：修复加载图标与拖动边线").waitFor();
+    assert.match(await description("修复加载图标与拖动边线"), /执行异常/);
+    assert.match(await description("消息发送失败"), /执行异常/);
+    assert.match(await description("继续检查移动端布局"), /执行中/);
+    assert.match(await description("等待目录访问授权"), /待授权/);
+    assert.doesNotMatch(await description("已完成的样式调整"), /执行异常/);
+    await page.waitForFunction(
+      () =>
+        Math.abs(
+          document.querySelector('[role="dialog"][aria-label="会话列表"]').getBoundingClientRect()
+            .left,
+        ) < 0.5,
+    );
+    await shot("mobile-session-status");
+    pass("会话异常和发送失败显示红点；执行中、待授权及已恢复的会话状态准确");
+    await button("打开会话：修复加载图标与拖动边线").click();
+    await drawer.waitFor({ state: "hidden" });
+    const notice = page.getByRole("alert").filter({ hasText: "执行异常" });
+    await notice.waitFor();
+    const diagnostic = page.getByText(fixture.failure, { exact: true });
+    assert.equal(await diagnostic.count(), 1);
+    const size = await diagnostic.evaluate((node) => getComputedStyle(node).fontSize);
+    assert.equal(size, "13px");
+    await page.getByText("已调整加载提示的布局，并保留当前文件改动。", { exact: true }).waitFor();
+    assert.equal(await tag("unslop").count(), 1);
+    await shot("mobile-message-error");
+    pass("13px 错误说明独立呈现且只出现一次，错误前的正文和执行过程保留", { fontSize: size });
+    await button("执行过程，共 1 项").click();
+    await button("执行过程，共 1 项").click();
+    for (const [status, label] of [
+      ["thinking", "执行中"],
+      ["approval", "待授权"],
+      ["completed", ""],
+    ]) {
+      await update(status, status === "completed");
+      if (status === "completed")
+        await page.getByText("已恢复执行并完成检查。", { exact: true }).waitFor();
+      await button("切换会话").click();
+      await page.waitForFunction(
+        ({ expected }) => {
+          const node = document.querySelector('[aria-label="打开会话：修复加载图标与拖动边线"]');
+          const text =
+            document.getElementById(node?.getAttribute("aria-describedby"))?.textContent || "";
+          return expected
+            ? text.includes(expected)
+            : !text.includes("执行异常") && !text.includes("执行中") && !text.includes("待授权");
+        },
+        { expected: label },
+      );
+      assert.doesNotMatch(await description("修复加载图标与拖动边线"), /执行异常/);
+      await button("打开会话：修复加载图标与拖动边线").click();
+      await drawer.waitFor({ state: "hidden" });
+    }
+    pass("原异常会话恢复执行、等待授权和成功完成后，红点随真实状态消失");
+    await open("引用内容与换行");
+    await tag("架构 说明").waitFor();
+    for (const name of [
+      "架构 说明",
+      "设计 说明.md",
+      "src/",
+      "old-skill",
+      "strong",
+      "list",
+      fixture.longName,
+    ])
+      assert.equal(await tag(name).count(), 1, name);
+    for (const name of ["example.com", "literal", "scope", "link", "code", "assistant"])
+      assert.equal(await tag(name).count(), 0, name);
+    for (const width of [393, 320]) {
+      await page.setViewportSize({ width, height: 852 });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      const bounds = await tag(fixture.longName).boundingBox();
+      assert(
+        bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1,
+        JSON.stringify(bounds),
+      );
+      await shot(`mobile-reference-tags-${width}`);
+    }
+    pass(
+      "中文、空格、文件和目录引用正确分段；邮箱、代码、链接及 Agent 正文保持原样；320px 长引用无横向溢出",
+    );
+    await page.setViewportSize({ width: 393, height: 852 });
+    await page.reload();
+    await tag("架构 说明").waitFor();
+    pass("刷新重连后，引用标签保留");
+    result.passed = true;
+  } catch (error) {
+    await shot("mobile-message-status-failure");
+    throw error;
+  } finally {
+    await writeFile(
+      join(output, `mobile-message-status-${engine}.json`),
+      JSON.stringify(result, null, 2),
+    );
+  }
+}

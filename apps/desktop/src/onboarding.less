@@ -133,13 +133,6 @@
   font-size: 11px;
   white-space: nowrap;
 }
-.live-dot {
-  width: 6px;
-  height: 6px;
-  background: #8cbaa8;
-  border-radius: 50%;
-  box-shadow: 0 0 0 4px #8cbaa813;
-}
 .floating-chip {
   position: absolute;
   display: flex;
@@ -221,8 +214,15 @@
   gap: 11px;
 }
 .onboarding-feature-list svg {
+  flex-shrink: 0;
   color: var(--welcome-violet);
   opacity: 0.8;
+}
+.onboarding-note {
+  margin: 22px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
 }
 .onboarding-footer {
   height: 96px;
@@ -569,28 +569,28 @@
   font-size: 11px;
   line-height: 1.9;
 }
-.step-3 .onboarding-content {
+.step-import .onboarding-content {
   padding-top: 24px;
 }
-.step-3 .onboarding-eyebrow {
+.step-import .onboarding-eyebrow {
   margin-bottom: 8px;
 }
-.step-3 .onboarding-title {
+.step-import .onboarding-title {
   font-size: clamp(28px, 2.7vw, 36px);
   line-height: 1.4;
   margin-bottom: 10px;
 }
-.step-3 .onboarding-title br {
+.step-import .onboarding-title br {
   display: none;
 }
-.step-3 .onboarding-description {
+.step-import .onboarding-description {
   font-size: 13px;
   margin-bottom: 17px;
 }
-.step-3 .onboarding-stage {
+.step-import .onboarding-stage {
   margin-right: 10px;
 }
-.step-3 .onboarding-companion {
+.step-import .onboarding-companion {
   inset: 10% 12% 18%;
 }
 .agent-import {
@@ -655,7 +655,7 @@
 .import-items:empty {
   display: none;
 }
-.step-3 .import-items {
+.step-import .import-items {
   max-height: 172px;
 }
 .import-group + .import-group {
@@ -783,7 +783,7 @@
   flex-shrink: 0;
   font-size: 11px;
 }
-.step-3 .import-footer > small {
+.step-import .import-footer > small {
   max-width: 210px;
   font-size: 9px;
 }
@@ -931,7 +931,7 @@
   .onboarding-footer {
     height: 70px;
   }
-  .step-3 .import-items {
+  .step-import .import-items {
     max-height: 135px;
   }
 }
@@ -1041,7 +1041,7 @@
     inset: 0 20% 12%;
   }
   .onboarding-content,
-  .step-3 .onboarding-content {
+  .step-import .onboarding-content {
     overflow: visible;
     padding: 20px 28px 28px;
     flex-shrink: 0;
@@ -1084,13 +1084,13 @@
     left: 50%;
     transform: translate(-50%, -50%);
   }
-  .step-3 .onboarding-stage {
+  .step-import .onboarding-stage {
     display: none;
   }
-  .step-3 .import-items {
+  .step-import .import-items {
     max-height: none;
   }
-  .step-3 .import-footer > small {
+  .step-import .import-footer > small {
     max-width: none;
   }
   .import-footer {

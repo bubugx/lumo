@@ -16,6 +16,51 @@ import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
 const seed = useHub.getState();
 const request = (method: string, args = {}) => dispatchRemote({ type: "request", method, args });
 
+test("remote transcript carries reference labels and distinguishes diagnostics from partial replies", async () => {
+  const { id } = await request("new_session", { agentId: "codex" });
+  useHub.setState({
+    resources: [
+      { id: "guide", name: "设计 说明", kind: "skill", path: "/private/guide", content: "PRIVATE" },
+    ],
+  });
+  patchSession(id, (session) => ({
+    ...session,
+    status: "error",
+    messages: [
+      {
+        id: "question",
+        role: "user",
+        name: "你",
+        time: 1,
+        mentionIds: ["resource:guide", "directory:/private/src/", "file:/private/设计 说明.md"],
+        blocks: [{ id: "question-text", type: "text", text: "使用 @设计 说明 和 @src/ 继续" }],
+      },
+      {
+        id: "reply",
+        role: "assistant",
+        name: "Codex",
+        time: 2,
+        status: "error",
+        sendError: "模型服务连接失败，执行已停止。",
+        blocks: [
+          { id: "partial", type: "text", text: "已保留本轮改动。" },
+          { id: "diagnostic", type: "text", text: "模型服务连接失败，执行已停止。" },
+        ],
+      },
+    ],
+  }));
+  const snapshot = await request("snapshot", { sessionId: id });
+  const [question, reply] = snapshot.sessions.find((session: any) => session.id === id)!.messages;
+  expect(question.mentionNames).toEqual(["设计 说明", "src/", "src", "设计 说明.md"]);
+  expect(reply.sendError).toBe("模型服务连接失败，执行已停止。");
+  expect(reply.blocks).toEqual([
+    expect.objectContaining({ id: "partial", text: "已保留本轮改动。", status: undefined }),
+    expect.objectContaining({ id: "diagnostic", status: "error" }),
+  ]);
+  expect(JSON.stringify(snapshot)).not.toContain("PRIVATE");
+  expect(JSON.stringify(question.mentionNames)).not.toContain("/private/");
+});
+
 test("desktop message edits preserve native edit semantics and bind the original session", async () => {
   const { id } = await request("new_session", { agentId: "codex" });
   patchSession(id, (session) => ({

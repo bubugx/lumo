@@ -285,7 +285,24 @@ export class VoiceController {
       this.patch({ text });
   }
   edit(text: string) {
-    if (!["review", "error"].includes(this.state.phase) || !this.state.target) return;
+    if (!this.state.target) return;
+    if (["starting", "listening", "processing"].includes(this.state.phase)) {
+      const id = this.state.id;
+      try {
+        this.adapter.write(this.state.target, text);
+        this.clearLimit();
+        this.range = undefined;
+        this.sendAfterStop = false;
+        this.commandSeen = false;
+        this.manualSend = false;
+        this.patch({ phase: "review", text, level: 0, error: undefined });
+        void this.adapter.stop(id, true).catch(() => {});
+      } catch (error) {
+        this.fail(String(error));
+      }
+      return;
+    }
+    if (!["review", "error"].includes(this.state.phase)) return;
     try {
       this.adapter.write(this.state.target, text);
       this.patch({ text });

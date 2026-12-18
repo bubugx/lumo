@@ -201,7 +201,8 @@ export function taskFileActionsChecks({ click, fill, capture, all, until, errors
       reduce = false,
     }: any) => {
       await close();
-      useTheme.getState().set({ mode: theme, motion: reduce ? "reduce" : "system" });
+      useTheme.getState().set({ mode: theme });
+      document.documentElement.dataset.motion = reduce ? "reduce" : "system";
       await getCurrentWindow().setSize(new LogicalSize(width, width === 1050 ? 720 : 940));
       await until(() => innerWidth === width, "native drag viewport");
       let entry = await taskInbox.create(

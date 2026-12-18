@@ -162,6 +162,8 @@ export type MobileSession = {
     blocks?: (import("./activity").ToolBlock & { truncated?: boolean; contentVersion?: string })[];
     time: number;
     status?: string;
+    sendError?: string;
+    mentionNames?: string[];
     failed?: boolean;
     executionKind?: "goal" | "loop";
     fileChanges?: {

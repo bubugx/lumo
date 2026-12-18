@@ -77,6 +77,19 @@ describe("direct dictation", () => {
     expect(draft()).toBe("我手动改了识别文字");
     await c.cancel();
   });
+  it("lets the user correct a live recognition result without showing editor chrome", async () => {
+    const { c, adapter, draft } = setup();
+    await c.start(target);
+    const id = c.state.id;
+    c.receive({ id, kind: "partial", text: "错误识别" });
+    c.edit("修正后的任务");
+    expect(c.state.phase).toBe("review");
+    expect(c.state.text).toBe("修正后的任务");
+    expect(draft()).toBe("修正后的任务");
+    expect(adapter.stop).toHaveBeenCalledWith(id, true);
+    c.receive({ id, kind: "partial", text: "迟到的识别" });
+    expect(draft()).toBe("修正后的任务");
+  });
   it("holds send until final recognition, locks destination, and deduplicates clicks", async () => {
     let finish!: () => void;
     const { c, adapter } = setup("已有草稿", {

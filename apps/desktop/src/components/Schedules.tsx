@@ -83,6 +83,8 @@ import { RichEditor } from "./RichEditor";
 import { builtinCommands, type AgentCommand } from "../lib/commands";
 import { call, desktop } from "../lib/bridge";
 import { ScheduleNotificationPicker } from "./ScheduleNotificationPicker";
+import { ScheduleExclusions } from "./ScheduleExclusions";
+import { scheduleExclusionText } from "@lumo/protocol/schedule-exclusions";
 import "./Schedules.less";
 const ScheduleRunDetails = lazy(() => import("./ScheduleRunDetails"));
 function Pagination({
@@ -368,6 +370,9 @@ export function SchedulesPage() {
               </span>
             </div>
             <p className="schedule-card-prompt">{t.prompt}</p>
+            {!!t.exclusions?.length && (
+              <p className="schedule-card-exclusions">已设置 {t.exclusions.length} 条禁用规则</p>
+            )}
             {(t.enabled || (t.frequency === "once" && t.lastTriggeredAt)) && (
               <p className="schedule-card-next">{scheduleNextRun(t)}</p>
             )}
@@ -522,6 +527,23 @@ export function SchedulesPage() {
                   </div>
                 </dl>
               </section>
+              {!!t.exclusions?.length && (
+                <details className="schedule-plan-instruction">
+                  <summary>
+                    <Clock3 size={15} />
+                    <span>禁用时间 · {t.exclusions.length} 条规则</span>
+                    <ChevronDown size={14} />
+                  </summary>
+                  <ul className="schedule-exclusion-summary">
+                    {t.exclusions.map((rule, index) => (
+                      <li key={index}>{scheduleExclusionText(rule)}</li>
+                    ))}
+                  </ul>
+                  <p className="form-hint">
+                    命中任一规则时跳过自动执行，不补跑；手动运行仍可使用。时间使用执行电脑的时区。
+                  </p>
+                </details>
+              )}
               <details className="schedule-plan-instruction" aria-label="完整任务指令">
                 <summary>
                   <FileText size={15} />
@@ -989,6 +1011,7 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
     ...task,
     permissionMode: normalizePermissionMode(task.permissionMode),
   });
+  const [exclusionsOpen, setExclusionsOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const patch = (data: Partial<ScheduledTask>) => setValue((v) => ({ ...v, ...data }));
@@ -1041,6 +1064,11 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
     <Modal
       title={task.name ? "编辑定时任务" : "新建定时任务"}
       onClose={() => {
+        // Escape can arrive before the nested dialog has registered its layer.
+        if (exclusionsOpen) {
+          setExclusionsOpen(false);
+          return;
+        }
         if (!saving) onClose();
       }}
     >
@@ -1286,10 +1314,20 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
         <details className="schedule-advanced">
           <summary>
             <span>高级选项</span>
-            <small>输出、通知、权限与项目</small>
+            <small>
+              {value.exclusions?.length ? `${value.exclusions.length} 条禁用规则 · ` : ""}
+              禁用时间、输出与更多
+            </small>
             <ChevronDown size={14} aria-hidden="true" />
           </summary>
           <div className="form-stack schedule-advanced-fields">
+            <ScheduleExclusions
+              value={value.exclusions}
+              open={exclusionsOpen}
+              onOpenChange={setExclusionsOpen}
+              disabled={saving}
+              onChange={(exclusions) => patch({ exclusions })}
+            />
             <label>
               输出目标
               <Select

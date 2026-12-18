@@ -120,6 +120,46 @@
   width: 100%;
   margin: 0 auto;
 }
+.computer-remote-loading {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 32px 20px;
+}
+.computer-remote-conversation .conversation-scroll.is-loading .conversation-content,
+.computer-remote-conversation .conversation-scroll.is-loading .messages {
+  height: 100%;
+}
+.computer-remote-conversation .conversation-scroll.is-loading .messages {
+  display: flex;
+  flex-direction: column;
+}
+.computer-remote-loading-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  color: var(--muted);
+  text-align: center;
+}
+.computer-remote-loading-content > .spin {
+  margin-bottom: 4px;
+}
+.computer-remote-loading-content > p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.computer-remote-loading-content > span {
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.6;
+  line-break: strict;
+  overflow-wrap: anywhere;
+}
 .computer-remote-conversation .composer-wrap {
   flex-shrink: 0;
 }

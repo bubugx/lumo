@@ -4,77 +4,175 @@ import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowLeft,
   ArrowRight,
+  Bell,
+  BookOpen,
   Check,
+  Clock3,
   Code2,
   FileText,
   Globe2,
+  Laptop,
   Layers3,
+  ListChecks,
   MessageSquare,
-  Plug,
+  Palette,
+  Smartphone,
   Sparkles,
   TerminalSquare,
   Users,
   Wand2,
+  Workflow,
 } from "lucide-react";
 import { Companion } from "./Companion";
 import { AgentImport } from "./AgentImport";
 import type { CompanionState } from "../lib/companion-motion";
 const steps = [
   {
+    id: "welcome",
     eyebrow: "你好，这里是 Lumo",
     title: (
       <>
-        从一个想法，
+        从一句话，
         <br />
-        到一起完成。
+        到可检查的成果。
       </>
     ),
-    description: "把熟悉的 Agent、工具和知识放在一起。少一些切换，多一些专注。",
+    description: "从一个想法、一份资料或一个项目开始。选择熟悉的 Agent，让工作从讨论走到交付。",
     state: "idle",
+    icon: Sparkles,
+    caption: "会话 · 任务 · 工具 · 交付",
+    chips: [
+      { icon: MessageSquare, label: "Agent 与模型" },
+      { icon: ListChecks, label: "任务与成果" },
+      { icon: Sparkles, label: "@lumo 能力指南" },
+    ],
+    features: [
+      { icon: Code2, text: "选择 Agent 和模型，按需关联项目" },
+      { icon: BookOpen, text: "知识库提供资料，记忆延续项目约定" },
+      { icon: Sparkles, text: "输入 @lumo，咨询适合这项工作的能力组合" },
+    ],
   },
   {
-    eyebrow: "一个专注的工作台",
+    id: "workbench",
+    eyebrow: "让专业工具参与工作",
     title: (
       <>
-        对话之外，
+        文档、设计与代码，
         <br />
-        工作就在手边。
+        都能成为成果。
       </>
     ),
-    description: "在同一个窗口查看变更、使用终端与浏览网页。项目随时添加，也可以从空白开始。",
+    description:
+      "把需求、资料和交付放在同一个工作台。插件按需启用，Agent 使用已授权的工具完成工作，你在右侧查看和验证。",
     state: "running",
+    icon: Layers3,
+    caption: "需求 · 设计稿 · 办公文件 · 网页与代码",
+    chips: [],
+    features: [
+      { icon: Palette, text: "启用需求空间、Design，编辑需求和可编辑设计稿" },
+      { icon: FileText, text: "生成 Word、PPT、Excel，直接预览交付文件" },
+      { icon: Globe2, text: "结合终端、浏览器和代码托管，开发并验证结果" },
+    ],
   },
   {
-    eyebrow: "让 Agent 组成你的团队",
+    id: "team",
+    eyebrow: "从会话跟进到任务",
     title: (
       <>
-        一个任务，
+        任务有人接，
         <br />
-        多一种视角。
+        成果有人验。
       </>
     ),
     description:
-      "为 Agent 定义角色，让团队按职责分工、交接与复核。用 @ 指派成员、引用文件，用 / 开始目标或循环任务。",
+      "将当前会话跟进为任务，或从消息整理独立事项。给任务绑定角色，也可以在角色模式中让团队按职责分工、交接与复核。",
     state: "thinking",
+    icon: Users,
+    caption: "任务看板 · 角色分工 · 交接与验收",
+    chips: [],
+    features: [
+      { icon: ListChecks, text: "在任务看板中补充资料、跟进进度和审查交付" },
+      { icon: Users, text: "用 @角色 指派工作，为角色分别选择 Agent 和模型" },
+    ],
   },
   {
-    eyebrow: "带上你已经熟悉的能力",
+    id: "automation",
+    eyebrow: "把例行工作交给计划",
     title: (
       <>
-        已有配置，
+        设好时间，
         <br />
-        一起搬进来。
+        持续收到成果。
       </>
     ),
     description:
-      "选择一个已安装的 Agent，把 MCP、Skills、AGENTS.md 和规则导入 Lumo。也可以稍后在工具配置中完成。",
+      "日报、巡检和资料整理可以按计划执行。也可以让 Agent 帮你创建定时任务，核对执行内容、时间和权限后再启用。",
+    state: "running",
+    icon: Clock3,
+    caption: "定时任务 · 工作流 · 执行记录",
+    chips: [
+      { icon: Clock3, label: "每天 09:00" },
+      { icon: Workflow, label: "复用工作流" },
+      { icon: Bell, label: "查看结果通知" },
+    ],
+    features: [
+      { icon: Clock3, text: "设置运行时间、重复频率与不执行的时段" },
+      { icon: Workflow, text: "用工作流复用步骤，用 /goal、/loop 持续推进" },
+      { icon: Bell, text: "选择通知渠道，查看执行记录与待审查结果" },
+    ],
+    note: "计划由电脑上的 Lumo 调度，退出或休眠后不会继续执行。",
+  },
+  {
+    id: "devices",
+    eyebrow: "换个设备，接着跟进",
+    title: (
+      <>
+        电脑上执行，
+        <br />
+        随时跟进进展。
+      </>
+    ),
+    description:
+      "在「设置 → 设备与协作」配对并确认连接。从手机或另一台电脑继续跟进，执行电脑需要在线并运行 Lumo。",
+    state: "idle",
+    icon: Laptop,
+    caption: "手机扫码 · 电脑配对 · 原会话继续",
+    chips: [
+      { icon: Laptop, label: "工作电脑" },
+      { icon: Smartphone, label: "手机跟进" },
+      { icon: MessageSquare, label: "继续原会话" },
+    ],
+    features: [
+      { icon: Smartphone, text: "手机查看进展、补充要求和处理审批" },
+      { icon: Laptop, text: "连接其他电脑，继续原会话或分派独立任务" },
+      { icon: FileText, text: "项目与执行留在所属电脑，文件不会自动同步" },
+    ],
+  },
+  {
+    id: "import",
+    eyebrow: "接入 Agent，带上已有积累",
+    title: (
+      <>
+        熟悉的配置，
+        <br />
+        之前的工作。
+      </>
+    ),
+    description:
+      "在「设置 → Agents」检测或安装并登录 Agent，按需配置模型。已有的 MCP、Skills、规则和历史会话，可以在这里选择导入，也可稍后继续。",
     state: "completed",
+    icon: Check,
+    caption: "配置与历史按需导入，已有工作接着做",
+    chips: [],
+    features: [],
   },
 ] as const;
 export function Onboarding({ onClose }: { onClose: () => void }) {
   const [step, setStep] = useState(0);
   const dialog = useRef<HTMLDivElement>(null);
   const data = steps[step];
+  const lastStep = step === steps.length - 1;
+  const CaptionIcon = data.icon;
   return (
     <Dialog.Root
       open
@@ -90,7 +188,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
             event.preventDefault();
             dialog.current?.focus();
           }}
-          className={`onboarding step-${step}`}
+          className={`onboarding step-${data.id}`}
           aria-describedby="onboarding-description"
         >
           <header className="onboarding-header" data-tauri-drag-region>
@@ -108,50 +206,28 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
               <div className="welcome-orbit orbit-one" />
               <div className="welcome-orbit orbit-two" />
               <div
-                className={`onboarding-companion ${step === 1 || step === 2 ? "scene-hidden" : ""}`}
+                className={`onboarding-companion ${data.id === "workbench" || data.id === "team" ? "scene-hidden" : ""}`}
               >
                 <Companion status={data.state as CompanionState} interactive={false} />
               </div>
-              {step === 0 && (
+              {data.chips.length > 0 && (
                 <div className="welcome-capabilities">
-                  <span className="floating-chip chip-one">
-                    <MessageSquare size={15} />
-                    Agent
-                  </span>
-                  <span className="floating-chip chip-two">
-                    <Plug size={15} />
-                    MCP
-                  </span>
-                  <span className="floating-chip chip-three">
-                    <Sparkles size={15} />
-                    Skills
-                  </span>
+                  {data.chips.map(({ icon: Icon, label }, index) => (
+                    <span
+                      className={`floating-chip chip-${["one", "two", "three"][index]}`}
+                      key={label}
+                    >
+                      <Icon size={15} />
+                      {label}
+                    </span>
+                  ))}
                 </div>
               )}
-              {step === 1 && <WorkbenchScene />}
-              {step === 2 && <TeamScene />}
+              {data.id === "workbench" && <WorkbenchScene />}
+              {data.id === "team" && <TeamScene />}
               <div className="onboarding-stage-caption">
-                {step === 0 ? (
-                  <>
-                    <span className="live-dot" />
-                    你的 Agent，有一个共同的家。
-                  </>
-                ) : step === 1 ? (
-                  <>
-                    <TerminalSquare size={13} />
-                    对话 · 变更 · 终端 · 浏览器
-                  </>
-                ) : step === 2 ? (
-                  <>
-                    <Users size={13} />
-                    熟悉的 Agent，各自擅长，一起思考。
-                  </>
-                ) : (
-                  <>
-                    <Check size={13} />
-                    本地保存，独立会话，自由选择。
-                  </>
-                )}
+                <CaptionIcon size={13} />
+                {data.caption}
               </div>
             </div>
             <div className="onboarding-content" key={step}>
@@ -161,39 +237,18 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
                 <Dialog.Description id="onboarding-description" className="onboarding-description">
                   {data.description}
                 </Dialog.Description>
-                {step === 0 && (
+                {data.features.length > 0 && (
                   <div className="onboarding-feature-list">
-                    <span>
-                      <Code2 size={16} />
-                      接入你已安装的 Agent CLI
-                    </span>
-                    <span>
-                      <Layers3 size={16} />
-                      统一配置模型与资源
-                    </span>
-                    <span>
-                      <Sparkles size={16} />
-                      让桌面伙伴陪你关注进展
-                    </span>
+                    {data.features.map(({ icon: Icon, text }) => (
+                      <span key={text}>
+                        <Icon size={16} />
+                        {text}
+                      </span>
+                    ))}
                   </div>
                 )}
-                {step === 1 && (
-                  <div className="onboarding-feature-list">
-                    <span>
-                      <FileText size={16} />
-                      执行过程随时展开，结果清晰呈现
-                    </span>
-                    <span>
-                      <Globe2 size={16} />
-                      网页节点也能成为任务上下文
-                    </span>
-                    <span>
-                      <TerminalSquare size={16} />
-                      工具面板可以收起、展开和调宽
-                    </span>
-                  </div>
-                )}
-                {step === 2 && (
+                {"note" in data && <p className="onboarding-note">{data.note}</p>}
+                {data.id === "team" && (
                   <div className="team-example">
                     <small>比如，开始一个需求</small>
                     <div>
@@ -201,12 +256,12 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
                       <ArrowRight size={13} />
                       <span>开发实现</span>
                       <ArrowRight size={13} />
-                      <span>测试检查</span>
+                      <span>独立复核</span>
                     </div>
-                    <p>为角色指定身份、Agent、模型和头像，建立适合你的协作方式。</p>
+                    <p>交接保留来源和产物，检查结果后再确认完成。</p>
                   </div>
                 )}
-                {step === 3 && <AgentImport />}
+                {data.id === "import" && <AgentImport />}
               </div>
             </div>
           </div>
@@ -231,9 +286,9 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
               )}
               <UiButton
                 className="primary"
-                onClick={() => (step === 3 ? onClose() : setStep((s) => s + 1))}
+                onClick={() => (lastStep ? onClose() : setStep((s) => s + 1))}
               >
-                {step === 3 ? "开始使用 Lumo" : step === 0 ? "认识 Lumo" : "继续"}
+                {lastStep ? "开始使用 Lumo" : step === 0 ? "认识 Lumo" : "继续"}
                 <ArrowRight size={15} />
               </UiButton>
             </div>
@@ -261,7 +316,7 @@ function WorkbenchScene() {
           <span />
         </aside>
         <main>
-          <div className="mini-user">让这个想法成为现实</div>
+          <div className="mini-user">把这份需求做成可检查的成果</div>
           <div className="mini-reply">
             <Sparkles size={14} />
             <div>
@@ -272,13 +327,14 @@ function WorkbenchScene() {
           </div>
           <div className="mini-code">
             <code>
-              <em>function</em> createSomething() {"{"}
+              <em>需求说明</em>.md
             </code>
             <code>
-              {" "}
-              <em>return</em> aNewPossibility
+              <em>交互设计</em>.design
             </code>
-            <code>{"}"}</code>
+            <code>
+              <em>项目提案</em>.docx
+            </code>
             <div className="mini-scanline" />
           </div>
           <div className="mini-compose">
@@ -302,7 +358,7 @@ function WorkbenchScene() {
       </div>
       <span className="scene-callout">
         <Check size={12} />
-        把过程看清楚
+        查看成果，也检查过程
       </span>
     </div>
   );
@@ -344,7 +400,7 @@ function TeamScene() {
       </div>
       <span className="team-context">
         <MessageSquare size={12} />
-        共享对话上下文
+        按需共享交接与成果
       </span>
     </div>
   );

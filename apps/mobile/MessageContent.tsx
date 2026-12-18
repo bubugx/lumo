@@ -24,12 +24,14 @@ function ProcessItem({
   messageId,
   assistant = false,
   messageStatus,
+  mentionNames,
 }: {
   block: MessageBlock;
   sessionId: string;
   messageId: string;
   assistant?: boolean;
   messageStatus?: string;
+  mentionNames?: readonly string[];
 }) {
   const deviceId = connection.state.activeDeviceId || "";
   const view = conversationCache.view(deviceId, sessionId);
@@ -128,7 +130,7 @@ function ProcessItem({
   if (block.type === "text")
     return (
       <View>
-        <MarkdownMessage text={current.text} assistant={assistant} />
+        <MarkdownMessage text={current.text} assistant={assistant} mentionNames={mentionNames} />
         {!!error && (
           <Pressable accessibilityRole="button" onPress={() => void expand(true)}>
             <Text style={styles.smallMuted}>{error} · 重试</Text>
@@ -236,16 +238,32 @@ export function MessageContent({
   sessionId: string;
   fallback: string;
 }) {
+  const failed = message.status === "error";
+  const failure = failed ? message.sendError?.trim() : undefined;
+  const mentionNames = message.role === "user" ? message.mentionNames || [] : undefined;
+  // The host retains its failure in the transcript as well as sendError.
+  // Render that diagnostic once, keeping any partial Agent reply in the body.
+  const blocks = (message.blocks || []).filter(
+    (block) =>
+      !(
+        failed &&
+        block.type === "text" &&
+        (block.status === "error" || (failure && block.text.trim() === failure))
+      ),
+  );
   return (
     <ArtifactScope message={message} sessionId={sessionId}>
       <View>
-        {!message.blocks?.length && (message.text.trim() || message.role !== "user") && (
-          <MarkdownMessage
-            text={message.text || fallback}
-            assistant={message.role === "assistant"}
-          />
-        )}
-        {groupBlocks(message.blocks || []).map((blocks) =>
+        {!message.blocks?.length &&
+          message.text.trim() !== failure &&
+          (message.text.trim() || (!failed && message.role !== "user")) && (
+            <MarkdownMessage
+              text={message.text || fallback}
+              assistant={message.role === "assistant"}
+              mentionNames={mentionNames}
+            />
+          )}
+        {groupBlocks(blocks).map((blocks) =>
           blocks[0].type === "text" ? (
             <ProcessItem
               key={blocks[0].id}
@@ -254,6 +272,7 @@ export function MessageContent({
               messageId={message.id}
               assistant={message.role === "assistant"}
               messageStatus={message.status}
+              mentionNames={mentionNames}
             />
           ) : (
             <ProcessGroup
@@ -263,6 +282,25 @@ export function MessageContent({
               messageId={message.id}
             />
           ),
+        )}
+        {failed && (
+          <View accessibilityRole="alert" style={styles.messageErrorNotice}>
+            <Ionicons
+              name="alert-circle-outline"
+              size={16}
+              color={colors.danger}
+              style={styles.messageErrorIcon}
+              aria-hidden
+            />
+            <View style={styles.messageErrorBody}>
+              <Text style={styles.messageErrorTitle}>
+                {message.role === "user" ? "发送失败" : "执行异常"}
+              </Text>
+              <Text selectable style={styles.messageErrorText}>
+                {failure || "执行遇到问题，请检查上方信息后重试。"}
+              </Text>
+            </View>
+          </View>
         )}
         {message.role === "user" && message.executionKind && (
           <Text style={styles.smallMuted}>

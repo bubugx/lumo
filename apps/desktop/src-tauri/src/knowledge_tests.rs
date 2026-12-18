@@ -27,6 +27,27 @@ fn source(kind: &str, paths: Vec<String>, text: &str) -> Source {
     }
 }
 #[tokio::test]
+async fn knowledge_import_does_not_overwrite_an_edit_made_while_fetching_a_website() {
+    use std::sync::Arc;
+    let f=Fixture::new();let library=f.library();
+    let original=save(&f.0,&library,None,"Notes",vec![source("text",vec![],"original")],None).await.unwrap();
+    let started=Arc::new(tokio::sync::Notify::new());let release=Arc::new(tokio::sync::Notify::new());
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let address=listener.local_addr().unwrap();
+    let ready=started.clone();let proceed=release.clone();
+    let router=axum::Router::new().route("/",axum::routing::get(move || {
+        let ready=ready.clone();let proceed=proceed.clone();
+        async move {ready.notify_one();proceed.notified().await;axum::response::Html("<html><body>imported text</body></html>")}
+    }));
+    let server=tokio::spawn(async move {axum::serve(listener,router).await.unwrap()});
+    let mut website=source("website",vec![],"");website.url=format!("http://{address}/");website.max_pages=1;
+    let importing=save(&f.0,&library,Some(&original.path),"Import",vec![website],None);
+    let edit=async {started.notified().await;fs::write(&original.path,"another editor's saved content").unwrap();release.notify_one();};
+    let (result,())=tokio::time::timeout(Duration::from_secs(10),async {tokio::join!(importing,edit)}).await.unwrap();
+    assert!(result.err().unwrap().contains("已更新"));
+    assert_eq!(fs::read_to_string(&original.path).unwrap(),"another editor's saved content");
+    server.abort();
+}
+#[tokio::test]
 async fn new_knowledge_uses_selected_project_and_edits_keep_the_original_path() {
     let f = Fixture::new();
     let library = f.library();

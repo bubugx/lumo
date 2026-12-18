@@ -12,6 +12,7 @@
   "exports": {
     "./task-inbox": "./task-inbox.ts",
     "./task-center": "./task-center.ts",
+    "./schedule-exclusions": "./schedule-exclusions.ts",
     ".": "./index.ts",
     "./native-wire": "./native-wire.ts",
     "./message-text": "./message-text.ts",

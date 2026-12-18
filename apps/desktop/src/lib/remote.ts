@@ -442,6 +442,26 @@ export function createRemote(channel: string) {
             executionKind: m.executionKind,
             time: m.time,
             status: m.status,
+            sendError: m.sendError?.slice(0, 16000),
+            mentionNames:
+              m.role === "user"
+                ? (m.mentionIds || []).flatMap((id) => {
+                    const name =
+                      hub.resources.find((resource) => id === `resource:${resource.id}`)?.name ||
+                      hub.roles.find((role) => id === role.id)?.name ||
+                      hub.plugins.find((plugin) => id === `plugin:${plugin.manifest.id}`)?.manifest
+                        .name;
+                    if (name) return [name];
+                    const path = /^(file|directory):(.+)$/.exec(id);
+                    if (!path) return [];
+                    const basename =
+                      path[2]
+                        .replace(/[\\/]+$/, "")
+                        .split(/[\\/]/)
+                        .pop() || "";
+                    return path[1] === "directory" ? [basename + "/", basename] : [basename];
+                  })
+                : undefined,
             failed: m.role === "user" && failedUserMessage(session, m.id),
             fileChanges: (messageChangesReady(m, session) ? m.fileChanges : undefined)
               ?.slice(0, 10)
@@ -466,6 +486,10 @@ export function createRemote(channel: string) {
               : m.blocks.filter((b) => b.type === "text")
             ).map((b) => ({
               ...b,
+              status:
+                b.type === "text" && m.status === "error" && b.text.trim() === m.sendError?.trim()
+                  ? "error"
+                  : b.status,
               contentVersion: remoteContentVersion(b),
               title: b.title?.slice(0, 200),
               summary: {

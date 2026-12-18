@@ -693,6 +693,7 @@ pub async fn save(
     let existing = path
         .map(|p| validate_path(library, cwd.unwrap_or(library), p))
         .transpose()?;
+    let expected = existing.as_deref().map(storage::read_text).transpose()?;
     let mut m = if let Some(p) = &existing {
         manifest(p)?
     } else {
@@ -720,15 +721,25 @@ pub async fn save(
         crate::resource_files::prepare_parent(cwd.unwrap_or(library), &path)?;
     }
     let path = validate_path(library, cwd.unwrap_or(library), &path.to_string_lossy())?;
+    let unchanged = || -> Result<(), String> {
+        if let Some(expected) = &expected {
+            if storage::read_text(&path)? != *expected {
+                return Err("知识库已更新，请重新读取并合并".into());
+            }
+        }
+        Ok(())
+    };
     m.id = hash(&path.to_string_lossy());
     if serde_json::to_vec(&m).map_err(|e| e.to_string())?.len() > 2 * 1024 * 1024 {
         return Err("知识库配置超过 2 MiB；较大的手动内容请保存为文档后导入".into());
     }
     let (docs, warnings) = ingest(&m.sources).await?;
+    unchanged()?;
     m.warnings = warnings;
     let fingerprint = hash(&serde_json::to_string(&m.sources).map_err(|e| e.to_string())?);
     let m = rebuild_index(database(root), m, docs, fingerprint).await?;
     update_embeddings(root, &[m.id.clone()]).await;
+    unchanged()?;
     storage::save(&path, &serde_json::to_value(&m).map_err(|e| e.to_string())?)?;
     Ok(Resource {
         id: path.to_string_lossy().into(),

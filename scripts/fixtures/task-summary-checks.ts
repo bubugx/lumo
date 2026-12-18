@@ -378,7 +378,7 @@ export function taskSummaryChecks(qa: QA) {
       };
     },
     async summaryMotion() {
-      useTheme.getState().set({ motion: "reduce" });
+      document.documentElement.dataset.motion = "reduce";
       const session = await source("减少动态效果验收");
       requestSessionTask(session.id);
       await qa.until(() => current()?.phase === "generating", "reduced-motion progress");
@@ -422,7 +422,7 @@ export function taskSummaryChecks(qa: QA) {
       );
       await qa.capture("summary-reminder-inline");
       await dismissTaskSummary(id);
-      useTheme.getState().set({ motion: "system" });
+      document.documentElement.dataset.motion = "system";
       return {
         reducedMotion: true,
         checkboxAligned: true,

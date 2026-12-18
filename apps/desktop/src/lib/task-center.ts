@@ -3,6 +3,7 @@ import {
   type RemoteSchedule,
   type ScheduleSettings,
 } from "@lumo/protocol/task-center";
+import { scheduleExclusionsError } from "@lumo/protocol/schedule-exclusions";
 import type {
   TaskInboxAction,
   TaskInboxDraft,
@@ -81,6 +82,8 @@ function validateSchedule(value: unknown): asserts value is ScheduleSettings {
   const v = value as ScheduleSettings;
   if (Object.keys(value).some((key) => !fields.includes(key as (typeof fields)[number])))
     throw new Error("计划包含未支持的字段");
+  const exclusionError = scheduleExclusionsError(v.exclusions);
+  if (exclusionError) throw new Error(exclusionError);
   if (
     ![v.name, v.prompt, v.workspaceId, v.agentId, v.profileId, v.time].every(
       (x) => typeof x === "string",

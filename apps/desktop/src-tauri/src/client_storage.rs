@@ -138,7 +138,12 @@ pub fn records(root:&Path,plugin:&str,action:&str,args:&Value)->Result<Value,Str
     {
       let mut set=tx.prepare("INSERT INTO plugin_records VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(plugin,collection,key_hash) DO UPDATE SET key_name=excluded.key_name,value=excluded.value,bytes=excluded.bytes,updated=excluded.updated").map_err(err)?;
       let mut delete=tx.prepare("DELETE FROM plugin_records WHERE plugin=?1 AND collection=?2 AND key_hash=?3").map_err(err)?;
-      for (c,k,h,value) in changes {
+      for ((c,k,h,value),op) in changes.into_iter().zip(operations) {
+        if let Some(expected)=op.get("expectedValue") {
+          let raw:Option<String>=tx.query_row("SELECT value FROM plugin_records WHERE plugin=?1 AND collection=?2 AND key_hash=?3",params![plugin,c,h],|r|r.get(0)).optional().map_err(err)?;
+          let current:Value=raw.map(|s|serde_json::from_str(&s).map_err(err)).transpose()?.unwrap_or(Value::Null);
+          if &current!=expected {return Err("记录已更新，请重新读取并合并".into());}
+        }
         if let Some(value)=value{set.execute(params![plugin,c,h,k,value,value.len() as i64,now()]).map_err(err)?;}
         else{delete.execute(params![plugin,c,h]).map_err(err)?;}
       }
@@ -177,6 +182,21 @@ mod storage_checks;
 #[cfg(test)]
 mod tests {
  use super::*;
+ #[test]
+ fn conditional_records_reject_racing_workflow_writes_and_roll_back_the_batch() {
+  let f=root();let p=f.path();let plugin="lumo.workflow-studio";
+  let original=json!({"id":"flow","name":"first"});
+  let key=json!({"collection":"workflows","key":"flow"});
+  records(p,plugin,"set",&json!({"collection":"workflows","key":"flow","value":original,"expectedValue":null})).unwrap();
+  assert!(records(p,plugin,"set",&json!({"collection":"workflows","key":"flow","value":{},"expectedValue":null})).is_err());
+  let next=json!({"id":"flow","name":"second"});
+  records(p,plugin,"set",&json!({"collection":"workflows","key":"flow","value":next,"expectedValue":original})).unwrap();
+  assert!(records(p,plugin,"batch",&json!({"operations":[{"type":"set","key":"rollback","value":1},{"type":"delete","collection":"workflows","key":"flow","expectedValue":original}]})).is_err());
+  assert_eq!(records(p,plugin,"get",&key).unwrap(),next);
+  assert!(records(p,plugin,"get",&json!({"key":"rollback"})).unwrap().is_null());
+  records(p,plugin,"delete",&json!({"collection":"workflows","key":"flow","expectedValue":next})).unwrap();
+  assert!(records(p,plugin,"get",&key).unwrap().is_null());
+ }
  struct Temp(std::path::PathBuf);
  impl Temp{fn path(&self)->&Path{&self.0}}
  impl Drop for Temp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}

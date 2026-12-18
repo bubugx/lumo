@@ -96,6 +96,86 @@ test("an authenticated relay ping bypasses a slow broker send", async () => {
   }
 });
 
+test("frames pipelined behind authentication retain validation and packet order", async () => {
+  for (const invalid of [false, true]) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let joining = false;
+    class JoiningRouter extends LocalRelayRouter {
+      sent: unknown[] = [];
+      override async join(...args: Parameters<LocalRelayRouter["join"]>) {
+        joining = true;
+        await gate;
+        const handle = await super.join(...args);
+        return {
+          ...handle,
+          send: async (packet) => {
+            this.sent.push(packet);
+            return handle.send(packet);
+          },
+        };
+      }
+    }
+    const router = new JoiningRouter();
+    const h = await fixture(router);
+    const socket = new WebSocket(
+      `ws://127.0.0.1:${(h.app.server.address() as AddressInfo).port}/v1/relay`,
+    );
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.once("open", resolve);
+        socket.once("error", reject);
+      });
+      const ended = new Promise<number>((resolve) => socket.once("close", resolve));
+      socket.send(
+        JSON.stringify({
+          type: "auth",
+          role: "desktop",
+          room: h.pair.room,
+          token: h.pair.desktopToken,
+        }),
+      );
+      await until(() => joining);
+      const frames = [1, 2, 3].map((index) => ({
+        type: "packet",
+        payload: {
+          v: 1,
+          nonce: "AAAAAAAAAAAAAAAA",
+          data: Buffer.alloc(18, index).toString("base64"),
+        },
+      }));
+      let queued = 0;
+      [...h.app.websocketServer.clients][0].on("message", () => queued++);
+      socket.send(JSON.stringify(frames[0]));
+      socket.send(
+        JSON.stringify(invalid ? { type: "packet", payload: { plaintext: "secret" } } : frames[1]),
+      );
+      socket.send(JSON.stringify(frames[2]));
+      await until(() => queued === 3);
+      assert.equal(router.sent.length, 0, "admission must finish before any frame is forwarded");
+      release();
+      if (invalid) {
+        assert.equal(await ended, 1008);
+        assert.deepEqual(
+          router.sent,
+          [frames[0]],
+          "invalid or subsequent frames must never reach the router",
+        );
+      } else {
+        await until(() => router.sent.length === 3);
+        assert.deepEqual(router.sent, frames);
+        assert.equal(socket.readyState, WebSocket.OPEN);
+      }
+    } finally {
+      release();
+      socket.terminate();
+      await h.close();
+    }
+  }
+});
+
 test("a 128-frame encrypted stream, history and upload burst drains in order across a slow broker", async () => {
   class SlowRouter extends LocalRelayRouter {
     override async join(...args: Parameters<LocalRelayRouter["join"]>) {

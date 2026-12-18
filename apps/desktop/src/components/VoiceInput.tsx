@@ -230,7 +230,7 @@ export function VoicePanel({
           aria-label="快捷输入内容"
           placeholder="想让 Agent 做什么？"
           value={state.text}
-          readOnly={busy || recording}
+          readOnly={exiting || ["processing", "sending"].includes(state.phase)}
           onChange={(event) => action("edit:" + event.target.value)}
         />
         <footer className="voice-footer">

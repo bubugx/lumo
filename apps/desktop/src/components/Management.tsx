@@ -1,3 +1,4 @@
+import { saveRole } from "../lib/role-persistence";
 import { VoiceSettingsPanel } from "./VoiceInput";
 import { useShallow } from "zustand/react/shallow";
 import { Empty } from "@lumo/ui";
@@ -1134,33 +1135,10 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
     if (busy) return;
     setBusy(true);
     setError("");
-    const hub = useHub.getState();
-    const previous = hub.roles.find((item) => item.id === role.id);
-    const saved = {
-      ...nextRole,
-      configurationVersion: (previous ? previous.configurationVersion || 1 : 0) + 1,
-    };
-    hub.update({
-      roles: previous
-        ? hub.roles.map((item) => (item.id === role.id ? saved : item))
-        : [...hub.roles, saved],
-    });
     try {
-      await useHub.getState().save();
+      await saveRole(nextRole);
       onClose();
     } catch (cause) {
-      const current = useHub.getState();
-      if (current.roles.find((item) => item.id === role.id) === saved) {
-        current.update({
-          roles: previous
-            ? current.roles.map((item) => (item.id === role.id ? previous : item))
-            : current.roles.filter((item) => item.id !== role.id),
-        });
-        await useHub
-          .getState()
-          .save()
-          .catch(() => {});
-      }
       setError(`角色配置未保存，原配置已保留。${errorText(cause)}`);
     } finally {
       setBusy(false);

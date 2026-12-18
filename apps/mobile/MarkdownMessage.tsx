@@ -1,14 +1,24 @@
 import { MermaidDiagram } from "./MermaidDiagram";
 import { isMermaid } from "@lumo/protocol/mermaid";
 import { ArtifactTextLink } from "./ArtifactViewer";
-import { visibleAssistantText } from "@lumo/protocol/message-text";
+import { splitMessageMentions, visibleAssistantText } from "@lumo/protocol/message-text";
 import React, { useMemo } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { Platform, ScrollView, StyleSheet, Text, View, type TextStyle } from "react-native";
 import { lexer, type Token } from "marked";
 import { palette as c } from "@lumo/design-tokens";
 
+const mentionFlow =
+  Platform.OS === "web"
+    ? ({
+        display: "inline-block",
+        maxWidth: "100%",
+        overflowWrap: "anywhere",
+        verticalAlign: "baseline",
+      } as unknown as TextStyle)
+    : undefined;
+
 // Parse Markdown into native text and views. HTML is always plain text, never executed.
-function inline(tokens: Token[] = []): React.ReactNode {
+function inline(tokens: Token[] = [], mentionNames?: readonly string[]): React.ReactNode {
   return tokens.map((t, i) => {
     const token = t as any;
     if (t.type === "strong" || t.type === "em" || t.type === "del")
@@ -17,7 +27,7 @@ function inline(tokens: Token[] = []): React.ReactNode {
           key={i}
           style={t.type === "strong" ? styles.strong : t.type === "em" ? styles.em : styles.del}
         >
-          {inline(token.tokens)}
+          {inline(token.tokens, mentionNames)}
         </Text>
       );
     if (t.type === "codespan")
@@ -34,10 +44,26 @@ function inline(tokens: Token[] = []): React.ReactNode {
           {inline(token.tokens)}
         </ArtifactTextLink>
       );
-    return token.tokens ? inline(token.tokens) : token.text || token.raw || "";
+    if (token.tokens) return inline(token.tokens, mentionNames);
+    const text = token.text || token.raw || "";
+    return mentionNames === undefined
+      ? text
+      : splitMessageMentions(text, mentionNames).map((part, index) =>
+          part.mention ? (
+            <Text
+              key={`${i}:${index}`}
+              accessibilityLabel={`内容引用：${part.mention}`}
+              style={[styles.mention, mentionFlow]}
+            >
+              {part.text}
+            </Text>
+          ) : (
+            part.text
+          ),
+        );
   });
 }
-function blocks(tokens: Token[], depth = 0): React.ReactNode {
+function blocks(tokens: Token[], depth = 0, mentionNames?: readonly string[]): React.ReactNode {
   if (depth > 12) return null;
   return tokens.map((t, i) => {
     const token = t as any;
@@ -56,7 +82,7 @@ function blocks(tokens: Token[], depth = 0): React.ReactNode {
                       : "☐"
                     : "•"}
               </Text>
-              <View style={styles.listBody}>{blocks(item.tokens, depth + 1)}</View>
+              <View style={styles.listBody}>{blocks(item.tokens, depth + 1, mentionNames)}</View>
             </View>
           ))}
         </View>
@@ -74,7 +100,7 @@ function blocks(tokens: Token[], depth = 0): React.ReactNode {
     if (t.type === "blockquote")
       return (
         <View key={i} style={styles.quote}>
-          {blocks(token.tokens, depth + 1)}
+          {blocks(token.tokens, depth + 1, mentionNames)}
         </View>
       );
     if (t.type === "hr") return <View key={i} style={styles.hr} />;
@@ -86,7 +112,7 @@ function blocks(tokens: Token[], depth = 0): React.ReactNode {
               <View key={r} style={styles.tableRow}>
                 {row.map((cell, k) => (
                   <Text key={k} selectable style={[styles.cell, r === 0 && styles.strong]}>
-                    {inline(cell.tokens)}
+                    {inline(cell.tokens, mentionNames)}
                   </Text>
                 ))}
               </View>
@@ -107,7 +133,7 @@ function blocks(tokens: Token[], depth = 0): React.ReactNode {
           },
         ]}
       >
-        {token.tokens ? inline(token.tokens) : token.text || token.raw}
+        {token.tokens ? inline(token.tokens, mentionNames) : token.text || token.raw}
       </Text>
     );
   });
@@ -115,20 +141,34 @@ function blocks(tokens: Token[], depth = 0): React.ReactNode {
 export function MarkdownMessage({
   text,
   assistant = false,
+  mentionNames,
 }: {
   text: string;
   assistant?: boolean;
+  mentionNames?: readonly string[];
 }) {
   const tokens = useMemo(
     () => lexer(assistant ? visibleAssistantText(text) : text),
     [text, assistant],
   );
-  return <View style={styles.root}>{blocks(tokens)}</View>;
+  return <View style={styles.root}>{blocks(tokens, 0, mentionNames)}</View>;
 }
 const styles = StyleSheet.create({
   root: { gap: 10, flexShrink: 1 },
   paragraph: { fontSize: 16, lineHeight: 25, color: c.text },
   strong: { fontWeight: "600" },
+  mention: {
+    color: c.brand,
+    backgroundColor: `${c.brand}0a`,
+    borderColor: `${c.brand}2e`,
+    borderWidth: 1,
+    borderRadius: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: "400",
+  },
   em: { fontStyle: "italic" },
   del: { textDecorationLine: "line-through" },
   inlineCode: {

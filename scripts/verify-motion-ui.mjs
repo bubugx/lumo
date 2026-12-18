@@ -70,7 +70,7 @@ await page.addInitScript(() => {
                 {
                   id: "answer-text",
                   type: "text",
-                  text: "已为工作台补充统一的平滑过渡。\n\n- 工具面板与会话区域连续调整尺寸。\n- 侧栏展开、页面切换与按钮状态自然衔接。\n- 拖拽保持跟手，减少动态效果设置立即生效。\n\n这段会话用于检查动画过程中的文字换行、滚动位置和输入草稿是否保持正常。",
+                  text: "已为工作台补充统一的平滑过渡。\n\n- 工具面板与会话区域连续调整尺寸。\n- 侧栏展开、页面切换与按钮状态自然衔接。\n- 拖拽保持跟手，系统减少动态效果设置立即生效。\n\n这段会话用于检查动画过程中的文字换行、滚动位置和输入草稿是否保持正常。",
                 },
               ],
             },
@@ -205,11 +205,11 @@ try {
   await settle();
   await button("收起工具面板").click();
   await page.waitForTimeout(50);
-  await page.evaluate(() => (document.documentElement.dataset.motion = "reduce"));
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.waitForTimeout(40);
   assert(await page.locator(".app-tools").evaluate((el) => el.classList.contains("is-floating")));
   assert.equal(await page.locator(".app-tools-layout").evaluate((el) => el.clientWidth), 0);
-  await page.evaluate(() => delete document.documentElement.dataset.motion);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   check("reducing motion during collapse finishes tool handoff");
   assert((await draft.innerText()).includes("这段输入草稿应在面板切换后保持完整。"));
   assert(
@@ -286,15 +286,6 @@ try {
   );
   check("system reduced motion skips animation and keeps controls functional");
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.evaluate(() => (document.documentElement.dataset.motion = "reduce"));
-  assert.equal(
-    await page
-      .locator(".app-tools-layout")
-      .evaluate((el) => getComputedStyle(el).transitionDuration),
-    "0s",
-  );
-  check("application reduced motion policy is respected");
-  await page.evaluate(() => delete document.documentElement.dataset.motion);
   await button("文件与变更").click();
   const files = page.locator(".workspace-file-sidebar");
   await files.waitFor();
@@ -331,7 +322,6 @@ try {
   assert.equal(await iframe.evaluate((el) => el.contentWindow.motionInstance), instance);
   check("live mirror retains expanded viewport and iframe instance across collapse");
   await page.evaluate(() => {
-    delete document.documentElement.dataset.motion;
     document.documentElement.dataset.theme = "dark";
   });
   await settle();

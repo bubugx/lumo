@@ -114,7 +114,8 @@ export function taskAutomationChecks(qa: QA) {
   return {
     async automationQueues() {
       await getCurrentWindow().setSize(new LogicalSize(1440, 940));
-      useTheme.getState().set({ mode: "light", motion: "system" });
+      useTheme.getState().set({ mode: "light" });
+      document.documentElement.dataset.motion = "system";
       await saveTaskAutomation({ ...(await settings()), enabled: false, columns: [] });
       await qa.click("显示设置");
       const display = document.querySelector(".inbox-display-popover")!;
@@ -242,12 +243,14 @@ export function taskAutomationChecks(qa: QA) {
         );
         await qa.click("取消", document.querySelector('[role="dialog"]')!);
         await qa.capture("queues-board-light");
-        useTheme.getState().set({ mode: "dark", motion: "system" });
+        useTheme.getState().set({ mode: "dark" });
+        document.documentElement.dataset.motion = "system";
         await qa.click("管理任务队列");
         await qa.capture("queues-manage-dark");
         await qa.click("取消", document.querySelector('[role="dialog"]')!);
         await getCurrentWindow().setSize(new LogicalSize(1050, 700));
-        useTheme.getState().set({ mode: "dark", motion: "reduce" });
+        useTheme.getState().set({ mode: "dark" });
+        document.documentElement.dataset.motion = "reduce";
         await qa.capture("queues-board-narrow");
         check(
           document.documentElement.scrollWidth <= window.innerWidth,
@@ -271,7 +274,8 @@ export function taskAutomationChecks(qa: QA) {
     },
     async automationShowcase({ reduced }: { reduced: boolean }) {
       const name = reduced ? "roles-and-motion-reduced" : "roles-and-motion-normal";
-      useTheme.getState().set({ mode: "light", motion: reduced ? "reduce" : "system" });
+      useTheme.getState().set({ mode: "light" });
+      document.documentElement.dataset.motion = reduced ? "reduce" : "system";
       await getCurrentWindow().setSize(new LogicalSize(1440, 940));
       await saveTaskAutomation({
         ...(await settings()),
@@ -1352,7 +1356,7 @@ export function taskAutomationChecks(qa: QA) {
         "native Enter opens scheduler settings",
       );
       check(dialog.contains(document.activeElement), "Dialog did not receive keyboard focus");
-      useTheme.getState().set({ motion: "reduce" });
+      document.documentElement.dataset.motion = "reduce";
       const before = (await qa.all()).map((item) => item.runId).join();
       await qa.capture("automation-keyboard-reduced-motion");
       check(
@@ -1370,7 +1374,7 @@ export function taskAutomationChecks(qa: QA) {
         document.activeElement?.getAttribute("aria-label") === "更多任务操作",
         "Dialog did not restore trigger focus",
       );
-      useTheme.getState().set({ motion: "system" });
+      document.documentElement.dataset.motion = "system";
       return { nativeEscape: true, focusRestored: true };
     },
     async automationBeforeRestart() {

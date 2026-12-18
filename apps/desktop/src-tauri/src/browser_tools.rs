@@ -59,6 +59,8 @@ pub(crate) fn tools() -> Value {
     items.as_array_mut().unwrap().extend(crate::host_team::context::tools());
     items.as_array_mut().unwrap().extend(crate::task_inbox::tools());
     items.as_array_mut().unwrap().extend(crate::schedule_tools::tools());
+    items.as_array_mut().unwrap().extend(crate::management_tools::tools());
+    items.as_array_mut().unwrap().extend(crate::resource_tools::tools());
     items.as_array_mut().unwrap().extend(crate::skills::online::tools());
     items
 }
@@ -90,7 +92,7 @@ async fn handle(
     let mut command = None;
     if matches!(
         request["method"].as_str(),
-        Some("device_dispatch" | "device_stop" | "terminal_start" | "terminal_write" | "office_create" | "computer_activate" | "computer_click" | "computer_fill" | "computer_key" | "computer_batch" | "skills_install")
+        Some("resource_create" | "resource_update" | "resource_delete" | "resource_import" | "resource_save_knowledge" | "role_create" | "role_update" | "role_delete" | "workflow_create" | "workflow_update" | "workflow_delete" | "task_inbox_update" | "schedule_create" | "schedule_update" | "schedule_delete" | "device_dispatch" | "device_stop" | "terminal_start" | "terminal_write" | "office_create" | "computer_activate" | "computer_click" | "computer_fill" | "computer_key" | "computer_batch" | "skills_install")
     ) {
         if request["callId"].is_null() {
             return Ok(Json(json!({"error":"工具写操作缺少请求标识"})));
@@ -158,6 +160,10 @@ async fn dispatch(
     args: &Value,
 ) -> Result<Value, String> {
     let name = method.as_str().unwrap_or("");
+    if crate::management_tools::tools().iter().any(|t| t["name"]==name) {
+        return crate::management_tools::dispatch(app,session_run,name,args).await;
+    }
+    if name.starts_with("resource_") {return crate::resource_tools::dispatch(app,session_run,name,args).await;}
     if name.starts_with("skills_") {
         let run = app.state::<crate::Hub>().runs.lock().await.get(session_run).cloned().ok_or("任务已结束")?;
         return crate::skills::online::dispatch(app, run, name, args).await;

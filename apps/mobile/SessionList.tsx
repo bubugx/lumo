@@ -71,6 +71,7 @@ const sessionStatuses = {
     size: 13,
   },
   running: { label: "执行中", icon: "ellipse", color: colors.mint, fill: colors.mintSoft, size: 7 },
+  error: { label: "执行异常", icon: "ellipse", color: colors.danger, fill: "transparent", size: 7 },
   archived: {
     label: "已归档",
     icon: "archive-outline",
@@ -98,38 +99,59 @@ export function SessionList({
   empty?: string;
 }) {
   const listId = useId();
+  const pinned = sessions
+    .filter((session) => session.pinnedAt)
+    .sort((a, b) => b.pinnedAt! - a.pinnedAt!);
   const { groups, unassigned } = projectGroups(
     workspaces,
-    sessions,
+    sessions.filter((session) => !session.pinnedAt),
     (session) => !!session.busy || ["thinking", "approval"].includes(session.status),
     (session) => session.messages.at(-1)?.time || session.created,
   );
   const all = [
-    ...groups.filter((group) => group.sessions.length),
+    ...(pinned.length ? [{ key: "pinned", name: "置顶会话", pinned: true, sessions: pinned }] : []),
+    ...groups
+      .filter((group) => group.sessions.length)
+      .map(({ workspace, sessions }) => ({
+        key: `project:${workspace.id}`,
+        name: workspace.name,
+        pinned: false,
+        sessions,
+      })),
     ...(unassigned.length
-      ? [{ workspace: { id: "", name: "未关联项目" }, sessions: unassigned }]
+      ? [{ key: "unassigned", name: "未关联项目", pinned: false, sessions: unassigned }]
       : []),
   ];
   return (
     <View>
       {all.map((group) => (
-        <View key={group.workspace.id}>
+        <View key={group.key}>
           <View style={styles.sessionGroupHeading}>
-            <Ionicons name="folder-outline" size={14} color={nav.secondary} />
+            <Ionicons
+              name={group.pinned ? "pin" : "folder-outline"}
+              size={14}
+              color={nav.secondary}
+            />
             <Text accessibilityRole="header" numberOfLines={2} style={styles.sessionGroup}>
-              {group.workspace.name}
+              {group.name}
             </Text>
           </View>
           {group.sessions.map((session, index) => {
             const approval = session.status === "approval" || !!session.pendingApprovals?.length;
             const running = !!session.busy || session.status === "thinking";
+            const failed =
+              session.status === "error" ||
+              session.teamRun?.status === "error" ||
+              session.messages.at(-1)?.status === "error";
             const status = approval
               ? sessionStatuses.approval
               : running
                 ? sessionStatuses.running
-                : session.archivedAt
-                  ? sessionStatuses.archived
-                  : undefined;
+                : failed
+                  ? sessionStatuses.error
+                  : session.archivedAt
+                    ? sessionStatuses.archived
+                    : undefined;
             const team = session.mode === "team";
             const description = [
               team ? "角色协作" : "普通会话",

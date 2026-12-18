@@ -120,6 +120,23 @@ else {
     );
     checks.push("background shortcut starts listening automatically with an orbiting neon edge");
     await page.screenshot({ path: resolve(output, "04-macos-notch-open-desktop.png") });
+    const inputStyle = await input.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { border: style.border, background: style.backgroundColor, outline: style.outline };
+    });
+    await input.fill("识别错误，改成可执行的任务");
+    await page.waitForFunction(() => window.__voiceQA.state().phase === "review");
+    assert.equal(await input.inputValue(), "识别错误，改成可执行的任务");
+    assert.deepEqual(
+      await input.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { border: style.border, background: style.backgroundColor, outline: style.outline };
+      }),
+      inputStyle,
+    );
+    checks.push("live recognition text can be corrected inline without visible editor chrome");
+    await page.locator(".voice-panel").getByRole("button", { name: "语音输入" }).click();
+    await page.waitForFunction(() => window.__voiceQA.state().phase === "listening");
     await page.locator(".voice-panel").getByRole("button", { name: "结束语音输入" }).click();
     await page.waitForFunction(() => window.__voiceQA.state().phase === "review");
     assert.equal(

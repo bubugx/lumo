@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { call, errorText } from "./bridge";
-import { manageTaskCenter } from "./task-center";
+import { manageAgentResource } from "./agent-resource-management";
 let started = false;
 export async function initScheduleToolBridge() {
   if (started) return;
@@ -9,18 +9,15 @@ export async function initScheduleToolBridge() {
     await listen<{
       id: string;
       expiresAt: number;
-      scheduleId: string;
-      draft: Record<string, unknown>;
+      sessionId: string;
+      method: string;
+      args: Record<string, unknown>;
     }>(
       "schedule-agent-tool",
       async ({ payload }) => {
         try {
-          if (Date.now() >= payload.expiresAt) throw Error("计划创建请求已过期");
-          const result = await manageTaskCenter("schedule_action", {
-            action: "create",
-            id: payload.scheduleId,
-            draft: payload.draft,
-          });
+          if (Date.now() >= payload.expiresAt) throw Error("资源管理请求已过期");
+          const result = await manageAgentResource(payload.method, payload.args, payload.sessionId);
           await call("schedule_tool_reply", { id: payload.id, result });
         } catch (error) {
           await call("schedule_tool_reply", { id: payload.id, error: errorText(error) }).catch(

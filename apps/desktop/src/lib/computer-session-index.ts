@@ -3,6 +3,7 @@ import type { Session } from "./types";
 import { sessionBusy, sessionModeBlockReason } from "./sessions";
 
 const summaries = new WeakMap<Session, RemoteSessionSummary>();
+const indexCache = new WeakMap<Session[], { items: RemoteSessionSummary[]; version: string }>();
 export function computerExecutionToken(session: Session) {
   if (!sessionBusy(session)) return "";
   if (session.teamRun?.id) return `team:${session.teamRun.id}`;
@@ -71,10 +72,16 @@ export function computerSessionIndex(
     throw Error("会话分页位置无效");
   if (!Number.isSafeInteger(limit) || Number(limit) < 1 || Number(limit) > 100)
     throw Error("会话分页大小无效");
-  const items = computerSessionSummaries(sessions);
+  // Remote snapshots ask for the first page on every streamed update. The
+  // store replaces the sessions array when a session changes, so the array
+  // identity is a safe invalidation key and avoids re-hashing unchanged lists.
+  const cached = indexCache.get(sessions);
+  const items = cached?.items || computerSessionSummaries(sessions);
+  const version = cached?.version || computerIndexVersion(items);
+  if (!cached) indexCache.set(sessions, { items, version });
   return {
     items: items.slice(Number(offset), Number(offset) + Number(limit)),
     total: items.length,
-    version: computerIndexVersion(items),
+    version,
   };
 }

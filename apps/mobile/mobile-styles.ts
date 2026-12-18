@@ -838,6 +838,16 @@ export const styles = StyleSheet.create({
   },
   messageName: { flexShrink: 1, fontSize: 13, fontWeight: "600", color: colors.secondary },
   messageText: { fontSize: 16, lineHeight: 25, color: colors.text },
+  messageErrorNotice: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    marginTop: 12,
+  },
+  messageErrorIcon: { marginTop: 2 },
+  messageErrorBody: { flex: 1, minWidth: 0, gap: 4 },
+  messageErrorTitle: { fontSize: 13, lineHeight: 20, fontWeight: "500", color: colors.danger },
+  messageErrorText: { fontSize: 13, lineHeight: 21, color: colors.secondary },
   composer: {
     padding: 10,
     flexDirection: "row",

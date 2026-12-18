@@ -214,6 +214,7 @@ export interface SendOptions {
   contextIds?: string[];
 }
 export interface ScheduledTask {
+  exclusions?: import("@lumo/protocol/schedule-exclusions").ScheduleExclusion[];
   outputTarget?: "result" | "task-inbox";
   updatedAt?: number;
   notificationChannelIds?: string[];

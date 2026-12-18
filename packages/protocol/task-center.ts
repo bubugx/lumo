@@ -14,6 +14,7 @@ export const scheduleSettingsKeys = [
   "intervalMinutes",
   "weekdays",
   "monthDay",
+  "exclusions",
   "notificationChannelIds",
   "mentionIds",
 ] as const;
@@ -32,6 +33,7 @@ export type ScheduleSettings = {
   intervalMinutes: number;
   weekdays?: number[];
   monthDay?: number;
+  exclusions?: import("./schedule-exclusions").ScheduleExclusion[];
   notificationChannelIds?: string[];
   mentionIds?: string[];
 };

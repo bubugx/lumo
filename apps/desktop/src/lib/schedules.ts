@@ -8,7 +8,12 @@ import { messageArtifacts } from "./message-artifacts";
 import { messageText } from "./message-text";
 import { flushScheduledNotifications } from "./schedule-notifications";
 import { taskInboxOutputInstruction } from "@lumo/protocol/task-center";
-export function nextOccurrence(
+import { scheduleExclusionEnd, scheduleExclusionsError } from "@lumo/protocol/schedule-exclusions";
+type ScheduleTiming = Pick<
+  ScheduledTask,
+  "frequency" | "time" | "intervalMinutes" | "weekdays" | "monthDay" | "exclusions"
+>;
+function nextCalendarOccurrence(
   task: Pick<ScheduledTask, "frequency" | "time" | "intervalMinutes" | "weekdays" | "monthDay">,
   after = Date.now(),
 ): number {
@@ -58,6 +63,24 @@ export function nextOccurrence(
   )
     next.setDate(next.getDate() + 1);
   return next.getTime();
+}
+export function nextOccurrence(task: ScheduleTiming, after = Date.now()): number {
+  if (scheduleExclusionsError(task.exclusions)) return NaN;
+  let next = nextCalendarOccurrence(task, after);
+  // shortcut: cap at 4096 blocked windows; use a recurrence solver if finer calendars need more.
+  for (let attempt = 0; attempt < 4096 && Number.isFinite(next); attempt++) {
+    const end = scheduleExclusionEnd(task.exclusions, next);
+    if (end === undefined) return next;
+    if (task.frequency === "once") return NaN;
+    next =
+      task.frequency === "interval"
+        ? next +
+          Math.max(1, Math.ceil((end - next) / (task.intervalMinutes * 60000))) *
+            task.intervalMinutes *
+            60000
+        : nextCalendarOccurrence(task, end - 1);
+  }
+  return NaN;
 }
 const running = new Set<string>();
 type Run = ScheduledTask["runs"][number];
@@ -173,6 +196,7 @@ const fields = [
   "intervalMinutes",
   "weekdays",
   "monthDay",
+  "exclusions",
 ] as const;
 export async function saveScheduledTask(draft: ScheduledTask, original?: ScheduledTask) {
   const s = useHub.getState();
@@ -191,6 +215,8 @@ export async function saveScheduledTask(draft: ScheduledTask, original?: Schedul
     Object.assign(value, { [field]: draft[field] });
   }
   value.permissionMode = normalizePermissionMode(value.permissionMode);
+  const exclusionError = scheduleExclusionsError(value.exclusions);
+  if (exclusionError) throw new Error(exclusionError);
   if (value.outputTarget !== undefined && !["result", "task-inbox"].includes(value.outputTarget))
     throw new Error("输出目标无效，请重新选择");
   if (value.notificationChannelIds !== undefined) {
@@ -209,7 +235,7 @@ export async function saveScheduledTask(draft: ScheduledTask, original?: Schedul
     (!Number.isFinite(value.intervalMinutes) || value.intervalMinutes < 1)
   )
     throw new Error("间隔必须是至少 1 分钟的有限数字");
-  const timeChanged =
+  const calendarChanged =
     !latest ||
     value.frequency !== latest.frequency ||
     JSON.stringify(value.weekdays) !== JSON.stringify(latest.weekdays) ||
@@ -217,10 +243,18 @@ export async function saveScheduledTask(draft: ScheduledTask, original?: Schedul
     (value.frequency === "interval"
       ? value.intervalMinutes !== latest.intervalMinutes
       : value.time !== latest.time);
-  if (timeChanged) {
-    const next = nextOccurrence(value);
+  if (calendarChanged || JSON.stringify(value.exclusions) !== JSON.stringify(latest?.exclusions)) {
+    const after =
+      !calendarChanged && value.frequency === "interval" && latest!.nextRun > Date.now()
+        ? latest!.nextRun - value.intervalMinutes * 60000
+        : Date.now();
+    const next = nextOccurrence(value, after);
     if (!Number.isFinite(new Date(next).getTime()) || next <= Date.now())
-      throw new Error("请选择有效的未来执行时间");
+      throw new Error(
+        value.exclusions?.length
+          ? "未找到符合禁用规则的未来执行时间，请缩小禁用范围或调整执行时间。"
+          : "请选择有效的未来执行时间",
+      );
     value.nextRun = next;
     value.lastTriggeredAt = undefined;
   }
@@ -245,6 +279,8 @@ export async function setScheduledTaskEnabled(id: string, enabled: boolean) {
   if (!task) throw new Error("计划不存在");
   let value = { ...task, enabled };
   if (enabled && !task.enabled) {
+    const exclusionError = scheduleExclusionsError(task.exclusions);
+    if (exclusionError) throw new Error(exclusionError);
     const nextRun =
       task.frequency === "once"
         ? Math.ceil(
@@ -253,6 +289,8 @@ export async function setScheduledTaskEnabled(id: string, enabled: boolean) {
         : nextOccurrence(task);
     if (!Number.isFinite(new Date(nextRun).getTime()))
       throw new Error("执行时间无效，请先编辑计划");
+    if (scheduleExclusionEnd(task.exclusions, nextRun) !== undefined)
+      throw new Error("执行时间落在禁用时间内，请先编辑计划。");
     const local = new Date(nextRun - new Date(nextRun).getTimezoneOffset() * 60000)
       .toISOString()
       .slice(0, 16);
@@ -517,6 +555,47 @@ export async function runScheduledTask(id: string, manual = false) {
   )
     return;
   running.add(id);
+  if (!manual) {
+    const now = Date.now();
+    const invalid = scheduleExclusionsError(task.exclusions);
+    if (
+      invalid ||
+      scheduleExclusionEnd(task.exclusions, task.nextRun) !== undefined ||
+      scheduleExclusionEnd(task.exclusions, now) !== undefined
+    ) {
+      const step = task.intervalMinutes * 60000;
+      const after =
+        task.frequency === "interval"
+          ? task.nextRun + Math.floor((now - task.nextRun) / step) * step
+          : now;
+      const nextRun = invalid ? NaN : nextOccurrence(task, after);
+      s.update({
+        schedules: s.schedules!.map((t) =>
+          t.id === id
+            ? {
+                ...t,
+                nextRun: Number.isFinite(nextRun) ? nextRun : 0,
+                enabled: task.frequency !== "once" && Number.isFinite(nextRun),
+              }
+            : t,
+        ),
+      });
+      try {
+        await persistPlan();
+        if (invalid || (!Number.isFinite(nextRun) && task.frequency !== "once"))
+          useHub
+            .getState()
+            .notify(
+              `定时任务「${task.name}」已暂停：${invalid || "未找到符合禁用规则的下一次执行时间，请调整规则。"}`,
+            );
+      } catch (error) {
+        useHub.getState().notify(errorText(error));
+      } finally {
+        running.delete(id);
+      }
+      return;
+    }
+  }
   const permissionMode = normalizePermissionMode(task.permissionMode);
   const session: Session = {
     id: uid(),
@@ -551,14 +630,15 @@ export async function runScheduledTask(id: string, manual = false) {
   let claimed = false;
   let sent = false;
   try {
+    const nextRun = manual ? task.nextRun : nextOccurrence(task);
     s.update({
       sessions: [session, ...s.sessions],
       schedules: (s.schedules || []).map((t) =>
         t.id === id
           ? {
               ...t,
-              enabled: manual ? t.enabled : t.frequency !== "once",
-              nextRun: manual ? t.nextRun : nextOccurrence(t),
+              enabled: manual ? t.enabled : t.frequency !== "once" && Number.isFinite(nextRun),
+              nextRun: Number.isFinite(nextRun) ? nextRun : 0,
               lastTriggeredAt: manual ? t.lastTriggeredAt : Date.now(),
               runs: [run, ...t.runs],
             }
@@ -567,6 +647,22 @@ export async function runScheduledTask(id: string, manual = false) {
     });
     await useHub.getState().save();
     claimed = true;
+    if (!manual) {
+      const latest = useHub.getState().schedules?.find((t) => t.id === id);
+      if (
+        latest &&
+        (scheduleExclusionsError(latest.exclusions) ||
+          scheduleExclusionEnd(latest.exclusions, task.nextRun) !== undefined ||
+          scheduleExclusionEnd(latest.exclusions, Date.now()) !== undefined)
+      ) {
+        updateRun(id, run.id, {
+          status: "idle",
+          dispatchState: "not-started",
+          detail: "启动前已进入禁用时间，本次自动执行已跳过。",
+        });
+        return;
+      }
+    }
     sent = true;
     const prompt =
       task.outputTarget === "task-inbox"

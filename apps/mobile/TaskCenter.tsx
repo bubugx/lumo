@@ -27,6 +27,7 @@ import {
   type RemoteSchedule,
   type ScheduleSettings,
 } from "@lumo/protocol/task-center";
+import { scheduleExclusionText } from "@lumo/protocol/schedule-exclusions";
 import { connection, type Snapshot } from "./connection";
 import { Pressable } from "./MobileControls";
 import { colors, navigationColors as nav } from "./mobile-theme";
@@ -1087,6 +1088,19 @@ export function TaskCenter({
                 )}
                 {configField("操作权限", plan.permissionMode, permissionOptions, (v) =>
                   updatePlan("permissionMode", v),
+                )}
+                {!!plan.exclusions?.length && (
+                  <View style={s.field}>
+                    <Text style={s.label}>禁用时间 · {plan.exclusions.length} 条规则</Text>
+                    {plan.exclusions.map((rule, index) => (
+                      <Text key={index} style={s.description}>
+                        {scheduleExclusionText(rule)}
+                      </Text>
+                    ))}
+                    <Text style={s.description}>
+                      命中时跳过自动执行，不补跑。规则保留原设置，可在电脑端管理。
+                    </Text>
+                  </View>
                 )}
                 {configField(
                   "输出目标",

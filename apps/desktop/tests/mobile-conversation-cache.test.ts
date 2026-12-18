@@ -133,6 +133,46 @@ test("history cache bounds inactive sessions and bytes while preserving active r
   expect(state.sessions.find((s) => s.id === "c")?.messageView).toBe("preview");
 });
 
+test("reordered catalogs retain each session's own history and evict from its matching preview", () => {
+  const originals = Array.from({ length: 80 }, (_, index) => session(`session-${index}`, "host:4"));
+  const previous = snapshot(originals, "session-0");
+  const incoming = snapshot(
+    originals
+      .slice()
+      .reverse()
+      .filter((item) => item.id !== "session-2")
+      .map((item) => preview(item)),
+    "session-0",
+  );
+  const initial = JSON.stringify({ previous, incoming });
+  const merged = mergeHistory(previous, incoming);
+  expect(merged.sessions.map((item) => item.id)).toEqual(incoming.sessions.map((item) => item.id));
+  for (const item of merged.sessions) {
+    expect(item.messages).toBe(originals.find((old) => old.id === item.id)!.messages);
+    expect(item.historyVersion).toBe("host:4");
+  }
+  const evicted = new HistoryCache(0).merge(previous, incoming);
+  for (const item of evicted.sessions) {
+    expect(item.messages.every((message) => message.id.startsWith(item.id + "-"))).toBe(true);
+    expect(item.messageView).toBe(item.id === "session-0" ? "full" : "preview");
+    expect(item.messages).toHaveLength(item.id === "session-0" ? 2 : 1);
+  }
+  expect(JSON.stringify({ previous, incoming })).toBe(initial);
+});
+
+test("duplicate catalog ids retain the first matching history and eviction preview", () => {
+  const first = session("a", "host:4");
+  const second = session("a", "host:5");
+  const incoming = snapshot(
+    [preview(session("a", "host:2")), preview(session("a", "host:3"))],
+    "b",
+  );
+  const previous = snapshot([first, second]);
+  expect(mergeHistory(previous, incoming).sessions).toEqual([first, first]);
+  const evicted = new HistoryCache(0).merge(previous, incoming);
+  expect(evicted.sessions.map((item) => item.detailVersion)).toEqual(["host:2", "host:2"]);
+});
+
 const scope = {
   deviceId: "computer",
   sessionId: "session",

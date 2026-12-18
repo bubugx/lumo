@@ -15,8 +15,11 @@ function olderVersion(previous?: string, incoming?: string) {
 
 /** Keep the desktop's transcript order, including replies inserted into earlier turns. */
 export function mergeHistory(previous: Snapshot, incoming: Snapshot): Snapshot {
+  const previousById = new Map<string, MobileSession>();
+  for (const session of previous.sessions)
+    if (!previousById.has(session.id)) previousById.set(session.id, session);
   const sessions = incoming.sessions.map((session) => {
-    const old = previous.sessions.find((item) => item.id === session.id);
+    const old = previousById.get(session.id);
     const view =
       session.messageView ||
       (incoming.selectedSessionId !== undefined && incoming.selectedSessionId !== session.id
@@ -79,8 +82,10 @@ export class HistoryCache {
   }
   merge(previous: Snapshot, incoming: Snapshot) {
     const result = mergeHistory(previous, incoming);
-    const ids = new Set(incoming.sessions.map((session) => session.id));
-    for (const id of this.recent.keys()) if (!ids.has(id)) this.recent.delete(id);
+    const incomingById = new Map<string, MobileSession>();
+    for (const session of incoming.sessions)
+      if (!incomingById.has(session.id)) incomingById.set(session.id, session);
+    for (const id of this.recent.keys()) if (!incomingById.has(id)) this.recent.delete(id);
     if (incoming.selectedSessionId) this.recent.set(incoming.selectedSessionId, ++this.sequence);
     const inactive = result.sessions
       .filter((session) => session.id !== incoming.selectedSessionId)
@@ -110,7 +115,7 @@ export class HistoryCache {
       ...result,
       sessions: result.sessions.map((session) => {
         if (!evicted.has(session.id)) return session;
-        const preview = incoming.sessions.find((entry) => entry.id === session.id)!;
+        const preview = incomingById.get(session.id)!;
         return {
           ...preview,
           messageView: "preview" as const,

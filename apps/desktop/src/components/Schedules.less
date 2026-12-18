@@ -386,6 +386,211 @@
     line-height: 1.75;
   }
 }
+.schedule-card-exclusions {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.schedule-exclusions-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.schedule-exclusions-setting-label {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.schedule-exclusions-setting-row .form-hint {
+  margin: 6px 0 0;
+}
+.schedule-exclusions-setting-row > .secondary {
+  flex-shrink: 0;
+  gap: 4px;
+  font-size: 12px;
+}
+.modal-shade.schedule-exclusions-shade {
+  z-index: 220;
+}
+.modal.schedule-exclusions-modal {
+  z-index: 230;
+}
+.schedule-exclusions {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.schedule-exclusions > .form-hint {
+  margin: 0 0 10px;
+}
+.schedule-exclusions > .form-hint:last-child {
+  margin: 8px 0 0;
+}
+.schedule-exclusions-empty {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 12px 0;
+}
+.schedule-exclusions > .schedule-exclusion-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+}
+.schedule-exclusion-tabs > .lumo-button {
+  min-width: 0;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.schedule-exclusion-count {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  min-height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.schedule-exclusion-list {
+  display: flex;
+  flex-direction: column;
+}
+.schedule-exclusion-compact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.schedule-exclusion-edit {
+  flex: 1;
+  min-width: 0;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+}
+.schedule-exclusion-edit > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.schedule-exclusion-edit > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.schedule-exclusion-compact > .icon-button {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+}
+.schedule-exclusion-row {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.schedule-exclusion-row:first-child {
+  padding-top: 4px;
+}
+.schedule-exclusion-row .form-row,
+.schedule-exclusion-row > label,
+.schedule-exclusion-row .schedule-weekdays {
+  margin-top: 12px;
+}
+.schedule-exclusion-row label {
+  margin-bottom: 0;
+}
+.schedule-exclusion-row > label,
+.schedule-exclusions .schedule-exclusion-row .form-row > label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  margin-bottom: 0;
+}
+.schedule-exclusion-row .form-hint {
+  margin: 8px 0 0;
+  line-height: 1.65;
+}
+.schedule-exclusion-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.schedule-exclusion-heading > .lumo-select-trigger {
+  flex: 0 1 160px;
+  min-width: 0;
+}
+.schedule-exclusion-name {
+  flex: 1;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.schedule-exclusion-heading > .icon-button {
+  margin-left: auto;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+}
+.schedule-exclusion-heading .schedule-exclusion-all-day {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.schedule-exclusion-heading .schedule-exclusion-all-day > input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.schedule-exclusion-add {
+  margin-top: 12px;
+  gap: 6px;
+  font-size: 12px;
+}
+.schedule-exclusion-error {
+  margin: 8px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+.schedule-exclusion-error > .text-button {
+  margin-left: 8px;
+  padding: 0;
+  min-height: 24px;
+  color: inherit;
+  font-size: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.schedule-exclusion-summary {
+  padding-left: 18px;
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.9;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 520px) {
+  .schedule-exclusion-row .form-row {
+    flex-direction: column;
+    gap: 12px;
+  }
+}
 
 .schedules-page > .page-heading {
   gap: 24px;

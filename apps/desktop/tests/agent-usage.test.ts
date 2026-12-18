@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { recordUsage, summarizeUsage, quotaWindows } from "../src/lib/agent-usage";
+import {
+  recordUsage,
+  summarizeUsage,
+  quotaWindows,
+  formatUsageNumber,
+  usageTrend,
+  type UsageRecord,
+} from "../src/lib/agent-usage";
 describe("reported usage ledger", () => {
   it("does not turn unavailable, partial or invalid subscription buckets into a remaining balance", () => {
     expect(quotaWindows()).toEqual([]);
@@ -245,5 +252,96 @@ describe("reported usage ledger", () => {
       }),
     ).toBe(records);
     expect(summarizeUsage([])).toMatchObject({ known: false, cost: undefined });
+  });
+});
+
+describe("usage display", () => {
+  it("formats Chinese units and promotes rounded unit boundaries", () => {
+    const cases = [
+      [0, "0"],
+      [826, "826"],
+      [1500, "1,500"],
+      [9999, "9,999"],
+      [324220, "32.42万"],
+      [12345678, "1.23千万"],
+      [99500000, "9.95千万"],
+      [99999999, "1亿"],
+      [1742267290, "17.42亿"],
+      [1000000000000, "1万亿"],
+      [999999000000, "9999.99亿"],
+    ] as const;
+    for (const [value, label] of cases) expect(formatUsageNumber(value)).toBe(label);
+    for (const value of [NaN, Infinity, -1]) expect(formatUsageNumber(value)).toBe("—");
+  });
+
+  const record = (index: number, fields: Partial<UsageRecord> = {}): UsageRecord => ({
+    agentId: "codex",
+    profileId: "",
+    scope: "thread",
+    scopeId: `thread-${index}`,
+    source: "codex",
+    firstSeen: index * 1000,
+    updatedAt: index * 1000,
+    inputTokens: 100,
+    totalTokens: index * 120,
+    cachedInputTokens: 80,
+    cacheReportedInputTokens: 100,
+    ...fields,
+  });
+
+  it("keeps the latest 14 measured scopes in time order and excludes context and missing usage", () => {
+    const records = Array.from({ length: 18 }, (_, index) => record(18 - index));
+    records.push(
+      record(25, { scope: "context" }),
+      record(24, { totalTokens: undefined }),
+      record(23, { totalTokens: -1 }),
+      record(22, { updatedAt: NaN, firstSeen: NaN }),
+    );
+    const before = records.map((item) => item.scopeId);
+    const trend = usageTrend(records);
+    expect(trend).toHaveLength(14);
+    expect(trend[0]).toEqual({ at: 5000, tokens: 600, cacheRatio: 0.8 });
+    expect(trend[13]).toEqual({ at: 18000, tokens: 2160, cacheRatio: 0.8 });
+    expect(records.map((item) => item.scopeId)).toEqual(before);
+  });
+
+  it("keeps measured zero hits while leaving unknown and inconsistent cache samples empty", () => {
+    const trend = usageTrend([
+      record(1, { cachedInputTokens: 0 }),
+      record(2, { cachedInputTokens: undefined }),
+      record(3, { cacheReportedInputTokens: undefined }),
+      record(4, { cacheReportedInputTokens: 200 }),
+      record(5, { cachedInputTokens: 101 }),
+      record(6, { inputTokens: 200 }),
+    ]);
+    expect(trend.map((point) => point.cacheRatio)).toEqual([
+      0,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      0.8,
+    ]);
+    expect(usageTrend([])).toEqual([]);
+  });
+
+  it("uses one updated snapshot for resumed threads instead of counting replays as new points", () => {
+    let records = recordUsage(
+      {},
+      "codex",
+      "",
+      { scope: "thread", scopeId: "t", inputTokens: 100, totalTokens: 110, cachedInputTokens: 80 },
+      1000,
+    );
+    records = recordUsage(
+      records,
+      "codex",
+      "",
+      { scope: "thread", scopeId: "t", inputTokens: 200, totalTokens: 220 },
+      2000,
+    );
+    expect(usageTrend(Object.values(records))).toEqual([
+      { at: 2000, tokens: 220, cacheRatio: 0.8 },
+    ]);
   });
 });

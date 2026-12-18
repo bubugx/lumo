@@ -8,13 +8,11 @@ export interface ThemeSettings {
   mode: ThemeMode;
   base: ThemeBase;
   accent: string;
-  motion: "system" | "reduce";
 }
 export const defaultTheme: ThemeSettings = {
   mode: "system",
   base: "system",
   accent: "#7769b2",
-  motion: "system",
 };
 const key = "lumo.appearance";
 export function normalizeTheme(value: Partial<ThemeSettings> | null): ThemeSettings {
@@ -26,7 +24,6 @@ export function normalizeTheme(value: Partial<ThemeSettings> | null): ThemeSetti
       ? value!.base!
       : defaultTheme.base,
     accent: /^#[0-9a-f]{6}$/i.test(value?.accent || "") ? value!.accent! : defaultTheme.accent,
-    motion: value?.motion === "reduce" ? "reduce" : "system",
   };
 }
 export function resolveTheme(settings: ThemeSettings, darkSystem: boolean): "light" | "dark" {
@@ -92,7 +89,7 @@ export function applyTheme(settings: ThemeSettings) {
   const scheme = resolveTheme(settings, matchMedia("(prefers-color-scheme: dark)").matches);
   const root = document.documentElement;
   root.dataset.theme = scheme;
-  root.dataset.motion = settings.motion;
+  delete root.dataset.motion;
   root.dataset.customTheme = String(settings.mode === "custom");
   root.style.colorScheme = scheme;
   root.style.setProperty("--custom-accent", settings.accent);

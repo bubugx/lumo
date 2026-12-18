@@ -6,7 +6,7 @@ import { PermissionPicker } from "./ComposerControls";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Empty, MessageFeedback, Textarea, message } from "@lumo/ui";
 import { ComposerAttachmentList, useComposerFiles } from "@lumo/ui/composer";
-import { ArrowLeft, FileText, FolderOpen, Monitor, Plus } from "lucide-react";
+import { ArrowLeft, FileText, FolderOpen, Loader2, Monitor, Plus } from "lucide-react";
 import type { MobileSession, RemoteComposerCatalog } from "@lumo/protocol/remote-types";
 import { devices } from "../lib/devices";
 import { errorText } from "../lib/bridge";
@@ -552,7 +552,7 @@ export function ComputerConversation({
                   </Button>
                 </div>
               )}
-              <div className="conversation-scroll" ref={scroll}>
+              <div className={`conversation-scroll${loading ? " is-loading" : ""}`} ref={scroll}>
                 <div className="conversation-content" ref={content}>
                   <div className="messages">
                     {session &&
@@ -568,9 +568,23 @@ export function ComputerConversation({
                         </Button>
                       )}
                     {loading && (
-                      <p role="status" className="inbox-muted">
-                        正在读取 {name} 的原会话…
-                      </p>
+                      <div
+                        className="computer-remote-loading"
+                        role="status"
+                        aria-live="polite"
+                        aria-label={`正在读取 ${name} 的原会话`}
+                      >
+                        <div className="computer-remote-loading-content">
+                          <Loader2
+                            size={20}
+                            strokeWidth={1.5}
+                            className="spin"
+                            aria-hidden="true"
+                          />
+                          <p>正在读取原会话</p>
+                          <span>{name}</span>
+                        </div>
+                      </div>
                     )}
                     {!target.sessionId && (
                       <Empty

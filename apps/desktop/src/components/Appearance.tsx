@@ -47,20 +47,6 @@ export function Appearance() {
           </UiButton>
         ))}
       </div>
-      <div className="setting-row">
-        <div>
-          <strong>动态效果</strong>
-        </div>
-        <Select
-          label="动态效果"
-          value={settings.motion}
-          options={[
-            { value: "system", label: "跟随系统" },
-            { value: "reduce", label: "减少动态效果" },
-          ]}
-          onValueChange={(motion) => set({ motion: motion as "system" | "reduce" })}
-        />
-      </div>
       {settings.mode === "custom" && (
         <div className="custom-theme-options">
           <div className="setting-row">

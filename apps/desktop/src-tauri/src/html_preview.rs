@@ -421,11 +421,12 @@ mod tests {
         let previews = Previews::default();
         let lease = previews.open_document("<h1>remote</h1>".into()).await.unwrap();
         let url = lease["url"].as_str().unwrap();
-        let response = reqwest::get(url).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = client.get(url).send().await.unwrap();
         assert!(response.status().is_success());
         assert!(response.headers()["content-security-policy"].to_str().unwrap().contains("script-src https: data:"));
         assert_eq!(response.text().await.unwrap(), "<h1>remote</h1>");
-        assert_eq!(reqwest::get(url.replace("index.html", "Cargo.toml")).await.unwrap().status(), StatusCode::NOT_FOUND);
+        assert_eq!(client.get(url.replace("index.html", "Cargo.toml")).send().await.unwrap().status(), StatusCode::NOT_FOUND);
         previews.close(lease["id"].as_str().unwrap());
         assert!(previews.0.lock().unwrap().is_empty());
     }

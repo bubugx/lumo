@@ -84,7 +84,7 @@ import {Empty, Button} from '@lumo/ui';
 - Modal 提供统一标题、关闭按钮、内边距、原生焦点约束、Escape 与焦点恢复；确认框复用相同颜色、圆角和按钮尺寸。
 - 客户端弹窗内容间距 20px、圆角 12px，底部操作区复用 `modal-actions`，不随长表单内容滚走。普通复选框和单选框统一 16px。
 - 面板分隔条的鼠标悬停、拖动不新增亮色边框、背景高亮或光晕，保留原有分隔线和拖动热区；鼠标拖动不主动聚焦分隔条。键盘焦点与方向键、Home / End 调整能力保留。
-- 公共悬停反馈 120ms、弹层入场 180ms、退出 120ms；尊重系统与应用减少动态效果，高频刷新不触发布局动画。
+- 公共悬停反馈 120ms、弹层入场 180ms、退出 120ms；尊重系统减少动态效果，高频刷新不触发布局动画。
 - 模板插件空态使用 `emptyMarkup({icon:'book'|'note'|'search', ...})`，图标为内置 SVG，不能拼接任意 HTML。
 
 无边框规则只能匹配普通表单和操作按钮。流程节点、画布终点、卡片、表格等结构即使用 button 实现，也必须保留自身边界；禁止通过全局 `.lumo-button { border-color: transparent !important }` 一并抹去。工作流完成与停止节点使用完整的圆角块背景和 1px 主题边框。
@@ -109,7 +109,7 @@ import {Modal} from '@lumo/ui/dialog';
 
 统一交互规范以根目录 [DESIGN.md](../../DESIGN.md) 为准。公共样式提供 `--motion-fast`（120ms）、`--motion-enter`（180ms）、`--motion-exit`（120ms）及进退场 easing；菜单原点跟随 Radix 的实际触发与碰撞结果。
 
-外观设置中的“动态效果”支持跟随系统或减少动态效果，实时同步到已打开的插件。CSS 同时响应系统偏好与 `data-motion="reduce"`。脚本使用 `@lumo/ui/motion` 的 `isReducedMotion()`、`canAnimate()`、`subscribeMotion(callback)`，React 场景使用 `useMotion()`；后两者同时感知宿主隐藏与文档可见性，用于停止渲染循环并及时清理动画。`useMotion` 表示当前允许动态效果，插件自己的“动作暂停”只能进一步限制，不能覆盖宿主与系统偏好。
+应用内不提供或保存动效开关，过渡动画默认开启，旧版保存的关闭配置不再生效。系统减少动态效果仍实时同步到已打开的插件，CSS 同时响应系统偏好与插件的 `data-motion="reduce"`。脚本使用 `@lumo/ui/motion` 的 `isReducedMotion()`、`canAnimate()`、`subscribeMotion(callback)`，React 场景使用 `useMotion()`；后两者同时感知宿主隐藏与文档可见性，用于停止渲染循环并及时清理动画。`useMotion` 表示当前允许动态效果，插件自己的“动作暂停”只能进一步限制，不能覆盖系统偏好。
 
 通知自动关闭计时在悬停、键盘焦点进入、展开详情和文档后台时暂停。替换和超量移除会清理旧计时器；`duration: 0` 持续显示，显式返回的 dismiss 不触发 onClose。确认与弹窗关闭应恢复触发位置，刷新按钮保留焦点、使用 `aria-disabled` 和同步锁防止忙碌期间重复操作，不人为延长真实请求。
 

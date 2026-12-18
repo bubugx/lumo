@@ -1,5 +1,13 @@
 import { verifyMobileSessionRecovery } from "./lib/verify-mobile-session-recovery.mjs";
 import {
+  createMobileSessionPinFixture,
+  verifyMobileSessionPins,
+} from "./lib/verify-mobile-session-pins.mjs";
+import {
+  createMobileMessageStatusFixture,
+  verifyMobileMessageStatus,
+} from "./lib/verify-mobile-message-status.mjs";
+import {
   verifyMobileComposerViewport,
   verifyMobileSearchNavigation,
 } from "./lib/verify-mobile-search.mjs";
@@ -40,6 +48,8 @@ const sessionSwitchOnly =
   process.argv.includes("--session-switch-only") ||
   process.argv.includes("--artifacts-only");
 const taskStatesOnly = process.argv.includes("--task-states-only");
+const messageStatusOnly = process.argv.includes("--message-status-only");
+const sessionPinsOnly = process.argv.includes("--session-pins-only");
 const temp = await mkdtemp(
   join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo-mobile-features-"),
 );
@@ -141,6 +151,9 @@ if (process.argv.includes("--task-models-only"))
   globalThis.__mobileSmoke.taskModels = createMobileTaskModelFixture({ useHub, useTaskInbox });
 if (taskStatesOnly)
   globalThis.__mobileSmoke.taskModels = createMobileTaskStateFixture({ useHub, useTaskInbox });
+if (messageStatusOnly)
+  globalThis.__mobileSmoke.messageStatus = createMobileMessageStatusFixture(useHub);
+if (sessionPinsOnly) globalThis.__mobileSmoke.sessionPins = createMobileSessionPinFixture(useHub);
 if (
   sessionSwitchOnly ||
   process.argv.includes("--composer-only") ||
@@ -416,7 +429,9 @@ verification: try {
   });
   fixtureLink = pairingLink(origin, pairing.room, pairing.mobileToken, key);
   if (
-    (taskStatesOnly ||
+    (sessionPinsOnly ||
+      messageStatusOnly ||
+      taskStatesOnly ||
       process.argv.includes("--task-models-only") ||
       sessionSwitchOnly ||
       process.argv.includes("--composer-only")) &&
@@ -437,7 +452,7 @@ verification: try {
     deviceScaleFactor: 2,
     isMobile: true,
     hasTouch: true,
-    ...(taskStatesOnly || sessionRecoveryOnly
+    ...(messageStatusOnly || taskStatesOnly || sessionRecoveryOnly
       ? { recordVideo: { dir: screenshots, size: { width: 393, height: 852 } } }
       : {}),
   });
@@ -493,6 +508,38 @@ verification: try {
     await page.screenshot({ path: capture(name) });
   };
   await page.goto(address);
+  if (sessionPinsOnly) {
+    await verifyMobileSessionPins({
+      page,
+      fixture: globalThis.__mobileSmoke.sessionPins,
+      useHub,
+      dispatch,
+      send,
+      output: screenshots,
+      engine,
+    });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    break verification;
+  }
+  if (messageStatusOnly) {
+    await verifyMobileMessageStatus({
+      page,
+      fixture: globalThis.__mobileSmoke.messageStatus,
+      useHub,
+      dispatch,
+      send,
+      output: screenshots,
+      engine,
+    });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    const video = page.video();
+    await context.close();
+    await video?.saveAs(join(screenshots, `mobile-message-status-${engine}.webm`));
+    await video?.delete();
+    break verification;
+  }
   if (process.argv.includes("--voice-only")) {
     try {
       await verifyMobileVoice({ page, smoke: globalThis.__mobileSmoke, output: screenshots });

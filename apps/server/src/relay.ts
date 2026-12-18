@@ -173,12 +173,96 @@ export function registerRelay(app, { db, hash, token, router }) {
     // Serialize encrypted packets across asynchronous routers. 32 queued
     // packets pause TCP reads; a small amount already parsed in the current
     // network read may still arrive. Bound that tail by count and bytes.
+    // A single worker avoids allocating a Promise-chain node for every stream
+    // frame while preserving packet order and the same backpressure limits.
     let pending = 0,
-      pendingBytes = 0,
-      sequence = Promise.resolve();
+      pendingBytes = 0;
+    type QueuedPacket = { packet: any; bytes: number; validated: boolean };
+    const queue: QueuedPacket[] = [];
+    let worker: Promise<void> | undefined;
+    const process = async ({ packet, bytes, validated }: QueuedPacket) => {
+      try {
+        if (closed || !accepting || socket.readyState !== 1) return;
+        if (invitationDeadline && now() >= invitationDeadline) {
+          end(1008, "invitation expired");
+          return;
+        }
+        if (!ready) {
+          if (packet.type !== "auth" || !["desktop", "mobile"].includes(packet.role))
+            throw fail("authentication required");
+          const room = db
+            .prepare("SELECT * FROM rooms WHERE id=? AND (expires=0 OR expires>?)")
+            .get(String(packet.room), now());
+          if (!room || hash(String(packet.token)) !== room[`${packet.role}_hash`])
+            throw fail("invalid pairing");
+          const lifetime = db
+            .prepare("SELECT expires FROM pairing_lifetimes WHERE room_id=?")
+            .get(room.id);
+          if (lifetime && lifetime.expires <= now()) throw fail("invitation expired");
+          invitationDeadline = lifetime?.expires || 0;
+          handle = await router.join(room.id, packet.role, receive, end);
+          // Revocation can race asynchronous admission; recheck before accepting.
+          if (
+            closed ||
+            !accepting ||
+            socket.readyState !== 1 ||
+            (invitationDeadline && now() >= invitationDeadline) ||
+            !db.prepare("SELECT 1 FROM rooms WHERE id=?").get(room.id)
+          ) {
+            await handle.leave();
+            end(1008, "invalid pairing");
+            return;
+          }
+          ready = true;
+          if (invitationDeadline) {
+            expiryTimer = setTimeout(
+              () => end(1008, "invitation expired"),
+              Math.max(1, invitationDeadline - now()),
+            );
+            expiryTimer.unref();
+          }
+          clearTimeout(authTimer);
+          receive({ type: "ready" });
+          await handle.activate();
+          if (packet.role === "mobile")
+            db.prepare("UPDATE rooms SET paired=1 WHERE id=?").run(room.id);
+          return;
+        }
+        alive = true;
+        if (packet.type === "ping" && Object.keys(packet).length === 1) {
+          receive({ type: "pong" });
+          return;
+        }
+        // Pre-authentication pipelined frames have not passed the ingress check.
+        if (!validated && !encryptedEnvelope(packet)) throw fail("encrypted packet required");
+        if (!(await takeMessageToken())) return;
+        await handle.send({ type: "packet", payload: packet.payload });
+      } catch (error) {
+        // A temporary broker failure must never revoke a valid pairing.
+        if (error instanceof RelayUnavailableError) end(1013, "relay unavailable");
+        else end(1008, "invalid message");
+      } finally {
+        pending--;
+        pendingBytes -= bytes;
+        if (readPaused && pending <= 16 && accepting && socket.readyState === 1) {
+          readPaused = false;
+          socket.resume();
+        }
+      }
+    };
+    const pump = async () => {
+      try {
+        // The queue is capped at 128. Shift releases each payload even when a
+        // continuous stream never lets the queue become empty.
+        while (queue.length) await process(queue.shift()!);
+      } finally {
+        worker = undefined;
+      }
+    };
     socket.on("message", (data) => {
       if (!accepting || socket.readyState !== 1) return;
       let packet;
+      let validated = false;
       try {
         packet = JSON.parse(data.toString());
         if (ready && packet?.type === "ping" && Object.keys(packet).length === 1) {
@@ -195,7 +279,10 @@ export function registerRelay(app, { db, hash, token, router }) {
           return;
         }
         if (ready && !encryptedEnvelope(packet)) return end(1008, "invalid message");
-        if (ready) alive = true;
+        if (ready) {
+          validated = true;
+          alive = true;
+        }
       } catch {
         end(1008, "invalid message");
         return;
@@ -211,76 +298,8 @@ export function registerRelay(app, { db, hash, token, router }) {
         readPaused = true;
         socket.pause();
       }
-      sequence = sequence
-        .then(async () => {
-          if (closed || !accepting || socket.readyState !== 1) return;
-          if (invitationDeadline && now() >= invitationDeadline) {
-            end(1008, "invitation expired");
-            return;
-          }
-          if (!ready) {
-            if (packet.type !== "auth" || !["desktop", "mobile"].includes(packet.role))
-              throw fail("authentication required");
-            const room = db
-              .prepare("SELECT * FROM rooms WHERE id=? AND (expires=0 OR expires>?)")
-              .get(String(packet.room), now());
-            if (!room || hash(String(packet.token)) !== room[`${packet.role}_hash`])
-              throw fail("invalid pairing");
-            const lifetime = db
-              .prepare("SELECT expires FROM pairing_lifetimes WHERE room_id=?")
-              .get(room.id);
-            if (lifetime && lifetime.expires <= now()) throw fail("invitation expired");
-            invitationDeadline = lifetime?.expires || 0;
-            handle = await router.join(room.id, packet.role, receive, end);
-            // Revocation can race asynchronous admission; recheck before accepting.
-            if (
-              closed ||
-              !accepting ||
-              socket.readyState !== 1 ||
-              (invitationDeadline && now() >= invitationDeadline) ||
-              !db.prepare("SELECT 1 FROM rooms WHERE id=?").get(room.id)
-            ) {
-              await handle.leave();
-              end(1008, "invalid pairing");
-              return;
-            }
-            ready = true;
-            if (invitationDeadline) {
-              expiryTimer = setTimeout(
-                () => end(1008, "invitation expired"),
-                Math.max(1, invitationDeadline - now()),
-              );
-              expiryTimer.unref();
-            }
-            clearTimeout(authTimer);
-            receive({ type: "ready" });
-            await handle.activate();
-            if (packet.role === "mobile")
-              db.prepare("UPDATE rooms SET paired=1 WHERE id=?").run(room.id);
-            return;
-          }
-          alive = true;
-          if (packet.type === "ping" && Object.keys(packet).length === 1) {
-            receive({ type: "pong" });
-            return;
-          }
-          if (!encryptedEnvelope(packet)) throw fail("encrypted packet required");
-          if (!(await takeMessageToken())) return;
-          await handle.send({ type: "packet", payload: packet.payload });
-        })
-        .catch((error) => {
-          // A temporary broker failure must never revoke a valid pairing.
-          if (error instanceof RelayUnavailableError) end(1013, "relay unavailable");
-          else end(1008, "invalid message");
-        })
-        .finally(() => {
-          pending--;
-          pendingBytes -= bytes;
-          if (readPaused && pending <= 16 && accepting && socket.readyState === 1) {
-            readPaused = false;
-            socket.resume();
-          }
-        });
+      queue.push({ packet, bytes, validated });
+      if (!worker) worker = pump();
     });
     socket.on("close", () => {
       closed = true;
@@ -289,7 +308,7 @@ export function registerRelay(app, { db, hash, token, router }) {
       clearTimeout(authTimer);
       clearInterval(heartbeat);
       clearTimeout(expiryTimer);
-      void sequence.then(() => handle?.leave()).catch(() => {});
+      void (worker ?? Promise.resolve()).then(() => handle?.leave()).catch(() => {});
     });
   });
 }

@@ -9,6 +9,7 @@ const output = resolve(
   process.env.LUMO_SESSION_QA_OUTPUT ||
     ".lumo/sessions/af9b3c4a-e0a6-4e43-af86-de71e03e2c4e/artifacts/e17a8a31-28ce-453e-8e0b-8c7466f985bb",
 );
+const loadingDelay = Number(process.env.LUMO_SESSION_QA_LOADING_MS || 500);
 await mkdir(output, { recursive: true });
 const source = `
 import React from 'react';import {createRoot} from 'react-dom/client';
@@ -27,7 +28,7 @@ for(const computer of computers){const snapshot={device:{id:computer.id,name:com
 devices.subscribe=fn=>{listeners.add(fn);return()=>listeners.delete(fn)};
 devices.snapshotFor=id=>connections.get(id);
 devices.updateSnapshotFor=(id,snapshot)=>{connections.set(id,{...connections.get(id),snapshot});for(const fn of listeners)fn()};
-devices.requestToDevice=async(id,method)=>{await new Promise(r=>setTimeout(r,120));if(method==='snapshot')return fullSnapshots.get(id);if(method==='composer_catalog')return {mentions:[],agents:[],workspaces:[]};if(method==='session_index')return {items:[],complete:true,updated:1,version:'fixture'};throw Error('Unexpected fixture request '+method)};
+devices.requestToDevice=async(id,method)=>{await new Promise(r=>setTimeout(r,${loadingDelay}));if(method==='snapshot')return fullSnapshots.get(id);if(method==='composer_catalog')return {mentions:[],agents:[],workspaces:[]};if(method==='session_index')return {items:[],complete:true,updated:1,version:'fixture'};throw Error('Unexpected fixture request '+method)};
 useComputerWorkspace.setState({computers,scopes:{sessions:'all',tasks:'local',schedules:'local'},indexes:Object.fromEntries(computers.map(c=>[c.id,{items:[{...session,messages:undefined,name:c.name+'会话'}],version:'fixture',complete:true,loading:false,error:'',updated:1}]))});
 window.sessionQA={open:id=>id==='local'?leaveComputerSession():openComputerSession(id,'same-session'),resizeSidebar:width=>useHub.getState().update({sidebarWidth:width}),collapse:value=>useHub.getState().update({sidebarCollapsed:value}),theme:value=>document.documentElement.dataset.theme=value};
 createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
@@ -98,6 +99,42 @@ else {
         for (let cycle = 0; cycle < 3; cycle++) {
           for (const id of ["local", "remote-a", "remote-b", "local"]) {
             await page.evaluate((id) => window.sessionQA.open(id), id);
+            if (id === "remote-a" && cycle === 0) {
+              const loading = page.locator(".computer-remote-loading");
+              await loading.waitFor({ state: "visible" });
+              const geometry = await loading.evaluate((element) => {
+                const content = element.querySelector(".computer-remote-loading-content");
+                const area = element.closest(".conversation-scroll");
+                const contentBounds = content.getBoundingClientRect();
+                const areaBounds = area.getBoundingClientRect();
+                const style = getComputedStyle(content);
+                return {
+                  centeredX: Math.abs(
+                    contentBounds.left +
+                      contentBounds.width / 2 -
+                      (areaBounds.left + areaBounds.width / 2),
+                  ),
+                  centeredY: Math.abs(
+                    contentBounds.top +
+                      contentBounds.height / 2 -
+                      (areaBounds.top + areaBounds.height / 2),
+                  ),
+                  background: style.backgroundColor,
+                  borderWidth: style.borderWidth,
+                  shadow: style.boxShadow,
+                };
+              });
+              assert(geometry.centeredX < 2 && geometry.centeredY < 2);
+              assert.equal(geometry.background, "rgba(0, 0, 0, 0)");
+              assert.equal(geometry.borderWidth, "0px");
+              assert.equal(geometry.shadow, "none");
+              await page.screenshot({
+                path: join(output, `${engine.name()}-remote-loading.png`),
+                animations: "disabled",
+                timeout: 30000,
+              });
+              checks.push("remote conversation shows centered loading without a card surface");
+            }
             const marker =
               id === "local" ? "本机" : id === "remote-a" ? "Mac 工作站" : "Windows 工作站";
             await page.waitForFunction((marker) => {
