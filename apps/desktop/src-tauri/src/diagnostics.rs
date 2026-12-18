@@ -9,12 +9,12 @@ use std::{
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 const DAY: u64 = 86_400_000;
 const LIMIT: usize = 512 * 1024;
 pub struct Diagnostics {
     root: PathBuf,
-    lock: Mutex<()>,
+    lock: Mutex<Option<u64>>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -44,7 +44,7 @@ impl Diagnostics {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root: root.join("logs"),
-            lock: Mutex::new(()),
+            lock: Mutex::new(None),
         }
     }
     pub fn phase(&self, operation: &str, started: std::time::Instant) {
@@ -69,30 +69,39 @@ impl Diagnostics {
         {
             return Err("诊断事件无效".into());
         }
-        let _guard = self.lock.lock().map_err(|_| "日志忙碌")?;
-        fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700))
-                .map_err(|e| e.to_string())?;
-        }
+        let mut maintenance_day = self.lock.lock().map_err(|_| "日志忙碌")?;
         let time = now();
         let day = time / DAY;
-        for entry in fs::read_dir(&self.root)
-            .map_err(|e| e.to_string())?
-            .flatten()
-        {
-            if let Some(old) = entry
-                .file_name()
-                .to_str()
-                .and_then(|s| s.strip_suffix(".jsonl"))
-                .and_then(|s| s.parse::<u64>().ok())
+        if *maintenance_day != Some(day) {
+            fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
             {
-                if old + 7 <= day {
-                    let _ = fs::remove_file(entry.path());
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700))
+                    .map_err(|e| e.to_string())?;
+            }
+            for entry in fs::read_dir(&self.root)
+                .map_err(|e| e.to_string())?
+                .flatten()
+            {
+                if let Some(old) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| s.strip_suffix(".jsonl"))
+                    .and_then(|s| {
+                        s.parse::<u64>().ok().or_else(|| {
+                            let (day, segment) = s.split_once('-')?;
+                            segment.parse::<u64>().ok()?;
+                            day.parse::<u64>().ok()
+                        })
+                    })
+                {
+                    if old.saturating_add(7) <= day {
+                        let _ = fs::remove_file(entry.path());
+                    }
                 }
             }
+            *maintenance_day = Some(day);
         }
         let path = crate::storage_maintenance::diagnostic_segment(&self.root, day, 2 * 1024 * 1024);
         let mut options = OpenOptions::new();
@@ -102,7 +111,10 @@ impl Diagnostics {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(path).map_err(|e| e.to_string())?;
+        let mut file = options.open(path).map_err(|e| {
+            *maintenance_day = None;
+            e.to_string()
+        })?;
         writeln!(file, "{}", json!({"timestamp":time,"event":event.event,"operation":event.operation,"durationMs":event.duration,"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS})).map_err(|e|e.to_string())
     }
     fn collect(&self, start: u64, end: u64) -> Result<Logs, String> {
@@ -210,16 +222,16 @@ impl Diagnostics {
     }
 }
 #[tauri::command]
-pub fn client_log(state: State<'_, Diagnostics>, event: Event) -> Result<(), String> {
-    state.append(event)
+pub async fn client_log(app: AppHandle, event: Event) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Diagnostics>().append(event))
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub async fn collect_client_logs(
-    state: State<'_, Diagnostics>,
-    start: u64,
-    end: u64,
-) -> Result<Logs, String> {
-    state.collect(start, end)
+pub async fn collect_client_logs(app: AppHandle, start: u64, end: u64) -> Result<Logs, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Diagnostics>().collect(start, end))
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -311,6 +323,54 @@ async fn send_feedback(state: &Diagnostics, server: String, draft: Draft) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn maintenance_removes_expired_segments_and_preserves_unrelated_files() {
+        let root = std::env::temp_dir().join(format!("lumo-logs-{}", uuid::Uuid::new_v4()));
+        let log = Diagnostics::new(root.clone());
+        fs::create_dir_all(&log.root).unwrap();
+        let day = now() / DAY;
+        let old = day - 8;
+        for name in [
+            format!("{old}.jsonl"),
+            format!("{old}-1.jsonl"),
+            format!("{day}-1.jsonl"),
+            format!("{old}-notes.jsonl"),
+        ] {
+            fs::write(log.root.join(name), "").unwrap();
+        }
+        log.startup();
+        assert!(!log.root.join(format!("{old}.jsonl")).exists());
+        assert!(!log.root.join(format!("{old}-1.jsonl")).exists());
+        assert!(log.root.join(format!("{day}-1.jsonl")).exists());
+        assert!(log.root.join(format!("{old}-notes.jsonl")).exists());
+        assert_eq!(*log.lock.lock().unwrap(), Some(day));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn append_recovers_after_the_log_directory_is_removed() {
+        let root = std::env::temp_dir().join(format!("lumo-logs-{}", uuid::Uuid::new_v4()));
+        let log = Diagnostics::new(root.clone());
+        log.startup();
+        fs::remove_dir_all(&log.root).unwrap();
+        assert!(log
+            .append(Event {
+                event: "app_start".into(),
+                operation: "startup".into(),
+                duration: 0
+            })
+            .is_err());
+        assert_eq!(*log.lock.lock().unwrap(), None);
+        log.append(Event {
+            event: "app_start".into(),
+            operation: "startup".into(),
+            duration: 0,
+        })
+        .unwrap();
+        let time = now();
+        assert_eq!(log.collect(time - 1000, time).unwrap().entries, 1);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn collection_filters_ranges_and_excludes_unknown_fields() {
         let root = std::env::temp_dir().join(format!("lumo-logs-{}", uuid::Uuid::new_v4()));

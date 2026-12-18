@@ -743,7 +743,7 @@ it("saves a fixed native model without moving the schedule, then uses it in the 
   expect(session().reasoningEffort).toBeUndefined();
 });
 
-it("custom schedule profiles do not inherit stale native model overrides", async () => {
+it("custom schedule profiles preserve reasoning depth while discarding native model overrides", async () => {
   fixture.state.schedules = [
     plan({
       profileId: "custom",
@@ -754,7 +754,7 @@ it("custom schedule profiles do not inherit stale native model overrides", async
   await runScheduledTask("plan", true);
   expect(session().profileId).toBe("custom");
   expect(session().nativeModel).toBeUndefined();
-  expect(session().reasoningEffort).toBeUndefined();
+  expect(session().reasoningEffort).toBe("high");
 });
 
 describe("automatic schedule exclusion lifecycle", () => {

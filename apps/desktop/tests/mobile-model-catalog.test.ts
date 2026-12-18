@@ -6,6 +6,7 @@ import {
   type ModelScope,
 } from "../../mobile/model-catalog";
 import type { RemoteModelOptions } from "@lumo/protocol/remote-types";
+import { agentReasoningEfforts, modelReasoningEfforts } from "@lumo/protocol/reasoning-effort";
 
 const scope: ModelScope = { deviceId: "device", agentId: "codex", workspaceId: "project" };
 const catalog: RemoteModelOptions = {
@@ -186,11 +187,48 @@ test("persistent and memory caches retain at most 32 contexts", async () => {
   });
 });
 
-test("reasoning choices follow the selected native or CLI default model and exclude custom profiles", () => {
+test("older hosts only expose reasoning choices for the selected native or CLI default model", () => {
   expect(selectedReasoningModel(catalog, "")?.id).toBe("model");
   expect(selectedReasoningModel(catalog, "native:model")?.supportedReasoningEfforts).toHaveLength(
     2,
   );
   expect(selectedReasoningModel(catalog, "custom:profile")).toBeUndefined();
   expect(selectedReasoningModel(catalog, "native:removed")).toBeUndefined();
+});
+
+test("Agent reasoning capabilities apply to custom, unknown and metadata-free models after cache restore", async () => {
+  const saved = storage();
+  const capabilities = agentReasoningEfforts("codex");
+  const withCapabilities = {
+    ...catalog,
+    reasoningEfforts: capabilities,
+    native: [...catalog.native, { id: "plain", name: "无模型档位信息" }],
+  };
+  const cache = createModelCatalogCache(async () => withCapabilities, saved);
+  await cache.load(scope);
+  await vi.waitFor(() => expect(saved.setItem).toHaveBeenCalled());
+  const restarted = createModelCatalogCache(async () => withCapabilities, saved);
+  await restarted.restore();
+  const restored = restarted.peek(scope);
+  expect(restored?.reasoningEfforts).toEqual(capabilities);
+  for (const selection of ["custom:profile", "native:removed", "native:plain"]) {
+    const model = selectedReasoningModel(restored, selection);
+    expect(model?.supportedReasoningEfforts).toEqual(capabilities);
+    expect(model?.defaultReasoningEffort).toBeUndefined();
+  }
+  expect(selectedReasoningModel(restored, "")?.supportedReasoningEfforts).toEqual(
+    catalog.native[0].supportedReasoningEfforts,
+  );
+  expect(
+    selectedReasoningModel({ native: [], profiles: [], reasoningEfforts: [] }, "custom:p"),
+  ).toBeUndefined();
+});
+
+test("reasoning capabilities respect advertised model choices and the selected Agent protocol", () => {
+  expect(modelReasoningEfforts("codex", catalog.native[0])).toEqual(
+    catalog.native[0].supportedReasoningEfforts,
+  );
+  expect(modelReasoningEfforts("codex")).toEqual(agentReasoningEfforts("codex"));
+  for (const protocol of ["claude", "acp", "zcode", undefined])
+    expect(modelReasoningEfforts(protocol, catalog.native[0])).toEqual([]);
 });

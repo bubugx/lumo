@@ -13,7 +13,7 @@ import {
   Terminal,
   Zap,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useHub } from "../lib/store";
 import { useToolRequest } from "../lib/tool-navigation";
 import {
@@ -84,7 +84,8 @@ export function ToolHistory({
         {filtered.map(({ message, block }) => (
           <HistoryItem
             key={message.id + "/" + block.id}
-            message={message}
+            messageId={message.id}
+            messageStatus={message.status}
             block={block}
             sessionId={active}
             selected={
@@ -99,14 +100,16 @@ export function ToolHistory({
     </div>
   );
 }
-function HistoryItem({
-  message,
+const HistoryItem = memo(function HistoryItem({
+  messageId,
+  messageStatus,
   block,
   sessionId,
   selected,
   revision,
 }: {
-  message: Message;
+  messageId: string;
+  messageStatus: Message["status"];
   block: ToolBlock & { truncated?: boolean };
   sessionId: string;
   selected: boolean;
@@ -129,7 +132,7 @@ function HistoryItem({
     setFull(undefined);
     setReadError("");
     if (open && (block.textSource || (source && block.truncated)))
-      void (source ? source.readBlock(message.id, block) : readTranscriptBlock(block))
+      void (source ? source.readBlock(messageId, block) : readTranscriptBlock(block))
         .then((value) => {
           if (live) setFull(value);
         })
@@ -139,10 +142,10 @@ function HistoryItem({
     return () => {
       live = false;
     };
-  }, [open, block, source?.readBlock, message.id]);
+  }, [open, block, source?.readBlock, messageId]);
   const { label, detail, kind } = activityLabel(block);
   const failed = activityFailed(block),
-    running = ["thinking", "approval"].includes(message.status || "") && activityRunning(block);
+    running = ["thinking", "approval"].includes(messageStatus || "") && activityRunning(block);
   const Icon = toolImagePath(block)
     ? Images
     : { read: BookOpen, search: Search, edit: PencilLine, tool: Zap, plan: ListChecks }[
@@ -154,7 +157,7 @@ function HistoryItem({
       ? "执行中"
       : block.status === "completed"
         ? "已完成"
-        : message.status === "cancelled"
+        : messageStatus === "cancelled"
           ? "已停止"
           : "已记录";
   const stateKind = failed
@@ -172,7 +175,7 @@ function HistoryItem({
       onToggle={(e) => setOpen(e.currentTarget.open)}
       tabIndex={-1}
       data-tool-id={block.id}
-      data-message-id={message.id}
+      data-message-id={messageId}
       className={`history-item ${selected ? "selected" : ""} ${failed ? "failed" : running ? "running" : ""}`}
     >
       <summary title={[label, detail].filter(Boolean).join(" ")}>
@@ -205,7 +208,7 @@ function HistoryItem({
           <ToolImage
             path={toolImagePath(block)}
             sessionId={sessionId}
-            messageId={message.id}
+            messageId={messageId}
             blockId={block.id}
           />
         ) : sections.length ? (
@@ -220,4 +223,4 @@ function HistoryItem({
         ))}
     </details>
   );
-}
+});

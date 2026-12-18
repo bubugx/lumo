@@ -84,6 +84,7 @@ import { builtinCommands, type AgentCommand } from "../lib/commands";
 import { call, desktop } from "../lib/bridge";
 import { ScheduleNotificationPicker } from "./ScheduleNotificationPicker";
 import { ScheduleExclusions } from "./ScheduleExclusions";
+import { SchedulePrompt } from "./SchedulePrompt";
 import { scheduleExclusionText } from "@lumo/protocol/schedule-exclusions";
 import "./Schedules.less";
 const ScheduleRunDetails = lazy(() => import("./ScheduleRunDetails"));
@@ -369,7 +370,9 @@ export function SchedulesPage() {
                 {t.enabled ? "已启用" : "已暂停"}
               </span>
             </div>
-            <p className="schedule-card-prompt">{t.prompt}</p>
+            <div className="schedule-card-prompt">
+              <SchedulePrompt text={t.prompt} compact />
+            </div>
             {!!t.exclusions?.length && (
               <p className="schedule-card-exclusions">已设置 {t.exclusions.length} 条禁用规则</p>
             )}
@@ -550,7 +553,9 @@ export function SchedulesPage() {
                   <span>任务指令</span>
                   <ChevronDown size={14} />
                 </summary>
-                <p className="schedule-prompt">{t.prompt}</p>
+                <div className="schedule-prompt markdown">
+                  <SchedulePrompt text={t.prompt} />
+                </div>
               </details>
               {error && <MessageFeedback>{error}</MessageFeedback>}
               {t.runs.length > 0 && (

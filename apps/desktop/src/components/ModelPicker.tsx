@@ -14,6 +14,7 @@ import {
 import { Popover } from "./Popover";
 import { Select } from "./Select";
 import { shouldShowSelectSearch } from "@lumo/ui/select";
+import { modelReasoningEfforts } from "@lumo/protocol/reasoning-effort";
 import "../model-picker.less";
 import { desktop, errorText } from "../lib/bridge";
 import { cachedModels, discoverModels, modelCacheKey, restoreModels } from "../lib/agent-models";
@@ -141,10 +142,12 @@ export function ModelPicker({
       ? `native:${session.nativeModel}`
       : "";
   const defaultModel = models.find((m) => m.isDefault);
-  const selectedModel = session?.nativeModel
-    ? models.find((m) => m.id === session.nativeModel)
-    : defaultModel;
-  const efforts = selectedModel?.supportedReasoningEfforts || [];
+  const selectedModel = session?.profileId
+    ? undefined
+    : session?.nativeModel
+      ? models.find((m) => m.id === session.nativeModel)
+      : defaultModel;
+  const efforts = modelReasoningEfforts(agent?.protocol, selectedModel);
   const effortLabels: Record<string, string> = {
     none: "不使用",
     minimal: "最低",
@@ -158,7 +161,7 @@ export function ModelPicker({
   // CLI descriptions may be English; keep presentation local while sending
   // the original advertised identifiers back to the CLI.
   const effortLabel = (id: string) => effortLabels[id] || "自定义";
-  const hasEffort = agent?.protocol === "codex" && !session?.profileId && efforts.length > 0;
+  const hasEffort = efforts.length > 0;
   const compactEffort = variant === "compact" && hasEffort;
   const currentEffort = session?.reasoningEffort || selectedModel?.defaultReasoningEffort;
   const effortIndex = Math.max(

@@ -1,11 +1,13 @@
 import { build } from "./lib/build-frontend.mjs";
 import { createServer } from "node:http";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { resolve, extname } from "node:path";
+import { readFile, writeFile, mkdir, mkdtemp } from "node:fs/promises";
+import { resolve, extname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-const output = resolve("work/model-picker");
-await mkdir(output, { recursive: true });
+const output = await mkdtemp(join(tmpdir(), "lumo-model-picker-"));
+const screenshots = process.env.LUMO_MODEL_PICKER_SCREENSHOTS || output;
+await mkdir(screenshots, { recursive: true });
 await writeFile(
   resolve(output, "index.html"),
   '<meta charset="utf-8"><link rel="stylesheet" href="host.css"><div id="root"></div><script src="host.js"></script>',
@@ -18,8 +20,9 @@ await build({
 import React,{useState} from 'react';import{createRoot}from'react-dom/client';
 import{ModelPicker}from'./apps/desktop/src/components/ModelPicker';import './apps/desktop/src/styles.less';import './apps/desktop/src/theme.less';
 window.__models=[{id:'sol',name:'6.1 Sol',isDefault:true,defaultReasoningEffort:'medium',supportedReasoningEfforts:['low','medium','high','max'].map(reasoningEffort=>({reasoningEffort}))},{id:'plain',name:'普通模型'}];
-window.__state={agents:[],detections:[],workspaces:[],profiles:[],providerInstances:[]};
-function App(){const[session,setSession]=useState({});window.__session=session;return <div style={{padding:80,display:'flex',gap:40}}><ModelPicker agent={{id:'codex',name:'Codex',protocol:'codex'}} session={session} disabled={false} patch={data=>setSession(s=>({...s,...data}))}/></div>};createRoot(document.getElementById('root')).render(<App/>);
+window.__state={agents:[],detections:[],workspaces:[],profiles:[{id:'deepseek',name:'Deepseek(1214)'}],providerInstances:[]};
+const params=new URLSearchParams(location.search);if(params.has('empty'))window.__models=[];
+function App(){const[session,setSession]=useState(params.has('custom')?{profileId:'deepseek'}:{});window.__session=session;const protocol=params.get('agent')||'codex';return <div style={{padding:80,display:'flex',gap:40}}><ModelPicker agent={{id:protocol,name:protocol,protocol}} variant={params.has('form')?'form':'compact'} session={session} disabled={false} patch={data=>setSession(s=>({...s,...data}))}/></div>};createRoot(document.getElementById('root')).render(<App/>);
 `,
   },
   alias: {
@@ -96,7 +99,7 @@ try {
   await page.mouse.up();
   assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "medium");
   await page.locator(".model-effort-value").click();
-  await page.screenshot({ path: resolve(output, "effort.png") });
+  await page.screenshot({ path: resolve(screenshots, "effort.png") });
   await page.getByRole("button", { name: "恢复默认思考深度" }).click();
   assert.equal(await page.evaluate(() => window.__session.reasoningEffort), undefined);
   await page.getByRole("button", { name: "切换模型", exact: true }).click();
@@ -104,14 +107,39 @@ try {
   await page.getByRole("slider", { name: "思考深度" }).waitFor();
   await page.getByRole("button", { name: "切换模型", exact: true }).click();
   await page.getByRole("option", { name: "普通模型", exact: true }).click();
-  await page.getByRole("button", { name: "选择模型", exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "选择思考深度", exact: true }).count(), 0);
-  await page.getByRole("button", { name: "选择模型", exact: true }).click();
+  await page.getByRole("button", { name: "选择思考深度", exact: true }).click();
+  assert.equal(await page.getByRole("slider", { name: "思考深度" }).getAttribute("max"), "3");
+  await page.getByRole("button", { name: "切换模型", exact: true }).click();
+  await page.getByRole("option", { name: "Deepseek(1214)", exact: true }).click();
+  await page.getByRole("button", { name: "选择思考深度", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: "切换模型" }).innerText(), "Deepseek(1214)");
+  await page.getByRole("slider", { name: "思考深度" }).focus();
+  await page.keyboard.press("End");
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "xhigh");
+  assert.equal(await page.evaluate(() => window.__session.profileId), "deepseek");
+  await page.screenshot({ path: resolve(screenshots, "custom-model-reasoning.png") });
+  await page.getByRole("button", { name: "恢复默认思考深度" }).click();
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), undefined);
+  await page.getByRole("button", { name: "切换模型", exact: true }).click();
   await page.getByRole("option", { name: "6.1 Sol", exact: true }).click();
   await page.getByRole("button", { name: "选择思考深度", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.__session.reasoningEffort), undefined);
+  await page.goto("http://127.0.0.1:" + server.address().port + "/?form&custom");
+  await page.getByRole("combobox", { name: "选择思考深度" }).click();
+  await page.getByRole("option", { name: "高", exact: true }).click();
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "high");
+  await page.goto("http://127.0.0.1:" + server.address().port + "/?custom&empty");
+  await page.getByRole("button", { name: "选择思考深度", exact: true }).click();
+  await page.getByRole("slider", { name: "思考深度" }).focus();
+  await page.keyboard.press("End");
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "xhigh");
+  await page.goto("http://127.0.0.1:" + server.address().port + "/?agent=claude&custom");
+  await page.getByRole("button", { name: "选择模型", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "选择思考深度", exact: true }).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("PASS 单入口思考深度、键盘调节、默认重置、弹窗内模型切换、不支持深度的模型直接切换");
+  console.log(
+    "PASS 原生与自定义模型思考深度、键盘与拖动调节、默认重置、表单选择、空模型列表、不支持的 Agent 隐藏设置",
+  );
 } finally {
   await browser.close();
   server.close();

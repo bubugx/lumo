@@ -76,6 +76,9 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.schedule-card-prompt:has(a:focus-visible) {
+  -webkit-line-clamp: unset;
+}
 .schedule-card-next {
   margin: 0 0 8px;
   color: var(--muted);
@@ -299,9 +302,17 @@
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.7;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   margin: 0;
+}
+.schedule-prompt p {
+  white-space: pre-wrap;
+}
+.schedule-prompt > :first-child {
+  margin-top: 0;
+}
+.schedule-prompt > :last-child {
+  margin-bottom: 0;
 }
 .schedule-run-evidence summary {
   cursor: pointer;

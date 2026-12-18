@@ -364,7 +364,7 @@ async fn agent_launch_path(command: &str, base: &str) -> Result<(String, String)
     let search = refreshed_agent_path(base).await;
     resolve_command(command, &search)
         .map(|command| (command, search))
-        .ok_or_else(|| "没有找到 Agent CLI，请在 Agent 管理中配置可执行文件".into())
+        .ok_or_else(|| "没有找到 Agent CLI。请在执行任务的电脑上打开「设置 → Agents」，安装 CLI 或配置可执行文件后重试。".into())
 }
 #[tauri::command]
 fn claim_onboarding(state: State<Hub>, legacy_complete: bool) -> Result<bool, String> {
@@ -630,9 +630,10 @@ fn resolve_command(command: &str, path: &str) -> Option<String> {
             return Some(found);
         }
     }
-    if command == "codex" {
-        for p in ["/Applications/Codex.app/Contents/Resources/codex","/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"]{if std::path::Path::new(p).is_file(){return Some(p.into());}}
-    }
+    // Other applications' private executables are not installed CLIs. On
+    // macOS their security-policy checks can stall before any stdio response,
+    // even though the file exists. Keep detection and launch on the same PATH
+    // contract; an explicitly configured absolute path is still respected.
     None
 }
 fn executable_candidate(candidate: &std::path::Path) -> Option<String> {
@@ -3124,6 +3125,29 @@ mod git_tests {
         assert!(agent_launch_path("lumo-nonexistent-cli-fixture", &base)
             .await
             .is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn codex_resolution_requires_path_installation_or_explicit_configuration() {
+        let root = std::env::temp_dir().join(format!("lumo-codex-path-{}", uuid::Uuid::new_v4()));
+        let managed = root.join("managed");
+        let external = root.join("external");
+        std::fs::create_dir_all(&managed).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        let empty = root.to_string_lossy();
+        // This must also hold on Macs with ChatGPT or Codex.app installed.
+        assert!(resolve_command("codex", &empty).is_none());
+        let filename = if cfg!(windows) { "codex.exe" } else { "codex" };
+        for directory in [&managed, &external] {
+            std::fs::write(directory.join(filename), b"fixture").unwrap();
+        }
+        let search = std::env::join_paths([&managed, &external]).unwrap();
+        assert_eq!(
+            resolve_command("codex", &search.to_string_lossy()),
+            Some(managed.join(filename).to_string_lossy().into_owned())
+        );
+        let explicit = external.join(filename).to_string_lossy().into_owned();
+        assert_eq!(resolve_command(&explicit, &empty), Some(explicit));
         std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]

@@ -488,34 +488,54 @@ pub async fn start_item(
     let hub = app.state::<crate::Hub>();
     let store = hub.host.clone();
     let file = hub.file.clone();
-    let config = settings(&store)?;
-    let items = all(&store)?;
-    let item = items
-        .iter()
-        .find(|item| item.id == id)
-        .ok_or("任务不存在")?;
-    if item.revision != revision || item.management.archived_at.is_some() {
-        return Err("任务已更新或归档，请重新查看".into());
-    }
-    if item.stage.as_deref() == Some("running") {
-        return Ok(item.clone());
-    }
-    let mut candidate = item.clone();
-    candidate.draft = draft.clone();
-    if let Err(reason) = capacity(&candidate, &items, &config) {
-        return if automatic { Ok(item.clone()) } else { Err(reason) };
-    }
-    validate(&draft)?;
-    validate_dependencies(&store.connection()?, &id, draft.automation.as_ref())?;
-    if let Some(reason) = start_wait_reason(&candidate, &items, &config, automatic) {
-        return if automatic { Ok(item.clone()) } else { Err(reason) };
-    }
-    if automatic
-        && (!config.enabled
-            || !draft.automation.as_ref().is_some_and(|p| p.enabled)
-            || item.management.error.is_some())
-    {
-        return Ok(item.clone());
+    let checking_store = store.clone();
+    let checking_id = id.clone();
+    let checking_draft = draft.clone();
+    let unchanged = tauri::async_runtime::spawn_blocking(move || {
+        let (store, id, draft) = (checking_store, checking_id, checking_draft);
+        let config = settings(&store)?;
+        let items = all(&store)?;
+        let item = items
+            .iter()
+            .find(|item| item.id == id)
+            .ok_or("任务不存在")?;
+        if item.revision != revision || item.management.archived_at.is_some() {
+            return Err("任务已更新或归档，请重新查看".into());
+        }
+        if item.stage.as_deref() == Some("running") {
+            return Ok(Some(item.clone()));
+        }
+        let mut candidate = item.clone();
+        candidate.draft = draft.clone();
+        if let Err(reason) = capacity(&candidate, &items, &config) {
+            return if automatic {
+                Ok(Some(item.clone()))
+            } else {
+                Err(reason)
+            };
+        }
+        validate(&draft)?;
+        validate_dependencies(&store.connection()?, &id, draft.automation.as_ref())?;
+        if let Some(reason) = start_wait_reason(&candidate, &items, &config, automatic) {
+            return if automatic {
+                Ok(Some(item.clone()))
+            } else {
+                Err(reason)
+            };
+        }
+        if automatic
+            && (!config.enabled
+                || !draft.automation.as_ref().is_some_and(|p| p.enabled)
+                || item.management.error.is_some())
+        {
+            return Ok(Some(item.clone()));
+        }
+        Ok::<_, String>(None)
+    })
+    .await
+    .map_err(error)??;
+    if let Some(item) = unchanged {
+        return Ok(item);
     }
     let choice = super::roles::choose(app, &draft).await?;
     let next = app.clone();
@@ -816,15 +836,24 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
     let runtime = app.state::<Arc<Runtime>>();
     let _gate = runtime.gate.lock().await;
     let hub = app.state::<crate::Hub>();
-    if let Some(prior) = board::command_replay(&hub.host.connection()?, &request)? {
+    let store = hub.host.clone();
+    let checking_request = request.clone();
+    let (prior, items, config) = tauri::async_runtime::spawn_blocking(move || {
+        let db = store.connection()?;
+        if let Some(prior) = board::command_replay(&db, &checking_request)? {
+            return Ok((Some(prior), vec![], Settings::default()));
+        }
+        Ok::<_, String>((None, all_on(&db)?, settings_on(&db)?))
+    })
+    .await
+    .map_err(error)??;
+    if let Some(prior) = prior {
         return Ok(prior);
     }
-    let items = all(&hub.host)?;
     let item = items
         .iter()
         .find(|i| i.id == request.id)
         .ok_or("任务不存在")?;
-    let config = settings(&hub.host)?;
     let automatic = request.command_id.starts_with("task-continue-");
     if let Err(reason) = capacity(item, &items, &config) {
         return if automatic { Ok(item.clone()) } else { Err(reason) };
@@ -850,19 +879,37 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
             .is_some_and(|policy| policy.role_mode != "auto")
     {
         let choice = super::roles::choose(app, &item.draft).await?;
-        let db = hub.host.connection()?;
-        let tx = write_transaction(&db)?;
-        let mut current = board::command_current(&tx, &request)?;
-        current.management.role = Some(choice);
-        current.management.role_policy = key;
-        write_on(&tx, &current)?;
-        tx.commit().map_err(error)?;
+        let store = hub.host.clone();
+        let saving_request = request.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let db = store.connection()?;
+            let tx = write_transaction(&db)?;
+            let mut current = board::command_current(&tx, &saving_request)?;
+            current.management.role = Some(choice);
+            current.management.role_policy = key;
+            write_on(&tx, &current)?;
+            tx.commit().map_err(error)
+        })
+        .await
+        .map_err(error)??;
     }
     if request.command_id.starts_with("task-continue-") {
-        let latest = settings(&hub.host)?;
-        let current = get_on(&hub.host.connection()?, &request.id)?;
-        if !latest.enabled || !current.draft.automation.as_ref().is_some_and(|p| p.enabled)
-            || wait_reason(&current, &all(&hub.host)?, &latest).is_some() {
+        let store = hub.host.clone();
+        let id = request.id.clone();
+        let unchanged = tauri::async_runtime::spawn_blocking(move || {
+            let db = store.connection()?;
+            let latest = settings_on(&db)?;
+            let current = get_on(&db, &id)?;
+            Ok::<_, String>(
+                (!latest.enabled
+                    || !current.draft.automation.as_ref().is_some_and(|p| p.enabled)
+                    || wait_reason(&current, &all_on(&db)?, &latest).is_some())
+                .then_some(current),
+            )
+        })
+        .await
+        .map_err(error)??;
+        if let Some(current) = unchanged {
             return Ok(current);
         }
     }
@@ -1019,7 +1066,11 @@ pub fn start(app: AppHandle) {
             eprintln!("工作区恢复核对失败：{reason}");
             return;
         }
-        if let Err(reason) = recover_answers(&store) {
+        if let Err(reason) = tauri::async_runtime::spawn_blocking(move || recover_answers(&store))
+            .await
+            .map_err(error)
+            .and_then(|result| result)
+        {
             eprintln!("授权恢复核对失败：{reason}");
             return;
         }
@@ -1057,10 +1108,12 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
     let hub = app.state::<crate::Hub>();
     let store = hub.host.clone();
     let db_store = store.clone();
-    let items = tauri::async_runtime::spawn_blocking(move || all(&db_store))
-        .await
-        .map_err(error)??;
-    let config = settings(&store)?;
+    let (items, config) = tauri::async_runtime::spawn_blocking(move || {
+        let db = db_store.connection()?;
+        Ok::<_, String>((all_on(&db)?, settings_on(&db)?))
+    })
+    .await
+    .map_err(error)??;
     if let Some(days) = config.retention_days {
         for item in items.iter().filter(|i| {
             i.stage.as_deref() == Some("done")
@@ -1102,15 +1155,21 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
                 run_id: item.run_id.clone(),
             };
             if let Err(reason) = manage(app, request).await {
-                let db = store.connection()?;
-                let tx = write_transaction(&db)?;
-                let mut current = get_on(&tx, &item.id)?;
-                if let Some(workspace) = current.management.workspace.as_mut() {
-                    workspace.error = Some(reason);
-                }
-                current.revision += 1;
-                write_on(&tx, &current)?;
-                tx.commit().map_err(error)?;
+                let store = store.clone();
+                let id = item.id.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let db = store.connection()?;
+                    let tx = write_transaction(&db)?;
+                    let mut current = get_on(&tx, &id)?;
+                    if let Some(workspace) = current.management.workspace.as_mut() {
+                        workspace.error = Some(reason);
+                    }
+                    current.revision += 1;
+                    write_on(&tx, &current)?;
+                    tx.commit().map_err(error)
+                })
+                .await
+                .map_err(error)??;
                 changed(app);
             }
         }
@@ -1183,21 +1242,28 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
             && item.stage.as_deref() == Some("review")
             && item.draft.automation.as_ref().is_some_and(|p| p.enabled)
         {
-            let text = item
-                .run_id
-                .as_deref()
-                .map(|run| store.execution_result(run))
-                .transpose()?
-                .flatten()
-                .map(|result| result.text)
-                .unwrap_or_default();
+            let reading_store = store.clone();
+            let run = item.run_id.clone();
+            let text = tauri::async_runtime::spawn_blocking(move || {
+                Ok::<_, String>(
+                    run.as_deref()
+                        .map(|run| reading_store.execution_result(run))
+                        .transpose()?
+                        .flatten()
+                        .map(|result| result.text)
+                        .unwrap_or_default(),
+                )
+            })
+            .await
+            .map_err(error)??;
             if text.trim_end().ends_with("<lumo-task>blocked</lumo-task>") {
                 save_error(
                     &store,
                     &item.id,
                     item.revision,
                     "任务需要补充信息，请打开执行会话处理后手动继续",
-                )?;
+                )
+                .await?;
                 changed(app);
                 continue;
             }
@@ -1209,7 +1275,8 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
                         &item.id,
                         item.revision,
                         "自动接续轮数已用完，请检查结果后手动继续",
-                    )?;
+                    )
+                    .await?;
                     changed(app);
                 } else if capacity(item, &items, &config).is_ok() {
                     let request = board::Action {
@@ -1224,7 +1291,7 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
                         run_id: item.run_id.clone(),
                     };
                     if let Err(reason) = super::task_inbox_action(app.clone(), request).await {
-                        save_error(&store, &item.id, item.revision, &reason)?;
+                        save_error(&store, &item.id, item.revision, &reason).await?;
                         changed(app);
                         continue;
                     }
@@ -1252,7 +1319,7 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
             )
             .await
             {
-                save_error(&store, &item.id, item.revision, &reason)?;
+                save_error(&store, &item.id, item.revision, &reason).await?;
                 changed(app);
             }
             break;
@@ -1260,16 +1327,26 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
     }
     Ok(())
 }
-fn save_error(store: &HostStore, id: &str, revision: u64, reason: &str) -> Result<(), String> {
-    let db = store.connection()?;
-    let tx = write_transaction(&db)?;
-    let mut item = get_on(&tx, id)?;
-    if item.revision == revision {
-        item.management.error = Some(reason.chars().take(2000).collect());
-        item.revision += 1;
-        write_on(&tx, &item)?;
-    }
-    tx.commit().map_err(error)
+pub(super) async fn save_error(
+    store: &HostStore,
+    id: &str,
+    revision: u64,
+    reason: &str,
+) -> Result<(), String> {
+    let (store, id, reason) = (store.clone(), id.to_string(), reason.to_string());
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = store.connection()?;
+        let tx = write_transaction(&db)?;
+        let mut item = get_on(&tx, &id)?;
+        if item.revision == revision {
+            item.management.error = Some(reason.chars().take(2000).collect());
+            item.revision += 1;
+            write_on(&tx, &item)?;
+        }
+        tx.commit().map_err(error)
+    })
+    .await
+    .map_err(error)?
 }
 pub(super) fn reserve_notice(store: &HostStore, key: &str, task: &str) -> Result<bool, String> {
     let db = store.connection()?;
@@ -1306,21 +1383,27 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
         } else {
             continue;
         };
-        let request: Option<String> = if item.execution_waiting.is_some() {
-            hub.host.connection()?.query_row("SELECT json_extract(data,'$.id') FROM host_events WHERE command_id=?1 AND kind='agent.approval' ORDER BY sequence DESC LIMIT 1", [item.run_id.as_deref()], |r| r.get(0)).optional().map_err(error)?
-        } else {
-            None
-        };
-        let key = fingerprint(&json!([
-            item.id,
-            item.run_id,
-            request,
-            kind,
-            item.management.error
-        ]));
-        if !reserve_notice(&hub.host, &key, &item.id)? {
+        let store = hub.host.clone();
+        let candidate = item.clone();
+        let key = tauri::async_runtime::spawn_blocking(move || {
+            let item = candidate;
+            let request: Option<String> = if item.execution_waiting.is_some() {
+                store.connection()?.query_row("SELECT json_extract(data,'$.id') FROM host_events WHERE command_id=?1 AND kind='agent.approval' ORDER BY sequence DESC LIMIT 1", [item.run_id.as_deref()], |r| r.get(0)).optional().map_err(error)?
+            } else {
+                None
+            };
+            let key = fingerprint(&json!([
+                item.id,
+                item.run_id,
+                request,
+                kind,
+                item.management.error
+            ]));
+            Ok::<_, String>(reserve_notice(&store, &key, &item.id)?.then_some(key))
+        }).await.map_err(error)??;
+        let Some(key) = key else {
             continue;
-        }
+        };
         let next = app.clone();
         let store = hub.host.clone();
         let mut channels = config.notification_channel_ids.clone();
@@ -1357,11 +1440,18 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
                 }
                 Err(reason) => ("unknown", reason),
             };
-            if let Ok(db) = store.connection() {
-                let _ = db.execute(
-                    "UPDATE task_automation_notices SET state=?2,document=?3 WHERE id=?1",
-                    params![key, status, doc],
-                );
+            let saved = tauri::async_runtime::spawn_blocking(move || {
+                store
+                    .connection()?
+                    .execute(
+                        "UPDATE task_automation_notices SET state=?2,document=?3 WHERE id=?1",
+                        params![key, status, doc],
+                    )
+                    .map_err(error)
+            })
+            .await;
+            if let Err(reason) = saved.map_err(error).and_then(|result| result) {
+                eprintln!("任务通知回执保存失败：{reason}");
             }
             changed(&next);
         });
@@ -1371,7 +1461,7 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Answer {
+pub(super) struct Answer {
     allow: bool,
     answer: Option<String>,
     screen_capture: bool,
@@ -1384,31 +1474,64 @@ pub async fn defer_answer(
     answer: Option<String>,
     screen_capture: bool,
 ) -> Result<bool, String> {
-    let hub = app.state::<crate::Hub>();
-    let items = all(&hub.host)?;
-    let Some(item) = items
-        .iter()
-        .find(|i| i.run_id.as_deref() == Some(run) && i.execution_waiting.is_some())
-    else {
+    let store = app.state::<crate::Hub>().host.clone();
+    let looking_store = store.clone();
+    let looking_run = run.to_string();
+    let id = tauri::async_runtime::spawn_blocking(move || {
+        Ok::<_, String>(
+            all(&looking_store)?
+                .into_iter()
+                .find(|item| {
+                    item.run_id.as_deref() == Some(&looking_run)
+                        && item.execution_waiting.is_some()
+                        && item.management.workspace.is_some()
+                })
+                .map(|item| item.id),
+        )
+    })
+    .await
+    .map_err(error)??;
+    let Some(id) = id else {
         return Ok(false);
     };
-    if item.management.workspace.is_none() {
-        return Ok(false);
-    }
     let runtime = app.state::<Arc<Runtime>>();
     let _gate = runtime.gate.lock().await;
-    let db = hub.host.connection()?;
+    let (run, request) = (run.to_string(), request.to_string());
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        save_answer(
+            &store,
+            &id,
+            &run,
+            &request,
+            Answer {
+                allow,
+                answer,
+                screen_capture,
+            },
+        )
+    })
+    .await
+    .map_err(error)??;
+    if saved {
+        changed(app);
+        wake(app);
+    }
+    Ok(saved)
+}
+pub(super) fn save_answer(
+    store: &HostStore,
+    id: &str,
+    run: &str,
+    request: &str,
+    answer: Answer,
+) -> Result<bool, String> {
+    let db = store.connection()?;
     let tx = write_transaction(&db)?;
     let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM host_events a WHERE a.command_id=?1 AND a.kind='agent.approval' AND json_extract(a.data,'$.id')=?2 AND NOT EXISTS(SELECT 1 FROM host_events r WHERE r.command_id=a.command_id AND r.kind='agent.approval_resolved' AND json_extract(r.data,'$.id')=?2 AND r.sequence>a.sequence))", params![run,request], |r| r.get(0)).map_err(error)?;
     if !valid {
         return Err("请求已更新或已处理，请重新查看".into());
     }
-    let body = serde_json::to_string(&Answer {
-        allow,
-        answer,
-        screen_capture,
-    })
-    .map_err(error)?;
+    let body = serde_json::to_string(&answer).map_err(error)?;
     let prior: Option<String> = tx
         .query_row(
             "SELECT document FROM task_automation_answers WHERE run_id=?1 AND request_id=?2",
@@ -1425,23 +1548,27 @@ pub async fn defer_answer(
         params![run, request, body],
     )
     .map_err(error)?;
-    let mut latest = get_on(&tx, &item.id)?;
-    if latest.run_id.as_deref() != Some(run) || latest.execution_waiting.is_none() {
+    let mut latest = get_on(&tx, id)?;
+    if latest.run_id.as_deref() != Some(run)
+        || latest.execution_waiting.is_none()
+        || latest.management.workspace.is_none()
+    {
         return Err("请求对应的运行已更新，请重新查看".into());
     }
     latest.management.resumed_approval = Some(request.into());
     latest.revision += 1;
     write_on(&tx, &latest)?;
     tx.commit().map_err(error)?;
-    changed(app);
-    wake(app);
     Ok(true)
 }
 async fn resume_answers(app: &AppHandle) -> Result<(), String> {
     let runtime = app.state::<Arc<Runtime>>();
     let _gate = runtime.gate.lock().await;
     let hub = app.state::<crate::Hub>();
-    let items = all(&hub.host)?;
+    let store = hub.host.clone();
+    let items = tauri::async_runtime::spawn_blocking(move || all(&store))
+        .await
+        .map_err(error)??;
     for item in items
         .iter()
         .filter(|i| i.management.resumed_approval.is_some())
@@ -1449,20 +1576,27 @@ async fn resume_answers(app: &AppHandle) -> Result<(), String> {
         let Some(run) = item.run_id.as_deref() else {
             continue;
         };
-        let db = hub.host.connection()?;
-        let (request, answer) = {
+        let store = hub.host.clone();
+        let id = item.id.clone();
+        let reading_run = run.to_string();
+        let pending = tauri::async_runtime::spawn_blocking(move || {
+            let run = reading_run;
+            let db = store.connection()?;
             let tx = write_transaction(&db)?;
             let fresh = all_on(&tx)?;
-            let Some(current) = fresh.iter().find(|candidate| candidate.id == item.id) else { continue; };
-            if current.run_id.as_deref() != Some(run) || capacity(current, &fresh, &settings_on(&tx)?).is_err() {
-                continue;
+            let Some(current) = fresh.iter().find(|candidate| candidate.id == id) else { return Ok(None); };
+            if current.run_id.as_deref() != Some(run.as_str()) || capacity(current, &fresh, &settings_on(&tx)?).is_err() {
+                return Ok(None);
             }
-            let row: Option<(String,String)> = tx.query_row("SELECT request_id,document FROM task_automation_answers WHERE run_id=?1 AND state='pending' ORDER BY rowid LIMIT 1", [run], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(error)?;
-            let Some((request, body)) = row else { continue; };
+            let row: Option<(String,String)> = tx.query_row("SELECT request_id,document FROM task_automation_answers WHERE run_id=?1 AND state='pending' ORDER BY rowid LIMIT 1", [&run], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(error)?;
+            let Some((request, body)) = row else { return Ok(None); };
             let answer: Answer = serde_json::from_str(&body).map_err(error)?;
-            tx.execute("UPDATE task_automation_answers SET state='sending' WHERE run_id=?1 AND request_id=?2 AND state='pending'", params![run,request]).map_err(error)?;
+            tx.execute("UPDATE task_automation_answers SET state='sending' WHERE run_id=?1 AND request_id=?2 AND state='pending'", params![&run,request]).map_err(error)?;
             tx.commit().map_err(error)?;
-            (request, answer)
+            Ok::<_, String>(Some((request, answer)))
+        }).await.map_err(error)??;
+        let Some((request, answer)) = pending else {
+            continue;
         };
         let process = hub.runs.lock().await.get(run).cloned();
         let result = if let Some(process) = process {
@@ -1477,16 +1611,21 @@ async fn resume_answers(app: &AppHandle) -> Result<(), String> {
         } else {
             Err("执行进程已结束，请核对后重新开始；旧授权不会重放".into())
         };
-        let tx = write_transaction(&db)?;
-        let mut latest = get_on(&tx, &item.id)?;
-        if let Err(reason) = result {
-            latest.management.error = Some(reason);
-        }
-        tx.execute("UPDATE task_automation_answers SET state='resolved',document='{}' WHERE run_id=?1 AND request_id=?2", params![run,request]).map_err(error)?;
-        latest.management.resumed_approval = tx.query_row("SELECT request_id FROM task_automation_answers WHERE run_id=?1 AND state='pending' ORDER BY rowid LIMIT 1", [run], |r| r.get(0)).optional().map_err(error)?;
-        latest.revision += 1;
-        write_on(&tx, &latest)?;
-        tx.commit().map_err(error)?;
+        let store = hub.host.clone();
+        let (id, run) = (item.id.clone(), run.to_string());
+        tauri::async_runtime::spawn_blocking(move || {
+            let db = store.connection()?;
+            let tx = write_transaction(&db)?;
+            let mut latest = get_on(&tx, &id)?;
+            if let Err(reason) = result {
+                latest.management.error = Some(reason);
+            }
+            tx.execute("UPDATE task_automation_answers SET state='resolved',document='{}' WHERE run_id=?1 AND request_id=?2", params![&run,request]).map_err(error)?;
+            latest.management.resumed_approval = tx.query_row("SELECT request_id FROM task_automation_answers WHERE run_id=?1 AND state='pending' ORDER BY rowid LIMIT 1", [&run], |r| r.get(0)).optional().map_err(error)?;
+            latest.revision += 1;
+            write_on(&tx, &latest)?;
+            tx.commit().map_err(error)
+        }).await.map_err(error)??;
         changed(app);
         break;
     }

@@ -27,10 +27,18 @@ export const reasoningEffortLabel = (effort: string) =>
     ultra: "超高",
   })[effort] || effort;
 export function selectedReasoningModel(catalog: RemoteModelOptions | undefined, value: string) {
-  if (value.startsWith("custom:")) return undefined;
-  return value.startsWith("native:")
-    ? catalog?.native.find((model) => model.id === value.slice(7))
-    : catalog?.native.find((model) => model.isDefault);
+  const model = value.startsWith("custom:")
+    ? undefined
+    : value.startsWith("native:")
+      ? catalog?.native.find((model) => model.id === value.slice(7))
+      : catalog?.native.find((model) => model.isDefault);
+  if (model?.supportedReasoningEfforts?.length || !catalog?.reasoningEfforts?.length) return model;
+  return {
+    id: "",
+    name: "",
+    ...model,
+    supportedReasoningEfforts: catalog.reasoningEfforts,
+  };
 }
 const freshFor = 5 * 60_000;
 const retainFor = 24 * 60 * 60_000;
@@ -57,6 +65,17 @@ function normalize(value: RemoteModelOptions): RemoteModelOptions {
   )
     throw Error("电脑返回的模型列表无效，请刷新后重试");
   return {
+    reasoningEfforts: Array.isArray(value.reasoningEfforts)
+      ? value.reasoningEfforts
+          .filter(
+            (effort) =>
+              effort &&
+              typeof effort.reasoningEffort === "string" &&
+              /^[a-z][a-z0-9_-]{0,31}$/.test(effort.reasoningEffort),
+          )
+          .slice(0, 16)
+          .map(({ reasoningEffort }) => ({ reasoningEffort }))
+      : undefined,
     native: value.native.map((item) => ({
       id: item.id,
       name: item.name,

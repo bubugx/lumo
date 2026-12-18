@@ -18,6 +18,74 @@ fn pool_test_lock() -> &'static Mutex<()> {
 }
 
 #[tokio::test]
+async fn initialization_timeout_explains_host_recovery_without_dispatching_a_task() {
+    let root =
+        std::env::temp_dir().join(format!("lumo-initialize-timeout-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let log = root.join("peer.jsonl");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/fixtures/connection-peer.mjs");
+    let request: RunRequest = serde_json::from_value(json!({
+        "runId":"initialize-timeout", "sessionId":"initialize-timeout", "cwd":root,
+        "prompt":"THIS_TASK_MUST_NOT_BE_DISPATCHED",
+        "agent":{"id":"codex", "name":"Codex", "protocol":"codex", "command":"node",
+            "args":[fixture], "env":{"LUMO_QA_CONNECTION_LOG":log}}
+    }))
+    .unwrap();
+    let process = launch_with_sink(
+        request,
+        None,
+        std::env::var("PATH").unwrap_or_default(),
+        Arc::new(|_| {}),
+    )
+    .await
+    .unwrap();
+    // The peer deliberately takes 250ms to initialize. Exercise the real RPC
+    // timeout path without slowing every regression run by forty seconds.
+    let error = process
+        .rpc_wait("initialize", json!({}), Some(0))
+        .await
+        .unwrap_err();
+    assert!(error.contains("Codex 启动后未响应"), "{error}");
+    assert!(error.contains("任务尚未开始执行"), "{error}");
+    assert!(
+        error.contains("执行任务的电脑") && error.contains("Agents"),
+        "{error}"
+    );
+    assert!(process.pending.lock().await.is_empty());
+    assert!(process.connection.initialized.lock().await.is_none());
+    // A late response is ignored and must not trigger a task or a second RPC.
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains("initialize")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    process.incoming(json!({"id":1,"result":{}})).await;
+    assert!(process.pending.lock().await.is_empty());
+    assert_eq!(
+        process.rpc_timeout_error("turn/start"),
+        "Agent 协议请求超时：turn/start"
+    );
+    process.finish(json!({"status":"error","error":error}));
+    process.connection.wait_closed().await.unwrap();
+    assert!(!process.connection.alive());
+    let recorded = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        !recorded.contains("turn") && !recorded.contains("thread/"),
+        "{recorded}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn native_codex_subagent_notifications_cannot_steal_the_parent_turn_or_its_reply() {
     let (process, mut events) = peer("codex", "cancel", None).await;
     timeout(Duration::from_secs(5), async {

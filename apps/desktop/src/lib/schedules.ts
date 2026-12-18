@@ -605,7 +605,7 @@ export async function runScheduledTask(id: string, manual = false) {
     agentId: task.agentId,
     profileId: task.profileId,
     nativeModel: task.profileId ? undefined : task.nativeModel,
-    reasoningEffort: task.profileId ? undefined : task.reasoningEffort,
+    reasoningEffort: task.reasoningEffort,
     mode: "single",
     roleIds: [],
     permissionMode,

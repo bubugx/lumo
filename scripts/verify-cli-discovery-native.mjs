@@ -85,9 +85,12 @@ const text=id=>session(id).messages.flatMap(message=>message.blocks.map(block=>b
  await until(()=>!state().detecting,'latest discovery settled');
  check(state().detections[0]?.installed===false,'latest discovery publishes the current CLI configuration');
  window.__cliDetectionGate=undefined;
+ const explicit=await call('detect_agents',{agents:[fixtureAgent]});
+ check(explicit[0]?.installed&&explicit[0]?.path===fixtureAgent.command,'explicit CLI paths remain detectable without a PATH installation');
  const actual=await call('detect_agents',{agents:[AGENTS.find(agent=>agent.id==='codex')]});
  const actualCLI=actual.find(result=>result.id==='codex');
- check(actualCLI?.installed&&Boolean(actualCLI.path),'actual local Codex is found outside the shell PATH');
+ check(actualCLI?.installed===false||Boolean(actualCLI?.path),'default Codex detection reports installed or missing');
+ check(!['/Applications/Codex.app/Contents/Resources/codex','/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'].includes(actualCLI?.path),"default detection does not borrow another application's private Codex");
  await post('/done',{passed:true,engine:'actual macOS WKWebView, IPC, host queue and local Codex protocol fixture',checks,detectionCalls,actualCLI:{installed:actualCLI.installed,path:actualCLI.path,version:actualCLI.version},statuses:sessions.map(({id})=>({id,status:session(id).status}))});
 }catch(error){await post('/done',{passed:false,checks,error:String(error.stack||error),statuses:state().sessions.map(session=>({id:session.id,status:session.status})),notice:state().notice})}})();
 `;

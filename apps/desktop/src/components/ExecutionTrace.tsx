@@ -1,7 +1,7 @@
 import { useConversationSource } from "../lib/conversation-source";
 import { Button as UiButton } from "@lumo/ui";
 import { readTranscriptBlock } from "../lib/transcript-text";
-import { memo, useState, useEffect } from "react";
+import { memo, useState, useEffect, useMemo } from "react";
 import {
   BookOpen,
   Check,
@@ -137,7 +137,7 @@ export const ExecutionTrace = memo(
     before.blocks.every((b, i) => b === after.blocks[i]),
 );
 
-function ExecutionItem({
+const ExecutionItem = memo(function ExecutionItem({
   block,
   messageId,
   running,
@@ -170,8 +170,11 @@ function ExecutionItem({
   }, [open, block, source?.readBlock, messageId]);
   const imagePath = toolImagePath(block);
   const { label, detail, kind } = activityLabel(block);
-  const sections = activityDetails(full || block),
-    failed = activityFailed(block);
+  const sections = useMemo(() => (open ? activityDetails(full || block) : []), [open, full, block]);
+  const expandable =
+    kind !== "compact" &&
+    !!(block.text.trim() || block.textSource || (source && block.truncated) || kind === "plan");
+  const failed = activityFailed(block);
   if (imagePath || block.image)
     return (
       <div className="execution-item image">
@@ -210,10 +213,10 @@ function ExecutionItem({
       <span className="execution-item-label">{label}</span>
       {detail && <span className="execution-item-detail">{detail}</span>}
       {failed && <span className="execution-item-state">失败</span>}
-      {!!sections.length && <ChevronRight size={11} className="execution-chevron" />}
+      {expandable && <ChevronRight size={11} className="execution-chevron" />}
     </>
   );
-  if (!sections.length)
+  if (!expandable)
     return (
       <div className={`execution-item ${kind} ${failed ? "failed" : ""}`}>
         <div className="execution-line">{summary}</div>
@@ -248,4 +251,4 @@ function ExecutionItem({
       )}
     </details>
   );
-}
+});

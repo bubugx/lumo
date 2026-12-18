@@ -1,6 +1,7 @@
 import { remoteComposer, remoteMentionIds } from "./remote-composer";
 import { computerSessionIndex, computerExecutionToken } from "./computer-session-index";
 import { approvalDetails } from "@lumo/protocol/approval-details";
+import { agentReasoningEfforts, modelReasoningEfforts } from "@lumo/protocol/reasoning-effort";
 import { readTranscriptBlock } from "./transcript-text";
 import { RemoteArtifacts } from "./remote-artifacts";
 import { RemoteDesktopWorkspace } from "./remote-desktop-workspace";
@@ -678,18 +679,19 @@ export function createRemote(channel: string) {
     )
       throw Error("思考深度无效，请重新选择");
     if (reasoningEffort) {
-      if (profileId || agent.protocol !== "codex") throw Error("当前模型不支持选择思考深度");
+      if (!agentReasoningEfforts(agent.protocol).length)
+        throw Error("当前 Agent 不支持选择思考深度");
       const session = hub.sessions.find((item) => item.id === args.sessionId);
       const cwd =
         hub.workspaces.find(
           (workspace) => workspace.id === (session?.workspaceId || args.workspaceId),
         )?.path || session?.directory;
-      const models = await discoverModels(agent, cwd);
+      const models = profileId ? [] : await discoverModels(agent, cwd).catch(() => []);
       const model = nativeModel
         ? models.find((item) => item.id === nativeModel)
         : models.find((item) => item.isDefault);
       if (
-        !model?.supportedReasoningEfforts?.some(
+        !modelReasoningEfforts(agent.protocol, model).some(
           (effort) => effort.reasoningEffort === reasoningEffort,
         )
       )
@@ -1059,6 +1061,7 @@ export function createRemote(channel: string) {
       );
       return {
         error: models.error,
+        reasoningEfforts: agentReasoningEfforts(agent.protocol),
         native: models.native
           .filter((model) => model.id.length <= 200)
           .slice(0, 250)

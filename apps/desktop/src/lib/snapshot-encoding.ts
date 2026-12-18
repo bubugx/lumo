@@ -1,3 +1,5 @@
+import { snapshotParts, type SnapshotPart } from "./snapshot-parts";
+
 let sequence = 0;
 type EncodingJob = {
   snapshot: unknown;
@@ -16,9 +18,12 @@ function pump() {
   const id = ++sequence;
   let worker: Worker | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let channel: MessageChannel | undefined;
   const finish = (result: { bytes: ArrayBuffer } | { error: unknown }) => {
     if (active !== job) return;
     clearTimeout(timeout);
+    channel?.port1.close();
+    channel?.port2.close();
     if (worker) {
       worker.onmessage = worker.onerror = worker.onmessageerror = null;
       worker.terminate();
@@ -42,7 +47,33 @@ function pump() {
     worker.onerror = () => finish({ error: Error("状态保存线程不可用") });
     worker.onmessageerror = () => finish({ error: Error("无法读取状态保存结果") });
     timeout = setTimeout(() => finish({ error: Error("状态保存超时，请重试") }), 120_000);
-    worker.postMessage({ id, snapshot: job.snapshot, gzip: job.gzip });
+    const parts = snapshotParts(job.snapshot);
+    let next = parts.next();
+    let first = true;
+    const send = () => {
+      if (active !== job) return;
+      try {
+        const batch: SnapshotPart[] = [];
+        const started = performance.now();
+        let size = 0;
+        while (!next.done && size < 512 * 1024 && performance.now() - started < 8) {
+          batch.push(next.value);
+          size += typeof next.value.value === "string" ? next.value.value.length * 2 : 128;
+          next = parts.next();
+        }
+        if (first && next.done) worker!.postMessage({ id, snapshot: job.snapshot, gzip: job.gzip });
+        else worker!.postMessage({ id, parts: batch, complete: next.done, gzip: job.gzip });
+        first = false;
+        if (!next.done) {
+          channel ??= new MessageChannel();
+          channel.port1.onmessage = send;
+          channel.port2.postMessage(null);
+        }
+      } catch (error) {
+        finish({ error });
+      }
+    };
+    send();
   } catch (error) {
     finish({ error });
   }

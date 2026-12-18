@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { encodeSnapshot } from "../src/lib/snapshot-encoding";
+import { applySnapshotPart, type SnapshotPart } from "../src/lib/snapshot-parts";
 
 class EncodingWorker {
   static instances: EncodingWorker[] = [];
@@ -9,6 +10,7 @@ class EncodingWorker {
   onerror: (() => void) | null = null;
   onmessageerror: (() => void) | null = null;
   request?: { id: number; snapshot: unknown; gzip: boolean };
+  parts: { id: number; parts: SnapshotPart[]; complete: boolean }[] = [];
   terminated = false;
   constructor() {
     if (EncodingWorker.constructionFailure) throw Error("worker construction failed");
@@ -17,6 +19,8 @@ class EncodingWorker {
   postMessage(request: NonNullable<EncodingWorker["request"]>) {
     if (EncodingWorker.sendFailure) throw Error("snapshot cannot be cloned");
     this.request = request;
+    if ("parts" in request)
+      this.parts.push(structuredClone(request) as (typeof this.parts)[number]);
   }
   terminate() {
     this.terminated = true;
@@ -31,6 +35,40 @@ beforeEach(() => {
   EncodingWorker.instances = [];
   EncodingWorker.constructionFailure = EncodingWorker.sendFailure = false;
   vi.stubGlobal("Worker", EncodingWorker);
+});
+
+it("yields between bounded history batches and starts a queued job only after completion", async () => {
+  const snapshot = { cursor: 7, text: "中文 👩‍💻".repeat(180000) };
+  const first = encodeSnapshot(snapshot, true);
+  const second = encodeSnapshot({ cursor: 8 });
+  const worker = EncodingWorker.instances[0];
+  expect(worker.parts).toHaveLength(1);
+  expect(worker.parts[0].complete).toBe(false);
+  await vi.waitFor(() => expect(worker.parts.at(-1)?.complete).toBe(true));
+  expect(EncodingWorker.instances).toHaveLength(1);
+  const root = { value: undefined as unknown };
+  for (const request of worker.parts)
+    for (const part of request.parts) applySnapshotPart(root, part);
+  expect(root.value).toEqual(snapshot);
+  const bytes = worker.reply();
+  expect(await first).toBe(bytes);
+  const next = EncodingWorker.instances[1];
+  const saved = next.reply();
+  expect(await second).toBe(saved);
+});
+
+it("discards a partially copied snapshot on failure and can save again", async () => {
+  const snapshot: { text: string; cycle?: unknown } = { text: "x".repeat(1024 * 1024) };
+  snapshot.cycle = snapshot;
+  const failed = expect(encodeSnapshot(snapshot, true)).rejects.toThrow("循环引用");
+  const worker = EncodingWorker.instances[0];
+  expect(worker.parts).toHaveLength(1);
+  await failed;
+  expect(worker.terminated).toBe(true);
+  expect(worker.parts.at(-1)?.complete).not.toBe(true);
+  const retried = encodeSnapshot({ cursor: 8 });
+  const bytes = EncodingWorker.instances.at(-1)!.reply();
+  expect(await retried).toBe(bytes);
 });
 afterEach(() => {
   expect(EncodingWorker.instances.every((worker) => worker.terminated)).toBe(true);

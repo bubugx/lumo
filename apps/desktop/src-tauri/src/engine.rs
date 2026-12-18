@@ -286,7 +286,7 @@ impl Process {
         let result = if let Some(s) = seconds {
             timeout(Duration::from_secs(s), receive)
                 .await
-                .unwrap_or_else(|_| Err(format!("Agent 协议请求超时：{method}")))
+                .unwrap_or_else(|_| Err(self.rpc_timeout_error(method)))
         } else {
             receive.await
         };
@@ -294,6 +294,13 @@ impl Process {
         #[cfg(test)]
         eprintln!("AGENT_RPC {method} {}ms", started.elapsed().as_millis());
         result
+    }
+    fn rpc_timeout_error(&self, method: &str) -> String {
+        if method == "initialize" {
+            format!("{} 启动后未响应，任务尚未开始执行。请在执行任务的电脑上打开「设置 → Agents」，重新检测或重新安装 CLI 后重试。", self.request.agent.name)
+        } else {
+            format!("Agent 协议请求超时：{method}")
+        }
     }
     pub async fn reply(&self, id: Value, result: Value) -> Result<(), String> {
         self.write(json!({"jsonrpc":"2.0","id":id,"result":result}))

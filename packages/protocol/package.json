@@ -10,6 +10,7 @@
     "base64-js": "^1.5.1"
   },
   "exports": {
+    "./reasoning-effort": "./reasoning-effort.ts",
     "./task-inbox": "./task-inbox.ts",
     "./task-center": "./task-center.ts",
     "./schedule-exclusions": "./schedule-exclusions.ts",

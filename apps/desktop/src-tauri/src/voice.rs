@@ -5,7 +5,9 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, Webview};
+#[cfg(target_os = "macos")]
+use tauri::{WebviewWindow, Window};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -22,12 +24,20 @@ pub struct Voice {
     active: Mutex<Option<Active>>,
     shortcut: Mutex<bool>,
 }
-fn main_only(window: &WebviewWindow) -> Result<(), String> {
-    if window.label() == "main" {
+fn caller_labels(view: &str, window: &str, expected: &str) -> Result<(), String> {
+    if view == expected && window == expected {
         Ok(())
     } else {
-        Err("语音录制仅由主窗口发起".into())
+        Err("语音操作来源无效".into())
     }
+}
+// Browser and plugin child views turn the main window into a multi-webview
+// window. Authenticate the invoking view, without requiring WebviewWindow.
+fn main_only(view: &Webview) -> Result<(), String> {
+    caller_labels(view.label(), view.window().label(), "main")
+}
+fn overlay_only(view: &Webview) -> Result<(), String> {
+    caller_labels(view.label(), view.window().label(), "voice")
 }
 fn publish(app: &AppHandle, id: &str, mut event: Value) {
     event["id"] = json!(id);
@@ -36,11 +46,11 @@ fn publish(app: &AppHandle, id: &str, mut event: Value) {
 #[tauri::command]
 pub async fn voice_start(
     app: AppHandle,
-    window: WebviewWindow,
+    view: Webview,
     id: String,
     language: String,
 ) -> Result<(), String> {
-    main_only(&window)?;
+    main_only(&view)?;
     if !["zh-CN", "en-US"].contains(&language.as_str()) || uuid::Uuid::parse_str(&id).is_err() {
         return Err("无效的语音请求".into());
     }
@@ -196,13 +206,8 @@ fn spawn_recognizer(app: &AppHandle, language: &str) -> Result<tokio::process::C
         .map_err(|e| format!("无法启动系统语音识别：{e}"))
 }
 #[tauri::command]
-pub fn voice_stop(
-    app: AppHandle,
-    window: WebviewWindow,
-    id: String,
-    cancel: bool,
-) -> Result<(), String> {
-    main_only(&window)?;
+pub fn voice_stop(app: AppHandle, view: Webview, id: String, cancel: bool) -> Result<(), String> {
+    main_only(&view)?;
     let state = app.state::<Voice>();
     let active = state.active.lock().map_err(|e| e.to_string())?;
     if let Some(active) = active.as_ref().filter(|active| active.id == id) {
@@ -211,10 +216,8 @@ pub fn voice_stop(
     Ok(())
 }
 #[tauri::command]
-pub fn voice_action(app: AppHandle, window: WebviewWindow, action: String) -> Result<(), String> {
-    if window.label() != "voice" {
-        return Err("语音操作来源无效".into());
-    }
+pub fn voice_action(app: AppHandle, view: Webview, action: String) -> Result<(), String> {
+    overlay_only(&view)?;
     if ![
         "sync",
         "stop",
@@ -235,8 +238,8 @@ pub fn voice_action(app: AppHandle, window: WebviewWindow, action: String) -> Re
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
-pub fn voice_shortcut(app: AppHandle, window: WebviewWindow, enabled: bool) -> Result<(), String> {
-    main_only(&window)?;
+pub fn voice_shortcut(app: AppHandle, view: Webview, enabled: bool) -> Result<(), String> {
+    main_only(&view)?;
     let state = app.state::<Voice>();
     let mut current = state.shortcut.lock().map_err(|e| e.to_string())?;
     if *current == enabled {
@@ -259,8 +262,8 @@ pub fn voice_shortcut(app: AppHandle, window: WebviewWindow, enabled: bool) -> R
     Ok(())
 }
 #[tauri::command]
-pub fn voice_overlay(app: AppHandle, window: WebviewWindow, visible: bool) -> Result<(), String> {
-    main_only(&window)?;
+pub fn voice_overlay(app: AppHandle, view: Webview, visible: bool) -> Result<(), String> {
+    main_only(&view)?;
     if !visible {
         if let Some(overlay) = app.get_webview_window("voice") {
             overlay.hide().map_err(|e| e.to_string())?;
@@ -291,7 +294,8 @@ pub fn voice_overlay(app: AppHandle, window: WebviewWindow, visible: bool) -> Re
         .map_err(|e| e.to_string())?
     };
     #[cfg(not(target_os = "macos"))]
-    if let Some(monitor) = window
+    if let Some(monitor) = view
+        .window()
         .current_monitor()
         .map_err(|e| e.to_string())?
         .or(app.primary_monitor().map_err(|e| e.to_string())?)
@@ -352,8 +356,8 @@ fn position_at_screen_top(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 #[tauri::command]
-pub fn voice_open_settings(window: WebviewWindow, section: Option<String>) -> Result<(), String> {
-    main_only(&window)?;
+pub fn voice_open_settings(view: Webview, section: Option<String>) -> Result<(), String> {
+    main_only(&view)?;
     let section = section.as_deref().unwrap_or("speech");
     if !["dictation", "microphone", "speech"].contains(&section) {
         return Err("无效的语音设置页面".into());
@@ -396,7 +400,7 @@ pub fn shutdown(app: &AppHandle) {
 }
 
 #[cfg(target_os = "macos")]
-fn safe_top(window: &WebviewWindow) -> f64 {
+fn safe_top(window: &Window) -> f64 {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSWindow;
     let Some(_) = MainThreadMarker::new() else {
@@ -412,10 +416,9 @@ fn safe_top(window: &WebviewWindow) -> f64 {
         .unwrap_or(0.)
 }
 #[tauri::command]
-pub fn voice_geometry(window: WebviewWindow, height: Option<f64>) -> Result<f64, String> {
-    if window.label() != "voice" {
-        return Err("语音窗口来源无效".into());
-    }
+pub fn voice_geometry(view: Webview, height: Option<f64>) -> Result<f64, String> {
+    overlay_only(&view)?;
+    let window = view.window();
     if let Some(height) = height {
         if !height.is_finite() || !(80. ..=520.).contains(&height) {
             return Err("无效的语音浮窗尺寸".into());
@@ -460,5 +463,37 @@ pub fn voice_geometry(window: WebviewWindow, height: Option<f64>) -> Result<f64,
     #[cfg(not(target_os = "macos"))]
     {
         Ok(0.)
+    }
+}
+
+#[cfg(test)]
+mod caller_tests {
+    use super::caller_labels;
+
+    #[test]
+    fn main_commands_require_both_the_main_view_and_its_window() {
+        assert!(caller_labels("main", "main", "main").is_ok());
+        for (view, window) in [
+            ("workspace-browser", "main"),
+            ("browser-tab", "main"),
+            ("plugin-surface", "main"),
+            ("voice", "voice"),
+            ("main", "other"),
+        ] {
+            assert!(caller_labels(view, window, "main").is_err());
+        }
+    }
+
+    #[test]
+    fn overlay_commands_require_both_the_voice_view_and_its_window() {
+        assert!(caller_labels("voice", "voice", "voice").is_ok());
+        for (view, window) in [
+            ("main", "main"),
+            ("voice", "main"),
+            ("browser-tab", "voice"),
+            ("plugin-surface", "main"),
+        ] {
+            assert!(caller_labels(view, window, "voice").is_err());
+        }
     }
 }

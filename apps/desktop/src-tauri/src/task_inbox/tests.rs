@@ -341,6 +341,103 @@ fn repeated_notifications_do_not_take_the_writer_and_concurrent_reservations_are
     assert_eq!(workers.into_iter().map(|worker| worker.join().unwrap()).filter(|reserved| *reserved).count(), 1);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn scheduler_writes_wait_without_stalling_the_runtime_or_overwriting_newer_edits() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use std::time::{Duration, Instant};
+    let (_dir, store) = store();
+    let first = submit(&store, ready_proposal("async-stale-error"), source()).unwrap();
+    let second = submit(&store, ready_proposal("async-current-error"), source()).unwrap();
+    let busy = Arc::new(AtomicBool::new(true));
+    let (ready, acquired) = tokio::sync::oneshot::channel();
+    let writer_store = store.clone();
+    let writer_id = first.id.clone();
+    let writer_busy = busy.clone();
+    let writer = std::thread::spawn(move || {
+        let db = writer_store.connection().unwrap();
+        let tx = write_transaction(&db).unwrap();
+        let mut item = get_on(&tx, &writer_id).unwrap();
+        item.revision += 1;
+        item.draft.note = "并发保存的新说明".into();
+        write_on(&tx, &item).unwrap();
+        ready.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(450));
+        tx.commit().unwrap();
+        writer_busy.store(false, Ordering::SeqCst);
+    });
+    acquired.await.unwrap();
+    let started = Instant::now();
+    let mut ticks_during_write = 0;
+    let mut read_during_write = false;
+    let writes = async {
+        tokio::join!(
+            automation::save_error(&store, &first.id, first.revision, "过期的执行错误"),
+            automation::save_error(&store, &second.id, second.revision, "保留执行错误")
+        )
+    };
+    tokio::pin!(writes);
+    let mut pulse = tokio::time::interval(Duration::from_millis(15));
+    let (a, b) = loop {
+        tokio::select! {
+            result = &mut writes => break result,
+            _ = pulse.tick() => {
+                if busy.load(Ordering::SeqCst) {
+                    ticks_during_write += 1;
+                    let reader = store.clone();
+                    let id = first.id.clone();
+                    let saved = tokio::task::spawn_blocking(move || get_on(&reader.connection()?, &id))
+                        .await.unwrap().unwrap();
+                    if busy.load(Ordering::SeqCst) {
+                        assert_eq!(saved.revision, first.revision);
+                        read_during_write = true;
+                    }
+                }
+            }
+        }
+    };
+    writer.join().unwrap();
+    a.unwrap();
+    b.unwrap();
+    assert!(
+        ticks_during_write >= 8,
+        "runtime stalled: {ticks_during_write} ticks"
+    );
+    assert!(
+        read_during_write,
+        "reader waited for the uncommitted writer"
+    );
+    let db = store.connection().unwrap();
+    let saved = get_on(&db, &first.id).unwrap();
+    assert_eq!(saved.revision, first.revision + 1);
+    assert_eq!(saved.draft.note, "并发保存的新说明");
+    assert!(saved.management.error.is_none());
+    let saved = get_on(&db, &second.id).unwrap();
+    assert_eq!(saved.revision, second.revision + 1);
+    assert_eq!(saved.management.error.as_deref(), Some("保留执行错误"));
+    assert_eq!(
+        db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
+    assert_eq!(
+        db.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    assert_eq!(
+        db.query_row("PRAGMA synchronous", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    println!(
+        "ASYNC_STORAGE_PROBE {}",
+        json!({"writerHoldMs":450,"elapsedMs":started.elapsed().as_secs_f64()*1000.0,"ticksDuringWrite":ticks_during_write,"readerDuringWrite":read_during_write,"staleWriteRejected":true,"integrity":"ok","journalMode":"wal","synchronous":"FULL"})
+    );
+}
+
 #[test]
 fn saving_clarification_and_confirming_readiness_are_distinct_atomic_actions() {
     let (_dir, store) = store();
@@ -1337,6 +1434,80 @@ fn restart_never_replays_an_unconfirmed_approval_delivery() {
     assert!(automation::manage_on(&store, &file, &action(&submit(&store, ready_proposal("other"), source()).unwrap(), "bad", "unknown")).is_err());
 }
 
+#[test]
+fn deferred_approvals_preserve_the_first_decision_and_roll_back_stale_requests() {
+    let (dir, store) = store();
+    let (_file, started) = started_fixture(&dir, &store, "deferred-answer");
+    let db = store.connection().unwrap();
+    let run = started.run_id.as_deref().unwrap();
+    db.execute("INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at) VALUES(?1,?2,'agent.run','fixture','running',1,1)", params![run, started.session_id]).unwrap();
+    for request in ["approve", "stale"] {
+        db.execute("INSERT INTO host_events(command_id,session_id,kind,data,at) VALUES(?1,?2,'agent.approval',?3,1)", params![run,started.session_id,json!({"id":request,"schedulerSuspended":true}).to_string()]).unwrap();
+    }
+    let decision = |allow| {
+        serde_json::from_value::<automation::Answer>(json!({
+            "allow":allow,"answer":"保留审批内容","screenCapture":true
+        }))
+        .unwrap()
+    };
+    assert!(automation::save_answer(&store, &started.id, run, "approve", decision(true)).unwrap());
+    assert!(automation::save_answer(&store, &started.id, run, "approve", decision(true)).unwrap());
+    assert!(
+        automation::save_answer(&store, &started.id, run, "approve", decision(false))
+            .unwrap_err()
+            .contains("已有处理决定")
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM task_automation_answers", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let saved = get_on(&db, &started.id).unwrap();
+    assert_eq!(
+        saved.management.resumed_approval.as_deref(),
+        Some("approve")
+    );
+    let raw: String = db
+        .query_row("SELECT document FROM task_automation_answers", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&raw).unwrap()["screenCapture"],
+        true
+    );
+
+    db.execute("INSERT INTO host_events(command_id,session_id,kind,data,at) VALUES(?1,?2,'agent.approval_resolved','{\"id\":\"stale\"}',2)", params![run,started.session_id]).unwrap();
+    assert!(
+        automation::save_answer(&store, &started.id, run, "stale", decision(true))
+            .unwrap_err()
+            .contains("已处理")
+    );
+    // Even a valid approval cannot be attached to a different task.
+    let other = submit(&store, ready_proposal("different-task"), source()).unwrap();
+    assert!(
+        automation::save_answer(&store, &other.id, run, "approve", decision(true))
+            .unwrap_err()
+            .contains("运行已更新")
+    );
+    assert_eq!(get_on(&db, &other.id).unwrap().revision, other.revision);
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM task_automation_answers", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    automation::recover_answers(&store).unwrap();
+    let saved = get_on(&db, &started.id).unwrap();
+    assert!(saved.management.resumed_approval.is_none());
+    assert_eq!(
+        db.query_row("SELECT state FROM task_automation_answers", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "interrupted"
+    );
+}
 
 #[test]
 fn selected_role_reaches_actual_executor_model_and_instructions() {

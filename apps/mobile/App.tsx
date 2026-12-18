@@ -10,7 +10,7 @@ import type { PermissionMode } from "@lumo/protocol/native-wire";
 import { ComposerSuggestions, useComposerCatalog } from "./ComposerSuggestions";
 import { composerToken } from "./composer-catalog";
 import { ModelOptions, useModelCatalog } from "./ModelOptions";
-import { reasoningEffortLabel } from "./model-catalog";
+import { reasoningEffortLabel, selectedReasoningModel } from "./model-catalog";
 import { ProjectGit } from "./ProjectGit";
 import type {
   RemoteAgentSelection,
@@ -3050,7 +3050,8 @@ function Mobile() {
                             ...(!background &&
                             canConfigureReasoning &&
                             agentId &&
-                            !selectedModel.startsWith("custom:")
+                            !!selectedReasoningModel(models, selectedModel)
+                              ?.supportedReasoningEfforts?.length
                               ? [
                                   {
                                     id: "effort",

@@ -83,6 +83,7 @@ let application = NSApplication.shared
 let source = CGEventSource(stateID: .hidSystemState)
 let down = CGEvent(keyboardEventSource: source, virtualKey: 49, keyDown: true)!
 down.flags = [.maskCommand, .maskShift]; down.post(tap: .cghidEventTap)
+usleep(100000)
 let up = CGEvent(keyboardEventSource: source, virtualKey: 49, keyDown: false)!
 up.flags = [.maskCommand, .maskShift]; up.post(tap: .cghidEventTap)
 `,
@@ -91,13 +92,27 @@ execFileSync("swiftc", [keySource, "-o", join(scratch, "key-press")], { timeout:
 const source = `
 import React from 'react';import{createRoot}from'react-dom/client';import{VoiceOverlay,VoiceHost,VoiceSettingsPanel}from'./components/VoiceInput';import{voice,initVoice,useVoice}from'./lib/voice';import{call}from'./lib/bridge';import{useHub}from'./lib/store';import{listen}from'@tauri-apps/api/event';import{getCurrentWindow}from'@tauri-apps/api/window';import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
 const post=(path,data)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(data)});const pause=ms=>new Promise(r=>setTimeout(r,ms));const check=(v,m)=>{if(!v)throw Error(m)};
-if(new URLSearchParams(location.search).has('voice')){document.documentElement.classList.add('voice-root');createRoot(document.getElementById('root')).render(<VoiceOverlay/>);void listen('voice-state',()=>{setTimeout(async()=>{const panel=document.querySelector('.voice-panel');if(panel){const box=panel.getBoundingClientRect();const {emitTo}=await import('@tauri-apps/api/event');await emitTo('main','voice-qa-rendered',{phase:panel.dataset.phase,background:getComputedStyle(document.body).backgroundColor,width:box.width,height:box.height,windowWidth:innerWidth,windowHeight:innerHeight,controls:panel.querySelectorAll('button').length,inputs:panel.querySelectorAll('textarea').length,output:!!panel.querySelector('.voice-activity')})}},150)})}
+if(new URLSearchParams(location.search).has('voice')){void listen('voice-qa-access',async()=>{const {emitTo}=await import('@tauri-apps/api/event');const denied=[];try{for(const [command,args] of [['voice_start',{id:crypto.randomUUID(),language:'zh-CN'}],['voice_stop',{id:'qa',cancel:true}],['voice_shortcut',{enabled:false}],['voice_overlay',{visible:false}],['voice_open_settings',{section:'invalid'}]]){let error='';try{await call(command,args)}catch(failure){error=String(failure)}if(!error.includes('语音操作来源无效'))throw Error(command+': '+error);denied.push(command)}await call('voice_geometry',{height:220});await emitTo('main','voice-qa-access-result',{passed:true,denied})}catch(error){await emitTo('main','voice-qa-access-result',{passed:false,error:String(error),denied})}});document.documentElement.classList.add('voice-root');createRoot(document.getElementById('root')).render(<VoiceOverlay/>);void listen('voice-state',()=>{setTimeout(async()=>{const panel=document.querySelector('.voice-panel');if(panel){const box=panel.getBoundingClientRect();const {emitTo}=await import('@tauri-apps/api/event');await emitTo('main','voice-qa-rendered',{phase:panel.dataset.phase,background:getComputedStyle(document.body).backgroundColor,width:box.width,height:box.height,windowWidth:innerWidth,windowHeight:innerHeight,controls:panel.querySelectorAll('button').length,inputs:panel.querySelectorAll('textarea').length,output:!!panel.querySelector('.voice-activity')})}},150)})}
 else{useHub.setState({ready:true,workspaces:[{id:'qa',name:'QA',path:'/qa'}],sessions:[{id:'chat',name:'原生语音验收',workspaceId:'qa',messages:[],agentId:'codex',status:'idle',mode:'single',nativeIds:{},roleIds:[],created:1}],activeSession:'chat',activeWorkspace:'qa'});createRoot(document.getElementById('root')).render(<main style={{padding:40}}><h1>语音输入 · 原生窗口验收</h1><p>合成转写，仅验证窗口与原生进程生命周期，不代表真实语音识别通过。</p><VoiceSettingsPanel/><VoiceHost/></main>);
-(async()=>{const checks=[];try{await initVoice();await call('voice_shortcut',{enabled:true});await call('voice_shortcut',{enabled:false});await call('voice_shortcut',{enabled:true});checks.push('real OS global shortcut register/unregister/register');
+(async()=>{const checks=[];try{
+// Reproduce the production layout before invoking any voice command. A hidden
+// browser child still changes Tauri's WebviewWindow classification.
+await call('browser_open',{url:${JSON.stringify(endpoint)},bounds:{x:0,y:0,width:100,height:100},tabId:'voice-qa',visible:false});
+checks.push('real browser child added to main window before voice initialization');
+await initVoice();await call('voice_shortcut',{enabled:true});await call('voice_shortcut',{enabled:false});await call('voice_shortcut',{enabled:true});checks.push('real OS global shortcut register/unregister/register');
 let autoStarted=false;const stateOff=useVoice.subscribe(({state})=>{if(state.background&&state.phase==='starting')autoStarted=true});let shortcutEvent=false;const shortcutOff=await listen('voice-action',event=>{if(event.payload==='toggle')shortcutEvent=true});await getCurrentWindow().hide();await post('/key-press',{});await pause(1500);if(shortcutEvent){check(autoStarted,'shortcut automatically requested microphone');checks.push('OS shortcut opens overlay and automatically starts microphone while main is hidden');await voice.cancel()}shortcutOff();await voice.cancel();autoStarted=false;const{emitTo:qaEmit}=await import('@tauri-apps/api/event');await qaEmit('main','voice-action','toggle');await pause(500);check(autoStarted,'event transport auto-starts recording');checks.push('native shortcut action transport automatically requests microphone');await voice.cancel();stateOff();await call('focus_main');
 let denied=false;try{await call('voice_start',{id:'invalid',language:'zh-CN'})}catch{denied=true}check(denied,'invalid recording rejected');checks.push('native start validates id');
+let validation='';try{await call('voice_open_settings',{section:'invalid'})}catch(error){validation=String(error)}check(validation.includes('无效的语音设置页面'),'settings reaches its validation in multi-webview main');checks.push('system settings command accepts multi-webview main and validates section');
+validation='';try{await call('voice_geometry',{})}catch(error){validation=String(error)}check(validation.includes('语音操作来源无效'),'main cannot resize overlay');checks.push('main view cannot impersonate overlay geometry');
 denied=false;try{await call('voice_action',{action:'send'})}catch{denied=true}check(denied,'main cannot impersonate overlay action');checks.push('overlay actions validate source window');
 for(let i=0;i<4;i++){const id=crypto.randomUUID();await call('voice_start',{id,language:'zh-CN'});await call('voice_stop',{id,cancel:true});await pause(150)}checks.push('four real native helper launch/cancel cycles');
+const nativeEvents=[];const nativeId=crypto.randomUUID();const nativeOff=await listen('voice-event',event=>{if(event.payload.id===nativeId)nativeEvents.push(event.payload)});
+await call('voice_start',{id:nativeId,language:'zh-CN'});
+for(let tick=0;tick<120&&!nativeEvents.some(event=>['ready','error'].includes(event.kind));tick++)await pause(100);
+await pause(1200);await call('voice_stop',{id:nativeId,cancel:true});nativeOff();
+check(nativeEvents.some(event=>event.kind==='ready'),'real microphone ready: '+JSON.stringify(nativeEvents.filter(event=>event.kind==='error')));
+check(nativeEvents.filter(event=>event.kind==='level').length>5,'real microphone audio levels after browser child creation');checks.push('real microphone ready and audio levels in multi-webview main');
+await call('browser_close',{tabId:'voice-qa'});await call('voice_shortcut',{enabled:false});await call('voice_shortcut',{enabled:true});checks.push('voice commands still work after browser child closes');
 let rendered;const renderedOff=await listen('voice-qa-rendered',event=>rendered=event.payload);await call('voice_overlay',{visible:true});await pause(1500);
 // A synthetic state in the genuine separate always-on-top Tauri window.
 voice.state={phase:'review',id:crypto.randomUUID(),text:'原生窗口验收 · 合成转写。结束录音后可编辑，再发送到原始会话。',level:0,startedAt:Date.now(),background:true,target:{sessionId:'chat',workspaceId:'qa',name:'原生语音验收'}};
@@ -105,9 +120,10 @@ await call('voice_overlay',{visible:true});
 const{emitTo}=await import('@tauri-apps/api/event');await emitTo('voice','voice-state',voice.state);
 let sync=false;const off=await listen('voice-action',event=>{if(event.payload==='sync')sync=true});
 await pause(900);await post('/progress',{stage:'native-overlay-visible'});await pause(1300);
-const overlay=await import('@tauri-apps/api/webviewWindow').then(m=>m.WebviewWindow.getByLabel('voice'));check(overlay,'voice window exists');check(rendered?.phase==='review','overlay rendered review');check(rendered.controls===2&&rendered.inputs===1,'single input with mic and send');check(rendered.background==='rgba(0, 0, 0, 0)','overlay body transparent');check(rendered.height<=rendered.windowHeight&&rendered.width<=rendered.windowWidth,'overlay fits native window');checks.push('production panel rendered in transparent native WebView');checks.push('separate transparent overlay shown');await emitTo('voice','voice-output',{target:voice.state.target,status:'Agent 正在处理',text:'已读取相关文件，正在检查输入流程。\\n修复完成后会在这里继续显示结果。',pending:true});await pause(600);await emitTo('voice','voice-state',voice.state);await pause(300);check(rendered.output,'Agent output visible in the native overlay');check(rendered.height<=rendered.windowHeight,'native window resizes for output');await post('/progress',{stage:'native-output-visible'});checks.push('native overlay displays Agent output and resizes to fit it');renderedOff();
+const overlay=await import('@tauri-apps/api/webviewWindow').then(m=>m.WebviewWindow.getByLabel('voice'));check(overlay,'voice window exists');check(rendered?.phase==='review','overlay rendered review');check(rendered.controls===2&&rendered.inputs===1,'single input with mic and send');check(rendered.background==='rgba(0, 0, 0, 0)','overlay body transparent');check(rendered.height<=rendered.windowHeight&&rendered.width<=rendered.windowWidth,'overlay fits native window');checks.push('production panel rendered in transparent native WebView');checks.push('separate transparent overlay shown');await emitTo('voice','voice-output',{target:voice.state.target,status:'Agent 正在处理',text:'已读取相关文件，正在检查输入流程。\\n修复完成后会在这里继续显示结果。',pending:true});await pause(600);await emitTo('voice','voice-state',voice.state);await pause(300);check(rendered.output,'Agent output visible in the native overlay');check(rendered.height<=rendered.windowHeight,'native window resizes for output');await post('/progress',{stage:'native-output-visible'});checks.push('native overlay displays Agent output and resizes to fit it');
+let accessReport;const accessOff=await listen('voice-qa-access-result',event=>accessReport=event.payload);await emitTo('voice','voice-qa-access',{});for(let tick=0;tick<50&&!accessReport;tick++)await pause(100);accessOff();check(accessReport?.passed,JSON.stringify(accessReport)||'overlay access checks timed out');checks.push('overlay source restrictions and valid geometry command verified through native IPC');renderedOff();
 await call('voice_overlay',{visible:false});checks.push('overlay hides after cancel');
-await call('voice_shortcut',{enabled:false});off();await post('/result',{checks,passed:true,syntheticTranscript:true,realMicrophoneTranscriptionVerified:false,systemShortcutEventVerified:shortcutEvent,physicalKeyPressVerified:false});
+await call('voice_shortcut',{enabled:false});off();await post('/result',{checks,passed:true,syntheticTranscript:true,realMicrophoneTranscriptionVerified:false,realMicrophoneReadyVerified:true,audioLevelEvents:nativeEvents.filter(event=>event.kind==='level').length,systemShortcutEventVerified:shortcutEvent,physicalKeyPressVerified:false});
 }catch(error){await post('/result',{passed:false,checks,error:String(error)})}})()}
 `;
 await build({
@@ -158,7 +174,11 @@ await new Promise((r, j) => {
       "--config",
       config,
     ],
-    { cwd: resolve("apps/desktop"), stdio: "inherit" },
+    {
+      cwd: resolve("apps/desktop"),
+      stdio: "inherit",
+      env: { ...process.env, CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0" },
+    },
   );
   p.on("exit", (c) => (c === 0 ? r() : j(Error("native build failed " + c))));
 });
@@ -182,7 +202,7 @@ try {
   const report = await Promise.race([
     result,
     new Promise(
-      (_, reject) => (timeout = setTimeout(() => reject(Error("native QA timed out")), 45000)),
+      (_, reject) => (timeout = setTimeout(() => reject(Error("native QA timed out")), 75000)),
     ),
   ]);
   clearTimeout(timeout);

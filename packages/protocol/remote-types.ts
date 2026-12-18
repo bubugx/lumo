@@ -36,6 +36,7 @@ export type MobileAttachment = {
   mime: string;
 };
 export type RemoteModelOptions = {
+  reasoningEfforts?: import("./reasoning-effort").ReasoningEffort[];
   native: {
     id: string;
     name: string;

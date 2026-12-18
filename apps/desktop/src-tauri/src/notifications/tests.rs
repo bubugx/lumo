@@ -28,6 +28,53 @@ fn notice() -> Notice {
         text: "测试正文".into(),
     }
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn slow_receipt_reads_leave_the_runtime_responsive_and_never_repeat_delivery() {
+    use std::{ffi::CString, io::Write, os::unix::ffi::OsStrExt, time::Duration};
+    let service = fixture();
+    let path = service.receipt_path("slow-receipt", "system");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // A pipe holds the filesystem read open without relying on disk speed.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let writer = std::thread::spawn(move || {
+        let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        std::thread::sleep(Duration::from_millis(250));
+        let receipt = Delivery {
+            channel_id: "system".into(),
+            name: "系统通知".into(),
+            status: "sent".into(),
+            detail: None,
+            at: 1,
+        };
+        file.write_all(&serde_json::to_vec(&receipt).unwrap())
+            .unwrap();
+    });
+    let n = notice();
+    let delivery = service.deliver_one("slow-receipt", "system", &n, |_| panic!("must not resend"));
+    tokio::pin!(delivery);
+    let mut pulse = tokio::time::interval(Duration::from_millis(15));
+    let mut ticks = 0;
+    let saved = loop {
+        tokio::select! {
+            result = &mut delivery => break result.unwrap(),
+            _ = pulse.tick() => ticks += 1,
+        }
+    };
+    writer.join().unwrap();
+    assert_eq!(saved.status, "sent");
+    assert!(
+        ticks >= 5,
+        "receipt read stalled the runtime: {ticks} ticks"
+    );
+    std::fs::remove_dir_all(service.root.clone()).unwrap();
+    println!(
+        "ASYNC_RECEIPT_PROBE {}",
+        json!({"readHeldMs":250,"ticksDuringRead":ticks,"deliveryReplayed":false})
+    );
+}
 #[tokio::test]
 async fn credentials_are_redacted_preserved_replaced_and_cleared() {
     let service = fixture();

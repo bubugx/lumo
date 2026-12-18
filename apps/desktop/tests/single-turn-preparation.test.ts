@@ -329,6 +329,15 @@ afterEach(() => {
   bridge.call.mockReset();
 });
 describe("versioned native / renderer single-turn preparation parity", () => {
+  it("passes custom provider reasoning depth into the execution request", async () => {
+    const input = seeds()[0].input as any;
+    input.profileId = "model";
+    input.session.profileId = "model";
+    input.session.reasoningEffort = "high";
+    const plan = await legacy(input);
+    expect(plan.request.profile.id).toBe("model");
+    expect(plan.request.reasoningEffort).toBe("high");
+  });
   it.each([
     ["Review padding rules", false],
     ["请解释这条 CSS 规则中的 !important", false],

@@ -1515,7 +1515,7 @@ test("failed ACP model discovery offers a working default and a retry", async ()
   expect(catalog.error).not.toContain("选择自定义模型");
 });
 
-test("mobile reasoning applies to the advertised CLI default model and rejects custom profiles", async () => {
+test("mobile reasoning applies to the CLI default and custom profiles in new and existing sessions", async () => {
   mock.call.mockImplementation(async (command) =>
     command === "discover_agent_models"
       ? [
@@ -1533,10 +1533,78 @@ test("mobile reasoning applies to the advertised CLI default model and rejects c
   expect(session?.reasoningEffort).toBe("high");
   expect(session?.nativeModel).toBeUndefined();
   useHub.setState({ profiles: [{ id: "custom", name: "自定义模型" }] as any });
-  await expect(
-    request("set_session_agent", {
-      sessionId: id,
+  const calls = mock.call.mock.calls.length;
+  await request("set_session_agent", {
+    sessionId: id,
+    agentId: "codex",
+    profileId: "custom",
+    reasoningEffort: "high",
+  });
+  expect(useHub.getState().sessions.find((item) => item.id === id)).toMatchObject({
+    profileId: "custom",
+    nativeModel: undefined,
+    reasoningEffort: "high",
+  });
+  const created = await request("new_session", {
+    agentId: "codex",
+    profileId: "custom",
+    reasoningEffort: "xhigh",
+  });
+  expect(useHub.getState().sessions.find((item) => item.id === created.id)).toMatchObject({
+    profileId: "custom",
+    reasoningEffort: "xhigh",
+  });
+  expect(mock.call.mock.calls.slice(calls).some(([name]) => name === "discover_agent_models")).toBe(
+    false,
+  );
+  await request("set_session_agent", {
+    sessionId: id,
+    agentId: "codex",
+    profileId: "custom",
+    reasoningEffort: "",
+  });
+  expect(
+    useHub.getState().sessions.find((item) => item.id === id)?.reasoningEffort,
+  ).toBeUndefined();
+});
+
+test.each([{ models: [] }, { models: [{ id: "other", name: "Other" }] }])(
+  "mobile uses Agent reasoning capabilities when the selected model has no metadata: %j",
+  async ({ models }) => {
+    mock.call.mockImplementation(async (command) =>
+      command === "discover_agent_models" ? models : null,
+    );
+    const { id } = await request("new_session", {
       agentId: "codex",
+      nativeModel: "unlisted-model",
+      reasoningEffort: "high",
+    });
+    expect(useHub.getState().sessions.find((item) => item.id === id)?.reasoningEffort).toBe("high");
+  },
+);
+
+test("Agent reasoning metadata survives failed model discovery and remains usable", async () => {
+  mock.call.mockRejectedValue(new Error("offline"));
+  const catalog = await request("agent_models", { agentId: "codex" });
+  expect(catalog.native).toEqual([]);
+  expect(catalog.reasoningEfforts.map((item: any) => item.reasoningEffort)).toEqual([
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+  ]);
+  const { id } = await request("new_session", { agentId: "codex", reasoningEffort: "medium" });
+  expect(useHub.getState().sessions.find((item) => item.id === id)?.reasoningEffort).toBe("medium");
+});
+
+test("unsupported Agents still reject reasoning settings with custom models", async () => {
+  useHub.setState({
+    profiles: [{ id: "custom", name: "自定义模型" }] as any,
+    detections: [{ id: "claude", installed: true }] as any,
+  });
+  await expect(
+    request("new_session", {
+      agentId: "claude",
       profileId: "custom",
       reasoningEffort: "high",
     }),

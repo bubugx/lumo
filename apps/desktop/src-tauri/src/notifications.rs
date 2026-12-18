@@ -10,12 +10,12 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Weak},
 };
 use tauri::{AppHandle, State};
 use tauri_plugin_notification::NotificationExt;
-use tokio::sync::{watch, Mutex};
+use tokio::sync::{watch, Mutex, OwnedMutexGuard};
 
 const SECRET_FIELDS: &[&str] = &[
     "webhookUrl",
@@ -99,7 +99,10 @@ impl Notifications {
         }
     }
     fn read(&self) -> Result<Vec<Channel>, String> {
-        crate::credentials::read(&self.root, STORE)?
+        Self::read_at(&self.root)
+    }
+    fn read_at(root: &Path) -> Result<Vec<Channel>, String> {
+        crate::credentials::read(root, STORE)?
             .map(|value| {
                 serde_json::from_str(&value).map_err(|_| "通知配置损坏，请检查本地凭据".into())
             })
@@ -247,11 +250,19 @@ impl Notifications {
                 lease
             }
         };
-        let _lock = lease.lock().await;
-        if path.exists() {
-            let mut receipt: Delivery =
-                serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?)
-                    .map_err(|_| "通知回执损坏，未自动重发")?;
+        let lease = Arc::new(lease.lock_owned().await);
+        let reading_path = path.clone();
+        let previous =
+            tauri::async_runtime::spawn_blocking(move || match std::fs::read(reading_path) {
+                Ok(raw) => serde_json::from_slice::<Delivery>(&raw)
+                    .map(Some)
+                    .map_err(|_| "通知回执损坏，未自动重发".to_string()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error.to_string()),
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+        if let Some(mut receipt) = previous {
             if receipt.status == "sending" {
                 receipt.status = "unknown".into();
                 receipt.detail = Some("上次发送被中断，结果未知；请核对接收端，未自动重发".into());
@@ -261,7 +272,12 @@ impl Notifications {
         let channel = if id == "system" {
             None
         } else {
-            self.read()?.into_iter().find(|c| c.id == id)
+            let root = self.root.clone();
+            tauri::async_runtime::spawn_blocking(move || Self::read_at(&root))
+                .await
+                .map_err(|e| e.to_string())??
+                .into_iter()
+                .find(|c| c.id == id)
         };
         let mut receipt = Delivery {
             channel_id: id.into(),
@@ -277,7 +293,7 @@ impl Notifications {
             detail: None,
             at: now(),
         };
-        crate::storage::save(&path, &json!(receipt))?;
+        save_receipt(&path, &receipt, lease.clone()).await?;
         let result = if id == "system" {
             system(notice)
         } else if let Some(channel) = channel {
@@ -292,9 +308,23 @@ impl Notifications {
         receipt.status = if result.is_ok() { "sent" } else { "error" }.into();
         receipt.detail = result.err();
         receipt.at = now();
-        crate::storage::save(&path, &json!(receipt))?;
+        save_receipt(&path, &receipt, lease).await?;
         Ok(receipt)
     }
+}
+async fn save_receipt(
+    path: &Path,
+    receipt: &Delivery,
+    lease: Arc<OwnedMutexGuard<()>>,
+) -> Result<(), String> {
+    let (path, receipt) = (path.to_path_buf(), receipt.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        // A cancelled caller must not let a retry overtake an unfinished disk write.
+        let _lease = lease;
+        crate::storage::save(&path, &json!(receipt))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 fn now() -> u64 {
     std::time::SystemTime::now()
