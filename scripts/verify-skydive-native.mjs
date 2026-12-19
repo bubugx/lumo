@@ -1,7 +1,7 @@
 // Runs a real AppKit target and a real Lumo host + MCP gateway, using no model API.
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, writeFile, readFile, copyFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, copyFile, rm, rmdir } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import { resolve, join } from "node:path";
 import assert from "node:assert/strict";
@@ -25,6 +25,7 @@ const temp = replay?.temp || (await mkdtemp(join(tmpdir(), "lumo-skydive-")));
 const identifier = replay?.identifier || "studio.lumo.qa.skydive-" + Date.now();
 const fixtureBundle = identifier + ".fixture";
 const otherBundle = identifier + ".other";
+const launchBundle = identifier + ".launch";
 const state = join(homedir(), ".lumo/instances", identifier);
 const proof = join(temp, "fixture-proof.json");
 await writeFile(
@@ -33,6 +34,7 @@ await writeFile(
     onlySnapshots:
       process.argv.includes("--snapshots-only") || process.argv.includes("--screenshots-only"),
     onlyScreenshots: process.argv.includes("--screenshots-only"),
+    performanceOnly: process.argv.includes("--performance-only"),
     secureScreenshots: process.argv.includes("--secure-screenshots"),
     backgroundSettings: process.argv.includes("--background-settings"),
     pixelRounds,
@@ -172,8 +174,29 @@ await run("swiftc", [
   join(fixtureApp, "Contents/MacOS/fixture"),
 ]);
 const backgroundMonitor = join(temp, "background-monitor");
-if (process.argv.includes("--background-settings"))
+const launchApp = join(homedir(), "Applications", `${identifier}.launch.app`);
+let launchParent;
+if (process.argv.includes("--background-settings")) {
   await run("swiftc", [join(fixtureRoot, "BackgroundMonitor.swift"), "-o", backgroundMonitor]);
+  launchParent = await mkdir(join(homedir(), "Applications"), { recursive: true });
+  await mkdir(join(launchApp, "Contents/MacOS"), { recursive: true });
+  await copyFile(
+    join(fixtureApp, "Contents/MacOS/fixture"),
+    join(launchApp, "Contents/MacOS/fixture"),
+  );
+  const plist = await readFile(join(fixtureApp, "Contents/Info.plist"), "utf8");
+  await writeFile(
+    join(launchApp, "Contents/Info.plist"),
+    plist
+      .replace(fixtureBundle, launchBundle)
+      .replace("</dict>", "<key>CFBundleVersion</key><string>1</string></dict>"),
+  );
+  await run("/usr/bin/codesign", ["--force", "--sign", "-", launchApp]);
+  await run(
+    "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+    ["-f", launchApp],
+  );
+}
 const dist = join(temp, "dist");
 await mkdir(dist, { recursive: true });
 await writeFile(
@@ -199,7 +222,66 @@ const agent = {
     SKYDIVE_QA_ACTIVATION_ROUNDS: process.env.SKYDIVE_QA_ACTIVATION_ROUNDS || "12",
   },
 };
-const source = `(async()=>{const invoke=window.__TAURI_INTERNALS__.invoke;try{const plugin=await invoke('install_plugin',{directory:${JSON.stringify(resolve("plugins/skydive"))}});plugin.enabled=true;const plugins=[plugin];${process.env.SKYDIVE_QA_WITH_TOOLS_PLUGIN ? `const other=await invoke('install_plugin',{directory:${JSON.stringify(resolve("plugins/figma"))}});other.enabled=true;plugins.push(other);` : ""}const snapshot={version:1,resources:[],plugins,workspaces:[{id:'qa',name:'Skydive QA',path:${JSON.stringify(temp)}}],sessions:[{id:'qa',name:'Skydive QA',workspaceId:'qa',agentId:'codex',messages:[],status:'idle',permissionMode:'full',created:Date.now()}],agents:[${JSON.stringify(agent)}],roles:[],profiles:[]};snapshot.sessions.push({...snapshot.sessions[0],id:'rival',name:'Skydive rival'});await invoke('save_state',{snapshot});await invoke('run_agent',{request:{runId:'skydive-native-qa',sessionId:'qa',cwd:${JSON.stringify(temp)},prompt:'验证 Skydive 插件与 Computer Use 对照',agent:${JSON.stringify(agent)},permissionMode:'full'}});document.querySelector('#status').textContent='正在通过真实 MCP 执行对照测试…';setInterval(async()=>{const action=await(await fetch(${JSON.stringify(endpoint + "/host-action")})).json();if(action.capture){document.querySelector('input[type=password]').style.display=action.capture.password?'':'none';document.querySelector('#capture-public').focus();await new Promise(requestAnimationFrame);await fetch(${JSON.stringify(endpoint + "/host-capture-ready")},{method:'POST',body:JSON.stringify({ready:document.activeElement.id==='capture-public'})});}if(action.rival){const agent=${JSON.stringify(agent)};agent.env={...agent.env,SKYDIVE_QA_RIVAL:'1'};await invoke('run_agent',{request:{runId:'skydive-rival-qa',sessionId:'rival',cwd:${JSON.stringify(temp)},prompt:'验证电脑输入互斥',agent,permissionMode:'full'}})}},100);}catch(error){await fetch(${JSON.stringify(endpoint + "/result")},{method:'POST',body:JSON.stringify({passed:false,error:String(error.stack||error)})})}})();`;
+const workspace = join(temp, "primary-workspace");
+const rivalWorkspace = join(temp, "rival-workspace");
+await Promise.all([
+  mkdir(workspace, { recursive: true }),
+  mkdir(rivalWorkspace, { recursive: true }),
+]);
+const source = `(async () => {
+  const invoke = window.__TAURI_INTERNALS__.invoke;
+  const endpoint = ${JSON.stringify(endpoint)};
+  const workspace = ${JSON.stringify(workspace)};
+  const rivalWorkspace = ${JSON.stringify(rivalWorkspace)};
+  const agent = ${JSON.stringify(agent)};
+  const post = (route, value) => fetch(endpoint + route, { method: 'POST', body: JSON.stringify(value) });
+  const failure = (error) => ({ passed: false, error: String(error.stack || error) });
+  try {
+    const plugin = await invoke('install_plugin', { directory: ${JSON.stringify(resolve("plugins/skydive"))} });
+    plugin.enabled = true;
+    const plugins = [plugin];
+    ${
+      process.env.SKYDIVE_QA_WITH_TOOLS_PLUGIN
+        ? `
+    const other = await invoke('install_plugin', { directory: ${JSON.stringify(resolve("plugins/figma"))} });
+    other.enabled = true;
+    plugins.push(other);`
+        : ""
+    }
+    const session = { id: 'qa', name: 'Skydive QA', workspaceId: 'qa', agentId: 'codex', messages: [],
+      status: 'idle', permissionMode: 'full', created: Date.now() };
+    const snapshot = { version: 1, resources: [], plugins, workspaces: [
+      { id: 'qa', name: 'Skydive QA', path: workspace },
+      { id: 'rival', name: 'Skydive rival', path: rivalWorkspace },
+    ], sessions: [session, { ...session, id: 'rival', name: 'Skydive rival', workspaceId: 'rival' }],
+      agents: [agent], roles: [], profiles: [] };
+    await invoke('save_state', { snapshot });
+    await invoke('run_agent', { request: { runId: 'skydive-native-qa', sessionId: 'qa', cwd: workspace,
+      prompt: '验证 Skydive 插件与 Computer Use 对照', agent, permissionMode: 'full' } });
+    document.querySelector('#status').textContent = '正在通过真实 MCP 执行对照测试…';
+    setInterval(async () => {
+      const action = await (await fetch(endpoint + '/host-action')).json();
+      if (action.capture) {
+        document.querySelector('input[type=password]').style.display = action.capture.password ? '' : 'none';
+        document.querySelector('#capture-public').focus();
+        await new Promise(requestAnimationFrame);
+        await post('/host-capture-ready', { ready: document.activeElement.id === 'capture-public' });
+      }
+      if (action.rival) {
+        // The host reserves each project's working directory independently of desktop input ownership.
+        const rivalAgent = { ...agent, env: { ...agent.env, SKYDIVE_QA_RIVAL: '1' } };
+        try {
+          await invoke('run_agent', { request: { runId: 'skydive-rival-qa', sessionId: 'rival', cwd: rivalWorkspace,
+            prompt: '验证电脑输入互斥', agent: rivalAgent, permissionMode: 'full' } });
+        } catch (error) {
+          await post('/rival-result', failure(error));
+        }
+      }
+    }, 100);
+  } catch (error) {
+    await post('/result', failure(error));
+  }
+})();`;
 await build({
   stdin: { contents: source, resolveDir: process.cwd(), loader: "js" },
   bundle: true,
@@ -317,6 +399,7 @@ try {
     process.env.SKYDIVE_QA_CHROME &&
     !process.argv.includes("--snapshots-only") &&
     !process.argv.includes("--screenshots-only") &&
+    !process.argv.includes("--performance-only") &&
     !process.argv.includes("--background-settings") &&
     !process.argv.includes("--capture-scope-only")
   ) {
@@ -397,6 +480,17 @@ try {
   native?.kill();
   fixture?.kill();
   distractor?.kill();
+  if (process.argv.includes("--background-settings")) {
+    const executable = join(launchApp, "Contents/MacOS/fixture");
+    const pattern = "^" + executable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$";
+    await run("/usr/bin/pkill", ["-f", pattern]).catch(() => {});
+    await run(
+      "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+      ["-u", launchApp],
+    ).catch(() => {});
+    await rm(launchApp, { recursive: true, force: true });
+    if (launchParent) await rmdir(launchParent).catch(() => {});
+  }
   server.close();
   await rm(state, { recursive: true, force: true });
 }

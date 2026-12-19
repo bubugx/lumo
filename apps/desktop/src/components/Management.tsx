@@ -1,3 +1,4 @@
+import { A2aAgents } from "./A2aAgents";
 import { LumoSettingsPanel } from "./LumoSettings";
 import { saveRole } from "../lib/role-persistence";
 import { VoiceSettingsPanel } from "./VoiceInput";
@@ -316,24 +317,81 @@ function General() {
   );
 }
 function Agents() {
-  const [accounts, setAccounts] = useState<Agent | null>(null);
+  const [tab, setTab] = useState<"local" | "a2a">("local");
   const [installing, setInstalling] = useState(false);
-  const [query, setQuery] = useState("");
-  const s = useHub(),
-    [editing, setEditing] = useState<Agent | null>(null);
-  const installed = s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed));
+  const hub = useHub();
   return (
     <>
       <Heading title="Agents">
-        <UiButton className="secondary" onClick={() => setInstalling(true)}>
-          <Download size={14} />
-          安装管理
-        </UiButton>
-        <UiButton className="secondary" loading={s.detecting} onClick={() => void s.detect()}>
-          <RefreshCw size={14} />
-          重新检测
-        </UiButton>
+        {tab === "local" && (
+          <>
+            <UiButton className="secondary" onClick={() => setInstalling(true)}>
+              <Download size={14} />
+              安装管理
+            </UiButton>
+            <UiButton
+              className="secondary"
+              loading={hub.detecting}
+              onClick={() => void hub.detect()}
+            >
+              <RefreshCw size={14} />
+              重新检测
+            </UiButton>
+          </>
+        )}
       </Heading>
+      <div className="import-tabs agent-management-tabs" role="tablist" aria-label="Agent 类型">
+        {(
+          [
+            ["local", "本地 Agent"],
+            ["a2a", "A2A Agent"],
+          ] as const
+        ).map(([id, label]) => (
+          <UiButton
+            key={id}
+            id={`agents-tab-${id}`}
+            role="tab"
+            aria-selected={tab === id}
+            tabIndex={tab === id ? 0 : -1}
+            aria-controls="agents-tab-panel"
+            onClick={() => setTab(id)}
+            onKeyDown={(event) => {
+              if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+              event.preventDefault();
+              const next =
+                event.key === "Home"
+                  ? "local"
+                  : event.key === "End"
+                    ? "a2a"
+                    : id === "local"
+                      ? "a2a"
+                      : "local";
+              setTab(next);
+              document.getElementById(`agents-tab-${next}`)?.focus();
+            }}
+          >
+            {label}
+          </UiButton>
+        ))}
+      </div>
+      <div id="agents-tab-panel" role="tabpanel" aria-labelledby={`agents-tab-${tab}`}>
+        {tab === "local" ? <LocalAgents /> : <A2aAgents />}
+      </div>
+      {installing && <CliManager onClose={() => setInstalling(false)} />}
+    </>
+  );
+}
+
+function LocalAgents() {
+  const [accounts, setAccounts] = useState<Agent | null>(null);
+  const [query, setQuery] = useState("");
+  const s = useHub(),
+    [editing, setEditing] = useState<Agent | null>(null);
+  const installed = s.agents.filter(
+    (a) => a.protocol !== "a2a" && s.detections.some((d) => d.id === a.id && d.installed),
+  );
+  return (
+    <>
       <ManagementSearch value={query} onChange={setQuery} label="搜索 Agent" />
       <div className="settings-list">
         {installed
@@ -410,14 +468,18 @@ function Agents() {
       </UiButton>
       <details className="supported-list">
         <summary>支持的 Agent CLI</summary>
-        <p>{s.agents.map((a) => a.name).join(" · ")}</p>
+        <p>
+          {s.agents
+            .filter((a) => a.protocol !== "a2a")
+            .map((a) => a.name)
+            .join(" · ")}
+        </p>
         <p>
           Codex app-server、Claude stream-json、ZCode Protocol v1，以及支持 ACP 的 CLI。Pi
           通过独立安装的 pi-acp 入口连接。不同版本的 ACP 启动参数可在配置中调整。
         </p>
       </details>
       {editing && <AgentForm agent={editing} onClose={() => setEditing(null)} />}
-      {installing && <CliManager onClose={() => setInstalling(false)} />}
       {accounts && <ProviderAccounts agent={accounts} onClose={() => setAccounts(null)} />}
     </>
   );

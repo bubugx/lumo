@@ -64,7 +64,7 @@ pub(super) fn select(
         .as_array()
         .into_iter()
         .flatten()
-        .any(|a| a["id"] == draft.agent_id && a["command"].as_str().is_some_and(|c| !c.is_empty()))
+        .any(|a| a["id"] == draft.agent_id && crate::a2a::configured(a))
     {
         return Err("执行 Agent 未配置或已移除".into());
     }

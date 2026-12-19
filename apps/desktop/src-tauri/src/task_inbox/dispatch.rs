@@ -131,7 +131,7 @@ pub(super) fn start_with_mode(
         .flatten()
         .find(|v| v["id"] == draft.agent_id)
         .ok_or("执行器配置已移除，请重新选择")?;
-    if agent["command"].as_str().is_none_or(str::is_empty) {
+    if !crate::a2a::configured(agent) {
         return Err("执行器命令不可用".into());
     }
     if !draft.profile_id.is_empty()
@@ -375,7 +375,7 @@ fn continue_turn(
         .as_array()
         .into_iter()
         .flatten()
-        .find(|a| a["id"] == draft.agent_id && a["command"].as_str().is_some_and(|s| !s.is_empty()))
+        .find(|a| a["id"] == draft.agent_id && crate::a2a::configured(a))
         .ok_or("执行器不可用")?;
     let _ = agent;
     if !draft.profile_id.is_empty()

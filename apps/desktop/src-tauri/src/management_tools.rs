@@ -5,6 +5,42 @@ use tauri::{AppHandle, Manager};
 fn spec(name: &str, description: &str, properties: Value, required: &[&str], read: bool) -> Value {
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read,"destructiveHint":!read}})
 }
+
+fn a2a_tools(page: &Value) -> Vec<Value> {
+    let id = json!({"type":"string","minLength":1,"maxLength":96});
+    let connection = json!({"type":"object","properties":{
+        "url":{"type":"string","minLength":1,"maxLength":4000},
+        "version":{"type":"string","enum":["0.3","1.0"]},
+        "binding":{"type":"string","enum":["JSONRPC","HTTP+JSON"]},
+        "tenant":{"type":"string","maxLength":1000,"description":"传空字符串可清除租户。"},
+        "streaming":{"type":"boolean"}
+    },"additionalProperties":false});
+    let mut settings = json!({
+        "id":id, "name":{"type":"string","minLength":1,"maxLength":80},
+        "agentCardUrl":{"type":"string","minLength":1,"maxLength":4000},
+        "connection":connection,
+        "token":{"type":"string","maxLength":8192,"description":"仅写入本机凭证。省略保留当前地址的令牌，传空字符串清除。"},
+        "headers":{"type":"array","maxItems":64,"description":"仅写入本机凭证。省略保留当前地址的请求头，传数组替换，空数组清除。","items":{
+            "type":"object","properties":{
+                "name":{"type":"string","minLength":1,"maxLength":256},
+                "value":{"type":"string","maxLength":8192}
+            },"required":["name","value"],"additionalProperties":false
+        }}
+    });
+    let create = spec(
+        "a2a_create",
+        "添加 A2A Agent。为同一配置使用稳定 id，已有 ID 请查询后更新。提供 Agent Card 地址或 connection.url，手动配置还需 name。创建成功可在 Agents 设置查看和在会话中 @ 调用。",
+        settings.clone(), &["id"], false,
+    );
+    settings["revision"] = json!({"type":"string","minLength":1,"maxLength":100});
+    vec![
+        spec("a2a_list","分页查询本机已配置的 A2A Agent 及服务地址。",page.clone(),&[],true),
+        spec("a2a_get","读取 A2A 连接设置和 revision，返回凭证状态与请求头名称。",json!({"id":id}),&["id"],true),
+        create,
+        spec("a2a_update","按最新 revision 合并 A2A 连接配置。可用 Agent Card 重新导入。凭证绑定服务地址，更换地址需明确提供该地址的凭证。",settings,&["id","revision"],false),
+    ]
+}
+
 pub(crate) fn tools() -> Vec<Value> {
     let id = json!({"type":"string","minLength":1,"maxLength":4000});
     let revision = json!({"type":"string","minLength":1,"maxLength":100000});
@@ -50,6 +86,7 @@ pub(crate) fn tools() -> Vec<Value> {
             .collect(),
     );
     tools.extend(crate::session_tools::tools());
+    tools.extend(a2a_tools(&page));
     tools
 }
 
@@ -76,7 +113,22 @@ pub(crate) async fn dispatch(
         return Err("任务已结束".into());
     }
     if spec["annotations"]["readOnlyHint"] != true {
-        run.authorize_host_operation("管理 Lumo 资源", json!({"method":name,"args":args}))
+        let mut review = args.clone();
+        if name.starts_with("a2a_") {
+            if let Some(fields) = review.as_object_mut() {
+                if let Some(token) = fields.get_mut("token") {
+                    if token.as_str().is_some_and(|value| !value.is_empty()) {
+                        *token = json!("[redacted]");
+                    }
+                }
+                if let Some(headers) = fields.get_mut("headers").and_then(Value::as_array_mut) {
+                    for header in headers {
+                        header["value"] = json!("[redacted]");
+                    }
+                }
+            }
+        }
+        run.authorize_host_operation("管理 Lumo 资源", json!({"method":name,"args":review}))
             .await?;
     }
     if name == "task_inbox_workspace" {

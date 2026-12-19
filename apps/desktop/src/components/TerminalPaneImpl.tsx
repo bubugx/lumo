@@ -20,6 +20,7 @@ export function TerminalPane({
   sessionId,
   closeOnUnmount = false,
   onTitle,
+  onExit,
 }: {
   cwd: string;
   visible: boolean;
@@ -27,6 +28,7 @@ export function TerminalPane({
   sessionId?: string;
   closeOnUnmount?: boolean;
   onTitle?: (title: string) => void;
+  onExit?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const terminal = useRef<XTerminal | null>(null);
@@ -39,6 +41,8 @@ export function TerminalPane({
   const [selection, setSelection] = useState("");
   const titleChanged = useRef(onTitle);
   titleChanged.current = onTitle;
+  const exitedCallback = useRef(onExit);
+  exitedCallback.current = onExit;
   useScopeDismiss(() => setMenuOpen(false));
   const notify = useHub((s) => s.notify);
   const targetSession = sessionId || useHub.getState().activeSession;
@@ -126,6 +130,12 @@ export function TerminalPane({
     let offState: (() => void) | undefined;
     let cursor = 0;
     const queue: { offset: number; bytes: number[] }[] = [];
+    let reportedExit = false;
+    const reportExit = () => {
+      if (reportedExit) return;
+      reportedExit = true;
+      exitedCallback.current?.();
+    };
     const write = (data: { offset: number; bytes: number[] }) => {
       if (!opened) {
         queue.push(data);
@@ -152,6 +162,7 @@ export function TerminalPane({
           setExited(true);
           term.options.disableStdin = true;
           term.options.cursorBlink = false;
+          reportExit();
         }
       });
       if (!alive) {
@@ -178,6 +189,7 @@ export function TerminalPane({
           term.options.disableStdin = true;
           term.options.cursorBlink = false;
           setExited(true);
+          reportExit();
           term.writeln("\r\n此终端进程已退出，请新建交互终端后输入。");
         }
         fit.fit();

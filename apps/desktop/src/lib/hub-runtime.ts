@@ -1,3 +1,4 @@
+import { a2aAgentId } from "./a2a";
 import { projectResourcePaths, sessionProjectDirectories } from "./projects";
 import { resourceInScope } from "./mention-suggestions";
 import { messageBody } from "./text-references";
@@ -838,6 +839,12 @@ export function createHubRuntime(get: () => Hub) {
       !role && !team && !step && session.mode === "single"
         ? s.roles.find((r) => r.agentId && turnMentions?.includes(r.id))
         : undefined;
+    const remoteId =
+      !role && !team && !step && session.mode === "single" ? a2aAgentId(turnMentions) : undefined;
+    if (remoteId !== undefined) {
+      agentId = remoteId;
+      profileId = "";
+    }
     if (addressedRole) {
       role = addressedRole;
       agentId = role.agentId;
@@ -871,11 +878,14 @@ export function createHubRuntime(get: () => Hub) {
       patchSession(sessionId, (t) => ({ ...t, directory: cwd }));
     const baseAgent = s.agents.find((a) => a.id === agentId);
     if (!baseAgent) throw new Error("角色绑定的 Agent 已被移除");
-    const providerInstanceId = step
-      ? step.binding.providerInstanceId
-      : role
-        ? role.providerInstanceId
-        : session.providerInstanceId;
+    const providerInstanceId =
+      baseAgent.protocol === "a2a"
+        ? undefined
+        : step
+          ? step.binding.providerInstanceId
+          : role
+            ? role.providerInstanceId
+            : session.providerInstanceId;
     const agent = instanceAgent(baseAgent, s.providerInstances, providerInstanceId);
     // Discovery is an asynchronous settings preview. The trusted native launch
     // path resolves the executable again, including managed and bundled CLIs.
@@ -931,7 +941,7 @@ export function createHubRuntime(get: () => Hub) {
       const preparedRole = (plan.assistant as Message).roleId
         ? s.roles.find((role) => role.id === (plan.assistant as Message).roleId)
         : addressedRole;
-      if (preparedRole) {
+      if (preparedRole && baseAgent.protocol !== "a2a") {
         const context = selectRoleMemoryContext(s.roleRecords || emptyRoleRecords(), {
           roleId: preparedRole.id,
           workspaceId: session.workspaceId,

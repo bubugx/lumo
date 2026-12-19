@@ -216,14 +216,19 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
             .and_then(|from|usize::try_from(from).ok()).map(|from|from.min(user))
     } else {None};
     let lumo = crate::task_inbox::concierge::is_lumo_turn(session);
+    let mut remote_mentions = mentions.iter().filter_map(|id| id.strip_prefix("a2a:"));
+    let remote = remote_mentions.next();
+    if remote.is_some() && (remote_mentions.next().is_some() || role.is_some() || lumo) {
+        return Err("一条消息请选择一个 A2A Agent、角色或管家".into());
+    }
     if lumo && role.is_some() {
         return Err("本条消息请选择 @lumo 或指定角色，避免执行身份冲突".into());
     }
     let context_from = if lumo { user.saturating_sub(8) } else { role_context_from.unwrap_or(0) };
     let context_messages=&messages[context_from..];
     let selection = role.unwrap_or(session);
-    let agent_id = role.map_or(input.agent_id.as_str(), |r| string(r, "agentId"));
-    let profile_id = role.map_or(input.profile_id.as_str(), |r| string(r, "profileId"));
+    let agent_id = remote.unwrap_or_else(|| role.map_or(input.agent_id.as_str(), |r| string(r, "agentId")));
+    let profile_id = if remote.is_some() { "" } else { role.map_or(input.profile_id.as_str(), |r| string(r, "profileId")) };
     let user_text = text(last);
     if serde_json::to_vec(config).map_err(|_| "任务配置格式无效")?.len() > 16 * 1024 * 1024 {
         return Err("任务配置超过 16 MB，请减少附加资源".into());
@@ -262,8 +267,15 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         .ok_or("Agent 配置已被移除")?;
     let mut agent: Agent =
         serde_json::from_value(saved_agent.clone()).map_err(|_| "Agent 配置格式无效")?;
+    let a2a = agent.protocol == "a2a";
+    if remote.is_some() && !a2a {
+        return Err("A2A Agent 已移除或连接配置不可用".into());
+    }
+    if lumo && a2a {
+        return Err("管家需要可调用 Lumo 工具的本地 Agent，A2A 可以作为派发目标".into());
+    }
     // Stored base configuration cannot silently select a different account.
-    agent.instance_id = optional(selection, "providerInstanceId");
+    agent.instance_id = if a2a { None } else { optional(selection, "providerInstanceId") };
     if let Some(instance) = &agent.instance_id {
         if !["codex", "claude"].contains(&agent.id.as_str())
             || !["codex", "claude"].contains(&agent.protocol.as_str())
@@ -322,7 +334,10 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         profile_id,
         role.map_or("", |r| string(r, "id"))
     );
-    if profile.is_none() {
+    if let Some(connection) = &agent.a2a {
+        key.push_str(&format!("/endpoint:{}", host_store::fingerprint(&json!(connection))));
+    }
+    if profile.is_none() && !a2a {
         if let Some(model) = optional(selection, "nativeModel") {
             key.push_str(&format!("/model:{model}"));
         }
@@ -334,7 +349,7 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
             "/full"
         });
     }
-    if !selected.knowledge_paths.is_empty() {
+    if !a2a && !selected.knowledge_paths.is_empty() {
         key.push_str(&format!(
             "/knowledge:{}",
             resources::encode_component(
@@ -432,6 +447,10 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
             (*units <= 100_000).then_some(c)
         })
         .collect::<String>();
+    let instructions = if a2a {
+        role.map(|role| format!("你的角色：{}\n{}", string(role, "name"), string(role, "identity")))
+            .unwrap_or_default()
+    } else { instructions };
     let expanded_request = std::iter::once(expanded.as_str())
         .chain(blocks.filter(|block| block["textReference"].is_object()).map(|block| string(block, "text")))
         .collect::<Vec<_>>().join("\n");
@@ -453,7 +472,7 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         let history = transcript(context_messages);
         prompt = format!("对话上下文：\n{history}\n\n以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。");
     }
-    if native_slash {
+    if native_slash || a2a {
         prompt = user_text.clone();
     }
     let action = if agent.protocol == "codex" {
@@ -513,17 +532,17 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         resource_installation: Some(crate::resource_policy::installation_request(task_text)),
         profile: profile.clone(),
         resume_id,
-        mcp_servers: selected.mcp_servers,
+        mcp_servers: if a2a { vec![] } else { selected.mcp_servers },
         attachments,
-        knowledge_paths: selected.knowledge_paths,
+        knowledge_paths: if a2a { vec![] } else { selected.knowledge_paths },
         permission_mode: permission,
         action,
-        native_model: if profile.is_some() {
+        native_model: if a2a || profile.is_some() {
             None
         } else {
             optional(selection, "nativeModel")
         },
-        reasoning_effort: optional(selection, "reasoningEffort"),
+        reasoning_effort: if a2a { None } else { optional(selection, "reasoningEffort") },
         logical_turn: reference(messages, user, &input.assistant_id, &key, input.queued, root)?,
         goal: None,
         state_root: None,

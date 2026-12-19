@@ -25,7 +25,7 @@ pub(super) fn usable(snapshot: &Value, role: &Value, automatic: bool) -> bool {
             .flatten()
             .any(|agent| {
                 agent["id"] == role["agentId"]
-                    && agent["command"].as_str().is_some_and(|s| !s.is_empty())
+                    && crate::a2a::configured(agent)
             })
         && role["profileId"]
             .as_str()
@@ -86,7 +86,7 @@ pub(super) async fn choose(app: &AppHandle, draft: &Draft) -> Result<Choice, Str
         .map_err(error)?
         .to_string_lossy()
         .into_owned();
-    let candidates: Vec<_> = snapshot["roles"].as_array().into_iter().flatten().filter(|role| usable(&snapshot, role, true) && snapshot["agents"].as_array().into_iter().flatten().any(|agent| agent["id"] == role["agentId"] && agent["command"].as_str().is_some_and(|command| crate::resolve_command(command, &role_path).is_some()))).take(256).map(|r| json!({"id":r["id"],"name":r["name"],"responsibilities":r["identity"].as_str().unwrap_or("").chars().take(1200).collect::<String>()})).collect();
+    let candidates: Vec<_> = snapshot["roles"].as_array().into_iter().flatten().filter(|role| usable(&snapshot, role, true) && snapshot["agents"].as_array().into_iter().flatten().any(|agent| agent["id"] == role["agentId"] && (agent["protocol"] == "a2a" || agent["command"].as_str().is_some_and(|command| crate::resolve_command(command, &role_path).is_some())))).take(256).map(|r| json!({"id":r["id"],"name":r["name"],"responsibilities":r["identity"].as_str().unwrap_or("").chars().take(1200).collect::<String>()})).collect();
     if candidates.is_empty() {
         return Ok(direct("没有可自动调用的角色"));
     }

@@ -88,6 +88,17 @@ impl ProviderAdapter for Acp {
             let result = if let Some(id) = &p.reused_thread { json!({"sessionId":id}) } else { start_with_optional_mcp(&p, params, |params| {
                 acp_session(&p, &init, method, params)
             }).await? };
+            if r.agent.id == "deveco"
+                && result["configOptions"].as_array().is_some_and(|options| {
+                    options.iter().any(|option| {
+                        option["category"] == "model"
+                            && option["currentValue"] == "unknown/unknown"
+                            && option["options"].as_array().is_some_and(Vec::is_empty)
+                    })
+                })
+            {
+                return Err("DevEco Code 没有可用模型。请在终端运行 deveco auth login 登录华为账号，或在 DevEco Code 中配置其他模型后重试。".into());
+            }
             if let (Some(expected), Some(actual)) =
                 (r.resume_id.as_deref(), result["sessionId"].as_str())
             {

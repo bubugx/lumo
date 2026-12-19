@@ -24,7 +24,12 @@ export function sessionActions(
     newSession(mode = "single", workspaceId = "", options = {}) {
       const s = get();
       if (options.id && s.sessions.some((session) => session.id === options.id)) return null;
-      const agentId = s.detections.find((d) => d.installed)?.id || "codex";
+      const agentId =
+        s.detections.find(
+          (d) =>
+            d.installed &&
+            (options.kind !== "lumo" || s.agents.find((a) => a.id === d.id)?.protocol !== "a2a"),
+        )?.id || "codex";
       const remembered = agentSelection(agentId);
       const project = s.workspaces.find((entry) => entry.id === workspaceId);
       const session: Session = {

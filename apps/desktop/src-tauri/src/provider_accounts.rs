@@ -1,7 +1,35 @@
 //! Named account operations use the same storage boundary as execution and
 //! discovery. Login launches the CLI directly in a PTY, never interpolates shell.
 use crate::{agent_storage, terminal, types::Agent};
-use std::path::Path;
+use std::{collections::HashSet, path::Path, sync::Mutex};
+
+#[derive(Default)]
+pub struct QuotaReads(Mutex<HashSet<String>>);
+
+pub struct QuotaRead<'a> {
+    reads: &'a QuotaReads,
+    instance: Option<String>,
+}
+
+impl QuotaReads {
+    pub fn begin(&self, instance: Option<&str>) -> Result<QuotaRead<'_>, String> {
+        let instance = instance.map(str::to_owned);
+        if let Some(id) = &instance {
+            if !self.0.lock().map_err(|_| "额度查询状态不可用")?.insert(id.clone()) {
+                return Err("此账号正在查询额度，请稍后重试。".into());
+            }
+        }
+        Ok(QuotaRead { reads: self, instance })
+    }
+}
+
+impl Drop for QuotaRead<'_> {
+    fn drop(&mut self) {
+        if let (Some(id), Ok(mut reads)) = (&self.instance, self.reads.0.lock()) {
+            reads.remove(id);
+        }
+    }
+}
 
 pub fn login_in_progress(
     terminals: &terminal::Terminals,
@@ -80,6 +108,15 @@ pub fn login_plan(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn account_quota_reads_exclude_login_only_for_the_same_instance() {
+        let reads = QuotaReads::default();
+        let first = reads.begin(Some("first")).unwrap();
+        assert!(reads.begin(Some("first")).is_err());
+        assert!(reads.begin(Some("second")).is_ok());
+        drop(first);
+        assert!(reads.begin(Some("first")).is_ok());
+    }
     #[test]
     fn account_login_is_direct_and_cannot_reuse_inherited_or_explicit_credentials() {
         let root = std::env::temp_dir().join(format!("lumo-accounts-{}", uuid::Uuid::new_v4()));

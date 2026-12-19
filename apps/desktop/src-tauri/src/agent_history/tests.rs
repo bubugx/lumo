@@ -182,10 +182,16 @@ fn file_families_import_user_answers_and_tools_without_source_mutation() {
 }
 
 #[test]
-fn imports_hermes_and_opencode_sqlite_read_only() {
+fn imports_hermes_opencode_and_deveco_sqlite_read_only() {
     let tmp = Sandbox::new();
-    for name in ["hermes", "opencode"] {
-        let path = tmp.0.join(format!("{name}.db"));
+    for name in ["hermes", "opencode", "deveco"] {
+        let path = if name == "deveco" {
+            let directory = tmp.0.join("data/deveco");
+            fs::create_dir_all(&directory).unwrap();
+            directory.join("deveco-stable.db")
+        } else {
+            tmp.0.join(format!("{name}.db"))
+        };
         let db = rusqlite::Connection::open(&path).unwrap();
         if name == "hermes" {
             db.execute_batch("CREATE TABLE sessions(id TEXT,title TEXT,cwd TEXT);CREATE TABLE messages(id INTEGER,session_id TEXT,role TEXT,content TEXT,timestamp INTEGER);INSERT INTO sessions VALUES('s','old task','/project');INSERT INTO messages VALUES(1,'s','user','question',1000);INSERT INTO messages VALUES(2,'s','assistant','answer',1001);").unwrap();
@@ -194,14 +200,24 @@ fn imports_hermes_and_opencode_sqlite_read_only() {
         }
         drop(db);
         let before = fs::read(&path).unwrap();
-        let a = agent(name, "acp");
+        let mut a = agent(name, "acp");
+        if name == "deveco" {
+            a.env.insert(
+                "XDG_DATA_HOME".into(),
+                tmp.0.join("data").to_string_lossy().into_owned(),
+            );
+            let (discovered, warnings) = files::discover(&a, None).unwrap();
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(discovered.len(), 1);
+            assert_eq!(discovered[0].title, "old task");
+        }
         let list = databases::list(&a, &path).unwrap();
         assert_eq!(list.len(), 1);
         let mut p = parse::Transcript::new(name, 1, None);
         databases::read(&path, "s", Some(&list[0].revision), &mut p).unwrap();
         let p = p.finish().unwrap();
         assert_eq!(p.messages.len(), 2);
-        if name == "opencode" {
+        if name != "hermes" {
             assert_eq!(p.messages[0]["time"], 1000);
             assert_eq!(p.messages[1]["time"], 2000);
         }

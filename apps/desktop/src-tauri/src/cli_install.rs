@@ -5,6 +5,7 @@ mod archive;
 pub(crate) mod generations;
 mod homebrew;
 mod metadata;
+mod node_runtime;
 use metadata::bytes;
 pub(crate) mod probe;
 mod runner;
@@ -61,6 +62,8 @@ pub struct Plan {
     pub notice: String,
     pub previous: Option<Installed>,
     pub digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    node_runtime: Option<archive::Resolved>,
     #[serde(skip_serializing_if = "Option::is_none")]
     homebrew: Option<homebrew::Snapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -136,7 +139,11 @@ pub fn managed_path(root: &Path, base: &str) -> String {
                         .join(&record.generation);
                     if let Some(method) = agent.methods.iter().find(|m| m.id == record.method_id) {
                         if let Some(bin) = method.managed_bin_directory_for(system()) {
-                            paths.push(generation.join(bin));
+                            if record.packages.contains_key("lumoNodeVersion") {
+                                paths.push(generation.join(node_runtime::LAUNCHERS));
+                            } else {
+                                paths.push(generation.join(bin));
+                            }
                         }
                     }
                 }
@@ -270,6 +277,7 @@ async fn prepare(
         notice: String::new(),
         previous,
         digest: String::new(),
+        node_runtime: None,
         script: None,
         archive: None,
         homebrew: None,
@@ -339,16 +347,16 @@ async fn prepare(
             }
             Kind::NodePackage | Kind::BunPackage => {
                 if m.kind == Kind::NodePackage {
-                    dependency("node", m.node.as_deref(), path, &mut plan).await;
-                    dependency("npm", None, path, &mut plan).await;
+                    node_runtime::prepare(m.node.as_deref(), path, &mut plan).await?;
                 } else {
                     dependency("bun", m.bun.as_deref(), path, &mut plan).await;
                 }
                 for package in &m.packages {
+                    let tag = m.npm_dist_tag.as_deref().unwrap_or("latest");
                     let metadata: Value = serde_json::from_slice(
                         &bytes(
                             &format!(
-                                "https://registry.npmjs.org/{}/latest",
+                                "https://registry.npmjs.org/{}/{tag}",
                                 package.replace('/', "%2f")
                             ),
                             2 * 1024 * 1024,
@@ -371,6 +379,12 @@ async fn prepare(
                     plan.packages.insert(package.clone(), version.into());
                 }
                 plan.notice="安装到 Lumo 独立目录，不修改全局 npm 包。官方依赖的安装脚本将在本机执行。更新失败时保持原版本可用。".into();
+                if let Some(runtime) = &plan.node_runtime {
+                    plan.notice.push_str(&format!(
+                        "\n将自动安装私有 Node.js {} 和 npm，仅供此 Agent 使用，不修改系统环境。",
+                        runtime.version
+                    ));
+                }
             }
             Kind::VendorScript => {
                 dependency(
@@ -559,7 +573,9 @@ async fn execute(root: &Path, path: &str, plan: &Plan, context: &Context) -> Res
     let generation = uuid::Uuid::new_v4().to_string();
     let active = target.join("releases").join(&generation);
     let stable_prefix = plan.managed
-        && (m.vendor_install.as_ref().is_some_and(|v| v.stable_prefix) || source::stable_prefix(m));
+        && (m.stable_prefix
+            || m.vendor_install.as_ref().is_some_and(|v| v.stable_prefix)
+            || source::stable_prefix(m));
     let stage = if stable_prefix {
         active.clone()
     } else {
@@ -587,9 +603,17 @@ async fn execute(root: &Path, path: &str, plan: &Plan, context: &Context) -> Res
                 "运行已审核的官方安装计划…",
             )
             .await?;
+        let mut dependencies = plan.dependencies.clone();
+        let runtime_path = if let Some(runtime) = &plan.node_runtime {
+            node_runtime::install(runtime, &stage, root, path, context, &mut dependencies)
+                .await?
+        } else {
+            path.to_owned()
+        };
+        let path = runtime_path.as_str();
         let mut archive_digest = None;
         let tool = |name: &str| {
-            plan.dependencies
+            dependencies
                 .get(name)
                 .cloned()
                 .ok_or_else(|| format!("缺少 {name}"))
@@ -877,15 +901,24 @@ async fn execute(root: &Path, path: &str, plan: &Plan, context: &Context) -> Res
         } else {
             None
         };
+        if plan.node_runtime.is_some() {
+            node_runtime::launchers(&stage, &agent.bins, &m.runtime_bins, &plan.system)?;
+        }
         let search = if plan.managed {
             let bin = stage.join(
                 m.managed_bin_directory_for(&plan.system)
                     .ok_or("缺少隔离安装入口目录")?,
             );
-            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(path)))
-                .map_err(|e| e.to_string())?
-                .to_string_lossy()
-                .into_owned()
+            let launchers = plan
+                .node_runtime
+                .as_ref()
+                .map(|_| stage.join(node_runtime::LAUNCHERS));
+            std::env::join_paths(
+                launchers.into_iter().chain(std::iter::once(bin)).chain(std::env::split_paths(path)),
+            )
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .into_owned()
         } else if let Some(receipt) = &homebrew {
             let prefix = Path::new(&receipt.snapshot.prefix);
             std::env::join_paths(
@@ -963,6 +996,13 @@ async fn execute(root: &Path, path: &str, plan: &Plan, context: &Context) -> Res
             activate_directory(&stage, &active).await?;
         }
         let mut packages = plan.packages.clone();
+        if let Some(runtime) = &plan.node_runtime {
+            packages.insert("lumoNodeVersion".into(), runtime.version.clone());
+            packages.insert(
+                "lumoNodeSha256".into(),
+                runtime.sha256.clone().ok_or("缺少 Node.js 摘要")?,
+            );
+        }
         if let Some(digest) = archive_digest {
             packages.insert("archiveSha256".into(), digest);
         }
@@ -1199,6 +1239,7 @@ mod tests {
             notice: String::new(),
             previous: None,
             digest: String::new(),
+            node_runtime: None,
             archive: None,
             homebrew: None,
             winget: None,

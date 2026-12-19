@@ -1,4 +1,4 @@
-mod extract;
+pub(in crate::cli_install) mod extract;
 mod resolve;
 mod zip;
 use crate::installations::{Context, Phase};
@@ -274,6 +274,29 @@ pub(super) async fn dependency(
     tauri::async_runtime::spawn_blocking(move || unpack(&file, &target, &plan, &ctx))
         .await
         .map_err(|e| e.to_string())?
+}
+
+pub(super) async fn node_dependency(
+    plan: &Resolved,
+    stage: &Path,
+    root: &Path,
+    target: &Path,
+    context: &Context,
+) -> Result<(), String> {
+    if plan.sha256.is_none() {
+        return Err("Node.js 运行环境缺少官方内容摘要".into());
+    }
+    let (file, _) = payload(plan, stage, root, context, Phase::Executing, None).await?;
+    let target = target.to_owned();
+    let plan = plan.clone();
+    let ctx = context.clone();
+    tauri::async_runtime::spawn_blocking(move || match plan.format {
+        Format::TarGz => extract::extract_node(&file, &target, &plan.prefix, Some(&ctx)),
+        Format::Zip => zip::extract(&file, &target, &plan.prefix, Some(&ctx)),
+        _ => Err("Node.js 运行环境压缩格式无效".into()),
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 pub(super) async fn install(
     plan: &Resolved,

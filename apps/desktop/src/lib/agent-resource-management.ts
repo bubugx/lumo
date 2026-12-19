@@ -1,6 +1,8 @@
 import { manageSessionTool } from "./session-tool-management";
 import { call } from "./bridge";
 import { useHub } from "./store";
+import { defaultA2aConnection, sameA2aEndpoint } from "./a2a";
+import { saveA2aAgent, type A2aAuthView } from "./a2a-configuration";
 import { manageTaskCenter, scheduleRevision } from "./task-center";
 import { inboxDraft, taskInbox } from "./task-inbox";
 import { instanceAgent } from "./provider-instances";
@@ -17,7 +19,8 @@ import {
 } from "./workflows";
 import { scheduleSettingsKeys } from "@lumo/protocol/task-center";
 import type { TaskInboxPage } from "@lumo/protocol/task-inbox";
-import type { Role, Session } from "./types";
+import type { Agent, Role, Session } from "./types";
+import type { A2aConnection } from "@lumo/protocol/native-wire";
 
 async function revision(value: unknown) {
   const bytes = await crypto.subtle.digest(
@@ -69,7 +72,85 @@ async function manage(
   if (method.startsWith("task_inbox_")) return manageTasks(method, args);
   if (method.startsWith("workflow_")) return manageWorkflows(method, args, session);
   if (method.startsWith("role_")) return manageRoles(method, args, session);
+  if (method.startsWith("a2a_")) return manageA2a(method, args);
   throw Error("未知资源管理操作");
+}
+function a2aSummary({ id, name, description, a2a }: Agent) {
+  return { id, name, description, connection: a2a };
+}
+
+async function a2aDetails(agent: Agent) {
+  const config = a2aSummary(agent);
+  const auth = await call<A2aAuthView>("a2a_load_auth", { agent });
+  return {
+    ...config,
+    revision: await revision(config),
+    auth: { hasToken: auth.hasToken, headerNames: auth.headers.map(([name]) => name) },
+  };
+}
+
+async function manageA2a(method: string, args: Record<string, unknown>) {
+  const hub = useHub.getState();
+  if (method === "a2a_list") {
+    const agents = hub.agents.filter((item) => item.protocol === "a2a" && item.a2a);
+    const offset = Number(args.offset || 0);
+    return {
+      total: agents.length,
+      items: agents.slice(offset, offset + Number(args.limit || 20)).map(a2aSummary),
+    };
+  }
+  const id = String(args.id);
+  const current = hub.agents.find((item) => item.id === id);
+  const previous = current?.protocol === "a2a" ? current : undefined;
+  if (method === "a2a_get") {
+    if (!previous) throw Error("A2A Agent 不存在");
+    return a2aDetails(previous);
+  }
+  if (method === "a2a_create") {
+    if (current) throw Error("Agent ID 已存在，请查询后更新");
+  } else if (method === "a2a_update") {
+    if (!previous || (await revision(a2aSummary(previous))) !== args.revision)
+      throw Error("A2A 配置已更新，请重新读取并合并");
+  } else {
+    throw Error("未知 A2A 配置操作");
+  }
+
+  const card = args.agentCardUrl
+    ? await call<{ name: string; description: string; connection: A2aConnection }>("a2a_discover", {
+        address: String(args.agentCardUrl).trim(),
+      })
+    : undefined;
+  const connection = {
+    ...(card?.connection ?? previous?.a2a ?? defaultA2aConnection),
+    ...(args.connection as Partial<A2aConnection> | undefined),
+  };
+  const cleanupTenant = connection.tenant?.trim() || undefined;
+  const agent: Agent = {
+    id,
+    protocol: "a2a",
+    command: "",
+    args: [],
+    env: {},
+    color: "var(--accent)",
+    ...previous,
+    name: String(args.name ?? card?.name ?? previous?.name ?? "").trim(),
+    description: card?.description.trim() ?? previous?.description ?? "",
+    a2a: {
+      ...connection,
+      url: connection.url.trim(),
+      tenant: connection.version === "0.3" ? undefined : cleanupTenant,
+    },
+  };
+  if (!agent.name || !agent.a2a?.url) throw Error("请填写 A2A Agent 名称和服务地址");
+  const headers = args.headers as { name: string; value: string }[] | undefined;
+  const changingEndpoint = !!previous?.a2a && !sameA2aEndpoint(previous.a2a.url, agent.a2a.url);
+  await saveA2aAgent(previous, agent, {
+    token: (args.token as string | undefined)?.trim() ?? (changingEndpoint ? "" : undefined),
+    headers:
+      headers?.map(({ name, value }) => [name.trim(), value]) ??
+      (changingEndpoint ? [] : undefined),
+  });
+  return a2aDetails(agent);
 }
 async function manageSchedules(method: string, args: Record<string, unknown>) {
   const hub = useHub.getState();

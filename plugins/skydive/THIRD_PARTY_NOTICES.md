@@ -22,6 +22,8 @@ Local regression fix from the integration tests: a screenshot scan can leave an 
 
 Lumo adapts the design of `app/Sources/FreefallClient/Elements.swift`, `AX.swift` and `FreefallCore/ElementTable.swift`: bounded element walks, secure subtree pruning, target identity checks, background process operations and ordered commands. The implementation is Rust in the Lumo host, not the proprietary OpenAI Skydive binary. Original license follows.
 
+Upstream audited through `67d375713405aab12cea4bc5eadab121d822af71`. Lumo adds an explicit background application-open receipt with the resolved PID and an observation hint, adapting Freefall's background-open feedback. Application-window capture uses the upstream ScreenCaptureKit scope design with Lumo's own one-shot window ownership and AX masking checks.
+
 MIT License
 
 Copyright (c) 2026 Freefall contributors

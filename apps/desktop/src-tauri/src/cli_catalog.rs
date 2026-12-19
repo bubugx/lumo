@@ -30,6 +30,7 @@ pub enum ProbeConfig {
     Claude,
     Cursor,
     Cline,
+    Deveco,
 }
 impl ProbeConfig {
     pub fn environment(
@@ -40,6 +41,20 @@ impl ProbeConfig {
             Self::Claude => "CLAUDE_CONFIG_DIR",
             Self::Cursor => "CURSOR_CONFIG_DIR",
             Self::Cline => "CLINE_DIR",
+            Self::Deveco => {
+                return ["CONFIG", "DATA", "STATE", "CACHE"]
+                    .into_iter()
+                    .map(|kind| {
+                        (
+                            format!("XDG_{kind}_HOME"),
+                            directory
+                                .join(kind.to_ascii_lowercase())
+                                .to_string_lossy()
+                                .into_owned(),
+                        )
+                    })
+                    .collect();
+            }
         };
         let mut environment = std::collections::HashMap::from([(
             variable.into(),
@@ -90,6 +105,7 @@ pub enum Probe {
     #[default]
     Version,
     Acp,
+    AcpSubcommand,
 }
 /// Only reviewed vendor installers which support a relocatable, independent
 /// prefix may participate in generation activation and managed removal.
@@ -119,6 +135,11 @@ pub struct Method {
     pub platform_architectures: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub npm_dist_tag: Option<String>,
+    /// Some npm lifecycle scripts store absolute paths to dependencies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stable_prefix: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -318,6 +339,15 @@ impl Catalog {
                 if method.source_recipe.is_some() && method.kind != Kind::SourceBuild {
                     return Err("源码配方只能用于源码安装方式".into());
                 }
+                if ((method.stable_prefix || method.npm_dist_tag.is_some())
+                    && method.kind != Kind::NodePackage)
+                    || method
+                        .npm_dist_tag
+                        .as_ref()
+                        .is_some_and(|tag| !token(tag) || tag.contains(['/', '.']))
+                {
+                    return Err("npm 安装方式的发布标签或目录定义无效".into());
+                }
                 match method.kind {
                     Kind::VendorArchive => {
                         if method.archive_source.is_none()
@@ -454,12 +484,13 @@ mod tests {
     #[test]
     fn covers_every_built_in_without_substituting_unrelated_packages() {
         let c = Catalog::bundled().unwrap();
-        assert_eq!(c.agents.len(), 16);
+        assert_eq!(c.agents.len(), 17);
         for id in [
             "codex",
             "claude",
             "cursor",
             "opencode",
+            "deveco",
             "codebuddy",
             "gemini",
             "kiro",
@@ -501,6 +532,29 @@ mod tests {
             c.agents.iter().find(|a| a.id == "zcode").unwrap().methods[0].kind,
             Kind::SourceBuild
         );
+    }
+    #[test]
+    fn deveco_installs_the_stable_vendor_package_with_an_acp_probe() {
+        let catalog = Catalog::bundled().unwrap();
+        for (system, architecture) in [
+            ("macos", "aarch64"),
+            ("macos", "x86_64"),
+            ("windows", "x86_64"),
+        ] {
+            let (agent, method) = catalog
+                .select("deveco", "managed-npm", system, architecture)
+                .unwrap();
+            assert_eq!(agent.bins, ["deveco"]);
+            assert_eq!(method.packages, ["@deveco/deveco-code"]);
+            assert_eq!(method.npm_dist_tag.as_deref(), Some("stable"));
+            assert!(method.stable_prefix);
+            assert!(matches!(method.probe, Probe::AcpSubcommand));
+        }
+        for (system, architecture) in [("linux", "x86_64"), ("windows", "aarch64")] {
+            assert!(catalog
+                .select("deveco", "managed-npm", system, architecture)
+                .is_err());
+        }
     }
     #[test]
     fn rejects_unrecognized_sources_platforms_and_shell_inputs() {

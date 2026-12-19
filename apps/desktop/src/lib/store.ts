@@ -1,3 +1,4 @@
+import { A2A_MENTION, a2aAgentId } from "./a2a";
 import { openProjectEditor } from "./project-editor";
 import { projectResourcePaths } from "./projects";
 import { messageBody, messageReferences, referenceBlock } from "./text-references";
@@ -1049,9 +1050,14 @@ export const useHub = create<Hub>((set, get) => ({
       const mentions = original?.mentionIds || options.mentionIds || [];
       if (
         requestsTeam(text, mentions) ||
-        mentions.some((id) => id.startsWith("device:") || s.roles.some((role) => role.id === id))
+        mentions.some(
+          (id) =>
+            id.startsWith("device:") ||
+            id.startsWith(A2A_MENTION) ||
+            s.roles.some((role) => role.id === id),
+        )
       )
-        throw Error("工作流已配置执行节点，请移除团队、电脑或角色指派");
+        throw Error("工作流已配置执行节点，请移除同时指派的执行器");
       if (options.retryMessageId && !failedUserMessage(session, options.retryMessageId))
         throw Error("此消息没有可重试的失败任务");
       if (sendJobs.has(session.id)) throw Error("请等待当前任务结束再运行工作流");
@@ -1088,6 +1094,30 @@ export const useHub = create<Hub>((set, get) => ({
       };
       await runtime.runWorkflow(session.id, workflow, user, input, options.onAccepted);
       return;
+    }
+    const effectiveMentions = original?.mentionIds || options.mentionIds || [];
+    const remoteId = a2aAgentId(effectiveMentions);
+    if (remoteId !== undefined) {
+      if (!s.agents.some((agent) => agent.id === remoteId && agent.protocol === "a2a" && agent.a2a))
+        throw Error("A2A Agent 已移除或连接配置不可用");
+      if (
+        session.mode !== "single" ||
+        session.kind === "lumo" ||
+        requestsTeam(text, effectiveMentions) ||
+        effectiveMentions.filter((id) => id.startsWith(A2A_MENTION)).length > 1 ||
+        effectiveMentions.some(
+          (id) =>
+            id === LUMO_MENTION ||
+            id.startsWith("device:") ||
+            s.roles.some((role) => role.id === id),
+        )
+      )
+        throw Error("请在普通会话中单独指派一个 A2A Agent");
+      if (
+        parseExecutionCommand(text) ||
+        (session.execution && ["active", "paused", "blocked"].includes(session.execution.status))
+      )
+        throw Error("当前会话有持续任务，请另开会话调用 A2A Agent");
     }
     const teamRequested = requestsTeam(text, options.mentionIds);
     if (teamRequested && !availableRoles(s.roles, s.detections, options.mentionIds || []).length)
@@ -1245,6 +1275,7 @@ export const useHub = create<Hub>((set, get) => ({
       mentionIds.some(
         (id) =>
           id !== LUMO_MENTION &&
+          !id.startsWith(A2A_MENTION) &&
           !id.startsWith("device:") &&
           !id.startsWith("directory:") &&
           !id.startsWith("design:") &&
@@ -1730,7 +1761,11 @@ export const useHub = create<Hub>((set, get) => ({
         await startTeam(id, user.id, mentionIds);
         return;
       } else {
-        const status = await runMember(id, session.agentId, session.profileId);
+        const status = await runMember(
+          id,
+          remoteId || session.agentId,
+          remoteId ? "" : session.profileId,
+        );
         if (status !== "completed") {
           patchSession(id, (t) => ({ ...t, status }));
           return;

@@ -32,8 +32,8 @@ export function LumoSettingsPanel() {
     setForm((v) => ({ ...v, ...next }));
     setSaved(false);
   };
-  const installedAgents = hub.agents.filter((a) =>
-    hub.detections.some((d) => d.id === a.id && d.installed),
+  const installedAgents = hub.agents.filter(
+    (a) => a.protocol !== "a2a" && hub.detections.some((d) => d.id === a.id && d.installed),
   );
   const requestedAgentId =
     form.agentId || hub.sessions.find((s) => s.kind === "lumo")?.agentId || installedAgents[0]?.id;

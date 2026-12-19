@@ -42,6 +42,16 @@ export const AGENTS: Agent[] = [
     description: "OpenCode · Agent Client Protocol",
   },
   {
+    id: "deveco",
+    name: "DevEco Code",
+    command: "deveco",
+    args: ["acp"],
+    protocol: "acp",
+    env: {},
+    color: "#a85461",
+    description: "华为 DevEco Code · Agent Client Protocol",
+  },
+  {
     id: "codebuddy",
     name: "CodeBuddy",
     command: "codebuddy",

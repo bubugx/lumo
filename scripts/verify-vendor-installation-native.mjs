@@ -238,7 +238,7 @@ const source = `import React from 'react';import{createRoot}from'react-dom/clien
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));const check=(v,m)=>{if(!v)throw Error(m)};const until=async(fn,label)=>{for(let i=0;i<3600;i++){if(await fn())return;await sleep(250)}throw Error('等待超时：'+label)};const button=t=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===t);const post=body=>fetch(${JSON.stringify(endpoint)}+'/result',{method:'POST',body:JSON.stringify(body)});
 (async()=>{try{
  useHub.setState({detect:async()=>{},notify:()=>{}});const reactRoot=createRoot(document.getElementById('root'));reactRoot.render(<CliManager onClose={()=>{}}/>);
- await until(()=>button('已安装'),'目录');check((await call('cli_install_catalog')).catalog.agents.length===16,'目录覆盖');
+ await until(()=>button('已安装'),'目录');check((await call('cli_install_catalog')).catalog.agents.length===17,'目录覆盖');
  const platform=await call('cli_install_catalog');const selection={agentId:${JSON.stringify(agentId)},methodId:${JSON.stringify(methodId)},system:platform.system,architecture:platform.architecture};
  const prior=${JSON.stringify(Boolean(resumeInstance))}?(await call('cli_installations')).find(c=>c.agentId===selection.agentId):null;
  if(${JSON.stringify(Boolean(resumeInstance))}){check(prior?.managed&&prior.methodId===selection.methodId,'retained test installation missing');const response=await fetch(${JSON.stringify(endpoint)}+'/profile',{method:'POST',body:'install'});check(response.ok,'retained profile/ACP baseline');}

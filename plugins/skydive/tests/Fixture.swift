@@ -61,13 +61,21 @@ final class Fixture: NSObject, NSApplicationDelegate {
         result.frame = NSRect(x: 30, y: 70, width: 520, height: 35)
         result.setAccessibilityLabel("Result")
         view.addSubview(result)
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if Bundle.main.bundleIdentifier?.hasSuffix(".launch") == true {
+            window.orderFrontRegardless()
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.applyControl()
             guard let path = ProcessInfo.processInfo.environment["SKYDIVE_FIXTURE_PROOF"] else { return }
-            let state: [String: Any] = ["pid":ProcessInfo.processInfo.processIdentifier,"windows":NSApp.windows.count,"visible":self.window.isVisible,"miniaturized":self.window.isMiniaturized,"key":self.window.isKeyWindow,"active":NSApp.isActive]
+            let frame = self.window.convertToScreen(self.password.convert(self.password.bounds, to: nil))
+            let display = CGDisplayBounds(CGMainDisplayID())
+            let state: [String: Any] = ["pid":ProcessInfo.processInfo.processIdentifier,"windows":NSApp.windows.count,"visible":self.window.isVisible,"miniaturized":self.window.isMiniaturized,"key":self.window.isKeyWindow,"active":NSApp.isActive,
+                "passwordBounds":[frame.minX,NSScreen.screens[0].frame.maxY-frame.maxY,frame.width,frame.height],
+                "displayBounds":[display.minX,display.minY,display.width,display.height]]
             if let data = try? JSONSerialization.data(withJSONObject: state) { try? data.write(to: URL(fileURLWithPath: path + ".window.json"), options: .atomic) }
         }
     }

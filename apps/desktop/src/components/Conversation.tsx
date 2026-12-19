@@ -1,3 +1,4 @@
+import { a2aAgentId, a2aMentions } from "../lib/a2a";
 import { projectRoots } from "../lib/projects";
 import { VoiceButton } from "./VoiceInput";
 import { LumoTasks } from "./LumoTasks";
@@ -424,7 +425,7 @@ export const Conversation = memo(function Conversation({
       setText("");
       return;
     }
-    if (!agent && !mentionIds.includes(WORKFLOW_CAPTURE)) {
+    if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE)) {
       s.notify("未检测到可用 Agent，请到设置中配置 CLI");
       return;
     }
@@ -595,7 +596,7 @@ export const Conversation = memo(function Conversation({
   voiceSubmitRef.current = async (value) => {
     if (sendingDrafts.current.has(draftOwner) || importing || pendingDesignReferences.length)
       throw new Error("输入内容仍在处理中，请稍后发送。");
-    if (!agent && !mentionIds.includes(WORKFLOW_CAPTURE))
+    if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE))
       throw new Error("请先配置可用的 Agent。文字已保留。");
     if (/^\/(?:new|status|goal|loop)(?:\s|$)/.test(value.trim()))
       throw new Error("这条输入需要在会话中确认后执行。");
@@ -881,6 +882,9 @@ export const Conversation = memo(function Conversation({
                   }}
                   resources={[
                     lumoMention,
+                    ...(session?.mode !== "team" && session?.kind !== "lumo" && !embedded
+                      ? a2aMentions(s.agents)
+                      : []),
                     ...(desktop && session && workflowAssistantEnabled(s)
                       ? [
                           {

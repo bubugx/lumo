@@ -71,7 +71,7 @@ pub fn file_context(items: &[Attachment]) -> String {
             .join("\n")
     )
 }
-fn read(a: &Attachment) -> Result<Vec<u8>, String> {
+pub(crate) fn read(a: &Attachment) -> Result<Vec<u8>, String> {
     let meta = std::fs::metadata(&a.path).map_err(|_| format!("附件已丢失：{}", a.name))?;
     if !meta.is_file() || meta.len() > 20 * 1024 * 1024 {
         return Err(format!("附件大小无效：{}", a.name));

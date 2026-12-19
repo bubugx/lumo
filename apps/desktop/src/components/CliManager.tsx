@@ -9,6 +9,10 @@ import { call, errorText, uid } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import { Select } from "./Select";
 import { InstallationProgress } from "./InstallationProgress";
+import {
+  preferredInstallMethod,
+  supportsInstallMethod as supports,
+} from "../lib/cli-install-methods";
 
 type Method = {
   id: string;
@@ -18,6 +22,8 @@ type Method = {
   architectures: string[];
   platformArchitectures?: Record<string, string[]>;
   notice?: string;
+  vendorInstall?: { systems?: string[] };
+  sourceRecipe?: string;
 };
 type Installer = { id: string; name: string; documentation: string; methods: Method[] };
 type Catalog = {
@@ -43,6 +49,7 @@ type Plan = {
   packages: Record<string, string>;
   dependencies: Record<string, string>;
   scriptHash?: string;
+  nodeRuntime?: { version: string };
   blockers: string[];
   notice: string;
 };
@@ -52,9 +59,6 @@ const systems = [
   { value: "linux", label: "Linux" },
 ];
 const actions: Record<string, string> = { install: "安装", update: "更新", remove: "卸载" };
-const supports = (m: Method, system: string, architecture: string) =>
-  m.systems.includes(system) &&
-  (m.platformArchitectures?.[system] || m.architectures).includes(architecture);
 
 /** Shared lifecycle UI; only catalog IDs, platform selections and reviewed
  * digests cross IPC. CLI host permissions remain separate from plugin grants. */
@@ -121,9 +125,12 @@ export function CliManager({ onClose }: { onClose: () => void }) {
               : "available",
           );
           setMethod(
-            value.catalog.agents
-              .find((item) => item.id === active.target.id)
-              ?.methods.find((item) => supports(item, value.system, value.architecture))?.id || "",
+            preferredInstallMethod(
+              value.catalog.agents.find((item) => item.id === active.target.id)?.methods || [],
+              value.system,
+              value.architecture,
+              inventory.installations.find((item) => item.agentId === active.target.id)?.methodId,
+            )?.id || "",
           );
           working.current = true;
           setBusy("resume");
@@ -188,7 +195,7 @@ export function CliManager({ onClose }: { onClose: () => void }) {
     const item = catalog?.catalog.agents.find((a) => a.id === id);
     const old = installed.find((a) => a.agentId === id);
     setMethod(
-      old?.methodId || item?.methods.find((m) => supports(m, system, architecture))?.id || "",
+      preferredInstallMethod(item?.methods || [], system, architecture, old?.methodId)?.id || "",
     );
   };
   const inspect = async (action: string) => {
@@ -456,6 +463,12 @@ export function CliManager({ onClose }: { onClose: () => void }) {
                                       <code>{version}</code>
                                     </div>
                                   ))}
+                                  {plan.nodeRuntime && (
+                                    <p>
+                                      将自动安装私有 Node.js {plan.nodeRuntime.version} 和
+                                      npm，无需预装环境。
+                                    </p>
+                                  )}
                                   <details className="cli-plan-details">
                                     <summary>安装详情</summary>
                                     <p>{plan.notice}</p>

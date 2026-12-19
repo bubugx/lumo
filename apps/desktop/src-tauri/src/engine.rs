@@ -33,7 +33,7 @@ pub(crate) struct Connection {
     pub instance_id: Option<String>,
     pub account_generation: u64,
     pub(crate) native_stamp: Option<context::WorkspaceStamp>,
-    writer: Arc<Mutex<ChildStdin>>,
+    writer: Option<Mutex<ChildStdin>>,
     next: Arc<AtomicU64>,
     current: std::sync::Mutex<std::sync::Weak<Process>>,
     alive: AtomicBool,
@@ -43,6 +43,7 @@ pub(crate) struct Connection {
     effective_profile: Option<Profile>,
     effective_mcp: Vec<Value>,
     secrets: Vec<String>,
+    a2a_endpoint: Option<crate::a2a::Endpoint>,
     bridge: Option<crate::browser_tools::Lease>,
     pid: Option<u32>,
 }
@@ -74,7 +75,6 @@ pub struct Process {
     pub(crate) dispatch_guard: std::sync::OnceLock<Arc<dyn context::DispatchGuard>>,
     native_context: Option<Arc<dyn context::NativeContext>>,
     journal: Option<crate::execution_trace::Journal>,
-    writer: Arc<Mutex<ChildStdin>>,
     pending: Mutex<Pending>,
     next: Arc<AtomicU64>,
     connection: Arc<Connection>,
@@ -107,6 +107,12 @@ pub struct Process {
     pub turn: Mutex<String>,
 }
 impl Process {
+    pub(crate) fn a2a_endpoint(&self) -> Result<&crate::a2a::Endpoint, String> {
+        self.connection
+            .a2a_endpoint
+            .as_ref()
+            .ok_or_else(|| "A2A 连接配置已移除".into())
+    }
     /// Task deletion requires an exited executor, not merely a cancel signal.
     pub(crate) async fn stop_and_wait(&self) -> Result<(), String> {
         // A successful completed turn may have returned its connection to the
@@ -196,8 +202,21 @@ impl Process {
             if let Some(title) = title { self.emit("session_title", json!({"title":title})); }
             if data["text"] == "" { return; }
         }
-        for secret in &self.secrets {
-            redact(&mut data, secret);
+        let output = if self.connection.a2a_endpoint.is_some() {
+            // Routing headers can contain ordinary words or numbers. Redact
+            // response text without changing task status or context IDs.
+            match kind {
+                "text" | "session_title" => Some(&mut data),
+                "done" => data.get_mut("error"),
+                _ => None,
+            }
+        } else {
+            Some(&mut data)
+        };
+        if let Some(output) = output {
+            for secret in &self.secrets {
+                redact(output, secret);
+            }
         }
         let event = AgentEvent {
             run_id: self.request.run_id.clone(),
@@ -238,7 +257,7 @@ impl Process {
     }
     pub async fn write(&self, mut value: Value) -> Result<(), String> {
         self.adapter.wire_message(&mut value);
-        let mut w = self.writer.lock().await;
+        let mut w = self.connection.writer.as_ref().ok_or("此 Agent 没有本地输入流")?.lock().await;
         // These are valid JSON string characters, but some CLI line readers
         // split on Unicode line/paragraph separators as well as ASCII LF.
         // Escape only on the wire; the provider receives identical text.
@@ -515,10 +534,12 @@ pub async fn read_quota(
                 .into(),
         );
     }
-    let mut req:RunRequest=serde_json::from_value(json!({"runId":uuid::Uuid::new_v4().to_string(),"sessionId":"usage-discovery","agent":agent,"cwd":cwd,"prompt":"","profile":null,"resumeId":null})).map_err(|e|e.to_string())?;
+    let mut req:RunRequest=serde_json::from_value(json!({"runId":uuid::Uuid::new_v4().to_string(),"sessionId":"usage-discovery","agent":agent,"cwd":cwd,"prompt":"","action":"accountQuota"})).map_err(|e|e.to_string())?;
     req.state_root = state_root;
     let p = launch_with_sink(req, None, path, Arc::new(|_| {})).await?;
-    let result = p.adapter.read_quota(p.clone()).await;
+    let result = timeout(Duration::from_secs(25), p.adapter.read_quota(p.clone()))
+        .await
+        .unwrap_or_else(|_| Err("订阅额度查询超时，请稍后重试。".into()));
     p.stop_probe().await;
     result
 }
@@ -702,6 +723,35 @@ async fn launch_context(
         return Err("工作目录不存在".into());
     }
     validate_request(&req)?;
+    if req.agent.protocol == "a2a" {
+        let adapter = providers::adapter("a2a")?;
+        let (endpoint, secrets) = crate::a2a::Endpoint::for_run(&req.agent, key)?;
+        let (stop, _) = watch::channel(false);
+        let connection = Arc::new(Connection {
+            id: uuid::Uuid::new_v4().to_string(),
+            agent_id: req.agent.id.clone(),
+            session_id: req.session_id.clone(),
+            instance_id: None,
+            account_generation: 0,
+            native_stamp: None,
+            writer: None,
+            next: Arc::new(AtomicU64::new(1)),
+            current: Default::default(),
+            alive: AtomicBool::new(true),
+            stop,
+            exited: watch::channel(false).0,
+            initialized: Mutex::new(None),
+            effective_profile: None,
+            effective_mcp: Vec::new(),
+            secrets,
+            a2a_endpoint: Some(endpoint),
+            bridge: None,
+            pid: None,
+        });
+        let process = make_process(req, sink, connection, None, adapter, native_context);
+        supervise_turn(process.clone(), None);
+        return Ok(process);
+    }
     // Resolve turn-only metadata after history/queue preparation and before
     // computing the CLI identity. Never promote these hints to persistent rules.
     let install = req.resource_installation.take();
@@ -804,7 +854,7 @@ async fn launch_context(
     } else {
         None
     };
-    if req.action.as_deref() != Some("textDraft") {
+    if !matches!(req.action.as_deref(), Some("textDraft" | "accountQuota")) {
         crate::tool_catalog::inject(&mut req.mcp_servers)?;
     }
     let gateway = if let Some(profile) = &req.profile {
@@ -916,7 +966,7 @@ async fn launch_context(
             req.agent.instance_id.as_deref(),
         ),
         native_stamp: native_context.as_ref().map(|fence| fence.stamp()),
-        writer: Arc::new(Mutex::new(stdin)),
+        writer: Some(Mutex::new(stdin)),
         next: Arc::new(AtomicU64::new(1)),
         current: Default::default(),
         alive: AtomicBool::new(true),
@@ -926,6 +976,7 @@ async fn launch_context(
         effective_profile: req.profile.clone(),
         effective_mcp: req.mcp_servers.clone(),
         secrets,
+        a2a_endpoint: None,
         bridge,
         pid,
     });
@@ -1018,7 +1069,6 @@ fn make_process(
         dispatch_guard: std::sync::OnceLock::new(),
         native_context,
         journal: crate::execution_trace::Journal::new(&req),
-        writer: connection.writer.clone(),
         next: connection.next.clone(),
         pending: Mutex::new(HashMap::new()),
         cancel,
@@ -1080,6 +1130,13 @@ fn supervise_turn(p: Arc<Process>, pool_key: Option<(String, String)>) {
                     }
                 }
             }
+        }
+        if p.request.agent.protocol == "a2a" {
+            if p.driver_started.load(Ordering::Acquire) {
+                let mut driver = p.driver_done.subscribe();
+                let _ = driver.wait_for(|done| *done).await;
+            }
+            p.connection.exited.send_replace(true);
         }
         if !*p.done.borrow() {
             p.finish(json!({"status":"cancelled"}));
@@ -1158,6 +1215,12 @@ pub(crate) fn validate_request(req: &RunRequest) -> Result<(), String> {
     }
     if let Some(reference) = &req.logical_turn {
         crate::checkpoints::turns::validate(reference)?;
+    }
+    if req.agent.protocol == "a2a" {
+        crate::a2a::validate(crate::a2a::config(&req.agent)?)?;
+        if req.profile.is_some() || req.native_model.is_some() {
+            return Err("A2A Agent 使用服务端配置的模型".into());
+        }
     }
     let capabilities = provider_capabilities(&req.agent.protocol)?;
     if req.profile.is_some() && !capabilities.custom_models {

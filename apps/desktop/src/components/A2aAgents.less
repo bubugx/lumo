@@ -1,0 +1,113 @@
+.agent-management-tabs {
+  margin-bottom: 16px;
+}
+
+.a2a-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.a2a-mark {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--surface-hover);
+  color: var(--accent);
+  flex: none;
+}
+
+.a2a-summary {
+  min-width: 0;
+  flex: 1;
+
+  .a2a-endpoint {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+
+.a2a-card-import,
+.a2a-columns {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+}
+
+.a2a-card-import {
+  margin-bottom: 16px;
+}
+
+.modal .a2a-form .modal-body > label,
+.modal .a2a-form .a2a-columns label {
+  margin-bottom: 12px;
+}
+
+.modal .a2a-form .modal-body > .a2a-stream {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+
+  input.lumo-checkbox {
+    width: 16px;
+  }
+}
+
+.a2a-form .a2a-token-clear {
+  align-self: flex-start;
+}
+
+.a2a-headers summary {
+  padding: 4px 0;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.a2a-header-fields {
+  display: grid;
+  gap: 8px;
+
+  > button {
+    justify-self: start;
+  }
+}
+
+.a2a-headers[open] summary {
+  margin-bottom: 8px;
+}
+
+.a2a-auth-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.a2a-header-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto;
+  align-items: center;
+  gap: 8px;
+
+  input {
+    min-width: 0;
+  }
+}

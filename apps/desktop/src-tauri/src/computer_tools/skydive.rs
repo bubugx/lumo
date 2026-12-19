@@ -1,7 +1,7 @@
 //! Skydive-style native lane, adapted from Freefall's element-table approach.
 //! No subprocess, additional model, or separately installed runtime is required.
 //! See plugins/skydive/THIRD_PARTY_NOTICES.md for the pinned upstream reference.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub(crate) const PLUGIN: &str = "lumo.skydive";
 
@@ -64,7 +64,7 @@ impl Policy {
                     .into(),
             );
         }
-        if action == "screenshot" {
+        if action == "screenshot" && args.get("bundleId").is_none() {
             return Err(
                 "已开启仅后台执行，不读取用户主屏幕；请用 computer_snapshot 读取目标应用界面"
                     .into(),
@@ -169,6 +169,20 @@ pub(super) fn workspace(request: &Value) -> Result<Value, String> {
             let running: Retained<NSArray<AnyObject>> = msg_send![&*workspace, runningApplications];
             apps = running.to_vec();
         }
+        if request["uniqueTarget"] == true {
+            let bundle = request["bundleId"].as_str().ok_or("缺少应用标识")?;
+            let count = apps
+                .iter()
+                .filter(|app| {
+                    let value: Option<Retained<NSString>> = msg_send![&***app, bundleIdentifier];
+                    value.is_some_and(|value| value.to_string() == bundle)
+                })
+                .take(2)
+                .count();
+            if count > 1 {
+                return Err("有多个同标识的运行实例，无法确认唯一目标应用".into());
+            }
+        }
         let frontmost: Option<Retained<AnyObject>> = msg_send![&*workspace, frontmostApplication];
         let frontmost_bundle: Option<Retained<NSString>> = frontmost
             .as_ref()
@@ -234,6 +248,61 @@ pub(super) fn workspace(request: &Value) -> Result<Value, String> {
     })
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn open_background(
+    bundle: &str,
+    finish: impl Fn(Result<i32, String>) + 'static,
+) -> Result<(), String> {
+    use block2::RcBlock;
+    use objc2::{
+        msg_send,
+        rc::Retained,
+        runtime::{AnyClass, AnyObject, Bool},
+    };
+    use objc2_foundation::{NSError, NSString, NSURL};
+
+    let workspace = AnyClass::get(c"NSWorkspace").ok_or("原生应用接口不可用")?;
+    let config = AnyClass::get(c"NSWorkspaceOpenConfiguration").ok_or("原生应用打开配置不可用")?;
+    let identifier = NSString::from_str(bundle);
+    unsafe {
+        let running = AnyClass::get(c"NSRunningApplication").ok_or("原生应用接口不可用")?;
+        let apps: Retained<objc2_foundation::NSArray<AnyObject>> =
+            msg_send![running, runningApplicationsWithBundleIdentifier: &*identifier];
+        match apps.to_vec().as_slice() {
+            [application] => {
+                let pid: i32 = msg_send![&**application, processIdentifier];
+                if pid > 0 {
+                    finish(Ok(pid));
+                    return Ok(());
+                }
+            }
+            [] => {}
+            _ => return Err("有多个同标识的运行实例，无法确认唯一目标应用".into()),
+        }
+        let workspace: Retained<AnyObject> = msg_send![workspace, sharedWorkspace];
+        let url: Option<Retained<NSURL>> =
+            msg_send![&*workspace, URLForApplicationWithBundleIdentifier: &*identifier];
+        let url = url.ok_or("没有找到这个 bundleId 对应的已安装应用")?;
+        let configuration: Retained<AnyObject> = msg_send![config, configuration];
+        let _: () = msg_send![&*configuration, setActivates: Bool::NO];
+        let _: () = msg_send![&*configuration, setCreatesNewApplicationInstance: Bool::NO];
+        let completion = RcBlock::new(move |application: *mut AnyObject, error: *mut NSError| {
+            if application.is_null() || !error.is_null() {
+                finish(Err("系统未确认后台打开结果，请先查询应用状态".into()));
+            } else {
+                let pid: i32 = msg_send![&*application, processIdentifier];
+                if pid > 0 {
+                    finish(Ok(pid));
+                } else {
+                    finish(Err("无法确认后台打开的进程，请先查询应用状态".into()));
+                }
+            }
+        });
+        let _: () = msg_send![&*workspace, openApplicationAtURL: &*url, configuration: &*configuration, completionHandler: &*completion];
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,9 +315,11 @@ mod tests {
         assert!(policy.enabled);
         assert!(!policy.background_only);
         for method in ["activate", "screenshot", "fill", "key"] {
-            assert!(policy
-                .preflight(method, &json!({"backend":"computer-use"}))
-                .is_ok());
+            assert!(
+                policy
+                    .preflight(method, &json!({"backend":"computer-use"}))
+                    .is_ok()
+            );
             assert!(policy.route(method, false).is_ok());
         }
         assert_eq!(
@@ -269,15 +340,19 @@ mod tests {
         ] {
             assert!(policy.preflight(action, &json!({})).is_err());
         }
-        assert!(policy
-            .preflight("fill", &json!({"backend":"computer-use"}))
-            .is_err());
+        assert!(
+            policy
+                .preflight("fill", &json!({"backend":"computer-use"}))
+                .is_err()
+        );
         assert!(policy.route("fill", false).is_err());
         assert!(policy.route("fill", true).is_ok());
         assert!(policy.preflight("key", &json!({"key":"right"})).is_ok());
-        assert!(policy
-            .preflight("key", &json!({"key":"s","modifiers":["command"]}))
-            .is_err());
+        assert!(
+            policy
+                .preflight("key", &json!({"key":"s","modifiers":["command"]}))
+                .is_err()
+        );
         assert!(policy.preflight("snapshot", &json!({})).is_ok());
         state["plugins"][0]["enabled"] = json!(false);
         let disabled = Policy::from_state(&state).unwrap();

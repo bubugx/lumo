@@ -1,20 +1,19 @@
-import { Button as UiButton, MessageFeedback } from "@lumo/ui";
+import { Button as UiButton } from "@lumo/ui";
 import { useMemo, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import * as Dialog from "@radix-ui/react-dialog";
-import { ArrowDownWideNarrow, ChevronDown, Gauge, Info, X, RefreshCw } from "lucide-react";
+import { ArrowDownWideNarrow, ChevronDown, Gauge, Info, X } from "lucide-react";
 import { useHub } from "../lib/store";
 import {
   formatUsageNumber,
-  quotaWindows,
   summarizeUsage,
   usageTrend,
-  type AgentQuota,
-  type QuotaWindow,
   type UsageTrendPoint,
 } from "../lib/agent-usage";
-import { call, errorText } from "../lib/bridge";
-import { accountKey, instanceAgent } from "../lib/provider-instances";
+import { refreshAccountQuotas } from "../lib/account-quota";
+import { accountKey, supportsInstances } from "../lib/provider-instances";
+import { AccountQuotaPopover } from "./AccountQuota";
+import { RefreshButton } from "./RefreshButton";
 import { Popover } from "./Popover";
 import { Tooltip } from "./Tooltip";
 import "../agent-usage.less";
@@ -31,24 +30,17 @@ const trendDate = new Intl.DateTimeFormat("zh-CN", {
 // balance endpoints must not turn the UI into a list of unavailable values.
 export function UsageViewer() {
   const s = useHub(
-    useShallow(
-      ({ agents, detections, profiles, providerInstances, agentQuotas, usageRecords }) => ({
-        agents,
-        detections,
-        profiles,
-        providerInstances,
-        agentQuotas,
-        usageRecords,
-      }),
-    ),
+    useShallow(({ agents, detections, profiles, providerInstances, usageRecords }) => ({
+      agents,
+      detections,
+      profiles,
+      providerInstances,
+      usageRecords,
+    })),
   );
   const [open, setOpen] = useState(false);
-  const [reading, setReading] = useState("");
-  const [errors, setErrors] = useState<Record<string, string>>({});
   const supported = s.agents.filter(
-    (a) =>
-      ["codex", "claude"].includes(a.protocol) &&
-      s.detections.some((d) => d.id === a.id && d.installed),
+    (a) => supportsInstances(a) && s.detections.some((d) => d.id === a.id && d.installed),
   );
   // Without an installed CLI, one historical measurement still enables the trigger.
   const visible = useMemo(() => {
@@ -95,8 +87,7 @@ export function UsageViewer() {
         name: `${agentName} · ${accountName}`,
         canQuery:
           supported.some((a) => a.id === identity.agentId) && (!identity.instanceId || !!instance),
-        windows: quotaWindows(s.agentQuotas?.[id]),
-        quotaUpdatedAt: s.agentQuotas?.[id]?.updatedAt,
+        identity,
         total: summarizeUsage(agentRecords),
         trend: usageTrend(agentRecords),
       };
@@ -107,34 +98,6 @@ export function UsageViewer() {
         b.total.total - a.total.total ||
         a.name.localeCompare(b.name, "zh-CN"),
     );
-  const refresh = async (id: string) => {
-    const identity = identities.get(id);
-    const base = useHub.getState().agents.find((a) => a.id === identity?.agentId);
-    if (!base || reading) return;
-    setReading(id);
-    setErrors((previous) => ({ ...previous, [id]: "" }));
-    try {
-      const agent = instanceAgent(base, useHub.getState().providerInstances, identity?.instanceId);
-      const quota = await call<AgentQuota & { reason?: string }>("agent_quota", { agent });
-      useHub.getState().update({
-        agentQuotas: {
-          ...useHub.getState().agentQuotas,
-          [id]: { ...quota, updatedAt: Date.now() },
-        },
-      });
-      if (!quotaWindows(quota).length)
-        setErrors((previous) => ({
-          ...previous,
-          [id]:
-            quota.reason ||
-            "此登录方式未返回订阅额度。API Key 额度请在对应服务商查询；任务用量仍会记录。",
-        }));
-    } catch (e) {
-      setErrors((previous) => ({ ...previous, [id]: errorText(e) }));
-    } finally {
-      setReading("");
-    }
-  };
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger asChild>
@@ -160,10 +123,24 @@ export function UsageViewer() {
             <span>
               Token 用量 <span className="usage-caption-separator">·</span> 悬停数值查看完整数据
             </span>
-            <span className="usage-sort-label">
-              <ArrowDownWideNarrow size={13} />
-              按累计用量排序
-            </span>
+            <div className="usage-caption-actions">
+              <span className="usage-sort-label">
+                <ArrowDownWideNarrow size={13} />
+                按累计用量排序
+              </span>
+              {supported.length > 0 && (
+                <RefreshButton
+                  className="secondary"
+                  onRefresh={() =>
+                    refreshAccountQuotas(
+                      agents.filter((agent) => agent.canQuery).map((agent) => agent.identity),
+                    )
+                  }
+                >
+                  刷新全部额度
+                </RefreshButton>
+              )}
+            </div>
           </div>
           <div
             className="usage-agent-list"
@@ -173,17 +150,7 @@ export function UsageViewer() {
           >
             <div className="usage-agent-rows">
               {agents.map(
-                ({
-                  id,
-                  agentName,
-                  accountName,
-                  name,
-                  total,
-                  trend,
-                  canQuery,
-                  windows,
-                  quotaUpdatedAt,
-                }) => (
+                ({ id, agentName, accountName, name, total, trend, canQuery, identity }) => (
                   <article key={id} className="usage-agent-row" aria-label={`${name} 用量`}>
                     <div className="usage-agent-identity">
                       <h3 title={agentName}>{agentName}</h3>
@@ -288,40 +255,7 @@ export function UsageViewer() {
                       </span>
                     </div>
                     <div className="usage-agent-action">
-                      {canQuery && (
-                        <Popover
-                          label={`${name} 订阅额度`}
-                          side="bottom"
-                          align="end"
-                          className="usage-detail-popover"
-                          trigger={
-                            <UiButton
-                              className="text-button usage-quota-trigger"
-                              loading={reading === id}
-                              disabled={!!reading}
-                              onClick={() => void refresh(id)}
-                              aria-label={`查询 ${name} 订阅额度`}
-                            >
-                              <RefreshCw size={13} />
-                              订阅额度
-                            </UiButton>
-                          }
-                        >
-                          <h3>原生账号订阅额度</h3>
-                          {quotaUpdatedAt && (
-                            <p>{new Date(quotaUpdatedAt).toLocaleString("zh-CN")} 查询</p>
-                          )}
-                          {reading === id && <p role="status">正在查询订阅额度…</p>}
-                          {!!windows.length && (
-                            <div className="usage-quota-list">
-                              {windows.map(({ key, name, window }) => (
-                                <Quota key={key} name={name} window={window} />
-                              ))}
-                            </div>
-                          )}
-                          {errors[id] && <MessageFeedback>{errors[id]}</MessageFeedback>}
-                        </Popover>
-                      )}
+                      {canQuery && <AccountQuotaPopover name={name} {...identity} />}
                     </div>
                   </article>
                 ),
@@ -445,38 +379,5 @@ function UsageSparkline({
           ),
       )}
     </svg>
-  );
-}
-
-function Quota({ name, window }: { name: string; window: QuotaWindow }) {
-  const reset = window.resetsAt
-    ? typeof window.resetsAt === "number"
-      ? new Date(window.resetsAt * 1000)
-      : new Date(window.resetsAt)
-    : undefined;
-  const used = window.usedPercent;
-  return (
-    <div className="usage-quota-window">
-      <div>
-        <span>{name}</span>
-        <strong>可用 {Number((100 - used).toFixed(1))}%</strong>
-      </div>
-      <div
-        className="usage-quota-meter"
-        role="progressbar"
-        aria-label={`${name}已用比例`}
-        aria-valuenow={used}
-        aria-valuemin={0}
-        aria-valuemax={100}
-      >
-        <i style={{ width: `${used}%` }} />
-      </div>
-      <small>
-        已用 {used}%
-        {reset && Number.isFinite(reset.getTime())
-          ? ` · ${reset.toLocaleString("zh-CN")} 恢复`
-          : ""}
-      </small>
-    </div>
   );
 }

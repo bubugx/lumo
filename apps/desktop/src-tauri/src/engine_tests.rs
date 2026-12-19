@@ -485,6 +485,33 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
 }
 
 #[tokio::test]
+async fn named_account_quota_reads_use_the_selected_provider_home() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/quota-peer.mjs");
+    let root = std::env::temp_dir().join(format!("lumo-named-quota-{}", uuid::Uuid::new_v4()));
+    for protocol in ["codex", "claude"] {
+        let probe = |used: u64| {
+            let agent: Agent = serde_json::from_value(json!({
+                "id":protocol,"name":protocol,"command":"node","args":[fixture],
+                "protocol":protocol,"instanceId":uuid::Uuid::new_v4().to_string(),
+                "env":{"LUMO_QA_QUOTA_PROTOCOL":protocol,"LUMO_QA_QUOTA_UNAVAILABLE":"0"}
+            })).unwrap();
+            let (_, home) = crate::agent_storage::prepare_agent(&root, &agent).unwrap().unwrap();
+            std::fs::write(home.join("quota.txt"), used.to_string()).unwrap();
+            read_quota(agent, root.to_string_lossy().into(), std::env::var("PATH").unwrap(), Some(root.to_string_lossy().into()))
+        };
+        let (first, second) = tokio::join!(probe(17), probe(73));
+        let first = first.unwrap();
+        assert_eq!(first["limits"][0]["primary"]["usedPercent"], 17.0);
+        assert_eq!(second.unwrap()["limits"][0]["primary"]["usedPercent"], 73.0);
+        if protocol == "codex" {
+            assert_eq!(first["limits"][0]["id"], "codex");
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn claude_quota_control_never_sends_a_model_turn_or_fabricates_api_key_balance() {
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/quota-peer.mjs");
@@ -1362,6 +1389,7 @@ async fn configured_peer(
         resource_installation: None,
         instructions: "fixture identity".into(),
         agent: Agent {
+            a2a: None,
             instance_id: None,
             id: "test".into(),
             name: "Fixture".into(),
@@ -1726,6 +1754,7 @@ async fn discovers_real_protocol_model_lists_without_sending_a_task() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     for protocol in ["codex", "claude", "acp"] {
         let agent = Agent {
+            a2a: None,
             instance_id: None,
             id: "fixture".into(),
             name: "Fixture".into(),
@@ -1905,6 +1934,7 @@ async fn reports_provider_usage_and_context_through_real_pipes_without_creating_
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let agent = Agent {
+        a2a: None,
         instance_id: None,
         id: "fixture".into(),
         name: "fixture".into(),

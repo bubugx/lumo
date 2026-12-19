@@ -13,7 +13,7 @@ export type Page =
   | "schedules"
   | "inbox";
 export type Status = "idle" | "thinking" | "approval" | "completed" | "error" | "cancelled";
-export type Protocol = "codex" | "claude" | "acp" | "zcode";
+export type Protocol = "codex" | "claude" | "acp" | "zcode" | "a2a";
 export interface Agent extends Omit<NativeWire.Agent, "protocol" | "env"> {
   env: Record<string, string>;
   protocol: Protocol;

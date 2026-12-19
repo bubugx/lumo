@@ -9,12 +9,13 @@ mod capture_scope;
 mod macos;
 #[cfg(target_os = "macos")]
 mod permissions;
+mod scheduling;
 #[cfg(target_os = "macos")]
 mod screenshot;
 #[cfg(target_os = "macos")]
 mod secure;
 pub(crate) mod skydive;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
@@ -55,7 +56,7 @@ fn number_nodes(mut nodes: Vec<Value>, token: &str) -> (Vec<Value>, Vec<Snapshot
     }
     (nodes, targets)
 }
-static OPERATIONS: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static OPERATIONS: OnceLock<scheduling::Scheduler> = OnceLock::new();
 static SNAPSHOTS: OnceLock<Mutex<HashMap<String, Snapshot>>> = OnceLock::new();
 fn schemas() -> &'static Vec<Value> {
     static SCHEMAS: OnceLock<Vec<Value>> = OnceLock::new();
@@ -67,16 +68,20 @@ pub fn tools() -> Vec<Value> {
 fn build_schemas() -> Vec<Value> {
     let mut tools = vec![
         json!({"name":"computer_apps","description":"列出本机正在运行的桌面应用。当前支持 macOS。先查看真实应用再操作，不得猜测界面。需要会话授权。","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
+        json!({"name":"computer_open","description":"用已知的 macOS bundleId 后台打开已安装应用。系统不会收到激活请求，工具返回 PID 和实际前台状态。打开后先观察目标窗口，勿为切换前台重复调用。需要启用 Skydive。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"}},"required":["bundleId"],"additionalProperties":false}}),
         json!({"name":"computer_activate","description":"把已运行的指定应用切换到前台。bundleId 来自 computer_apps。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"}},"required":["bundleId"],"additionalProperties":false}}),
         json!({"name":"computer_snapshot","description":"读取指定应用实际界面与可交互节点。返回的节点 id 仅在本次任务最近一次快照中有效，5 分钟过期；操作后重新读取。需要 macOS 辅助功能授权。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"}},"required":["bundleId"],"additionalProperties":false}}),
         json!({"name":"computer_click","description":"点击最近 computer_snapshot 返回的界面节点。只支持真实可点击的辅助功能控件。","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}),
         json!({"name":"computer_fill","description":"填写最近 computer_snapshot 返回的文本控件，支持中文。不能填写密码框。","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"text":{"type":"string","maxLength":20000}},"required":["id","text"],"additionalProperties":false}}),
         json!({"name":"computer_key","description":"向指定应用发送快捷键。key: enter/tab/escape/backspace/delete/left/right/up/down/space/home/end/pageup/pagedown 或单个英文字母数字；modifiers 可选 command/control/option/shift。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","items":{"type":"string","enum":["command","control","option","shift"]},"maxItems":4}},"required":["bundleId","key"],"additionalProperties":false}}),
-        json!({"name":"computer_screenshot","description":"读取当前电脑主屏幕真实截图，供检查应用排版。可能包含其他窗口，需要会话授权、macOS 屏幕录制和辅助功能授权；可识别的密码区域会遮罩，焦点无法核实时返回反馈。","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
+        json!({"name":"computer_screenshot","description":"传 bundleId 时只捕获该应用在主屏上的普通窗口，需 Skydive 和 macOS 14+。省略则读取主屏，严格后台模式要求指定应用。需要会话批准、屏幕录制与辅助功能授权；会遮罩可识别的密码区域。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"}},"additionalProperties":false}}),
     ];
     tools.push(json!({"name":"computer_batch","description":"Skydive 插件启用后，按顺序执行最多 16 步 click/fill/key/activate，减少 Agent 往返。节点 id 来自同一最近快照，每步重新核验；失败立即停止，返回 completed 与 failedIndex，绝不自动重试。snapshotBundleId 指定执行后要读取的应用。", "inputSchema":{"type":"object","properties":{"steps":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","fill","key","activate"]},"id":{"type":"string"},"text":{"type":"string","maxLength":20000},"bundleId":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","maxItems":4,"items":{"type":"string","enum":["command","control","option","shift"]}}},"required":["action"],"additionalProperties":false}},"snapshotBundleId":{"type":"string"}},"required":["steps"],"additionalProperties":false}}));
     for tool in &mut tools {
-        if tool["name"] != "computer_batch" && tool["name"] != "computer_screenshot" {
+        if !matches!(
+            tool["name"].as_str(),
+            Some("computer_batch" | "computer_screenshot" | "computer_open")
+        ) {
             tool["inputSchema"]["properties"]["backend"] = json!({"type":"string","enum":["auto","computer-use"],"description":"默认 auto：Skydive 插件启用时优先原生后台执行。后台操作不兼容时可显式使用 computer-use 前台兜底，先读取界面确认状态，勿重放结果不确定的操作。"});
         }
     }
@@ -158,6 +163,11 @@ pub async fn dispatch(
     method: &str,
     args: &Value,
 ) -> Result<Value, String> {
+    #[cfg(not(target_os = "macos"))]
+    if method.starts_with("computer_") {
+        return Err("Skydive 原生桌面操作目前仅支持 macOS".into());
+    }
+    let scheduler = OPERATIONS.get_or_init(Default::default);
     let spec = schemas()
         .iter()
         .find(|t| t["name"] == method)
@@ -171,12 +181,26 @@ pub async fn dispatch(
     let background_front = Arc::new(Mutex::new(None));
     policy.preflight(method, args)?;
     if method != "computer_batch" {
+        let started = Instant::now();
         authorize(&run, method, args).await?;
-        let _exclusive = OPERATIONS.get_or_init(Default::default).lock().await;
+        let authorization_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let observation =
+            if method == "computer_snapshot" && policy.enabled && args["backend"] != "computer-use"
+            {
+                args["bundleId"]
+                    .as_str()
+                    .map(|bundle| (run.request.run_id.as_str(), bundle))
+            } else {
+                None
+            };
+        let queued = Instant::now();
+        let permit = Arc::new(scheduler.acquire(observation).await?);
+        let queue_ms = queued.elapsed().as_secs_f64() * 1000.0;
         policy.recheck(&policy_file)?;
         #[cfg(target_os = "macos")]
         let _acting = if [
             "computer_activate",
+            "computer_open",
             "computer_click",
             "computer_fill",
             "computer_key",
@@ -189,17 +213,21 @@ pub async fn dispatch(
         };
         #[cfg(not(target_os = "macos"))]
         let _acting = None;
-        return dispatch_one(
+        let mut result = dispatch_one(
             app,
             run,
             method,
             args,
             false,
             _acting,
+            &permit,
             &policy,
             background_front,
         )
-        .await;
+        .await?;
+        result["authorizationMs"] = json!(authorization_ms);
+        result["queueWaitMs"] = json!(queue_ms);
+        return Ok(result);
     }
     if !installed(app) {
         return Err("批量操作需要安装并启用 Skydive 插件；可继续使用单步 computer 工具".into());
@@ -219,8 +247,12 @@ pub async fn dispatch(
         }
         policy.preflight(&name, &input)?;
     }
+    let started = Instant::now();
     authorize(&run, method, args).await?;
-    let _exclusive = OPERATIONS.get_or_init(Default::default).lock().await;
+    let authorization_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let queued = Instant::now();
+    let permit = Arc::new(scheduler.acquire(None).await?);
+    let queue_ms = queued.elapsed().as_secs_f64() * 1000.0;
     policy.recheck(&policy_file)?;
     #[cfg(target_os = "macos")]
     let _acting = Some(acting::claim(&run)?);
@@ -237,6 +269,7 @@ pub async fn dispatch(
             &step_args(step),
             true,
             _acting.clone(),
+            &permit,
             &policy,
             background_front.clone(),
         )
@@ -258,6 +291,7 @@ pub async fn dispatch(
             &json!({"bundleId":bundle}),
             false,
             None,
+            &permit,
             &policy,
             background_front,
         )
@@ -270,7 +304,7 @@ pub async fn dispatch(
         Value::Null
     };
     Ok(
-        json!({"backend":"skydive","executionMode":policy.mode(),"completed":completed,"ok":failure.is_none(),
+        json!({"backend":"skydive","executionMode":policy.mode(),"authorizationMs":authorization_ms,"queueWaitMs":queue_ms,"completed":completed,"ok":failure.is_none(),
         "failedIndex":failure.as_ref().map(|f|f.0),"error":failure.map(|f|f.1),"observation":observation,
         "next":"检查 completed 和最新界面；失败步骤及后续步骤未自动重试"}),
     )
@@ -303,6 +337,7 @@ async fn dispatch_one(
     args: &Value,
     preserve: bool,
     _operation: Option<Arc<std::fs::File>>,
+    _permit: &Arc<scheduling::Permit>,
     policy: &skydive::Policy,
     _background_front: Arc<Mutex<Option<i32>>>,
 ) -> Result<Value, String> {
@@ -318,6 +353,7 @@ async fn dispatch_one(
     if ![
         "apps",
         "activate",
+        "open",
         "snapshot",
         "click",
         "fill",
@@ -358,7 +394,7 @@ async fn dispatch_one(
         request["frame"] = node.frame.clone();
         request["identity"] = node.identity.clone();
     }
-    if !["apps", "screenshot"].contains(&action) {
+    if action != "apps" && (action != "screenshot" || request.get("bundleId").is_some()) {
         request["bundleId"]
             .as_str()
             .filter(|s| {
@@ -392,14 +428,51 @@ async fn dispatch_one(
         return Err("任务已结束".into());
     }
     #[cfg(target_os = "macos")]
+    if action == "open" {
+        if !fast {
+            return Err("后台打开应用需要安装并启用 Skydive".into());
+        }
+        return open_background(app, run, &request, policy, _operation, _permit).await;
+    }
+    #[cfg(target_os = "macos")]
     if action == "screenshot" {
-        let mut image = screenshot::screenshot(app).await?;
+        let bundle = request["bundleId"].as_str();
+        let scope = if let Some(bundle) = bundle {
+            if !fast {
+                return Err("单应用截图需要安装并启用 Skydive".into());
+            }
+            let lookup = workspace_read(
+                app,
+                json!({"action":"snapshot","bundleId":bundle,"uniqueTarget":true}),
+            )
+            .await?;
+            let pid = lookup["app"]["pid"]
+                .as_i64()
+                .and_then(|pid| i32::try_from(pid).ok())
+                .filter(|pid| *pid > 0)
+                .ok_or("无法确认截图目标进程")?;
+            Some((bundle, pid))
+        } else {
+            None
+        };
+        let mut image = screenshot::screenshot(app, scope, _permit).await?;
+        if let Some((bundle, pid)) = scope {
+            workspace_read(
+                app,
+                json!({"action":"snapshot","bundleId":bundle,"pid":pid}),
+            )
+            .await?;
+        }
+        if *run.done.borrow() || *run.cancel.borrow() {
+            return Err("任务已结束".into());
+        }
         policy.recheck(&provider_file)?;
         image["executionMode"] = json!(policy.mode());
         return Ok(image);
     }
     let mut fallback_reason: Option<String> = None;
     let mut result;
+    let workspace_started = Instant::now();
     #[cfg(target_os = "macos")]
     {
         result = if fast {
@@ -410,9 +483,11 @@ async fn dispatch_one(
             let executing = run.clone();
             let activation_file = app.state::<crate::Hub>().file.clone();
             let operation = _operation.clone();
+            let permit = _permit.clone();
             let activation_policy = policy.clone();
             app.run_on_main_thread(move || {
                 let _operation = operation;
+                let _permit = permit;
                 let outcome = if input["action"] == "activate" {
                     if *executing.done.borrow() || *executing.cancel.borrow() {
                         Err("任务已结束".into())
@@ -470,10 +545,12 @@ async fn dispatch_one(
                 let executing = run.clone();
                 let provider_file = app.state::<crate::Hub>().file.clone();
                 let operation = _operation.clone();
+                let permit = _permit.clone();
                 let policy = policy.clone();
                 async move {
                     app.run_on_main_thread(move || {
                         let _operation = operation;
+                        let _permit = permit;
                         let outcome = if input["action"] == "open-activate" {
                             if *executing.done.borrow() || *executing.cancel.borrow() {
                                 Err("任务已结束".into())
@@ -514,20 +591,24 @@ async fn dispatch_one(
     }
 
     request["compact"] = json!(fast);
+    result["workspaceMs"] = json!(workspace_started.elapsed().as_secs_f64() * 1000.0);
 
     #[cfg(target_os = "macos")]
     if ["snapshot", "click", "fill", "key"].contains(&action) {
+        let ax_started = Instant::now();
         let pid = result["app"]["pid"].as_i64().ok_or("应用进程标识无效")? as i32;
         let input = request.clone();
         let provider_file = app.state::<crate::Hub>().file.clone();
         let executing = run.clone();
         let operation = _operation.clone();
+        let permit = _permit.clone();
         let app = app.clone();
         let policy = policy.clone();
         let outcome = tauri::async_runtime::spawn_blocking(move || {
             // Keep the OS input lease if the awaiting RPC is dropped while AX
             // finishes on this blocking thread. Cancellation still stops writes.
             let _operation = operation;
+            let _permit = permit;
             if *executing.done.borrow() || *executing.cancel.borrow() {
                 return Err("任务已结束".into());
             }
@@ -570,6 +651,7 @@ async fn dispatch_one(
             return Err("应用没有返回有效的界面数据".into());
         };
         result.as_object_mut().unwrap().extend(value);
+        result["axWorkerMs"] = json!(ax_started.elapsed().as_secs_f64() * 1000.0);
     }
     if action == "snapshot" {
         let token = uuid::Uuid::new_v4().to_string();
@@ -614,6 +696,94 @@ async fn dispatch_one(
     }
     result["durationMs"] = json!(started.elapsed().as_secs_f64() * 1000.0);
     Ok(result)
+}
+
+#[cfg(target_os = "macos")]
+async fn workspace_read(app: &AppHandle, request: Value) -> Result<Value, String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let _ = send.send(skydive::workspace(&request));
+    })
+    .map_err(|_| "原生应用接口调度失败")?;
+    tokio::time::timeout(Duration::from_secs(2), receive)
+        .await
+        .map_err(|_| "原生应用查询超时")?
+        .map_err(|_| "原生应用查询中断")?
+}
+
+#[cfg(target_os = "macos")]
+async fn open_background(
+    app: &AppHandle,
+    run: Arc<crate::engine::Process>,
+    request: &Value,
+    policy: &skydive::Policy,
+    lease: Option<Arc<std::fs::File>>,
+    permit: &Arc<scheduling::Permit>,
+) -> Result<Value, String> {
+    let started = Instant::now();
+    let file = app.state::<crate::Hub>().file.clone();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let reply = Arc::new(Mutex::new(Some(sender)));
+    let bundle = request["bundleId"]
+        .as_str()
+        .ok_or("缺少应用标识")?
+        .to_owned();
+    let policy_check = policy.clone();
+    let request_bundle = bundle.clone();
+    let task = run.clone();
+    let file_check = file.clone();
+    let permit = permit.clone();
+    app.run_on_main_thread(move || {
+        let finish = move |result| {
+            let _ = (&lease, &permit);
+            if let Some(reply) = reply.lock().ok().and_then(|mut reply| reply.take()) {
+                let _ = reply.send(result);
+            }
+        };
+        let start = || {
+            if *task.done.borrow() || *task.cancel.borrow() {
+                return Err("任务已结束".into());
+            }
+            policy_check.recheck(&file_check)?;
+            let before = skydive::workspace(&json!({"action":"frontmost"}))?["frontmostPid"]
+                .as_i64()
+                .filter(|pid| *pid > 0)
+                .ok_or("无法确认当前前台应用")?;
+            skydive::open_background(&request_bundle, {
+                let finish = finish.clone();
+                move |result| finish(result.map(|pid| (before, pid)))
+            })
+        };
+        if let Err(error) = start() {
+            finish(Err(error));
+        }
+    })
+    .map_err(|_| "原生应用接口调度失败")?;
+    let (before, pid) = tokio::time::timeout(Duration::from_secs(8), receiver)
+        .await
+        .map_err(|_| "后台打开结果待核对，请先查询应用状态")?
+        .map_err(|_| "后台打开结果中断，请先查询应用状态")??;
+    policy.recheck(&file)?;
+    let result = workspace_read(
+        app,
+        json!({"action":"snapshot","bundleId":bundle,"pid":pid}),
+    )
+    .await?;
+    let after = workspace_read(app, json!({"action":"frontmost"})).await?;
+    if after["frontmostPid"] != before {
+        return Err("后台打开期间前台应用发生变化，目标可能已打开，请先查询应用状态".into());
+    }
+    if *run.done.borrow() || *run.cancel.borrow() {
+        return Err("任务已结束，请先查询应用状态".into());
+    }
+    policy.recheck(&file)?;
+    invalidate(&run.request.run_id)?;
+    Ok(
+        json!({"backend":"skydive","executionMode":policy.mode(),"app":result["app"],
+        "opened":true,"openedKind":"app","foregroundChanged":false,
+        "next":"系统已确认目标进程。请对返回的 bundleId 读取快照，应用窗口可能仍在加载，无需重复打开。",
+        "durationMs":started.elapsed().as_secs_f64()*1000.0}),
+    )
 }
 
 // Input and observation share foreground confirmation. Only an explicit
@@ -777,10 +947,10 @@ mod snapshot_tests {
                 assert_eq!(refused, expected, "{key} mask {mask}");
             }
         }
-        assert!(validate_key_chord(
-            &json!({"key":"Q","modifiers":["control","command","control"]})
-        )
-        .is_err());
+        assert!(
+            validate_key_chord(&json!({"key":"Q","modifiers":["control","command","control"]}))
+                .is_err()
+        );
     }
     #[test]
     fn numbering_preserves_public_observation_and_complete_write_identity() {

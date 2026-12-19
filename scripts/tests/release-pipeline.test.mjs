@@ -294,6 +294,8 @@ function fakeGitHub() {
     }
     if (path === "releases/1" && method === "PATCH") {
       Object.assign(state.release, options.body);
+      // Reproduce the untagged association seen when PATCH omits tag_name.
+      if (!options.body.tag_name) state.release.tag_name = "untagged-fixture";
       if (!state.release.draft) state.release.published_at = "2026-12-15T03:00:00Z";
       return state.release;
     }
@@ -416,6 +418,27 @@ test("an interrupted upload leaves a draft that can be completed at the same sou
   assert.equal(
     fixture.state.calls.filter((call) => call.path === "releases" && call.method === "POST").length,
     1,
+  );
+});
+
+test("publication rejects a successful API response that loses the verified release tag", async (t) => {
+  const fixture = await publication(t);
+  const api = async (path, options = {}) => {
+    const result = await fixture.api(path, options);
+    return options.method === "PATCH" && options.body?.draft === false
+      ? { ...result, tag_name: "untagged-fixture" }
+      : result;
+  };
+  await assert.rejects(
+    publishRelease({
+      api,
+      directory: fixture.output,
+      repository,
+      sourceSha: sha,
+      mode: "publish",
+      notes: "Verified fixes",
+    }),
+    /verified tag/,
   );
 });
 

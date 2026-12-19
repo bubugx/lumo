@@ -30,13 +30,19 @@ impl ProviderAdapter for Codex {
     fn read_quota(&self, p: Arc<Process>) -> QuotaFuture {
         Box::pin(async move {
             p.initialize_codex().await?;
-            let limits=p.rpc_wait("account/rateLimits/read",json!({}),Some(15)).await.map_err(|e| {
-            let lower=e.to_lowercase();
-            if lower.contains("chatgpt") && lower.contains("rate limit") {
-                "当前 Codex 登录方式不提供账号额度，请在对应服务商控制台查看；本地 token 用量仍可记录。".to_string()
-            } else {format!("额度读取失败，请确认 CLI 已登录且支持额度查询：{e}")}
-        })?;
-            Ok(crate::agent_usage::codex_limits(&limits))
+            match p.rpc_wait("account/rateLimits/read", json!({}), Some(15)).await {
+                Ok(limits) => Ok(crate::agent_usage::codex_limits(&limits)),
+                Err(error) => {
+                    let lower = error.to_lowercase();
+                    if lower.contains("authentication required") {
+                        Err("请先登录此 Codex 账号，再查询订阅额度。".into())
+                    } else if lower.contains("chatgpt") && lower.contains("rate limit") {
+                        Err("当前 Codex 登录方式不提供账号额度，请在对应服务商控制台查看；本地 token 用量仍可记录。".into())
+                    } else {
+                        Err("无法读取 Codex 订阅额度。请检查 CLI 登录和网络后重试。".into())
+                    }
+                }
+            }
         })
     }
 

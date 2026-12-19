@@ -12,7 +12,19 @@ pub enum PermissionMode {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct A2aConnection {
+    pub url: String,
+    pub version: String,
+    pub binding: String,
+    pub streaming: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Agent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub a2a: Option<A2aConnection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
     pub id: String,

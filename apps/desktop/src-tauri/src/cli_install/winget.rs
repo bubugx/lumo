@@ -433,6 +433,7 @@ mod tests {
             notice: String::new(),
             previous: Some(installed_record.clone()),
             digest: String::new(),
+            node_runtime: None,
             homebrew: None,
             winget: Some(current),
             archive: None,

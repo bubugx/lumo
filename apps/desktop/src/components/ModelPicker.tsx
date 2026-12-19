@@ -21,7 +21,14 @@ import { cachedModels, discoverModels, modelCacheKey, restoreModels } from "../l
 import { useHub } from "../lib/store";
 import { instanceAgent } from "../lib/provider-instances";
 import type { Agent, AgentModel, Session } from "../lib/types";
-export function ModelPicker({
+export function ModelPicker(props: Parameters<typeof LocalModelPicker>[0]) {
+  if (props.agent?.protocol === "a2a") {
+    return <span className="form-hint">使用 A2A 服务端模型</span>;
+  }
+  return <LocalModelPicker {...props} />;
+}
+
+function LocalModelPicker({
   agent,
   session,
   disabled,

@@ -1,3 +1,4 @@
+mod a2a;
 mod voice;
 mod file_access;
 mod agent_import;
@@ -129,6 +130,7 @@ struct Hub {
     save_lock: Arc<Mutex<()>>,
     save_preparation: Mutex<()>,
     lifecycle: Mutex<()>,
+    quota_reads: provider_accounts::QuotaReads,
     checkpoint_ops: Mutex<()>,
     path: String,
 }
@@ -549,6 +551,9 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
         let path = search.clone();
         let root = root.clone();
         jobs.spawn(async move {
+            if a.protocol == "a2a" {
+                return a2a::detection(root.parent().expect("Agent state root"), &a).await;
+            }
             let Some(command) = resolve_command(&a.command, &path) else {
                 return json!({"id":a.id,"installed":false});
             };
@@ -594,6 +599,8 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
                     Ok(output) => auth_readiness(output.status.success(), &format!("{} {}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr)), login),
                     _ => ("unknown".to_string(), format!("登录状态检查超时或不可用。可先在终端运行 {login}，再重新检测。")),
                 }
+            } else if a.id == "deveco" {
+                ("unknown".to_string(), "首次使用请运行 deveco auth consent 查看产品协议。使用华为内置模型需运行 deveco auth login。".to_string())
             } else { ("unknown".to_string(), "已检测到安装；此 CLI 未提供已适配的登录状态查询。若首次任务提示认证，请按 CLI 提示完成登录或配置模型凭据。".to_string()) };
             json!({"id":a.id,"installed":true,"path":command,"version":ver,"readiness":readiness,"detail":detail})
         });
@@ -785,6 +792,14 @@ async fn discover_agent_models(
 }
 #[tauri::command]
 async fn agent_quota(state: State<'_, Hub>, mut agent: Agent) -> Result<Value, String> {
+    agent_storage::validate_instance(&agent)?;
+    let _reading = {
+        let _lifecycle = state.lifecycle.lock().await;
+        if provider_accounts::login_in_progress(&state.terminals, agent.instance_id.as_deref())? {
+            return Err("此账号正在登录，请在登录完成后刷新额度。".into());
+        }
+        state.quota_reads.begin(agent.instance_id.as_deref())?
+    };
     let usage = state.installations.use_cli(&agent.id)?;
     let path = cli_install::managed_path(state.file.parent().ok_or("应用目录不存在")?, &state.path);
     let (command, search) = agent_launch_path(&agent.command, &path).await?;
@@ -817,22 +832,14 @@ async fn provider_account_login(
     let path = cli_install::managed_path(root, &state.path);
     let (command, search) = agent_launch_path(&agent.command, &path).await?;
     agent.command = command.clone();
-    let (cwd, launch) = provider_accounts::login_plan(&root.join("agent-state"), &agent, command)?;
     let id = uuid::Uuid::new_v4().to_string();
     let session = format!(
         "account:{}",
         agent.instance_id.as_deref().ok_or("请选择账号实例")?
     );
-    let options = terminal::Options {
-        session_id: session.clone(),
-        title: Some(format!("{} 账号登录", agent.name)),
-        command: None,
-        run_id: None,
-        launch: Some(launch),
-        cli_use: Some(usage),
-    };
     let _lifecycle = state.lifecycle.lock().await;
     state.installations.assert_cli_available(&agent.id)?;
+    let _login = state.quota_reads.begin(agent.instance_id.as_deref())?;
     if state
         .runs
         .lock()
@@ -845,6 +852,15 @@ async fn provider_account_login(
     if provider_accounts::login_in_progress(&state.terminals, agent.instance_id.as_deref())? {
         return Err("此账号的登录窗口仍在运行，请先完成或关闭登录终端。".into());
     }
+    let (cwd, launch) = provider_accounts::login_plan(&root.join("agent-state"), &agent, command)?;
+    let options = terminal::Options {
+        session_id: session.clone(),
+        title: Some(format!("{} 账号登录", agent.name)),
+        command: None,
+        run_id: None,
+        launch: Some(launch),
+        cli_use: Some(usage),
+    };
     provider_connections::invalidate_account(&agent);
     if app
         .state::<client_updates::Updates>()
@@ -973,14 +989,17 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
         )
     });
     let path = cli_install::managed_path(state.file.parent().ok_or("应用目录不存在")?, &state.path);
-    let (command, search) = agent_launch_path(&request.agent.command, &path).await?;
-    request.agent.command = command;
-    let key = request
-        .profile
-        .as_ref()
-        .map(|p| storage::get_key(state.file.parent().ok_or("应用目录不存在")?, &p.id))
-        .transpose()
-        .map_err(|_| "无法读取模型密钥，请在模型设置中重新保存 API Key")?;
+    let root = state.file.parent().ok_or("应用目录不存在")?;
+    let a2a = request.agent.protocol == "a2a";
+    let (search, key) = if a2a {
+        (path, a2a::stored_credentials(root, &request.agent)?)
+    } else {
+        let (command, search) = agent_launch_path(&request.agent.command, &path).await?;
+        request.agent.command = command;
+        let key = request.profile.as_ref().map(|p| storage::get_key(root, &p.id))
+            .transpose().map_err(|_| "无法读取模型密钥，请在模型设置中重新保存 API Key")?;
+        (search, key)
+    };
     request.state_root = Some(
         state
             .file
@@ -1012,7 +1031,7 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
     }
     // Admission and recall must see the same durable turn. Only the snapshot
     // read (including recovery) needs the save lock. Memory stays best effort.
-    {
+    if !a2a {
         let file = state.file.clone();
         let host = state.host.clone();
         let save = state.save_lock.clone().lock_owned().await;
@@ -1046,6 +1065,10 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
             }
         }
     }
+    if a2a {
+        request.mcp_servers.clear();
+        request.knowledge_paths.clear();
+    }
     let mut checkpoint_request = request.clone();
     if !request.knowledge_paths.is_empty() {
         if request
@@ -1061,16 +1084,11 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
             knowledge::prepare(root, &library, &request.cwd, &request.knowledge_paths).await?;
         request.mcp_servers.push(json!({"name":"lumo_knowledge","command":std::env::current_exe().map_err(|e|e.to_string())?,"args":["--knowledge-mcp",knowledge::database(root),serde_json::to_string(&ids).map_err(|e|e.to_string())?]}));
     }
-    plugin_tools::inject(
-        state.file.parent().ok_or("应用目录不存在")?,
-        &request.session_id,
-        &mut request.mcp_servers,
-    )?;
-    skipped_mcp.extend(oauth::inject(
-        state.file.parent().ok_or("应用目录不存在")?,
-        &mut request.mcp_servers,
-    )
-    .await);
+    if !a2a {
+        let root = state.file.parent().ok_or("应用目录不存在")?;
+        plugin_tools::inject(root, &request.session_id, &mut request.mcp_servers)?;
+        skipped_mcp.extend(oauth::inject(root, &mut request.mcp_servers).await);
+    }
     checkpoint_request.state_root = request.state_root.clone();
     let _lifecycle = state.lifecycle.lock().await;
     state
@@ -1094,7 +1112,9 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
     {
         return Err("正在安装应用更新，请重启后继续任务".into());
     }
-    request.instructions.push_str(crate::tool_catalog::INSTRUCTIONS);
+    if !a2a {
+        request.instructions.push_str(crate::tool_catalog::INSTRUCTIONS);
+    }
     let _ = checkpoint.await;
     checkpoint_request.instructions = request.instructions.clone();
     let seed_store = state.host.clone();
@@ -2757,6 +2777,7 @@ pub fn run() {
                 save_lock: Arc::new(Mutex::new(())),
                 save_preparation: Mutex::new(()),
                 lifecycle: Mutex::new(()),
+                quota_reads: provider_accounts::QuotaReads::default(),
                 checkpoint_ops: Mutex::new(()),
                 path,
             });
@@ -3031,6 +3052,10 @@ pub fn run() {
             control_agent_goal,
             respond_approval,
             set_session_permission,
+            a2a::a2a_discover,
+            a2a::a2a_test,
+            a2a::a2a_load_auth,
+            a2a::a2a_save_auth,
             save_model_key,
             load_model_key,
             probe_model,

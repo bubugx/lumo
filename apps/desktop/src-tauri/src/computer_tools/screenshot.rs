@@ -11,8 +11,8 @@ use objc2::{
     rc::Retained,
     runtime::{AnyClass, AnyObject, Bool},
 };
-use objc2_foundation::{NSArray, NSError};
-use serde_json::{json, Value};
+use objc2_foundation::{NSArray, NSError, NSRect, NSString};
+use serde_json::{Value, json};
 use std::{
     ffi::c_void,
     ptr,
@@ -175,16 +175,13 @@ struct Captured {
     focused_secure: bool,
 }
 fn masked_encode(
-    app: &tauri::AppHandle,
     image: CFTypeRef,
     display_id: u32,
-    frontmost_pid: i32,
+    scan: super::secure::Scan,
 ) -> Result<Captured, String> {
     if image.is_null() {
         return Err("macOS 未返回主屏幕图像".into());
     }
-    // Inspect fresh focus before encoding any pixels. Unknown focus yields no image.
-    let scan = super::secure::regions(app, frontmost_pid)?;
     let width = unsafe { CGImageGetWidth(image) };
     let height = unsafe { CGImageGetHeight(image) };
     let display = unsafe { CGDisplayBounds(display_id) };
@@ -255,10 +252,24 @@ fn encode(image: CFTypeRef) -> Result<Vec<u8>, String> {
     }
 }
 
-async fn capture(app: tauri::AppHandle, frontmost_pid: i32) -> Result<Captured, String> {
+#[derive(Clone)]
+struct Target {
+    pid: i32,
+    bundle: Option<String>,
+}
+
+async fn capture(
+    app: tauri::AppHandle,
+    target: Target,
+    permit: std::sync::Arc<super::scheduling::Permit>,
+) -> Result<Captured, String> {
     let display_id = unsafe { CGMainDisplayID() };
     let Some(manager) = screenshot_manager() else {
+        if target.bundle.is_some() {
+            return Err("单应用窗口截图需要 macOS 14 或更高版本".into());
+        }
         return tauri::async_runtime::spawn_blocking(move || unsafe {
+            let _permit = permit;
             if !CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess() {
                 return Err(super::permissions::denied("录屏与系统录音"));
             }
@@ -267,8 +278,8 @@ async fn capture(app: tauri::AppHandle, frontmost_pid: i32) -> Result<Captured, 
                 return Err("macOS 未返回主屏幕图像".into());
             }
             let image = CFType::wrap_under_create_rule(image);
-            let mut captured =
-                masked_encode(&app, image.as_CFTypeRef(), display_id, frontmost_pid)?;
+            let scan = super::secure::regions(&app, target.pid, super::secure::Scope::Foreground)?;
+            let mut captured = masked_encode(image.as_CFTypeRef(), display_id, scan)?;
             let picture = image::load_from_memory(&captured.png)
                 .map_err(|_| "无法读取截图")?
                 .thumbnail(1600, 1200);
@@ -282,16 +293,67 @@ async fn capture(app: tauri::AppHandle, frontmost_pid: i32) -> Result<Captured, 
         .await
         .map_err(|_| "截图处理失败")?;
     };
-    capture_with_screen_capture_kit(app, manager, display_id, frontmost_pid)?
+    capture_with_screen_capture_kit(app, manager, display_id, target, permit)?
         .await
         .map_err(|_| "macOS 截图任务中断")?
+}
+
+fn application_windows(
+    content: &AnyObject,
+    pid: i32,
+    bundle: &str,
+    display: Rect,
+) -> Result<(Retained<NSArray<AnyObject>>, super::secure::Scope), String> {
+    let windows: Retained<NSArray<AnyObject>> = unsafe { msg_send![content, windows] };
+    let mut selected = Vec::new();
+    let mut frames = Vec::new();
+    for window in windows.to_vec() {
+        let layer: isize = unsafe { msg_send![&*window, windowLayer] };
+        let owner: Option<Retained<AnyObject>> = unsafe { msg_send![&*window, owningApplication] };
+        let Some(owner) = owner.filter(|_| layer == 0) else {
+            continue;
+        };
+        let owner_pid: i32 = unsafe { msg_send![&*owner, processID] };
+        if owner_pid != pid {
+            continue;
+        }
+        let owner_bundle: Option<Retained<NSString>> =
+            unsafe { msg_send![&*owner, bundleIdentifier] };
+        if !owner_bundle.is_some_and(|value| value.to_string() == bundle) {
+            return Err("截图目标应用已变化".into());
+        }
+        let frame: NSRect = unsafe { msg_send![&*window, frame] };
+        let rect = super::secure::Region([
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+        ]);
+        if rect.valid() {
+            let [x, y, w, h] = rect.0;
+            let [dx, dy] = display.origin;
+            let [dw, dh] = display.size;
+            if x < dx + dw && y < dy + dh && x + w > dx && y + h > dy {
+                selected.push(window);
+                frames.push(rect);
+            }
+        }
+    }
+    if selected.is_empty() {
+        return Err("目标应用在主屏幕没有可捕获的窗口".into());
+    }
+    Ok((
+        NSArray::from_retained_slice(&selected),
+        super::secure::Scope::Windows(frames),
+    ))
 }
 
 fn capture_with_screen_capture_kit(
     app: tauri::AppHandle,
     manager: &'static AnyClass,
     display_id: u32,
-    frontmost_pid: i32,
+    target: Target,
+    permit: std::sync::Arc<super::scheduling::Permit>,
 ) -> Result<oneshot::Receiver<Result<Captured, String>>, String> {
     let shareable = AnyClass::get(c"SCShareableContent").ok_or("屏幕截图接口不可用")?;
     let (sender, receiver) = oneshot::channel();
@@ -300,7 +362,7 @@ fn capture_with_screen_capture_kit(
         let Some(sender) = sender.lock().ok().and_then(|mut sender| sender.take()) else {
             return;
         };
-        let prepare = || -> Result<(Retained<AnyObject>, Retained<AnyObject>), String> {
+        let prepare = || {
             if let Some(error) = native_error(error) {
                 return Err(error);
             }
@@ -317,26 +379,49 @@ fn capture_with_screen_capture_kit(
             let filter_class = AnyClass::get(c"SCContentFilter").ok_or("屏幕截图接口不可用")?;
             let config_class =
                 AnyClass::get(c"SCStreamConfiguration").ok_or("屏幕截图接口不可用")?;
-            let excluded = NSArray::<AnyObject>::new();
+            let scoped = target
+                .bundle
+                .as_deref()
+                .map(|bundle| {
+                    application_windows(content, target.pid, bundle, unsafe {
+                        CGDisplayBounds(display_id)
+                    })
+                })
+                .transpose()?;
             let filter: Retained<AnyObject> = unsafe {
                 let allocated: *mut AnyObject = msg_send![filter_class, alloc];
-                Retained::from_raw(
-                    msg_send![allocated, initWithDisplay: &*display, excludingWindows: &*excluded],
-                )
-                .ok_or("无法创建主屏幕截图筛选器")?
+                let pointer = if let Some((included, _)) = &scoped {
+                    msg_send![allocated, initWithDisplay: &*display, includingWindows: &**included]
+                } else {
+                    let excluded = NSArray::<AnyObject>::new();
+                    msg_send![allocated, initWithDisplay: &*display, excludingWindows: &*excluded]
+                };
+                Retained::from_raw(pointer).ok_or("无法创建截图筛选器")?
             };
             let config: Retained<AnyObject> = unsafe { msg_send![config_class, new] };
             let width = unsafe { CGDisplayPixelsWide(display_id) }.max(1);
             let height = unsafe { CGDisplayPixelsHigh(display_id) }.max(1);
             let scale = (1600. / width as f64).min(1200. / height as f64).min(1.);
             unsafe {
+                if scoped.is_some() {
+                    let _: () = msg_send![&*config, setShowsCursor: Bool::NO];
+                    let _: () = msg_send![&*config, setIgnoreShadowsDisplay: Bool::YES];
+                }
                 let _: () =
                     msg_send![&*config, setWidth: ((width as f64 * scale).round() as usize).max(1)];
                 let _: () = msg_send![&*config, setHeight: ((height as f64 * scale).round() as usize).max(1)];
             }
-            Ok((filter, config))
+            let scope = scoped
+                .map(|(_, scope)| scope)
+                .unwrap_or(super::secure::Scope::Foreground);
+            let before = if target.bundle.is_some() {
+                Some(super::secure::regions(&app, target.pid, scope.clone())?)
+            } else {
+                None
+            };
+            Ok::<_, String>((filter, config, scope, before))
         };
-        let (filter, config) = match prepare() {
+        let (filter, config, scope, before) = match prepare() {
             Ok(config) => config,
             Err(error) => {
                 let _ = sender.send(Err(error));
@@ -345,12 +430,22 @@ fn capture_with_screen_capture_kit(
         };
         let sender = Mutex::new(Some(sender));
         let app = app.clone();
+        let pid = target.pid;
+        let permit = permit.clone();
         let screenshot = RcBlock::new(move |image: *const c_void, error: *mut NSError| {
+            let _permit = &permit;
             if let Some(sender) = sender.lock().ok().and_then(|mut sender| sender.take()) {
-                let _ = sender.send(match native_error(error) {
-                    Some(error) => Err(error),
-                    None => masked_encode(&app, image, display_id, frontmost_pid),
-                });
+                let result = (|| {
+                    if let Some(error) = native_error(error) {
+                        return Err(error);
+                    }
+                    let after = super::secure::regions(&app, pid, scope.clone())?;
+                    if before.as_ref().is_some_and(|before| *before != after) {
+                        return Err("截图过程中目标应用的密码区域已变化，请重新观察".into());
+                    }
+                    masked_encode(image, display_id, after)
+                })();
+                let _ = sender.send(result);
             }
         });
         unsafe {
@@ -393,20 +488,52 @@ fn confirm_owner(before: i32, after: i32) -> Result<(), String> {
     }
     Ok(())
 }
-pub(super) async fn screenshot(app: &tauri::AppHandle) -> Result<Value, String> {
+pub(super) async fn screenshot(
+    app: &tauri::AppHandle,
+    scoped: Option<(&str, i32)>,
+    permit: &std::sync::Arc<super::scheduling::Permit>,
+) -> Result<Value, String> {
+    if let Some((bundle, pid)) = scoped {
+        let target = Target {
+            pid,
+            bundle: Some(bundle.to_owned()),
+        };
+        let captured = tokio::time::timeout(
+            Duration::from_secs(30),
+            capture(app.clone(), target, permit.clone()),
+        )
+        .await
+        .map_err(|_| "单应用截图超时")??;
+        super::capture_scope::check_secure_focus(super::capture_scope::secure_input(), false)?;
+        return Ok(screenshot_result(captured, Some(bundle)));
+    }
     let before = frontmost_pid(app).await?;
     // ScreenCaptureKit is authoritative; CoreGraphics preflight can remain stale after authorization.
-    let captured = tokio::time::timeout(Duration::from_secs(30), capture(app.clone(), before))
-        .await
-        .map_err(|_| "屏幕截图超时")??;
+    let target = Target {
+        pid: before,
+        bundle: None,
+    };
+    let captured = tokio::time::timeout(
+        Duration::from_secs(30),
+        capture(app.clone(), target, permit.clone()),
+    )
+    .await
+    .map_err(|_| "屏幕截图超时")??;
     confirm_owner(before, frontmost_pid(app).await?)?;
     super::capture_scope::check_secure_focus(
         super::capture_scope::secure_input(),
         captured.focused_secure,
     )?;
-    Ok(
-        json!({"image":{"mimeType":"image/png","data":base64::engine::general_purpose::STANDARD.encode(captured.png)},"captured":true,"maskedSecureFields":captured.masked,"secureScanLimited":captured.limited}),
-    )
+    Ok(screenshot_result(captured, None))
+}
+
+fn screenshot_result(captured: Captured, bundle: Option<&str>) -> Value {
+    let mut result = json!({"image":{"mimeType":"image/png","data":base64::engine::general_purpose::STANDARD.encode(captured.png)},"captured":true,"maskedSecureFields":captured.masked,"secureScanLimited":captured.limited});
+    if let Some(bundle) = bundle {
+        result["scope"] = json!("application");
+        result["bundleId"] = json!(bundle);
+    }
+    result
 }
 
 #[cfg(test)]

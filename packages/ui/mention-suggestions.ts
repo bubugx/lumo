@@ -21,6 +21,8 @@ export function mentionGroup(item: MentionCandidate) {
   if (item.id.startsWith("file:") || item.id.startsWith("directory:")) return "项目文件与目录";
   if (item.id.startsWith("command:")) return "Agent 命令";
   switch (item.kind) {
+    case "a2a":
+      return "A2A Agent";
     case "lumo":
       return "Lumo 统一管家";
     case "workflow":

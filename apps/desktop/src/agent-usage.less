@@ -264,7 +264,34 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  margin-top: 16px;
+}
+.usage-caption-actions,
+.account-quota-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.account-quota-header {
+  justify-content: space-between;
+}
+.account-quota {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.account-quota > p,
+.account-quota-header > h3 {
+  margin: 0;
+}
+.account-quota > p {
+  color: var(--muted);
+  font-size: 12px;
+}
+.usage-quota-window strong,
+.account-quota-header button {
+  white-space: nowrap;
 }
 .usage-quota-window > small {
   font-size: 10px;
@@ -290,6 +317,9 @@
   background: var(--accent);
   border-radius: inherit;
 }
+.usage-quota-window[data-expired] .usage-quota-meter > i {
+  background: var(--muted);
+}
 @media (max-width: 1100px) {
   .usage-scroll-hint {
     display: inline;
@@ -299,7 +329,8 @@
   .modal.agent-usage-modal {
     padding: 18px;
   }
-  .usage-list-caption > span:first-child {
+  .usage-list-caption > span:first-child,
+  .usage-caption-actions > .usage-sort-label {
     display: none;
   }
   .usage-list-caption {

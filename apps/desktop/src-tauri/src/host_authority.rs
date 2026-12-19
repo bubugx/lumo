@@ -126,11 +126,24 @@ pub(crate) async fn check_app(
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let hub = app.state::<crate::Hub>();
-        if owner(&hub.host.connection()?, &request.run_id)?.is_none() {
+        let managed = owner(&hub.host.connection()?, &request.run_id)?.is_some();
+        let remote = request.agent.protocol == "a2a";
+        if !managed && !remote {
             return Ok(());
         }
         let _lock = hub.save_lock.blocking_lock();
         let snapshot = crate::host_snapshot::load(&hub.file, &hub.host)?;
+        if remote {
+            let current = snapshot["agents"].as_array().into_iter().flatten().find(|agent| {
+                agent["id"] == request.agent.id && agent["protocol"] == "a2a"
+            });
+            if !current.is_some_and(|agent| agent["a2a"] == serde_json::json!(request.agent.a2a)) {
+                return Err("A2A 连接已移除或修改，请重新发送任务".into());
+            }
+        }
+        if !managed {
+            return Ok(());
+        }
         let mut db = hub.host.connection()?;
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)

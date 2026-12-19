@@ -27,6 +27,8 @@ export interface QuotaWindow {
 export interface AgentQuota {
   source: string;
   updatedAt: number;
+  available?: boolean;
+  reason?: string;
   ordinaryUsageAllowed?: boolean | null;
   limits: {
     id?: string | null;
@@ -42,6 +44,13 @@ export interface AgentQuota {
     planType?: string | null;
   }[];
 }
+
+function quotaDurationName(minutes?: number | null) {
+  if (minutes === 300) return "五小时额度";
+  if (minutes === 10080) return "七天额度";
+  return undefined;
+}
+
 /** Persisted/partial responses may contain a bucket without a measured window. */
 export function quotaWindows(quota?: AgentQuota) {
   return (quota?.limits || []).flatMap((limit, index) =>
@@ -57,17 +66,42 @@ export function quotaWindows(quota?: AgentQuota) {
       return [
         {
           key: `${index}:${kind}`,
-          name:
-            kind === "primary"
-              ? limit.name || "主要额度"
-              : window.windowDurationMins === 10080
-                ? "七天额度"
-                : "次级额度",
+          name: [
+            limit.name,
+            quotaDurationName(window.windowDurationMins) ||
+              (limit.name && kind === "primary"
+                ? undefined
+                : kind === "primary"
+                  ? "主要额度"
+                  : "次级额度"),
+          ]
+            .filter((part, index, parts) => part && parts.indexOf(part) === index)
+            .join(" · "),
           window,
         },
       ];
     }),
   );
+}
+
+export function quotaResetTime(window: QuotaWindow) {
+  const reset = window.resetsAt;
+  if (!reset) return undefined;
+  const time = typeof reset === "number" ? reset * 1000 : Date.parse(reset);
+  return Number.isFinite(time) && time > 0 ? time : undefined;
+}
+
+export function quotaRemaining(usedPercent: number) {
+  const remaining = 100 - usedPercent;
+  if (remaining > 0 && remaining < 0.1) return "<0.1%";
+  return `${Number(remaining.toFixed(1))}%`;
+}
+
+export function lowestQuotaRemaining(quota?: AgentQuota, now = Date.now()) {
+  const windows = quotaWindows(quota);
+  if (!windows.length || windows.some(({ window }) => (quotaResetTime(window) ?? Infinity) <= now))
+    return undefined;
+  return quotaRemaining(Math.max(...windows.map(({ window }) => window.usedPercent)));
 }
 const numeric = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= Number.MAX_SAFE_INTEGER;

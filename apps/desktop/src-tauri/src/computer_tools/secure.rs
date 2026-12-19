@@ -18,10 +18,17 @@ impl Region {
         self.0.iter().all(|v| v.is_finite()) && self.0[2] > 0.0 && self.0[3] > 0.0
     }
 }
+#[derive(PartialEq)]
 pub(super) struct Scan {
     pub regions: Vec<Region>,
     pub limited: bool,
     pub focused_secure: bool,
+}
+
+#[derive(Clone)]
+pub(super) enum Scope {
+    Foreground,
+    Windows(Vec<Region>),
 }
 #[derive(Clone, Debug)]
 enum Read<T> {
@@ -170,8 +177,8 @@ fn children(element: &CFType, key: &str) -> (Vec<CFType>, bool) {
     let Some(array) = value.downcast::<CFArray>() else {
         return (vec![], true);
     };
-    let limited = array.len() > 1500;
-    let values = (0..array.len().min(1500))
+    let len = array.len();
+    let values: Vec<_> = (0..len.min(1500))
         .filter_map(|i| array.get(i).map(|value| *value))
         .filter(|p| !p.is_null())
         .filter_map(|p| {
@@ -185,6 +192,7 @@ fn children(element: &CFType, key: &str) -> (Vec<CFType>, bool) {
             Some(child)
         })
         .collect();
+    let limited = values.len() != len as usize;
     (values, limited)
 }
 // Keep visited AX references alive and compare using CF equality. Pointer-only
@@ -377,18 +385,18 @@ fn clean_page(page: CFType) -> Result<(), String> {
     }
     Ok(())
 }
-fn scan_regions(frontmost_pid: i32) -> Result<Scan, String> {
+fn scan_regions(pid: i32, scope: Scope) -> Result<Scan, String> {
     // Fresh permission and focus for every screenshot; no trust/geometry TTL.
     if unsafe { !AXIsProcessTrusted() } {
         return Err(super::permissions::denied("辅助功能"));
     }
-    if frontmost_pid <= 0 {
+    if pid <= 0 {
         return Err(UNKNOWN.into());
     }
     // NSWorkspace supplies this live PID on the main thread. The system-wide
     // AX focus can lag during a Space/fullscreen transition, so it must not
     // select a different application's password tree for this screenshot.
-    let pointer = unsafe { AXUIElementCreateApplication(frontmost_pid) };
+    let pointer = unsafe { AXUIElementCreateApplication(pid) };
     if pointer.is_null() {
         return Err(UNKNOWN.into());
     }
@@ -399,29 +407,58 @@ fn scan_regions(frontmost_pid: i32) -> Result<Scan, String> {
         limited: false,
         focused_secure: false,
     };
-    // Query focus from the application after setting its short timeout.
-    let focused = required_focus(element(read(&app, "AXFocusedUIElement")))?;
-    match web_focus(focused, &mut NativeFocus)? {
-        WebFocus::Element(focused) => {
-            let role = text(read(&focused, "AXRole"));
-            let subrole = text(read(&focused, "AXSubrole"));
-            if let Some(rect) = focused_region(role, subrole, || geometry(&focused))? {
-                out.regions.push(rect);
-                out.focused_secure = true;
+    if matches!(scope, Scope::Foreground) {
+        let focused = required_focus(element(read(&app, "AXFocusedUIElement")))?;
+        match web_focus(focused, &mut NativeFocus)? {
+            WebFocus::Element(focused) => {
+                let role = text(read(&focused, "AXRole"));
+                let subrole = text(read(&focused, "AXSubrole"));
+                if let Some(rect) = focused_region(role, subrole, || geometry(&focused))? {
+                    out.regions.push(rect);
+                    out.focused_secure = true;
+                }
             }
+            WebFocus::Page(page) => clean_page(page)?,
         }
-        WebFocus::Page(page) => clean_page(page)?,
     }
     super::capture_scope::check_secure_focus(
         super::capture_scope::secure_input(),
         out.focused_secure,
     )?;
-    let mut pid = 0;
-    if unsafe { AXUIElementGetPid(app.as_CFTypeRef(), &mut pid) } != 0 || pid != frontmost_pid {
+    let mut owner = 0;
+    if unsafe { AXUIElementGetPid(app.as_CFTypeRef(), &mut owner) } != 0 || owner != pid {
         return Err(UNKNOWN.into());
     }
     let deadline = Instant::now() + Duration::from_millis(300);
-    let (mut stack, limited) = children(&app, "AXWindows");
+    let (windows, limited) = children(&app, "AXWindows");
+    let mut stack = if let Scope::Windows(frames) = &scope {
+        if limited {
+            return Err(UNKNOWN.into());
+        }
+        let candidates: Vec<_> = windows
+            .into_iter()
+            .filter_map(|window| Some((geometry(&window)?, window)))
+            .collect();
+        frames
+            .iter()
+            .map(|frame| {
+                let mut found = candidates.iter().filter(|(bounds, _)| {
+                    bounds
+                        .0
+                        .iter()
+                        .zip(frame.0)
+                        .all(|(a, b)| (a - b).abs() <= 1.0)
+                });
+                let window = found.next().ok_or("无法核对截图窗口的辅助功能边界")?;
+                if found.next().is_some() {
+                    return Err("截图窗口的辅助功能边界不唯一");
+                }
+                Ok(window.1.clone())
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        windows
+    };
     out.limited |= limited;
     let mut visited = HashSet::new();
     let mut count = 0;
@@ -446,7 +483,9 @@ fn scan_regions(frontmost_pid: i32) -> Result<Scan, String> {
             }
             continue;
         }
-        if matches!(role, Read::Failed(_)) || matches!(subrole, Read::Failed(_)) {
+        if !matches!(&role, Read::Value(role) if !role.is_empty())
+            || matches!(subrole, Read::Failed(_))
+        {
             out.limited = true;
             continue;
         }
@@ -462,17 +501,30 @@ fn scan_regions(frontmost_pid: i32) -> Result<Scan, String> {
         out.limited |= limited;
         out.limited |= extend_scan(&mut stack, next, count);
     }
+    if matches!(scope, Scope::Windows(_)) && out.limited {
+        return Err("未能完整核验目标窗口的密码控件，未返回截图".into());
+    }
+    out.regions.sort_by(|a, b| {
+        for (a, b) in a.0.into_iter().zip(b.0) {
+            let order = a.total_cmp(&b);
+            if order.is_ne() {
+                return order;
+            }
+        }
+        std::cmp::Ordering::Equal
+    });
     Ok(out)
 }
 
 // Bound a slow Accessibility probe without accumulating worker threads. A
 // timeout returns no image; the busy worker must finish before another probe.
-pub(super) fn regions(app: &tauri::AppHandle, frontmost_pid: i32) -> Result<Scan, String> {
+pub(super) fn regions(app: &tauri::AppHandle, pid: i32, scope: Scope) -> Result<Scan, String> {
     use std::sync::{
+        OnceLock,
         atomic::{AtomicBool, Ordering},
-        mpsc, OnceLock,
+        mpsc,
     };
-    type Reply = (i32, mpsc::SyncSender<Result<Scan, String>>);
+    type Reply = (i32, Scope, mpsc::SyncSender<Result<Scan, String>>);
     static BUSY: AtomicBool = AtomicBool::new(false);
     static WORKER: OnceLock<Option<mpsc::SyncSender<Reply>>> = OnceLock::new();
     struct Done;
@@ -488,18 +540,18 @@ pub(super) fn regions(app: &tauri::AppHandle, frontmost_pid: i32) -> Result<Scan
         return Err(UNKNOWN.into());
     }
     let done = Done;
-    if frontmost_pid == std::process::id() as i32 {
+    if pid == std::process::id() as i32 {
         // Freefall #1280: own WebKit/AppKit children must be read on main.
         // A worker can otherwise hold the AX lock while waiting for main.
         if objc2::MainThreadMarker::new().is_some() {
-            return scan_regions(frontmost_pid);
+            return scan_regions(pid, scope);
         }
         let (sender, receiver) = mpsc::sync_channel(1);
         let deadline = Instant::now() + Duration::from_millis(500);
         app.run_on_main_thread(move || {
             let _done = done;
             if Instant::now() < deadline {
-                let _ = sender.send(scan_regions(frontmost_pid));
+                let _ = sender.send(scan_regions(pid, scope));
             }
         })
         .map_err(|_| UNKNOWN.to_owned())?;
@@ -513,9 +565,11 @@ pub(super) fn regions(app: &tauri::AppHandle, frontmost_pid: i32) -> Result<Scan
             std::thread::Builder::new()
                 .name("lumo-secure-capture".into())
                 .spawn(move || {
-                    for (pid, reply) in receiver {
-                        let _done = Done;
-                        let _ = reply.send(scan_regions(pid));
+                    for (pid, scope, reply) in receiver {
+                        let done = Done;
+                        let result = scan_regions(pid, scope);
+                        drop(done);
+                        let _ = reply.send(result);
                     }
                 })
                 .ok()
@@ -524,7 +578,7 @@ pub(super) fn regions(app: &tauri::AppHandle, frontmost_pid: i32) -> Result<Scan
         .as_ref()
         .ok_or(UNKNOWN)?;
     let (sender, receiver) = mpsc::sync_channel(1);
-    if worker.send((frontmost_pid, sender)).is_err() {
+    if worker.send((pid, scope, sender)).is_err() {
         return Err(UNKNOWN.into());
     }
     // The worker owns the busy guard until the real AX call completes, even
@@ -717,24 +771,28 @@ mod tests {
             Some(Region([f64::NAN, 2., 3., 4.])),
             Some(Region([1., 2., 3., f64::INFINITY])),
         ] {
-            assert!(focused_region(
-                Read::Value("AXSecureTextField".into()),
-                Read::Absent,
-                || frame
-            )
-            .is_err());
+            assert!(
+                focused_region(
+                    Read::Value("AXSecureTextField".into()),
+                    Read::Absent,
+                    || frame
+                )
+                .is_err()
+            );
         }
     }
     #[test]
     fn focus_errors_and_unreadable_roles_refuse_an_image() {
         for error in [-25200, -25201, -25202, -25204, -25211] {
             assert!(focused_region(Read::Failed(error), Read::Absent, || None).is_err());
-            assert!(focused_region(
-                Read::Value("AXTextField".into()),
-                Read::Failed(error),
-                || None
-            )
-            .is_err());
+            assert!(
+                focused_region(
+                    Read::Value("AXTextField".into()),
+                    Read::Failed(error),
+                    || None
+                )
+                .is_err()
+            );
         }
         assert!(focused_region(Read::Absent, Read::Absent, || None).is_err());
         assert!(focused_region(Read::Value(String::new()), Read::Absent, || None).is_err());

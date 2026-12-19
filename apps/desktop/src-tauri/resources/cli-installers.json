@@ -161,6 +161,31 @@
       ]
     },
     {
+      "id": "deveco",
+      "name": "DevEco Code",
+      "documentation": "https://gitcode.com/openharmony-sig/deveco-code",
+      "bins": ["deveco"],
+      "probeConfig": "deveco",
+      "methods": [
+        {
+          "id": "managed-npm",
+          "kind": "node-package",
+          "label": "Lumo 隔离安装",
+          "systems": ["macos", "windows"],
+          "architectures": ["aarch64", "x86_64"],
+          "platformArchitectures": { "windows": ["x86_64"] },
+          "packages": ["@deveco/deveco-code"],
+          "npmDistTag": "stable",
+          "stablePrefix": true,
+          "node": "22",
+          "allowBuild": ["@deveco/deveco-code"],
+          "runtimeBins": ["devecocli"],
+          "probe": "acp-subcommand",
+          "notice": "首次使用时请在终端运行 deveco auth consent 查看产品协议。使用华为内置模型需运行 deveco auth login。HarmonyOS 构建和设备调试需要配置 DevEco Studio 工具链。"
+        }
+      ]
+    },
+    {
       "id": "codebuddy",
       "name": "CodeBuddy",
       "documentation": "https://cnb.cool/codebuddy/codebuddy-code",

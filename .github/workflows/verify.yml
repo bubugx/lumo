@@ -97,6 +97,14 @@ jobs:
         run: node scripts/verify-native.mjs task_inbox::tests
       - name: Verify Git operations
         run: node scripts/verify-native.mjs 'plugin_git::'
+      - name: Verify Agent installation lifecycle
+        run: node scripts/verify-native.mjs 'cli_install::'
+      - name: Verify Agent installation performance budgets
+        if: runner.os != 'Windows'
+        run: node scripts/verify-cli-install-performance.mjs
+      - name: Verify private Node and npm with an OS-only PATH
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --locked --lib cli_install::node_runtime::tests::official_distribution_runs_npm_and_relocated_cli_without_system_node -- --ignored --nocapture
 
   verified:
     name: Verified

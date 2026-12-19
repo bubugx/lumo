@@ -102,6 +102,9 @@ pub fn open(
             .map_err(|_| "终端输出不可用")?
             .snapshot());
     }
+    if options.launch.is_none() && options.session_id.starts_with("account:") {
+        return Err("账号登录终端已关闭，请重新发起登录。".into());
+    }
     if registry.len() >= 32 {
         return Err("最多同时保留 32 个终端，请关闭不再使用的标签页".into());
     }

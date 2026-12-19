@@ -58,6 +58,10 @@ async function verify() {
       tool,
       wallMs,
       durationMs: data.durationMs,
+      authorizationMs: data.authorizationMs,
+      queueWaitMs: data.queueWaitMs,
+      workspaceMs: data.workspaceMs,
+      axWorkerMs: data.axWorkerMs,
       backend: data.backend,
       fallbackReason: data.fallbackReason,
       timings: result._meta?.lumoTimingsMs,
@@ -165,6 +169,9 @@ async function verify() {
     const initial = await snap();
     assert(!JSON.stringify(initial).includes("DO_NOT_READ_SKYDIVE_SECRET"));
     assert(!initial.nodes.some((n) => n.subrole === "AXSecureTextField"));
+    for (const key of ["authorizationMs", "queueWaitMs", "workspaceMs", "axWorkerMs"]) {
+      assert(Number.isFinite(initial[key]) && initial[key] >= 0, key);
+    }
     report.checks.push(
       "Installed plugin selects Skydive through the real gateway; secure subtree omitted",
     );
@@ -227,6 +234,65 @@ async function verify() {
       monitorLines.on("line", (line) => monitored.push(JSON.parse(line)));
       try {
         assert((await monitorReady).ready);
+        await settings(true);
+        const openTool = await rpc("tools_load", { module: "computer", tools: ["computer_open"] });
+        assert(!openTool.isError, JSON.stringify(openTool));
+        const launchBundle = bundle.replace(/\.fixture$/, ".launch");
+        const running = await call("computer_apps");
+        assert(!running.apps.some((app) => app.bundleId === launchBundle));
+        const opened = await call("computer_open", { bundleId: launchBundle });
+        const again = await call("computer_open", { bundleId: launchBundle });
+        assert.equal(opened.openedKind, "app");
+        assert.equal(opened.app.bundleId, launchBundle);
+        assert.equal(opened.app.active, false);
+        assert.equal(opened.app.pid, again.app.pid);
+        assert.equal((await call("computer_apps")).frontmostBundleId, other);
+        report.backgroundSettings.opened = { pid: opened.app.pid, reusedPid: true };
+        report.checks.push(
+          "Background open starts a registered test application and reuses its PID without activating it",
+        );
+
+        const window = JSON.parse(
+          await readFile(process.env.SKYDIVE_FIXTURE_PROOF + ".window.json", "utf8"),
+        );
+        const shot = await callRaw("computer_screenshot", { bundleId: bundle });
+        assert(!shot.isError, JSON.stringify(shot));
+        const meta = JSON.parse(shot.content.find((entry) => entry.type === "text").text);
+        assert.equal(meta.scope, "application");
+        assert.equal(meta.bundleId, bundle);
+        assert(meta.maskedSecureFields >= 1);
+        const picture = PNG.sync.read(
+          Buffer.from(shot.content.find((entry) => entry.type === "image").data, "base64"),
+        );
+        const [dx, dy, dw, dh] = window.displayBounds;
+        const [x, y, w, h] = window.passwordBounds;
+        const pixel = (px, py) => {
+          const index =
+            (Math.floor(((py - dy) * picture.height) / dh) * picture.width +
+              Math.floor(((px - dx) * picture.width) / dw)) *
+            4;
+          return [...picture.data.subarray(index, index + 4)];
+        };
+        assert.deepEqual(pixel(x + w / 2, y + h / 2), [0, 0, 0, 255]);
+        assert(
+          pixel(x + w / 2, y - 12)
+            .slice(0, 3)
+            .some((value) => value > 30),
+        );
+        const outside = pixel(dx + 5, dy + 5);
+        assert(outside[3] === 0 || outside.slice(0, 3).every((value) => value === 0));
+        const missing = await callRaw("computer_screenshot", {
+          bundleId: "studio.lumo.qa.nonexistent",
+        });
+        assert(missing.isError && !missing.content.some((entry) => entry.type === "image"));
+        assert.equal((await call("computer_apps")).frontmostBundleId, other);
+        report.backgroundSettings.appScreenshot = {
+          maskedFields: meta.maskedSecureFields,
+          outside,
+        };
+        report.checks.push(
+          "Strict background app capture verifies password masking, excludes desktop pixels and refuses an unknown target",
+        );
         for (let round = 0; round < 10; round++) {
           await settings(true);
           const oldCount = (await proof()).count;
@@ -532,7 +598,7 @@ async function verify() {
       report.passed = true;
       return;
     }
-    if (!options.onlySnapshots && !options.captureScopeOnly) {
+    if (!options.onlySnapshots && !options.captureScopeOnly && !options.performanceOnly) {
       if (options.latestSafety) {
         const s = await snap();
         const refused = await callRaw("computer_batch", {
@@ -689,7 +755,11 @@ async function verify() {
       report.checks.push(
         "Read-only inspection failure returns feedback; the same run can observe and continue",
       );
-      const rival = await (await fetch(process.env.SKYDIVE_QA_ENDPOINT + "/run-rival")).json();
+      const rival = await (
+        await fetch(process.env.SKYDIVE_QA_ENDPOINT + "/run-rival", {
+          signal: AbortSignal.timeout(15000),
+        })
+      ).json();
       assert(rival.passed, JSON.stringify(rival));
       report.concurrentInput = rival;
       report.checks.push(

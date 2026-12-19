@@ -13,6 +13,7 @@ use tokio::{
     sync::oneshot,
     time::{timeout, Duration},
 };
+mod a2a;
 mod acp;
 mod approval;
 mod claude;
@@ -151,6 +152,7 @@ pub(super) fn adapter(protocol: &str) -> Result<&'static dyn ProviderAdapter, St
     match protocol {
         "codex" => Ok(&codex::Codex),
         "claude" => Ok(&claude::Claude),
+        "a2a" => Ok(&a2a::A2a),
         "acp" => Ok(&acp::Acp),
         "zcode" => Ok(&zcode::Zcode),
         _ => Err("不支持的 Agent 协议".into()),

@@ -33,24 +33,24 @@ pub fn acp_context(v: &Value, run_id: &str) -> Option<Value> {
     )
 }
 pub fn codex_limits(v: &Value) -> Value {
-    let buckets: Vec<&Value> = v["rateLimitsByLimitId"]
+    let buckets: Vec<(Option<&str>, &Value)> = v["rateLimitsByLimitId"]
         .as_object()
         .filter(|b| !b.is_empty())
-        .map(|b| b.values().collect())
+        .map(|b| b.iter().map(|(id, value)| (Some(id.as_str()), value)).collect())
         .unwrap_or_else(|| {
             if v["rateLimits"].is_object() {
-                vec![&v["rateLimits"]]
+                vec![(None, &v["rateLimits"])]
             } else {
                 vec![]
             }
         });
-    let limits: Vec<Value> = buckets.into_iter().map(|b| {
+    let limits: Vec<Value> = buckets.into_iter().map(|(id, b)| {
         let window = |name: &str| -> Value {
             let w = &b[name];
             let Some(used) = w["usedPercent"].as_f64().filter(|n| n.is_finite() && *n >= 0.0 && *n <= 100.0) else {return Value::Null;};
             json!({"usedPercent":used,"windowDurationMins":w["windowDurationMins"],"resetsAt":w["resetsAt"]})
         };
-        json!({"id":b["limitId"],"name":b["limitName"],"primary":window("primary"),"secondary":window("secondary"),
+        json!({"id":b["limitId"].as_str().or(id),"name":b["limitName"],"primary":window("primary"),"secondary":window("secondary"),
             "credits":if b["credits"].is_object(){json!({"hasCredits":b["credits"]["hasCredits"],"unlimited":b["credits"]["unlimited"],"balance":b["credits"]["balance"]})}else{Value::Null},
             "spendControlReached":b["spendControlReached"],"planType":b["planType"]})
     }).collect();
@@ -88,7 +88,7 @@ pub fn claude_limits(v: &Value) -> Value {
             }
         }
     }
-    json!({"source":"claude","limits":limits,"available":v["rate_limits_available"]==true,"reason":if v["rate_limits_available"]==false{"当前认证方式不提供订阅额度窗口；API Key 用量请在对应服务商查看。"}else{""}})
+    json!({"source":"claude","limits":limits,"available":v["rate_limits_available"]==true})
 }
 pub fn claude_stream_limit(v: &Value) -> Option<Value> {
     let info = &v["rate_limit_info"];

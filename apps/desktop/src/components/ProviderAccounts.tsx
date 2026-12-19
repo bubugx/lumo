@@ -1,8 +1,9 @@
 import { RefreshButton } from "./RefreshButton";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LogIn, Plus, Save, Trash2, X } from "lucide-react";
 import { call, errorText, uid } from "../lib/bridge";
+import { clearAccountQuota, refreshAccountQuota } from "../lib/account-quota";
 import {
   instanceAgent,
   supportsInstances,
@@ -13,6 +14,7 @@ import type { Agent, Detection } from "../lib/types";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
 import { TerminalPane } from "./TerminalPane";
+import { AccountQuota } from "./AccountQuota";
 import { invalidateModelCatalogs } from "../lib/agent-models";
 import "../provider-accounts.less";
 
@@ -27,41 +29,74 @@ export function ProviderInstancePicker({
   disabled: boolean;
   onChange: (id?: string) => void;
 }) {
-  const instances =
-    useHub((s) => s.providerInstances)?.filter((item) => item.agentId === agent?.id) || [];
-  if (!agent || (!instances.length && !value)) return null;
+  const saved = useHub((s) => s.providerInstances);
+  const [managing, setManaging] = useState(false);
+  if (!agent || (!supportsInstances(agent) && !value)) return null;
+  const instances = saved?.filter((item) => item.agentId === agent.id) || [];
   return (
-    <Select
-      label="选择账号实例"
-      value={value || ""}
-      disabled={disabled}
-      options={[
-        { value: "", label: "默认账号" },
-        ...instances.map((item) => ({ value: item.id, label: item.name })),
-        ...(value && !instances.some((item) => item.id === value)
-          ? [{ value, label: "账号已移除，请重新选择" }]
-          : []),
-      ]}
-      onValueChange={(id) => onChange(id || undefined)}
-    />
+    <>
+      <Select
+        label="选择账号实例"
+        value={value || ""}
+        disabled={disabled}
+        options={[
+          { value: "", label: "默认账号" },
+          ...instances.map((item) => ({ value: item.id, label: item.name })),
+          ...(value && !instances.some((item) => item.id === value)
+            ? [{ value, label: "账号已移除，请重新选择" }]
+            : []),
+          ...(supportsInstances(agent) ? [{ value: "manage", label: "管理账号…" }] : []),
+        ]}
+        onValueChange={(id) => {
+          if (id === "manage") setManaging(true);
+          else onChange(id || undefined);
+        }}
+      />
+      {managing && supportsInstances(agent) && (
+        <ProviderAccounts
+          key={agent.id}
+          agent={agent}
+          initialInstanceId={value}
+          onClose={() => setManaging(false)}
+        />
+      )}
+    </>
   );
 }
 
-export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: () => void }) {
-  const hub = useHub();
-  const instances = (hub.providerInstances || []).filter((item) => item.agentId === agent.id);
-  const [selected, setSelected] = useState(instances[0]?.id || "");
+export function ProviderAccounts({
+  agent,
+  initialInstanceId,
+  onClose,
+}: {
+  agent: Agent;
+  initialInstanceId?: string;
+  onClose: () => void;
+}) {
+  const saved = useHub((s) => s.providerInstances);
+  const instances = (saved || []).filter((item) => item.agentId === agent.id);
+  const [selected, setSelected] = useState(
+    instances.some((item) => item.id === initialInstanceId) ? initialInstanceId! : "",
+  );
   const [name, setName] = useState("");
   const [newName, setNewName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Detection>();
+  const [loggingIn, setLoggingIn] = useState(false);
+  const mounted = useRef(false);
   const [login, setLogin] = useState<{
     id: string;
     cwd: string;
     sessionId: string;
   }>();
   const instance = instances.find((item) => item.id === selected);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   useEffect(() => {
     setName(instance?.name || "");
     setStatus(undefined);
@@ -75,16 +110,18 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
     },
     [login],
   );
-  const read = async () => {
-    if (busy || !instance) return;
+  const read = async (refreshQuota = false) => {
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
       const [result] = await call<Detection[]>("detect_agents", {
-        agents: [instanceAgent(agent, hub.providerInstances, instance.id)],
+        agents: [instanceAgent(agent, useHub.getState().providerInstances, selected || undefined)],
       });
       setStatus(result);
       invalidateModelCatalogs();
+      if (refreshQuota && result?.readiness === "ready")
+        void refreshAccountQuota({ agentId: agent.id, instanceId: selected || undefined });
     } catch (error) {
       setError(errorText(error));
     } finally {
@@ -97,26 +134,35 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
     setError("");
     try {
       if (
-        hub.sessions.some((session) =>
-          session.messages.some(
-            (message) =>
-              message.providerInstanceId === instance.id &&
-              ["thinking", "approval"].includes(message.status || ""),
-          ),
-        )
+        useHub
+          .getState()
+          .sessions.some((session) =>
+            session.messages.some(
+              (message) =>
+                message.providerInstanceId === instance.id &&
+                ["thinking", "approval"].includes(message.status || ""),
+            ),
+          )
       )
         throw Error("该账号仍有任务执行中，请先停止任务再重新登录。");
       if (login) await call("terminal_close", { id: login.id });
       const result = await call<{ id: string; cwd: string; sessionId: string }>(
         "provider_account_login",
-        { agent: instanceAgent(agent, hub.providerInstances, instance.id) },
+        { agent: instanceAgent(agent, useHub.getState().providerInstances, instance.id) },
       );
+      clearAccountQuota(agent.id, instance.id);
       const latest = useHub.getState();
       latest.update({
         sessions: invalidateInstanceSessions(latest.sessions, agent.id, instance.id),
       });
-      setLogin(result);
       invalidateModelCatalogs();
+      if (!mounted.current) {
+        await call("terminal_close", { id: result.id });
+        return;
+      }
+      setStatus(undefined);
+      setLoggingIn(true);
+      setLogin(result);
     } catch (error) {
       setError(errorText(error));
     } finally {
@@ -124,7 +170,7 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
     }
   };
   return (
-    <Modal title={`${agent.name} 账号实例`} onClose={onClose}>
+    <Modal title={`${agent.name} 账号管理`} onClose={onClose}>
       <div className="provider-accounts">
         <p className="form-hint">默认账号沿用 CLI 配置，新增账号使用独立登录目录。</p>
         {!supportsInstances(agent) ? (
@@ -137,6 +183,7 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
                 event.preventDefault();
                 if (!newName.trim()) return;
                 const id = uid();
+                const hub = useHub.getState();
                 hub.update({
                   providerInstances: [
                     ...(hub.providerInstances || []),
@@ -149,6 +196,7 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
                   ],
                 });
                 setLogin(undefined);
+                setLoggingIn(false);
                 setSelected(id);
                 setNewName("");
               }}
@@ -178,6 +226,7 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
               disabled={busy}
               onValueChange={(id) => {
                 setLogin(undefined);
+                setLoggingIn(false);
                 setSelected(id);
               }}
             />
@@ -188,6 +237,7 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
                   onSubmit={(event) => {
                     event.preventDefault();
                     if (!name.trim()) return;
+                    const hub = useHub.getState();
                     hub.update({
                       providerInstances: (hub.providerInstances || []).map((item) =>
                         item.id === instance.id ? { ...item, name: name.trim() } : item,
@@ -213,19 +263,17 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
                   <UiButton
                     loading={busy}
                     className="primary"
-                    disabled={busy}
+                    disabled={busy || loggingIn}
                     onClick={() => void start()}
                   >
                     <LogIn size={14} />
                     登录此账号
                   </UiButton>
-                  <RefreshButton className="secondary" disabled={busy} onRefresh={read}>
-                    检查登录
-                  </RefreshButton>
                   <UiButton
                     className="text-button danger"
                     disabled={busy}
                     onClick={() => {
+                      const hub = useHub.getState();
                       if (
                         hub.sessions.some((session) =>
                           session.messages.some(
@@ -243,7 +291,9 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
                           (item) => item.id !== instance.id,
                         ),
                       });
+                      clearAccountQuota(agent.id, instance.id);
                       setLogin(undefined);
+                      setLoggingIn(false);
                       setSelected("");
                       invalidateModelCatalogs();
                     }}
@@ -256,18 +306,32 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
                   登录在下方终端完成，可按 CLI
                   提示打开浏览器。移除实例会保留本机账号数据；已有会话需重新选择账号。
                 </p>
-                {status && (
-                  <p className={`agent-readiness ${status.readiness || "unknown"}`} role="status">
-                    {status.detail ||
-                      (status.installed ? "CLI 已安装，请检查登录状态。" : "未找到 CLI。")}
-                  </p>
-                )}
               </>
             ) : (
               <p className="provider-account-default">
-                使用 CLI 现有登录。独立账号不会复制或覆盖默认账号的凭据。
+                使用本机 CLI 的默认登录。在终端完成默认账号登录后，可在这里检查状态。
               </p>
             )}
+            <div className="provider-account-actions">
+              <RefreshButton
+                className="secondary"
+                disabled={busy || loggingIn}
+                onRefresh={() => read()}
+              >
+                检查登录
+              </RefreshButton>
+              {status && (
+                <span className={`agent-readiness ${status.readiness || "unknown"}`} role="status">
+                  {status.detail ||
+                    (status.installed ? "CLI 已安装，请检查登录状态。" : "未找到 CLI。")}
+                </span>
+              )}
+            </div>
+            <AccountQuota
+              agentId={agent.id}
+              instanceId={selected || undefined}
+              disabled={loggingIn}
+            />
             {login && (
               <section className="provider-login-terminal" aria-label="账号登录终端">
                 <header>
@@ -275,7 +339,10 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
                   <UiButton
                     className="icon-button"
                     aria-label="关闭登录终端"
-                    onClick={() => setLogin(undefined)}
+                    onClick={() => {
+                      setLogin(undefined);
+                      setLoggingIn(false);
+                    }}
                   >
                     <X size={14} />
                   </UiButton>
@@ -284,6 +351,10 @@ export function ProviderAccounts({ agent, onClose }: { agent: Agent; onClose: ()
                   cwd={login.cwd}
                   terminalId={login.id}
                   sessionId={login.sessionId}
+                  onExit={() => {
+                    setLoggingIn(false);
+                    void read(true);
+                  }}
                   visible
                 />
               </section>

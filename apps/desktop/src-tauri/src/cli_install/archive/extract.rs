@@ -12,6 +12,25 @@ pub(super) fn extract(
     prefix: &str,
     context: Option<&Context>,
 ) -> Result<(), String> {
+    extract_inner(file, target, prefix, context, false)
+}
+
+pub(crate) fn extract_node(
+    file: &Path,
+    target: &Path,
+    prefix: &str,
+    context: Option<&Context>,
+) -> Result<(), String> {
+    extract_inner(file, target, prefix, context, true)
+}
+
+fn extract_inner(
+    file: &Path,
+    target: &Path,
+    prefix: &str,
+    context: Option<&Context>,
+    node: bool,
+) -> Result<(), String> {
     let file = fs::File::open(file).map_err(|e| e.to_string())?;
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
     let mut total = 0u64;
@@ -39,7 +58,28 @@ pub(super) fn extract(
             .strip_prefix(prefix)
             .map_err(|_| "官方压缩包根目录与计划不符")?;
         let kind = entry.header().entry_type();
-        if !kind.is_file() && !kind.is_dir() {
+        // Official Node archives contain these npm/Corepack command links.
+        // Do not create filesystem links; the runtime recipe writes launchers.
+        let npm_link = node
+            && kind.is_symlink()
+            && [
+                ("bin/npm", "../lib/node_modules/npm/bin/npm-cli.js"),
+                ("bin/npx", "../lib/node_modules/npm/bin/npx-cli.js"),
+                (
+                    "bin/corepack",
+                    "../lib/node_modules/corepack/dist/corepack.js",
+                ),
+            ]
+            .iter()
+            .any(|(name, link)| {
+                relative == Path::new(name)
+                    && entry
+                        .link_name()
+                        .ok()
+                        .flatten()
+                        .is_some_and(|value| value == Path::new(link))
+            });
+        if !kind.is_file() && !kind.is_dir() && !npm_link {
             return Err("官方压缩包包含链接或特殊文件，未解压".into());
         }
         if relative.as_os_str().is_empty() {
@@ -51,6 +91,9 @@ pub(super) fn extract(
         let destination = target.join(relative);
         if !seen.insert(relative.to_owned()) {
             return Err("官方压缩包包含重复路径".into());
+        }
+        if npm_link {
+            continue;
         }
         if kind.is_dir() {
             fs::create_dir_all(&destination).map_err(|e| e.to_string())?;
@@ -108,6 +151,44 @@ pub(super) fn extract(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn node_extraction_allows_only_known_npm_links_without_creating_links() {
+        let root = std::env::temp_dir().join(format!("lumo-node-extract-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        for (name, link, allowed) in [
+            ("bin/npm", "../lib/node_modules/npm/bin/npm-cli.js", true),
+            ("bin/npx", "../lib/node_modules/npm/bin/npx-cli.js", true),
+            (
+                "bin/corepack",
+                "../lib/node_modules/corepack/dist/corepack.js",
+                true,
+            ),
+            ("bin/npm", "../../outside", false),
+            ("bin/other", "../lib/node_modules/npm/bin/npm-cli.js", false),
+        ] {
+            let file = root.join("node.tgz");
+            let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+                Vec::new(),
+                flate2::Compression::fast(),
+            ));
+            let mut header = tar::Header::new_gnu();
+            header.set_size(0);
+            header.set_mode(0o755);
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_link_name(link).unwrap();
+            header.set_cksum();
+            tar.append_data(&mut header, format!("node/{name}"), &b""[..])
+                .unwrap();
+            fs::write(&file, tar.into_inner().unwrap().finish().unwrap()).unwrap();
+            assert_eq!(
+                extract_node(&file, &root.join("payload"), "node", None).is_ok(),
+                allowed
+            );
+            assert!(!root.join("payload").join(name).exists());
+            assert!(extract(&file, &root.join("generic"), "node", None).is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn traversal_duplicate_paths_and_truncated_gzip_fail_without_escape() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

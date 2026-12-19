@@ -3,11 +3,25 @@ import {
   recordUsage,
   summarizeUsage,
   quotaWindows,
+  lowestQuotaRemaining,
   formatUsageNumber,
   usageTrend,
   type UsageRecord,
 } from "../src/lib/agent-usage";
 describe("reported usage ledger", () => {
+  it("keeps a nearly depleted window distinct from zero and expires the cached summary at reset", () => {
+    const quota = {
+      source: "codex",
+      updatedAt: 1,
+      limits: [
+        { name: "Codex", primary: { usedPercent: 99.98, windowDurationMins: 300, resetsAt: 20 } },
+        { secondary: { usedPercent: 70, windowDurationMins: 10080, resetsAt: 40 } },
+      ],
+    };
+    expect(quotaWindows(quota)[0].name).toBe("Codex · 五小时额度");
+    expect(lowestQuotaRemaining(quota, 19_999)).toBe("<0.1%");
+    expect(lowestQuotaRemaining(quota, 20_000)).toBeUndefined();
+  });
   it("does not turn unavailable, partial or invalid subscription buckets into a remaining balance", () => {
     expect(quotaWindows()).toEqual([]);
     expect(

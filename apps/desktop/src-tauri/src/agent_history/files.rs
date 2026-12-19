@@ -37,8 +37,8 @@ pub(super) fn roots(agent: &Agent, home: &Path) -> Vec<PathBuf> {
             root(".cursor/acp-sessions"),
             root(".cursor/projects"),
         ],
-        "opencode" => {
-            vec![configured(agent, "XDG_DATA_HOME", root(".local/share")).join("opencode")]
+        "opencode" | "deveco" => {
+            vec![configured(agent, "XDG_DATA_HOME", root(".local/share")).join(&agent.id)]
         }
         "gemini" => vec![
             configured(agent, "GEMINI_CLI_HOME", home.into()).join(".gemini/tmp"),

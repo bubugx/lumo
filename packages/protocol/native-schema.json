@@ -7,7 +7,23 @@
     }
   },
   "structs": {
+    "A2aConnection": [
+      { "name": "url", "type": "String" },
+      { "name": "version", "type": "String" },
+      { "name": "binding", "type": "String" },
+      { "name": "streaming", "type": "bool" },
+      {
+        "name": "tenant",
+        "type": "Option<String>",
+        "serde": ["#[serde(default, skip_serializing_if = \"Option::is_none\")]"]
+      }
+    ],
     "Agent": [
+      {
+        "name": "a2a",
+        "type": "Option<A2aConnection>",
+        "serde": ["#[serde(default, skip_serializing_if = \"Option::is_none\")]"]
+      },
       {
         "name": "instance_id",
         "type": "Option<String>",

@@ -167,7 +167,7 @@ export async function publishRelease({ api, directory, repository, sourceSha, mo
   }
   await api(`releases/${release.id}`, {
     method: "PATCH",
-    body: { name: `Lumo ${tag}`, body: notes },
+    body: { tag_name: tag, target_commitish: sourceSha, name: `Lumo ${tag}`, body: notes },
   });
   const assets = await listAssets();
   // Drafts are recoverable. Public releases are never edited or clobbered.
@@ -202,11 +202,26 @@ export async function publishRelease({ api, directory, repository, sourceSha, mo
     )
   )
     throw Error("Release upload did not preserve the complete verified asset inventory");
-  if (mode === "publish")
-    await api(`releases/${release.id}`, {
+  if (mode === "publish") {
+    const published = await api(`releases/${release.id}`, {
       method: "PATCH",
-      body: { draft: false, make_latest: "true" },
+      body: {
+        tag_name: tag,
+        target_commitish: sourceSha,
+        draft: false,
+        prerelease: false,
+        make_latest: "true",
+      },
     });
+    if (
+      published.id !== release.id ||
+      published.tag_name !== tag ||
+      published.draft ||
+      published.prerelease ||
+      !published.published_at
+    )
+      throw Error("Published release does not retain the verified tag or stable public state");
+  }
   return { tag, sourceSha, status: mode === "publish" ? "published" : "draft" };
 }
 

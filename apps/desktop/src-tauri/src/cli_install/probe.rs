@@ -86,11 +86,14 @@ async fn verify_with_deadline(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if matches!(kind, Probe::AcpSubcommand) {
+        command.arg("acp");
+    }
     match kind {
         Probe::Version => {
             command.arg("--version").stdin(Stdio::null());
         }
-        Probe::Acp => {
+        Probe::Acp | Probe::AcpSubcommand => {
             command.stdin(Stdio::piped());
         }
     }
@@ -142,7 +145,7 @@ async fn verify_with_deadline(
                 }
                 answer
             }
-            Probe::Acp => {
+            Probe::Acp | Probe::AcpSubcommand => {
                 let mut input = child.stdin.take().ok_or("CLI 初始化输入不可用")?;
                 let request = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"lumo-install-check","version":env!("CARGO_PKG_VERSION")}}});
                 input

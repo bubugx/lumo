@@ -15,9 +15,10 @@ await build({
     resolveDir: process.cwd(),
     loader: "tsx",
     contents: `
-import React from 'react';
+import React, {useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {UsageViewer} from './apps/desktop/src/components/UsageViewer';
+import {ProviderInstancePicker} from './apps/desktop/src/components/ProviderAccounts';
 import {useHub,handleEvent} from './apps/desktop/src/lib/store';
 import {recordUsage} from './apps/desktop/src/lib/agent-usage';
 import './apps/desktop/src/theme.less';
@@ -49,7 +50,12 @@ window.__usage={hub:useHub,event:handleEvent,seedLarge};
 const params=new URLSearchParams(location.search);
 if(params.get('scenario')==='large')seedLarge();else seedSmall();
 if(params.has('theme'))document.documentElement.dataset.theme=params.get('theme');
-createRoot(document.getElementById('root')).render(<UsageViewer/>);
+function Demo(){
+  const [id,setId]=useState();
+  const codex=useHub(s=>s.agents.find(a=>a.id==='codex'));
+  return <><UsageViewer/><ProviderInstancePicker agent={codex} value={id} disabled={false} onChange={setId}/></>;
+}
+createRoot(document.getElementById('root')).render(<Demo/>);
 if(params.has('open'))requestAnimationFrame(()=>document.querySelector('[aria-label="用量统计"]')?.click());`,
   },
   bundle: true,
@@ -64,8 +70,17 @@ if(params.has('open'))requestAnimationFrame(()=>document.querySelector('[aria-la
         b.onLoad({ filter: /.*/, namespace: "qa" }, () => ({
           loader: "js",
           contents: `
-export const desktop=true;export const uid=()=>crypto.randomUUID();export const chooseDirectory=async()=>null;export const chooseFile=async()=>null;export const errorText=e=>e.message||String(e);window.__quotaCalls=0;
-export async function call(c,a){if(c==='agent_quota'){window.__quotaCalls++;if(window.__quotaMode==='error')throw Error('额度服务暂不可用');if(window.__quotaMode==='unavailable')return{source:'codex',reason:'此账号不提供订阅额度窗口',limits:[{id:'missing',primary:null,secondary:null}]};return{source:'codex',ordinaryUsageAllowed:false,limits:[{id:'codex',primary:{usedPercent:92,windowDurationMins:300,resetsAt:2000000000},secondary:{usedPercent:25,windowDurationMins:10080,resetsAt:2000000000}}]};}return null;}`,
+export const desktop=true;export const uid=()=>crypto.randomUUID();export const chooseDirectory=async()=>null;export const chooseFile=async()=>null;export const errorText=e=>e.message||String(e);
+window.__quotaCalls=[];
+export async function call(command,args){
+  if(command==='detect_agents')return args.agents.map(agent=>({id:agent.id, installed:true, readiness:'ready',detail:'登录状态检查通过'}));
+  if(command!=='agent_quota')return null;
+  const agent=args.agent;
+  window.__quotaCalls.push([agent.id,agent.instanceId]);
+  if(window.__quotaMode==='error')throw Error('额度服务暂不可用');
+  if(window.__quotaMode==='unavailable')return{source:agent.id,reason:'此账号不提供订阅额度窗口',limits:[{id:'missing',primary:null,secondary:null}]};
+  return{source:agent.id,limits:[{id:agent.id,primary:{usedPercent:agent.instanceId?40:92,windowDurationMins:300,resetsAt:Math.floor(Date.now()/1000)+3600},secondary:{usedPercent:25,windowDurationMins:10080,resetsAt:Math.floor(Date.now()/1000)+86400}}]};
+}`,
         }));
       },
     },
@@ -185,7 +200,11 @@ if (serve) {
       "context occupancy creates a billed usage row",
     );
     assert.equal(await modal.locator(".usage-quota-list").count(), 0);
-    assert.equal(await page.evaluate(() => window.__quotaCalls), 0, "opening probes upstream");
+    assert.equal(
+      await page.evaluate(() => window.__quotaCalls.length),
+      0,
+      "opening probes upstream",
+    );
     assert.equal(
       await codex.locator(".usage-sparkline-tokens circle[r='2']").count(),
       1,
@@ -244,26 +263,26 @@ if (serve) {
     await cachePanel.getByText("12.5% · 100 / 800", { exact: true }).waitFor();
     await closePopover(cachePanel);
     await query.click();
+    await quotaPanel.getByRole("button", { name: "刷新额度" }).click();
     await quotaPanel.getByText("可用 8%", { exact: true }).waitFor();
     await quotaPanel.getByText("可用 75%", { exact: true }).waitFor();
     assert.equal(
       await quotaPanel
-        .getByRole("progressbar", { name: "主要额度已用比例" })
+        .getByRole("progressbar", { name: "五小时额度已用比例" })
         .getAttribute("aria-valuenow"),
       "92",
     );
     await closePopover(quotaPanel);
     await page.evaluate(() => (window.__quotaMode = "error"));
     await query.click();
+    await quotaPanel.getByRole("button", { name: "刷新额度" }).click();
     await quotaPanel.getByRole("alert").getByText("额度服务暂不可用", { exact: true }).waitFor();
     await quotaPanel.getByText("可用 8%", { exact: true }).waitFor();
     await closePopover(quotaPanel);
     await page.evaluate(() => (window.__quotaMode = "unavailable"));
     await query.click();
-    await quotaPanel
-      .getByRole("alert")
-      .getByText("此账号不提供订阅额度窗口", { exact: true })
-      .waitFor();
+    await quotaPanel.getByRole("button", { name: "刷新额度" }).click();
+    await quotaPanel.getByText("此账号不提供订阅额度窗口", { exact: true }).waitFor();
     assert.equal(
       await quotaPanel.locator(".usage-quota-list").count(),
       0,
@@ -274,7 +293,11 @@ if (serve) {
     await modal.waitFor({ state: "hidden" });
     await trigger.click();
     await modal.waitFor();
-    assert.equal(await page.evaluate(() => window.__quotaCalls), 3, "reopening queries upstream");
+    assert.equal(
+      await page.evaluate(() => window.__quotaCalls.length),
+      3,
+      "reopening queries upstream",
+    );
     await page.keyboard.press("Escape");
     await modal.waitFor({ state: "hidden" });
     await page.evaluate(() => {
@@ -351,6 +374,17 @@ if (serve) {
       await claude.locator(".usage-sparkline-cacheRatio").count(),
       0,
       "missing cache becomes a zero-hit curve",
+    );
+    await page.evaluate(() => (window.__quotaMode = "success"));
+    await modal.getByRole("button", { name: "刷新全部额度" }).click();
+    await codex.getByText("最低可用 8%", { exact: true }).waitFor();
+    const team = modal.getByRole("article", { name: /Codex · 项目专用账号/ });
+    await team.getByText("最低可用 60%", { exact: true }).waitFor();
+    assert.deepEqual(
+      (await page.evaluate(() => window.__quotaCalls.slice(-4)))
+        .map(([agent, id]) => `${agent}:${id || ""}`)
+        .sort(),
+      ["claude:", "claude:empty", "codex:", "codex:team"],
     );
     for (const [width, height, theme] of [
       [1280, 820, "light"],
@@ -454,6 +488,31 @@ if (serve) {
     await nextFrame();
     await checkLayout(1280, 820);
     assert.deepEqual(errors, []);
+    await page.keyboard.press("Escape");
+    await modal.waitFor({ state: "hidden" });
+    await page.getByRole("combobox", { name: "选择账号实例" }).click();
+    await page.getByText("管理账号…", { exact: true }).click();
+    const accounts = page.getByRole("dialog", { name: "Codex 账号管理" });
+    await accounts.getByText("可用 8%", { exact: true }).waitFor();
+    await accounts.getByRole("textbox", { name: "新账号名称" }).fill("工作账号");
+    await accounts.getByRole("button", { name: "新增账号" }).click();
+    await accounts.getByRole("button", { name: "检查登录" }).click();
+    await accounts.getByText("登录状态检查通过", { exact: true }).waitFor();
+    await accounts.getByRole("button", { name: "刷新额度" }).click();
+    await accounts.getByText("可用 60%", { exact: true }).waitFor();
+    await page.screenshot({ path: resolve(artifacts, "account-management.png") });
+    await accounts.getByRole("textbox", { name: "账号实例名称" }).fill("新工作账号");
+    await accounts.getByRole("button", { name: "保存名称" }).click();
+    await accounts.getByRole("button", { name: "关闭弹窗" }).click();
+    await page.getByRole("combobox", { name: "选择账号实例" }).click();
+    await page.getByText("新工作账号", { exact: true }).click();
+    await page.getByRole("combobox", { name: "选择账号实例" }).getByText("新工作账号").waitFor();
+    await trigger.click();
+    await modal
+      .getByRole("article", { name: "Codex · 新工作账号 用量" })
+      .getByText("最低可用 60%", { exact: true })
+      .waitFor();
+    assert.deepEqual(errors, []);
     const report = {
       passed: true,
       engine: "Production UsageViewer and store in Chrome; controlled usage fixtures and quota IPC",
@@ -475,6 +534,8 @@ if (serve) {
         "contained horizontal scroll",
         "narrow-screen quota popover",
         "keyboard popover and modal dismissal",
+        "batch refresh reads the default and named accounts independently",
+        "account creation, status, rename and selection through the account picker",
       ],
       screenshots: [
         "usage-1280-light.png",
@@ -483,6 +544,7 @@ if (serve) {
         "usage-393-light.png",
         "usage-393-scrolled.png",
         "usage-cache-details.png",
+        "account-management.png",
       ],
       pageErrors: errors,
       checkedAt: new Date().toISOString(),

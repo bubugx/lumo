@@ -7,6 +7,7 @@ export function agentDetectionKey(agent: Agent) {
     agent.command,
     agent.args,
     agent.protocol,
+    agent.a2a,
     Object.entries(agent.env || {}).sort(([a], [b]) => a.localeCompare(b)),
   ]);
 }
