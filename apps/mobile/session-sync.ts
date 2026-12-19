@@ -1,3 +1,5 @@
+import type { MobileSession } from "@lumo/protocol/remote-types";
+
 type ConnectionScope = { activeDeviceId?: string; connectionEpoch?: number };
 export const sessionSyncScope = (state: ConnectionScope, sessionId: string, viewGeneration = 0) =>
   JSON.stringify([
@@ -44,3 +46,33 @@ export class ScopedSessionReads {
 export type SessionSyncIssue = { scope: string; message: string; recoverable: boolean };
 export const sessionSyncRetryDelay = (attempt: number) =>
   [1500, 5000, 15000, 30000][Math.min(Math.max(0, attempt), 3)];
+
+export function historyPageDisposition(
+  current: MobileSession | undefined,
+  sessionId: string,
+  version: string | undefined,
+  page: MobileSession,
+) {
+  if (page?.id !== sessionId || !Array.isArray(page.messages))
+    throw Error("电脑返回的历史消息无效，请重新同步会话。");
+  if (
+    current?.id !== sessionId ||
+    current.detailVersion !== version ||
+    (page.detailVersion !== undefined && page.detailVersion !== version)
+  )
+    return "retry";
+  // The cursor can already be at the first source message while an earlier
+  // insertion left a gap in retained history. Reload instead of declaring EOF.
+  return page.messages.length ? "append" : "refresh";
+}
+
+export function approvalResponseIssue(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  const rejected = message === "审批已过期" || message === "该审批正在处理，请核对最新状态。";
+  return {
+    rejected,
+    message: rejected
+      ? "这条审批的状态已变化，未重复提交；正在同步最新状态。"
+      : `审批结果尚未确认，请连接恢复后核对审批状态，再手动重试。${message}`,
+  };
+}

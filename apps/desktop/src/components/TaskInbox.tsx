@@ -22,6 +22,7 @@ import {
   Folder,
   Inbox,
   ListTodo,
+  MessageSquare,
   Maximize2,
   Minimize2,
   PanelLeft,
@@ -81,6 +82,7 @@ import {
   defaultTaskAutomation,
 } from "./TaskAutomation";
 import { TaskInboxFields } from "./TaskInboxFields";
+import { TaskSessionLink } from "./TaskSessionLink";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerAttachmentList } from "@lumo/ui/composer";
 import { TaskInboxReview } from "./TaskInboxReview";
@@ -91,11 +93,13 @@ import { Conversation } from "./Conversation";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { ResizeHandle } from "./ResizeHandle";
 import "./TaskInbox.less";
+import { taskBoardStageOrder, moveTaskBoardStage } from "../lib/task-board-columns";
 
 type View = "all" | "attention" | "running" | "review" | "done" | "archived";
 type DetailTab = "task" | "session" | "review" | "source" | "resources";
 type Preferences = {
   hidden: InboxBoardStage[];
+  order: InboxBoardStage[];
   compact: boolean;
   sidebar: boolean;
   sidebarWidth: number;
@@ -106,6 +110,7 @@ function preferences(): Preferences {
   try {
     const saved = JSON.parse(localStorage.getItem(preferenceKey) || "{}");
     return {
+      order: taskBoardStageOrder(saved.order),
       hidden: Array.isArray(saved.hidden)
         ? saved.hidden.filter((id: InboxBoardStage) => inboxStages.some((stage) => stage.id === id))
         : [],
@@ -119,7 +124,14 @@ function preferences(): Preferences {
         : 760,
     };
   } catch {
-    return { hidden: [], compact: false, sidebar: true, sidebarWidth: 220, detailWidth: 760 };
+    return {
+      order: taskBoardStageOrder(undefined),
+      hidden: [],
+      compact: false,
+      sidebar: true,
+      sidebarWidth: 220,
+      detailWidth: 760,
+    };
   }
 }
 const viewNames: Record<View, string> = {
@@ -191,6 +203,13 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const [busy, setBusy] = useState("");
   const [automationSettings, setAutomationSettings] = useState<TaskAutomationSettings>();
   const [queue, setQueue] = useState("");
+  const queueList = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!queue || !prefs.sidebar) return;
+    [...(queueList.current?.querySelectorAll<HTMLElement>("[data-queue-id]") || [])]
+      .find((entry) => entry.dataset.queueId === queue)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [queue, prefs.sidebar, automationSettings]);
   const workflowOwner = ["local", "all"].includes(computerPage.scope)
     ? undefined
     : computerPage.scope;
@@ -582,6 +601,31 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       replace(started);
       setTab("session");
     });
+  const linkSession = async (sessionId: string) => {
+    if (!item || pending.current) throw Error("任务正在更新，请稍后再关联。");
+    pending.current = true;
+    setBusy("link-session");
+    try {
+      let target = item;
+      if (JSON.stringify(draft) !== JSON.stringify(inboxDraft(item))) {
+        target = await taskInbox.update(item, "edit", {
+          ...draft,
+          automation: { ...defaultTaskAutomation(), ...draft.automation, enabled: false },
+        });
+        replace(target);
+        setDraft(inboxDraft(target));
+      }
+      const linked = await taskInbox.action(target, { action: "link-session", note: sessionId });
+      replace(linked);
+      setDraft(inboxDraft(linked));
+      setTab("session");
+      message("已关联原会话，可直接在这里继续跟进。", "success");
+    } finally {
+      pending.current = false;
+      setBusy("");
+      await load(false);
+    }
+  };
   const createTask = () =>
     void perform("create", async () => {
       if (!draft.title.trim()) throw new Error("请填写任务名称");
@@ -642,9 +686,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             .includes(query.toLowerCase())),
     )
     .sort((a, b) => (a.order || 0) - (b.order || 0));
-  const visibleStages = inboxStages
-    .filter((stage) => !prefs.hidden.includes(stage.id))
-    .map((stage) => stage.id);
+  const visibleStages = prefs.order.filter((stage) => !prefs.hidden.includes(stage));
   const remoteSession = computerReference(item?.sessionId);
   const remoteComputer = computerReference(item?.id)?.deviceId;
   const session = item?.sessionId
@@ -652,6 +694,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     : undefined;
   const editable =
     !!item && item.state === "pending" && !item.recordedStage && !item.management?.archivedAt;
+  const canLinkSession = editable && !item.sessionId && !item.runId;
   const executionUnavailable = item
     ? taskInboxExecutionUnavailable({ ...item, ...draft }, hub)
     : "";
@@ -723,6 +766,15 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             <Menu
               label="任务更多操作"
               items={[
+                ...(item.management?.workspaceCleanupRequested
+                  ? [
+                      {
+                        label: "取消空间清理",
+                        disabled: !!busy,
+                        onSelect: () => manage(item, "cancel-cleanup"),
+                      },
+                    ]
+                  : []),
                 {
                   label: item.management?.archivedAt ? "恢复归档任务" : "归档任务",
                   disabled: !!busy || taskInboxStage(item) === "running",
@@ -807,6 +859,32 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       <div className="inbox-task-detail-body">
         {tab === "task" && (
           <div className={editable ? "inbox-detail-editor" : "inbox-detail-document"}>
+            {(canLinkSession || (item.sessionId && item.executionLinked)) && (
+              <section className="inbox-session-binding" aria-label="执行会话关联">
+                <MessageSquare size={17} aria-hidden="true" />
+                <div>
+                  <strong>{item.sessionId ? session?.name || "已关联执行会话" : "执行会话"}</strong>
+                  <p>
+                    {item.sessionId
+                      ? "在原会话中查看进展、补充要求并继续跟进。"
+                      : "已有会话在跟进此任务，可直接关联。"}
+                  </p>
+                </div>
+                {canLinkSession ? (
+                  <TaskSessionLink
+                    key={item.id}
+                    item={item}
+                    tasks={items}
+                    disabled={!!busy || importingResources}
+                    onLink={linkSession}
+                  />
+                ) : (
+                  <Button type="button" className="secondary" onClick={() => setTab("session")}>
+                    查看会话
+                  </Button>
+                )}
+              </section>
+            )}
             {editable ? (
               <>
                 <div className="inbox-editor-fields">
@@ -993,7 +1071,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             )}
           </div>
         )}
-        {panel && tab === "session" && (
+        {panel && tab === "session" && item.sessionId && (
           <Empty
             size="compact"
             image={<ListTodo />}
@@ -1033,7 +1111,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             )}
           </div>
         )}
-        {!panel &&
+        {(!panel || !item.sessionId) &&
           tab === "session" &&
           !(item.sessionId && item.executionLinked && (session || remoteSession)) && (
             <Empty
@@ -1045,9 +1123,18 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   ? "任务记录仍然保留，可刷新后重试。"
                   : item.recordedStage
                     ? "此任务为手动登记的交付，可在交付与审核中查看依据。"
-                    : "确认任务说明后开始执行，会在这里显示完整会话。"
+                    : "可关联已有会话直接跟进，也可确认任务说明后开始执行。"
               }
             >
+              {canLinkSession && (
+                <TaskSessionLink
+                  key={item.id}
+                  item={item}
+                  tasks={items}
+                  disabled={!!busy || importingResources}
+                  onLink={linkSession}
+                />
+              )}
               <Button className="secondary" onClick={() => void load()}>
                 刷新任务
               </Button>
@@ -1259,10 +1346,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   <div className="inbox-sidebar-label">
                     {computerPage.scope === "all" ? "本机任务队列" : "任务队列"}
                   </div>
-                  <nav aria-label="任务队列">
+                  <nav aria-label="任务队列" ref={queueList}>
                     {automationSettings.columns.map((column) => (
                       <Button
                         key={column.id}
+                        data-queue-id={column.id}
                         className={`inbox-sidebar-view${queue === column.id ? " active" : ""}`}
                         aria-label={`查看队列：${column.name}`}
                         aria-current={queue === column.id ? "page" : undefined}
@@ -1400,6 +1488,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               }
               version={version}
               onSettings={setAutomationSettings}
+              onQueueCreated={(id) => {
+                updatePrefs({ sidebar: true });
+                chooseView("all", "", id);
+              }}
             />
             <Popover
               label="任务筛选"
@@ -1677,6 +1769,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 selecting={selecting}
                 busy={!!busy}
                 visibleStages={visibleStages}
+                stageOrder={prefs.order}
+                onReorder={(stage, target) =>
+                  updatePrefs({ order: moveTaskBoardStage(prefs.order, stage, target) })
+                }
                 compact={prefs.compact}
                 filtered={!!query || !!source || !!project || !!queue}
                 onResetFilters={() => {
@@ -1701,7 +1797,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   setSelecting(true);
                   setChecked(entries.map((entry) => entry.id));
                 }}
-                onHide={(stage) => updatePrefs({ hidden: [...prefs.hidden, stage] })}
+                onHide={(stage) => updatePrefs({ hidden: [...new Set([...prefs.hidden, stage])] })}
+                onShow={(stage) =>
+                  updatePrefs({ hidden: prefs.hidden.filter((id) => id !== stage) })
+                }
                 onDelete={(entries) => void remove(entries)}
                 onMove={move}
                 onRework={(entry) => {

@@ -78,7 +78,16 @@ export type MobileSession = {
   historyVersion?: string;
   executionToken?: string;
   scheduleId?: string;
-  deviceTask?: { id: string; error?: string };
+  deviceTask?: {
+    id: string;
+    error?: string;
+    commandId?: string;
+    attemptId?: string;
+    contextDigest?: string;
+    revision?: number;
+    eventSeq?: number;
+    state?: import("./context-sharing").ContextState;
+  };
   providerInstanceId?: string;
   nativeModel?: string;
   reasoningEffort?: string;

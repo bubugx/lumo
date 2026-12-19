@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 
 const root = new URL("..", import.meta.url);
@@ -9,7 +9,7 @@ const files = execFileSync(
   { cwd: root, encoding: "utf8" },
 )
   .split("\0")
-  .filter(Boolean);
+  .filter((path) => path && existsSync(new URL(path, root)));
 
 const manifests = [...new Set(files)]
   .filter((path) =>

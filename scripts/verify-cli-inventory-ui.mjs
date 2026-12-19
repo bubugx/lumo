@@ -153,13 +153,23 @@ try {
   await row("Gemini CLI").click();
   await page.getByRole("button", { name: "检查安装计划", exact: true }).click();
   await page.getByRole("button", { name: "确认安装", exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector(".cli-install-detail h3"));
+  await page
+    .locator(".cli-install-review .installation-progress")
+    .getByRole("status")
+    .filter({ hasText: "安装完成" })
+    .waitFor();
+  await page.getByRole("button", { name: "可安装", exact: true }).click();
   assert.equal(await row("Gemini CLI").count(), 0, "new installation not removed");
   await page.getByRole("button", { name: "已安装", exact: true }).click();
   await row("Gemini CLI").click();
   await page.getByRole("button", { name: "卸载", exact: true }).click();
   await page.getByRole("button", { name: "确认卸载", exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector(".cli-install-detail h3"));
+  await page
+    .locator(".cli-install-review .installation-progress")
+    .getByRole("status")
+    .filter({ hasText: "安装完成" })
+    .waitFor();
+  await page.getByRole("button", { name: "已安装", exact: true }).click();
   assert.equal(await row("Gemini CLI").count(), 0, "uninstalled still listed");
   await page.getByRole("button", { name: "可安装", exact: true }).click();
   await row("Gemini CLI").waitFor();
@@ -189,6 +199,12 @@ try {
     .waitFor();
   await page.getByRole("button", { name: "卸载", exact: true }).click();
   await page.getByRole("button", { name: "确认卸载", exact: true }).click();
+  await page
+    .locator(".cli-install-review .installation-progress")
+    .getByRole("status")
+    .filter({ hasText: "安装完成" })
+    .waitFor();
+  await page.getByRole("button", { name: "已安装", exact: true }).click();
   await row("Gemini CLI").waitFor({ state: "hidden" });
   await page.evaluate(() => window.inventoryQa.addBrew(false));
   await page.getByRole("button", { name: "刷新安装状态", exact: true }).click();
@@ -215,7 +231,7 @@ try {
   await page
     .locator(".installation-progress")
     .getByRole("status")
-    .filter({ hasText: "安装完成" })
+    .filter({ hasText: "更新完成" })
     .waitFor();
   await page.goto("http://127.0.0.1:" + server.address().port + "/?platform=windows");
   await page.getByRole("button", { name: "已安装", exact: true }).click();
@@ -230,6 +246,12 @@ try {
   await page.getByRole("button", { name: "卸载", exact: true }).click();
   assert.equal((await page.evaluate(() => window.inventoryQa.plans())).at(-1).methodId, "winget");
   await page.getByRole("button", { name: "确认卸载", exact: true }).click();
+  await page
+    .locator(".cli-install-review .installation-progress")
+    .getByRole("status")
+    .filter({ hasText: "安装完成" })
+    .waitFor();
+  await page.getByRole("button", { name: "已安装", exact: true }).click();
   await row("Claude Code").waitFor({ state: "hidden" });
   await page.evaluate(() => window.inventoryQa.addWinget(false));
   await page.getByRole("button", { name: "刷新安装状态", exact: true }).click();

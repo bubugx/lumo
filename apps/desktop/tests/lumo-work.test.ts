@@ -1,0 +1,212 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import type { Session } from "../src/lib/types";
+import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
+import { lumoSelection, normalizeLumoSettings } from "../src/lib/lumo-settings";
+const mock = vi.hoisted(() => ({ update: vi.fn(), sessions: [] as Session[] }));
+vi.mock("../src/lib/store", () => ({ useHub: { getState: () => mock } }));
+vi.mock("../src/lib/task-inbox", () => ({ useTaskInbox: vi.fn() }));
+import { useToolDock } from "../src/lib/tool-dock";
+import { lumoWork, lumoWorkStatus, openLumoWork } from "../src/lib/lumo-work";
+const session = (id: string, patch: Partial<Session> = {}): Session => ({
+  id,
+  name: id,
+  mode: "single",
+  workspaceId: "project",
+  agentId: "codex",
+  profileId: "",
+  messages: [],
+  status: "completed",
+  nativeIds: {},
+  created: 1,
+  lumoDelegation: { parentSessionId: "manager", kind: "session", sourceRunId: "dispatching-reply" },
+  ...patch,
+});
+const task = (patch: Partial<TaskInboxItem> = {}): TaskInboxItem =>
+  ({
+    id: "task",
+    title: "项目验收",
+    state: "started",
+    agentId: "codex",
+    sessionId: "child",
+    executionStatus: "running",
+    source: { id: "lumo:manager" },
+    ...patch,
+  }) as TaskInboxItem;
+beforeEach(() => {
+  vi.clearAllMocks();
+  mock.sessions = [];
+  useToolDock.setState({ context: "manager", tabs: [], activeId: "", selected: {} });
+});
+
+it("keeps executor selection separate from routing preferences", () => {
+  expect(
+    lumoSelection({
+      agentId: "claude",
+      profileId: "",
+      permissionMode: "ask",
+      confirmDispatch: true,
+      roleIds: ["reviewer"],
+      instructions: "先验证",
+    }),
+  ).toEqual({ agentId: "claude", profileId: "", permissionMode: "ask" });
+  expect(lumoSelection({})).toEqual({});
+});
+it("drops legacy limits without losing executor settings or the selected role scope", () => {
+  const legacy = {
+    agentId: "codex",
+    instructions: "持续检查",
+    confirmDispatch: true,
+    roleIds: ["reviewer"],
+    maxTasks: 0,
+    maxElapsedMs: 1,
+    maxTokens: 1,
+    maxToolCalls: 1,
+    maxContinuations: 1,
+    maxCostUsd: 0.01,
+  };
+  expect(normalizeLumoSettings(legacy)).toEqual({
+    agentId: "codex",
+    instructions: "持续检查",
+    confirmDispatch: true,
+    roleIds: ["reviewer"],
+  });
+});
+it("enables all automatic roles by default and preserves an explicit opt-out", () => {
+  expect(normalizeLumoSettings()).toEqual({});
+  expect(normalizeLumoSettings({ roleIds: undefined }).roleIds).toBeUndefined();
+  expect(normalizeLumoSettings({ roleIds: [] })).toEqual({ roleIds: [] });
+  expect(normalizeLumoSettings({ roleIds: ["reviewer"] }).roleIds).toEqual(["reviewer"]);
+});
+it("clears the previous model and account when the manager changes agents", () => {
+  const selected = {
+    agentId: "codex",
+    providerInstanceId: "old-account",
+    nativeModel: "old-model",
+    reasoningEffort: "high",
+    ...lumoSelection({
+      agentId: "claude",
+      profileId: "",
+      providerInstanceId: undefined,
+      nativeModel: undefined,
+      reasoningEffort: undefined,
+    }),
+  };
+  expect(selected).toEqual({
+    agentId: "claude",
+    profileId: "",
+    providerInstanceId: undefined,
+    nativeModel: undefined,
+    reasoningEffort: undefined,
+  });
+});
+it("merges task and session dispatches once, scopes them to their parent and preserves pending reply links", () => {
+  const child = session("child", {
+    lumoDelegation: {
+      parentSessionId: "manager",
+      kind: "task",
+      sourceRunId: "dispatching-reply",
+      roleId: "reviewer",
+    },
+  });
+  const work = lumoWork(
+    "manager",
+    [
+      child,
+      session("query"),
+      session("foreign", {
+        lumoDelegation: { parentSessionId: "other", kind: "session", sourceRunId: "other" },
+      }),
+    ],
+    [
+      task(),
+      task({
+        id: "pending",
+        state: "pending",
+        sessionId: undefined,
+        executionStatus: undefined,
+        source: {
+          id: "lumo:manager",
+          evidence: JSON.stringify({ runId: "later-reply", reason: "需要持续验收" }),
+        } as TaskInboxItem["source"],
+      }),
+      task({ id: "other", source: { id: "lumo:other" } as TaskInboxItem["source"] }),
+    ],
+  );
+  expect(work.map((w) => [w.id, w.kind, w.sourceRunId])).toEqual([
+    ["task", "task", "dispatching-reply"],
+    ["pending", "task", "later-reply"],
+    ["query", "session", "dispatching-reply"],
+  ]);
+  expect(work[0].roleId).toBe("reviewer");
+  expect(work[1].status).toBe("queued");
+});
+it("keeps approvals, paused conversations and failed work visible with accurate labels", () => {
+  const pending = { id: "message", queuePending: true } as Session["messages"][number];
+  const work = lumoWork(
+    "manager",
+    [
+      session("approval", { status: "approval", messages: [pending] }),
+      session("paused", { queuePaused: true, messages: [pending] }),
+      session("failed", { status: "error" }),
+    ],
+    [
+      task({
+        executionWaiting: "permission",
+        source: { id: "lumo:manager", evidence: "legacy plain text" } as TaskInboxItem["source"],
+      }),
+    ],
+  );
+  expect(work.map((w) => lumoWorkStatus(w.status))).toEqual([
+    "待你处理",
+    "待你处理",
+    "已暂停",
+    "执行失败",
+  ]);
+  expect(lumoWorkStatus("succeeded")).toBe("已完成");
+  expect(lumoWorkStatus("cancelled")).toBe("已停止");
+});
+it("opens the real child in the parent's right pane and uses task details until a child exists", () => {
+  mock.sessions = [session("child")];
+  const [work] = lumoWork("manager", mock.sessions, [task()]);
+  openLumoWork("manager", work);
+  const first = useToolDock.getState().tabs[0];
+  expect(first).toMatchObject({
+    kind: "side-chat",
+    sessionId: "manager",
+    sideSessionId: "child",
+    title: "项目验收",
+  });
+  expect(useToolDock.getState().activeId).toBe(first.id);
+  expect(mock.update).toHaveBeenLastCalledWith({
+    tool: "files",
+    pluginId: "",
+    pluginSurface: "",
+    page: "workbench",
+  });
+  openLumoWork("manager", work);
+  expect(useToolDock.getState().tabs).toHaveLength(1);
+  expect(useToolDock.getState().activeId).toBe(first.id);
+  openLumoWork("manager", { ...work, sessionId: undefined });
+  expect(useToolDock.getState().tabs[1]).toMatchObject({
+    kind: "task",
+    sessionId: "manager",
+    taskId: "task",
+    title: "项目验收",
+  });
+});
+
+it("prefers durable delegation receipts after reconnect over a stale session projection", () => {
+  const receipt = {
+    id: "query",
+    kind: "session" as const,
+    title: "查询项目",
+    sessionId: "query",
+    agentId: "codex",
+    status: "cancelled",
+    sourceRunId: "dispatching-reply",
+  };
+  const work = lumoWork("manager", [session("query", { status: "idle" })], [], [receipt]);
+  expect(work).toHaveLength(1);
+  expect(lumoWorkStatus(work[0].status)).toBe("已停止");
+  expect(work[0].sourceRunId).toBe("dispatching-reply");
+});

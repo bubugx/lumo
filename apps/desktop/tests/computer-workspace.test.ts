@@ -501,6 +501,40 @@ test("aggregate board movement never sends another host's reorder ID, and remova
   await expect(computerRequest("B", "send_message")).rejects.toThrow("已失效");
 });
 
+test("task session links stay on the owning computer and translate the selected conversation identity", async () => {
+  const source = { id: "task", revision: 2, state: "pending", source: { kind: "manual" } } as any;
+  const item = mapComputerTask("B", source);
+  mock.request.mockImplementation(async (_id, method) =>
+    method === "task_inbox_list"
+      ? { items: [source], total: 1, counts: { pending: 1, started: 0, dismissed: 0 } }
+      : source,
+  );
+  await routedTaskInbox.action(item, {
+    action: "link-session",
+    note: computerObjectId("B", "existing"),
+  });
+  expect(
+    mock.request.mock.calls.find(([, method]) => method === "task_inbox_action")?.[2].request,
+  ).toMatchObject({ id: "task", revision: 2, action: "link-session", note: "existing" });
+  mock.request.mockClear();
+  await expect(
+    routedTaskInbox.action(item, {
+      action: "link-session",
+      note: computerObjectId("C", "existing"),
+    }),
+  ).rejects.toThrow("所在电脑");
+  await expect(
+    routedTaskInbox.action(item, { action: "link-session", note: "local-session" }),
+  ).rejects.toThrow("所在电脑");
+  await expect(
+    routedTaskInbox.action(
+      { ...source, id: "local-task" },
+      { action: "link-session", note: computerObjectId("B", "existing") },
+    ),
+  ).rejects.toThrow("所在电脑");
+  expect(mock.request).not.toHaveBeenCalled();
+});
+
 test("remote task editing retains source references and attachment paths when routing the draft", async () => {
   const source = {
     id: "task-with-inputs",

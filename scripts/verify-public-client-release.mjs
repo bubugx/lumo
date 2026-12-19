@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
-import { deploymentEnvironment, deploymentOrigin } from "./deployment-environment.mjs";
+import {
+  deploymentEnvironment,
+  deploymentOrigin,
+  verificationBrowserOptions,
+} from "./deployment-environment.mjs";
 const env = deploymentEnvironment(),
   origin = deploymentOrigin(env);
 import { clientDownloadURL } from "@lumo/protocol/client-download";
@@ -74,10 +78,7 @@ if (!resume) {
   }
 }
 await writeFile("work/deploy/public-client-release-result.json", JSON.stringify(report, null, 2));
-const browser = await chromium.launch({
-  channel: env.LUMO_BROWSER_CHANNEL || "chrome",
-  headless: true,
-});
+const browser = await chromium.launch(verificationBrowserOptions(env));
 try {
   const page = await browser.newPage(),
     errors = [];
@@ -89,7 +90,14 @@ try {
     ["/admin/", "Administration"],
     ["/mobile/", "Mobile"],
   ]) {
-    const response = await page.goto(origin + path, { waitUntil: "networkidle", timeout: 120000 });
+    const response = await page.goto(origin + path, {
+      waitUntil: "domcontentloaded",
+      timeout: 60000,
+    });
+    if (path === "/admin/") await page.locator('input[name="password"]').waitFor();
+    else if (path === "/mobile/")
+      await page.getByRole("button", { name: "连接电脑", exact: true }).first().waitFor();
+    else await page.getByRole("link", { name: "管理中心", exact: true }).waitFor();
     check(
       response.ok() && (await page.locator("body").innerText()).trim().length > 10,
       label + " renders public page",

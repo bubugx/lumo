@@ -111,10 +111,18 @@ fn verify(file: &Path, item: &Item, workspace: &Workspace) -> Result<PathBuf, St
         return Err("工作区清单不匹配，未修改目录".into());
     }
     let session = item.session_id.as_deref().unwrap_or("");
-    if !session.is_empty()
-        && PathBuf::from(&workspace.output_root) != output_root(file, &workspace.source, session)?
-    {
-        return Err("成果目录与任务归属不匹配，未修改目录".into());
+    if !session.is_empty() {
+        let output = PathBuf::from(&workspace.output_root);
+        let legacy = if workspace.source.is_empty() {
+            file.parent().ok_or("应用目录不可用")?.join("chats").join(session).join("artifacts")
+        } else {
+            Path::new(&workspace.source).join(".lumo/sessions").join(session).join("artifacts")
+        };
+        if manifest["workspace"]["outputRoot"] != workspace.output_root
+            || (output != legacy && output != output_root(file, item, &workspace.source, session)?)
+        {
+            return Err("成果目录与任务归属不匹配，未修改目录".into());
+        }
     }
     if workspace.kind == "worktree" && path.exists() {
         let current = workcopy::git(&path, &["rev-parse", "--absolute-git-dir"])?;
@@ -124,8 +132,15 @@ fn verify(file: &Path, item: &Item, workspace: &Workspace) -> Result<PathBuf, St
     }
     Ok(path)
 }
-fn output_root(file: &Path, source: &str, session: &str) -> Result<PathBuf, String> {
+fn output_root(file: &Path, item: &Item, source: &str, session: &str) -> Result<PathBuf, String> {
     host_store::valid_id(session)?;
+    let snapshot: Value = serde_json::from_slice(&std::fs::read(file).map_err(error)?).map_err(error)?;
+    if snapshot["workspaces"].as_array().into_iter().flatten()
+        .any(|project| project["id"] == item.draft.workspace_id && project["roots"].is_array())
+    {
+        let home = crate::projects::managed_home(file.parent().ok_or("应用目录不可用")?, &item.draft.workspace_id)?;
+        return crate::data_paths::artifacts(&home, session);
+    }
     let base = if source.is_empty() {
         file.parent().ok_or("应用目录不可用")?.to_path_buf()
     } else {
@@ -184,7 +199,7 @@ pub(super) fn prepare(
             path: path.to_string_lossy().into(), custom: true, source: source.into(),
             kind: "project".into(), status: "ready".into(), base_commit: None,
             git_dir: None, retained_commit: None,
-            output_root: output_root(file, source, session)?.to_string_lossy().into(),
+            output_root: output_root(file, item, source, session)?.to_string_lossy().into(),
             error: None, additional: vec![],
         };
         save_manifest(file, item, &workspace)?;
@@ -229,7 +244,7 @@ pub(super) fn prepare(
         )?;
         ("worktree", Some(input.clone()))
     };
-    let output = output_root(file, source, session)?;
+    let output = output_root(file, item, source, session)?;
     std::fs::create_dir_all(&output).map_err(error)?;
     if item
         .management
@@ -281,7 +296,7 @@ fn prepare_custom(file: &Path, item: &Item, source: &str, session: &str) -> Resu
     if overlaps(&path, &app_root) {
         return Err("请选择应用数据目录之外的专用工作目录".into());
     }
-    let output = output_root(file, source, session)?;
+    let output = output_root(file, item, source, session)?;
     // A standalone snapshot must not contain its own persistent destination.
     if source.is_empty() && overlaps(&path, &output) {
         return Err("工作目录不能包含持久成果目录，请选择专用工作目录".into());
@@ -599,7 +614,7 @@ fn release_one(file: &Path, item: &mut Item) -> Result<(), String> {
         .workspace
         .clone()
         .ok_or("此任务没有独立工作区")?;
-    if workspace.custom {
+    if workspace.custom || workspace.kind == "project" {
         return Err("用户指定的工作目录由用户管理，不参与工作区释放或自动清理".into());
     }
     if workspace.status == "released" {
@@ -615,7 +630,8 @@ fn release_one(file: &Path, item: &mut Item) -> Result<(), String> {
         item.management.checkpoint_run = run;
         return Ok(());
     }
-    if item.stage.as_deref() != Some("done") && item.management.archived_at.is_none() {
+    if item.stage.as_deref() != Some("done") && item.management.archived_at.is_none()
+        && item.management.workspace_cleanup_requested.is_none() {
         return Err("先验收成果再释放现场；未完成任务的工作区会继续保留".into());
     }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -623,7 +639,8 @@ fn release_one(file: &Path, item: &mut Item) -> Result<(), String> {
     let before = workspace.retained_commit.clone();
     checkpoint_one(file, item)?;
     if workspace.kind == "worktree" {
-        if let Some(before) = before.filter(|_| item.stage.as_deref() == Some("done")) {
+        if let Some(before) = before.filter(|_| item.stage.as_deref() == Some("done")
+            && item.management.workspace_cleanup_requested.is_none()) {
             let after = item
                 .management
                 .workspace

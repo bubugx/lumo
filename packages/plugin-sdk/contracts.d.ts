@@ -113,7 +113,9 @@ export interface PluginManifest {
   contributes?: {
     sidebar?: PluginContribution;
     tool?: PluginContribution;
-    agentTools?: {
+    tools?: {
+      /** session: available without a resource reference; default: reference. Shared by Agent and plugin callers. */
+      scope?: "session" | "reference";
       name: string;
       description: string;
       method:
@@ -238,7 +240,55 @@ export interface DesignEditRequest {
   operations: DesignOperation[];
 }
 
+export type ToolResult<T = unknown> = {
+  content: ({ type: "text"; text: string } | { type: "image"; mimeType: string; data: string })[];
+  isError?: boolean;
+  structuredContent?: T;
+};
+export type ToolInvocation = {
+  module: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+  /** Reuse on uncertain results. A new ID is a new operation. */
+  commandId: string;
+};
+export type ToolGraph = {
+  total: number;
+  nodes: { id: string; kind: "consumer" | "provider" | "tool" }[];
+  edges: {
+    from: string;
+    to: string;
+    callId: string;
+    parentId?: string | null;
+    traceId?: string;
+    status?: string;
+    kind?: string;
+  }[];
+  items: {
+    id: string;
+    traceId: string;
+    parentId: string | null;
+    caller: string;
+    provider: string;
+    module: string;
+    tool: string;
+    status: "running" | "succeeded" | "failed";
+    startedAt: number;
+    durationMs: number | null;
+  }[];
+};
 export const tools: {
+  /** tools.read or tools.call permission; returns module summaries, not schemas or resource bodies. */
+  search(options?: { query?: string; offset?: number; limit?: number }): Promise<ToolResult>;
+  load(options: {
+    module?: string;
+    tools?: string[];
+    action?: "load" | "unload" | "reset" | "status";
+  }): Promise<ToolResult>;
+  read<T = unknown>(options: ToolInvocation): Promise<ToolResult<T>>;
+  /** Requires tools.call. A readonly provider call cannot delegate a write. */
+  call<T = unknown>(options: ToolInvocation): Promise<ToolResult<T>>;
+  graph(options?: { traceId?: string; offset?: number; limit?: number }): Promise<ToolGraph>;
   readonly isRuntime: boolean;
   handle(
     command: string,

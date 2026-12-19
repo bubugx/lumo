@@ -1,5 +1,5 @@
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Loader2, XCircle } from "lucide-react";
 import { call, errorText } from "../lib/bridge";
 
@@ -31,13 +31,19 @@ const labels: Record<Phase, string> = {
 export function InstallationProgress({
   taskId,
   operation = "install",
+  inline = false,
+  onComplete,
 }: {
   taskId: string;
   operation?: "install" | "update";
+  inline?: boolean;
+  onComplete?: () => void;
 }) {
   const [task, setTask] = useState<Task>();
   const [error, setError] = useState("");
   const [cancelling, setCancelling] = useState(false);
+  const completed = useRef(onComplete);
+  completed.current = onComplete;
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -52,6 +58,7 @@ export function InstallationProgress({
         if (next) {
           setTask(next);
           done = terminal(next.phase);
+          if (done) completed.current?.();
         }
         setError("");
       } catch (error) {
@@ -77,7 +84,10 @@ export function InstallationProgress({
   };
   const done = task && terminal(task.phase);
   return (
-    <section className="installation-progress" aria-label="安装进度">
+    <section
+      className={`installation-progress${inline ? " installation-progress-inline" : ""}`}
+      aria-label="安装进度"
+    >
       <div className="installation-progress-heading">
         <span role="status" aria-live="polite">
           {done ? (
@@ -96,7 +106,7 @@ export function InstallationProgress({
         </span>
         {!done && (
           <UiButton
-            className="text-button"
+            className={inline ? "secondary" : "text-button"}
             disabled={!task || cancelling || task.cancelRequested || task.phase === "activating"}
             onClick={() => void cancel()}
           >
@@ -108,13 +118,20 @@ export function InstallationProgress({
           </UiButton>
         )}
       </div>
-      {task?.detail && <p title={task.detail}>{task.detail}</p>}
-      {task?.logs && (
-        <details>
-          <summary>安装日志</summary>
-          <pre>{task.logs}</pre>
-        </details>
+      {task?.detail && (!inline || task.phase === "failed" || task.phase === "interrupted") && (
+        <p title={task.detail}>{task.detail}</p>
       )}
+      {task?.logs &&
+        (inline ? (
+          <pre aria-label="安装日志" tabIndex={0}>
+            {task.logs}
+          </pre>
+        ) : (
+          <details>
+            <summary>安装日志</summary>
+            <pre>{task.logs}</pre>
+          </details>
+        ))}
       {error && <MessageFeedback>{error}</MessageFeedback>}
     </section>
   );

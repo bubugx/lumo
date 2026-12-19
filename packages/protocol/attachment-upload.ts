@@ -7,10 +7,17 @@ export async function uploadAttachment(
   file: { name: string; size: number; data: string },
   progress?: (received: number, total: number) => void,
 ): Promise<MobileAttachment> {
-  const upload = await request<{ id: string; chunkSize?: number; resumable?: boolean }>(
-    "upload_begin",
-    { name: file.name, size: file.size },
-  );
+  const uploadId = crypto.randomUUID();
+  progress?.(0, file.size);
+  let upload: { id: string; chunkSize?: number; resumable?: boolean };
+  try {
+    upload = await request("upload_begin", { name: file.name, size: file.size, uploadId });
+  } catch (error) {
+    // The receiver may have accepted begin before its acknowledgement was lost.
+    // New hosts use this client ID; old hosts can ignore the optional field.
+    void request("upload_remove", { uploadId }).catch(() => {});
+    throw error;
+  }
   const chunkSize = upload.chunkSize === 524288 ? 524288 : 262144;
   const retry = async <T>(method: string, args: Record<string, unknown>): Promise<T> => {
     for (let attempt = 0; ; attempt++) {

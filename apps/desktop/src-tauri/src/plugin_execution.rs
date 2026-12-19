@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
+    sync::Arc,
     path::{Component, Path, PathBuf},
 };
 use tauri::State;
@@ -15,7 +16,7 @@ fn safe_relative(path: &str) -> bool {
             .components()
             .all(|p| matches!(p, Component::Normal(_)))
 }
-fn journal_session(path: &Path) -> Option<String> {
+pub(crate) fn journal_session(path: &Path) -> Option<String> {
     use std::io::{BufRead, Read};
     // The first trace record identifies its owning session. Only expose that
     // ID; never read a complete journal merely to list its metadata.
@@ -237,13 +238,20 @@ fn write_configuration(target: &Path, text: &str) -> Result<(), String> {
     }
     result
 }
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum ExecutionReply {
+    Catalog(Arc<crate::execution_snapshot::Catalog>),
+    File(Value),
+}
+
 #[tauri::command]
-pub async fn plugin_execution(
+pub(crate) async fn plugin_execution(
     state: State<'_, Hub>,
     plugin_id: String,
     action: String,
     args: Value,
-) -> Result<Value, String> {
+) -> Result<ExecutionReply, String> {
     let permission = if action.starts_with("history.") {
         "execution.history"
     } else if action.starts_with("project.") {
@@ -260,12 +268,28 @@ pub async fn plugin_execution(
     {
         return Err("插件 ID 无效".into());
     }
+    if action == "catalog" {
+        let file = state.file.clone();
+        return tauri::async_runtime::spawn_blocking(move || crate::execution_snapshot::read_catalog(&file))
+            .await
+            .map_err(|e| e.to_string())?
+            .map(ExecutionReply::Catalog);
+    }
+    file_action(&state, &plugin_id, &action, &args, &snapshot).await.map(ExecutionReply::File)
+}
+
+async fn file_action(
+    state: &Hub,
+    plugin_id: &str,
+    action: &str,
+    args: &Value,
+    snapshot: &Value,
+) -> Result<Value, String> {
     let root = state.file.parent().ok_or("数据目录不可用")?;
     let offset = args["offset"].as_u64().unwrap_or(0);
     let limit = args["limit"].as_u64().unwrap_or(512 * 1024).min(512 * 1024) as usize;
-    let project_roots = roots(&snapshot);
-    match action.as_str(){
-  "catalog"=>{let file=state.file.clone();tauri::async_runtime::spawn_blocking(move||crate::execution_snapshot::read_catalog(&file)).await.map_err(|e|e.to_string())?},
+    let project_roots = roots(snapshot);
+    match action {
   "projects"=>Ok(json!(project_roots.iter().map(|p|json!({"path":p.to_string_lossy(),"name":p.file_name().unwrap_or_default().to_string_lossy(),"git":p.join(".git").exists()})).collect::<Vec<_>>())),
   "journals"=>{let dir=root.join("execution-traces");if !dir.exists(){return Ok(json!([]));}let entries=directory(&dir)?;Ok(json!(entries.as_array().unwrap().iter().filter(|v|v["name"].as_str().is_some_and(|s|s.ends_with(".jsonl"))).map(|v|{let mut entry=v.clone();if let Some(session)=v["name"].as_str().and_then(|name|journal_session(&dir.join(name))){entry["sessionId"]=json!(session);}entry}).collect::<Vec<_>>()))},
   "journal.read"=>{let name=args["path"].as_str().ok_or("缺少轨迹文件名")?;if !safe_relative(name)||name.contains('/')||!name.ends_with(".jsonl"){return Err("轨迹路径无效".into());}bounded(&storage::within(root.join("execution-traces").to_str().ok_or("路径无效")?,name)?,offset,limit)},
@@ -274,9 +298,9 @@ pub async fn plugin_execution(
  let path=if relative.is_empty(){fs::canonicalize(base).map_err(|e|e.to_string())?}else{if !safe_relative(relative){return Err("历史路径无效".into());}storage::within(base.to_str().ok_or("路径无效")?,relative)?};if action=="history.list"{directory(&path)}else if action=="history.table"{read_table(&path,args["table"].as_str().unwrap_or(""),offset)}else{let ext=path.extension().and_then(|v|v.to_str()).unwrap_or("");if !["json","jsonl","log","png","jpg","jpeg","webp","gif"].contains(&ext){return Err("不支持的历史文件类型".into());}bounded(&path,offset,limit)}},
   "project.read"|"project.write"|"project.grant"|"project.revoke"|"project.status"=>{
    let selected=args["root"].as_str().ok_or("缺少项目")?;let project=fs::canonicalize(selected).map_err(|e|e.to_string())?;if !project_roots.contains(&project){return Err("只能访问 Lumo 中已登记的项目".into());}
-   let _lock=state.save_lock.lock().await;let mut grants=crate::client_storage::project_grants(root,&plugin_id,None)?;let key=project.to_string_lossy().to_string();
-   if action=="project.grant"{if !grants.contains(&key){grants.push(key.clone());}crate::client_storage::project_grants(root,&plugin_id,Some(&json!(grants)))?;return Ok(json!({"granted":true}));}
-   if action=="project.revoke"{grants.retain(|v|v!=&key);crate::client_storage::project_grants(root,&plugin_id,Some(&json!(grants)))?;return Ok(json!({"granted":false}));}
+   let _lock=state.save_lock.lock().await;let mut grants=crate::client_storage::project_grants(root,plugin_id,None)?;let key=project.to_string_lossy().to_string();
+   if action=="project.grant"{if !grants.contains(&key){grants.push(key.clone());}crate::client_storage::project_grants(root,plugin_id,Some(&json!(grants)))?;return Ok(json!({"granted":true}));}
+   if action=="project.revoke"{grants.retain(|v|v!=&key);crate::client_storage::project_grants(root,plugin_id,Some(&json!(grants)))?;return Ok(json!({"granted":false}));}
    if action=="project.status"{return Ok(json!({"granted":grants.contains(&key)}));}
    if !grants.contains(&key){return Err("请先授权该项目的配置文件访问".into());}
    let relative=args["path"].as_str().ok_or("缺少文件名")?;

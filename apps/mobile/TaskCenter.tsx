@@ -1691,7 +1691,7 @@ export function TaskCenter({
         >
           <KeyboardAvoidingView
             style={s.overlay}
-            behavior={Platform.OS === "ios" ? "padding" : undefined}
+            behavior={Platform.OS === "web" ? undefined : "padding"}
           >
             <View accessibilityViewIsModal style={s.sheet}>
               <Text style={s.sheetTitle}>提出修改</Text>

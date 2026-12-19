@@ -3,14 +3,31 @@
 use crate::types::RunRequest;
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     fs,
     io::Write,
     path::PathBuf,
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 const MAX_RUN: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL: u64 = 256 * 1024 * 1024;
+static ACTIVE_JOURNALS: LazyLock<Mutex<HashMap<PathBuf, Vec<PathBuf>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn clear(
+    directory: &std::path::Path,
+    report: &mut crate::storage_maintenance::Report,
+) -> Result<(), String> {
+    let active = ACTIVE_JOURNALS.lock().map_err(|_| "执行追踪忙碌")?;
+    report.in_use += active.keys().filter(|path| path.parent() == Some(directory)).count() as u64;
+    crate::storage_cleanup::clear_files(directory, |path| {
+        path.extension().is_none_or(|ext| ext != "jsonl")
+            || active.contains_key(path)
+            || active.values().any(|segments| segments.iter().any(|segment| segment == path))
+    }, report);
+    Ok(())
+}
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -24,6 +41,13 @@ pub struct Journal {
     session: String,
     seq: Mutex<u64>,
     authorization: Mutex<Option<(SystemTime, u64, bool)>>,
+}
+impl Drop for Journal {
+    fn drop(&mut self) {
+        if let Ok(mut active) = ACTIVE_JOURNALS.lock() {
+            active.remove(&self.file);
+        }
+    }
 }
 fn enabled(state: &std::path::Path) -> bool {
     crate::plugin_authorization::read(state).ok()
@@ -50,6 +74,7 @@ impl Journal {
         }
         let dir = root.join("execution-traces");
         fs::create_dir_all(&dir).ok()?;
+        let mut active = ACTIVE_JOURNALS.lock().ok()?;
         let mut entries: Vec<_> = fs::read_dir(&dir)
             .ok()?
             .flatten()
@@ -65,7 +90,10 @@ impl Journal {
             let old = modified
                 .and_then(|t| t.elapsed().ok())
                 .is_some_and(|d| d.as_secs() >= crate::storage_maintenance::LOG_DAYS * 86400);
-            if old || total > MAX_TOTAL {
+            if (old || total > MAX_TOTAL)
+                && !active.contains_key(&path)
+                && !active.values().any(|segments| segments.contains(&path))
+            {
                 let _ = fs::remove_file(path);
                 total = total.saturating_sub(size);
             }
@@ -78,6 +106,8 @@ impl Journal {
             seq: Mutex::new(0),
             authorization: Mutex::new(None),
         };
+        active.insert(journal.file.clone(), Vec::new());
+        drop(active);
         journal.write("start",json!({"agentId":req.agent.id,"protocol":req.agent.protocol,"cwd":req.cwd,"model":req.native_model.as_ref().or(req.profile.as_ref().map(|p|&p.model))}));
         Some(journal)
     }
@@ -113,9 +143,11 @@ impl Journal {
             // Readers enumerate all jsonl files; retain run/sequence identity
             // while rotating the segment rather than silently dropping events.
             let segment = self.file.with_file_name(format!("{}.jsonl", uuid::Uuid::new_v4()));
-            if fs::rename(&self.file, segment).is_err() {
+            let Ok(mut active) = ACTIVE_JOURNALS.lock() else { return };
+            if fs::rename(&self.file, &segment).is_err() {
                 return;
             }
+            active.entry(self.file.clone()).or_default().push(segment);
         }
         let mut value = data;
         value["at"] = json!(now());

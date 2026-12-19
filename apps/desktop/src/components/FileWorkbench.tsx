@@ -1,4 +1,6 @@
 import { useConversationSource } from "../lib/conversation-source";
+import { projectBrowseDirectories, projectRoots } from "../lib/projects";
+import { Select } from "./Select";
 import { PagedFilePreview } from "./PagedFilePreview";
 import { ErrorState, MessageFeedback, Button as UiButton, Input as UiInput } from "@lumo/ui";
 import {
@@ -238,10 +240,21 @@ export function FileWorkbench({
   const terminalRegion = useId();
   const terminalToggle = useRef<HTMLButtonElement>(null);
   const sessionId = tab.sessionId;
+  const browseSession = useHub((state) => state.sessions.find((item) => item.id === sessionId));
+  const browseProject = useHub((state) =>
+    state.workspaces.find((item) => item.id === browseSession?.workspaceId),
+  );
+  const browseDirectories =
+    !source && browseProject ? projectBrowseDirectories(browseProject, browseSession) : [];
+  if (browseDirectories.length && !browseDirectories.some((entry) => entry.path === cwd))
+    browseDirectories.unshift({ id: "execution", name: "当前执行目录", path: cwd });
   const busy = useHub((state) => {
     const workspaceIds = new Set(
       state.workspaces
-        .filter((workspace) => workspace.path === cwd)
+        .filter(
+          (workspace) =>
+            workspace.path === cwd || projectRoots(workspace).some((root) => root.path === cwd),
+        )
         .map((workspace) => workspace.id),
     );
     return state.sessions.some(
@@ -700,6 +713,28 @@ export function FileWorkbench({
 
       <FileToolbarProvider>
         <header className="workspace-file-header">
+          {browseDirectories.length > 1 && (
+            <Select
+              label="查看项目目录"
+              className="workspace-directory-switch"
+              value={cwd}
+              options={browseDirectories.map((root) => ({ value: root.path, label: root.name }))}
+              onValueChange={(path) => {
+                const dock = useToolDock.getState();
+                const existing = dock.tabs.find(
+                  (entry) =>
+                    entry.kind === "files" && entry.sessionId === sessionId && entry.cwd === path,
+                );
+                if (existing) dock.select(existing.id);
+                else
+                  dock.open("files", {
+                    cwd: path,
+                    sessionId,
+                    title: browseDirectories.find((root) => root.path === path)?.name,
+                  });
+              }}
+            />
+          )}
           {files.length > 0 && (
             <div
               ref={fileTabs}

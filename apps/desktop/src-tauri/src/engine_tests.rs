@@ -1038,6 +1038,46 @@ async fn claude_failure_preserves_result_when_errors_array_is_missing() {
     );
     let _ = process.cancel.send(true);
 }
+
+#[tokio::test]
+#[ignore = "Requires LUMO_REAL_CLAUDE and LUMO_QA_MODEL_KEY; one bounded real inference"]
+async fn real_claude_auto_model_inference() {
+    let executable = std::env::var("LUMO_REAL_CLAUDE").expect("supply Claude CLI path");
+    let key = std::env::var("LUMO_QA_MODEL_KEY").expect("supply model test key");
+    let root = std::env::temp_dir().join(format!("lumo-claude-auto-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(root.join("workspace")).unwrap();
+    let request: RunRequest = serde_json::from_value(json!({
+        "runId":"live-auto","sessionId":"live-auto","cwd":root.join("workspace"),
+        "prompt":"Reply with exactly OK. Do not use tools.","action":"textDraft",
+        "stateRoot":root.join("private"),
+        "profile":{"id":"live-auto","name":"Live auto","protocol":"auto",
+            "baseUrl":std::env::var("LUMO_QA_MODEL_URL").unwrap_or("https://api.deepseek.com".into()),
+            "model":std::env::var("LUMO_QA_MODEL_ID").unwrap_or("deepseek-v4-pro".into()),"hasKey":true},
+        "agent":{"id":"claude","name":"Claude","command":executable,"args":[],"protocol":"claude",
+            "env":{"CLAUDE_CONFIG_DIR":root.join("config"),"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1",
+                "DISABLE_TELEMETRY":"1","MAX_THINKING_TOKENS":"0","CLAUDE_CODE_MAX_OUTPUT_TOKENS":"256"}},
+        "permissionMode":"ask"
+    })).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let process = launch_with_sink(request, Some(key), std::env::var("PATH").unwrap(), Arc::new(move |event| { let _ = tx.send(event); })).await.unwrap();
+    let task = process.clone();
+    tokio::spawn(async move {
+        if let Err(e) = execute(task.clone()).await { task.finish(json!({"status":"error","error":e})); }
+    });
+    let result = timeout(Duration::from_secs(60), async {
+        while let Some(event) = rx.recv().await {
+            if event.kind == "done" { return event.data; }
+        }
+        Value::Null
+    }).await;
+    let _ = process.cancel.send(true);
+    let result = result.expect("real custom model inference timed out");
+    println!("CLAUDE_AUTO_MODEL_RESULT {result}");
+    assert_eq!(result["status"], "completed");
+    assert!(result["result"].as_str().is_some_and(|text| text.contains("OK")));
+    drop(process);
+    let _ = std::fs::remove_dir_all(root);
+}
 #[tokio::test]
 #[ignore = "Requires LUMO_REAL_CLAUDE; local synthetic provider, no real credentials"]
 async fn real_claude_provider_errors_are_bounded_and_visible() {
@@ -1102,7 +1142,16 @@ async fn real_claude_provider_errors_are_bounded_and_visible() {
     }
     let _ = std::fs::remove_dir_all(root);
 }
+#[tokio::test]
+#[ignore = "Requires LUMO_REAL_CLAUDE; real CLI with local HTTP 200 endpoint-error fixture"]
+async fn real_claude_auto_detects_http_200_endpoint_errors() {
+    real_cli_chat_with_mode("claude", "LUMO_REAL_CLAUDE", true).await;
+}
+
 async fn real_cli_chat(protocol: &str, variable: &str) {
+    real_cli_chat_with_mode(protocol, variable, false).await;
+}
+async fn real_cli_chat_with_mode(protocol: &str, variable: &str, automatic: bool) {
     use axum::{extract::Json, routing::post, Router};
     let executable = std::env::var(variable).expect("set CLI path");
     let root = std::env::var_os("LUMO_BRIDGE_TEST_OUTPUT")
@@ -1113,7 +1162,7 @@ async fn real_cli_chat(protocol: &str, variable: &str) {
                 .unwrap()
                 .join("work")
         })
-        .join(format!("real-model-bridge-{protocol}"));
+        .join(format!("real-model-bridge-{protocol}{}", if automatic {"-auto"} else {""}));
     std::fs::create_dir_all(root.join("empty-config")).unwrap();
     if protocol == "claude" {
         std::fs::write(root.join("empty-config/settings.json"), json!({"model":"old-provider-model","env":{
@@ -1136,7 +1185,10 @@ async fn real_cli_chat(protocol: &str, variable: &str) {
         let text=if had_tool {"LUMO_MODEL_BRIDGE_FINAL_OK"}else if calls.is_empty(){"LUMO_MODEL_BRIDGE_NO_SHELL"}else{""};
         let wire=format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",json!({"id":"chat-fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":text,"tool_calls":calls},"finish_reason":null}]}),json!({"id":"chat-fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":if had_tool||calls.is_empty(){"stop"}else{"tool_calls"}}],"usage":{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":if had_tool {6}else{0}},"completion_tokens":10}}));
         ([("content-type","text/event-stream")],wire)
-    }}));
+    }})).fallback(|| async {
+        // Reproduce gateways which use HTTP 200 for an unsupported API path.
+        axum::Json(json!({"error":{"code":"not_found_error","message":"Not Found"}}))
+    });
     let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
     let config_var = if claude {
         "CLAUDE_CONFIG_DIR"
@@ -1148,7 +1200,7 @@ async fn real_cli_chat(protocol: &str, variable: &str) {
     } else {
         vec!["-c", "web_search=\"disabled\""]
     };
-    let mut request:RunRequest=serde_json::from_value(json!({"runId":"real-bridge","sessionId":"real-bridge","cwd":root.join("workspace"),"prompt":"Complete the local protocol fixture task.","profile":{"id":"fixture","name":"Chat fixture","protocol":"openai","baseUrl":base,"model":"bridge-fixture","hasKey":true},"agent":{"id":protocol,"name":protocol,"command":executable,"args":args,"protocol":protocol,"env":{config_var:root.join("empty-config"),"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1","DISABLE_TELEMETRY":"1"}},"permissionMode":"auto"})).unwrap();
+    let mut request:RunRequest=serde_json::from_value(json!({"runId":"real-bridge","sessionId":"real-bridge","cwd":root.join("workspace"),"prompt":"Complete the local protocol fixture task.","profile":{"id":"fixture","name":"Chat fixture","protocol":if automatic {"auto"} else {"openai"},"baseUrl":base,"model":"bridge-fixture","hasKey":true},"agent":{"id":protocol,"name":protocol,"command":executable,"args":args,"protocol":protocol,"env":{config_var:root.join("empty-config"),"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1","DISABLE_TELEMETRY":"1"}},"permissionMode":"auto"})).unwrap();
     request.state_root = Some(root.join("private-state").to_string_lossy().into());
     if claude {
         request.agent.env.insert("CLAUDECODE".into(), "1".into());
@@ -2010,6 +2062,21 @@ async fn live_codex_latency_comparison() {
     .unwrap();
     println!("{output}");
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn explicit_dispatch_confirmation_is_required_even_in_full_mode_and_denial_is_final() {
+    let (process, mut events) = peer("codex", "cancel", None).await;
+    process.set_permission(PermissionMode::Full).await.unwrap();
+    let requested=process.clone();
+    let waiting=tokio::spawn(async move {requested.authorize_host_confirmation("派发确认",json!({"kind":"session"})).await});
+    let approval=timeout(Duration::from_secs(3),async {loop {let event=events.recv().await.unwrap();if event.kind=="approval"{break event;}}}).await.unwrap();
+    assert!(!waiting.is_finished());
+    process.approve(approval.data["id"].as_str().unwrap(),false,None).await.unwrap();
+    assert!(waiting.await.unwrap().is_err());
+    assert!(process.host_approvals.lock().await.is_empty());
+    let _=process.cancel.send(true);
+    process.connection.close();
 }
 
 #[tokio::test]

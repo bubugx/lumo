@@ -393,6 +393,32 @@
   padding: 7px;
   border: 1px solid var(--border);
 }
+.artifact-html-preview {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+.artifact-html-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.artifact-html-actions .icon-button {
+  min-height: 28px;
+  padding: 5px 8px;
+}
+.artifact-html-actions .icon-button.selected {
+  background: var(--hover);
+  color: var(--link);
+}
 .artifact-html {
   border: 0;
   flex: 1;
@@ -1266,4 +1292,10 @@
 .source-preview > .source-viewer {
   min-width: 0;
   flex: 1;
+}
+.workspace-directory-switch {
+  flex: 0 1 180px;
+  min-width: 100px;
+  max-width: 200px;
+  margin-inline: 8px;
 }

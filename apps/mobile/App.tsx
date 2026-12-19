@@ -3,6 +3,7 @@ import {
   ScopedSessionReads,
   sessionSyncScope,
   sessionSyncRetryDelay,
+  historyPageDisposition,
   type SessionSyncIssue,
 } from "./session-sync";
 import { useVoiceInput } from "./use-voice-input";
@@ -19,7 +20,11 @@ import type {
   Snapshot,
 } from "@lumo/protocol/remote-types";
 import * as Crypto from "expo-crypto";
-import { visibleAssistantText } from "@lumo/protocol/message-text";
+import {
+  stoppedPendingRecord,
+  visibleAssistantText,
+  visibleConversationMessages,
+} from "@lumo/protocol/message-text";
 import { LinearGradient } from "expo-linear-gradient";
 import { SessionList, SessionFilters, filterSessions, type SessionFilter } from "./SessionList";
 import { Glass, GlassMaterial, Action, Pressable } from "./MobileControls";
@@ -85,6 +90,7 @@ import { pickAttachments } from "./attachments";
 import { MessageContent } from "./MessageContent";
 import { MessageImage } from "./MessageImage";
 import { conversationCache, type ConversationPosition } from "./conversation-cache";
+import { messageImageCache } from "./message-image-cache";
 import { createConversationScroll } from "@lumo/ui/conversation-scroll";
 const statusLabel = (s: string) =>
   ({
@@ -418,6 +424,7 @@ function Mobile() {
   useEffect(() => {
     const dispose = connection.subscribe((next) => {
       conversationCache.reconcile(next);
+      messageImageCache.reconcile(next);
       setState(next);
     });
     void connection
@@ -481,8 +488,10 @@ function Mobile() {
   const syncAttempts = useRef(0);
   const historyAttempts = useRef(0);
   const historyWanted = useRef("");
+  const historyReset = useRef("");
   if (navigationChanged) {
     historyWanted.current = "";
+    historyReset.current = "";
     syncAttempts.current = 0;
     historyAttempts.current = 0;
   }
@@ -540,7 +549,19 @@ function Mobile() {
         ]
       : [],
   );
-  const currentMessages = current?.messageView === "preview" ? [] : current?.messages || [];
+  const currentMessages = useMemo(
+    () =>
+      visibleConversationMessages(
+        current?.messageView === "preview" ? [] : current?.messages || [],
+      ),
+    [current?.messageView, current?.messages],
+  );
+  const savingStoppedRun =
+    !!current?.messages.some(stoppedPendingRecord) &&
+    !current.messages.some(
+      (message) =>
+        ["thinking", "approval"].includes(message.status || "") && !stoppedPendingRecord(message),
+    );
   const messages = coordinationTurns.length
     ? coordinationTurns.reduce((rows, turn) => {
         const position = rows.findIndex((message) => message.time > turn.time);
@@ -678,14 +699,16 @@ function Mobile() {
   useEffect(() => {
     if (!connected || utilityPage || historyIssue?.scope !== syncScope || !historyIssue.recoverable)
       return;
-    const timer = setTimeout(
-      () => setHistoryRetry((value) => value + 1),
-      sessionSyncRetryDelay(historyAttempts.current++),
-    );
+    const timer = setTimeout(() => {
+      setHistoryIssue(undefined);
+      setHistoryRetry((value) => value + 1);
+    }, sessionSyncRetryDelay(historyAttempts.current++));
     return () => clearTimeout(timer);
   }, [connected, utilityPage, syncScope, historyIssue, historyRetry]);
-  const loadHistory = (preservePosition = true) => {
-    if (!connected || connection.state.status !== "connected") return;
+  const loadHistory = (source: "auto" | "scroll" | "manual" = "scroll") => {
+    if (!deviceId || !connected || connection.state.status !== "connected") return;
+    if (source !== "manual" && historyIssue?.scope === syncScope && historyIssue.recoverable)
+      return;
     const latest = connection.state.snapshot.sessions.find((session) => session.id === sessionId);
     if (
       latest?.messageView === "preview" ||
@@ -700,7 +723,7 @@ function Mobile() {
       before = latest.messages[0].id,
       version = latest.detailVersion;
     historyWanted.current = navigationScope;
-    if (preservePosition) {
+    if (source !== "auto") {
       followMessages.current = false;
       historyAnchor.current = { ...scrollPosition.current };
     }
@@ -708,15 +731,40 @@ function Mobile() {
     setHistoryRead({ scope: syncScope, busy: true });
     void connection
       .request<MobileSession>("message_history", { sessionId: id, before })
-      .then((page) => {
-        if (!syncReads.owns(token, liveSyncScope()) || !page) return;
+      .then(async (page) => {
+        if (!syncReads.owns(token, liveSyncScope())) return;
         const snapshot = connection.state.snapshot;
         const current = snapshot.sessions.find((session) => session.id === id);
-        if (current?.detailVersion !== version) {
-          setHistoryRetry((value) => value + 1);
+        const disposition = historyPageDisposition(current, id, version, page);
+        if (disposition === "retry") {
+          setHistoryIssue({
+            scope: syncScope,
+            message: "电脑上的历史内容已更新，稍后自动继续同步。",
+            recoverable: true,
+          });
           return;
         }
-        if (!page.messages.length) throw new Error("历史消息读取失败，请重试或刷新会话");
+        if (disposition === "refresh") {
+          const repair = `${navigationScope}:${version || "legacy"}`;
+          if (historyReset.current === repair)
+            throw Error("历史消息位置与电脑记录不一致，请重新同步会话。");
+          historyAnchor.current = null;
+          const applied = await connection.viewSession(deviceId, id, true);
+          if (syncReads.owns(token, liveSyncScope())) {
+            if (!applied) {
+              setHistoryIssue({
+                scope: syncScope,
+                message: "电脑上的历史内容已更新，稍后自动继续同步。",
+                recoverable: true,
+              });
+              return;
+            }
+            historyReset.current = repair;
+            historyWanted.current = "";
+            historyAttempts.current = 0;
+          }
+          return;
+        }
         historyWanted.current = "";
         historyAttempts.current = 0;
         connection.update({
@@ -758,7 +806,7 @@ function Mobile() {
       ((current.messages.length < 25 && (current.messageTotal || 0) > current.messages.length) ||
         historyWanted.current === navigationScope)
     )
-      loadHistory(false);
+      loadHistory("auto");
   }, [
     current?.id,
     current?.messages.length,
@@ -1539,8 +1587,11 @@ function Mobile() {
     : state.status === "waiting"
       ? "等待电脑连接"
       : "电脑未连接";
+  // Android edge-to-edge can keep the root full-height while the IME covers it.
   return (
-    <View
+    <KeyboardAvoidingView
+      testID="mobile-app-viewport"
+      behavior={Platform.OS === "android" ? "padding" : undefined}
       style={[
         styles.root,
         (!utilityPage || contentTab === "tasks") && { backgroundColor: colors.surface },
@@ -1601,7 +1652,7 @@ function Mobile() {
                 />
                 <Text numberOfLines={1} style={styles.chatSubtitle}>
                   {connected && current
-                    ? `${workspaceName} · ${modeName} · ${statusLabel(current.status)}`
+                    ? `${workspaceName} · ${modeName} · ${savingStoppedRun ? "保存记录中" : statusLabel(current.status)}`
                     : connectionLabel}
                 </Text>
               </View>
@@ -1827,7 +1878,7 @@ function Mobile() {
                             alignItems: "center",
                           }}
                           disabled={historyBusy || !connected}
-                          onPress={() => loadHistory()}
+                          onPress={() => loadHistory("manual")}
                         >
                           <Text style={styles.smallMuted}>
                             {historyBusy ? "正在加载历史消息…" : "加载更早的消息"}
@@ -2148,7 +2199,8 @@ function Mobile() {
                 )}
                 {current &&
                   !teamHasOwnControls &&
-                  ["thinking", "approval"].includes(current.status) && (
+                  ["thinking", "approval"].includes(current.status) &&
+                  !savingStoppedRun && (
                     <View style={styles.liveRow}>
                       {connected ? (
                         <ActivityIndicator size="small" color={colors.accent} />
@@ -2796,7 +2848,7 @@ function Mobile() {
                   importantForAccessibility={
                     searchPresented && picker !== "manage" ? "no-hide-descendants" : "auto"
                   }
-                  behavior={Platform.OS === "ios" ? "padding" : undefined}
+                  behavior={Platform.OS === "web" ? undefined : "padding"}
                   style={[
                     styles.sheetOverlay,
                     { paddingHorizontal: Math.max(0, (width - appWidth) / 2) },
@@ -3686,7 +3738,7 @@ function Mobile() {
           )}
         </Modal>
       )}
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 export default function App() {

@@ -1,6 +1,8 @@
+import { sessionProjectDirectories } from "./projects";
 import type { Hub } from "./hub-types";
 import type { Session } from "./types";
 import { agentSelection } from "./agent-selection";
+import { lumoSelection } from "./lumo-settings";
 import { uid } from "./bridge";
 import { forkSessionSnapshot, sessionBusy } from "./sessions";
 
@@ -24,10 +26,20 @@ export function sessionActions(
       if (options.id && s.sessions.some((session) => session.id === options.id)) return null;
       const agentId = s.detections.find((d) => d.installed)?.id || "codex";
       const remembered = agentSelection(agentId);
+      const project = s.workspaces.find((entry) => entry.id === workspaceId);
       const session: Session = {
         id: options.id || uid(),
+        kind: options.kind,
         workspaceId: s.workspaces.some((w) => w.id === workspaceId) ? workspaceId : "",
-        name: mode === "team" ? "新的角色任务" : "新的任务",
+        ...(project?.roots
+          ? {
+              directory: project.path || undefined,
+              projectDirectories: sessionProjectDirectories(project),
+              projectRevision: project.revision,
+            }
+          : {}),
+        name: options.kind === "lumo" ? "Lumo" : mode === "team" ? "新的角色任务" : "新的任务",
+        renamed: options.kind === "lumo" ? true : undefined,
         titleStatus: "pending",
         agentId,
         ...remembered,
@@ -42,6 +54,7 @@ export function sessionActions(
         messages: [],
         nativeIds: {},
         created: Date.now(),
+        ...(options.kind === "lumo" ? lumoSelection(s.lumoSettings || {}) : {}),
       };
       s.update({
         sessions: [session, ...s.sessions],

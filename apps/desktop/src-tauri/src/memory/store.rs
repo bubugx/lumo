@@ -24,7 +24,8 @@ impl MemoryStore {
         CREATE TABLE IF NOT EXISTS memory_vectors(id TEXT PRIMARY KEY REFERENCES memory_facts(id) ON DELETE CASCADE,version TEXT NOT NULL,embedding BLOB NOT NULL);
         CREATE VIRTUAL TABLE IF NOT EXISTS memory_scene_search USING fts5(id UNINDEXED,terms,tokenize='unicode61');
         CREATE TABLE IF NOT EXISTS memory_recall_log(id INTEGER PRIMARY KEY AUTOINCREMENT,run_id TEXT NOT NULL,at INTEGER NOT NULL,facts INTEGER NOT NULL,estimated_tokens INTEGER NOT NULL,source_tokens INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS memory_recall_entries(recall_id INTEGER NOT NULL REFERENCES memory_recall_log(id) ON DELETE CASCADE,source_id TEXT NOT NULL,kind TEXT NOT NULL);").map_err(err)?;
+        CREATE TABLE IF NOT EXISTS memory_recall_entries(recall_id INTEGER NOT NULL REFERENCES memory_recall_log(id) ON DELETE CASCADE,source_id TEXT NOT NULL,kind TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS memory_recall_entries_log ON memory_recall_entries(recall_id);").map_err(err)?;
         crate::client_storage::migrate(
             root,
             &mut db,

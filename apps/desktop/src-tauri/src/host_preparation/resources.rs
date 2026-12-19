@@ -154,7 +154,8 @@ pub(super) fn select(
             let explicit = ids.contains(string(r, "id"));
             (r["enabled"] == true || explicit)
                 && (workspaces.iter().any(|w| descendant(string(r, "path"), string(w, "path")))
-                    || descendant(string(r, "path"), string(config, "libraryRoot")))
+                    || (!array(config, "workspaces").iter().any(|project| descendant(string(r, "path"), string(project, "homePath")))
+                        && descendant(string(r, "path"), string(config, "libraryRoot"))))
         })
         .collect();
     let mut knowledge_paths = Vec::new();

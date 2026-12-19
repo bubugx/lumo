@@ -1,5 +1,9 @@
 import { verifyMobileSessionRecovery } from "./lib/verify-mobile-session-recovery.mjs";
 import {
+  createMobileImageFixture,
+  verifyMobileImagePipeline,
+} from "./lib/verify-mobile-image-pipeline.mjs";
+import {
   createMobileSessionPinFixture,
   verifyMobileSessionPins,
 } from "./lib/verify-mobile-session-pins.mjs";
@@ -49,7 +53,9 @@ const sessionSwitchOnly =
   process.argv.includes("--artifacts-only");
 const taskStatesOnly = process.argv.includes("--task-states-only");
 const messageStatusOnly = process.argv.includes("--message-status-only");
+const imagePipelineOnly = process.argv.includes("--image-pipeline-only");
 const sessionPinsOnly = process.argv.includes("--session-pins-only");
+const keyboardOnly = process.argv.includes("--keyboard-only");
 const temp = await mkdtemp(
   join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo-mobile-features-"),
 );
@@ -136,9 +142,14 @@ await build({
 });
 const pixels = new PNG({ width: 320, height: 200 });
 for (let i = 0; i < pixels.data.length; i++) pixels.data[i] = (i * 73 + (i >> 8) * 31) % 256;
+const imagePixels = imagePipelineOnly ? new PNG({ width: 400, height: 300 }) : pixels;
+if (imagePipelineOnly) {
+  const noise = randomBytes(imagePixels.data.length);
+  for (let i = 0; i < noise.length; i++) imagePixels.data[i] = i % 4 === 3 ? 255 : noise[i];
+}
 globalThis.__mobileSmoke = {
   root: temp,
-  image: PNG.sync.write(pixels).toString("base64"),
+  image: PNG.sync.write(imagePixels).toString("base64"),
   media: [],
   leases: [],
   teamControls: [],
@@ -153,6 +164,7 @@ if (taskStatesOnly)
   globalThis.__mobileSmoke.taskModels = createMobileTaskStateFixture({ useHub, useTaskInbox });
 if (messageStatusOnly)
   globalThis.__mobileSmoke.messageStatus = createMobileMessageStatusFixture(useHub);
+if (imagePipelineOnly) createMobileImageFixture(useHub);
 if (sessionPinsOnly) globalThis.__mobileSmoke.sessionPins = createMobileSessionPinFixture(useHub);
 if (
   sessionSwitchOnly ||
@@ -298,6 +310,14 @@ verification: try {
         const recovery = globalThis.__mobileSmoke.sessionRecovery;
         if (recovery) {
           recovery.requests.push({ id: request.id, method: request.method, args: request.args });
+          if (
+            request.method === "view_session" &&
+            !request.args?.version &&
+            recovery.dropForcedViewOnce
+          ) {
+            recovery.dropForcedViewOnce = false;
+            return;
+          }
           if (request.method === "message_history" && recovery.holdHistory) {
             recovery.pendingHistory.push(request);
             return;
@@ -452,7 +472,7 @@ verification: try {
     deviceScaleFactor: 2,
     isMobile: true,
     hasTouch: true,
-    ...(messageStatusOnly || taskStatesOnly || sessionRecoveryOnly
+    ...(messageStatusOnly || taskStatesOnly || sessionRecoveryOnly || keyboardOnly
       ? { recordVideo: { dir: screenshots, size: { width: 393, height: 852 } } }
       : {}),
   });
@@ -508,6 +528,51 @@ verification: try {
     await page.screenshot({ path: capture(name) });
   };
   await page.goto(address);
+  if (imagePipelineOnly) {
+    await verifyMobileImagePipeline({
+      page,
+      smoke: globalThis.__mobileSmoke,
+      output: screenshots,
+      engine,
+    });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    break verification;
+  }
+  if (keyboardOnly) {
+    await page.getByRole("textbox", { name: "任务消息", exact: true }).waitFor();
+    const checks = [];
+    for (const viewport of [
+      { width: 393, height: 852 },
+      { width: 320, height: 740 },
+      { width: 852, height: 393 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await page.screenshot({ path: capture(`keyboard-web-before-${viewport.width}`) });
+      await verifyMobileComposerViewport(page, capture(`keyboard-web-visible-${viewport.width}`));
+      checks.push({ ...viewport, draftAndFocusPreserved: true, layoutRestoredAfterHide: true });
+    }
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    await writeFile(
+      join(screenshots, "keyboard-web-verification.json"),
+      JSON.stringify(
+        {
+          passed: true,
+          engine,
+          checks,
+          scope:
+            "Production mobile Web export and real encrypted relay; synthetic visualViewport IME bounds. Android native behavior is checked separately.",
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    const video = page.video();
+    await context.close();
+    await video?.saveAs(join(screenshots, `keyboard-web-${engine}.webm`));
+    break verification;
+  }
   if (sessionPinsOnly) {
     await verifyMobileSessionPins({
       page,

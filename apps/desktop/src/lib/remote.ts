@@ -37,17 +37,28 @@ import { manageTaskCenter } from "./task-center";
 import { remoteContentVersion, remoteSessionVersion } from "./remote-session-version";
 import { useTaskInbox } from "./task-inbox";
 import { syncPluginState } from "./plugin-state-sync";
-import { matchConversation } from "./conversation-search";
+import { searchConversations } from "./conversation-search";
 import { coalesceBroadcast } from "./remote-broadcast";
+import { diagnostic } from "./diagnostics";
+import {
+  assertContextSnapshot,
+  initialContextProjection,
+  type ContextRuntimeEvent,
+  type ContextSnapshot,
+  type ContextState,
+} from "@lumo/protocol/context-sharing";
 const collaborationBundles = new Map<
   string,
   { at: number; manifest: unknown; bundleBase64: string }
 >();
+// eslint-disable-next-line no-control-regex -- Reject control characters at the input boundary.
+const controlCharacters = /[\u0000-\u001f]/;
 const remoteApprovalLocks = new Set<string>();
 
 import {
   failedUserMessage,
   messageChangesReady,
+  lastMessage,
   sessionBusy,
   sessionModeBlockReason,
 } from "./sessions";
@@ -65,6 +76,9 @@ export type RemoteConfig = {
 
 export function createRemote(channel: string) {
   const media = new RemoteMedia();
+  type SearchHit = { kind: "session" | "schedule"; id: string };
+  let lastSearch: { query: string; version: string; items: SearchHit[] } | undefined;
+  let searchSequence = 0;
   const desktopWorkspace = new RemoteDesktopWorkspace();
   const sendReceipts = new Map<string, Promise<{ ok: true }>>();
   const artifacts = new RemoteArtifacts();
@@ -137,6 +151,7 @@ export function createRemote(channel: string) {
     });
     seen.clear();
     if (!samePair) {
+      lastSearch = undefined;
       uploads.reset();
       sendReceipts.clear();
       media.reset();
@@ -171,6 +186,7 @@ export function createRemote(channel: string) {
   }
   async function remoteClose(revoke = true) {
     stopped = true;
+    lastSearch = undefined;
     broadcast.cancel();
     peerEpoch++;
     sendReceipts.clear();
@@ -229,9 +245,13 @@ export function createRemote(channel: string) {
   async function send(value: unknown) {
     const { config } = useRemote.getState();
     if (!config) return;
+    const started = performance.now();
+    const packet = encryptPacket(config.key, config.room, value, random);
+    const elapsed = performance.now() - started;
+    if (elapsed >= 250) diagnostic("native_ok", "remote_packet_encode", elapsed);
     await call("remote_send", {
       channel,
-      packet: encryptPacket(config.key, config.room, value, random),
+      packet,
     });
   }
   function permissionMode(value: unknown) {
@@ -268,7 +288,13 @@ export function createRemote(channel: string) {
     };
   }
   function snapshot(history?: { sessionId: string; before: string }) {
-    const hub = useHub.getState();
+    const started = performance.now();
+    let hub = useHub.getState();
+    const ledgerChanged = hub.sessions.some((session) => ensureContextLedger(session));
+    if (ledgerChanged) {
+      void hub.save().catch(() => {});
+      hub = useHub.getState();
+    }
     const index = computerSessionIndex(hub.sessions, 0, 1);
     const sessions = hub.sessions
       .filter(
@@ -294,7 +320,20 @@ export function createRemote(channel: string) {
         executionToken: computerExecutionToken(session),
         scheduleId: session.scheduleId,
         deviceTask: session.deviceTask
-          ? { id: session.deviceTask.id, error: session.deviceTask.error }
+          ? {
+              id: session.deviceTask.id,
+              error: session.deviceTask.error,
+              ...(session.deviceTask.contextSnapshot
+                ? {
+                    commandId: session.deviceTask.commandId,
+                    attemptId: session.deviceTask.attemptId,
+                    contextDigest: session.deviceTask.contextSnapshot.digest,
+                    revision: session.deviceTask.contextProjection?.revision,
+                    eventSeq: session.deviceTask.contextProjection?.eventSeq,
+                    state: session.deviceTask.contextProjection?.state,
+                  }
+                : {}),
+            }
           : undefined,
         name: session.name.slice(0, 200),
         status: session.messages.some((m) => m.status === "approval" && m.approval)
@@ -512,7 +551,7 @@ export function createRemote(channel: string) {
                 : undefined,
           })),
       }));
-    return limitSnapshot(
+    const result = limitSnapshot(
       {
         sessions,
         selectedSessionId: selectedSession,
@@ -573,6 +612,7 @@ export function createRemote(channel: string) {
           "message_history",
           "session_cache",
           "device_tasks",
+          "device_context_v1",
           "collaboration_workcopies",
           "device_task_diff",
           "attachments",
@@ -603,6 +643,9 @@ export function createRemote(channel: string) {
       },
       history?.sessionId || selectedSession,
     );
+    const elapsed = performance.now() - started;
+    if (elapsed >= 250) diagnostic("native_ok", "remote_snapshot_build", elapsed);
+    return result;
   }
   async function approveRemote(allow: boolean) {
     const config = useRemote.getState().config;
@@ -658,8 +701,7 @@ export function createRemote(channel: string) {
       nativeModel !== undefined &&
       (typeof nativeModel !== "string" ||
         nativeModel.length > 200 ||
-        // eslint-disable-next-line no-control-regex -- Reject control characters at the input boundary.
-        /[\u0000-\u001f]/.test(nativeModel))
+        controlCharacters.test(nativeModel))
     )
       throw Error("模型无效，请重新选择");
     if (
@@ -706,6 +748,276 @@ export function createRemote(channel: string) {
     };
   }
 
+  function liveContextState(
+    session: ReturnType<typeof useHub.getState>["sessions"][number],
+  ): ContextState {
+    const task = session.deviceTask;
+    if (!task) return "unknown";
+    const last = lastMessage(session.messages, (message) => message.role === "assistant");
+    return task.error
+      ? "failed"
+      : session.status === "approval"
+        ? "waiting_approval"
+        : sessionBusy(session) || session.status === "thinking"
+          ? "running"
+          : last?.status === "completed"
+            ? "succeeded"
+            : last && ["error", "cancelled"].includes(last.status || "")
+              ? last.status === "cancelled"
+                ? "cancelled"
+                : "failed"
+              : "accepted";
+  }
+
+  function acceptedContextEvent(
+    task: NonNullable<ReturnType<typeof useHub.getState>["sessions"][number]["deviceTask"]>,
+    sessionId: string,
+    at: number,
+  ): ContextRuntimeEvent | undefined {
+    const snapshot = task.contextSnapshot;
+    const attemptId = task.attemptId || snapshot?.attemptId;
+    if (!snapshot || !attemptId) return undefined;
+    return {
+      eventId: task.id + ":accepted",
+      streamId: attemptId,
+      taskId: task.id,
+      attemptId,
+      seq: 1,
+      revision: snapshot.revision,
+      kind: "task.accepted",
+      state: "accepted",
+      commandId: task.commandId || task.id,
+      at,
+      data: { sessionId },
+    };
+  }
+
+  function messageContextEvent(
+    task: NonNullable<ReturnType<typeof useHub.getState>["sessions"][number]["deviceTask"]>,
+    session: ReturnType<typeof useHub.getState>["sessions"][number],
+    message: ReturnType<typeof useHub.getState>["sessions"][number]["messages"][number],
+    seq: number,
+  ): ContextRuntimeEvent | undefined {
+    const snapshot = task.contextSnapshot;
+    const attemptId = task.attemptId || snapshot?.attemptId;
+    if (!snapshot || !attemptId) return undefined;
+    const state: ContextState =
+      message.role === "assistant"
+        ? message.status === "completed"
+          ? "succeeded"
+          : message.status === "error"
+            ? "failed"
+            : message.status === "cancelled"
+              ? "cancelled"
+              : message.status === "approval"
+                ? "waiting_approval"
+                : "running"
+        : "running";
+    return {
+      eventId: task.id + ":message:" + message.id + ":" + (message.status || "pending"),
+      streamId: attemptId,
+      taskId: task.id,
+      attemptId,
+      seq,
+      revision: task.contextProjection?.revision || snapshot.revision,
+      kind: message.role === "assistant" ? "message.assistant" : "message.user",
+      state,
+      commandId: task.commandId || task.id,
+      at: message.time,
+      data: {
+        sessionId: session.id,
+        messageId: message.id,
+        messageStatus: message.status || "pending",
+        ...(message.role === "assistant" && message.status === "completed"
+          ? {
+              result: message.blocks
+                .filter((block) => block.type === "text")
+                .map((block) => block.text)
+                .join("\n")
+                .slice(0, 4000),
+            }
+          : {}),
+      },
+    };
+  }
+
+  function ensureContextLedger(session: ReturnType<typeof useHub.getState>["sessions"][number]) {
+    const task = session.deviceTask;
+    if (!task?.contextSnapshot) return false;
+    const accepted = acceptedContextEvent(task, session.id, session.created);
+    if (!accepted) return false;
+    const events = [...(task.contextEvents || [])];
+    if (!events.some((event) => event.eventId === accepted.eventId)) events.unshift(accepted);
+    const seenMessages = new Set(
+      events
+        .map((event) =>
+          event.data?.messageId && typeof event.data.messageStatus === "string"
+            ? String(event.data.messageId) + ":" + event.data.messageStatus
+            : "",
+        )
+        .filter(Boolean),
+    );
+    let nextSeq = 0;
+    for (const event of events) nextSeq = Math.max(nextSeq, event.seq);
+    for (const message of session.messages) {
+      const key = message.id + ":" + (message.status || "pending");
+      if (seenMessages.has(key)) continue;
+      const event = messageContextEvent(task, session, message, ++nextSeq);
+      if (event) {
+        events.push(event);
+        seenMessages.add(key);
+      }
+    }
+    const state = liveContextState(session);
+    if (events.at(-1)?.state !== state) {
+      const attemptId = task.attemptId || task.contextSnapshot.attemptId;
+      events.push({
+        eventId: task.id + ":state:" + (nextSeq + 1),
+        streamId: attemptId,
+        taskId: task.id,
+        attemptId,
+        seq: ++nextSeq,
+        revision: task.contextProjection?.revision || task.contextSnapshot.revision,
+        kind: "task.state",
+        state,
+        commandId: task.commandId || task.id,
+        at: Date.now(),
+        data: {
+          sessionId: session.id,
+          ...(task.error ? { error: task.error.slice(0, 2000) } : {}),
+        },
+      });
+    }
+    const previous = task.contextEvents || [];
+    const last = events.at(-1);
+    const changed =
+      previous.length !== events.length ||
+      previous.at(-1)?.eventId !== last?.eventId ||
+      task.contextProjection?.eventSeq !== last?.seq ||
+      task.contextProjection?.state !== last?.state;
+    if (!changed) return false;
+    patchSession(session.id, (current) => {
+      if (
+        current.deviceTask?.contextSnapshot?.digest !== task.contextSnapshot?.digest ||
+        !current.deviceTask
+      )
+        return current;
+      const projection =
+        current.deviceTask.contextProjection ||
+        initialContextProjection(current.deviceTask.contextSnapshot!, session.id);
+      return {
+        ...current,
+        deviceTask: {
+          ...current.deviceTask,
+          contextEvents: events,
+          contextProjection: {
+            ...projection,
+            eventSeq: last?.seq || projection.eventSeq,
+            state: last?.state || projection.state,
+            sessionId: session.id,
+            ...(last ? { lastEvent: last } : {}),
+          },
+        },
+      };
+    });
+    return true;
+  }
+
+  function contextStateForSession(session: ReturnType<typeof useHub.getState>["sessions"][number]) {
+    const task = session.deviceTask;
+    if (!task) return undefined;
+    const snapshot = task.contextSnapshot;
+    const attemptId = task.attemptId || snapshot?.attemptId || task.id;
+    const state = task.contextEvents?.at(-1)?.state || liveContextState(session);
+    const projection = task.contextProjection;
+    const eventSeq = Math.max(projection?.eventSeq || 0, task.contextEvents?.at(-1)?.seq || 0);
+    const last = lastMessage(session.messages, (message) => message.role === "assistant");
+    return {
+      id: session.id,
+      taskId: task.id,
+      attemptId,
+      revision: projection?.revision || snapshot?.revision || 1,
+      eventSeq,
+      state,
+      contextDigest: snapshot?.digest,
+      error:
+        task.error ||
+        (state === "failed"
+          ? last?.blocks
+              .filter((block) => block.type === "text")
+              .map((block) => block.text)
+              .join("\n")
+              .slice(0, 2000)
+          : undefined),
+    };
+  }
+
+  function contextEventsForSession(
+    session: ReturnType<typeof useHub.getState>["sessions"][number],
+  ): ContextRuntimeEvent[] {
+    const task = session.deviceTask;
+    if (!task) return [];
+    if (task.contextEvents?.length) return task.contextEvents;
+    const projection = contextStateForSession(session);
+    if (!projection) return [];
+    const attemptId = projection.attemptId;
+    const events: ContextRuntimeEvent[] = [
+      {
+        eventId: task.id + ":accepted",
+        streamId: attemptId,
+        taskId: task.id,
+        attemptId,
+        seq: 1,
+        revision: projection.revision,
+        kind: "task.accepted",
+        state: "accepted",
+        commandId: task.commandId || task.id,
+        at: session.created,
+        data: { sessionId: session.id },
+      },
+    ];
+    session.messages.forEach((message, index) => {
+      const state: ContextState =
+        message.role === "assistant"
+          ? message.status === "completed"
+            ? "succeeded"
+            : message.status === "error"
+              ? "failed"
+              : message.status === "cancelled"
+                ? "cancelled"
+                : message.status === "approval"
+                  ? "waiting_approval"
+                  : "running"
+          : "running";
+      events.push({
+        eventId: task.id + ":message:" + message.id + ":" + (message.status || "pending"),
+        streamId: attemptId,
+        taskId: task.id,
+        attemptId,
+        seq: index + 2,
+        revision: projection.revision,
+        kind: message.role === "assistant" ? "message.assistant" : "message.user",
+        state,
+        commandId: task.commandId || task.id,
+        at: message.time,
+        data: {
+          sessionId: session.id,
+          messageId: message.id,
+          messageStatus: message.status || "pending",
+          ...(message.role === "assistant" && message.status === "completed"
+            ? {
+                result: message.blocks
+                  .filter((block) => block.type === "text")
+                  .map((block) => block.text)
+                  .join("\n"),
+              }
+            : {}),
+        },
+      });
+    });
+    return events;
+  }
+
   async function dispatchRemote(request: RemoteMessage) {
     if (!useRemote.getState().approved) throw new Error("请在桌面端确认连接");
     const hub = useHub.getState();
@@ -733,16 +1045,21 @@ export function createRemote(channel: string) {
       if (typeof args.taskId !== "string") throw Error("协作任务标识无效");
       const session = hub.sessions.find((s) => s.deviceTask?.id === args.taskId);
       if (!session) throw Error("未找到原任务，不能据此确认已停止");
+      if (ensureContextLedger(session)) await hub.save();
+      const currentSession =
+        useHub.getState().sessions.find((item) => item.id === session.id) || session;
+      const context = contextStateForSession(currentSession);
       if (session.deviceTask?.execution?.isolated && session.teamRun)
         return {
           taskId: args.taskId,
           sessionId: session.id,
+          ...(context || {}),
           ...(await call<Record<string, unknown>>("host_collaboration_execution_state", {
             id: session.teamRun.id,
             sessionId: session.id,
           })),
         };
-      const last = [...session.messages].reverse().find((m) => m.role === "assistant");
+      const last = lastMessage(session.messages, (m) => m.role === "assistant");
       const quiescent =
         !sessionBusy(session) &&
         !!last &&
@@ -751,6 +1068,7 @@ export function createRemote(channel: string) {
       return {
         taskId: args.taskId,
         sessionId: session.id,
+        ...(context || {}),
         quiescent,
         terminalState: quiescent
           ? last?.status === "completed"
@@ -762,6 +1080,30 @@ export function createRemote(channel: string) {
         receiptId: last?.runId || last?.id || "",
       };
     }
+    if (request.method === "device_task_events") {
+      if (
+        typeof args.taskId !== "string" ||
+        !Number.isSafeInteger(args.afterSeq ?? 0) ||
+        Number(args.afterSeq ?? 0) < 0
+      )
+        throw Error("协作任务或事件位置无效");
+      const session = hub.sessions.find((s) => s.deviceTask?.id === args.taskId);
+      if (!session) throw Error("未找到原任务，不能读取上下文事件");
+      if (ensureContextLedger(session)) await hub.save();
+      const currentSession =
+        useHub.getState().sessions.find((item) => item.id === session.id) || session;
+      const events = contextEventsForSession(currentSession);
+      const afterSeq = Number(args.afterSeq || 0);
+      const context = contextStateForSession(currentSession)!;
+      return {
+        taskId: args.taskId,
+        attemptId: context.attemptId,
+        revision: context.revision,
+        eventSeq: context.eventSeq,
+        events: events.filter((event) => event.seq > afterSeq).slice(0, 100),
+        snapshotRequired: afterSeq > context.eventSeq,
+      };
+    }
     if (request.method === "device_task_result") {
       if (
         typeof args.taskId !== "string" ||
@@ -771,7 +1113,7 @@ export function createRemote(channel: string) {
         throw new Error("协作任务或内容范围无效");
       const session = hub.sessions.find((item) => item.deviceTask?.id === args.taskId);
       if (!session) throw new Error("协作会话不存在");
-      const reply = [...session.messages].reverse().find((message) => message.role === "assistant");
+      const reply = lastMessage(session.messages, (message) => message.role === "assistant");
       const text =
         reply?.blocks
           .filter((block) => block.type === "text")
@@ -848,6 +1190,33 @@ export function createRemote(channel: string) {
         !hub.detections.some((a) => a.id === agentId && a.installed)
       )
         throw new Error("协作任务、项目或执行器无效");
+      const commandId = args.commandId === undefined ? taskId : args.commandId;
+      if (
+        typeof commandId !== "string" ||
+        commandId.length < 1 ||
+        commandId.length > 160 ||
+        controlCharacters.test(commandId)
+      )
+        throw new Error("协作命令标识无效");
+      let contextSnapshot: ContextSnapshot | undefined;
+      if (args.contextSnapshot !== undefined) {
+        contextSnapshot = assertContextSnapshot(args.contextSnapshot);
+        if (
+          contextSnapshot.taskId !== taskId ||
+          contextSnapshot.intent.instruction !== text ||
+          !contextSnapshot.projectRefs.some(
+            (project) => project.role === "primary" && project.logicalProjectId === workspaceId,
+          )
+        )
+          throw new Error("上下文快照与协作任务不匹配");
+      }
+      if (
+        args.attemptId !== undefined &&
+        (typeof args.attemptId !== "string" ||
+          (contextSnapshot && args.attemptId !== contextSnapshot.attemptId))
+      )
+        throw new Error("执行标识无效");
+      const attemptId = contextSnapshot?.attemptId || args.attemptId;
       const origin = args.origin as
         import("@lumo/protocol/coordination").DeviceTaskOrigin | undefined;
       const execution =
@@ -879,12 +1248,39 @@ export function createRemote(channel: string) {
           task.text !== text ||
           task.agentId !== agentId ||
           task.workspaceId !== workspaceId ||
+          (contextSnapshot && task.contextSnapshot?.digest !== contextSnapshot.digest) ||
+          (attemptId && task.attemptId && task.attemptId !== attemptId) ||
+          (task.commandId && task.commandId !== commandId) ||
           JSON.stringify(task.origin) !== JSON.stringify(origin) ||
           JSON.stringify(task.execution) !== JSON.stringify(execution)
         )
           throw new Error("协作任务标识已用于其他任务，未重复派发");
-        return { id: existing.id };
+        return {
+          id: existing.id,
+          ...(task.contextSnapshot
+            ? {
+                commandId: task.commandId || commandId,
+                attemptId: task.attemptId || attemptId,
+                revision: task.contextProjection?.revision || task.contextSnapshot.revision,
+                eventSeq: task.contextProjection?.eventSeq || 1,
+                state: task.contextProjection?.state || "accepted",
+                contextDigest: task.contextSnapshot.digest,
+              }
+            : {}),
+        };
       }
+      // Retries can outlive the upload connection. Only a new run needs the files.
+      const references = contextSnapshot?.attachments ?? [];
+      const files = uploads.files(references.map((ref) => ref.attachmentId));
+      if (
+        references.some(
+          (ref, index) =>
+            files[index].size !== ref.size ||
+            files[index].mime !== ref.mediaType ||
+            uploads.digest(ref.attachmentId) !== ref.digest,
+        )
+      )
+        throw new Error("上下文附件与已接收文件不匹配");
       const session = hub.newSession(execution?.isolated ? "team" : "single", workspaceId, {
         activate: false,
       });
@@ -896,7 +1292,37 @@ export function createRemote(channel: string) {
         workspaceId,
         agentId,
         permissionMode: "ask",
-        deviceTask: { id: taskId, text, workspaceId, agentId, origin, execution },
+        deviceTask: {
+          id: taskId,
+          text,
+          workspaceId,
+          agentId,
+          origin,
+          execution,
+          ...(contextSnapshot
+            ? {
+                commandId,
+                attemptId: contextSnapshot.attemptId,
+                contextSnapshot,
+                contextProjection: initialContextProjection(contextSnapshot, session.id),
+                contextEvents: [
+                  {
+                    eventId: taskId + ":accepted",
+                    streamId: contextSnapshot.attemptId,
+                    taskId,
+                    attemptId: contextSnapshot.attemptId,
+                    seq: 1,
+                    revision: contextSnapshot.revision,
+                    kind: "task.accepted",
+                    state: "accepted",
+                    commandId,
+                    at: Date.now(),
+                    data: { sessionId: session.id },
+                  },
+                ],
+              }
+            : {}),
+        },
       }));
       // Persist the identity before dispatch. A reconnect can query it but must
       // never turn a lost acknowledgement into another agent execution.
@@ -914,20 +1340,59 @@ export function createRemote(channel: string) {
         }));
         throw error;
       }
+      if (contextSnapshot) {
+        patchSession(session.id, (current) => ({
+          ...current,
+          deviceTask: current.deviceTask?.contextProjection
+            ? {
+                ...current.deviceTask,
+                contextProjection: {
+                  ...current.deviceTask.contextProjection,
+                  state: "accepted",
+                  eventSeq: Math.max(1, current.deviceTask.contextProjection.eventSeq),
+                },
+              }
+            : current.deviceTask,
+        }));
+      }
       void useHub
         .getState()
-        .send(text, [], { sessionId: session.id })
+        .send(text, files, { sessionId: session.id })
         .catch((error) => {
           patchSession(session.id, (current) => ({
             ...current,
             deviceTask: current.deviceTask
-              ? { ...current.deviceTask, error: errorText(error) }
+              ? {
+                  ...current.deviceTask,
+                  error: errorText(error),
+                  contextProjection: current.deviceTask.contextProjection
+                    ? {
+                        ...current.deviceTask.contextProjection,
+                        state: "failed",
+                        eventSeq: current.deviceTask.contextProjection.eventSeq + 1,
+                        error: errorText(error),
+                      }
+                    : undefined,
+                }
               : undefined,
           }));
         });
-      return { id: session.id };
+      return {
+        id: session.id,
+        ...(contextSnapshot
+          ? {
+              commandId,
+              attemptId: contextSnapshot.attemptId,
+              revision: contextSnapshot.revision,
+              eventSeq: 1,
+              state: "accepted",
+              contextDigest: contextSnapshot.digest,
+            }
+          : {}),
+      };
     }
-    if (request.method === "upload_begin") return uploads.begin(args.name, args.size);
+    if (request.method === "upload_begin")
+      return uploads.begin(args.name, args.size, args.uploadId);
     if (request.method === "upload_chunk")
       return uploads.chunk(String(args.uploadId), args.offset, args.data);
     if (request.method === "upload_finish") return uploads.finish(String(args.uploadId));
@@ -971,25 +1436,29 @@ export function createRemote(channel: string) {
         Number(args.offset ?? 0) < 0
       )
         throw Error("搜索内容或分页位置无效");
-      const match = matchConversation(args.query);
-      const matches: { kind: "session" | "schedule"; id: string }[] = [];
-      let sliceStarted = performance.now();
-      for (const session of hub.sessions) {
-        if (match(session)) matches.push({ kind: "session", id: session.id });
-        if (performance.now() - sliceStarted > 5) {
-          await new Promise((resolve) => setTimeout(resolve, 0));
-          sliceStarted = performance.now();
-        }
+      // Reuse IDs across pages without retaining old sessions or their compressed bodies.
+      const version = `${remoteContentVersion(hub.sessions)}/${hub.schedules ? remoteContentVersion(hub.schedules) : ""}`;
+      let matches =
+        lastSearch?.version === version && lastSearch.query === args.query
+          ? lastSearch.items
+          : undefined;
+      if (!matches) {
+        const sequence = ++searchSequence;
+        const epoch = peerEpoch;
+        const ids = await searchConversations(hub.sessions, args.query);
+        matches = ids.map((id) => ({ kind: "session", id }));
+        const query = args.query.toLocaleLowerCase();
+        for (const task of hub.schedules || [])
+          if (`${task.name} ${task.prompt}`.toLocaleLowerCase().includes(query))
+            matches.push({ kind: "schedule", id: task.id });
+        if (sequence === searchSequence && epoch === peerEpoch)
+          lastSearch = { query: args.query, version, items: matches };
       }
-      const query = args.query.toLocaleLowerCase();
-      for (const task of hub.schedules || [])
-        if (`${task.name} ${task.prompt}`.toLocaleLowerCase().includes(query))
-          matches.push({ kind: "schedule", id: task.id });
       const offset = Number(args.offset || 0);
       return {
         items: matches.slice(offset, offset + 100),
         total: matches.length,
-        version: computerSessionIndex(hub.sessions, 0, 1).version,
+        version,
       };
     }
     if (request.method === "browse_projects") {
@@ -1322,6 +1791,7 @@ export function createRemote(channel: string) {
         args.thumbnail !== false,
         Number(args.offset ?? 0),
         () => hub.save(),
+        typeof args.revision === "string" ? args.revision : undefined,
       );
     }
     if (request.method === "get_message_diff") {
@@ -1612,6 +2082,7 @@ export function createRemote(channel: string) {
       type: string;
       payload?: Packet;
       connectionId?: string;
+      receivedAt?: number;
       reason?: string;
       nativeRetry?: boolean;
       permanent?: boolean;
@@ -1619,6 +2090,10 @@ export function createRemote(channel: string) {
       const message = event.payload;
       if (message.connectionId && message.connectionId !== connectionId) return;
       if (stopped) return;
+      if (typeof message.receivedAt === "number" && Number.isFinite(message.receivedAt)) {
+        const elapsed = Date.now() - message.receivedAt;
+        if (elapsed >= 250) diagnostic("native_ok", "remote_event_delivery", elapsed);
+      }
       if (message.type === "ready") {
         reconnectAttempt = 0;
         useRemote.setState({ status: "connected", error: "" });
@@ -1684,8 +2159,16 @@ export function createRemote(channel: string) {
         }
         if (request.type !== "request" || typeof request.id !== "string") return;
         const requestEpoch = peerEpoch;
+        const started = performance.now();
+        const read = ["snapshot", "view_session", "message_history"].includes(request.method || "");
         try {
-          const result = await dispatchRemote(request);
+          const result = await dispatchRemote(request).catch((error: unknown) => {
+            if (read)
+              diagnostic("native_error", "remote_read_prepare", performance.now() - started);
+            throw error;
+          });
+          const elapsed = performance.now() - started;
+          if (read && elapsed >= 250) diagnostic("native_ok", "remote_read_prepare", elapsed);
           if (requestEpoch !== peerEpoch || !useRemote.getState().approved) return;
           await send({
             type: "response",
@@ -1756,6 +2239,7 @@ export const {
   restoreRemote,
 } = desktopRemote;
 export async function initRemote() {
+  if (!desktop) return;
   await Promise.all([desktopRemote.initRemote(), mobileRemote.initRemote()]);
   const { pairingDelegation } = await import("./pairing-delegation-runtime");
   await pairingDelegation.init();

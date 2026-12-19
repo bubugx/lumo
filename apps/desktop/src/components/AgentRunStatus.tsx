@@ -1,5 +1,6 @@
 import type { Message } from "../lib/types";
 import { agentHealthLabel } from "../lib/agent-health";
+import { stoppedPendingRecord } from "@lumo/protocol/message-text";
 
 /** Kept outside tool groups: a later commentary message must not hide a
  * provider outage or the effective settings of the still-running turn. */
@@ -7,6 +8,7 @@ export function AgentRunStatus({ message }: { message: Message }) {
   const configuration = message.agentConfiguration;
   const active = ["thinking", "approval"].includes(message.status || "");
   const health = active && agentHealthLabel(message) ? message.agentHealth : undefined;
+  const stopped = stoppedPendingRecord(message);
   const awaiting = active && !message.blocks.some((b) => b.type === "text" && b.text.trim());
   if (!configuration?.model && !health && !awaiting) return null;
   return (
@@ -24,8 +26,11 @@ export function AgentRunStatus({ message }: { message: Message }) {
       )}
       {health && (
         <p className="execution-current" role="status">
+          {stopped ? `${agentHealthLabel(message)} · ` : ""}
           {health.detail}
-          {health.idleMs >= 1000 ? ` · ${Math.floor(health.idleMs / 1000)} 秒无新进展` : ""}
+          {!stopped && health.idleMs >= 1000
+            ? ` · ${Math.floor(health.idleMs / 1000)} 秒无新进展`
+            : ""}
         </p>
       )}
     </div>

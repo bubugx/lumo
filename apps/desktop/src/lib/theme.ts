@@ -88,12 +88,16 @@ export function themeColors() {
 export function applyTheme(settings: ThemeSettings) {
   const scheme = resolveTheme(settings, matchMedia("(prefers-color-scheme: dark)").matches);
   const root = document.documentElement;
+  // Apply the palette atomically so surfaces never lag behind their text colors.
+  root.dataset.themeUpdating = "true";
   root.dataset.theme = scheme;
   delete root.dataset.motion;
   root.dataset.customTheme = String(settings.mode === "custom");
   root.style.colorScheme = scheme;
   root.style.setProperty("--custom-accent", settings.accent);
   root.style.setProperty("--custom-on-accent", "#ffffff");
+  void root.offsetHeight;
+  delete root.dataset.themeUpdating;
   if (desktop && !new URLSearchParams(location.search).has("pet"))
     void call("set_app_theme", { dark: scheme === "dark" }).catch(() => {});
   window.dispatchEvent(new Event("lumo:theme-change"));

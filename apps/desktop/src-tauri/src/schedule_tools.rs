@@ -126,6 +126,18 @@ pub(crate) async fn request(
     if *cancelled.borrow() || *done.borrow() {
         return Err("任务已结束".into());
     }
+    tokio::select! {
+        result=request_session(app,&run.request.session_id,method,args)=>result,
+        _=cancelled.wait_for(|v|*v)=>Err("任务已停止，请查询资源核对操作结果".into()),
+        _=done.wait_for(|v|*v)=>Err("任务已结束，请查询资源核对操作结果".into()),
+    }
+}
+pub(crate) async fn request_session(
+    app: &AppHandle,
+    session_id: &str,
+    method: &str,
+    args: Value,
+) -> Result<Value, String> {
     let id = uuid::Uuid::new_v4().to_string();
     let (tx, rx) = oneshot::channel();
     pending()
@@ -141,12 +153,11 @@ pub(crate) async fn request(
         }
     }
     let _cleanup = Cleanup(id.clone());
-    app.emit_to("main", "schedule-agent-tool", json!({"id":id,"expiresAt":crate::host_store::now()+60000,"sessionId":run.request.session_id,"method":method,"args":args})).map_err(|_| "无法连接资源管理界面")?;
-    tokio::select! {
-        result = tokio::time::timeout(std::time::Duration::from_secs(60), rx) => result.map_err(|_| "保存回执未确认，请先查询原资源核对，不要直接重复创建")?.map_err(|_| "管理连接中断")?,
-        _ = cancelled.wait_for(|v| *v) => Err("任务已停止，请查询资源核对操作结果".into()),
-        _ = done.wait_for(|v| *v) => Err("任务已结束，请查询资源核对操作结果".into()),
-    }
+    app.emit_to("main", "schedule-agent-tool", json!({"id":id,"expiresAt":crate::host_store::now()+60000,"sessionId":session_id,"method":method,"args":args})).map_err(|_| "无法连接资源管理界面")?;
+    tokio::time::timeout(std::time::Duration::from_secs(60), rx)
+        .await
+        .map_err(|_| "保存回执未确认，请先查询原资源核对，不要直接重复创建")?
+        .map_err(|_| "管理连接中断")?
 }
 
 #[cfg(test)]
@@ -175,4 +186,41 @@ mod exclusion_schema_tests {
         ]);
         assert!(crate::plugin_tools::validate_input(&schema, &args, 0).is_err());
     }
+}
+
+pub(crate) async fn create_from_context(
+    context: &crate::tool_gateway::Context,
+    args: &Value,
+) -> Result<Value, String> {
+    let data = context.snapshot().await?;
+    let session = data["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["id"] == context.lineage.session_id)
+        .ok_or("来源会话不存在")?;
+    let id = format!(
+        "agent-plan-{}",
+        crate::host_store::fingerprint(
+            &json!({"caller":context.caller,"session":context.lineage.session_id,"requestId":args["requestId"]})
+        )
+    );
+    let mut draft = json!({"name":args["name"],"prompt":args["prompt"],"frequency":args["frequency"],"time":args["time"].as_str().unwrap_or(""),"intervalMinutes":args["intervalMinutes"].as_u64().unwrap_or(60),"workspaceId":session["workspaceId"].as_str().unwrap_or(""),"agentId":session["agentId"].as_str().unwrap_or(""),"profileId":session["profileId"].as_str().unwrap_or(""),"permissionMode":"ask","outputTarget":args["outputTarget"].as_str().unwrap_or("result")});
+    for key in ["weekdays", "monthDay", "exclusions"] {
+        if let Some(v) = args.get(key) {
+            draft[key] = v.clone();
+        }
+    }
+    for key in ["nativeModel", "reasoningEffort"] {
+        if let Some(v) = session.get(key) {
+            draft[key] = v.clone();
+        }
+    }
+    request_session(
+        &context.app,
+        &context.lineage.session_id,
+        "schedule_create",
+        json!({"scheduleId":id,"draft":draft}),
+    )
+    .await
 }

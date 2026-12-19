@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { tagCommit } from "./release-github.mjs";
-import { releaseBase } from "../github-release.mjs";
+import { releaseBase } from "./release-location.mjs";
 import { platforms } from "./release-platforms.mjs";
 import { serviceOrigin } from "../deployment-environment.mjs";
 
@@ -68,6 +68,49 @@ async function publicationRelease(api, tag) {
   }
 }
 
+// Exercise the exact tag and draft writes before allocating any builders. A
+// failed build leaves a recoverable private draft at the verified source.
+export async function prepareRelease({ api, repository, sourceSha, tag, mode, notes }) {
+  releaseBase(repository, tag);
+  if (!/^[a-f0-9]{40}$/.test(sourceSha || "") || !["draft", "publish"].includes(mode))
+    throw Error("Preparation requires a source SHA and draft or publish mode");
+  const existingSha = await tagCommit(api, tag);
+  if (existingSha && existingSha !== sourceSha)
+    throw Error("Release tag belongs to a different source commit");
+  let release = await publicationRelease(api, tag);
+  if (release && !existingSha) throw Error("Existing release has no matching source tag");
+  if (release && !release.draft) {
+    if (release.prerelease) throw Error("Expected a stable published release");
+    return { tag, sourceSha, status: "already-published", release };
+  }
+  if (mode === "publish") {
+    const repo = await api("");
+    if (repo.private) throw Error("Public downloads require a public repository");
+    const latest = await api("releases/latest", { missing: true });
+    if (latest && /^v\d+\.\d+\.\d+$/.test(latest.tag_name)) {
+      const current = latest.tag_name.slice(1).split(".").map(Number);
+      const proposed = tag.slice(1).split(".").map(Number);
+      const changed = proposed.findIndex((part, index) => part !== current[index]);
+      if (changed < 0 || proposed[changed] < current[changed])
+        throw Error("New public releases must advance the latest stable version");
+    }
+  }
+  if (!existingSha)
+    await api("git/refs", { method: "POST", body: { ref: `refs/tags/${tag}`, sha: sourceSha } });
+  if (!release)
+    release = await api("releases", {
+      method: "POST",
+      body: {
+        tag_name: tag,
+        target_commitish: sourceSha,
+        name: `Lumo ${tag}`,
+        body: notes,
+        draft: true,
+      },
+    });
+  return { tag, sourceSha, status: "draft-ready", release };
+}
+
 export async function publishRelease({ api, directory, repository, sourceSha, mode, notes }) {
   if (!["draft", "publish"].includes(mode))
     throw Error("Publication mode must be draft or publish");
@@ -97,11 +140,7 @@ export async function publishRelease({ api, directory, repository, sourceSha, mo
     )
       throw Error(`Local release asset changed after verification: ${file.name}`);
   }
-  const existingSha = await tagCommit(api, tag);
-  if (existingSha && existingSha !== sourceSha)
-    throw Error("Release tag belongs to a different source commit");
-  let release = await publicationRelease(api, tag);
-  if (release && !existingSha) throw Error("Existing release has no matching source tag");
+  const { release } = await prepareRelease({ api, repository, sourceSha, tag, mode, notes });
   const listAssets = async () => {
     const assets = [];
     for (let page = 1; ; page++) {
@@ -126,36 +165,10 @@ export async function publishRelease({ api, directory, repository, sourceSha, mo
       throw Error("Published releases are immutable; use a new version for different content");
     return { tag, sourceSha, status: "already-published" };
   }
-  if (mode === "publish") {
-    const repo = await api("");
-    if (repo.private) throw Error("Public downloads require a public repository");
-    const latest = await api("releases/latest", { missing: true });
-    if (latest && /^v\d+\.\d+\.\d+$/.test(latest.tag_name)) {
-      const current = latest.tag_name.slice(1).split(".").map(Number);
-      const proposed = tag.slice(1).split(".").map(Number);
-      const changed = proposed.findIndex((part, index) => part !== current[index]);
-      if (changed < 0 || proposed[changed] < current[changed])
-        throw Error("New public releases must advance the latest stable version");
-    }
-  }
-  if (!existingSha)
-    await api("git/refs", { method: "POST", body: { ref: `refs/tags/${tag}`, sha: sourceSha } });
-  if (!release)
-    release = await api("releases", {
-      method: "POST",
-      body: {
-        tag_name: tag,
-        target_commitish: sourceSha,
-        name: `Lumo ${tag}`,
-        body: notes,
-        draft: true,
-      },
-    });
-  else
-    await api(`releases/${release.id}`, {
-      method: "PATCH",
-      body: { name: `Lumo ${tag}`, body: notes },
-    });
+  await api(`releases/${release.id}`, {
+    method: "PATCH",
+    body: { name: `Lumo ${tag}`, body: notes },
+  });
   const assets = await listAssets();
   // Drafts are recoverable. Public releases are never edited or clobbered.
   for (const asset of assets) {

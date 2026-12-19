@@ -39,10 +39,10 @@ export interface Hub extends Snapshot {
   newSession: (
     mode?: "single" | "team",
     workspaceId?: string,
-    options?: { activate?: boolean; id?: string },
+    options?: { activate?: boolean; id?: string; kind?: "lumo" },
   ) => Session | null;
   detect: () => Promise<void>;
-  scan: (directory?: string) => Promise<void>;
+  scan: (directory?: string | string[]) => Promise<void>;
   send: (text: string, attachments?: Attachment[], options?: SendOptions) => Promise<void>;
   sendQueued: (sessionId: string, messageId: string, immediate?: boolean) => Promise<void>;
   removeQueued: (sessionId: string, messageId: string) => void | Promise<void>;

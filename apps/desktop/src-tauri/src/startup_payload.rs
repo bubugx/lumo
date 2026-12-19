@@ -57,6 +57,17 @@ pub fn decode(bytes: &[u8]) -> Result<Value, String> {
     serde_json::from_slice(bytes).map_err(|e| e.to_string())
 }
 
+pub(crate) fn sqlite_json(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Value> {
+    let raw = row.get_ref(index)?;
+    let bytes = match raw {
+        rusqlite::types::ValueRef::Text(bytes) | rusqlite::types::ValueRef::Blob(bytes) => bytes,
+        _ => return Err(rusqlite::Error::InvalidColumnType(index, "JSON".into(), raw.data_type())),
+    };
+    decode(bytes).map_err(|error| rusqlite::Error::FromSqlConversionFailure(
+        index, raw.data_type(), Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

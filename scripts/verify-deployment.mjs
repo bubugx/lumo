@@ -10,6 +10,7 @@ import {
   deploymentEnvironment,
   deploymentOrigin,
   deploymentAdmin,
+  verificationBrowserOptions,
 } from "./deployment-environment.mjs";
 import { pluginPackages, preparedPluginPackages } from "./plugin-packages.mjs";
 import { verifyMobileIcons } from "./lib/verify-mobile-icons.mjs";
@@ -173,10 +174,7 @@ try {
       JSON.stringify(value),
     "Encrypted WebSocket relay through Nginx",
   );
-  browser = await chromium.launch({
-    headless: true,
-    channel: environment.LUMO_BROWSER_CHANNEL || "chrome",
-  });
+  browser = await chromium.launch(verificationBrowserOptions(environment));
   const context = await browser.newContext();
   await context.addInitScript(() => localStorage.setItem("lumo.telemetry", "false"));
   if (transport !== origin)
@@ -195,12 +193,14 @@ try {
     errors.push(error.message);
     console.error("Browser runtime error at", page.url(), error.stack || error.message);
   });
-  await page.goto(origin + "/", { waitUntil: "networkidle" });
+  await page.goto(origin + "/", { waitUntil: "domcontentloaded" });
+  await page.getByRole("link", { name: "管理中心", exact: true }).waitFor();
   check(
     (await page.getByRole("link", { name: "管理中心", exact: true }).count()) === 1,
     "Website management entry",
   );
   await page.getByRole("button", { name: "更多 Agent", exact: true }).click();
+  await page.locator("#lh-more").getByText("Kiro CLI", { exact: true }).waitFor();
   check(
     await page.locator("#lh-more").getByText("Kiro CLI", { exact: true }).isVisible(),
     "Website lists supported Kiro CLI",
@@ -210,16 +210,16 @@ try {
     (await request("/mascot/lumo.glb", { method: "HEAD" })).ok,
     "Website mascot asset deployed",
   );
-  await page.goto(origin + "/admin/", { waitUntil: "networkidle" });
+  await page.goto(origin + "/admin/", { waitUntil: "domcontentloaded" });
   await page.getByLabel("管理员账号").fill(admin);
   await page.locator('input[name="password"]').fill(environment.LUMO_ADMIN_PASSWORD);
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await page.getByRole("button", { name: /退出登录/ }).waitFor();
   check(true, "Administrator browser login");
-  await page.reload({ waitUntil: "networkidle" });
+  await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: /退出登录/ }).waitFor();
   check(true, "Administrator session survives reload");
-  await page.goto(origin + "/download", { waitUntil: "networkidle" });
+  await page.goto(origin + "/download", { waitUntil: "domcontentloaded" });
   await page.locator(".download-mobile-entry img").waitFor();
   check(true, "Download page QR code");
   check(
@@ -231,7 +231,7 @@ try {
     (await page.getByRole("button", { name: "ARM64", exact: true }).count()) === 0,
     "Windows ARM64 option hidden",
   );
-  await page.goto(origin + "/download?platform=ios", { waitUntil: "networkidle" });
+  await page.goto(origin + "/download?platform=ios", { waitUntil: "domcontentloaded" });
   await page.locator('.download-mobile-entry img[alt="扫码打开 iOS 网页版"]').waitFor();
   check(
     (await page.locator("a.download-action").getAttribute("href")) === "/mobile/",
@@ -254,7 +254,7 @@ try {
   await page.locator("a.download-action").click();
   await page.getByRole("button", { name: "连接电脑", exact: true }).first().waitFor();
   check(new URL(page.url()).pathname === "/mobile/", "iOS entry navigates to mobile application");
-  await page.goto(origin + "/plugins", { waitUntil: "networkidle" });
+  await page.goto(origin + "/plugins", { waitUntil: "domcontentloaded" });
   const npmLink = page
     .locator(`a[href="https://www.npmjs.com/package/${plugin.packageName}"]`)
     .first();
@@ -268,12 +268,13 @@ try {
     .first()
     .waitFor();
   check(true, "AgentPlay marketplace links to public npm package");
-  await page.goto(origin + "/download", { waitUntil: "networkidle" });
+  await page.goto(origin + "/download", { waitUntil: "domcontentloaded" });
+  await page.locator("a.download-action").waitFor();
   await mkdir(resolve("work/deploy/screenshots"), { recursive: true });
   await page.screenshot({ path: resolve("work/deploy/screenshots/downloads.png"), fullPage: true });
   for (const artifact of manifest.artifacts) {
     await page.goto(origin + "/download?platform=" + encodeURIComponent(artifact.platform), {
-      waitUntil: "networkidle",
+      waitUntil: "domcontentloaded",
     });
     await page.locator("a.download-action").waitFor();
     check(

@@ -1,4 +1,8 @@
+import { projectRoots } from "../lib/projects";
 import { VoiceButton } from "./VoiceInput";
+import { LumoTasks } from "./LumoTasks";
+import { useComposerDropZone } from "../lib/use-composer-drop-zone";
+import { browserReferenceFile } from "../lib/composer-browser-reference";
 import { voice, matchesVoiceTarget, registerVoiceComposer } from "../lib/voice";
 import { resourceMentions } from "../lib/mention-suggestions";
 import { lumoMention } from "../lib/lumo-guide";
@@ -21,8 +25,6 @@ import { rememberAgentSelection } from "../lib/agent-selection";
 import { DesignReferences } from "./DesignReferences";
 import { lazyView } from "./lazy-view";
 import { Button as UiButton } from "@lumo/ui";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ArrowDown, X } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -66,10 +68,14 @@ export const Conversation = memo(function Conversation({
   sessionId,
   embedded = false,
   hidden = false,
+  textReferences = [],
+  onRemoveTextReferences,
 }: {
   sessionId?: string;
   embedded?: boolean;
   hidden?: boolean;
+  textReferences?: DraftReference[];
+  onRemoveTextReferences?: (ids: string[]) => void;
 } = {}) {
   const s = useHub(
     useShallow((state) => ({
@@ -172,7 +178,8 @@ export const Conversation = memo(function Conversation({
   const submitting = sendingDrafts.current.has(draftOwner);
   const [pendingDesignReferences, setPendingDesignReferences] = useState<string[]>([]);
   const conversationRef = useRef<HTMLElement>(null);
-  const lastNativeDrop = useRef("");
+  const currentView = useRef({ hidden, embedded });
+  currentView.current = { hidden, embedded };
   const designPaintStarts = useRef(new Map<string, number>());
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -195,7 +202,6 @@ export const Conversation = memo(function Conversation({
   const [commands, setCommands] = useState<AgentCommand[]>([]);
   const [executionForm, setExecutionForm] = useState<"goal" | "loop" | null>(null);
   const [contextKind, setContextKind] = useState<ContextKind | null>(null);
-  const [fileDrop, setFileDrop] = useState(false);
   const editorRef = useRef<RichEditorHandle>(null);
   useEffect(() => {
     const focus = (event: Event) => {
@@ -218,12 +224,18 @@ export const Conversation = memo(function Conversation({
     addAttachments,
     pickFiles,
   } = useComposerAttachments(session?.id, editorRef, s.notify);
+  const { dragging: fileDrop, ...fileDropHandlers } = useComposerDropZone(conversationRef, {
+    onFiles: addAttachments,
+    onError: s.notify,
+    onFocus: () => editorRef.current?.focus(),
+    enabled: !hidden,
+  });
   const [importingMentions, setImportingMentions] = useState(false);
   const importing = importingAttachments || importingMentions;
   const composerRef = useRef<HTMLDivElement>(null);
   const [referenceDrafts, setReferenceDrafts] = useState<Record<string, DraftReference[]>>({});
   const referenceSession = session?.id || "";
-  const references = referenceDrafts[referenceSession] || [];
+  const references = [...textReferences, ...(referenceDrafts[referenceSession] || [])];
   const hasAttachments =
     attachments.length > 0 || references.some((reference) => reference.attachment);
   const addReference = useCallback((reference: DraftReference) => {
@@ -234,6 +246,7 @@ export const Conversation = memo(function Conversation({
     requestAnimationFrame(() => editorRef.current?.focus());
   }, []);
   const removeReferences = (sessionId: string, ids: string[]) => {
+    onRemoveTextReferences?.(ids);
     setReferenceDrafts((drafts) => {
       if (!drafts[sessionId]) return drafts;
       const next = { ...drafts };
@@ -254,78 +267,27 @@ export const Conversation = memo(function Conversation({
   attachmentsHandler.current = addAttachments;
   useEffect(() => {
     const select = (event: Event) => {
-      if (embedded) return;
+      if (currentView.current.embedded || currentView.current.hidden) return;
       const data = (event as CustomEvent<import("./Browser").BrowserReference>).detail;
-      const content = `网页节点引用${data.annotation ? `\n标注：${data.annotation}` : ""}\n页面：${data.title}\nURL：${data.url}\n选择器：${data.selector}\n\n文本：\n${data.text}\n\nHTML：\n${data.html}`;
-      attachmentsHandler.current([
-        new File([content], `网页节点-${data.tag}.txt`, { type: "text/plain" }),
-      ]);
+      attachmentsHandler.current([browserReferenceFile(data)]);
       editorRef.current?.focus();
     };
     window.addEventListener("lumo:browser-reference", select);
     return () => window.removeEventListener("lumo:browser-reference", select);
-  }, [embedded]);
-  useEffect(() => {
-    if (!desktop) return;
-    let disposed = false,
-      unlisten: (() => void) | undefined;
-    const handleNativeDrop = (
-      e: Parameters<Parameters<ReturnType<typeof getCurrentWindow>["onDragDropEvent"]>[0]>[0],
-    ) => {
-      if (e.payload.type === "leave") {
-        setFileDrop(false);
-        return;
-      }
-      // Wry reports macOS points and other platforms physical pixels. The
-      // event can be delivered by either the window target or its main
-      // WebView, so use the whole conversation surface as the drop zone.
-      const r = conversationRef.current?.getBoundingClientRect();
-      const p = e.payload.position;
-      const d = /Mac/i.test(navigator.platform) ? 1 : window.devicePixelRatio;
-      const inside = !!(
-        r &&
-        p.x / d >= r.left &&
-        p.x / d <= r.right &&
-        p.y / d >= r.top &&
-        p.y / d <= r.bottom
-      );
-      setFileDrop(e.payload.type !== "drop" && inside);
-      if (e.payload.type === "drop" && inside && e.payload.paths.length) {
-        const signature = e.payload.paths.join("\u001f");
-        if (lastNativeDrop.current === signature) return;
-        lastNativeDrop.current = signature;
-        window.setTimeout(() => {
-          if (lastNativeDrop.current === signature) lastNativeDrop.current = "";
-        }, 400);
-        attachmentsHandler.current(e.payload.paths);
-        editorRef.current?.focus();
-      }
-    };
-    void Promise.all([
-      getCurrentWindow().onDragDropEvent(handleNativeDrop),
-      getCurrentWebview().onDragDropEvent(handleNativeDrop),
-    ])
-      .then((fns) => {
-        const cleanup = () => fns.forEach((fn) => fn());
-        if (disposed) cleanup();
-        else unlisten = cleanup;
-      })
-      .catch((e) => useHub.getState().notify(`无法监听文件拖入：${errorText(e)}`));
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, []);
+  }, [embedded, hidden]);
   const pickFilesRef = useRef(pickFiles);
   pickFilesRef.current = pickFiles;
   useEffect(() => {
     const add = () => {
-      if (!embedded || conversationRef.current?.contains(document.activeElement))
+      if (
+        !currentView.current.hidden &&
+        (!currentView.current.embedded || conversationRef.current?.contains(document.activeElement))
+      )
         void pickFilesRef.current();
     };
     window.addEventListener("lumo:add-source", add);
     return () => window.removeEventListener("lumo:add-source", add);
-  }, [embedded]);
+  }, [embedded, hidden]);
   const { scroll, content, atBottom, bottom } = useConversationScroll(session?.id);
   const installed = s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed));
   const agent = session?.agentId ? s.agents.find((a) => a.id === session.agentId) : installed[0];
@@ -334,7 +296,7 @@ export const Conversation = memo(function Conversation({
     let disposed = false;
     const base = builtinCommands(agent?.protocol);
     setCommands(base);
-    if (desktop && project)
+    if (desktop && project && project.path)
       void call<AgentCommand[]>("agent_commands", {
         cwd: session?.directory || project.path,
         protocol: agent?.protocol || "",
@@ -666,25 +628,7 @@ export const Conversation = memo(function Conversation({
       className={`conversation ${!session?.messages.length ? "is-empty" : ""}${embedded ? " embedded-conversation" : ""}`}
       data-session-id={session?.id}
       ref={conversationRef}
-      onDragOverCapture={(event) => {
-        if (event.dataTransfer.types.includes("Files")) {
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "copy";
-          setFileDrop(true);
-        }
-      }}
-      onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileDrop(false);
-      }}
-      onDropCapture={(event) => {
-        const files = [...event.dataTransfer.files];
-        if (!files.length) return;
-        event.preventDefault();
-        event.stopPropagation();
-        setFileDrop(false);
-        attachmentsHandler.current(files);
-        editorRef.current?.focus();
-      }}
+      {...fileDropHandlers}
     >
       {session?.deviceTask?.origin && (
         <div className="device-source-banner">
@@ -705,7 +649,18 @@ export const Conversation = memo(function Conversation({
               <div className="welcome-mascot">
                 <Companion interactive />
               </div>
-              <h1>{session?.mode === "team" ? "让角色协作完成任务" : "想做些什么？"}</h1>
+              <h1>
+                {session?.kind === "lumo"
+                  ? "交给 Lumo 来安排"
+                  : session?.mode === "team"
+                    ? "让角色协作完成任务"
+                    : "想做些什么？"}
+              </h1>
+              {session?.kind === "lumo" && (
+                <p className="lumo-welcome-description">
+                  告诉我你的目标。我会选择项目、安排任务，跟进执行并汇总结果。
+                </p>
+              )}
               <QuickStarts
                 onChoose={(prompt) => {
                   setText((draft) => (draft.trim() ? `${draft}\n\n${prompt}` : prompt));
@@ -749,6 +704,7 @@ export const Conversation = memo(function Conversation({
               </p>
             )}
           <ChangesSummary sessionId={session?.id} />
+          {session && <LumoTasks sessionId={session.id} />}
           <TaskTray session={session} embedded={embedded} />
           <TeamProgress session={session} />
           {session && <CollaborationDelivery session={session} />}
@@ -791,30 +747,40 @@ export const Conversation = memo(function Conversation({
           ) : (
             <>
               <div className="context-bar">
-                <Select
-                  className="conversation-mode"
-                  label="会话模式"
-                  value={session?.mode || "single"}
-                  disabled={busy}
-                  options={[
-                    { value: "single", label: "对话模式" },
-                    { value: "team", label: "角色模式" },
-                  ]}
-                  onValueChange={(value) => {
-                    const mode = value === "team" ? "team" : "single";
-                    if (!session) {
-                      patch({ mode });
-                      return;
-                    }
-                    try {
-                      setSessionMode(session.id, mode);
-                    } catch (error) {
-                      s.notify(errorText(error));
-                    }
-                  }}
-                />
+                {session?.kind === "lumo" ? (
+                  <UiButton
+                    className="lumo-mode-label"
+                    aria-label="打开管家设置"
+                    onClick={() => s.update({ page: "settings", settingsTarget: { tab: "lumo" } })}
+                  >
+                    Lumo 管家 · 设置
+                  </UiButton>
+                ) : (
+                  <Select
+                    className="conversation-mode"
+                    label="会话模式"
+                    value={session?.mode || "single"}
+                    disabled={busy}
+                    options={[
+                      { value: "single", label: "对话模式" },
+                      { value: "team", label: "角色模式" },
+                    ]}
+                    onValueChange={(value) => {
+                      const mode = value === "team" ? "team" : "single";
+                      if (!session) {
+                        patch({ mode });
+                        return;
+                      }
+                      try {
+                        setSessionMode(session.id, mode);
+                      } catch (error) {
+                        s.notify(errorText(error));
+                      }
+                    }}
+                  />
+                )}
 
-                {project ? (
+                {session?.kind === "lumo" ? null : project ? (
                   <ProjectOpenMenu
                     project={session?.directory ? { ...project, path: session.directory } : project}
                     onChange={() =>
@@ -828,10 +794,10 @@ export const Conversation = memo(function Conversation({
                     disabled={busy || embedded}
                     onClick={() => void s.addWorkspace("file", true)}
                   >
-                    选择文件
+                    选择或创建项目
                   </UiButton>
                 )}
-                {project && (
+                {project && projectRoots(project).length > 0 && (
                   <ProjectGitBranch
                     key={JSON.stringify([
                       project.id,
@@ -985,11 +951,13 @@ export const Conversation = memo(function Conversation({
                   onSubmit={submit}
                   onFiles={addAttachments}
                   placeholder={
-                    session?.mode === "team"
-                      ? canSteer
-                        ? "补充要求，团队会自动调整下一步…"
-                        : "描述任务，Agent 会自动分工协作…"
-                      : "随心输入，开始一个任务…"
+                    session?.kind === "lumo"
+                      ? "告诉 Lumo 你的目标…"
+                      : session?.mode === "team"
+                        ? canSteer
+                          ? "补充要求，团队会自动调整下一步…"
+                          : "描述任务，Agent 会自动分工协作…"
+                        : "随心输入，开始一个任务…"
                   }
                 />
                 <ConversationComposerToolbar
@@ -1055,7 +1023,6 @@ export const Conversation = memo(function Conversation({
             </>
           )}
         </div>
-        {!desktop && <span className="preview-note">浏览器预览 · 本机功能请在桌面应用中使用</span>}
       </div>
       {executionForm && (
         <ExecutionForm

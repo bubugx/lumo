@@ -77,6 +77,8 @@ const replayableReads = new Set([
   "session_environment",
   "message_receipt",
   "execution_state",
+  "device_task_state",
+  "device_task_events",
   "get_project_git",
   "get_message_artifact",
   "get_message_image",
@@ -330,13 +332,15 @@ export class DeviceChannel {
       this.listeners.delete(fn);
     };
   };
-  update(p: Partial<ConnectionState>) {
+  update(p: Partial<ConnectionState>, replaceHistoryFor?: string) {
     if (p.snapshot === emptySnapshot || p.authorization === "revoked") this.history.clear();
     this.state = {
       ...this.state,
       ...p,
       ...(p.snapshot && p.snapshot !== emptySnapshot
-        ? { snapshot: this.history.merge(this.state.snapshot, p.snapshot) }
+        ? {
+            snapshot: this.history.merge(this.state.snapshot, p.snapshot, replaceHistoryFor),
+          }
         : {}),
     };
     for (const fn of this.listeners) fn(this.state);

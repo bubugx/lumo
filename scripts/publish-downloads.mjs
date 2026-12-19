@@ -2,7 +2,11 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { deploymentEnvironment, deploymentHost } from "./deployment-environment.mjs";
+import {
+  deploymentEnvironment,
+  deploymentHost,
+  deploymentSshArgs,
+} from "./deployment-environment.mjs";
 const environment = deploymentEnvironment();
 const host = deploymentHost(environment);
 const root = resolve(import.meta.dirname, "..");
@@ -24,7 +28,7 @@ const artifactFiles = uploads
   });
 if (environment.LUMO_DOWNLOAD_METADATA_ONLY === "1" && artifactFiles.length)
   throw new Error("GitHub registration accepts metadata only");
-const sshArgs = environment.LUMO_SSH_CONTROL ? ["-S", environment.LUMO_SSH_CONTROL] : [];
+const sshArgs = deploymentSshArgs(environment);
 const incoming = `/opt/lumo/shared/incoming/${randomUUID()}`;
 async function ssh(command, input) {
   return new Promise((done, reject) => {

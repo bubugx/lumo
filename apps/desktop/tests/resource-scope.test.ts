@@ -8,6 +8,29 @@ const projects = [
 ];
 
 describe("rule ownership in management", () => {
+  it("keeps managed project resources out of the global library and recognizes every mount", () => {
+    const project = {
+      id: "p",
+      name: "商城",
+      path: "/web",
+      homePath: "/data/projects/p",
+      roots: [
+        { id: "web", name: "web", path: "/web" },
+        { id: "api", name: "api", path: "/api" },
+      ],
+    };
+    expect(
+      resourceScope({ path: "/data/projects/p/.lumo/rules/local.md" }, "/data", [project]),
+    ).toMatchObject({ kind: "project", workspace: { id: "p" }, root: "/data/projects/p" });
+    expect(resourceScope({ path: "/api/.lumo/rules/api.md" }, "/data", [project])).toMatchObject({
+      kind: "project",
+      workspace: { id: "p" },
+      root: "/api",
+    });
+    expect(resourceScope({ path: "/data/rules/common.md" }, "/data", [project]).kind).toBe(
+      "global",
+    );
+  });
   it("keeps the global store separate even if it is inside a project", () => {
     expect(
       resourceScope({ path: "/work/app/.shared/rules/common.md" }, "/work/app/.shared/", projects),

@@ -61,7 +61,7 @@ export function suggestions(maps, projects, facts) {
       .sort((a, b) => b[1].calls - a[1].calls)
       .slice(0, 2)
       .map(([v]) => v);
-    if (edited.length >= 5 && unverified.length / edited.length > 0.3 && passing.length)
+    if (edited.length >= 5 && unverified.length / edited.length > 0.3 && passing.length) {
       add(
         project.name,
         "verify_before_stop",
@@ -80,20 +80,20 @@ export function suggestions(maps, projects, facts) {
         ],
         "verification",
       );
-    if (
-      fixes.at(-1)?.rule === "verify_before_stop" &&
-      passing.every((v) =>
-        /^(?:(?:npm|pnpm|yarn|bun) (?:test|build|lint)|cargo (?:test|check|build)|go test|pytest|tsc)$/.test(
-          v,
-        ),
+      if (
+        passing.every((v) =>
+          /^(?:(?:npm|pnpm|yarn|bun) (?:test|build|lint)|cargo (?:test|check|build)|go test|pytest|tsc)$/.test(
+            v,
+          ),
+        )
       )
-    )
-      fixes.at(-1).actions.push({
-        kind: "stop_hook",
-        label: "添加结束检查钩子",
-        file: ".claude/settings.local.json",
-        command: passing.join(" && "),
-      });
+        fixes.at(-1).actions.push({
+          kind: "stop_hook",
+          label: "添加结束检查钩子",
+          file: ".claude/settings.local.json",
+          command: passing.join(" && "),
+        });
+    }
     for (const [verb, c] of commands) {
       if (c.deniedSessions.size >= 3)
         add(

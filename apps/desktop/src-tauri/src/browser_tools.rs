@@ -35,7 +35,13 @@ impl Drop for Lease {
         }
     }
 }
-pub(crate) fn tools() -> Value {
+// Only built-in schemas are static. Session bindings and plugin grants stay live.
+pub(crate) fn tools() -> &'static Value {
+    static TOOLS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(build_tools)
+}
+
+fn build_tools() -> Value {
     let mut items = json!([
      {"name":"browser_open","description":"在 Lumo 右侧工具浏览器打开实际网页或本地开发服务；随后调用 browser_snapshot 检查页面，不能只凭编译通过宣称页面验收通过。","inputSchema":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false}},
      {"name":"browser_snapshot","description":"读取当前网页文字、表单状态、选项、可交互节点编号、视口、溢出和脚本错误。节点编号只在最近一次快照有效；视觉验收另用 browser_screenshot。","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
@@ -60,6 +66,8 @@ pub(crate) fn tools() -> Value {
     items.as_array_mut().unwrap().extend(crate::task_inbox::tools());
     items.as_array_mut().unwrap().extend(crate::schedule_tools::tools());
     items.as_array_mut().unwrap().extend(crate::management_tools::tools());
+    items.as_array_mut().unwrap().extend(crate::tool_gateway::tools());
+    items.as_array_mut().unwrap().extend(crate::task_inbox::concierge::tools());
     items.as_array_mut().unwrap().extend(crate::resource_tools::tools());
     items.as_array_mut().unwrap().extend(crate::skills::online::tools());
     items
@@ -89,77 +97,24 @@ async fn handle(
     {
         return Err(StatusCode::GONE);
     }
-    let mut command = None;
-    if matches!(
-        request["method"].as_str(),
-        Some("resource_create" | "resource_update" | "resource_delete" | "resource_import" | "resource_save_knowledge" | "role_create" | "role_update" | "role_delete" | "workflow_create" | "workflow_update" | "workflow_delete" | "task_inbox_update" | "schedule_create" | "schedule_update" | "schedule_delete" | "device_dispatch" | "device_stop" | "terminal_start" | "terminal_write" | "office_create" | "computer_activate" | "computer_click" | "computer_fill" | "computer_key" | "computer_batch" | "skills_install")
-    ) {
-        if request["callId"].is_null() {
-            return Ok(Json(json!({"error":"工具写操作缺少请求标识"})));
-        }
-        let hub = state.app.state::<crate::Hub>();
-        let session = hub
-            .runs
-            .lock()
-            .await
-            .get(run_id)
-            .map(|p| p.request.session_id.clone())
-            .ok_or(StatusCode::GONE)?;
-        let id = format!(
-            "tool-{}",
-            crate::host_store::fingerprint(&json!({"run":run_id,"id":request["callId"]}))
-        );
-        let store = hub.host.clone();
-        let next = id.clone();
-        let value = json!({"method":request["method"],"args":request["args"]});
-        let claim = tauri::async_runtime::spawn_blocking(move || {
-            let claimed = store.claim(&next, &session, "host.tool.operation", &value)?;
-            if matches!(claimed, crate::host_store::Claim::New(_)) {
-                store.transition(&next, "running", &Value::Null)?;
-            }
-            Ok::<_, String>(claimed)
-        })
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::CONFLICT)?;
-        if let crate::host_store::Claim::Existing(receipt) = claim {
-            return Ok(Json(if receipt.status == "succeeded" {
-                json!({"result":receipt.result})
-            } else {
-                json!({"error":format!("此工具操作已受理（{}），不会重复执行",receipt.status)})
-            }));
-        }
-        command = Some(id);
+    if request["method"]=="gateway_call" {
+        let result=crate::tool_gateway::agent_call(&state.app,run_id,&request["args"],&request["callId"]).await;
+        return Ok(Json(match result {Ok(result)=>json!({"result":result}),Err(error)=>json!({"error":error})}));
     }
-    let result = dispatch(&state.app, run_id, &request["method"], &request["args"]).await;
-    if let Some(id) = command {
-        let store = state.app.state::<crate::Hub>().host.clone();
-        let status = if result.is_ok() {
-            "succeeded"
-        } else {
-            "failed"
-        };
-        let value = result
-            .as_ref()
-            .cloned()
-            .unwrap_or(json!({"error":"工具操作失败或未获授权"}));
-        tauri::async_runtime::spawn_blocking(move || store.transition(&id, status, &value))
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    }
-    Ok(Json(match result {
-        Ok(v) => json!({"result":v}),
-        Err(e) => json!({"error":e}),
-    }))
+    let result=crate::tool_gateway::agent_raw_call(&state.app,run_id,request["method"].as_str().unwrap_or(""),&request["args"],&request["callId"]).await;
+    Ok(Json(match result {Ok(value)=>json!({"result":value}),Err(error)=>json!({"error":error})}))
 }
-async fn dispatch(
+
+pub(crate) async fn dispatch(
     app: &AppHandle,
     session_run: &str,
     method: &Value,
     args: &Value,
 ) -> Result<Value, String> {
     let name = method.as_str().unwrap_or("");
+    if name.starts_with("lumo_") {
+        return crate::task_inbox::concierge::dispatch(app, session_run, name, args).await;
+    }
     if crate::management_tools::tools().iter().any(|t| t["name"]==name) {
         return crate::management_tools::dispatch(app,session_run,name,args).await;
     }

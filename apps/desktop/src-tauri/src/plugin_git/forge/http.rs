@@ -38,10 +38,6 @@ impl WriteFailure {
     }
 }
 impl Reader {
-    #[cfg(test)]
-    pub fn new(provider: Provider, token: String) -> Result<Self, String> {
-        Self::at(provider, provider.api().into(), token)
-    }
     pub fn at(provider: Provider, base: String, token: String) -> Result<Self, String> {
         let client = if let Some(client) = CLIENT.get() {
             client.clone()

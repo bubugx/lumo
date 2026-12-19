@@ -1,11 +1,41 @@
-import { releaseBase } from "../github-release.mjs";
+import { releaseBase } from "./release-location.mjs";
 import { setTimeout as delay } from "node:timers/promises";
+
+export class GitHubApiError extends Error {
+  constructor({ method, path, status, requestId, message, permissions }) {
+    super(
+      `GitHub ${method} ${path.split("?")[0]} failed (HTTP ${status})` +
+        (requestId ? `; request ${requestId}` : "") +
+        (message ? `; ${message}` : "") +
+        (permissions ? `; required permissions: ${permissions}` : "") +
+        (status === 403
+          ? "; check the publication credential, repository rules and API rate limits"
+          : ""),
+    );
+    this.name = "GitHubApiError";
+    Object.assign(this, { method, path: path.split("?")[0], status, requestId });
+  }
+}
 
 export function githubClient(
   repository,
-  { token = process.env.GH_TOKEN, fetch: request = fetch, sleep = delay } = {},
+  {
+    token = process.env.GH_TOKEN,
+    fetch: request = fetch,
+    sleep = delay,
+    timeout = 30_000,
+    readAttempts = 3,
+  } = {},
 ) {
   releaseBase(repository, "v0.0.0");
+  if (
+    !Number.isInteger(timeout) ||
+    timeout <= 0 ||
+    !Number.isInteger(readAttempts) ||
+    readAttempts < 1 ||
+    readAttempts > 3
+  )
+    throw Error("Invalid GitHub read timeout or attempt limit");
   return async (
     path,
     { method = "GET", body, binary = false, missing = false, upload = false } = {},
@@ -35,7 +65,7 @@ export function githubClient(
       try {
         response = await request(`${origin}/repos/${repository}${path ? `/${path}` : ""}`, {
           ...options,
-          signal: AbortSignal.timeout(upload || binary ? 300_000 : 30_000),
+          signal: AbortSignal.timeout(upload || binary ? 300_000 : timeout),
         });
         if (response.status === 404 && missing) return undefined;
         if (response.ok) {
@@ -45,7 +75,7 @@ export function githubClient(
       } catch (error) {
         if (
           method !== "GET" ||
-          attempt >= 2 ||
+          attempt >= readAttempts - 1 ||
           !["TypeError", "TimeoutError", "AbortError"].includes(error.name)
         )
           throw error;
@@ -60,7 +90,7 @@ export function githubClient(
           (retryAfter !== null || response.headers.get("x-ratelimit-remaining") === "0"));
       if (
         method === "GET" &&
-        attempt < 2 &&
+        attempt < readAttempts - 1 &&
         transient &&
         Number.isFinite(retrySeconds) &&
         retrySeconds >= 0 &&
@@ -71,10 +101,28 @@ export function githubClient(
         continue;
       }
       const requestId = response.headers.get("x-github-request-id");
-      await response.body?.cancel();
-      throw Error(
-        `GitHub ${method} ${path.split("?")[0]} failed (HTTP ${response.status})${requestId ? `; request ${requestId}` : ""}${response.status === 403 ? "; check token permissions, repository rules and API rate limits" : ""}`,
-      );
+      let message;
+      try {
+        const details = await response.json();
+        if (typeof details.message === "string") {
+          message = details.message;
+          if (token) message = message.replaceAll(token, "[redacted]");
+          message = message
+            .replace(/Bearer\s+\S+|(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/gi, "[redacted]")
+            .replace(/\p{Cc}/gu, " ")
+            .slice(0, 500);
+        }
+      } catch {
+        await response.body?.cancel().catch(() => {});
+      }
+      throw new GitHubApiError({
+        method,
+        path,
+        status: response.status,
+        requestId,
+        message,
+        permissions: response.headers.get("x-accepted-github-permissions"),
+      });
     }
   };
 }

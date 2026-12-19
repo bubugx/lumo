@@ -6,9 +6,10 @@ export async function verifyMobileComposerViewport(page, screenshot) {
   await input.fill("键盘弹出时继续输入");
   const dock = page.getByTestId("mobile-composer-dock");
   const initial = await dock.boundingBox();
-  const width = page.viewportSize().width;
-  const height = 340;
-  const top = 122;
+  const viewport = page.viewportSize();
+  const width = viewport.width;
+  const height = Math.min(340, viewport.height - 130);
+  const top = Math.min(122, viewport.height - height);
   try {
     await page.evaluate((height) => {
       Object.defineProperty(visualViewport, "height", { configurable: true, value: height });

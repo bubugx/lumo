@@ -1,3 +1,4 @@
+import { manageSessionTool } from "./session-tool-management";
 import { call } from "./bridge";
 import { useHub } from "./store";
 import { manageTaskCenter, scheduleRevision } from "./task-center";
@@ -63,6 +64,7 @@ async function manage(
   const hub = useHub.getState();
   const session = hub.sessions.find((s) => s.id === sessionId);
   if (!session) throw Error("来源会话不存在");
+  if (method.startsWith("session_")) return manageSessionTool(method, args, session);
   if (method.startsWith("schedule_")) return manageSchedules(method, args);
   if (method.startsWith("task_inbox_")) return manageTasks(method, args);
   if (method.startsWith("workflow_")) return manageWorkflows(method, args, session);

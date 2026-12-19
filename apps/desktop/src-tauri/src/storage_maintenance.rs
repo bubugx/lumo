@@ -10,14 +10,158 @@ use std::{
 pub const LOG_DAYS: u64 = 7;
 pub const LOG_BYTES: u64 = 500 * 1024 * 1024;
 const DAY: u64 = 86400;
+const WAL_TARGET_BYTES: u64 = 32 * 1024 * 1024;
+static MAINTENANCE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub removed_files: u64,
     pub reclaimed_bytes: u64,
     pub log_bytes: u64,
+    pub wal_reclaimed_bytes: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub in_use: u64,
     pub errors: Vec<String>,
 }
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+fn reclaim_host_wal(path: &Path, threshold: u64) -> rusqlite::Result<u64> {
+    let wal = path.with_extension("sqlite-wal");
+    let bytes = fs::symlink_metadata(&wal)
+        .ok()
+        .filter(|metadata| metadata.is_file())
+        .map_or(0, |metadata| metadata.len());
+    if bytes <= threshold {
+        return Ok(0);
+    }
+    let db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::from_millis(100))?;
+    let (busy, frames, copied): (i64, i64, i64) =
+        db.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    if busy != 0 || frames < 0 || copied != frames {
+        return Ok(0);
+    }
+    // A snapshot can still pin a fully checkpointed WAL. SQLite arbitrates
+    // the truncate, so active readers can keep their snapshot until next time.
+    let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    Ok(if busy == 0 { bytes } else { 0 })
+}
+pub(crate) fn is_workspace_temp(name: &str) -> bool {
+    name.strip_prefix("workspace.")
+        .and_then(|name| name.strip_suffix(".tmp"))
+        .is_some_and(is_writer_id)
+}
+
+pub(crate) fn is_writer_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
+        uuid.get_version_num() == 4
+            && uuid.get_variant() == uuid::Variant::RFC4122
+            && uuid.to_string() == id
+    })
+}
+
+fn stale_workspace_files(root: &Path, published: SystemTime, now: SystemTime, report: &mut Report) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(is_workspace_temp) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        // A failed save might be the newest recoverable state, even days later.
+        if meta.is_file()
+            && modified < published
+            && now
+                .duration_since(modified)
+                .is_ok_and(|age| age.as_secs() >= DAY)
+        {
+            remove(
+                &Entry {
+                    path,
+                    bytes: meta.len(),
+                    modified,
+                },
+                report,
+            );
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DatabaseCompaction {
+    pub reclaimed_bytes: u64,
+    pub wal_pending: bool,
+}
+
+fn compact_database(path: &Path) -> Result<DatabaseCompaction, String> {
+    static COMPACTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = COMPACTING.try_lock().map_err(|_| "正在整理数据库")?;
+    let wal = path.with_extension("sqlite-wal");
+    let size = |path: &Path| fs::symlink_metadata(path).ok()
+        .filter(|meta| meta.is_file()).map_or(0, |meta| meta.len());
+    let db_bytes = size(path);
+    if db_bytes == 0 || !path.parent().is_some_and(|parent| {
+        fs::symlink_metadata(parent).is_ok_and(|meta| meta.is_dir())
+    }) {
+        return Err("数据库目录不可用".into());
+    }
+    let before = db_bytes + size(&wal);
+    let mut db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|error| error.to_string())?;
+    db.busy_timeout(Duration::from_millis(100)).map_err(|error| error.to_string())?;
+    let checkpoint = |db: &rusqlite::Connection| db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0));
+    if checkpoint(&db).map_err(|error| error.to_string())? != 0 {
+        return Err("数据库仍有打开的读写事务，请稍后再试".into());
+    }
+    let unused: i64 = db.query_row("PRAGMA freelist_count", [], |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    if unused > 0 {
+        let active: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM host_commands WHERE status IN ('accepted','running'))",
+            [], |row| row.get(0),
+        ).map_err(|error| error.to_string())?;
+        if active {
+            return Err("有任务正在执行，请在执行结束后整理数据库".into());
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        db.progress_handler(1000, Some(move || std::time::Instant::now() >= deadline))
+            .map_err(|error| error.to_string())?;
+        db.execute_batch("VACUUM").map_err(|error| {
+            if std::time::Instant::now() >= deadline {
+                "数据库整理已超时，请在客户端空闲时重试".to_owned()
+            } else {
+                error.to_string()
+            }
+        })?;
+        db.progress_handler(0, None::<fn() -> bool>).map_err(|error| error.to_string())?;
+    }
+    let wal_pending = checkpoint(&db).unwrap_or(1) != 0;
+    Ok(DatabaseCompaction { reclaimed_bytes: before.saturating_sub(size(path) + size(&wal)), wal_pending })
+}
+
+#[tauri::command]
+pub(crate) async fn compact_storage_database(
+    view: tauri::Webview, state: tauri::State<'_, crate::Hub>,
+) -> Result<DatabaseCompaction, String> {
+    crate::storage_inventory::require_main(&view)?;
+    let path = crate::client_storage::path(state.file.parent().ok_or("应用目录不存在")?);
+    tauri::async_runtime::spawn_blocking(move || compact_database(&path))
+        .await.map_err(|error| error.to_string())?
+}
+
 #[derive(Clone)]
 struct Entry {
     path: PathBuf,
@@ -97,17 +241,30 @@ fn agent_homes(root: &Path) -> Vec<PathBuf> {
             if !fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
                 continue;
             }
-            if p.join("log").is_dir() || p.join("logs").is_dir() {
+            if p.join("log").is_dir() || p.join("logs").is_dir() || p.join("shell_snapshots").is_dir() {
                 out.push(p.clone());
             }
             visit(&p, depth + 1, out);
         }
     }
     let mut out = vec![];
-    visit(&root.join("agent-state"), 0, &mut out);
+    let agent_root = root.join("agent-state");
+    if fs::symlink_metadata(&agent_root).is_ok_and(|meta| meta.is_dir()) {
+        visit(&agent_root, 0, &mut out);
+    }
     out.sort();
     out.dedup();
     out
+}
+
+pub(crate) fn clear_expired_agent_cache(root: &Path, report: &mut Report) -> Result<(), String> {
+    let _guard = MAINTENANCE.lock().map_err(|_| "存储维护忙碌")?;
+    let mut snapshots = vec![];
+    for home in agent_homes(root) {
+        files(&home.join("shell_snapshots"), &mut snapshots);
+    }
+    prune(snapshots, SystemTime::now(), LOG_DAYS, 64 * 1024 * 1024, report);
+    Ok(())
 }
 /// Single daily diagnostics segment rolls instead of silently dropping events.
 pub fn diagnostic_segment(dir: &Path, day: u64, limit: u64) -> PathBuf {
@@ -201,6 +358,7 @@ fn deployment_logs(root: &Path, cutoff: u64, budget: u64) -> Result<u64, String>
             .map_err(|e| e.to_string())?;
     db.busy_timeout(Duration::from_millis(100))
         .map_err(|e| e.to_string())?;
+    db.pragma_update(None, "foreign_keys", "ON").map_err(|e| e.to_string())?;
     // These tables hold diagnostics only. Never prune host_events, execution
     // receipts, grants, memory facts or other durable business records.
     let mut metadata_bytes = 0;
@@ -223,32 +381,24 @@ fn deployment_logs(root: &Path, cutoff: u64, budget: u64) -> Result<u64, String>
     if !exists {
         return Ok(metadata_bytes);
     }
-    db.execute("UPDATE deployment_jobs SET output='' WHERE finished IS NOT NULL AND finished<?1 AND output<>''",[(cutoff*1000)as i64]).map_err(|e|e.to_string())?;
-    let mut rows=db.prepare("SELECT plugin,id,length(cast(output AS BLOB)) FROM deployment_jobs WHERE output<>'' AND finished IS NOT NULL ORDER BY finished").map_err(|e|e.to_string())?;
-    let entries = rows
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?.max(0) as u64,
-            ))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    let mut total: u64 = db
-        .query_row(
-            "SELECT coalesce(sum(length(cast(output AS BLOB))),0) FROM deployment_jobs",
-            [],
-            |r| Ok(r.get::<_, i64>(0)?.max(0) as u64),
-        )
-        .map_err(|e| e.to_string())?;
-    for (p, id, n) in entries {
-        if total <= budget {
-            break;
-        }
-        db.execute("UPDATE deployment_jobs SET output='' WHERE plugin=?1 AND id=?2 AND finished IS NOT NULL",rusqlite::params![p,id]).map_err(|e|e.to_string())?;
-        total = total.saturating_sub(n);
+    db.execute("UPDATE deployment_jobs SET output='' WHERE finished<?1 AND octet_length(output)>0",[(cutoff*1000)as i64]).map_err(|e|e.to_string())?;
+    let output_bytes = || db.query_row(
+        "SELECT coalesce(sum(octet_length(output)),0) FROM deployment_jobs",
+        [],
+        |r| Ok(r.get::<_, i64>(0)?.max(0) as u64),
+    ).map_err(|e| e.to_string());
+    let mut total = output_bytes()?;
+    if total > budget {
+        db.execute("WITH sized AS (
+                SELECT plugin,id,finished,octet_length(output) AS bytes
+                FROM deployment_jobs WHERE finished IS NOT NULL AND octet_length(output)>0
+            ), ranked AS (
+                SELECT plugin,id,bytes,SUM(bytes) OVER(ORDER BY finished,plugin,id) AS running FROM sized
+            ) UPDATE deployment_jobs SET output=''
+            WHERE (plugin,id) IN(SELECT plugin,id FROM ranked WHERE running-bytes<?1)",
+            [(total - budget) as i64],
+        ).map_err(|e| e.to_string())?;
+        total = output_bytes()?;
     }
     Ok(total + metadata_bytes)
 }
@@ -256,8 +406,7 @@ pub fn maintain(root: &Path, installation_logs: u64) -> Report {
     maintain_at(root, SystemTime::now(), installation_logs)
 }
 fn maintain_at(root: &Path, now: SystemTime, installation_logs: u64) -> Report {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = MAINTENANCE.lock().unwrap_or_else(|e| e.into_inner());
     let mut report = Report::default();
     let cutoff = now
         .duration_since(UNIX_EPOCH)
@@ -339,11 +488,29 @@ fn maintain_at(root: &Path, now: SystemTime, installation_logs: u64) -> Report {
         files(&home.join("shell_snapshots"), &mut snapshots);
     }
     prune(snapshots, now, 7, 64 * 1024 * 1024, &mut report);
-    prune_plugin_releases(root, now, &mut report);
+    prune_workspace_files(root, now, &mut report);
+    match reclaim_host_wal(&crate::client_storage::path(root), WAL_TARGET_BYTES) {
+        Ok(bytes) => report.wal_reclaimed_bytes = bytes,
+        Err(e) => report.errors.push(e.to_string()),
+    }
     report
 }
-fn prune_plugin_releases(root: &Path, now: SystemTime, report: &mut Report) {
-    let snapshot = crate::plugin_authorization::read(&root.join("workspace.json")).ok();
+fn prune_workspace_files(root: &Path, now: SystemTime, report: &mut Report) {
+    // Preserve recovery candidates and referenced releases if the published
+    // workspace is missing or unreadable. Reuse the cached plugin projection.
+    let file = root.join("workspace.json");
+    let Ok(meta) = fs::symlink_metadata(&file) else {
+        return;
+    };
+    if !meta.is_file() || !fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(snapshot) = crate::plugin_authorization::read(&file) else {
+        return;
+    };
+    if let Ok(published) = meta.modified() {
+        stale_workspace_files(root, published, now, report);
+    }
     if !fs::symlink_metadata(root.join("plugins"))
         .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
     {
@@ -375,7 +542,7 @@ fn prune_plugin_releases(root: &Path, now: SystemTime, report: &mut Report) {
             }
         };
         retain(&manifest);
-        if let Some(ps) = snapshot.as_ref().and_then(|s| s["plugins"].as_array()) {
+        if let Some(ps) = snapshot["plugins"].as_array() {
             for p in ps {
                 if p["id"] == manifest["id"] {
                     retain(&p["manifest"]);
@@ -466,6 +633,85 @@ mod tests {
             .unwrap();
     }
     #[test]
+    fn workspace_cleanup_requires_a_readable_newer_publication_and_an_expired_writer_temp() {
+        let root = root();
+        let temp = || root.join(format!("workspace.{}.tmp", uuid::Uuid::new_v4()));
+        let published = root.join("workspace.json");
+        let old = temp();
+        let newer = temp();
+        let fresh = temp();
+        let now = UNIX_EPOCH + Duration::from_secs(20_000 * DAY);
+        let expired = now - Duration::from_secs(DAY);
+        write(&old, 1024, expired - Duration::from_secs(60));
+        write(&newer, 2048, expired);
+        write(&fresh, 4096, expired + Duration::from_secs(60));
+        let protected = [
+            root.join("workspace.00000000-0000-0000-0000-000000000000.tmp"),
+            root.join("workspace.user.tmp"),
+            root.join("workspace.before-history-v2.json"),
+            root.join(format!("workspace.recovery-{}.json", uuid::Uuid::new_v4())),
+            root.join("workspace-history.sqlite"),
+            root.join("backups").join(old.file_name().unwrap()),
+        ];
+        for path in &protected {
+            write(path, 10, expired - Duration::from_secs(120));
+        }
+        let mut report = Report::default();
+        prune_workspace_files(&root, now, &mut report);
+        assert!(old.exists());
+        fs::write(&published, b"{").unwrap();
+        prune_workspace_files(&root, now, &mut report);
+        assert!(old.exists());
+        let publish = |time| {
+            fs::write(&published, br#"{"version":1,"sessions":[],"plugins":[]}"#).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&published)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(time))
+                .unwrap();
+        };
+        publish(expired - Duration::from_secs(30));
+        prune_workspace_files(&root, now, &mut report);
+        assert!(!old.exists());
+        assert!(newer.exists());
+        assert_eq!(report.reclaimed_bytes, 1024);
+        publish(now);
+        prune_workspace_files(&root, now, &mut report);
+        assert!(!newer.exists());
+        assert!(fresh.exists());
+        assert!(protected.iter().all(|path| path.exists()));
+        assert_eq!(report.removed_files, 2);
+        assert_eq!(report.reclaimed_bytes, 3072);
+        assert!(report.errors.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_cleanup_skips_symlinks_and_hard_links() {
+        let root = root();
+        let target = root.join("user.json");
+        let now = SystemTime::now();
+        write(&target, 256, now - Duration::from_secs(DAY * 3));
+        let temp = || root.join(format!("workspace.{}.tmp", uuid::Uuid::new_v4()));
+        let symlink = temp();
+        let hardlink = temp();
+        std::os::unix::fs::symlink(&target, &symlink).unwrap();
+        fs::hard_link(&target, &hardlink).unwrap();
+        fs::write(
+            root.join("workspace.json"),
+            br#"{"version":1,"sessions":[]}"#,
+        )
+        .unwrap();
+        let mut report = Report::default();
+        prune_workspace_files(&root, now + Duration::from_secs(DAY * 2), &mut report);
+        assert!(symlink.is_symlink() && hardlink.exists() && target.exists());
+        assert_eq!(report.removed_files, 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn expires_logs_and_caches_and_rolls_oldest_at_combined_500mb_without_touching_business() {
         let root = root();
         let now = SystemTime::now();
@@ -526,11 +772,76 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let db = rusqlite::Connection::open(path).unwrap();
         db.execute_batch("CREATE TABLE control_oauth_audit(id INTEGER PRIMARY KEY,family TEXT,client_id TEXT,action TEXT,at INTEGER);INSERT INTO control_oauth_audit VALUES(1,NULL,'client','read',1),(2,NULL,'client','read',999000);CREATE TABLE memory_recall_log(id INTEGER PRIMARY KEY,run_id TEXT,at INTEGER);INSERT INTO memory_recall_log VALUES(1,'run',1);CREATE TABLE memory_facts(id TEXT);INSERT INTO memory_facts VALUES('keep');CREATE TABLE control_oauth_grants(id TEXT);INSERT INTO control_oauth_grants VALUES('keep');").unwrap();
+        db.execute_batch("CREATE TABLE memory_recall_entries(recall_id INTEGER NOT NULL REFERENCES memory_recall_log(id) ON DELETE CASCADE,source_id TEXT NOT NULL);
+            INSERT INTO memory_recall_entries VALUES(1,'old');
+            CREATE TABLE deployment_jobs(plugin TEXT,id TEXT,finished INTEGER,output TEXT,status TEXT,PRIMARY KEY(plugin,id));
+            INSERT INTO deployment_jobs VALUES('fixture','active',NULL,'active','running'),('fixture','old',1,'expired','finished'),
+                ('fixture','first',100001,'first recent output','finished'),('fixture','latest',100002,'latest','finished');").unwrap();
         assert!(deployment_logs(&root, 100, 1024).unwrap() > 0);
-        for (table, count) in [("control_oauth_audit",1),("memory_recall_log",0),("memory_facts",1),("control_oauth_grants",1)] {
+        for (table, count) in [("control_oauth_audit",1),("memory_recall_log",0),("memory_recall_entries",0),("memory_facts",1),("control_oauth_grants",1)] {
             assert_eq!(db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r|r.get::<_,i64>(0)).unwrap(), count);
         }
+        let retained = |id: &str| db.query_row("SELECT output FROM deployment_jobs WHERE id=?1", [id], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(retained("old"), "");
+        // Keep this budget high enough that the separate audit quota does not
+        // absorb the one-byte reduction before deployment outputs are ranked.
+        let active = "active".repeat(100);
+        db.execute("UPDATE deployment_jobs SET output=?1 WHERE id='active'", [&active]).unwrap();
+        let current_bytes = deployment_logs(&root, 100, 1024).unwrap();
+        assert!(deployment_logs(&root, 100, current_bytes - 1).unwrap() < current_bytes);
+        assert_eq!(retained("first"), "");
+        assert_eq!(retained("active"), active);
+        assert_eq!(retained("latest"), "latest");
         drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn compact_database_reclaims_free_pages_and_preserves_remaining_rows() {
+        let root = root();
+        let path = root.join("host.sqlite");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE host_commands(status TEXT);
+             CREATE TABLE fixture(body BLOB);
+             INSERT INTO fixture VALUES (zeroblob(524288)), ('保留');
+             DELETE FROM fixture WHERE rowid=1;
+             INSERT INTO host_commands VALUES ('running');",
+        ).unwrap();
+        assert!(compact_database(&path).err().unwrap().contains("任务正在执行"));
+        db.execute("UPDATE host_commands SET status='completed'", []).unwrap();
+        let report = compact_database(&path).unwrap();
+        assert!(report.reclaimed_bytes >= 512 * 1024);
+        assert!(!report.wal_pending);
+        assert_eq!(db.query_row("SELECT body FROM fixture", [], |row| row.get::<_, String>(0)).unwrap(), "保留");
+        assert_eq!(db.query_row("PRAGMA freelist_count", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn oversized_wal_waits_for_readers_and_then_releases_disk_space() {
+        let root = root();
+        let store = crate::host_store::HostStore::open(&root).unwrap();
+        let path = root.join("host.sqlite");
+        let writer = store.connection().unwrap();
+        writer.execute_batch("CREATE TABLE fixture(body BLOB); INSERT INTO fixture VALUES (zeroblob(4096));").unwrap();
+        let mut reader = store.connection().unwrap();
+        let snapshot = reader.transaction().unwrap();
+        let count = |db: &rusqlite::Connection| db.query_row("SELECT count(*) FROM fixture", [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(count(&snapshot), 1);
+        writer.execute_batch("INSERT INTO fixture VALUES (zeroblob(131072));").unwrap();
+        let wal = root.join("host.sqlite-wal");
+        let before = fs::metadata(&wal).unwrap().len();
+        assert!(before > 128 * 1024);
+        assert_eq!(reclaim_host_wal(&path, WAL_TARGET_BYTES).unwrap(), 0);
+        assert_eq!(reclaim_host_wal(&path, 0).unwrap(), 0);
+        assert_eq!(count(&snapshot), 1);
+        snapshot.commit().unwrap();
+        assert_eq!(reclaim_host_wal(&path, 0).unwrap(), before);
+        assert_eq!(fs::metadata(wal).unwrap().len(), 0);
+        assert_eq!(count(&writer), 2);
+        assert_eq!(writer.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0)).unwrap(), "ok");
+        drop((reader, writer, store));
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -585,7 +896,7 @@ mod tests {
                 .set_times(fs::FileTimes::new().set_modified(now - Duration::from_secs(age * DAY)))
                 .unwrap();
         }
-        prune_plugin_releases(&root, now, &mut Report::default());
+        prune_workspace_files(&root, now, &mut Report::default());
         assert!(!dir.join("releases/obsolete").exists());
         for name in ["current", "previous", "referenced", "business"] {
             assert!(dir.join("releases").join(name).exists());
@@ -611,7 +922,8 @@ mod tests {
 }
 
 #[tauri::command]
-pub async fn maintain_storage(state: tauri::State<'_, crate::Hub>) -> Result<Report, String> {
+pub async fn maintain_storage(view: tauri::Webview, state: tauri::State<'_, crate::Hub>) -> Result<Report, String> {
+    crate::storage_inventory::require_main(&view)?;
     let root = state.file.parent().ok_or("应用目录不存在")?.to_path_buf();
     let installations = state.installations.clone();
     tauri::async_runtime::spawn_blocking(move || {

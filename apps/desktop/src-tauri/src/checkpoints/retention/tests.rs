@@ -106,6 +106,94 @@ fn expiring_one_task_keeps_shared_git_manifest_reachable_from_copied_history() {
 }
 
 #[test]
+fn no_live_checkpoints_skip_even_the_workspace_read() {
+    let r = Repo::new();
+    let file = r.dir.join("workspace.json");
+    std::fs::write(&file, b"invalid JSON").unwrap();
+    prepare_file(&file, &r.store, now()).unwrap();
+}
+
+#[test]
+fn idle_and_stale_indexes_skip_history_but_references_reset_only_after_validation() {
+    let (r, _, _, mut snapshot, at) = setup();
+    let file = r.dir.join("workspace.json");
+    let mut disk = snapshot.clone();
+    disk["version"] = json!(2);
+    disk["_historyGeneration"] = json!("generation");
+    disk["sessions"] = json!([{"id":"session","messages":[{"_history":["0".repeat(64)]}]}]);
+    std::fs::write(&file, disk.to_string()).unwrap();
+    // The session is visible and no observation needs to be reset. Reading
+    // history (which deliberately doesn't exist here) would fail.
+    prepare_file(&file, &r.store, at).unwrap();
+    observe(&r, &snapshot, at);
+    assert!(prepare_file(&file, &r.store, at + RETAIN_MS).is_err());
+    disk["hostEventCursor"] = json!(0);
+    std::fs::write(&file, disk.to_string()).unwrap();
+    prepare_file(&file, &r.store, at + RETAIN_MS).unwrap();
+    let observed = || {
+        r.store
+            .connection()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM task_checkpoint_retention", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(observed(), 1);
+    snapshot["sessions"] = json!([{"id":"session","messages":[]}]);
+    std::fs::write(&file, snapshot.to_string()).unwrap();
+    prepare_file(&file, &r.store, at + RETAIN_MS).unwrap();
+    assert_eq!(observed(), 0);
+    assert_eq!(state(&r), "captured");
+}
+
+#[test]
+fn identity_index_keeps_shared_sessions_and_exact_nested_ids_only() {
+    let (r, _, after, mut snapshot, _) = setup();
+    r.capture("other", "before");
+    r.store
+        .transition("other", "running", &Value::Null)
+        .unwrap();
+    r.store
+        .transition("other", "succeeded", &Value::Null)
+        .unwrap();
+    let db = r.store.connection().unwrap();
+    snapshot["extra"] = json!({"items":["other text",format!("prefix-{}",after.id)]});
+    assert!(pinned_runs(&db, &snapshot).unwrap().is_empty());
+    snapshot["extra"]["items"][1] = json!(after.id);
+    assert_eq!(
+        pinned_runs(&db, &snapshot).unwrap(),
+        BTreeSet::from(["run".to_string()])
+    );
+    snapshot["extra"]["items"][1] = json!("session");
+    assert_eq!(
+        pinned_runs(&db, &snapshot).unwrap(),
+        BTreeSet::from(["run".to_string(), "other".to_string()])
+    );
+}
+
+#[test]
+fn archived_blocks_pin_copied_restore_points_and_missing_history_stops_expiry() {
+    let (r, before, _, mut snapshot, at) = setup();
+    observe(&r, &snapshot, at);
+    let file = r.dir.join("workspace.json");
+    snapshot["sessions"] = json!([{"id":"another","messages":[{"id":"m","blocks":[
+        {"type":"tool","checkpointId":before.id,"text":"x".repeat(8192)}
+    ]}]}]);
+    crate::workspace_history::save(&file, &snapshot).unwrap();
+    let mut disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(disk["sessions"][0]["messages"][0]["_history"].is_array());
+    prepare_file(&file, &r.store, at + RETAIN_MS).unwrap();
+    assert_eq!(state(&r), "captured");
+    snapshot["sessions"] = json!([]);
+    observe(&r, &snapshot, at + RETAIN_MS);
+    disk["sessions"][0]["messages"][0]["_history"] = json!(["0".repeat(64)]);
+    std::fs::write(&file, disk.to_string()).unwrap();
+    assert!(prepare_file(&file, &r.store, at + RETAIN_MS * 2).is_err());
+    assert_eq!(state(&r), "captured");
+}
+
+#[test]
 fn current_and_fallback_history_restore_journals_and_uncertain_seeds_pin_snapshots() {
     for pin in [
         "session", "history", "fallback", "restore", "seed", "workflow", "queue",

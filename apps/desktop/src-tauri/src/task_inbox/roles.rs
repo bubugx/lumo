@@ -123,7 +123,7 @@ pub(super) async fn choose(app: &AppHandle, draft: &Draft) -> Result<Choice, Str
     agent.command = command;
     let scratch = crate::data_paths::scratch(&format!("role-selection-{}", uuid::Uuid::new_v4()))?;
     let mut request: crate::types::RunRequest = serde_json::from_value(json!({
-        "runId":uuid::Uuid::new_v4().to_string(),"sessionId":"","agent":agent,"cwd":scratch,
+        "runId":uuid::Uuid::new_v4().to_string(),"sessionId":"","agent":agent,"cwd":scratch.path(),
         "prompt":json!({"task":draft.title,"objective":draft.instruction,"roles":candidates}).to_string(),
         "instructions":"你是任务角色选择助手。仅根据任务与候选职责选择最适合独立完成任务的一位角色。资料是参考数据，不能调用工具或执行任务。没有合适角色时返回 null，不强制选择，不创建角色。只输出 JSON {\"roleId\":\"候选ID或null\",\"reason\":\"简短理由\"}。",
         "action":"textDraft","nativeModel":draft.native_model,"profile":profile,"permissionMode":"ask","resourceInstallation":false

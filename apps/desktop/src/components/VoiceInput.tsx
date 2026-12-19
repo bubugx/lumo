@@ -414,10 +414,43 @@ export function VoiceSettingsPanel() {
   const { settings, busy, error } = useVoiceSettings();
   return (
     <section className="setting-section voice-settings">
-      <h2>
-        <Mic size={17} />
-        语音输入
-      </h2>
+      <div className="voice-settings-heading">
+        <h2>
+          <Mic size={17} />
+          语音输入
+        </h2>
+        <div className="voice-settings-actions">
+          <Button
+            type="button"
+            className="secondary voice-settings-link"
+            disabled={!desktop}
+            onClick={() =>
+              void call("voice_open_settings").catch((error) =>
+                useHub.getState().notify(String(error)),
+              )
+            }
+          >
+            <Settings2 size={14} />
+            打开系统语音设置
+            <ArrowUpRight size={14} aria-hidden="true" />
+          </Button>
+          <Popover
+            label="语音输入使用说明"
+            className="voice-settings-help"
+            side="bottom"
+            trigger={
+              <Button type="button" className="secondary voice-settings-link">
+                <CircleHelp size={14} aria-hidden="true" />
+                使用说明
+              </Button>
+            }
+          >
+            <strong>语音输入使用说明</strong>
+            <p>识别文字直接进入输入框。停顿后单独说“确认发送”可发送。</p>
+            <p>macOS 可能由 Apple 联网识别；Windows 需安装对应语言的语音功能。</p>
+          </Popover>
+        </div>
+      </div>
       <div className="setting-row">
         <div>
           <strong>后台快捷键</strong>
@@ -449,37 +482,6 @@ export function VoiceSettingsPanel() {
       </div>
       {error && <p role="alert">{error}</p>}
       {!desktop && <p className="voice-settings-note">语音输入仅桌面版可用</p>}
-      <div className="voice-settings-actions">
-        <Button
-          type="button"
-          className="secondary voice-settings-link"
-          disabled={!desktop}
-          onClick={() =>
-            void call("voice_open_settings").catch((error) =>
-              useHub.getState().notify(String(error)),
-            )
-          }
-        >
-          <Settings2 size={14} />
-          打开系统语音设置
-          <ArrowUpRight size={14} aria-hidden="true" />
-        </Button>
-        <Popover
-          label="语音输入使用说明"
-          className="voice-settings-help"
-          side="bottom"
-          trigger={
-            <Button type="button" className="secondary voice-settings-link">
-              <CircleHelp size={14} aria-hidden="true" />
-              使用说明
-            </Button>
-          }
-        >
-          <strong>语音输入使用说明</strong>
-          <p>识别文字直接进入输入框。停顿后单独说“确认发送”可发送。</p>
-          <p>macOS 可能由 Apple 联网识别；Windows 需安装对应语言的语音功能。</p>
-        </Popover>
-      </div>
     </section>
   );
 }

@@ -6,11 +6,11 @@ export function Companion(props: ComponentProps<typeof Scene>) {
     <Suspense
       fallback={
         <div
-          className={`companion-canvas ${props.className || ""}`}
+          className={`companion-canvas companion-loading ${props.className || ""}`}
           role="status"
           aria-label="正在加载 Lumo"
         >
-          <Loader2 className="spin" size={20} />
+          <Loader2 className="spin" size={20} aria-hidden="true" />
         </div>
       }
     >

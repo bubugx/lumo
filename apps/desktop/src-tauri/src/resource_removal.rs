@@ -1,8 +1,11 @@
 use std::{fs, path::Path};
 
+pub(crate) static RESOURCE_TRASH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Only resources discovered by the same scanner as management are removable.
 /// Move complete packages to a recovery directory rather than deleting files.
 pub fn remove(cwd: &str, path: &str) -> Result<String, String> {
+    let _trash = RESOURCE_TRASH.lock().map_err(|_| "资源回收目录忙碌")?;
     let source = crate::storage::within(cwd, path)?;
     let resource = crate::storage::scan(cwd).into_iter().find(|r| Path::new(&r.path) == source).ok_or("没有找到可移除的资源，请刷新后重试")?;
     let source = if resource.kind == "skill" && source.file_name().is_some_and(|n| n == "SKILL.md") {

@@ -52,6 +52,8 @@ pub struct Management {
     pub role_policy: String,
     pub role: Option<super::roles::Choice>,
     pub workspace: Option<super::workspace::Workspace>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_cleanup_requested: Option<String>,
     pub waiting_reason: Option<String>,
     pub queue_confirmation_required: bool,
     pub waiting_suspended: bool,
@@ -288,6 +290,31 @@ pub(super) fn all_on(db: &rusqlite::Connection) -> Result<Vec<Item>, String> {
         .map_err(error)?;
     ids.iter().map(|id| get_on(db, id)).collect()
 }
+
+/// Board stages describe presentation, including pending queue turns. Every
+/// admission path must derive occupancy from these same durable reservations.
+fn execution_occupants_on(db: &rusqlite::Connection) -> Result<Vec<Item>, String> {
+    let mut query = db.prepare("SELECT i.id FROM task_inbox i WHERE i.state='started' AND (
+        EXISTS(SELECT 1 FROM host_queue_jobs j JOIN host_queue q USING(message_id)
+          WHERE q.session_id=json_extract(i.document,'$.sessionId') AND j.state='running')
+        OR EXISTS(SELECT 1 FROM host_commands c
+          WHERE c.session_id=json_extract(i.document,'$.sessionId') AND c.kind='agent.run' AND c.status IN ('accepted','running'))
+    )").map_err(error)?;
+    let ids = query.query_map([], |row| row.get::<_, String>(0)).map_err(error)?
+        .collect::<Result<Vec<_>, _>>().map_err(error)?;
+    ids.iter().map(|id| {
+        let mut item = get_on(db, id)?;
+        // A newer queued turn or review may hide an older live reservation.
+        // Preserve approval suspension metadata for the logical slot check.
+        item.stage = Some("running".into());
+        Ok(item)
+    }).collect()
+}
+
+pub(super) fn capacity_on(db: &rusqlite::Connection, item: &Item, config: &Settings) -> Result<(), String> {
+    capacity(item, &execution_occupants_on(db)?, config)
+}
+
 fn occupied(items: &[Item], except: Option<&str>) -> usize {
     items
         .iter()
@@ -299,32 +326,11 @@ fn occupied(items: &[Item], except: Option<&str>) -> usize {
         })
         .count()
 }
-pub(super) fn directory_conflict(item: &Item, items: &[Item]) -> Option<String> {
-    let paths = |entry: &Item| -> Vec<std::path::PathBuf> {
-        if let Some(work) = &entry.management.workspace {
-            std::iter::once(work).chain(work.additional.iter()).map(|work| std::path::PathBuf::from(&work.path)).collect()
-        } else { workspace::requested_path(&entry.draft.workspace_path).ok().into_iter().collect() }
-    };
-    let requested = paths(item);
-    items.iter().any(|other| other.id != item.id && other.stage.as_deref() == Some("running")
-        && requested.iter().any(|path| paths(other).iter().any(|active| workspace::overlaps(path, active))))
-        .then(|| "工作目录或执行项目与其他运行任务重叠，等待该任务结束后继续".into())
-}
-
 fn capacity(item: &Item, items: &[Item], config: &Settings) -> Result<(), String> {
-    if let Some(reason) = directory_conflict(item, items) { return Err(reason); }
+    // Projects and directories follow the user's selection. Admission only
+    // limits the execution computer's total number of active tasks.
     if occupied(items, Some(&item.id)) >= config.concurrency as usize {
         return Err("执行槽位已满，等待当前任务结束后继续".into());
-    }
-    if !item.draft.workspace_id.is_empty()
-        && items.iter().any(|other| {
-            other.id != item.id
-                && super::projects::ids(&item.draft).iter().any(|id| super::projects::ids(&other.draft).contains(id))
-                && other.stage.as_deref() == Some("running")
-                && (other.execution_waiting.is_none() || !other.management.waiting_suspended)
-        })
-    {
-        return Err("同一项目已有写入任务，等待它结束后继续".into());
     }
     Ok(())
 }
@@ -339,6 +345,7 @@ pub(super) fn automatic_dispatch_allowed_on(
 ) -> Result<bool, String> {
     let config = settings_on(db)?;
     let items = all_on(db)?;
+    let occupants = execution_occupants_on(db)?;
     Ok(config.enabled
         && item.management.archived_at.is_none()
         && item.management.error.is_none()
@@ -348,7 +355,7 @@ pub(super) fn automatic_dispatch_allowed_on(
             .as_ref()
             .is_some_and(|policy| policy.enabled && item.management.attempt < policy.max_attempts)
         && wait_reason(item, &items, &config).is_none()
-        && capacity(item, &items, &config).is_ok())
+        && capacity(item, &occupants, &config).is_ok())
 }
 
 pub(super) fn start_wait_reason(
@@ -364,7 +371,7 @@ pub(super) fn start_wait_reason(
         }
         if !items
             .iter()
-            .any(|other| other.id == *id && other.stage.as_deref() == Some("done"))
+            .any(|other| other.id == *id && (other.stage.as_deref() == Some("done") || (item.source.id.starts_with("lumo:") && other.execution_status.as_deref() == Some("completed"))))
         {
             return Some("等待前置任务验收".into());
         }
@@ -476,6 +483,53 @@ pub(super) fn rule_mentions(store: &HostStore, snapshot: &Value) -> Result<Vec<S
     Ok(ids)
 }
 
+pub(super) fn start_preflight_on(
+    db: &rusqlite::Connection,
+    id: &str,
+    revision: u64,
+    draft: &Draft,
+    automatic: bool,
+) -> Result<Option<Item>, String> {
+    let config = settings_on(db)?;
+    let items = all_on(db)?;
+    let item = items
+        .iter()
+        .find(|item| item.id == id)
+        .ok_or("任务不存在")?;
+    if item.revision != revision || item.management.archived_at.is_some() {
+        return Err("任务已更新或归档，请重新查看".into());
+    }
+    if item.stage.as_deref() == Some("running") {
+        return Ok(Some(item.clone()));
+    }
+    let mut candidate = item.clone();
+    candidate.draft = draft.clone();
+    if let Err(reason) = capacity_on(db, &candidate, &config) {
+        return if automatic {
+            Ok(Some(item.clone()))
+        } else {
+            Err(reason)
+        };
+    }
+    validate(draft)?;
+    validate_dependencies(db, id, draft.automation.as_ref())?;
+    if let Some(reason) = start_wait_reason(&candidate, &items, &config, automatic) {
+        return if automatic {
+            Ok(Some(item.clone()))
+        } else {
+            Err(reason)
+        };
+    }
+    if automatic
+        && (!config.enabled
+            || !draft.automation.as_ref().is_some_and(|p| p.enabled)
+            || item.management.error.is_some())
+    {
+        return Ok(Some(item.clone()));
+    }
+    Ok::<_, String>(None)
+}
+
 pub async fn start_item(
     app: &AppHandle,
     id: String,
@@ -492,45 +546,7 @@ pub async fn start_item(
     let checking_id = id.clone();
     let checking_draft = draft.clone();
     let unchanged = tauri::async_runtime::spawn_blocking(move || {
-        let (store, id, draft) = (checking_store, checking_id, checking_draft);
-        let config = settings(&store)?;
-        let items = all(&store)?;
-        let item = items
-            .iter()
-            .find(|item| item.id == id)
-            .ok_or("任务不存在")?;
-        if item.revision != revision || item.management.archived_at.is_some() {
-            return Err("任务已更新或归档，请重新查看".into());
-        }
-        if item.stage.as_deref() == Some("running") {
-            return Ok(Some(item.clone()));
-        }
-        let mut candidate = item.clone();
-        candidate.draft = draft.clone();
-        if let Err(reason) = capacity(&candidate, &items, &config) {
-            return if automatic {
-                Ok(Some(item.clone()))
-            } else {
-                Err(reason)
-            };
-        }
-        validate(&draft)?;
-        validate_dependencies(&store.connection()?, &id, draft.automation.as_ref())?;
-        if let Some(reason) = start_wait_reason(&candidate, &items, &config, automatic) {
-            return if automatic {
-                Ok(Some(item.clone()))
-            } else {
-                Err(reason)
-            };
-        }
-        if automatic
-            && (!config.enabled
-                || !draft.automation.as_ref().is_some_and(|p| p.enabled)
-                || item.management.error.is_some())
-        {
-            return Ok(Some(item.clone()));
-        }
-        Ok::<_, String>(None)
+        start_preflight_on(&checking_store.connection()?, &checking_id, revision, &checking_draft, automatic)
     })
     .await
     .map_err(error)??;
@@ -555,8 +571,9 @@ pub async fn start_item(
                 return Ok((item, vec![]));
             }
             let fresh = all_on(&tx)?;
+            let occupants = execution_occupants_on(&tx)?;
             if wait_reason(&item, &fresh, &latest).is_some()
-                || capacity(&item, &fresh, &latest).is_err()
+                || capacity(&item, &occupants, &latest).is_err()
             {
                 return Ok((item, vec![]));
             }
@@ -626,6 +643,13 @@ pub(super) async fn cleanup_before_delete(
 
 /// Queue claims share SQLite's write transaction, including renderer-originated turns.
 pub(crate) fn can_claim_on(db: &rusqlite::Connection, session: &str) -> Result<bool, String> {
+    Ok(claim_wait_reason_on(db, session)?.is_none())
+}
+
+fn claim_wait_reason_on(
+    db: &rusqlite::Connection,
+    session: &str,
+) -> Result<Option<String>, String> {
     let exists: bool = db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_inbox')",
@@ -634,47 +658,24 @@ pub(crate) fn can_claim_on(db: &rusqlite::Connection, session: &str) -> Result<b
         )
         .map_err(error)?;
     if !exists {
-        return Ok(true);
+        return Ok(None);
     }
     let owner: Option<String> = db.query_row("SELECT id FROM task_inbox WHERE json_extract(document,'$.sessionId')=?1 AND state!='dismissed' LIMIT 1", [session], |r| r.get(0)).optional().map_err(error)?;
-    if owner.is_none() {
-        return Ok(true);
-    }
-    // Pending proposals cannot occupy a running slot; avoid projecting the
-    // entire inbox while a queue claim holds SQLite's single writer.
-    let mut query = db.prepare("SELECT id FROM task_inbox WHERE state='started'").map_err(error)?;
-    let ids = query.query_map([], |row| row.get::<_, String>(0)).map_err(error)?
-        .collect::<Result<Vec<_>, _>>().map_err(error)?;
-    let items = ids.iter().map(|id| get_on(db, id)).collect::<Result<Vec<_>, _>>()?;
-    let Some(item) = items
-        .iter()
-        .find(|item| item.session_id.as_deref() == Some(session))
-    else {
-        return Ok(true);
+    let Some(owner) = owner else {
+        return Ok(None);
     };
-    if directory_conflict(item, &items).is_some() { return Ok(false); }
-    if item.management.archived_at.is_some()
-        || item
-            .management
-            .workspace
-            .as_ref()
-            .is_some_and(|w| w.status != "ready")
-    {
-        return Ok(false);
+    let item = get_on(db, &owner)?;
+    if item.state != "started" { return Ok(None); }
+    if item.control_pending.is_some() {
+        return Ok(Some("任务正在停止，请等待停止回执后继续".into()));
     }
-    let mut active = Vec::new();
-    for other in &items {
-        if other.id == item.id
-            || (other.execution_waiting.is_some() && other.management.waiting_suspended)
-        {
-            continue;
-        }
-        let running: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM host_queue_jobs j JOIN host_queue q USING(message_id) WHERE q.session_id=?1 AND j.state='running') OR EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND kind='agent.run' AND status IN ('accepted','running'))", [other.session_id.as_deref()], |r| r.get(0)).map_err(error)?;
-        if running {
-            active.push(other.clone());
-        }
+    if item.management.archived_at.is_some() {
+        return Ok(Some("请先恢复归档任务".into()));
     }
-    Ok(capacity(item, &active, &settings_on(db)?).is_ok())
+    if item.management.workspace.as_ref().is_some_and(|w| w.status != "ready") {
+        return Ok(Some("任务工作区尚未就绪，请在任务中心恢复现场后继续".into()));
+    }
+    Ok(capacity(&item, &execution_occupants_on(db)?, &settings_on(db)?).err())
 }
 pub(crate) fn bind_preparation(
     store: &HostStore,
@@ -762,12 +763,12 @@ pub(crate) fn guard_request(
     if item.management.archived_at.is_some() {
         return Err("请先恢复归档任务".into());
     }
+    if let Some(reason) = claim_wait_reason_on(&db, &request.session_id)? {
+        return Err(reason);
+    }
     let Some(workspace) = &item.management.workspace else {
         return Ok(());
     };
-    if item.control_pending.is_some() || !can_claim_on(&store.connection()?, &request.session_id)? {
-        return Err("任务正在停止或没有可用执行槽位，请稍后从任务中心继续".into());
-    }
     let mut relocated = false;
     if !std::path::Path::new(&request.cwd).exists()
         && std::path::Path::new(&workspace.path).is_dir()
@@ -838,12 +839,12 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
     let hub = app.state::<crate::Hub>();
     let store = hub.host.clone();
     let checking_request = request.clone();
-    let (prior, items, config) = tauri::async_runtime::spawn_blocking(move || {
+    let (prior, items, occupants, config) = tauri::async_runtime::spawn_blocking(move || {
         let db = store.connection()?;
         if let Some(prior) = board::command_replay(&db, &checking_request)? {
-            return Ok((Some(prior), vec![], Settings::default()));
+            return Ok((Some(prior), vec![], vec![], Settings::default()));
         }
-        Ok::<_, String>((None, all_on(&db)?, settings_on(&db)?))
+        Ok::<_, String>((None, all_on(&db)?, execution_occupants_on(&db)?, settings_on(&db)?))
     })
     .await
     .map_err(error)??;
@@ -855,7 +856,7 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
         .find(|i| i.id == request.id)
         .ok_or("任务不存在")?;
     let automatic = request.command_id.starts_with("task-continue-");
-    if let Err(reason) = capacity(item, &items, &config) {
+    if let Err(reason) = capacity(item, &occupants, &config) {
         return if automatic { Ok(item.clone()) } else { Err(reason) };
     }
     if let Some(reason) = start_wait_reason(item, &items, &config, automatic) {
@@ -949,6 +950,9 @@ pub(super) fn manage_on(
     file: &std::path::Path,
     request: &board::Action,
 ) -> Result<Item, String> {
+    if ["request-cleanup", "cancel-cleanup"].contains(&request.action.as_str()) {
+        return super::workspace_tools::request_on(store, request);
+    }
     if ["release", "restore-workspace"].contains(&request.action.as_str()) {
         return super::cleanup::apply(store, file, request);
     }
@@ -1105,12 +1109,14 @@ pub(super) fn recover_answers(store: &HostStore) -> Result<(), String> {
 }
 
 async fn tick(app: &AppHandle) -> Result<(), String> {
+    super::concierge::runtime::tick(app).await?;
+    super::workspace_tools::drain(app).await?;
     let hub = app.state::<crate::Hub>();
     let store = hub.host.clone();
     let db_store = store.clone();
-    let (items, config) = tauri::async_runtime::spawn_blocking(move || {
+    let (items, config, occupants) = tauri::async_runtime::spawn_blocking(move || {
         let db = db_store.connection()?;
-        Ok::<_, String>((all_on(&db)?, settings_on(&db)?))
+        Ok::<_, String>((all_on(&db)?, settings_on(&db)?, execution_occupants_on(&db)?))
     })
     .await
     .map_err(error)??;
@@ -1278,7 +1284,7 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
                     )
                     .await?;
                     changed(app);
-                } else if capacity(item, &items, &config).is_ok() {
+                } else if capacity(item, &occupants, &config).is_ok() {
                     let request = board::Action {
                         id: item.id.clone(),
                         revision: item.revision,
@@ -1307,7 +1313,7 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
             && !board::missing(item)
             && wait_reason(item, &items, &config).is_none()
         {
-            if capacity(item, &items, &config).is_err() {
+            if capacity(item, &occupants, &config).is_err() {
                 continue;
             }
             if let Err(reason) = start_item(
@@ -1585,7 +1591,8 @@ async fn resume_answers(app: &AppHandle) -> Result<(), String> {
             let tx = write_transaction(&db)?;
             let fresh = all_on(&tx)?;
             let Some(current) = fresh.iter().find(|candidate| candidate.id == id) else { return Ok(None); };
-            if current.run_id.as_deref() != Some(run.as_str()) || capacity(current, &fresh, &settings_on(&tx)?).is_err() {
+            let occupants = execution_occupants_on(&tx)?;
+            if current.run_id.as_deref() != Some(run.as_str()) || capacity(current, &occupants, &settings_on(&tx)?).is_err() {
                 return Ok(None);
             }
             let row: Option<(String,String)> = tx.query_row("SELECT request_id,document FROM task_automation_answers WHERE run_id=?1 AND state='pending' ORDER BY rowid LIMIT 1", [&run], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(error)?;

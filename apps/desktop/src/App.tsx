@@ -1,4 +1,6 @@
+import { ProjectEditor } from "./components/ProjectEditor";
 import { VoiceHost } from "./components/VoiceInput";
+import { openLumo } from "./lib/lumo";
 import { useComputerTaskPage } from "./lib/computer-tasks";
 import { WorkspaceCode } from "./components/WorkspaceCode";
 import { createNavigationSelector } from "./lib/navigation-sessions";
@@ -26,6 +28,7 @@ import {
   Settings,
   SlidersHorizontal,
   SquarePen,
+  Sparkles,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -539,6 +542,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       style={{ "--reserved-navigation-width": `${navigationWidth}px` } as React.CSSProperties}
       className={`app-shell ${nativeMac ? "native-mac" : ""}${toolsExpanded ? " tools-expanded" : ""}`}
     >
+      <ProjectEditor />
       <div className="app-primary">
         <header className="desktop-titlebar" data-tauri-drag-region>
           <div
@@ -788,6 +792,19 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   </UiButton>
                 </div>
                 <div className="sidebar-actions">
+                  <UiButton
+                    className={
+                      !remoteTarget &&
+                      s.sessions.find((item) => item.id === s.activeSession)?.kind === "lumo"
+                        ? "lumo-entry active"
+                        : "lumo-entry"
+                    }
+                    aria-label="Lumo 统一管家"
+                    onClick={openLumo}
+                  >
+                    <Sparkles size={16} />
+                    <span>Lumo</span>
+                  </UiButton>
                   <UiButton onClick={() => newComputerSession()}>
                     <SquarePen size={16} />
                     <span>新聊天</span>

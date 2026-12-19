@@ -803,6 +803,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
     let runtime = app.state::<Arc<Runtime>>().inner().clone();
     let store = app.state::<crate::Hub>().host.clone();
     let mut files_at = tokio::time::Instant::now();
+    let mut published_files = None;
     loop {
         let wake = runtime.changed.notified();
         let db = store.clone();
@@ -822,7 +823,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
                 .await
                 .map_err(database)??;
             if next.is_some() || files_at.elapsed() >= std::time::Duration::from_secs(4) {
-                capture_files(app, &store, &value).await;
+                capture_files(app, &store, &value, &mut published_files).await;
                 files_at = tokio::time::Instant::now();
             }
             if let Some(result) = next {
@@ -915,7 +916,12 @@ pub(crate) fn file_delta(before: &Value, after: &Value) -> Vec<Value> {
     files
 }
 
-async fn capture_files(app: &AppHandle, store: &HostStore, value: &Workflow) {
+async fn capture_files(
+    app: &AppHandle,
+    store: &HostStore,
+    value: &Workflow,
+    published: &mut Option<Value>,
+) {
     let Some(before) = value.baseline.as_ref() else {
         return;
     };
@@ -924,6 +930,9 @@ async fn capture_files(app: &AppHandle, store: &HostStore, value: &Workflow) {
     };
     let files = file_delta(before, &after);
     let data = json!({"runId":value.run_id,"files":files});
+    if published.as_ref() == Some(&data) {
+        return;
+    }
     let db = store.clone();
     let id = value.spec.execution.id.clone();
     let session = value.spec.request.session_id.clone();
@@ -940,6 +949,7 @@ async fn capture_files(app: &AppHandle, store: &HostStore, value: &Workflow) {
     })
     .await
     {
+        *published = Some(record.data.clone());
         publish(app, vec![record]);
     }
 }

@@ -24,14 +24,9 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const endpoint = "http://127.0.0.1:" + server.address().port;
-const directories = [
-  "agentplay",
-  "deploy",
-  "figma",
-  "knowledge-studio",
-  "office",
-  "requirements",
-].map((p) => resolve("plugins", p));
+const directories = ["agentplay", "deploy", "figma", "knowledge-studio", "requirements"].map((p) =>
+  resolve("plugins", p),
+);
 await writeFile(
   output + "/index.html",
   '<meta charset="utf-8"><style>html,body,#root{margin:0;height:100%}</style><div id="root"></div><script src="test.js"></script>',

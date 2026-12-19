@@ -49,3 +49,23 @@ it("rejects cycles and preserves non-cloneable input failures", () => {
   expect(() => roundtrip(value)).toThrow("循环引用");
   expect(() => roundtrip({ callback: () => {} })).toThrow();
 });
+
+it("groups flat blocks while accounting for their text in the batch limit", () => {
+  const block = { id: "tool", text: "输出".repeat(8192), status: "done", detail: null };
+  const parts = [...snapshotParts([block])];
+  expect(parts).toHaveLength(2);
+  expect(parts[1].estimatedBytes).toBeGreaterThanOrEqual(block.text.length * 2);
+  expect(roundtrip([block])).toEqual([block]);
+  expect([...snapshotParts({ ...block, text: "x".repeat(128 * 1024) })].length).toBeGreaterThan(1);
+});
+
+it("does not invoke accessors twice when checking whether a record can be grouped", () => {
+  let reads = 0;
+  const record = {
+    get value() {
+      return ++reads;
+    },
+  };
+  expect(roundtrip(record)).toEqual({ value: 1 });
+  expect(reads).toBe(1);
+});

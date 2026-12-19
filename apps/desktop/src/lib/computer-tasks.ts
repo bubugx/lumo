@@ -108,7 +108,15 @@ function sourceTaskArgs(deviceId: string, method: string, args: Record<string, u
     const before = computerReference(request.beforeId);
     if (request.beforeId && (!before || before.deviceId !== deviceId))
       throw Error("不能通过排序把任务移动到另一台电脑。请在目标电脑范围内排序。");
-    result.request = { ...request, id: sourceObjectId(request.id, deviceId), beforeId: before?.id };
+    result.request = {
+      ...request,
+      id: sourceObjectId(request.id, deviceId),
+      beforeId: before?.id,
+      note:
+        request.action === "link-session" && request.note
+          ? sourceObjectId(request.note, deviceId)
+          : request.note,
+    };
   }
   return { method, args: result };
 }
@@ -250,7 +258,14 @@ export const routedTaskInbox: TaskInboxClient = {
   get: (id) => computerTaskClientFor(id).get(id),
   resource: (item, resource, remove) =>
     computerTaskClientFor(item).resource(item, resource, remove),
-  action: (item, action) => computerTaskClientFor(item).action(item, action),
+  action: (item, action) => {
+    if (
+      action.action === "link-session" &&
+      computerReference(item.id)?.deviceId !== computerReference(action.note)?.deviceId
+    )
+      return Promise.reject(Error("请选择任务所在电脑上的会话。"));
+    return computerTaskClientFor(item).action(item, action);
+  },
   move: (item, stage, beforeId, note) => {
     // A mixed board may place another computer's card next to this card. Stage
     // changes stay on the owner; cross-computer ordering has no source meaning.

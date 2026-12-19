@@ -15,7 +15,6 @@ for (const [packageName, pluginId, pluginName] of [
   ["@lumo-app/figma", "lumo.figma", "设计稿"],
   ["@lumo-app/requirements", "lumo.requirements", "需求空间"],
   ["@lumo-app/deploy", "lumo.deploy", "部署空间"],
-  ["@lumo-app/office", "lumo.office", "协作办公室"],
   ["@lumo-app/team-console", "lumo.team-console", "团队执行台"],
   ["@lumo-app/skydive", "lumo.skydive", "Skydive 电脑操作"],
 ])

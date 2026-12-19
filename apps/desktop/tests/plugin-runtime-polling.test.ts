@@ -6,7 +6,7 @@ import { PluginRuntimes } from "../src/components/PluginRuntimes";
 import type { Plugin } from "../src/lib/types";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), listen: vi.fn(), getState: vi.fn() }));
-vi.mock("../src/lib/bridge", () => ({ call: mocks.call, desktop: true }));
+vi.mock("../src/lib/bridge", () => ({ call: mocks.call, desktop: true, errorText: String }));
 vi.mock("../src/lib/store", () => ({
   useHub: { subscribe: () => () => {}, getState: mocks.getState },
 }));
@@ -30,7 +30,7 @@ test("queued events wake the plugin, drain jobs, and reopen failed runtimes", as
       version: "1.0.0",
       apiVersion: 1,
       permissions: ["agent.tools"],
-      contributes: { agentTools: [{ method: "plugin.command", name: "read" }] },
+      contributes: { tools: [{ method: "plugin.command", name: "read" }] },
     },
   };
   const job = {
@@ -42,7 +42,12 @@ test("queued events wake the plugin, drain jobs, and reopen failed runtimes", as
   const nextJob = { ...job, commandId: "next", claim: "next-claim" };
   const queued = [job];
   mocks.listen.mockResolvedValue(() => {});
-  mocks.getState.mockReturnValue({ plugins: [plugin], save: async () => {} });
+  mocks.getState.mockReturnValue({
+    plugins: [plugin],
+    sessions: [{ id: "session", workspaceId: "origin-project" }, { id: "foreground" }],
+    activeSession: "foreground",
+    save: async () => {},
+  });
   mocks.call.mockImplementation(async (command, args) => {
     if (command === "plugin_tool_pending") return queued.length ? [plugin.id] : [];
     if (command === "plugin_tool_runtime" && args.action === "claim") {

@@ -6,7 +6,7 @@ import { lazyView } from "./lazy-view";
 
 const PluginHost = lazyView(() => import("./PluginHost").then((m) => ({ default: m.PluginHost })));
 const hasTools = (plugin: Plugin) =>
-  !!plugin.manifest.contributes?.agentTools?.some((t) => t.method === "plugin.command");
+  !!plugin.manifest.contributes?.tools?.some((t) => t.method === "plugin.command");
 
 /** Wake tool runtimes on durable queue changes and keep started processes warm. */
 export const PluginRuntimes = memo(function PluginRuntimes({ plugins }: { plugins: Plugin[] }) {

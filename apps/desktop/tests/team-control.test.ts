@@ -70,6 +70,50 @@ it("shares one snapshot write between explicit saves requested in the same event
   expect(write).toHaveBeenCalledTimes(1);
 });
 
+it("only joins an in-flight save of the same state, never a completed or superseded save", async () => {
+  const original = { cursor: 1 };
+  let state = original;
+  const writes: (() => void)[] = [];
+  const flush = createSaveCoordinator(
+    () => new Promise<void>((resolve) => writes.push(resolve)),
+    () => state,
+  );
+  const first = flush();
+  await Promise.resolve();
+  const duplicate = flush();
+  state = { cursor: 2 };
+  const changed = flush();
+  state = original;
+  let revertedSaved = false;
+  const reverted = flush().then(() => {
+    revertedSaved = true;
+  });
+  writes.shift()!();
+  await Promise.all([first, duplicate]);
+  expect(revertedSaved).toBe(false);
+  await vi.waitFor(() => expect(writes).toHaveLength(1));
+  writes.shift()!();
+  await Promise.all([changed, reverted]);
+  const later = flush();
+  await Promise.resolve();
+  expect(writes).toHaveLength(1);
+  writes.shift()!();
+  await later;
+});
+
+it("propagates a shared failure and lets the same snapshot be retried", async () => {
+  const state = {};
+  const write = vi.fn(async () => {}).mockRejectedValueOnce(Error("write failed"));
+  const flush = createSaveCoordinator(write, () => state);
+  const first = flush();
+  await Promise.resolve();
+  const retry = flush();
+  await Promise.all([first, retry].map((result) => expect(result).rejects.toThrow("write failed")));
+  expect(write).toHaveBeenCalledTimes(1);
+  await flush();
+  expect(write).toHaveBeenCalledTimes(2);
+});
+
 it("batches replayable output without postponing edits or explicit saves", async () => {
   vi.useFakeTimers();
   try {

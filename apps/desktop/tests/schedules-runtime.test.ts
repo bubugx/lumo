@@ -10,6 +10,7 @@ const fixture = vi.hoisted(() => ({
   sequence: 0,
   receipt: null as any,
   executionViews: [] as any[],
+  list: vi.fn(),
   seal: null as any,
   sync: undefined as (() => void) | undefined,
 }));
@@ -23,7 +24,7 @@ vi.mock("../src/lib/bridge", () => ({
   desktop: true,
   call: async (command: string) =>
     command === "host_execution_list"
-      ? fixture.executionViews
+      ? fixture.list()
       : command === "host_schedule_seal_unaccepted"
         ? fixture.seal
         : fixture.receipt,
@@ -88,6 +89,7 @@ beforeEach(() => {
   fixture.seal = null;
   fixture.sync = undefined;
   fixture.executionViews = [];
+  fixture.list.mockReset().mockImplementation(() => fixture.executionViews);
   fixture.state = {
     schedules: [plan()],
     sessions: [],
@@ -864,4 +866,32 @@ describe("automatic schedule exclusion lifecycle", () => {
     expect(task()).toEqual(original);
     expect(fixture.state.save).not.toHaveBeenCalled();
   });
+});
+
+it("shares one host list per recovery pass, matches each session and refreshes on the next pass", async () => {
+  fixture.state.sessions = ["a", "b"].map((id) => ({
+    id,
+    status: "idle",
+    messages: [],
+    execution: { id, status: "paused" },
+  }));
+  task().runs = ["a", "b"].map((id) => ({
+    id,
+    sessionId: id,
+    started: 1,
+    status: "idle" as const,
+    dispatchState: "unknown" as const,
+  }));
+  fixture.executionViews = [
+    { id: "a", sessionId: "a", lifecycle: "complete" },
+    { id: "b", sessionId: "a", lifecycle: "complete" },
+  ];
+  await reconcileScheduledRuns();
+  expect(fixture.list).toHaveBeenCalledTimes(1);
+  expect(task().runs[0].status).toBe("completed");
+  expect(task().runs[1].dispatchState).toBe("unknown");
+  fixture.executionViews = [{ id: "b", sessionId: "b", lifecycle: "error" }];
+  await reconcileScheduledRuns();
+  expect(fixture.list).toHaveBeenCalledTimes(2);
+  expect(task().runs[1].status).toBe("error");
 });

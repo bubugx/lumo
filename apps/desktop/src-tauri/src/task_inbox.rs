@@ -1,10 +1,12 @@
 //! Proposals are durable before a conversation exists. Acceptance publishes the
 //! conversation and native queue job in the same transaction.
 pub(crate) mod automation;
+pub(crate) mod admission;
 mod board;
 mod cleanup;
 pub(crate) mod connections;
 mod dispatch;
+pub(crate) mod concierge;
 mod projects;
 pub(crate) mod relocation;
 mod roles;
@@ -12,6 +14,7 @@ pub(crate) mod summary;
 #[cfg(test)]
 mod tests;
 mod workspace;
+pub(crate) mod workspace_tools;
 use crate::host_store::{self, HostStore};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -182,14 +185,19 @@ pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
       CREATE INDEX IF NOT EXISTS task_inbox_session ON task_inbox(json_extract(document,'$.sessionId'));").map_err(error)
       .and_then(|_| board::schema(store))
       .and_then(|_| automation::schema(store))
+      .and_then(|_| admission::schema(&store.connection()?))
+      .and_then(|_| concierge::runtime::schema(&store.connection()?))
 }
 fn validate(draft: &Draft) -> Result<(), String> {
     workspace::validate_path(&draft.workspace_path)?;
-    if draft.workspace_ids.len() > 12 || draft.workspace_mode.as_ref().is_some_and(|mode| !["project", "worktree"].contains(&mode.as_str())) {
+    if draft.workspace_ids.len() > 12 || draft.workspace_mode.as_ref().is_some_and(|mode| !["project", "worktree", "custom"].contains(&mode.as_str())) {
         return Err("最多选择 12 个执行项目，请核对执行位置设置".into());
     }
+    if draft.workspace_mode.as_deref() == Some("custom") && draft.workspace_path.trim().is_empty() {
+        return Err("自定义工作目录请先选择文件夹或填写执行电脑上的绝对路径".into());
+    }
     if !draft.workspace_ids.is_empty() && (draft.workspace_id.is_empty() || draft.workspace_ids[0] != draft.workspace_id) {
-        return Err("请先选择主项目".into());
+        return Err("执行项目列表已更新，请重新选择项目".into());
     }
     for id in &draft.workspace_ids { host_store::valid_id(id)?; }
     if let Some(policy) = &draft.automation { automation::validate_policy(policy)?; }
@@ -531,8 +539,14 @@ pub(crate) async fn propose_from_run(
         .get(run_id)
         .cloned()
         .ok_or("任务已经结束")?;
-    let source_session = run.request.session_id.clone();
-    let run_id = run_id.to_owned();
+    let context=crate::tool_gateway::Context{app:app.clone(),caller:format!("agent:{}",run.request.agent.id),lineage:crate::tool_gateway::Lineage{session_id:run.request.session_id.clone(),run_id:Some(run_id.into()),..Default::default()}};
+    propose_from_context(&context,args).await
+}
+pub(crate) async fn propose_from_context(context:&crate::tool_gateway::Context,args:&Value)->Result<Value,String> {
+    let app=&context.app;
+    let source_session=context.lineage.session_id.clone();
+    let plugin_source=context.caller.starts_with("plugin:");
+    let run_id=context.lineage.run_id.clone().unwrap_or_else(||format!("{}:{}",context.caller,context.lineage.session_id));
     let args = args.clone();
     let next = app.clone();
     let item = tauri::async_runtime::spawn_blocking(move || {
@@ -580,7 +594,7 @@ pub(crate) async fn propose_from_run(
             clarification_note: None,
         };
         let source = Source {
-            kind: if schedule.is_some() {
+            kind: if plugin_source { "plugin" } else if schedule.is_some() {
                 "schedule"
             } else {
                 "agent"
@@ -718,7 +732,7 @@ pub async fn task_inbox_start(
 
 #[tauri::command]
 pub async fn task_inbox_action(app: AppHandle, request: board::Action) -> Result<Item, String> {
-    if ["archive", "unarchive", "release", "restore-workspace", "enable-auto", "pause-auto", "queue"].contains(&request.action.as_str()) {
+    if ["archive", "unarchive", "release", "restore-workspace", "enable-auto", "pause-auto", "queue", "request-cleanup", "cancel-cleanup"].contains(&request.action.as_str()) {
         return automation::manage(&app, request).await;
     }
     if request.action == "rework" {

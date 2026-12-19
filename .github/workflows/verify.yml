@@ -15,6 +15,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      native: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/plan-native-verification.mjs
+
   workspace:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -33,6 +54,8 @@ jobs:
       - run: pnpm test
 
   native:
+    needs: changes
+    if: needs.changes.outputs.native == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -77,7 +100,7 @@ jobs:
 
   verified:
     name: Verified
-    needs: [workspace, native]
+    needs: [changes, workspace, native]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -85,4 +108,15 @@ jobs:
         env:
           WORKSPACE: ${{ needs.workspace.result }}
           NATIVE: ${{ needs.native.result }}
-        run: test "$WORKSPACE" = success && test "$NATIVE" = success
+          CHANGES: ${{ needs.changes.result }}
+          NATIVE_REQUIRED: ${{ needs.changes.outputs.native }}
+        run: |
+          set -euo pipefail
+          test "$CHANGES" = success
+          test "$WORKSPACE" = success
+          if [[ "$NATIVE_REQUIRED" == true ]]; then
+            test "$NATIVE" = success
+          else
+            test "$NATIVE_REQUIRED" = false
+            test "$NATIVE" = skipped
+          fi

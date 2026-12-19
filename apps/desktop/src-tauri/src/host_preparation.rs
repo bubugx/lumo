@@ -215,7 +215,12 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
             .and_then(|_|session["roleContext"]["fromMessage"].as_u64())
             .and_then(|from|usize::try_from(from).ok()).map(|from|from.min(user))
     } else {None};
-    let context_messages=&messages[role_context_from.unwrap_or(0)..];
+    let lumo = crate::task_inbox::concierge::is_lumo_turn(session);
+    if lumo && role.is_some() {
+        return Err("本条消息请选择 @lumo 或指定角色，避免执行身份冲突".into());
+    }
+    let context_from = if lumo { user.saturating_sub(8) } else { role_context_from.unwrap_or(0) };
+    let context_messages=&messages[context_from..];
     let selection = role.unwrap_or(session);
     let agent_id = role.map_or(input.agent_id.as_str(), |r| string(r, "agentId"));
     let profile_id = role.map_or(input.profile_id.as_str(), |r| string(r, "profileId"));
@@ -230,10 +235,24 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     let workspace = array(config, "workspaces")
         .iter()
         .find(|w| w["id"] == session["workspaceId"]);
-    let workspaces: Vec<_> = array(config, "workspaces").iter().filter(|project|
+    let selected_workspaces: Vec<_> = array(config, "workspaces").iter().filter(|project|
         project["id"] == session["workspaceId"] || array(session, "workspaceIds").contains(&project["id"])
     ).collect();
-    let additional_directories: Vec<String> = array(session, "projectDirectories").iter()
+    let directories: Vec<Value> = if session.get("projectDirectories").is_some() {
+        array(session, "projectDirectories").to_vec()
+    } else {
+        selected_workspaces.iter().filter(|project| project["roots"].is_array()).flat_map(|project| crate::projects::roots(project)).collect()
+    };
+    let mut resource_roots = if session["inboxId"].is_string() && session["projectResourceDirectories"].is_array() {
+        array(session, "projectResourceDirectories").to_vec()
+    } else {
+        selected_workspaces.iter().flat_map(|project| crate::projects::roots(project)).collect()
+    };
+    for project in &selected_workspaces {
+        if let Some(home) = project["homePath"].as_str() { resource_roots.push(json!({"path":home})); }
+    }
+    let workspaces: Vec<&Value> = resource_roots.iter().collect();
+    let additional_directories: Vec<String> = directories.iter()
         .filter_map(|project| project["path"].as_str())
         .filter(|path| *path != input.cwd)
         .map(String::from).collect();
@@ -323,7 +342,9 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
             )
         ));
     }
-    let resume_id = if input.retry {
+    // Each Lumo turn has a bounded context; the full transcript stays in the host.
+    if lumo { key.push_str("/lumo"); }
+    let resume_id = if input.retry || lumo {
         None
     } else {
         optional(&session["nativeIds"], &key)
@@ -341,16 +362,18 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         .collect::<Vec<_>>()
         .join("、");
     let mut instructions = vec![
-        role.map(|role| format!("## 角色与职责\n你的身份：{}\n{}", string(role, "name"), string(role, "identity")))
-            .unwrap_or_else(|| "## 角色与职责\n你是 Lumo 工作台的编程助手。按用户要求完成当前任务。有实际改动时说明改动和验证结果。".into()),
+        if lumo { crate::task_inbox::concierge::INSTRUCTIONS.to_owned() } else { role.map(|role| format!("## 角色与职责\n你的身份：{}\n{}", string(role, "name"), string(role, "identity")))
+            .unwrap_or_else(|| "## 角色与职责\n你是 Lumo 工作台的编程助手。按用户要求完成当前任务。有实际改动时说明改动和验证结果。".into())
+        },
         crate::resource_policy::defaults().to_owned(),
     ];
+    if lumo { instructions.push(crate::task_inbox::concierge::preference_instructions(config)?); }
     instructions.extend(selected.instructions);
-    if !array(session, "projectDirectories").is_empty() {
-        let projects = array(session, "projectDirectories").iter().map(|project|
+    if !directories.is_empty() {
+        let projects = directories.iter().map(|project|
             format!("- {}：{}", string(project, "name"), json!(string(project, "path")))
         ).collect::<Vec<_>>().join("\n");
-        instructions.push(format!("## 当前任务的执行项目\n{projects}\n请在以上实际目录中完成本任务涉及的修改。主项目是当前工作目录，其余项目使用上述绝对路径；保持各项目已有文件与未提交修改。"));
+        instructions.push(format!("## 当前任务的工作目录\n{projects}\n以上目录均为本任务的工作目录，地位相同。按任务需要在各目录中分析、修改和运行命令；保持各目录已有文件与未提交修改。"));
     }
     let catalog_position = instructions.len();
     if let Some(guide) = crate::tool_catalog::lumo::reference_instructions(&mentions) {
@@ -413,7 +436,7 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         .chain(blocks.filter(|block| block["textReference"].is_object()).map(|block| string(block, "text")))
         .collect::<Vec<_>>().join("\n");
     let mut prompt = user_text.clone();
-    let prior_messages = &messages[role_context_from.unwrap_or(0)..user];
+    let prior_messages = &messages[context_from..user];
     // The transcript window must never truncate the current long request.
     // Bound prior visible text separately; tool payloads are evidence, not prompt.
     if command_expanded {
@@ -441,7 +464,7 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     let mut assistant = json!({
         "id": input.assistant_id,
         "role": "assistant",
-        "name": role.map_or(agent.name.as_str(), |r| string(r, "name")),
+        "name": if lumo { "Lumo" } else { role.map_or(agent.name.as_str(), |r| string(r, "name")) },
         "agentId": agent.id,
         "profileId": profile_id,
         "runId": input.run_id,
@@ -450,6 +473,7 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         "time": input.time,
         "status": "thinking",
     });
+    if lumo { assistant["lumoContext"] = json!(true); }
     if let Some(role) = role {
         assistant["roleId"] = role["id"].clone();
         if let Some(avatar) = role.get("avatar") {

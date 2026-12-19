@@ -1,17 +1,9 @@
-import { readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { writeFile } from "node:fs/promises";
+import { historyShape } from "../fixtures/history-shape.mjs";
 import { resolve } from "node:path";
-import assert from "node:assert/strict";
 
-/** Profile generated tool output with local lengths only, never local text. */
 export async function profileConversationRender(page, output) {
-  const local = JSON.parse(await readFile(resolve(homedir(), ".lumo/workspace.json"), "utf8"));
-  const active = local.sessions.find((s) => s.id === local.activeSession);
-  assert.ok(active, "需要活动会话的工作量形状");
-  const shape = active.messages.map((m) => ({
-    role: m.role,
-    blocks: m.blocks.map((b) => ({ type: b.type, length: b.text.length })),
-  }));
+  const shape = historyShape();
   await page.evaluate((shape) => {
     const base = window.__qa.hub.getState().sessions[0];
     window.__renderFixture = {

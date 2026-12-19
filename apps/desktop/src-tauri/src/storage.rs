@@ -33,7 +33,7 @@ impl PreparedSave {
         if let Some(parent) = self.path.parent() {
             fs::File::open(parent)
                 .and_then(|file| file.sync_all())
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| format!("文件已替换，但目录同步失败，请重新载入后确认保存状态：{e}"))?;
         }
         // fstat the owned file after rename: rename can update ctime. A later
         // atomic writer has a different inode, so remember still rejects it.
@@ -408,6 +408,9 @@ pub fn load_plugin(directory: &str) -> Result<Value, String> {
     let manifest: Value =
         serde_json::from_str(&read_text(&manifest_path)?).map_err(|e| e.to_string())?;
     let id = manifest["id"].as_str().ok_or("插件需要 id")?;
+    if id == "lumo.office" {
+        return Err("协作办公室已停止提供".into());
+    }
     if id.is_empty()
         || !id
             .chars()
@@ -637,6 +640,29 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn old_tool_registration_requires_plugin_upgrade() {
+        let root = std::env::temp_dir().join(format!("lumo-plugin-upgrade-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("index.js"), "console.log('old')").unwrap();
+        save(
+            &root.join("lumo.plugin.json"),
+            &json!({
+                "apiVersion": 1,
+                "id": "old.tools",
+                "name": "旧工具",
+                "version": "1.0.0",
+                "permissions": ["agent.tools"],
+                "entry": "index.js",
+                "contributes": {"agentTools": [{"name": "old", "method": "storage.get", "description": "old"}]}
+            }),
+        )
+        .unwrap();
+        let error = load_plugin(root.to_str().unwrap()).unwrap_err();
+        assert!(error.contains("contributes.agentTools"));
+        assert!(error.contains("升级"));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn plugin_icon_persists_and_logic_needs_no_panel() {
         let root = std::env::temp_dir().join(format!("lumo-plugin-{}", uuid::Uuid::new_v4()));
         let source = root.join("source");
@@ -733,6 +759,8 @@ pub fn defer_managed_plugin_assets(file: &Path, snapshot: &mut Value) {
 pub fn refresh_installed_plugins(file: &Path, snapshot: &mut Value) {
     let Some(root) = file.parent() else { return };
     let Some(plugins) = snapshot["plugins"].as_array_mut() else { return };
+    // Remove the retired office panel from existing installations on startup.
+    plugins.retain(|plugin| plugin["id"] != "lumo.office");
     for plugin in plugins {
         let Some(id) = plugin["id"].as_str() else { continue };
         if id.is_empty() || !id.chars().all(|c|c.is_ascii_alphanumeric() || c=='-' || c=='.') || id=="." || id==".." {continue;}
@@ -753,6 +781,12 @@ pub fn refresh_installed_plugins(file: &Path, snapshot: &mut Value) {
 #[cfg(test)]
 mod installed_generation_tests {
     use super::*;
+    #[test]
+    fn retired_office_is_removed_from_saved_plugins() {
+        let mut snapshot = json!({"plugins":[{"id":"lumo.office","enabled":true},{"id":"lumo.team-console","enabled":true}]});
+        refresh_installed_plugins(Path::new("/unused/workspace.json"), &mut snapshot);
+        assert_eq!(snapshot["plugins"], json!([{"id":"lumo.team-console","enabled":true}]));
+    }
     #[test]
     fn installed_update_survives_old_window_save_without_enabling_or_expanding_permissions(){
         let root=std::env::temp_dir().join(format!("lumo-installed-generation-{}",uuid::Uuid::new_v4()));

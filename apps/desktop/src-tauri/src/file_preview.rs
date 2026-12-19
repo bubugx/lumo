@@ -398,6 +398,41 @@ mod tests {
         assert!(message_image(&state, "missing", "one", "tool", false, true).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn mobile_preview_accepts_importable_images_above_eight_mib() {
+        use image::ImageEncoder;
+        let root = std::env::temp_dir().join(format!("lumo-large-image-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("large.png");
+        let mut random = 0x1234_5678u32;
+        let pixels: Vec<u8> = (0..1800 * 1800 * 3).map(|_| {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            random as u8
+        }).collect();
+        image::codecs::png::PngEncoder::new_with_quality(
+            std::fs::File::create(&path).unwrap(),
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::NoFilter,
+        ).write_image(&pixels, 1800, 1800, image::ExtendedColorType::Rgb8).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > 8 * 1024 * 1024);
+        let state = root.join("state.json");
+        std::fs::write(&state, serde_json::to_vec(&json!({"sessions":[{"id":"chat","messages":[{
+            "id":"message","attachments":[{"id":"large","path":path,"mime":"image/png"}]
+        }]}]})).unwrap()).unwrap();
+        let thumbnail = message_image(&state, "chat", "message", "large", true, true).unwrap();
+        assert_eq!(thumbnail["width"], 320);
+        assert_eq!(thumbnail["height"], 320);
+        let original = image::load_from_memory(&base64::engine::general_purpose::STANDARD
+            .decode(thumbnail["data"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(original.width(), 320);
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap()
+            .set_len(20 * 1024 * 1024 + 1).unwrap();
+        assert!(message_image(&state, "chat", "message", "large", true, true)
+            .unwrap_err().contains("20 MB"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 /// Preview only images explicitly returned by a tool in the selected chat.
@@ -416,9 +451,10 @@ pub fn tool_image_path(
     session_id: &str,
     path: &str,
 ) -> Result<std::path::PathBuf, String> {
-    let snapshot: Value =
+    let mut snapshot: Value =
         serde_json::from_slice(&std::fs::read(state_file).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
+    crate::workspace_history::hydrate(state_file, &mut snapshot, Some(session_id))?;
     let session = snapshot["sessions"]
         .as_array()
         .and_then(|items| items.iter().find(|s| s["id"] == session_id))
@@ -475,9 +511,12 @@ pub fn message_image(
     attachment: bool,
     thumbnail: bool,
 ) -> Result<Value, String> {
-    let snapshot: Value =
+    let mut snapshot: Value =
         serde_json::from_slice(&std::fs::read(state_file).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
+    if !attachment {
+        crate::workspace_history::hydrate(state_file, &mut snapshot, Some(session_id))?;
+    }
     let session = snapshot["sessions"]
         .as_array()
         .and_then(|a| a.iter().find(|s| s["id"] == session_id))
@@ -537,8 +576,8 @@ pub fn message_image(
 
 fn decode_image(target: &std::path::Path, max_side: Option<u32>) -> Result<Value, String> {
     let metadata = std::fs::metadata(target).map_err(|_| "图片已被移除或暂不可读")?;
-    if !metadata.is_file() || metadata.len() > 8 * 1024 * 1024 {
-        return Err("请选择不超过 8 MB 的图片".into());
+    if !metadata.is_file() || metadata.len() > 20 * 1024 * 1024 {
+        return Err("请选择不超过 20 MB 的图片".into());
     }
     let bytes = std::fs::read(target).map_err(|e| e.to_string())?;
     let format = image::guess_format(&bytes).map_err(|_| "文件不是可预览的图片")?;
@@ -584,6 +623,7 @@ pub fn chat_attachment_path(
     session_id: &str,
     attachment_id: &str,
 ) -> Result<std::path::PathBuf, String> {
+    crate::data_paths::valid_id(session_id)?;
     let snapshot: Value =
         serde_json::from_slice(&std::fs::read(state_file).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
@@ -616,6 +656,15 @@ pub fn chat_attachment_path(
     let allowed = if std::path::Path::new(path).starts_with(&root) {
         root
     } else {
+        let legacy = snapshot["workspaces"].as_array().into_iter().flatten()
+            .find(|project| project["id"] == session["workspaceId"])
+            .and_then(|project| project["legacyPath"].as_str())
+            .map(|base| std::path::Path::new(base).join(".lumo/sessions").join(session_id).join("attachments").join(attachment_id));
+        if let Some(legacy) = legacy {
+            if let Ok(file) = crate::storage::within(legacy.to_str().ok_or("附件目录无效")?, path) {
+                return Ok(file);
+            }
+        }
         let scoped = crate::data_paths::attachment_root(state_file, Some(session_id))?.join("attachments").join(attachment_id);
         if !std::path::Path::new(path).starts_with(&scoped) { return Err("来源路径不属于当前会话".into()); }
         scoped
@@ -626,6 +675,52 @@ pub fn chat_attachment_path(
 #[cfg(test)]
 mod source_tests {
     use super::*;
+    #[test]
+    fn history_images_use_only_the_requested_session_and_keep_attachment_access() {
+        let root = std::env::temp_dir().join(format!("lumo-images-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("workspace.json");
+        let picture = root.join("image.png");
+        image::RgbImage::new(2, 3).save(&picture).unwrap();
+        let snapshot = json!({
+            "version":1, "agents":[], "profiles":[], "plugins":[], "resources":[],
+            "roles":[], "workspaces":[], "sessions":[
+                {"id":"owner", "directory":root, "messages":[{
+                    "id":"message", "role":"assistant",
+                    "attachments":[{"id":"attachment","mime":"image/png","path":picture}],
+                    "blocks":[
+                        {"id":"tool","type":"tool","text":json!({"type":"imageView","path":"image.png"}).to_string()},
+                        {"type":"text","text":"x".repeat(8192)}
+                    ]
+                }]},
+                {"id":"other","directory":root,"messages":[{"id":"second","blocks":[{"type":"text","text":"y".repeat(8192)}]}]}
+            ]
+        });
+        crate::workspace_history::save(&file, &snapshot).unwrap();
+        let mut disk: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(disk["sessions"][0]["messages"][0]["_history"].is_array());
+        assert!(tool_image_path(&file, "other", "image.png").is_err());
+        disk["sessions"][1]["messages"][0]["_history"] = json!(["0".repeat(64)]);
+        std::fs::write(&file, disk.to_string()).unwrap();
+        assert_eq!(
+            tool_image_path(&file, "owner", "image.png").unwrap(),
+            picture
+        );
+        assert!(tool_image_path(&file, "owner", "unlisted.png").is_err());
+        assert_eq!(
+            message_image(&file, "owner", "message", "tool", false, true).unwrap()["width"],
+            2
+        );
+        disk["sessions"][0]["messages"][0]["_history"] = json!(["0".repeat(64)]);
+        std::fs::write(&file, disk.to_string()).unwrap();
+        assert!(tool_image_path(&file, "owner", "image.png").is_err());
+        assert_eq!(
+            message_image(&file, "owner", "message", "attachment", true, true).unwrap()["height"],
+            3
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn imported_source_requires_session_membership_and_managed_path() {
         let root = std::env::temp_dir().join(format!("lumo-source-{}", uuid::Uuid::new_v4()));
@@ -662,6 +757,15 @@ mod source_tests {
         state["sessions"][0]["messages"][0]["attachments"] = json!([attachment]);
         std::fs::write(&file, state.to_string()).unwrap();
         assert!(chat_attachment(&file, "owner", &scoped_id).is_ok());
+        assert!(chat_attachment(&file, "other", &scoped_id).is_err());
+        // Editing a legacy project may remove every code directory; old sources stay readable.
+        state["workspaces"][0]["legacyPath"] = json!(project);
+        state["workspaces"][0]["roots"] = json!([]);
+        state["workspaces"][0]["path"] = json!(root.join("projects/project"));
+        std::fs::write(&file, state.to_string()).unwrap();
+        assert!(chat_attachment(&file, "owner", &scoped_id).is_ok());
+        let managed = crate::data_paths::attachment_root(&file, Some("owner")).unwrap();
+        assert!(managed.starts_with(root.canonicalize().unwrap().join("projects/project")));
         assert!(chat_attachment(&file, "other", &scoped_id).is_err());
         state["sessions"][0]["messages"][0]["attachments"][0]["path"] = json!(file);
         std::fs::write(&file, state.to_string()).unwrap();

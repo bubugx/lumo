@@ -1,4 +1,4 @@
-// Exercise six actual distributions in isolated native WebContent processes.
+// Exercise official distributions in isolated native WebContent processes.
 import { build } from "./lib/build-frontend.mjs";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
@@ -24,14 +24,9 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const endpoint = "http://127.0.0.1:" + server.address().port;
-const directories = [
-  "agentplay",
-  "deploy",
-  "figma",
-  "knowledge-studio",
-  "office",
-  "requirements",
-].map((p) => resolve("plugins", p));
+const directories = ["agentplay", "deploy", "figma", "knowledge-studio", "requirements"].map((p) =>
+  resolve("plugins", p),
+);
 await writeFile(
   output + "/index.html",
   '<meta charset="utf-8"><link rel="stylesheet" href="test.css"><style>html,body{margin:0;height:100%}#root{height:100%;margin-left:64px}aside{position:fixed;left:0;top:0;bottom:0;width:64px;background:#eee;font:12px sans-serif}</style><aside>切换验收</aside><div id="root"></div><script src="test.js"></script>',

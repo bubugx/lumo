@@ -2,20 +2,15 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, writeFile, copyFile, mkdir, readdir } from "node:fs/promises";
 import { basename, resolve } from "node:path";
-import { githubDownloadURL, clientDownloadURL } from "@lumo/protocol/client-download";
+import { githubDownloadURL, clientDownloadURL } from "../packages/protocol/client-download.ts";
 import { verifyUpdateSignature } from "./update-signature.mjs";
 import { validateClientRelease } from "../apps/server/src/client-updates.ts";
 import { validateReleaseSource } from "./release-source.mjs";
 import { platforms } from "./lib/release-platforms.mjs";
 import { serviceOrigin } from "./deployment-environment.mjs";
+import { releaseBase } from "./lib/release-location.mjs";
 
-export { platforms };
-
-export function releaseBase(repository, tag) {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? "") || !/^v\d+\.\d+\.\d+$/.test(tag ?? ""))
-    throw Error("Use owner/repository and a tag such as v0.1.60");
-  return `https://github.com/${repository}/releases/download/${tag}/`;
-}
+export { platforms, releaseBase };
 
 export function checkAsset(item, base, url) {
   const attachment = githubDownloadURL(url);

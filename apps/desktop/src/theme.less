@@ -1,5 +1,11 @@
 @import "../../../packages/design-tokens/tokens.less";
 
+:root[data-theme-updating] *,
+:root[data-theme-updating] *::before,
+:root[data-theme-updating] *::after {
+  transition: none !important;
+}
+
 :root {
   --surface: var(--lumo-surface);
   --soft: #fafafa;

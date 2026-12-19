@@ -52,6 +52,28 @@ export function deploymentAdmin(environment) {
   return admin;
 }
 
+export function deploymentSshArgs(environment) {
+  return [
+    ...(environment.LUMO_SSH_CONTROL ? ["-S", environment.LUMO_SSH_CONTROL] : []),
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=15",
+    "-o",
+    "ServerAliveInterval=15",
+    "-o",
+    "ServerAliveCountMax=3",
+  ];
+}
+
+export function verificationBrowserOptions(environment) {
+  return {
+    headless: true,
+    channel: environment.LUMO_BROWSER_CHANNEL || "chrome",
+    ...(environment.LUMO_BROWSER_DIRECT === "1" ? { args: ["--no-proxy-server"] } : {}),
+  };
+}
+
 /** Never include operator configuration or keys in a release payload. */
 export function deploymentAsset(source) {
   const name = basename(source);

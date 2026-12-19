@@ -1,4 +1,5 @@
 import type { Resource, Workspace } from "./types";
+import { projectResourcePaths } from "./projects";
 
 export type ResourceScope = {
   kind: "global" | "project" | "unassigned";
@@ -14,7 +15,7 @@ function normalized(path: string) {
     .replace(/\/+$/, "");
 }
 
-/** Global storage wins even when it is inside a registered project directory. */
+/** Managed project homes remain private even though they live under the global data root. */
 export function resourceScope(
   resource: Pick<Resource, "path">,
   libraryRoot: string,
@@ -22,21 +23,27 @@ export function resourceScope(
 ): ResourceScope {
   const path = normalized(resource.path);
   const contains = (root: string) => !!root && path.startsWith(normalized(root) + "/");
-  if (contains(libraryRoot))
+  const candidates = workspaces
+    .flatMap((workspace) =>
+      projectResourcePaths(workspace)
+        .filter(contains)
+        .map((root) => ({ workspace, root })),
+    )
+    .sort((a, b) => normalized(b.root).length - normalized(a.root).length);
+  const home = candidates.find(({ workspace, root }) => root === workspace.homePath);
+  if (!home && contains(libraryRoot))
     return {
       kind: "global",
       root: libraryRoot,
       relativePath: path.slice(normalized(libraryRoot).length + 1),
     };
-  const workspace = workspaces
-    .filter((workspace) => contains(workspace.path))
-    .sort((a, b) => normalized(b.path).length - normalized(a.path).length)[0];
-  return workspace
+  const match = home || candidates[0];
+  return match
     ? {
         kind: "project",
-        root: workspace.path,
-        workspace,
-        relativePath: path.slice(normalized(workspace.path).length + 1),
+        root: match.root,
+        workspace: match.workspace,
+        relativePath: path.slice(normalized(match.root).length + 1),
       }
     : { kind: "unassigned", relativePath: resource.path };
 }

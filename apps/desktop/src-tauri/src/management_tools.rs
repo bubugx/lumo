@@ -31,6 +31,7 @@ pub(crate) fn tools() -> Vec<Value> {
         spec("workflow_delete","删除工作流定义；仍被父工作流引用时拒绝。不停止或回滚已运行任务。",json!({"id":id,"revision":revision}),&["id","revision"],false),
         spec("task_inbox_list","分页查询任务摘要，不读取指令全文。创建任务使用 task_inbox_propose，提交后等待确认。",page.clone(),&[],true),
         spec("task_inbox_get","读取完整任务字段和 revision；任务字段位于返回对象顶层。",json!({"id":id}),&["id"],true),
+        spec("task_inbox_workspace","按需清理或恢复任务执行空间。先 task_inbox_get 读取最新 revision；release 先登记清理请求，等执行和终端退出后保存成果并释放，返回 requested 不等于已清理；用 get 核对 workspace.status/error。cancel 取消待执行清理；restore 恢复已释放空间。仅处理 Lumo 自动创建的独立目录或 worktree，保留成果、任务和会话，不改变验收状态。commandId 重试必须复用。",json!({"id":id,"revision":{"type":"integer","minimum":0},"commandId":{"type":"string","minLength":1,"maxLength":160},"action":{"type":"string","enum":["release","cancel","restore"]}}),&["id","revision","commandId","action"],false),
         spec("task_inbox_update","更新任务或删除；先 get 最新 revision。edit 的 patch 仅修改标题、指令、补充说明；不启动任务或开启自动执行。",json!({"id":id,"revision":{"type":"integer","minimum":0},"action":{"type":"string","enum":["edit","dismiss","restore","delete"]},"patch":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":160},"instruction":{"type":"string","maxLength":64000},"note":{"type":"string","maxLength":64000}},"additionalProperties":false}}),&["id","revision","action"],false),
         spec("schedule_get","读取定时任务完整设置及最新 revision，更新或删除前先读取。",json!({"id":id}),&["id"],true),
         spec("schedule_update","按最新 revision 修改计划。patch 可修改名称、指令、频率、时间和输出目标；enabled 启停未来调度，不立刻执行；patch 和 enabled 分开调用，每次先 get 最新 revision。",json!({"id":id,"revision":revision,"enabled":{"type":"boolean"},"patch":{"type":"object","properties":{},"additionalProperties":false}}),&["id","revision"],false),
@@ -48,6 +49,7 @@ pub(crate) fn tools() -> Vec<Value> {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
     );
+    tools.extend(crate::session_tools::tools());
     tools
 }
 
@@ -77,5 +79,30 @@ pub(crate) async fn dispatch(
         run.authorize_host_operation("管理 Lumo 资源", json!({"method":name,"args":args}))
             .await?;
     }
+    if name == "task_inbox_workspace" {
+        return crate::task_inbox::workspace_tools::dispatch(app, args).await;
+    }
     crate::schedule_tools::request(app, &run, name, args.clone()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_cleanup_is_a_write_tool_with_revision_and_idempotency_guards() {
+        let tool = tools().into_iter().find(|t| t["name"] == "task_inbox_workspace").unwrap();
+        assert_eq!(tool["annotations"]["readOnlyHint"], false);
+        assert_eq!(tool["annotations"]["destructiveHint"], true);
+        let valid = json!({"id":"task","revision":1,"commandId":"cleanup","action":"release"});
+        crate::plugin_tools::validate_input(&tool["inputSchema"], &valid, 0).unwrap();
+        for key in ["id", "revision", "commandId", "action"] {
+            let mut invalid = valid.clone();
+            invalid.as_object_mut().unwrap().remove(key);
+            assert!(crate::plugin_tools::validate_input(&tool["inputSchema"], &invalid, 0).is_err());
+        }
+        let mut invalid = valid;
+        invalid["path"] = json!("/arbitrary/directory");
+        assert!(crate::plugin_tools::validate_input(&tool["inputSchema"], &invalid, 0).is_err());
+    }
 }

@@ -10,7 +10,8 @@ import {
 } from "lucide-react";
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { matchConversation } from "../lib/conversation-search";
+import { errorText } from "../lib/bridge";
+import { searchConversations } from "../lib/conversation-search";
 import {
   clientSearchEntries,
   searchCategories,
@@ -124,6 +125,7 @@ export function GlobalSearch({
         const results = await Promise.allSettled(
           selected.map(async (computer) => {
             if (computer.status !== "connected") throw Error(computer.name);
+            const hits: { kind: string; id: string }[] = [];
             let offset = 0,
               version = "";
             for (;;) {
@@ -132,16 +134,18 @@ export function GlobalSearch({
                 total: number;
                 version: string;
               }>(computer.id, "workspace_search", { query: deferred, offset });
+              if (!active) return;
               if (version && version !== page.version) throw Error(computer.name);
               version = page.version;
-              for (const item of page.items)
-                (item.kind === "schedule" ? schedules : ids).add(
-                  computerObjectId(computer.id, item.id),
-                );
+              hits.push(...page.items);
               offset += page.items.length;
               if (offset >= page.total) break;
               if (!page.items.length) throw Error(computer.name);
             }
+            for (const item of hits)
+              (item.kind === "schedule" ? schedules : ids).add(
+                computerObjectId(computer.id, item.id),
+              );
           }),
         );
         results.forEach((result, index) => {
@@ -170,23 +174,22 @@ export function GlobalSearch({
   }>();
   useEffect(() => {
     if (!deferred) return;
-    const snapshot = useHub.getState().sessions,
-      match = matchConversation(deferred),
-      ids = new Set<string>();
-    let index = 0,
-      timer: ReturnType<typeof setTimeout>;
-    const scan = () => {
-      const deadline = performance.now() + 5;
-      while (index < snapshot.length) {
-        const session = snapshot[index++];
-        if (match(session)) ids.add(session.id);
-        if (performance.now() >= deadline) break;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      try {
+        const ids = await searchConversations(useHub.getState().sessions, deferred, signal);
+        if (!signal.aborted) setConversationMatches({ query: deferred, ids: new Set(ids) });
+      } catch (error) {
+        if (signal.aborted) return;
+        useHub.getState().notify(errorText(error));
+        setConversationMatches({ query: deferred, ids: new Set() });
       }
-      if (index < snapshot.length) timer = setTimeout(scan, 0);
-      else setConversationMatches({ query: deferred, ids });
+    }, 0);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
     };
-    timer = setTimeout(scan, 0);
-    return () => clearTimeout(timer);
   }, [deferred, sessions]);
   const chats = useMemo(
     () =>

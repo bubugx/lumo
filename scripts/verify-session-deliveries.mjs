@@ -21,7 +21,7 @@ const root = resolve(
   out = resolve(root, "browser");
 await mkdir(root, { recursive: true });
 const plugins = await Promise.all(
-  ["requirements", "figma", "deploy", "team-console", "office"].map(async (name) => ({
+  ["requirements", "figma", "deploy", "team-console"].map(async (name) => ({
     id: "lumo." + name,
     path: "/qa/" + name,
     enabled: true,

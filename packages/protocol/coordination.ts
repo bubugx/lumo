@@ -1,4 +1,14 @@
 import type { ConnectionState } from "./remote-types";
+import {
+  applyContextEvent,
+  applyContextEvents,
+  assertContextSnapshot,
+  createContextSnapshot,
+  initialContextProjection,
+  type ContextProjection,
+  type ContextRuntimeEvent,
+  type ContextSnapshot,
+} from "./context-sharing";
 
 export interface DeviceTaskOrigin {
   deviceId?: string;
@@ -23,6 +33,14 @@ export interface DeviceAssignment {
   workspaceId: string;
   agentId: string;
   instruction: string;
+  context?: {
+    title?: string;
+    successCriteria?: string[];
+    constraints?: string[];
+    resourceRefs?: ContextSnapshot["resourceRefs"];
+    attachments?: ContextSnapshot["attachments"];
+    executionPolicy?: Partial<ContextSnapshot["executionPolicy"]>;
+  };
 }
 export interface DeviceTask extends DeviceAssignment {
   stopStatus?: "requested" | "uncertain" | "confirmed";
@@ -32,6 +50,10 @@ export interface DeviceTask extends DeviceAssignment {
   result?: string;
   resultTruncated?: boolean;
   error?: string;
+  commandId?: string;
+  attemptId?: string;
+  contextSnapshot?: ContextSnapshot;
+  contextProjection?: ContextProjection;
 }
 export interface CoordinationRun {
   id: string;
@@ -65,7 +87,18 @@ const validTask = (task: any): task is DeviceTask =>
   ["dispatching", "running", "approval", "completed", "error", "uncertain"].includes(task.status) &&
   (task.sessionId === undefined || typeof task.sessionId === "string") &&
   (task.result === undefined || typeof task.result === "string") &&
-  (task.error === undefined || typeof task.error === "string");
+  (task.error === undefined || typeof task.error === "string") &&
+  (task.commandId === undefined || typeof task.commandId === "string") &&
+  (task.attemptId === undefined || typeof task.attemptId === "string") &&
+  (() => {
+    if (task.contextSnapshot === undefined) return true;
+    try {
+      assertContextSnapshot(task.contextSnapshot);
+      return task.contextProjection === undefined || !!task.contextProjection;
+    } catch {
+      return false;
+    }
+  })();
 export const deviceTaskStatus = (task: DeviceTask, state?: ConnectionState) =>
   !terminal(task) && state?.status !== "connected"
     ? "等待设备重新上线"
@@ -233,12 +266,41 @@ export class DeviceCoordinator {
       id: this.uuid(),
       title: title.trim().slice(0, 200),
       created: Date.now(),
-      tasks: assignments.map((a) => ({
-        ...a,
-        origin,
-        id: this.uuid(),
-        status: "dispatching",
-      })),
+      tasks: assignments
+        .map((a) => ({
+          ...a,
+          origin,
+          id: this.uuid(),
+          status: "dispatching" as const,
+        }))
+        .map((task) => {
+          const attemptId = this.uuid();
+          const contextSnapshot = createContextSnapshot({
+            taskId: task.id,
+            attemptId,
+            title: task.context?.title || title,
+            instruction: task.instruction,
+            successCriteria: task.context?.successCriteria,
+            constraints: task.context?.constraints,
+            projectRefs: [{ logicalProjectId: task.workspaceId, role: "primary" }],
+            resourceRefs: task.context?.resourceRefs,
+            attachments: task.context?.attachments,
+            history: {
+              mode: "new_run_with_pack",
+              ...(origin
+                ? { sourceSessionId: origin.sessionId, sourceMessageIds: [origin.userMessageId] }
+                : {}),
+            },
+            executionPolicy: task.context?.executionPolicy,
+          });
+          return {
+            ...task,
+            commandId: task.id,
+            attemptId,
+            contextSnapshot,
+            contextProjection: initialContextProjection(contextSnapshot),
+          };
+        }),
       aggregate,
       origin,
     };
@@ -283,23 +345,37 @@ export class DeviceCoordinator {
       }
     }
     try {
-      const result = await this.transport.requestToDevice<{ id: string }>(
-        task.deviceId,
-        "dispatch_device_task",
-        {
-          taskId: task.id,
-          workspaceId: task.workspaceId,
-          agentId: task.agentId,
-          text: task.instruction,
-          ...(task.origin ? { origin: task.origin } : {}),
-          ...(task.execution ? { execution: task.execution } : {}),
-        },
-      );
+      const result = await this.transport.requestToDevice<{
+        id: string;
+        commandId?: string;
+        attemptId?: string;
+        revision?: number;
+        eventSeq?: number;
+        state?: string;
+      }>(task.deviceId, "dispatch_device_task", {
+        taskId: task.id,
+        commandId: task.commandId || task.id,
+        attemptId: task.attemptId,
+        workspaceId: task.workspaceId,
+        agentId: task.agentId,
+        text: task.instruction,
+        contextSnapshot: task.contextSnapshot,
+        ...(task.origin ? { origin: task.origin } : {}),
+        ...(task.execution ? { execution: task.execution } : {}),
+      });
       if (!result || typeof result.id !== "string" || !result.id)
         throw new Error("电脑没有返回有效会话标识");
       task.sessionId = result.id;
       task.status = "running";
       task.error = undefined;
+      if (task.contextProjection) {
+        task.contextProjection = {
+          ...task.contextProjection,
+          state: "accepted",
+          sessionId: result.id,
+        };
+        this.applyRemoteTaskState(task, result);
+      }
     } catch (error) {
       task.status = "uncertain";
       task.error = error instanceof Error ? error.message : String(error);
@@ -310,11 +386,14 @@ export class DeviceCoordinator {
   async reconcile(taskId: string) {
     const task = this.runs.flatMap(tasksOf).find((t) => t.id === taskId);
     if (!task || task.status !== "uncertain") return;
-    const result = await this.transport.requestToDevice<{ id: string } | null>(
-      task.deviceId,
-      "find_device_task",
-      { taskId },
-    );
+    const result = await this.transport.requestToDevice<{
+      id: string;
+      attemptId?: string;
+      revision?: number;
+      eventSeq?: number;
+      state?: string;
+      event?: ContextRuntimeEvent;
+    } | null>(task.deviceId, "find_device_task", { taskId });
     if (!result) {
       task.status = "error";
       task.error = "电脑未找到派发记录，本次任务未确认执行；请重新创建任务。";
@@ -323,6 +402,7 @@ export class DeviceCoordinator {
       task.sessionId = result.id;
       task.status = "running";
       task.error = undefined;
+      this.applyRemoteTaskState(task, result);
     }
     this.publish();
     await this.persist();
@@ -382,6 +462,62 @@ export class DeviceCoordinator {
       task.resultTruncated = true;
     }
   }
+  private applyRemoteTaskState(
+    task: DeviceTask,
+    state: {
+      id?: string;
+      attemptId?: string;
+      revision?: number;
+      eventSeq?: number;
+      state?: string;
+      event?: ContextRuntimeEvent;
+    },
+  ) {
+    if (!task.contextProjection) return;
+    if (state.attemptId && task.attemptId && state.attemptId !== task.attemptId) return;
+    if (state.event) {
+      try {
+        const applied = applyContextEvent(task.contextProjection, state.event);
+        if (applied.kind === "applied") task.contextProjection = applied.projection;
+      } catch {
+        // The normal session projection remains authoritative until a full
+        // context resync is available. Never replace it with an invalid event.
+      }
+      return;
+    }
+    if (
+      Number.isSafeInteger(state.revision) &&
+      Number(state.revision) >= task.contextProjection.revision
+    )
+      task.contextProjection = { ...task.contextProjection, revision: Number(state.revision) };
+    if (
+      Number.isSafeInteger(state.eventSeq) &&
+      Number(state.eventSeq) >= task.contextProjection.eventSeq
+    )
+      task.contextProjection = { ...task.contextProjection, eventSeq: Number(state.eventSeq) };
+    if (
+      state.state &&
+      [
+        "dispatching",
+        "accepted",
+        "queued",
+        "running",
+        "waiting_input",
+        "waiting_approval",
+        "succeeded",
+        "failed",
+        "cancel_requested",
+        "cancelled",
+        "interrupted",
+        "unknown",
+      ].includes(state.state)
+    )
+      task.contextProjection = {
+        ...task.contextProjection,
+        state: state.state as ContextProjection["state"],
+      };
+    if (state.id) task.contextProjection = { ...task.contextProjection, sessionId: state.id };
+  }
   sync() {
     this.dirty = true;
     if (this.syncing) return this.syncing;
@@ -409,6 +545,47 @@ export class DeviceCoordinator {
         if (state?.status !== "connected") continue;
         const session = state.snapshot.sessions.find((s) => s.id === task.sessionId);
         if (!session) continue;
+        if (state.snapshot.capabilities?.includes("device_context_v1")) {
+          const afterSeq = task.contextProjection?.eventSeq || 0;
+          const contextBaseline = task.contextProjection;
+          try {
+            const remote = await this.transport.requestToDevice<{
+              id?: string;
+              attemptId?: string;
+              revision?: number;
+              eventSeq?: number;
+              state?: string;
+              event?: ContextRuntimeEvent;
+            }>(task.deviceId, "device_task_state", {
+              taskId: task.id,
+              attemptId: task.attemptId,
+              commandId: task.commandId,
+            });
+            this.applyRemoteTaskState(task, remote);
+          } catch {
+            // Existing session snapshots still provide the local fallback.
+          }
+          try {
+            const page = await this.transport.requestToDevice<{
+              events?: ContextRuntimeEvent[];
+              snapshotRequired?: boolean;
+            }>(task.deviceId, "device_task_events", {
+              taskId: task.id,
+              attemptId: task.attemptId,
+              afterSeq,
+            });
+            if (!page.snapshotRequired && Array.isArray(page.events) && contextBaseline) {
+              const applied = applyContextEvents(contextBaseline, page.events);
+              if (applied.kind === "applied" && applied.projection.eventSeq > afterSeq) {
+                task.contextProjection = applied.projection;
+                changed = true;
+              }
+            }
+          } catch {
+            // The state endpoint remains a bounded fallback for older hosts or
+            // a temporarily unavailable event page.
+          }
+        }
         const reply = [...session.messages].reverse().find((m) => m.role === "assistant");
         if (
           task.stopStatus &&
@@ -432,6 +609,30 @@ export class DeviceCoordinator {
                 : reply && ["error", "cancelled"].includes(reply.status || "")
                   ? "error"
                   : task.status;
+        if (task.contextProjection) {
+          const contextState =
+            status === "completed"
+              ? "succeeded"
+              : status === "error"
+                ? "failed"
+                : status === "approval"
+                  ? "waiting_approval"
+                  : status === "running"
+                    ? "running"
+                    : "accepted";
+          const before = task.contextProjection;
+          const nextEventSeq = Math.max(before.eventSeq, session.messages.length + 1);
+          const projectionChanged =
+            before.state !== contextState ||
+            before.eventSeq !== nextEventSeq ||
+            before.sessionId !== session.id;
+          this.applyRemoteTaskState(task, {
+            id: session.id,
+            state: contextState,
+            eventSeq: nextEventSeq,
+          });
+          if (projectionChanged) changed = true;
+        }
         if (status !== task.status) {
           task.status = status;
           task.error =

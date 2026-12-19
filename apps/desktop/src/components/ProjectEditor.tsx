@@ -1,0 +1,213 @@
+import { saveProject } from "../lib/project-persistence";
+import { useRef, useState } from "react";
+import { Button, Input } from "@lumo/ui";
+import { FolderPlus, FolderClosed, Loader2, X } from "lucide-react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { Modal } from "./Modal";
+import { useProjectEditor, closeProjectEditor } from "../lib/project-editor";
+import { projectRoots } from "../lib/projects";
+import { useHub } from "../lib/store";
+import { call, desktop, errorText, uid } from "../lib/bridge";
+import { useComposerDropZone } from "../lib/use-composer-drop-zone";
+import type { ProjectRoot } from "@lumo/protocol/projects";
+import "./ProjectEditor.less";
+
+export function ProjectEditor() {
+  const request = useProjectEditor((state) => state.request);
+  return request ? <Editor key={request.id || "new"} projectId={request.id} /> : null;
+}
+
+function Editor({ projectId }: { projectId?: string }) {
+  const original = useRef(
+    useHub.getState().workspaces.find((project) => project.id === projectId),
+  ).current;
+  const [name, setName] = useState(original?.name || "");
+  const [roots, setRoots] = useState<ProjectRoot[]>(original ? projectRoots(original) : []);
+  const [pending, setPending] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const [error, setError] = useState("");
+  const dropArea = useRef<HTMLDivElement>(null);
+  const importing = useRef(false);
+  const busy = pending || choosing;
+  const addDirectories = async (files?: (File | string)[]) => {
+    if (busy || importing.current) return;
+    importing.current = true;
+    setChoosing(true);
+    setError("");
+    try {
+      const selected =
+        files ?? (await open({ title: "选择关联目录", directory: true, multiple: true }));
+      if (!selected) return;
+      const paths = Array.isArray(selected) ? selected : [selected];
+      const added: ProjectRoot[] = [];
+      for (const file of paths) {
+        const path = typeof file === "string" ? file : (file as File & { path?: string }).path;
+        if (!path) throw Error("无法读取本机路径，请从文件管理器拖入，或点击“添加目录”重新选择");
+        const target = await call<{ path: string; name: string; filePath?: string }>(
+          "workspace_target",
+          { path },
+        );
+        added.push({
+          ...target,
+          id: uid(),
+          name: target.path.split(/[\\/]/).pop() || target.name || target.path,
+        });
+      }
+      const next = [
+        ...roots,
+        ...added.filter(
+          (root, index) =>
+            !roots.some((old) => old.path === root.path) &&
+            added.findIndex((old) => old.path === root.path) === index,
+        ),
+      ];
+      if (next.length > 10) throw Error("一个项目最多关联 10 个目录，请减少后重新添加");
+      setRoots(next);
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      importing.current = false;
+      setChoosing(false);
+    }
+  };
+  const { dragging, ...dropHandlers } = useComposerDropZone(dropArea, {
+    onFiles: (files) => void addDirectories(files),
+    onError: setError,
+    enabled: desktop && !busy && roots.length < 10,
+  });
+  return (
+    <Modal
+      title={original ? "编辑项目" : "创建项目"}
+      className="project-editor"
+      onClose={() => {
+        if (!busy) closeProjectEditor();
+      }}
+    >
+      <form
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (busy || importing.current || (!name.trim() && !roots.length)) return;
+          setPending(true);
+          setError("");
+          try {
+            const saved = await saveProject({
+              id: projectId,
+              name,
+              roots,
+              expectedRevision: original?.revision || 0,
+            });
+            closeProjectEditor(saved);
+            void useHub.getState().scan();
+          } catch (reason) {
+            setError(errorText(reason));
+          } finally {
+            setPending(false);
+          }
+        }}
+      >
+        <label className="project-editor-name">
+          <span>项目名称</span>
+          <Input
+            autoFocus
+            aria-label="项目名称"
+            value={name}
+            maxLength={120}
+            disabled={busy}
+            placeholder={
+              roots.length ? `留空使用「${roots[0].name}」` : "例如：商城、产品规划、日常研究"
+            }
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        <div className="project-editor-heading">
+          <span>
+            关联目录 <small>可选 · {roots.length} / 10</small>
+          </span>
+          <Button
+            type="button"
+            className="text-button"
+            disabled={busy || !desktop || roots.length >= 10}
+            onClick={() => void addDirectories()}
+          >
+            <FolderPlus size={15} />
+            添加目录
+          </Button>
+        </div>
+        <div
+          ref={dropArea}
+          className="project-editor-drop"
+          role="region"
+          aria-label="关联目录，可拖入文件或文件夹"
+          aria-busy={choosing}
+          data-dragging={dragging || undefined}
+          {...dropHandlers}
+        >
+          {roots.length ? (
+            <ul className="project-editor-roots">
+              {roots.map((root) => (
+                <li key={root.id}>
+                  <FolderClosed size={17} />
+                  <span>
+                    <strong>{root.name}</strong>
+                    <small className="project-editor-path" title={root.path}>
+                      {root.path}
+                    </small>
+                  </span>
+                  <Button
+                    type="button"
+                    className="icon-button"
+                    aria-label={`移除关联目录：${root.name}`}
+                    disabled={busy}
+                    onClick={() => setRoots(roots.filter((entry) => entry.id !== root.id))}
+                  >
+                    <X size={15} />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="project-editor-empty">
+              {choosing ? <Loader2 size={22} className="spin" /> : <FolderClosed size={22} />}
+              <span>
+                {choosing
+                  ? "正在添加目录…"
+                  : desktop
+                    ? "拖入文件或文件夹"
+                    : "先用项目整理会话和任务"}
+              </span>
+            </div>
+          )}
+          {dragging && <div className="project-editor-drop-hint">松开以添加关联目录</div>}
+        </div>
+        {original && (
+          <p className="project-editor-hint">
+            移除关联只调整后续执行范围，文件和历史会话会保留。正在执行和排队的任务继续使用原现场。
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="project-editor-error">
+            {error}
+          </p>
+        )}
+        <div className="modal-actions">
+          <Button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => closeProjectEditor()}
+          >
+            取消
+          </Button>
+          <Button
+            type="submit"
+            className="primary"
+            disabled={busy || (!name.trim() && !roots.length) || roots.length > 10}
+            loading={pending}
+          >
+            {original ? "保存修改" : "创建项目"}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

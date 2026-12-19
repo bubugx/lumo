@@ -1,8 +1,9 @@
 import { useConversationSource } from "../lib/conversation-source";
 import { MarkdownImage } from "./MarkdownImage";
 import { ToolIconButton } from "./Tooltip";
-import { Maximize2 } from "lucide-react";
-import { ImagePreviewDialog } from "./ImagePreviewDialog";
+import { MousePointer2 } from "lucide-react";
+import { ArtifactImagePreview } from "./ArtifactImagePreview";
+import { useArtifactMedia } from "../lib/use-artifact-media";
 import { useHub } from "../lib/store";
 import { ErrorState, MessageFeedback, Button as UiButton } from "@lumo/ui";
 import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
@@ -24,14 +25,25 @@ function VideoPreview({
   openInSystem?: () => Promise<unknown>;
 }) {
   const [failed, setFailed] = useState(false);
+  const [errorCode, setErrorCode] = useState<number>();
   if (failed)
     return (
       <ErrorState
         error="当前系统无法播放这个视频文件。"
         title="视频暂时无法预览"
-        description="可以使用系统应用打开，或将视频导出为 MP4（H.264）后预览。"
+        description={
+          errorCode === 4
+            ? "当前 WebView 不支持这个文件的编码（WebM 常见为 VP9/Opus）。可以使用系统应用打开，或导出为 MP4（H.264）后预览。"
+            : "可以使用系统应用打开，或将视频导出为 MP4（H.264）后预览。"
+        }
       >
-        <UiButton className="secondary" onClick={() => setFailed(false)}>
+        <UiButton
+          className="secondary"
+          onClick={() => {
+            setErrorCode(undefined);
+            setFailed(false);
+          }}
+        >
           重新加载
         </UiButton>
         {openInSystem && (
@@ -53,41 +65,14 @@ function VideoPreview({
       controls
       playsInline
       preload="metadata"
-      onError={() => setFailed(true)}
+      onError={(event) => {
+        setErrorCode(event.currentTarget.error?.code);
+        setFailed(true);
+      }}
     />
   );
 }
 
-function bytes(data: string) {
-  const decoded = atob(data);
-  const result = new Uint8Array(decoded.length);
-  for (let index = 0; index < decoded.length; index++) result[index] = decoded.charCodeAt(index);
-  return result;
-}
-function mediaMime(path: string) {
-  const ext = path.split(".").pop()?.toLowerCase() || "";
-  return (
-    (
-      {
-        svg: "image/svg+xml",
-        jpg: "image/jpeg",
-        jpeg: "image/jpeg",
-        png: "image/png",
-        gif: "image/gif",
-        webp: "image/webp",
-        avif: "image/avif",
-        bmp: "image/bmp",
-        mp4: "video/mp4",
-        webm: "video/webm",
-        mov: "video/quicktime",
-        mp3: "audio/mpeg",
-        m4a: "audio/mp4",
-        wav: "audio/wav",
-        ogg: "audio/ogg",
-      } as Record<string, string>
-    )[ext] || "application/octet-stream"
-  );
-}
 export function ArtifactLink({
   href = "",
   children,
@@ -127,63 +112,6 @@ export function ArtifactLink({
     </a>
   );
 }
-function ImagePreview({
-  url,
-  path,
-  thumbnail,
-  sessionId,
-  openInSystem,
-}: {
-  url: string;
-  path: string;
-  thumbnail?: string;
-  sessionId?: string;
-  openInSystem?: () => Promise<unknown>;
-}) {
-  const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const ready = !!url && loaded && !failed;
-  const name = path.split(/[\\/]/).pop() || path;
-  return (
-    <div className="artifact-image">
-      <div className="artifact-image-actions">
-        <ImagePreviewDialog
-          name={name}
-          sessionId={sessionId}
-          openInSystem={openInSystem}
-          trigger={
-            <ToolIconButton className="icon-button" disabled={!ready} tooltip="全屏查看图片">
-              <Maximize2 size={15} aria-hidden="true" />
-            </ToolIconButton>
-          }
-        >
-          <img crossOrigin="anonymous" src={url} alt={name} draggable={false} />
-        </ImagePreviewDialog>
-      </div>
-      <div className="artifact-image-stage">
-        {thumbnail && !ready && <img src={thumbnail} alt="" />}
-        {url && !failed && (
-          <img
-            crossOrigin="anonymous"
-            src={url}
-            alt={name}
-            decoding="async"
-            style={{ visibility: loaded ? "visible" : "hidden" }}
-            onLoad={() => setLoaded(true)}
-            onError={() => setFailed(true)}
-          />
-        )}
-        {!ready && (
-          <span className="artifact-image-status" role="status">
-            {failed ? "无法读取图片" : "正在加载图片…"}
-          </span>
-        )}
-        {failed && <MessageFeedback>无法读取图片，请重新打开。</MessageFeedback>}
-      </div>
-    </div>
-  );
-}
-
 function PDFPreview({ data, url }: { data?: Uint8Array; url?: string }) {
   const host = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState(1),
@@ -305,7 +233,8 @@ const previewContextMenuScript = `<style>
   ::selection { background: #e5e5e5; color: #242424; }
   ::highlight(lumo-file-reference) { background: #e5e5e5; color: #242424; }
 </style><script>
-  let lumoPointerSelection;
+  let lumoPointerSelection, lumoPickerActive = false, lumoPickerTarget,
+    lumoPickerBox, lumoPickerLabel, lumoPickerCard, lumoPickerInput, lumoPickerSelection;
   const readLumoSelection = () => {
     const selection = window.getSelection();
     return selection?.rangeCount && !selection.isCollapsed
@@ -313,7 +242,80 @@ const previewContextMenuScript = `<style>
       : undefined;
   };
   const clearLumoHighlight = () => CSS.highlights?.delete("lumo-file-reference");
+  const lumoSelector = (element) => {
+    const parts = [];
+    let current = element;
+    while (current && current.nodeType === 1 && parts.length < 5) {
+      let part = current.tagName.toLowerCase();
+      if (current.id) {
+        parts.unshift(part + "#" + CSS.escape(current.id));
+        break;
+      }
+      const parent = current.parentElement;
+      if (parent) {
+        const siblings = [...parent.children].filter(node => node.tagName === current.tagName);
+        if (siblings.length > 1) part += ":nth-of-type(" + (siblings.indexOf(current) + 1) + ")";
+      }
+      parts.unshift(part);
+      current = parent;
+    }
+    return parts.join(" > ");
+  };
+  const lumoPickerPosition = () => {
+    if (!lumoPickerActive || !lumoPickerTarget || !lumoPickerBox) return;
+    const rect = lumoPickerTarget.getBoundingClientRect();
+    Object.assign(lumoPickerBox.style, {
+      left: rect.left + "px", top: rect.top + "px", width: rect.width + "px", height: rect.height + "px"
+    });
+    if (lumoPickerLabel) {
+      lumoPickerLabel.textContent = lumoSelector(lumoPickerTarget) + " · " + Math.round(rect.width) + " × " + Math.round(rect.height);
+      Object.assign(lumoPickerLabel.style, {
+        left: Math.max(4, Math.min(rect.left, innerWidth - 240)) + "px",
+        top: (rect.top > 30 ? rect.top - 27 : rect.bottom + 4) + "px"
+      });
+      lumoPickerLabel.style.display = lumoPickerCard ? "none" : "";
+    }
+    if (lumoPickerCard) {
+      const height = lumoPickerCard.getBoundingClientRect().height;
+      const top = rect.top >= height + 12 ? rect.top - height - 8 : rect.bottom + 8;
+      Object.assign(lumoPickerCard.style, {
+        left: Math.max(8, Math.min(rect.left, innerWidth - lumoPickerCard.offsetWidth - 8)) + "px",
+        top: Math.max(8, Math.min(top, innerHeight - height - 8)) + "px"
+      });
+    }
+  };
+  const lumoPickerCancel = () => {
+    lumoPickerSetActive(false);
+    window.parent.postMessage({ type: "lumo:html-preview-node-cancelled" }, "*");
+  };
+  const lumoPickerSubmit = () => {
+    if (!lumoPickerSelection) return;
+    window.parent.postMessage({
+      type: "lumo:html-preview-node-selected",
+      ...lumoPickerSelection,
+      annotation: (lumoPickerInput?.value || "").trim().slice(0, 4000)
+    }, "*");
+    lumoPickerSetActive(false);
+  };
+  const lumoPickerSetActive = (value) => {
+    lumoPickerActive = !!value;
+    if (!lumoPickerActive) {
+      lumoPickerTarget = lumoPickerSelection = null;
+      lumoPickerCard?.remove();
+      lumoPickerBox?.remove();
+      lumoPickerLabel?.remove();
+      lumoPickerCard = lumoPickerBox = lumoPickerLabel = lumoPickerInput = null;
+      return;
+    }
+    if (lumoPickerBox || !document.documentElement) return;
+    lumoPickerBox = document.createElement("div");
+    lumoPickerBox.style.cssText = "position:fixed;border:2px solid #6b8ee4;background:#799ce61a;border-radius:3px;pointer-events:none;z-index:2147483647;";
+    lumoPickerLabel = document.createElement("div");
+    lumoPickerLabel.style.cssText = "position:fixed;background:#4c6fae;color:white;padding:4px 7px;border-radius:4px;font:11px/1.4 -apple-system,sans-serif;max-width:340px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;pointer-events:none;z-index:2147483647;";
+    document.documentElement.append(lumoPickerBox, lumoPickerLabel);
+  };
   window.addEventListener("pointerdown", event => {
+    if (lumoPickerActive && !event.composedPath().includes(lumoPickerCard)) return;
     lumoPointerSelection = event.button === 2 || (event.button === 0 && event.ctrlKey)
       ? readLumoSelection() : undefined;
   }, true);
@@ -338,9 +340,83 @@ const previewContextMenuScript = `<style>
     }, "*");
     lumoPointerSelection = undefined;
   });
+  window.addEventListener("pointermove", event => {
+    if (!lumoPickerActive || lumoPickerCard || !event.target || !(event.target instanceof Element)) return;
+    if (event.composedPath().includes(lumoPickerBox) || event.composedPath().includes(lumoPickerLabel)) return;
+    lumoPickerTarget = event.target;
+    lumoPickerPosition();
+  }, true);
+  window.addEventListener("click", event => {
+    if (!lumoPickerActive || !(event.target instanceof Element) || event.composedPath().includes(lumoPickerCard)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (lumoPickerSelection) return;
+    const element = event.target;
+    const rect = element.getBoundingClientRect();
+    const copy = element.cloneNode(true);
+    copy.querySelectorAll("script,style,input,textarea,select").forEach(node => node.remove());
+    lumoPickerSelection = {
+      url: location.href,
+      title: document.title,
+      selector: lumoSelector(element),
+      tag: element.tagName.toLowerCase(),
+      text: (element.matches("input,textarea,select") ? "" : copy.textContent || "").trim().slice(0, 1200),
+      html: copy.outerHTML.slice(0, 5000),
+      bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+    };
+    lumoPickerTarget = element;
+    lumoPickerCard = document.createElement("div");
+    lumoPickerCard.style.cssText = "position:fixed;width:min(350px,calc(100vw - 16px));background:#fff;color:#272727;border:1px solid #dedee4;border-radius:12px;padding:12px;box-shadow:0 5px 24px #0003;pointer-events:auto;z-index:2147483647;font:13px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;";
+    const heading = document.createElement("div");
+    heading.textContent = lumoPickerSelection.selector;
+    heading.style.cssText = "font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:8px;";
+    lumoPickerInput = document.createElement("textarea");
+    lumoPickerInput.placeholder = "描述你希望如何修改这个元素…";
+    lumoPickerInput.setAttribute("aria-label", "节点标注内容");
+    lumoPickerInput.maxLength = 4000;
+    lumoPickerInput.style.cssText = "width:100%;resize:vertical;min-height:68px;max-height:180px;padding:8px;background:#f6f6f8;color:inherit;border:1px solid #dedee4;border-radius:7px;font:inherit;outline:none;";
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;justify-content:flex-end;gap:6px;margin-top:8px;";
+    const button = (text, handler, primary) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.textContent = text;
+      item.style.cssText = "border:0;border-radius:6px;padding:6px 9px;font:inherit;cursor:pointer;background:" + (primary ? "#6260b3;color:#fff" : "#eeeef2;color:#272727") + ";";
+      item.onclick = handler;
+      actions.append(item);
+    };
+    button("取消", lumoPickerCancel);
+    button("重新选择", () => {
+      lumoPickerCard?.remove();
+      lumoPickerCard = lumoPickerSelection = null;
+      lumoPickerInput = null;
+      lumoPickerPosition();
+    });
+    button("添加到会话", lumoPickerSubmit, true);
+    lumoPickerInput.addEventListener("keydown", event => {
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        lumoPickerSubmit();
+      }
+    });
+    lumoPickerCard.append(heading, lumoPickerInput, actions);
+    document.documentElement.append(lumoPickerCard);
+    lumoPickerPosition();
+    lumoPickerInput.focus();
+  }, true);
+  window.addEventListener("keydown", event => {
+    if (lumoPickerActive && event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      lumoPickerCancel();
+    }
+  }, true);
+  window.addEventListener("scroll", lumoPickerPosition, true);
+  window.addEventListener("resize", lumoPickerPosition);
   window.addEventListener("message", event => {
-    if (event.source === window.parent && event.data?.type === "lumo:clear-html-preview-selection")
-      clearLumoHighlight();
+    if (event.source !== window.parent) return;
+    if (event.data?.type === "lumo:clear-html-preview-selection") clearLumoHighlight();
+    if (event.data?.type === "lumo:html-preview-picker") lumoPickerSetActive(event.data.active);
   });
 </script>`;
 
@@ -387,6 +463,66 @@ function HTMLPreview({
   const [preview, setPreview] = useState<{ url: string; id: string }>(),
     [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [pickerActive, setPickerActive] = useState(false);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const sendPickerState = useCallback((active: boolean) => {
+    const element = frame.current;
+    if (!element?.contentWindow) return;
+    const origin = element.hasAttribute("srcdoc") ? "null" : new URL(element.src).origin;
+    element.contentWindow.postMessage(
+      { type: "lumo:html-preview-picker", active },
+      origin === "null" ? "*" : origin,
+    );
+  }, []);
+  useEffect(() => {
+    setPickerActive(false);
+  }, [path, content]);
+  useEffect(() => {
+    if (!fileReferenceEnabled) return;
+    const receive = (event: MessageEvent) => {
+      const element = frame.current;
+      if (!element || event.source !== element.contentWindow) return;
+      const origin = element.hasAttribute("srcdoc") ? "null" : new URL(element.src).origin;
+      if (event.origin !== origin) return;
+      const data = event.data;
+      if (data?.type === "lumo:html-preview-node-cancelled") {
+        setPickerActive(false);
+        return;
+      }
+      if (
+        data?.type !== "lumo:html-preview-node-selected" ||
+        typeof data.url !== "string" ||
+        typeof data.title !== "string" ||
+        typeof data.selector !== "string" ||
+        typeof data.tag !== "string" ||
+        typeof data.text !== "string" ||
+        typeof data.html !== "string" ||
+        !data.bounds ||
+        !["x", "y", "width", "height"].every((key) => Number.isFinite(data.bounds[key]))
+      )
+        return;
+      setPickerActive(false);
+      window.dispatchEvent(
+        new CustomEvent("lumo:browser-reference", {
+          detail: {
+            url: data.url.slice(0, 4096),
+            title: data.title.slice(0, 512),
+            selector: data.selector.slice(0, 1024),
+            tag: data.tag.slice(0, 64),
+            text: data.text.slice(0, 1200),
+            html: data.html.slice(0, 5000),
+            annotation: typeof data.annotation === "string" ? data.annotation.slice(0, 4000) : "",
+            bounds: data.bounds,
+          },
+        }),
+      );
+    };
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  }, [fileReferenceEnabled]);
+  useEffect(() => {
+    if (pickerActive) sendPickerState(true);
+  }, [pickerActive, sendPickerState, preview]);
   useEffect(() => {
     if (!localSite || (source && remoteHtml === undefined)) return;
     let active = true,
@@ -442,19 +578,42 @@ function HTMLPreview({
       </div>
     );
   return (
-    <iframe
-      className="artifact-html"
-      title={path}
-      // Each native preview owns a separate loopback origin. Preserve browser
-      // storage/module semantics there; srcDoc remains an opaque sandbox.
-      sandbox={localSite ? "allow-scripts allow-same-origin" : "allow-scripts"}
-      referrerPolicy="no-referrer"
-      {...(localSite
-        ? { src: preview!.url }
-        : {
-            srcDoc: `<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src https: data: 'unsafe-inline' 'unsafe-eval';style-src https: data: 'unsafe-inline';img-src https: data: blob:;font-src https: data:;">${html}`,
-          })}
-    />
+    <div className="artifact-html-preview">
+      {fileReferenceEnabled && (
+        <div className="artifact-html-actions">
+          <ToolIconButton
+            className={"icon-button" + (pickerActive ? " selected" : "")}
+            tooltip={pickerActive ? "取消选择网页节点" : "选择网页节点并添加到会话"}
+            aria-label={pickerActive ? "取消选择网页节点" : "选择网页节点并添加到会话"}
+            aria-pressed={pickerActive}
+            onClick={() => {
+              const next = !pickerActive;
+              setPickerActive(next);
+              sendPickerState(next);
+            }}
+          >
+            <MousePointer2 size={14} aria-hidden="true" />
+            <span>选择网页节点</span>
+          </ToolIconButton>
+          {pickerActive && <span>点击页面中的元素，再添加到会话</span>}
+        </div>
+      )}
+      <iframe
+        ref={frame}
+        className="artifact-html"
+        title={path}
+        // Each native preview owns a separate loopback origin. Preserve browser
+        // storage/module semantics there; srcDoc remains an opaque sandbox.
+        sandbox={localSite ? "allow-scripts allow-same-origin" : "allow-scripts"}
+        referrerPolicy="no-referrer"
+        onLoad={() => sendPickerState(pickerActive)}
+        {...(localSite
+          ? { src: preview!.url }
+          : {
+              srcDoc: `<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src https: data: 'unsafe-inline' 'unsafe-eval';style-src https: data: 'unsafe-inline';img-src https: data: blob:;font-src https: data:;">${html}`,
+            })}
+      />
+    </div>
   );
 }
 export function ArtifactPreview({
@@ -488,57 +647,14 @@ export function ArtifactPreview({
   }, [source?.call, cwd, path]);
   readAsset = readAsset || (source ? remoteAsset : undefined);
   const kind = previewKind(path);
-  const [data, setData] = useState<Uint8Array>(),
-    [url, setUrl] = useState(""),
-    [error, setError] = useState("");
+  const { data, url, error, setError } = useArtifactMedia({
+    cwd,
+    path,
+    readAsset,
+    openImage,
+    revision,
+  });
   const host = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    let active = true,
-      objectURL = "";
-    setData(undefined);
-    setUrl("");
-    setError("");
-    if (["code", "markdown", "html", "unsupported"].includes(kind)) return;
-    if (
-      desktop &&
-      (openImage ||
-        (!readAsset && ["pdf", "audio", "video", "image"].includes(kind) && !/\.svg$/i.test(path)))
-    ) {
-      let id = "";
-      const open = openImage
-        ? openImage()
-        : call<{ id: string; url: string }>("open_media_preview", { cwd, path });
-      const close = (id: string) => void call("close_html_preview", { id }).catch(() => {});
-      void open
-        .then((value) => {
-          id = value.id;
-          if (active) setUrl(value.url);
-          else close(id);
-        })
-        .catch((reason) => {
-          if (active) setError(errorText(reason));
-        });
-      return () => {
-        active = false;
-        if (id) close(id);
-      };
-    }
-    void (readAsset ? readAsset() : call<{ data: string }>("read_preview_asset", { cwd, path }))
-      .then((value) => {
-        if (!active) return;
-        if (["image", "audio", "video"].includes(kind)) {
-          objectURL = URL.createObjectURL(
-            new Blob([bytes(value.data) as BlobPart], { type: mediaMime(path) }),
-          );
-          setUrl(objectURL);
-        } else setData(bytes(value.data));
-      })
-      .catch((e) => active && setError(errorText(e)));
-    return () => {
-      active = false;
-      if (objectURL) URL.revokeObjectURL(objectURL);
-    };
-  }, [cwd, path, kind, readAsset, openImage, revision]);
   useEffect(() => {
     if (!data || !host.current || !["docx", "pptx"].includes(kind)) return;
     let active = true;
@@ -675,7 +791,9 @@ export function ArtifactPreview({
     );
   if (kind === "image")
     return (
-      <ImagePreview
+      <ArtifactImagePreview
+        cwd={cwd}
+        revision={revision}
         key={JSON.stringify([path, url, revision])}
         url={url}
         path={path}

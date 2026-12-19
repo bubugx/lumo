@@ -1,8 +1,10 @@
-import { useId, useState } from "react";
+import { projectRoots } from "../lib/projects";
+import { useEffect, useId, useState } from "react";
 import { Button, Input, Textarea, message } from "@lumo/ui";
 import { FolderOpen } from "lucide-react";
 import {
   taskInboxWorkspaceIds,
+  taskInboxWorkspaceMode,
   type TaskInboxDraft,
   type TaskInboxItem,
 } from "@lumo/protocol/task-inbox";
@@ -16,6 +18,7 @@ import { computerObjectId, computerReference } from "../lib/computer-identity";
 import { TaskAutomationFields } from "./TaskAutomation";
 import { TaskInboxComposer } from "./TaskInboxComposer";
 import { chooseDirectory, desktop, errorText } from "../lib/bridge";
+import { taskInboxAgentOptions } from "../lib/task-inbox-availability";
 
 export function TaskInboxFields({
   draft,
@@ -34,8 +37,13 @@ export function TaskInboxFields({
 }) {
   const hub = useHub();
   const workspaceHintId = useId();
+  const workspaceMode = taskInboxWorkspaceMode(draft);
   const [choosingDirectory, setChoosingDirectory] = useState(false);
   const [choosingProject, setChoosingProject] = useState(false);
+  useEffect(() => {
+    if (!desktop || computerId) return;
+    void hub.detect().catch((reason) => hub.notify(errorText(reason)));
+  }, [computerId, hub.detect, hub.notify]);
   const remote = useComputerConnection(computerId || "")?.snapshot;
   const workspaces = computerId
     ? (remote?.workspaces || []).map((workspace) => ({
@@ -45,14 +53,12 @@ export function TaskInboxFields({
         path: "",
       }))
     : hub.workspaces;
-  const agents = computerId
+  const agentOptions = computerId
     ? (remote?.agents || []).map((agent) => ({
-        ...agent,
-        id: computerObjectId(computerId, agent.id),
+        value: computerObjectId(computerId, agent.id),
+        label: agent.name,
       }))
-    : hub.agents.filter((agent) =>
-        hub.detections.some((detection) => detection.id === agent.id && detection.installed),
-      );
+    : taskInboxAgentOptions(hub.agents, hub.detections, hub.detecting);
   return (
     <div className="inbox-fields">
       <label className="inbox-field">
@@ -82,6 +88,7 @@ export function TaskInboxFields({
         <div className="inbox-field">
           <span>执行项目{item?.projectRequired && <small>必选</small>}</span>
           <TaskProjectPicker
+            remote={!!computerId}
             value={taskInboxWorkspaceIds(draft)}
             workspaces={workspaces}
             disabled={disabled}
@@ -89,7 +96,7 @@ export function TaskInboxFields({
             onChange={(ids) => {
               onChange("workspaceId", ids[0] || "");
               onChange("workspaceIds", ids);
-              if (!ids.length) onChange("workspaceMode", undefined);
+              if (!ids.length && workspaceMode === "worktree") onChange("workspaceMode", undefined);
               const previous = workspaces.find((workspace) => workspace.id === draft.workspaceId);
               if (ids[0] !== draft.workspaceId && draft.workspacePath === previous?.path)
                 onChange("workspacePath", "");
@@ -101,10 +108,7 @@ export function TaskInboxFields({
                     try {
                       const workspace = await hub.addWorkspace("directory");
                       if (!workspace) return;
-                      const ids = [
-                        workspace.id,
-                        ...taskInboxWorkspaceIds(draft).filter((id) => id !== workspace.id),
-                      ];
+                      const ids = [workspace.id];
                       onChange("workspaceId", ids[0]);
                       onChange("workspaceIds", ids);
                       onChange("workspacePath", "");
@@ -124,6 +128,7 @@ export function TaskInboxFields({
           <span>执行器</span>
           <Select
             label="执行器"
+            classes={{ menu: "select-content inbox-agent-menu" }}
             value={draft.agentId}
             disabled={disabled}
             onValueChange={(value) => {
@@ -133,7 +138,7 @@ export function TaskInboxFields({
               onChange("nativeModel", undefined);
               onChange("reasoningEffort", undefined);
             }}
-            options={agents.map((agent) => ({ value: agent.id, label: agent.name }))}
+            options={agentOptions}
           />
         </div>
       </div>
@@ -141,73 +146,104 @@ export function TaskInboxFields({
         <summary>
           高级选项
           <span>
-            {draft.workspaceMode === "worktree"
+            {workspaceMode === "worktree"
               ? "独立 worktree"
-              : draft.workspacePath
-                ? "指定目录"
-                : "默认目录"}
+              : workspaceMode === "custom"
+                ? "自定义工作目录"
+                : draft.workspaceId
+                  ? "直接在项目执行"
+                  : "自动创建任务目录"}
           </span>
         </summary>
-        {draft.workspaceId && (
-          <div className="inbox-field">
-            <span>执行位置</span>
-            <Select
-              label="执行位置"
-              value={draft.workspaceMode || "project"}
-              disabled={disabled}
-              options={[
-                { value: "project", label: "在项目目录执行" },
-                { value: "worktree", label: "创建独立 worktree" },
-              ]}
-              onValueChange={(value) => onChange("workspaceMode", value as "project" | "worktree")}
-            />
-          </div>
-        )}
         <div className="inbox-field">
-          <span>运行工作目录</span>
-          <div className="inbox-workspace-input">
-            <Input
-              aria-label="运行工作目录"
-              aria-describedby={workspaceHintId}
-              value={draft.workspacePath || ""}
-              maxLength={16000}
-              placeholder={draft.workspaceId ? "留空，使用项目目录" : "留空，自动创建任务目录"}
-              disabled={disabled || choosingDirectory || choosingProject}
-              onChange={(event) => onChange("workspacePath", event.target.value)}
-            />
-            {!computerId && desktop && (
-              <Button
-                type="button"
-                className="secondary"
-                aria-label="选择运行工作目录"
-                disabled={disabled || choosingDirectory || choosingProject}
-                loading={choosingDirectory}
-                onClick={async () => {
-                  setChoosingDirectory(true);
-                  try {
-                    const path = await chooseDirectory("选择任务运行工作目录");
-                    if (path) onChange("workspacePath", path);
-                  } catch (reason) {
-                    message(errorText(reason), "error");
-                  } finally {
-                    setChoosingDirectory(false);
-                  }
-                }}
-              >
-                <FolderOpen size={15} />
-                选择文件夹
-              </Button>
-            )}
-          </div>
+          <span>执行位置</span>
+          <Select
+            label="执行位置"
+            value={workspaceMode}
+            disabled={disabled || choosingDirectory || choosingProject}
+            options={[
+              {
+                value: "project",
+                label: draft.workspaceId ? "直接在项目执行" : "自动创建任务目录",
+              },
+              {
+                value: "worktree",
+                label: "创建独立 worktree",
+                disabled:
+                  !draft.workspaceId ||
+                  (!computerId &&
+                    !projectRoots(
+                      hub.workspaces.find((w) => w.id === draft.workspaceId) || {
+                        id: "",
+                        name: "",
+                        path: "",
+                      },
+                    ).length),
+              },
+              { value: "custom", label: "自定义工作目录" },
+            ]}
+            onValueChange={(value) => {
+              onChange("workspaceMode", value as TaskInboxDraft["workspaceMode"]);
+              if (value !== "custom") onChange("workspacePath", "");
+            }}
+          />
           <p className="inbox-field-hint" id={workspaceHintId}>
-            {draft.workspaceMode === "worktree"
-              ? "从已提交的 Git 版本创建独立 worktree。"
-              : draft.workspaceId
-                ? "默认直接在所选项目目录执行。"
-                : "未选择项目时自动创建任务目录。"}
-            {computerId && " 请填写执行电脑上的绝对路径。"}
+            {workspaceMode === "custom"
+              ? computerId
+                ? "请填写执行电脑上的绝对路径。"
+                : "选择或填写任务实际执行的工作目录。"
+              : workspaceMode === "worktree"
+                ? "从项目已提交的 Git 版本自动创建独立 worktree，无需选择目录。"
+                : draft.workspaceId
+                  ? "使用项目关联目录；未关联目录时使用项目数据目录。"
+                  : "未选择项目时自动创建任务目录，无需选择目录。"}
           </p>
         </div>
+        {workspaceMode === "custom" && (
+          <div className="inbox-field">
+            <span>运行工作目录</span>
+            <div className="inbox-workspace-input">
+              <Input
+                aria-label="运行工作目录"
+                aria-describedby={workspaceHintId}
+                value={draft.workspacePath || ""}
+                maxLength={16000}
+                placeholder={computerId ? "填写执行电脑上的绝对路径" : "选择或填写绝对路径"}
+                disabled={disabled || choosingDirectory || choosingProject}
+                onChange={(event) => {
+                  onChange("workspaceMode", "custom");
+                  onChange("workspacePath", event.target.value);
+                }}
+              />
+              {!computerId && desktop && (
+                <Button
+                  type="button"
+                  className="secondary"
+                  aria-label="选择运行工作目录"
+                  disabled={disabled || choosingDirectory || choosingProject}
+                  loading={choosingDirectory}
+                  onClick={async () => {
+                    setChoosingDirectory(true);
+                    try {
+                      const path = await chooseDirectory("选择任务运行工作目录");
+                      if (path) {
+                        onChange("workspaceMode", "custom");
+                        onChange("workspacePath", path);
+                      }
+                    } catch (reason) {
+                      message(errorText(reason), "error");
+                    } finally {
+                      setChoosingDirectory(false);
+                    }
+                  }}
+                >
+                  <FolderOpen size={15} />
+                  选择文件夹
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
       </details>
       {computerId ? (
         <ComputerModelPicker

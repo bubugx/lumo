@@ -7,7 +7,6 @@ const officialIcons: Record<string, string> = {
   "lumo.figma": new URL("../../plugins/figma/icon.svg", import.meta.url).href,
   "lumo.requirements": new URL("../../plugins/requirements/icon.svg", import.meta.url).href,
   "lumo.deploy": new URL("../../plugins/deploy/icon.svg", import.meta.url).href,
-  "lumo.office": new URL("../../plugins/office/icon.svg", import.meta.url).href,
   "lumo.git-workspace": new URL("../../plugins/git-workspace/icon.svg", import.meta.url).href,
   "lumo.workflow-studio": new URL("../../plugins/workflow-studio/icon.svg", import.meta.url).href,
   "lumo.team-console": new URL("../../plugins/team-console/icon.svg", import.meta.url).href,

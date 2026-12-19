@@ -101,6 +101,28 @@ fn merged_worktree_follows_its_project_and_invalidates_the_old_agent_thread() {
 }
 
 #[test]
+fn removed_worktree_can_follow_a_project_with_another_active_task() {
+    let (dir, store) = store();
+    let (file, started) = started_fixture(&dir, &store, "follow-busy-project");
+    complete_queue(&store, &started);
+    merge_and_remove(started.management.workspace.as_ref().unwrap());
+    let pending = submit(&store, ready_proposal("project-still-running"), source()).unwrap();
+    let mut draft = pending.draft.clone();
+    draft.workspace_id = "project".into();
+    let (running, _) = dispatch::start(&store, &file, &pending.id, pending.revision, draft, |_| unreachable!()).unwrap();
+    store.claim("project-still-running", running.session_id.as_deref().unwrap(), "agent.run", &json!({})).unwrap();
+    store.transition("project-still-running", "running", &Value::Null).unwrap();
+
+    let events = relocation::reconcile(&store, &file, started.session_id.as_deref().unwrap()).unwrap();
+    assert_eq!(events.len(), 1);
+    let relocated = get_on(&store.connection().unwrap(), &started.id).unwrap();
+    assert_eq!(relocated.management.workspace.as_ref().unwrap().path, running.management.workspace.as_ref().unwrap().path);
+    let mut request = queued_request(&store, &relocated);
+    automation::guard_request(&store, &mut request).unwrap();
+    assert_eq!(request.cwd, relocated.management.workspace.unwrap().path);
+}
+
+#[test]
 fn task_center_retry_uses_the_project_after_external_worktree_removal() {
     let (dir, store) = store();
     let (file, started) = started_fixture(&dir, &store, "retry-merged-worktree");

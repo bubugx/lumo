@@ -1,4 +1,5 @@
 // Production frontend + real native initialization; uses synthetic isolated data.
+import { historySessions } from "./fixtures/history-shape.mjs";
 import { build as viteBuild } from "vite";
 import { build as esbuild } from "./lib/build-frontend.mjs";
 import { createServer } from "node:http";
@@ -107,31 +108,26 @@ try {
       resolve("apps/desktop"),
     );
   const plugins = await Promise.all(
-    ["agentplay", "deploy", "figma", "knowledge-studio", "office", "requirements"].map(
-      async (name) => {
-        const source = resolve("plugins", name);
-        const manifest = JSON.parse(await readFile(source + "/lumo.plugin.json", "utf8"));
-        const path = resolve(dataRoot, "plugins", manifest.id);
-        await mkdir(path, { recursive: true });
-        for (const file of [
-          "lumo.plugin.json",
-          manifest.entry,
-          manifest.panel,
-          manifest.icon,
-        ].filter(Boolean)) {
-          await mkdir(resolve(path, file, ".."), { recursive: true });
-          await copyFile(resolve(source, file), resolve(path, file));
-        }
-        return {
-          id: manifest.id,
-          path,
-          enabled: true,
-          manifest,
-          script: await readFile(path + "/index.js", "utf8"),
-          panelHtml: await readFile(path + "/panel.html", "utf8"),
-        };
-      },
-    ),
+    ["agentplay", "deploy", "figma", "knowledge-studio", "requirements"].map(async (name) => {
+      const source = resolve("plugins", name);
+      const manifest = JSON.parse(await readFile(source + "/lumo.plugin.json", "utf8"));
+      const path = resolve(dataRoot, "plugins", manifest.id);
+      await mkdir(path, { recursive: true });
+      for (const file of ["lumo.plugin.json", manifest.entry, manifest.panel, manifest.icon].filter(
+        Boolean,
+      )) {
+        await mkdir(resolve(path, file, ".."), { recursive: true });
+        await copyFile(resolve(source, file), resolve(path, file));
+      }
+      return {
+        id: manifest.id,
+        path,
+        enabled: true,
+        manifest,
+        script: await readFile(path + "/index.js", "utf8"),
+        panelHtml: await readFile(path + "/panel.html", "utf8"),
+      };
+    }),
   );
   for (const scenario of process.env.LUMO_STARTUP_LARGE === "1"
     ? ["empty", "history-10mb-six-plugins", "local-size-tool-history"]
@@ -169,49 +165,8 @@ try {
         ];
       }
       if (scenario === "local-size-tool-history") {
-        // Keep only lengths/types from the local data. No user content or paths are
-        // copied into the QA instance; its complete workload is generated text.
-        const local = JSON.parse(
-          await readFile(resolve(homedir(), ".lumo/workspace.json"), "utf8"),
-        );
-        const active = local.sessions.findIndex((s) => s.id === local.activeSession);
-        snapshot.sessions = local.sessions.map((session, i) => ({
-          id: "qa-shape-" + i,
-          name: "合成历史 " + i,
-          agentId: "codex",
-          profileId: "",
-          workspaceId: "",
-          directory: "",
-          nativeIds: {},
-          created: 1,
-          mode: "single",
-          roleIds: [],
-          status: "idle",
-          messages: session.messages.map((m, j) => ({
-            id: "qa-shape-message-" + i + "-" + j,
-            role: m.role === "user" ? "user" : "assistant",
-            name: m.role === "user" ? "用户" : "Agent",
-            time: 1,
-            status: "completed",
-            agentId: "codex",
-            profileId: "",
-            blocks: (m.blocks || []).map((b, k) => ({
-              id: "b-" + i + "-" + j + "-" + k,
-              type: b.type,
-              title: b.type === "tool" ? "run_command" : undefined,
-              status: "completed",
-              text:
-                b.type === "tool"
-                  ? JSON.stringify({
-                      type: "commandExecution",
-                      command: "synthetic command",
-                      aggregatedOutput: "x".repeat(Buffer.byteLength(b.text || "")),
-                    })
-                  : "合成验收消息。",
-            })),
-          })),
-        }));
-        snapshot.activeSession = (snapshot.sessions[active] || snapshot.sessions[0])?.id || "";
+        snapshot.sessions = historySessions(64);
+        snapshot.activeSession = snapshot.sessions[0].id;
       }
       await writeFile(dataRoot + "/workspace.json", JSON.stringify(snapshot));
       const launchAt = Date.now();

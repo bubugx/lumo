@@ -329,6 +329,70 @@ afterEach(() => {
   bridge.call.mockReset();
 });
 describe("versioned native / renderer single-turn preparation parity", () => {
+  it("isolates managed project resources from other projects below the same global data root", async () => {
+    const input = seeds()[0].input as any;
+    input.configuration.libraryRoot = "/data";
+    Object.assign(input.configuration.workspaces[0], {
+      roots: [{ id: "web", name: "Web", path: "/fixture/project" }],
+      homePath: "/data/projects/p",
+    });
+    input.configuration.workspaces.push({
+      id: "other",
+      name: "其他",
+      path: "/other",
+      roots: [],
+      homePath: "/data/projects/q",
+    });
+    input.configuration.resources = [
+      {
+        id: "own",
+        kind: "rule",
+        name: "本项目",
+        path: "/data/projects/p/.lumo/rules/own.md",
+        enabled: true,
+        content: "OWN_PROJECT_RULE",
+      },
+      {
+        id: "other",
+        kind: "rule",
+        name: "其他项目",
+        path: "/data/projects/q/.lumo/rules/other.md",
+        enabled: true,
+        content: "OTHER_PROJECT_PRIVATE_RULE",
+      },
+      {
+        id: "global",
+        kind: "rule",
+        name: "共享",
+        path: "/data/rules/global.md",
+        enabled: true,
+        content: "GLOBAL_RULE",
+      },
+    ];
+    const { instructions } = (await legacy(input)).request;
+    expect(instructions).toContain("OWN_PROJECT_RULE");
+    expect(instructions).toContain("GLOBAL_RULE");
+    expect(instructions).not.toContain("OTHER_PROJECT_PRIVATE_RULE");
+  });
+  it("refreshes ordinary conversation directories after project edits and preserves task execution scope", async () => {
+    const input = seeds()[0].input as any;
+    const roots = [{ id: "new", name: "API", path: "/fixture/new-api" }];
+    Object.assign(input.configuration.workspaces[0], { roots, path: roots[0].path, revision: 2 });
+    Object.assign(input.session, {
+      directory: "/fixture/old-web",
+      projectDirectories: [{ id: "old", name: "Web", path: "/fixture/old-web" }],
+      projectRevision: 1,
+      nativeIds: { "codex//": "old-native" },
+    });
+    const ordinary = await legacy(input);
+    expect(ordinary.request.cwd).toBe("/fixture/new-api");
+    expect(ordinary.request.resumeId).toBeNull();
+    input.session.inboxId = "task";
+    const task = await legacy(input);
+    expect(task.request.cwd).toBe("/fixture/old-web");
+    expect(task.request.resumeId).toBe("old-native");
+    expect(task.request.additionalDirectories).not.toContain("/fixture/new-api");
+  });
   it("passes custom provider reasoning depth into the execution request", async () => {
     const input = seeds()[0].input as any;
     input.profileId = "model";
@@ -444,16 +508,16 @@ describe("versioned native / renderer single-turn preparation parity", () => {
     expect(oversized.instructions.length).toBeLessThanOrEqual(100_000);
     expect(oversized.instructions).not.toMatch(/[\uD800-\uDBFF]$/);
   });
-  it("adds the shared Lumo consultation policy to the selected turn without changing user text", async () => {
+  it("adds the shared Lumo concierge policy to the selected turn without changing user text", async () => {
     const sample = seeds()[0];
     const user = (sample.input.session as any).messages[0];
     user.mentionIds = [LUMO_MENTION];
     const selected = (await legacy(sample.input)) as any;
     expect(selected.request.instructions).toContain(lumoGuideInstructions([LUMO_MENTION]));
-    expect(selected.request.prompt).not.toContain("不代表批准创建");
+    expect(selected.request.prompt).not.toContain("## @lumo 统一管家");
     user.mentionIds = [];
     const ordinary = (await legacy(sample.input)) as any;
-    expect(ordinary.request.instructions).not.toContain("## @lumo 能力指南");
+    expect(ordinary.request.instructions).not.toContain("## @lumo 统一管家");
   });
   it("does not replay retained history for resumed project commands, while cold starts and retries keep it", async () => {
     for (const [resumed, retry] of [

@@ -1,4 +1,6 @@
+import { coldEstimate } from "./snapshot-pages";
 import type { Message } from "./types";
+
 /** Bound initial rendering by both message count and payload size. Large tool
  * records can make a short conversation more costly than hundreds of messages. */
 export function historyWindowStart(
@@ -9,7 +11,10 @@ export function historyWindowStart(
   let first = end,
     characters = 0;
   while (first > 0 && end - first < budget.messages) {
-    const size = messages[first - 1].blocks.reduce((sum, block) => sum + block.text.length, 0);
+    const message = messages[first - 1];
+    const size =
+      coldEstimate(message)?.characters ??
+      message.blocks.reduce((sum, block) => sum + block.text.length, 0);
     if (end - first >= 2 && characters + size > budget.characters) break;
     characters += size;
     first--;
@@ -24,15 +29,16 @@ export function historyOffsets(
 ) {
   const offsets = new Float64Array(messages.length + 1);
   const charactersPerLine = Math.max(12, (width - 125) / 10);
+  const blockHeight = (length: number) =>
+    length < 0 ? 12 : 22 * Math.max(1, Math.ceil(Math.min(length, 12000) / charactersPerLine));
   messages.forEach((message, index) => {
+    // The host supplies the same UTF-16 lengths for unopened history. Estimating
+    // the spacer above the viewport must not materialize the whole conversation.
     const height =
       measured.get(message.id) ??
+      coldEstimate(message)?.lengths.reduce((sum, length) => sum + blockHeight(length), 82) ??
       message.blocks.reduce(
-        (estimate, block) =>
-          estimate +
-          (block.type === "text"
-            ? 22 * Math.max(1, Math.ceil(Math.min(block.text.length, 12000) / charactersPerLine))
-            : 12),
+        (sum, block) => sum + blockHeight(block.type === "text" ? block.text.length : -1),
         82,
       );
     offsets[index + 1] = offsets[index] + height;

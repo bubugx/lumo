@@ -88,14 +88,13 @@ fn linked_on(db: &Connection, item: &Item) -> Result<bool, String> {
             return Ok(true);
         }
     }
-    let snapshot: Option<String> = db
+    let snapshot: Option<Value> = db
         .query_row("SELECT snapshot FROM host_checkpoint WHERE id=1", [], |r| {
-            r.get(0)
+            crate::startup_payload::sqlite_json(r, 0)
         })
         .optional()
         .map_err(error)?;
-    if let Some(raw) = snapshot {
-        let snapshot: Value = serde_json::from_str(&raw).map_err(error)?;
+    if let Some(snapshot) = snapshot {
         return Ok(snapshot["sessions"].as_array().is_some_and(|sessions| {
             sessions
                 .iter()
@@ -311,6 +310,7 @@ fn validate_action(request: &Action) -> Result<(), String> {
     if ![
         "clarify", "ready", "accept", "rework", "stop", "delete", "reorder",
         "archive", "unarchive", "release", "restore-workspace", "enable-auto", "pause-auto", "queue",
+        "request-cleanup", "cancel-cleanup", "link-session",
     ]
     .contains(&request.action.as_str())
         || request
@@ -352,6 +352,12 @@ pub(super) fn apply_with_snapshot(store: &HostStore, request: &Action, snapshot:
     }
     let mut item = current(&tx, request)?;
     match request.action.as_str() {
+        "link-session" => {
+            super::connections::link_session_on(
+                &tx, snapshot.ok_or("会话列表不可用，请刷新后重试")?, &mut item,
+                request.note.as_deref().filter(|id| !id.is_empty()).ok_or("请选择要关联的会话")?,
+            )?;
+        }
         "clarify" if item.state == "pending" && item.recorded_stage.is_none() => {
             item.clarification_required = true;
             item.clarification_note = request.note.clone();
@@ -572,6 +578,7 @@ pub(super) fn release_failed_control(store: &HostStore, request: &Action) -> Res
     tx.commit().map_err(error)
 }
 pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, String> {
+    let linking = request.action == "link-session";
     if ["stop", "delete"].contains(&request.action.as_str()) {
         // Replays must not pause a newer run that followed the original command.
         let store = app.state::<crate::Hub>().host.clone();
@@ -607,7 +614,7 @@ pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, 
         if request.action == "rework" {
             dispatch::rework(&hub.host, &hub.file, &request)
         } else {
-            let snapshot = if request.action == "delete" {
+            let snapshot = if ["delete", "link-session"].contains(&request.action.as_str()) {
                 Some(crate::host_snapshot::load_compact(&hub.file, &hub.host)?)
             } else { None };
             apply_with_snapshot(&hub.host, &request, snapshot.as_ref())
@@ -616,7 +623,7 @@ pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, 
     .await
     .map_err(error)??;
     crate::host_execution::publish(&app, item.1);
-    if let Some(session) = item.0.session_id.as_ref() {
+    if let Some(session) = item.0.session_id.as_ref().filter(|_| !linking) {
         crate::host_queue_runtime::start(app.clone(), session.clone());
     }
     changed(&app);

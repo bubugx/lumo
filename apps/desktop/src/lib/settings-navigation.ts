@@ -1,7 +1,9 @@
 export type SettingsTab =
+  | "lumo"
   | "general"
   | "notifications"
   | "updates"
+  | "storage"
   | "archive"
   | "remote"
   | "agents"
@@ -43,6 +45,12 @@ export const settingsGroups: {
         keywords: "升级 update version",
       },
       {
+        id: "storage",
+        label: "存储空间",
+        description: "查看本机占用、定位会话与任务、清理过期数据",
+        keywords: "磁盘 硬盘 缓存 清理 附件 存储 storage disk cache",
+      },
+      {
         id: "archive",
         label: "归档会话",
         description: "查看和恢复已归档的会话",
@@ -53,6 +61,12 @@ export const settingsGroups: {
         label: "设备与协作",
         description: "远程电脑、设备连接与协作",
         keywords: "remote device 远程连接 多电脑",
+      },
+      {
+        id: "lumo",
+        label: "Lumo 管家",
+        description: "管家模型、协作角色与派发方式",
+        keywords: "lumo 管家 调度 执行 设置",
       },
     ],
   },

@@ -21,8 +21,8 @@ export async function verifyMobileSessionRecovery({
     console.log("PASS", name, JSON.stringify(details));
   };
   const button = (name) => page.getByRole("button", { name, exact: true });
-  const until = async (check) => {
-    const end = Date.now() + 20_000;
+  const until = async (check, timeout = 20_000) => {
+    const end = Date.now() + timeout;
     while (Date.now() < end) {
       if (check()) return;
       await page.waitForTimeout(30);
@@ -68,9 +68,90 @@ export async function verifyMobileSessionRecovery({
     await open("会话 A 结构缓存");
     await page.getByText("会话 A 已完整显示", { exact: true }).waitFor();
     await page.waitForTimeout(100);
+    const versionRequestsBefore = fixture.requests.filter(
+      (request) => request.method === "message_history",
+    ).length;
+    useHub.setState({
+      sessions: useHub.getState().sessions.map((session) =>
+        session.id !== "switch-a"
+          ? session
+          : {
+              ...session,
+              messages: session.messages.map((message, index) =>
+                index !== 0
+                  ? message
+                  : {
+                      ...message,
+                      blocks: [{ ...message.blocks[0], text: "历史阅读位置 0 · 新版本" }],
+                    },
+              ),
+            },
+      ),
+    });
     await button("加载更早的消息").evaluate((node) => node.click());
-    await page.getByText("历史阅读位置 0", { exact: true }).waitFor();
+    await page.getByText(/电脑上的历史内容已更新，稍后自动继续同步/).waitFor();
+    await page.waitForTimeout(700);
+    assert.equal(
+      fixture.requests.filter((request) => request.method === "message_history").length,
+      versionRequestsBefore + 1,
+    );
+    send({ type: "snapshot", result: await dispatch({ type: "request", method: "snapshot" }) });
+    await page.getByText("历史阅读位置 0 · 新版本", { exact: true }).waitFor();
+    pass("历史页版本领先于被扣留的快照时进入退避，700ms内只请求1次，新快照到达后继续读取");
     pass("返回原会话重新读取历史，旧请求 finally 不会阻塞新请求");
+
+    const historyRequestsBefore = fixture.requests.length;
+    fixture.dropForcedViewOnce = true;
+    useHub.setState({
+      sessions: useHub.getState().sessions.map((session) => {
+        if (session.id !== "switch-a") return session;
+        const messages = session.messages.slice();
+        messages.splice(5, 0, {
+          id: "a-inserted-earlier-turn",
+          role: "assistant",
+          name: "Agent",
+          time: Date.now(),
+          status: "completed",
+          blocks: [{ id: "a-inserted-text", type: "text", text: "较早轮次新增的完整历史" }],
+        });
+        return { ...session, messages };
+      }),
+    });
+    send({ type: "snapshot", result: await dispatch({ type: "request", method: "snapshot" }) });
+    await button("加载更早的消息").waitFor();
+    await button("加载更早的消息").evaluate((node) => node.click());
+    await until(() =>
+      fixture.requests
+        .slice(historyRequestsBefore)
+        .some(
+          (request) =>
+            request.method === "view_session" &&
+            request.args?.sessionId === "switch-a" &&
+            !request.args.version,
+        ),
+    );
+    await page.getByText(/历史消息同步中断，恢复后会自动继续/).waitFor({ timeout: 35_000 });
+    await until(
+      () =>
+        fixture.requests
+          .slice(historyRequestsBefore)
+          .filter(
+            (request) =>
+              request.method === "view_session" &&
+              request.args?.sessionId === "switch-a" &&
+              !request.args.version,
+          ).length === 2,
+      10_000,
+    );
+    pass("首次修复窗口读取超时后保留历史需求与修复额度，同一版本自动重试并成功");
+    await page.waitForTimeout(150);
+    await button("加载更早的消息").evaluateAll((nodes) => nodes[0]?.click());
+    await page.getByText("较早轮次新增的完整历史", { exact: true }).waitFor();
+    await page.getByText("较早轮次新增的完整历史", { exact: true }).scrollIntoViewIfNeeded();
+    assert.equal(await page.getByText(/历史消息暂时无法读取|历史消息读取失败/).count(), 0);
+    assert.deepEqual(alerts, []);
+    await capture("empty-history-page-repaired");
+    pass("较早轮次插入消息后，合法空历史页触发目标窗口重读，缺失消息可继续分页取回且不弹读取失败");
 
     await open("会话 C 执行中");
     await page.getByText("会话 C 初始进展", { exact: true }).waitFor();
@@ -136,6 +217,72 @@ export async function verifyMobileSessionRecovery({
       ).length >= 2,
     );
     pass("会话订阅按重连代次重新同步，移动端没有系统 Alert", { alerts: alerts.length });
+
+    fixture.holdStop = false;
+    await open("会话 B 独立内容");
+    await page.getByText("会话 B 的独立答复", { exact: true }).waitFor();
+    await open("会话 C 执行中");
+    await page.getByText("网络恢复后自动同步的新进展", { exact: true }).waitFor();
+    useHub.setState({
+      sessions: useHub.getState().sessions.map((session) =>
+        session.id !== "switch-c"
+          ? session
+          : {
+              ...session,
+              status: "approval",
+              messages: [
+                ...session.messages,
+                {
+                  id: "c-stale-approval",
+                  runId: "c-approval-run",
+                  role: "assistant",
+                  name: "Agent",
+                  time: Date.now(),
+                  status: "approval",
+                  approval: {
+                    id: "c-approval-instance",
+                    title: "过期审批验收",
+                    input: {},
+                    question: false,
+                  },
+                  blocks: [],
+                },
+              ],
+            },
+      ),
+    });
+    send({ type: "snapshot", result: await dispatch({ type: "request", method: "snapshot" }) });
+    await page.getByText("过期审批验收", { exact: true }).waitFor();
+    await capture("expired-approval-before-refresh");
+    // Resolve on the source without pushing its next snapshot, reproducing a stale card.
+    useHub.setState({
+      sessions: useHub.getState().sessions.map((session) =>
+        session.id !== "switch-c"
+          ? session
+          : {
+              ...session,
+              status: "thinking",
+              messages: session.messages.map((message) =>
+                message.id === "c-stale-approval"
+                  ? { ...message, status: "thinking", approval: undefined }
+                  : message,
+              ),
+            },
+      ),
+    });
+    const approvalsBefore = fixture.requests.filter(
+      (request) => request.method === "respond_approval",
+    ).length;
+    await button("允许").click();
+    await page.getByText("过期审批验收", { exact: true }).waitFor({ state: "hidden" });
+    await page.waitForTimeout(200);
+    assert.equal(
+      fixture.requests.filter((request) => request.method === "respond_approval").length,
+      approvalsBefore + 1,
+    );
+    assert.deepEqual(alerts, []);
+    await capture("expired-approval-refreshed-without-replay");
+    pass("宿主明确拒绝过期审批后只重读最新会话，移除旧审批卡且不自动重复提交");
     evidence.passed = true;
   } catch (error) {
     evidence.error = String(error.stack || error);

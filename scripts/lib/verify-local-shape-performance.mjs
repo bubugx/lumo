@@ -1,24 +1,10 @@
-import { readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { writeFile } from "node:fs/promises";
+import { historyShape } from "../fixtures/history-shape.mjs";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
 
-/** Only lengths/types leave the local snapshot. Never load its text into a page. */
 export async function verifyLocalShapePerformance(page, output, phase) {
-  const local = JSON.parse(await readFile(resolve(homedir(), ".lumo/workspace.json"), "utf8"));
-  const shape = local.sessions
-    .map((s) => ({
-      messages: s.messages.map((m) => ({
-        role: m.role,
-        blocks: m.blocks.map((b) => ({ type: b.type, length: b.text.length })),
-      })),
-    }))
-    .sort(
-      (a, b) =>
-        b.messages.reduce((n, m) => n + m.blocks.reduce((v, b) => v + b.length, 0), 0) -
-        a.messages.reduce((n, m) => n + m.blocks.reduce((v, b) => v + b.length, 0), 0),
-    )
-    .slice(0, 2);
+  const shape = [{ messages: historyShape() }, { messages: historyShape(80) }];
   await page.evaluate((shape) => {
     const h = window.__qa.hub,
       base = h.getState().sessions[0];

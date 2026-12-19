@@ -176,6 +176,8 @@ pub(crate) fn ensure_dispatch_open(db: &Connection, session: &str) -> Result<(),
     if inbox {
         let stopping:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM task_inbox WHERE json_extract(document,'$.sessionId')=?1 AND json_extract(document,'$.controlPending') IS NOT NULL)",[session],|r|r.get(0)).map_err(err)?;
         if stopping {return Err("关联任务正在停止，请等待停止回执后继续执行。".into());}
+        let cleaning:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM task_inbox WHERE json_extract(document,'$.sessionId')=?1 AND json_extract(document,'$.management.workspace.status') IN ('releasing','restoring'))",[session],|r|r.get(0)).map_err(err)?;
+        if cleaning {return Err("任务空间正在清理或恢复，请等待完成后继续。".into());}
     }
     Ok(())
 }
@@ -289,12 +291,16 @@ impl HostStore {
                 "SELECT cursor,snapshot,created_at FROM host_checkpoint WHERE id=1",
                 [],
                 |r| {
-                    let raw: String = r.get(1)?;
-                    let snapshot = serde_json::from_str(&raw).map_err(|e| {
+                    let raw = r.get_ref(1)?;
+                    let bytes = match raw {
+                        rusqlite::types::ValueRef::Text(bytes) | rusqlite::types::ValueRef::Blob(bytes) => bytes,
+                        _ => return Err(rusqlite::Error::InvalidColumnType(1, "snapshot".into(), raw.data_type())),
+                    };
+                    let snapshot = crate::startup_payload::decode(bytes).map_err(|e| {
                         rusqlite::Error::FromSqlConversionFailure(
                             1,
-                            rusqlite::types::Type::Text,
-                            Box::new(e),
+                            raw.data_type(),
+                            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
                         )
                     })?;
                     Ok(Checkpoint {
@@ -336,7 +342,7 @@ impl HostStore {
         if snapshot["version"] != 1 || !snapshot["sessions"].is_array() {
             return Err("无法使用无效会话快照清理执行记录".into());
         }
-        let raw = serde_json::to_string(snapshot).map_err(err)?;
+        let raw = crate::startup_payload::encode(snapshot, true).map_err(err)?;
         let mut db = self.connection()?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -618,6 +624,7 @@ impl HostStore {
                 };
                 tx.execute("UPDATE host_commands SET status=?2,result=?3,updated_at=?4 WHERE command_id=?1",params![event.run_id,next,event.data.to_string(),time as i64]).map_err(err)?;
             }
+            crate::task_inbox::concierge::runtime::record_event_on(&tx, event)?;
         }
         tx.commit().map_err(err)?;
         Ok(stored)
@@ -1144,6 +1151,26 @@ mod tests {
         ));
         assert!(reopened.validate_projection(&snapshot(5)).is_err());
         assert!(reopened.validate_projection(&snapshot(6)).is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn checkpoint_reads_legacy_json_and_replaces_it_with_lossless_compressed_data() {
+        let (root, store) = store();
+        completed(&store, "a");
+        let mut previous = snapshot(2);
+        previous["sessions"] = json!([{"messages":[{"text":"可恢复的历史😀".repeat(10_000)}]}]);
+        let db = store.connection().unwrap();
+        db.execute("INSERT INTO host_checkpoint VALUES(1,2,?1,0)", [previous.to_string()]).unwrap();
+        assert_eq!(store.checkpoint().unwrap().unwrap().snapshot, previous);
+        let mut current = previous;
+        current["hostEventCursor"] = json!(3);
+        assert_eq!(store.compact(&current, 0).unwrap(), 3);
+        assert_eq!(store.checkpoint().unwrap().unwrap().snapshot, current);
+        let bytes: Vec<u8> = db.query_row("SELECT snapshot FROM host_checkpoint", [], |r| r.get(0)).unwrap();
+        assert!(bytes.len() < current.to_string().len() / 10);
+        db.execute("UPDATE host_checkpoint SET snapshot=?1", [&bytes[..bytes.len()-5]]).unwrap();
+        assert!(store.checkpoint().is_err());
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

@@ -20,8 +20,9 @@ import { usePluginArtifact } from "../lib/plugin-artifact";
 import { registerPluginOverlay } from "../lib/plugins/overlay";
 import { recordFeatureUsage, recordPluginUsage } from "../lib/usage";
 import { isPluginSurfaceOverlay, pluginSessionState } from "../lib/plugins/session-scope";
+import { pluginCompatibilityIssue } from "../lib/plugin-permissions";
 const overlaySelector =
-  ".modal-shade, [data-radix-popper-content-wrapper], [role=menu], [role=dialog], dialog[open], .lumo-message, .toast";
+  ".modal-shade, [data-editor-suggestions], [data-radix-popper-content-wrapper], [role=menu], [role=dialog], dialog[open], .lumo-message, .toast";
 const layoutSelector = `${overlaySelector}, .resize-shield`;
 export const PluginHost = memo(function PluginHost({
   plugin,
@@ -380,6 +381,12 @@ export const PluginHost = memo(function PluginHost({
     setPhase("starting");
     setLoadError("");
     setSlow(false);
+    const compatibilityIssue = pluginCompatibilityIssue(plugin.manifest);
+    if (compatibilityIssue) {
+      setPhase("error");
+      setLoadError(compatibilityIssue);
+      return;
+    }
     const started = performance.now();
     let recordedReady = false,
       recordedRead = false;
@@ -394,7 +401,8 @@ export const PluginHost = memo(function PluginHost({
     if (!desktop) setDocument(makeDocument());
     let disposed = false;
     const dispatcher = new PluginDispatcher(plugin.id, runtimeOnly, {
-      getState: () => pluginSessionState(useHub.getState(), sessionId),
+      getState: () =>
+        pluginSessionState(useHub.getState(), activeJob.current?.sessionId || sessionId),
       syncState: () => syncPluginState(useHub.getState()),
       call,
       activeJob: () => activeJob.current,
@@ -597,6 +605,7 @@ export const PluginHost = memo(function PluginHost({
   // srcdoc can race with its replacement and leave some engines on a blank page.
   // Forms need local submit events; CSP form-action 'none' blocks navigation.
   const waiting = phase !== "ready";
+  const upgradeRequired = loadError.includes("请升级插件");
   return (
     <div
       ref={container}
@@ -624,7 +633,7 @@ export const PluginHost = memo(function PluginHost({
             {(loadError || slow) && (
               <p>{loadError || "加载时间较长，你可以继续等待或重新加载。"}</p>
             )}
-            {(phase === "error" || slow) && (
+            {((phase === "error" && !upgradeRequired) || slow) && (
               <button
                 type="button"
                 onClick={() => {

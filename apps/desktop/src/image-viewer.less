@@ -37,6 +37,19 @@ body:has(.app-shell.native-mac) .image-viewer-header {
   font-size: 13px;
   font-weight: 550;
 }
+.image-viewer-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.image-viewer-position {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 .image-viewer-actions {
   display: flex;
@@ -70,10 +83,43 @@ body:has(.app-shell.native-mac) .image-viewer-header {
 }
 
 .image-viewer-surface {
+  position: relative;
   display: grid;
   place-items: center;
   min-height: 0;
   padding-block: clamp(12px, 4vh, 48px);
+}
+
+.image-viewer-navigation {
+  position: absolute;
+  top: 50%;
+  z-index: 1;
+  transform: translateY(-50%);
+}
+.image-viewer-previous {
+  left: clamp(12px, 3vw, 48px);
+}
+.image-viewer-next {
+  right: clamp(12px, 3vw, 48px);
+}
+.image-viewer-navigation .lumo-button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 2px 10px #00000012;
+}
+.image-viewer-navigation .lumo-button:not(:disabled):hover {
+  background: var(--hover);
+}
+.image-viewer-navigation .lumo-button:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 3px;
 }
 
 .image-viewer-viewport {
@@ -444,6 +490,15 @@ body:has(.app-shell.native-mac) .image-viewer-header {
   }
   .image-viewer-surface {
     padding-block: 12px;
+  }
+  .image-viewer-surface:has(.image-viewer-navigation) .image-viewer-viewport {
+    inline-size: calc(100% - 120px);
+  }
+  .image-viewer-previous {
+    left: 12px;
+  }
+  .image-viewer-next {
+    right: 12px;
   }
 }
 

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import childProcess from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
@@ -93,9 +93,9 @@ export async function buildDevPlugins(root, env) {
   if (pending.length) {
     console.log(`[Lumo] Building ${pending.length} local plugins (${reused} cached).`);
     const filters = pending.flatMap((plugin) => ["--filter", plugin.name]);
-    const build = spawnSync(
+    const build = childProcess.spawnSync(
       "pnpm",
-      [...filters, "--workspace-concurrency=0", "-r", "run", "build"],
+      [...filters, "--workspace-concurrency=2", "-r", "run", "build"],
       {
         cwd: root,
         env,

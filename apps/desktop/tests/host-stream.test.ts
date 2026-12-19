@@ -288,6 +288,65 @@ it("yields during long recovery and does not apply a response after disposal", a
   expect(cursor).toBe(130);
 });
 
+it("lets input run between costly events even when replay returns a short page", async () => {
+  let cursor = 0;
+  let elapsed = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+  const stream = createHostStream({
+    cursor: () => cursor,
+    replay: async () => page([event(1), event(2), event(3)]),
+    apply: (record) => {
+      cursor = record.sequence;
+      elapsed += 5;
+    },
+    error: (error) => {
+      throw error;
+    },
+  });
+  try {
+    const replay = stream.replay();
+    await Promise.resolve();
+    expect(cursor).toBe(2);
+    await replay;
+    expect(cursor).toBe(3);
+  } finally {
+    stream.stop();
+    clock.mockRestore();
+  }
+});
+
+it("shares the replay budget with buffered live events and stops projecting on disposal", async () => {
+  let cursor = 0;
+  let elapsed = 0;
+  let release!: (value: HostReplay) => void;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+  const stream = createHostStream({
+    cursor: () => cursor,
+    replay: () => new Promise<HostReplay>((resolve) => (release = resolve)),
+    apply: (record) => {
+      cursor = record.sequence;
+      elapsed += 5;
+    },
+    error: (error) => {
+      throw error;
+    },
+  });
+  try {
+    const replay = stream.replay();
+    stream.receive(delivery(event(2)));
+    stream.receiveRecord(event(3));
+    release(page([event(1)]));
+    await Promise.resolve();
+    expect(cursor).toBe(2);
+    stream.stop();
+    await replay;
+    expect(cursor).toBe(2);
+  } finally {
+    stream.stop();
+    clock.mockRestore();
+  }
+});
+
 it("restores an expired projection then applies only its suffix including buffered live events", async () => {
   const { initial } = await import("../src/lib/hub-defaults");
   let cursor = 1,

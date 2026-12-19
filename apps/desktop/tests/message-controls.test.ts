@@ -1,5 +1,10 @@
 import { expect, test } from "vitest";
-import { visibleAssistantText } from "@lumo/protocol/message-text";
+import {
+  messageFailureText,
+  visibleAssistantText,
+  visibleConversationMessages,
+  stoppedPendingRecord,
+} from "@lumo/protocol/message-text";
 
 test("host controls are absent from assistant prose without discarding surrounding results", () => {
   expect(
@@ -47,4 +52,93 @@ test("hides automatic task protocol while keeping quoted examples", () => {
   expect(visibleAssistantText("`<lumo-task>continue</lumo-task>`")).toBe(
     "`<lumo-task>continue</lumo-task>`",
   );
+});
+
+test("uses the canonical execution diagnostic while preserving legacy explicit error blocks", () => {
+  expect(messageFailureText({ status: "error", sendError: "  队列已满  " })).toBe("队列已满");
+  expect(messageFailureText({ status: "completed", sendError: "旧错误" })).toBeUndefined();
+  expect(
+    messageFailureText({
+      status: "error",
+      blocks: [
+        { type: "text", text: "阶段成果。" },
+        { type: "text", text: "电脑响应超时", status: "error" },
+      ],
+    }),
+  ).toBe("电脑响应超时");
+  expect(
+    messageFailureText({ status: "error", blocks: [{ type: "text", text: "阶段成果。" }] }),
+  ).toBeUndefined();
+});
+
+test("marks a stopped stream as waiting for its durable terminal record", () => {
+  expect(
+    stoppedPendingRecord({
+      status: "thinking",
+      agentHealth: { state: "stopped_pending_record" },
+    }),
+  ).toBe(true);
+  expect(
+    stoppedPendingRecord({
+      status: "error",
+      agentHealth: { state: "stopped_pending_record" },
+    }),
+  ).toBe(false);
+});
+
+test("hides only a legacy Lumo copy of a failed Agent diagnostic in the same turn", () => {
+  const messages = [
+    { id: "user", role: "user", text: "继续" },
+    {
+      id: "agent",
+      role: "assistant",
+      status: "error",
+      sendError: "没有可执行槽位",
+      blocks: [
+        { type: "text", text: "已保留阶段成果。" },
+        { type: "text", text: "没有可执行槽位" },
+      ],
+    },
+    {
+      id: "duplicate",
+      role: "system",
+      name: "Lumo",
+      blocks: [{ type: "text", text: "Error: 没有可执行槽位" }],
+    },
+    { id: "other", role: "system", name: "Lumo", text: "项目准备失败" },
+    { id: "new-user", role: "user", text: "下一轮" },
+    { id: "new-failure", role: "system", name: "Lumo", text: "没有可执行槽位" },
+  ];
+  expect(visibleConversationMessages(messages).map((message) => message.id)).toEqual([
+    "user",
+    "agent",
+    "other",
+    "new-user",
+    "new-failure",
+  ]);
+  const distinct = messages.filter((message) => message.id !== "duplicate");
+  expect(visibleConversationMessages(distinct)).toBe(distinct);
+});
+
+test("normalizes a legacy launch diagnostic for presentation without changing history", () => {
+  const messages = [
+    { id: "user", role: "user", status: "error", text: "继续" },
+    {
+      id: "agent",
+      role: "assistant",
+      status: "error",
+      blocks: [
+        { type: "text", text: "阶段成果。" },
+        { type: "text", text: "Error: 没有可执行槽位" },
+      ],
+    },
+    { id: "duplicate", role: "system", name: "Lumo", text: "没有可执行槽位" },
+  ];
+  const visible = visibleConversationMessages(messages);
+  expect(visible).toHaveLength(2);
+  expect(messageFailureText(visible[1])).toBe("Error: 没有可执行槽位");
+  expect(messages[1]).not.toHaveProperty("sendError");
+  expect(visible[1].blocks).toBe(messages[1].blocks);
+  const withAttachment = [...messages.slice(0, 2), { ...messages[2], attachments: [{}] }];
+  expect(visibleConversationMessages(withAttachment)).toBe(withAttachment);
 });

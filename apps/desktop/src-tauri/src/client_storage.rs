@@ -4,6 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+pub(crate) static MIGRATION_BACKUPS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn err(e: impl std::fmt::Display) -> String { format!("客户端存储：{e}") }
 fn now() -> i64 { crate::host_store::now() as i64 }
 pub fn path(root: &Path) -> PathBuf { root.join("host-runtime/host.sqlite") }
@@ -46,6 +47,7 @@ fn identifier(s:&str)->Result<String,String>{if !s.is_empty()&&s.bytes().all(|b|
 pub fn migrate(root:&Path,db:&mut Connection,namespace:&str,source:&Path,tables:&[(&str,&str)],tenant:Option<&str>)->Result<(),String>{
     let done:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM client_migrations WHERE namespace=?1)",[namespace],|r|r.get(0)).map_err(err)?;
     if done || !source.is_file() {return Ok(());}
+    let _backup = MIGRATION_BACKUPS.lock().map_err(|_| "存储迁移忙碌")?;
     let dir=root.join("storage-backups");std::fs::create_dir_all(&dir).map_err(err)?;
     #[cfg(unix)] {use std::os::unix::fs::PermissionsExt;std::fs::set_permissions(&dir,std::fs::Permissions::from_mode(0o700)).map_err(err)?;}
     let backup=dir.join(format!("{}-{}.sqlite",namespace.chars().map(|c|if c.is_ascii_alphanumeric(){c}else{'-'}).collect::<String>(),uuid::Uuid::new_v4()));

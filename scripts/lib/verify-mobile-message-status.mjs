@@ -46,9 +46,11 @@ export function createMobileMessageStatusFixture(useHub) {
       base("ui-error", "修复加载图标与拖动边线", "error", [
         message("ui-question", "让加载提示融入页面背景，使用 @unslop 检查细节。", "user", {
           mentionIds: ["resource:ui-skill"],
+          status: "error",
         }),
         {
           ...error,
+          sendError: undefined,
           blocks: [
             { id: "ui-partial", type: "text", text: "已调整加载提示的布局，并保留当前文件改动。" },
             {
@@ -60,6 +62,13 @@ export function createMobileMessageStatusFixture(useHub) {
             ...error.blocks,
           ],
         },
+        // Older clients appended this second error after the Agent message.
+        // Recovery must render one diagnostic while retaining stored history.
+        message("ui-duplicate-lumo", failure, "system", {
+          name: "Lumo",
+          status: "error",
+          sendError: failure,
+        }),
       ]),
       base("ui-running", "继续检查移动端布局", "thinking", [error]),
       base("ui-approval", "等待目录访问授权", "approval", [error]),
@@ -71,6 +80,27 @@ export function createMobileMessageStatusFixture(useHub) {
         message("ui-send-failed", "检查项目", "user", {
           status: "error",
           sendError: "电脑暂时无法接收，请重试。",
+        }),
+      ]),
+      base("ui-pending-record", "异常停止后保存记录", "thinking", [
+        message("ui-pending-user", "检查异常停止后的记录保存", "user"),
+        message("ui-pending-agent", "异常发生前已经输出的阶段成果。", "assistant", {
+          status: "thinking",
+          blocks: [
+            { id: "ui-pending-body", type: "text", text: "异常发生前已经输出的阶段成果。" },
+            {
+              id: "ui-pending-tool",
+              type: "tool",
+              status: "running",
+              text: '{"command":"pnpm check"}',
+            },
+          ],
+          agentHealth: {
+            state: "stopped_pending_record",
+            detail: "执行输出积压超过本机处理队列容量，执行器已停止，等待保存终态。",
+            at: Date.now(),
+            idleMs: 0,
+          },
         }),
       ]),
       base("ui-edges", "引用内容与换行", "completed", [
@@ -166,12 +196,13 @@ export async function verifyMobileMessageStatus({
     await notice.waitFor();
     const diagnostic = page.getByText(fixture.failure, { exact: true });
     assert.equal(await diagnostic.count(), 1);
+    assert.equal(await page.getByRole("alert").count(), 1);
     const size = await diagnostic.evaluate((node) => getComputedStyle(node).fontSize);
     assert.equal(size, "13px");
     await page.getByText("已调整加载提示的布局，并保留当前文件改动。", { exact: true }).waitFor();
     assert.equal(await tag("unslop").count(), 1);
     await shot("mobile-message-error");
-    pass("13px 错误说明独立呈现且只出现一次，错误前的正文和执行过程保留", { fontSize: size });
+    pass("历史 Agent 与 Lumo 同文错误只保留一处提示，正文和执行过程保留", { fontSize: size });
     await button("执行过程，共 1 项").click();
     await button("执行过程，共 1 项").click();
     for (const [status, label] of [
@@ -199,6 +230,53 @@ export async function verifyMobileMessageStatus({
       await drawer.waitFor({ state: "hidden" });
     }
     pass("原异常会话恢复执行、等待授权和成功完成后，红点随真实状态消失");
+    await open("异常停止后保存记录");
+    const pendingRecord = page.getByRole("status").filter({ hasText: "已停止，等待保存记录" });
+    await pendingRecord.waitFor();
+    await page.getByText(/· 保存记录中$/).waitFor();
+    assert.equal(await pendingRecord.count(), 1);
+    assert.equal(await page.getByRole("alert").count(), 0);
+    assert.equal(await page.getByRole("progressbar").count(), 0);
+    await page.getByText("异常发生前已经输出的阶段成果。", { exact: true }).waitFor();
+    await shot("mobile-stopped-pending-record");
+    useHub.setState({
+      sessions: useHub.getState().sessions.map((session) =>
+        session.id !== "ui-pending-record"
+          ? session
+          : {
+              ...session,
+              status: "error",
+              messages: session.messages.map((row) =>
+                row.id !== "ui-pending-agent"
+                  ? row
+                  : {
+                      ...row,
+                      status: "error",
+                      sendError: fixture.failure,
+                      blocks: [
+                        ...row.blocks,
+                        { id: "ui-pending-failure", type: "text", text: fixture.failure },
+                      ],
+                    },
+              ),
+            },
+      ),
+    });
+    send({
+      type: "snapshot",
+      result: await dispatch({
+        type: "request",
+        method: "snapshot",
+        args: { sessionId: "ui-pending-record" },
+      }),
+    });
+    await pendingRecord.waitFor({ state: "hidden" });
+    await page.getByRole("alert").waitFor();
+    assert.equal(await page.getByRole("alert").count(), 1);
+    assert.equal(await page.getByText(fixture.failure, { exact: true }).count(), 1);
+    assert.equal(await page.getByRole("progressbar").count(), 0);
+    await page.getByText("异常发生前已经输出的阶段成果。", { exact: true }).waitFor();
+    pass("异常停止等待落盘时保留阶段成果，终态到达后只显示一处错误");
     await open("引用内容与换行");
     await tag("架构 说明").waitFor();
     for (const name of [

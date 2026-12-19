@@ -74,6 +74,13 @@ function suggestionRows(groups: MentionGroup[]): SuggestionRow[] {
       : []),
   ]);
 }
+function editorMarkdown(value: string) {
+  // Markdown treats a single newline as a soft space. When a draft contains
+  // a literal list prefix, that conversion can both collapse the user's
+  // lines and reintroduce list indentation on the next render. Keep those
+  // lines as hard breaks while the editor treats list markers as plain text.
+  return /(?:^|\n)\s*(?:[-+*]|\d+[.)])\s/.test(value) ? value.replace(/\r?\n/g, "<br>") : value;
+}
 function suggestionLayout(caret: { left: number; top: number; bottom: number }, menuWidth = 240) {
   const margin = 12;
   const gap = 6;
@@ -429,6 +436,14 @@ export const RichEditor = forwardRef<
       enableInputRules: false,
       extensions: [
         StarterKit.configure({
+          // The composer sends Markdown as plain task text. Letting TipTap
+          // turn `1. ` / `- ` into list nodes makes a following Enter create
+          // an indented list item that is difficult to remove from the draft.
+          // Keep the literal prefixes in the editor and leave Markdown list
+          // rendering to the message viewer.
+          bulletList: false,
+          orderedList: false,
+          listItem: false,
           link: { openOnClick: false, autolink: false, linkOnPaste: false },
           heading: { levels: [2, 3] },
         }),
@@ -538,7 +553,7 @@ export const RichEditor = forwardRef<
           ],
         }),
       ],
-      content: value,
+      content: editorMarkdown(value),
       contentType: "markdown",
       onBlur: () => {
         closeSuggestions();
@@ -660,7 +675,7 @@ export const RichEditor = forwardRef<
     useEffect(() => {
       if (editor && value !== emitted.current && !composing.current) {
         emitted.current = value;
-        editor.commands.setContent(value, {
+        editor.commands.setContent(editorMarkdown(value), {
           contentType: "markdown",
           emitUpdate: false,
         });

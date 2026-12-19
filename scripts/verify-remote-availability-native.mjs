@@ -108,7 +108,7 @@ const invoke=window.__TAURI_INTERNALS__.invoke;
  }
  const root=document.createElement('div');document.body.appendChild(root);const reactRoot=createRoot(root);reactRoot.render(React.createElement(RemoteAvailabilitySettings));
  const until=async f=>{for(let i=0;i<300;i++){if(await f())return;await new Promise(r=>setTimeout(r,50));}throw Error('desktop UI timeout');};
- for(const [label,key]of[['接电时保持远程可用','onPower'],['登录后自动恢复','launchAtLogin']]){
+ for(const [label,key]of[['接电时保持远程可用','onPower'],['登录后自动恢复手机连接','launchAtLogin']]){
    for(const enabled of [false,true]){
      await until(()=>{const b=document.querySelector('[aria-label="'+label+'"]');return b&&!b.disabled;});
      const button=document.querySelector('[aria-label="'+label+'"]');if((button.getAttribute('aria-pressed')==='true')!==enabled)button.click();

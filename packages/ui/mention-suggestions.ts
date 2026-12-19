@@ -22,7 +22,7 @@ export function mentionGroup(item: MentionCandidate) {
   if (item.id.startsWith("command:")) return "Agent 命令";
   switch (item.kind) {
     case "lumo":
-      return "Lumo 能力指南";
+      return "Lumo 统一管家";
     case "workflow":
       return "工作流";
     case "team":

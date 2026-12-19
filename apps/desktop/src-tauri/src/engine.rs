@@ -346,6 +346,10 @@ impl Process {
         if *self.permission_mode.lock().await == PermissionMode::Full {
             return Ok(());
         }
+        self.authorize_host_confirmation(title,input).await
+    }
+    pub async fn authorize_host_confirmation(&self,title:&str,input:Value)->Result<(),String> {
+        if *self.done.borrow() || *self.cancel.borrow() {return Err("任务已停止".into());}
         let id = format!("host-{}", uuid::Uuid::new_v4());
         let (tx, rx) = oneshot::channel();
         self.host_approvals.lock().await.insert(id.clone(), tx);
@@ -527,6 +531,7 @@ pub async fn launch(
     native_context: Option<Arc<dyn context::NativeContext>>,
 ) -> Result<Arc<Process>, String> {
     let (publisher, mut failed) = crate::host_events::for_app(app.clone(), store.clone());
+    let drain = publisher.drain_handle();
     let process = launch_context(
         req,
         key,
@@ -560,17 +565,23 @@ pub async fn launch(
                 _ => "本机执行记录写入失败，任务已停止；请检查磁盘空间、目录写入权限及数据库状态后恢复。",
             };
             app.state::<crate::diagnostics::Diagnostics>().outcome(match failure {3=>"host_event_queue_full",4=>"host_event_oversize",5=>"host_event_database_busy",6=>"host_event_disk_full",7=>"host_event_permission",_=>"host_event_store_failed"},std::time::Instant::now(),false);
-            let _=app.emit("host-stream-failure",AgentEvent{run_id:running.request.run_id.clone(),session_id:running.request.session_id.clone(),kind:"done".into(),data:json!({"status":"error","error":reason})});
-            let run_id = running.request.run_id.clone();
-            // Once the writer is available again, give replay and the queue
-            // the same terminal result. A committed completion stays final.
-            let _ = tokio::task::spawn_blocking(move || {
-                store.record_agent_events(&[AgentEvent {
-                    run_id,
-                    session_id: running.request.session_id.clone(),
-                    kind: "done".into(),
-                    data: json!({"status":"error", "error":reason}),
-                }])
+            // Do not release a logical slot while a failed executor may still
+            // be writing. Keep trying both exit confirmation and the terminal
+            // commit; a temporary storage outage must not strand a live receipt
+            // forever after the publisher's first recovery attempt fails.
+            while running.stop_and_wait().await.is_err() {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            drain.wait().await;
+            // Replay may still be applying earlier durable events in a client.
+            // Report the storage failure without closing the message early;
+            // only the ordered durable done event may seal its output.
+            let _=app.emit("host-stream-failure",AgentEvent{run_id:running.request.run_id.clone(),session_id:running.request.session_id.clone(),kind:"health".into(),data:json!({"state":"stopped_pending_record","detail":reason})});
+            crate::host_events::persist_terminal(store, AgentEvent {
+                run_id: running.request.run_id.clone(),
+                session_id: running.request.session_id.clone(),
+                kind: "done".into(),
+                data: json!({"status":"error", "error":reason}),
             }).await;
             app.state::<Arc<crate::host_queue_runtime::Runtime>>().changed.notify_waiters();
             app.state::<Arc<crate::host_team_runtime::Runtime>>().changed.notify_waiters();
@@ -710,19 +721,30 @@ async fn launch_context(
         req.prompt.push_str(&title);
     }
     if req.state_root.is_some() && !req.session_id.is_empty() {
+        let state_file = req.state_root.as_deref().and_then(|root| std::path::Path::new(root).parent()).map(|root|root.join("workspace.json"));
+        let project_home = state_file.as_ref().filter(|file|file.is_file())
+            .map(|file| crate::data_paths::project_home_for_session(file, &req.session_id)).transpose()?.flatten();
         let output = crate::data_paths::run_artifacts(
-            std::path::Path::new(&req.cwd),
+            project_home.as_deref().unwrap_or_else(||std::path::Path::new(&req.cwd)),
             &req.session_id,
             &req.run_id,
         )?;
         let scratch = crate::data_paths::scratch(&req.session_id)?;
+        if project_home.is_some() {
+            // A stable per-session output grant keeps native continuation valid.
+            for path in [output.parent().ok_or("成果目录不可用")?, scratch.path()] {
+                let path = path.to_string_lossy().into_owned();
+                if path != req.cwd && !req.additional_directories.contains(&path) { req.additional_directories.push(path); }
+            }
+            if req.additional_directories.len() > 12 { return Err("项目目录与成果目录超过执行器的目录数量限制".into()); }
+        }
         if !req.instructions.contains("[Lumo 文件归属]") {
             // The output directory changes each run; keep it in this turn's input
             // so a completed connection can retain stable system instructions.
             req.prompt = format!(
                 "{}\n\n{}",
                 req.prompt,
-                crate::data_paths::instructions(&output, &scratch)
+                crate::data_paths::instructions(&output, scratch.path())
             );
         }
     }
@@ -808,12 +830,15 @@ async fn launch_context(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if req.state_root.is_some() && !req.session_id.is_empty() {
+    let scratch = if req.state_root.is_some() && !req.session_id.is_empty() {
         let scratch = crate::data_paths::scratch(&req.session_id)?;
-        cmd.env("TMPDIR", &scratch)
-            .env("TMP", &scratch)
-            .env("TEMP", &scratch);
-    }
+        cmd.env("TMPDIR", scratch.path())
+            .env("TMP", scratch.path())
+            .env("TEMP", scratch.path());
+        Some(scratch)
+    } else {
+        None
+    };
     if req.state_root.is_some() {
         crate::agent_storage::configure(&mut cmd, &prepared, &req.agent);
         if let Some((_, directory)) = &prepared {
@@ -953,6 +978,7 @@ async fn launch_context(
         }
         let _ = child.kill().await;
         let _ = child.wait().await;
+        drop(scratch);
         drop(generation);
         link.exited.send_replace(true);
         // The reader also closes the connection at EOF. Both select branches

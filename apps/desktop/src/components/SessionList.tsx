@@ -189,7 +189,7 @@ export const SessionList = memo(function SessionList({
       /* storage unavailable */
     }
   };
-  const visible = sessions.filter((t) => !t.archivedAt && !t.scheduleId);
+  const visible = sessions.filter((t) => !t.archivedAt && !t.scheduleId && t.kind !== "lumo");
   const pinned = manualOrder(
     visible.filter((t) => t.pinnedAt).sort((a, b) => b.pinnedAt! - a.pinnedAt!),
     (chat) => chat.id,
@@ -449,108 +449,106 @@ export const SessionList = memo(function SessionList({
             ))}
           </section>
         )}
-        {(projects.length > 0 || workspaces.length > 0) && (
-          <section className="project-section" aria-label="项目会话">
-            <div className="project-section-title">
-              <UiButton
-                className="list-caption project-section-toggle"
-                aria-expanded={projectsOpen}
-                onClick={() => setProjectsOpen((v) => !v)}
-              >
-                项目 {projectsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              </UiButton>
-              <UiButton
-                className="icon-button project-add"
-                aria-label="添加项目"
-                title="添加项目"
-                onClick={onAddProject}
-              >
-                <Plus size={14} />
-              </UiButton>
-            </div>
-            {projectsOpen &&
-              sortedProjects.map(({ workspace: w }) => {
-                const open = !collapsed.includes(w.id);
-                const all = showAll.includes(w.id);
-                const projectScope = w.pinnedAt ? "pinnedProjects" : "projects";
-                const chatScope = "workspace:" + w.id;
-                const chats = orderProjectSessions(
-                  projectSessions.get(chatScope) || [],
-                  orders[chatScope],
-                );
-                const chatOrder = chats.map((t) => t.id);
-                return (
-                  <section key={w.id} className="project-group" aria-label={`${w.name} 的会话`}>
-                    <SortableRow
-                      id={w.id}
-                      scope={projectScope}
-                      label={w.name}
-                      order={projectOrders[projectScope]}
-                    >
-                      <SessionProjectContext project={w}>
-                        <div className="project-heading-row">
-                          <UiButton
-                            className="project-heading"
-                            aria-expanded={open}
-                            onClick={() =>
-                              setCollapsed((ids) =>
-                                open ? [...ids, w.id] : ids.filter((id) => id !== w.id),
-                              )
+        <section className="project-section" aria-label="项目会话">
+          <div className="project-section-title">
+            <UiButton
+              className="list-caption project-section-toggle"
+              aria-expanded={projectsOpen}
+              onClick={() => setProjectsOpen((v) => !v)}
+            >
+              项目 {projectsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </UiButton>
+            <UiButton
+              className="icon-button project-add"
+              aria-label="添加项目"
+              title="添加项目"
+              onClick={onAddProject}
+            >
+              <Plus size={14} />
+            </UiButton>
+          </div>
+          {projectsOpen &&
+            sortedProjects.map(({ workspace: w }) => {
+              const open = !collapsed.includes(w.id);
+              const all = showAll.includes(w.id);
+              const projectScope = w.pinnedAt ? "pinnedProjects" : "projects";
+              const chatScope = "workspace:" + w.id;
+              const chats = orderProjectSessions(
+                projectSessions.get(chatScope) || [],
+                orders[chatScope],
+              );
+              const chatOrder = chats.map((t) => t.id);
+              return (
+                <section key={w.id} className="project-group" aria-label={`${w.name} 的会话`}>
+                  <SortableRow
+                    id={w.id}
+                    scope={projectScope}
+                    label={w.name}
+                    order={projectOrders[projectScope]}
+                  >
+                    <SessionProjectContext project={w}>
+                      <div className="project-heading-row">
+                        <UiButton
+                          className="project-heading"
+                          aria-expanded={open}
+                          onClick={() =>
+                            setCollapsed((ids) =>
+                              open ? [...ids, w.id] : ids.filter((id) => id !== w.id),
+                            )
+                          }
+                        >
+                          <FolderClosed size={16} />
+                          <span>{w.name}</span>
+                          {w.pinnedAt && <Pin size={12} />}
+                        </UiButton>
+                        <UiButton
+                          className="icon-button project-new-chat"
+                          title="在项目中新建会话"
+                          aria-label={`在 ${w.name} 中新建会话`}
+                          onClick={() => {
+                            if (computerReference(w.id)) newComputerSession(w.id);
+                            else {
+                              useHub.getState().newSession("single", w.id);
+                              void useHub.getState().scan();
                             }
-                          >
-                            <FolderClosed size={16} />
-                            <span>{w.name}</span>
-                            {w.pinnedAt && <Pin size={12} />}
-                          </UiButton>
-                          <UiButton
-                            className="icon-button project-new-chat"
-                            title="在项目中新建会话"
-                            aria-label={`在 ${w.name} 中新建会话`}
-                            onClick={() => {
-                              if (computerReference(w.id)) newComputerSession(w.id);
-                              else {
-                                useHub.getState().newSession("single", w.id);
-                                void useHub.getState().scan();
-                              }
-                            }}
-                          >
-                            <Plus size={14} />
-                          </UiButton>
-                        </div>
-                      </SessionProjectContext>
-                    </SortableRow>
-                    {open && (
-                      <div className="project-chats">
-                        {(all ? chats : chats.slice(0, 5)).map((chat) => (
-                          <SortableRow
-                            key={chat.id}
-                            id={chat.id}
-                            scope={chatScope}
-                            label={chat.name}
-                            order={chatOrder}
-                          >
-                            {row(chat)}
-                          </SortableRow>
-                        ))}
-                        {chats.length > 5 && (
-                          <UiButton
-                            className="project-show-more"
-                            onClick={() =>
-                              setShowAll((ids) =>
-                                all ? ids.filter((id) => id !== w.id) : [...ids, w.id],
-                              )
-                            }
-                          >
-                            {all ? "收起" : "展开显示"}
-                          </UiButton>
-                        )}
+                          }}
+                        >
+                          <Plus size={14} />
+                        </UiButton>
                       </div>
-                    )}
-                  </section>
-                );
-              })}
-          </section>
-        )}
+                    </SessionProjectContext>
+                  </SortableRow>
+                  {open && (
+                    <div className="project-chats">
+                      {(all ? chats : chats.slice(0, 5)).map((chat) => (
+                        <SortableRow
+                          key={chat.id}
+                          id={chat.id}
+                          scope={chatScope}
+                          label={chat.name}
+                          order={chatOrder}
+                        >
+                          {row(chat)}
+                        </SortableRow>
+                      ))}
+                      {chats.length > 5 && (
+                        <UiButton
+                          className="project-show-more"
+                          onClick={() =>
+                            setShowAll((ids) =>
+                              all ? ids.filter((id) => id !== w.id) : [...ids, w.id],
+                            )
+                          }
+                        >
+                          {all ? "收起" : "展开显示"}
+                        </UiButton>
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+        </section>
         {recent.length > 0 && (
           <section aria-label="最近会话">
             <div className="list-caption">最近</div>

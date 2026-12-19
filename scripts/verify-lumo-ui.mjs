@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { resolve, join } from "node:path";
+import { chromium } from "playwright";
+const output = resolve(process.env.LUMO_CONCIERGE_QA_OUTPUT || "work/qa/lumo");
+await mkdir(output, { recursive: true });
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
+const errors = [];
+page.on("pageerror", (error) => errors.push(error.message));
+try {
+  await page.addInitScript(() => localStorage.setItem("lumo.onboarding.v1", "seen"));
+  await page.goto(process.env.LUMO_CONCIERGE_QA_URL || "http://127.0.0.1:1517");
+  const entry = page.getByRole("button", { name: "Lumo 统一管家", exact: true });
+  await entry.click();
+  await page.getByRole("heading", { name: "交给 Lumo 来安排" }).waitFor();
+  const identity = () =>
+    page.evaluate(async () => {
+      const { useHub } = await import("/src/lib/store.ts");
+      return {
+        active: useHub.getState().activeSession,
+        managers: useHub
+          .getState()
+          .sessions.filter((s) => s.kind === "lumo")
+          .map((s) => s.id),
+      };
+    });
+  const first = await identity();
+  assert.equal(first.managers.length, 1);
+  await entry.click();
+  assert.deepEqual(await identity(), first);
+  await page.getByRole("button", { name: "新聊天", exact: true }).click();
+  assert.notEqual((await identity()).active, first.active);
+  await entry.click();
+  assert.deepEqual(await identity(), first);
+  assert.equal(await page.locator(".chat-list .chat-item").filter({ hasText: "Lumo" }).count(), 0);
+  await page.evaluate(async () => {
+    const { useHub } = await import("/src/lib/store.ts");
+    useHub.getState().update({ notice: "" });
+  });
+  await page.evaluate(async () => {
+    const { useTheme } = await import("/src/lib/theme.ts");
+    useTheme.getState().set({ mode: "light" });
+  });
+  assert.equal(await page.locator(".execution-float").isVisible(), false);
+  const titleGap = await page.evaluate(() => {
+    const title = document.querySelector(".welcome h1").getBoundingClientRect();
+    const description = document.querySelector(".lumo-welcome-description").getBoundingClientRect();
+    return description.top - title.bottom;
+  });
+  assert.ok(titleGap >= 10, `Welcome description gap: ${titleGap}`);
+  await page.screenshot({ path: join(output, "lumo-entry-light.png") });
+  const composer = page.locator(".workbench > .conversation .tiptap");
+  await composer.fill("你好");
+  assert.equal(await page.locator(".execution-float").isVisible(), false);
+  await page.screenshot({ path: join(output, "lumo-draft-light.png") });
+  await composer.fill("");
+  const paletteFrames = await page.evaluate(async () => {
+    const { useTheme } = await import("/src/lib/theme.ts");
+    const sample = () =>
+      [".lumo-entry", ".quick-start-card", ".context-bar", ".composer"].map((selector) => ({
+        selector,
+        background: getComputedStyle(document.querySelector(selector)).backgroundColor,
+      }));
+    const frames = [];
+    for (const mode of ["dark", "light", "dark"]) {
+      useTheme.getState().set({ mode });
+      for (let frame = 0; frame < 3; frame++) {
+        frames.push({ mode, frame, surfaces: sample() });
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+    }
+    return frames;
+  });
+  for (const frame of paletteFrames.filter((frame) => frame.mode === "dark")) {
+    for (const surface of frame.surfaces) {
+      const channels = surface.background.match(/[\d.]+/g).map(Number);
+      assert.ok(
+        channels.slice(0, 3).every((channel) => channel < 100),
+        JSON.stringify({ frame, surface }),
+      );
+    }
+  }
+  const card = page.locator(".quick-start-card").first();
+  await card.hover();
+  await page.waitForTimeout(200);
+  assert.equal(
+    await card.evaluate((el) => getComputedStyle(el).backgroundColor),
+    "rgb(48, 48, 48)",
+  );
+  await page.mouse.move(350, 80);
+  await page.screenshot({ path: join(output, "lumo-entry-dark.png") });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await page.reload();
+  await entry.click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark");
+  assert.equal(
+    await page
+      .locator(".quick-start-card")
+      .first()
+      .evaluate((el) => getComputedStyle(el).backgroundColor),
+    "rgb(36, 36, 36)",
+  );
+  await page.getByRole("button", { name: "新聊天", exact: true }).click();
+  await page.locator(".conversation .tiptap").fill("@lumo");
+  await page.getByRole("option").filter({ hasText: "统一管家" }).click();
+  assert.equal(await page.locator('.conversation [data-id="lumo:guide"]').count(), 1);
+  await page.screenshot({ path: join(output, "lumo-project-mention-dark.png") });
+  await page.setViewportSize({ width: 900, height: 760 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await page.setViewportSize({ width: 1440, height: 940 });
+  await entry.click();
+  await page.evaluate(async () => {
+    const { useHub } = await import("/src/lib/store.ts");
+    const hub = useHub.getState();
+    const time = Date.now();
+    hub.update({
+      sessions: hub.sessions.map((s) =>
+        s.kind === "lumo"
+          ? {
+              ...s,
+              messages: [
+                {
+                  id: "qa-user",
+                  role: "user",
+                  name: "你",
+                  time,
+                  blocks: [{ id: "qa-user-body", type: "text", text: "你好" }],
+                },
+                {
+                  id: "qa-reply",
+                  role: "assistant",
+                  name: "Lumo",
+                  time,
+                  status: "completed",
+                  blocks: [
+                    { id: "qa-reply-body", type: "text", text: "你好，有什么需要我处理的？" },
+                  ],
+                },
+              ],
+            }
+          : s,
+      ),
+    });
+  });
+  await page.getByRole("region", { name: "管家派发概览", exact: true }).waitFor();
+  await page.evaluate(async () => {
+    const { useTheme } = await import("/src/lib/theme.ts");
+    useTheme.getState().set({ mode: "light" });
+  });
+  await page.screenshot({ path: join(output, "lumo-conversation-panel-light.png") });
+  await page.evaluate(async () => {
+    const { useHub } = await import("/src/lib/store.ts");
+    const hub = useHub.getState();
+    hub.update({
+      sessions: hub.sessions.map((s) => (s.kind === "lumo" ? { ...s, messages: [] } : s)),
+    });
+  });
+  await page.getByRole("heading", { name: "交给 Lumo 来安排" }).waitFor();
+  assert.equal(await page.locator(".execution-float").isVisible(), false);
+  assert.deepEqual(errors, []);
+  await writeFile(
+    join(output, "ui-result.json"),
+    JSON.stringify(
+      {
+        passed: true,
+        persistentEntry: true,
+        reopenAfterOtherChat: true,
+        noDuplicateListEntry: true,
+        lightAndDark: true,
+        paletteFrames,
+        darkPersistedOnReload: true,
+        hoverPreserved: true,
+        conciergeMention: true,
+        narrowWindow: true,
+        noPageErrors: true,
+        noHorizontalOverflow: true,
+        welcomeDescriptionGap: titleGap,
+        emptyConciergeFloatHidden: true,
+        unsentDraftFloatHidden: true,
+        floatShownAfterConversation: true,
+        floatHiddenAfterReturningToEmpty: true,
+        checkedAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    ),
+  );
+  console.log("PASS Lumo UI");
+} finally {
+  await browser.close();
+}

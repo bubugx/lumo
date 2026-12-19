@@ -1,0 +1,114 @@
+import { zstdCompressSync } from "node:zlib";
+import { expect, it } from "vitest";
+import { searchConversations } from "../src/lib/conversation-search";
+import { historyOffsets, historyWindowStart } from "../src/lib/history-window";
+import { decodeWorkspaceSnapshot } from "../src/lib/snapshot-decoding";
+import { createSnapshotTransfer } from "../src/lib/snapshot-delta";
+import { pendingBlocks, coldEstimate, readSearchBlocks } from "../src/lib/snapshot-pages";
+import type { Snapshot } from "../src/lib/types";
+
+const body = [
+  [{ type: "text", text: "测试中文👩‍💻".repeat(4000) }],
+  [{ type: "tool", text: "next" }],
+];
+const raw = body.map((p) => Buffer.from(JSON.stringify(p)));
+const compressed = raw.map((p) => zstdCompressSync(p));
+const spans = compressed.map((p, i) => [p.length, raw[i].length, body[i].length]);
+const entry = [0, 0, spans, [12000, -1], body[0][0].text.length + 4];
+function wire(entries: unknown[] = [entry], missing = false) {
+  const state = {
+    version: 1,
+    _historyBase: "a".repeat(64),
+    sessions: [
+      {
+        id: "s",
+        name: "sample",
+        messages: [
+          { id: "m", status: "completed" },
+          { id: "live", status: "thinking", blocks: missing ? undefined : [] },
+        ],
+      },
+    ],
+  };
+  const header = Buffer.from(JSON.stringify([state, entries]));
+  const frame = Buffer.alloc(8);
+  frame.write("LWP1");
+  frame.writeUInt32LE(header.length, 4);
+  return Uint8Array.from(Buffer.concat([frame, header, ...compressed])).buffer;
+}
+it("keeps unopened pages cold across a metadata save and preserves the materialized identity", async () => {
+  const writes: unknown[] = [];
+  const transfer = createSnapshotTransfer(async (value) => {
+    writes.push(value);
+    return { generation: "b".repeat(64) };
+  });
+  const state = await transfer.load(() => decodeWorkspaceSnapshot<Snapshot>(wire()));
+  const [first, active] = state.sessions[0].messages;
+  expect(pendingBlocks(first)).toBeDefined();
+  expect(pendingBlocks(active)).toBeUndefined();
+  expect(coldEstimate(first)).toEqual({
+    lengths: [12000, -1],
+    characters: body[0][0].text.length + 4,
+  });
+  expect(readSearchBlocks(first)).toEqual(body.flat());
+  expect(pendingBlocks(first)).toBeDefined();
+  await transfer.save(state);
+  expect(pendingBlocks(first)).toBeDefined();
+  expect(writes[0]).toMatchObject({ _historyDelta: { reuse: [[0, 0, 0, 0]] } });
+  expect((writes[0] as Snapshot).sessions[0].messages[0]).not.toHaveProperty("blocks");
+  expect(first.blocks).toEqual(body.flat());
+  expect(pendingBlocks(first)).toBeUndefined();
+  expect(JSON.parse(JSON.stringify(state)).sessions[0].messages[0].blocks).toEqual(body.flat());
+  await transfer.save(state);
+  expect(writes[1]).toMatchObject({ _historyDelta: { reuse: [[0, 0, 0, 0]] } });
+  first.blocks = [];
+  await transfer.save(state);
+  expect(writes[2]).toMatchObject({ _historyDelta: { reuse: [] } });
+});
+it("preserves edits to an unread message and serializes cold pages on a full replacement", async () => {
+  let payload: Snapshot | undefined;
+  const transfer = createSnapshotTransfer(async (value) => {
+    payload = value as Snapshot;
+    return null;
+  });
+  const read = () => decodeWorkspaceSnapshot<Snapshot>(wire());
+  const state = await transfer.load(read);
+  state.sessions[0].messages[0].blocks = [];
+  await transfer.save(state);
+  expect(payload!.sessions[0].messages[0].blocks).toEqual([]);
+  const reload = await transfer.load(read);
+  await transfer.save({ ...reload, hostSessionRevision: 1 });
+  expect(JSON.parse(JSON.stringify(payload)).sessions[0].messages[0].blocks).toEqual(body.flat());
+});
+it("rejects a truncated, conflicting or misdirected frame before publishing any state", async () => {
+  for (const packet of [
+    wire().slice(0, -1),
+    wire([entry, entry]),
+    wire([entry], true),
+    wire([[0, 1, spans]]),
+    wire([[1, 0, spans]]),
+    wire([[0, 0, []]]),
+    wire([[0, 0, [[1, 2, 65]]]]),
+  ]) {
+    await expect(decodeWorkspaceSnapshot(packet)).rejects.toThrow();
+  }
+});
+it("estimates the window and searches across pages without expanding the stored message", async () => {
+  const { sessions } = await decodeWorkspaceSnapshot<Snapshot>(wire());
+  const [first, active] = sessions[0].messages;
+  const messages = [first, active, { ...active, id: "latest" }];
+  const budget = { messages: 16, characters: body[0][0].text.length + 3 };
+  expect(historyWindowStart(messages, messages.length, budget)).toBe(1);
+  const heights = (width: number) => historyOffsets(messages, new Map(), width);
+  const narrow = heights(240);
+  const wide = heights(860);
+  expect(historyOffsets(messages, new Map([[first.id, 333]]), 860)[1]).toBe(333);
+  expect(pendingBlocks(first)).toBeDefined();
+  expect(await searchConversations(sessions, "👩‍💻 next")).toEqual(["s"]);
+  expect(await searchConversations(sessions, "absent")).toEqual([]);
+  expect(pendingBlocks(first)).toBeDefined();
+  expect(first.blocks).toEqual(body.flat());
+  expect(historyWindowStart(messages, messages.length, budget)).toBe(1);
+  expect(heights(240)).toEqual(narrow);
+  expect(heights(860)).toEqual(wide);
+});

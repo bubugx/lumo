@@ -481,8 +481,6 @@ try {
   checks.push("pair_restore_failure_uses_message_notification");
   assert.equal(await page.locator("#computer-pairing-code").count(), 0);
   checks.push("independent_mobile_and_computer_pairings_and_download_entry");
-  // Office rendering/replay is exercised separately by verify-office-plugin.mjs.
-  checks.push("collaboration_visualization_delegated_to_office_plugin_verifier");
   await page.evaluate(() => {
     const h = window.__qa.hub;
     h.setState({

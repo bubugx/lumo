@@ -1,8 +1,16 @@
 use super::*;
+#[path = "admission_tests.rs"]
+mod admission_tests;
+#[path = "session_link_tests.rs"]
+mod session_link_tests;
 #[path = "relocation_tests.rs"]
 mod relocation_tests;
 #[path = "scheduling_tests.rs"]
 mod scheduling_tests;
+#[path = "workspace_tool_tests.rs"]
+mod workspace_tool_tests;
+#[path = "execution_location_tests.rs"]
+mod execution_location_tests;
 
 #[test]
 fn conversation_followup_reuses_original_and_tracks_real_runs_without_dispatch() {
@@ -1382,20 +1390,23 @@ fn custom_directory_validation_and_missing_directory_recovery_preserve_user_owne
 }
 
 #[test]
-fn shared_and_nested_custom_directories_wait_even_when_other_task_is_suspended() {
-    let (_dir, store) = store(); let custom = custom_directory();
+fn shared_and_nested_custom_directories_execute_alongside_an_active_task() {
+    let (dir, store) = store(); let custom = custom_directory();
+    let file = launch_fixture(&dir);
     let mut a = submit(&store, ready_proposal("shared-a"), source()).unwrap();
-    a.draft.workspace_path = custom.path().to_string_lossy().into(); a.stage = Some("running".into());
-    a.execution_waiting = Some("permission".into()); a.management.waiting_suspended = true;
-    let mut b = submit(&store, ready_proposal("shared-b"), source()).unwrap();
+    a.draft.workspace_path = custom.path().to_string_lossy().into();
+    let (a, _) = dispatch::start(&store, &file, &a.id, a.revision, a.draft.clone(), |_| Ok("unused".into())).unwrap();
+    store.claim("shared-custom-active", a.session_id.as_deref().unwrap(), "agent.run", &json!({})).unwrap();
+    store.transition("shared-custom-active", "running", &Value::Null).unwrap();
+    let db = store.connection().unwrap();
     for path in [custom.path().to_path_buf(), custom.path().join("new/nested")] {
+        let mut b = submit(&store, ready_proposal(&format!("shared-b-{}", uuid::Uuid::new_v4())), source()).unwrap();
         b.draft.workspace_path = path.to_string_lossy().into();
-        assert!(automation::directory_conflict(&b, &[a.clone()]).is_some());
+        automation::capacity_on(&db, &b, &automation::Settings::default()).unwrap();
+        let (started, _) = dispatch::start(&store, &file, &b.id, b.revision, b.draft.clone(), |_| Ok("unused".into())).unwrap();
+        assert_eq!(std::path::Path::new(&started.management.workspace.unwrap().path), dunce::canonicalize(path).unwrap());
+        assert!(automation::can_claim_on(&db, started.session_id.as_deref().unwrap()).unwrap());
     }
-    b.draft.workspace_path = custom.path().with_extension("neighbor").to_string_lossy().into();
-    assert!(automation::directory_conflict(&b, &[a.clone()]).is_none());
-    b.draft.workspace_path = custom.path().to_string_lossy().into(); a.stage = Some("review".into());
-    assert!(automation::directory_conflict(&b, &[a]).is_none());
 }
 
 #[cfg(unix)]
@@ -1594,6 +1605,7 @@ fn a_missing_ordinary_workspace_is_not_silently_replaced_with_an_empty_directory
 #[test]
 fn only_confirmed_quiet_approval_waits_release_the_logical_execution_slot() {
     let (dir, store) = store(); let (_file, started) = started_fixture(&dir, &store, "suspension");
+    automation::save_settings(&store, automation::Settings { concurrency: 1, ..Default::default() }).unwrap();
     let db = store.connection().unwrap();
     db.execute("INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at) VALUES(?1,?2,'agent.run','fixture','running',1,1)", params![started.run_id, started.session_id]).unwrap();
     for (id, safe) in [("unsafe", false), ("safe", true)] {

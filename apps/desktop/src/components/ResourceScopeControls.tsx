@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Button } from "@lumo/ui";
 import { resourceScope, type ResourceScope } from "../lib/resource-scope";
+import { projectResourcePaths } from "../lib/projects";
 import { useHub } from "../lib/store";
 import type { Resource } from "../lib/types";
 import { Select } from "./Select";
@@ -50,7 +51,12 @@ export function useResourceScope(kind: Resource["kind"]) {
     view === "global"
       ? { kind: "global", root: hub.libraryRoot, relativePath: "" }
       : workspace
-        ? { kind: "project", root: workspace.path, workspace, relativePath: "" }
+        ? {
+            kind: "project",
+            root: workspace.homePath || workspace.path,
+            workspace,
+            relativePath: "",
+          }
         : { kind: "unassigned", relativePath: "" };
   const cwd = scope.root;
   useEffect(() => {
@@ -60,13 +66,15 @@ export function useResourceScope(kind: Resource["kind"]) {
     }
     let current = true;
     setScanning(true);
-    void hub.scan(cwd || undefined).finally(() => {
-      if (current) setScanning(false);
-    });
+    void hub
+      .scan(view === "project" && workspace ? projectResourcePaths(workspace) : cwd || undefined)
+      .finally(() => {
+        if (current) setScanning(false);
+      });
     return () => {
       current = false;
     };
-  }, [view, cwd, hub.scan]);
+  }, [view, cwd, workspace?.revision, hub.scan]);
   return {
     view,
     setView,

@@ -5,13 +5,13 @@ use tauri::{Emitter, Manager};
 
 /// Queue dispatch may precede the renderer's debounced snapshot save. Bind the
 /// durable user turn by identity and semantic digest rather than guessing from the expanded prompt.
+/// Consume the admission snapshot so the queue overlay never copies other sessions.
 pub fn prepare_with_host(
     root: &Path,
     host: &HostStore,
     request: &mut RunRequest,
-    snapshot: &Value,
+    mut snapshot: Value,
 ) -> Result<(), String> {
-    let mut snapshot = snapshot.clone();
     if let Some(reference) = &request.logical_turn {
         let db = host.connection()?;
         let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='host_queue')",[],|r|r.get(0)).map_err(err)?;
@@ -68,7 +68,8 @@ pub fn prepare(root: &Path, request: &mut RunRequest, snapshot: &Value) -> Resul
             } else {
                 ms.iter().rev().find(|m| m["role"] == "user")
             }
-        });
+        })
+        .filter(|message| message["lumoGoalId"].is_null());
     let text = source.unwrap_or(&Value::Null)["blocks"]
         .as_array()
         .into_iter()
@@ -81,10 +82,11 @@ pub fn prepare(root: &Path, request: &mut RunRequest, snapshot: &Value) -> Resul
         .join("\n");
     let text = sanitize(&text, 8000);
     // Task worktrees share the original project's recall scope across tasks and cleanup.
-    let project_path = session.filter(|s| s["inboxId"].is_string())
+    let project_path = session
         .and_then(|s| snapshot["workspaces"].as_array()?.iter().find(|w| w["id"] == s["workspaceId"]))
-        .and_then(|w| w["path"].as_str()).filter(|path| !path.is_empty());
-    let sc = scope(project_path.unwrap_or(&request.cwd));
+        .filter(|w| w["roots"].is_array() || session.is_some_and(|s| s["inboxId"].is_string()))
+        .and_then(crate::projects::memory_path);
+    let sc = if session.is_some_and(|s|s["kind"]=="lumo") { scope("lumo:concierge") } else { scope(project_path.unwrap_or(&request.cwd)) };
     let collect = settings.enabled && source.is_some() && !text.trim().is_empty();
     if collect {
         let ignored: bool = store
@@ -101,7 +103,7 @@ pub fn prepare(root: &Path, request: &mut RunRequest, snapshot: &Value) -> Resul
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_string();
-            let project = project_name(snapshot, &request.session_id, &directory);
+            let project = if session.is_some_and(|s|s["kind"]=="lumo") { "Lumo 管家".into() } else { project_name(snapshot, &request.session_id, &directory) };
             store.db.execute("INSERT OR IGNORE INTO memory_turns(id,session_id,message_id,scope,project,user_text,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![request.run_id,request.session_id,source.unwrap()["id"].as_str().unwrap_or(""),sc,project,text,now()]).map_err(err)?;
             store.collect_preferences(&request.run_id, &text)?;
         }
@@ -155,6 +157,7 @@ pub(super) fn compact_history(
     session: &Value,
 ) -> Result<(), String> {
     if request.resume_id.is_some()
+        || session["kind"] == "lumo"
         || !request.prompt.starts_with("对话上下文：\n")
         || !request.prompt.ends_with("以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。")
         || request.prompt.chars().count() < 16000

@@ -15,7 +15,7 @@ import {
   tagCommit,
   verifiedMainRun,
 } from "../lib/release-github.mjs";
-import { publishRelease, validateProvenance } from "../lib/release-publication.mjs";
+import { prepareRelease, publishRelease, validateProvenance } from "../lib/release-publication.mjs";
 import { publishedRelease, verifyDistribution } from "../lib/release-distribution.mjs";
 import { planRelease } from "../plan-client-release.mjs";
 
@@ -335,6 +335,49 @@ async function publication(t) {
   return { ...fixture, ...github, publish };
 }
 
+test("publication preflight creates only a same-source tag and private recoverable draft", async (t) => {
+  const fixture = await publication(t);
+  const options = {
+    api: fixture.api,
+    repository,
+    sourceSha: sha,
+    tag,
+    mode: "publish",
+    notes: "Preparing verified builds",
+  };
+  assert.equal((await prepareRelease(options)).status, "draft-ready");
+  assert.equal(fixture.state.sourceSha, sha);
+  assert.equal(fixture.state.release.draft, true);
+  assert.equal(fixture.state.assets.length, 0);
+  const writes = fixture.state.calls.filter((c) => c.method !== "GET").length;
+  await prepareRelease(options);
+  assert.equal(fixture.state.calls.filter((c) => c.method !== "GET").length, writes);
+  assert.equal((await fixture.publish()).status, "published");
+  const publishedWrites = fixture.state.calls.filter((c) => c.method !== "GET").length;
+  assert.equal((await prepareRelease(options)).status, "already-published");
+  assert.equal(fixture.state.calls.filter((c) => c.method !== "GET").length, publishedWrites);
+});
+
+test("tag or draft permission denials stop preparation and partial preparation resumes without moving tags", async (t) => {
+  for (const deniedPath of ["git/refs", "releases"]) {
+    const fixture = await publication(t);
+    const options = { repository, sourceSha: sha, tag, mode: "publish", notes: "Preparing" };
+    const denied = async (path, request = {}) => {
+      if (request.method === "POST" && path === deniedPath) throw Error("HTTP 403: denied");
+      return fixture.api(path, request);
+    };
+    await assert.rejects(prepareRelease({ ...options, api: denied }), /403/);
+    assert.equal(fixture.state.release, undefined);
+    assert.equal(fixture.state.assets.length, 0);
+    await prepareRelease({ ...options, api: fixture.api });
+    assert.equal(
+      fixture.state.calls.filter((c) => c.path === "git/refs" && c.method === "POST").length,
+      1,
+    );
+    assert.equal(fixture.state.release.draft, true);
+  }
+});
+
 test("publishes only after every upload is verified and retries public publication without any mutation", async (t) => {
   const fixture = await publication(t);
   const result = await fixture.publish();
@@ -532,6 +575,32 @@ test("GitHub requests use the canonical repository endpoint and preserve API and
     "https://api.github.com/repos/example/lumo/releases/latest",
     "https://uploads.github.com/repos/example/lumo/releases/1/assets?name=sample.zip",
   ]);
+});
+
+test("GitHub errors retain actionable response details without exposing credentials or query strings", async () => {
+  const token = "fixture-only-credential";
+  const api = githubClient(repository, {
+    token,
+    fetch: async () =>
+      Response.json(
+        { message: `Resource not accessible by integration\n${token} Bearer another-secret` },
+        {
+          status: 403,
+          headers: {
+            "x-github-request-id": "fixture-request",
+            "x-accepted-github-permissions": "contents=write",
+          },
+        },
+      ),
+  });
+  await assert.rejects(api("releases?private=value", { method: "POST", body: {} }), (error) => {
+    assert.equal(error.status, 403);
+    assert.equal(error.requestId, "fixture-request");
+    assert.match(error.message, /Resource not accessible by integration/);
+    assert.match(error.message, /contents=write/);
+    assert.doesNotMatch(error.message, /fixture-only-credential|another-secret|private=value|\n/);
+    return true;
+  });
 });
 
 test("tag resolution handles annotated tags and treats API failures as failures", async () => {

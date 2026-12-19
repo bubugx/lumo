@@ -223,13 +223,25 @@ async fn execute(
         return Ok(Value::Null);
     }
     // A project-level binding must never redirect an isolated task to the source repository.
-    let manual = if isolated.is_some() { Value::Null } else { binding(root, &key, "get", None)? };
+    let manual = if isolated.is_some() || project.is_some_and(|p|p["roots"].is_array()) { Value::Null } else { binding(root, &key, "get", None)? };
     let auto = isolated.or_else(|| project
         .and_then(|p| p["path"].as_str())
         .or_else(|| s.and_then(|s| s["directory"].as_str())));
     let source = if manual.is_string() { "manual" } else { "auto" };
     let configured = manual.as_str().or(auto).map(Path::new);
     let directory = configured.and_then(|path| dunce::canonicalize(path).ok());
+    let project_directories: Option<Vec<std::path::PathBuf>> = if project.is_some_and(|p| p["roots"].is_array()) && manual.is_null() {
+        let members = s.filter(|session| session["inboxId"].is_string() || session["deviceTask"].is_object())
+            .and_then(|session| session["projectDirectories"].as_array())
+            .cloned().unwrap_or_else(|| crate::projects::roots(project.unwrap()));
+        let mut paths = Vec::new();
+        for member in members {
+            let path = dunce::canonicalize(member["path"].as_str().ok_or("关联目录不可用")?)
+                .map_err(|_| "项目关联目录不可用，请编辑项目重新定位")?;
+            if !paths.contains(&path) { paths.push(path); }
+        }
+        Some(paths)
+    } else { None };
     let selection = |action, value: Option<&Path>| {
         crate::client_storage::records(
             root,
@@ -237,17 +249,25 @@ async fn execute(
             action,
             &json!({
                 "collection":"git-repository-selection",
-                "key":fingerprint(&json!([key, directory])),
+                "key":if project_directories.is_some() {fingerprint(&json!([key, directory, project_directories]))} else {fingerprint(&json!([key, directory]))},
                 "value":value
             }),
         )
     };
-    let all = match &directory {
+    let all = if let Some(paths) = &project_directories {
+        let mut repositories = Vec::new();
+        for path in paths {
+            for repo in repository::discover_context(path, action == "selectRepository" || args["refresh"] == true).await? {
+                if !repositories.contains(&repo) { repositories.push(repo); }
+            }
+        }
+        Some(repositories)
+    } else { match &directory {
         Some(path) if matches!(action, "context" | "selectRepository") => {
             Some(repository::discover_context(path, action == "selectRepository" || args["refresh"] == true).await?)
         }
         _ => None,
-    };
+    }};
     if action == "selectRepository" && !agent {
         let target = all
             .as_ref()

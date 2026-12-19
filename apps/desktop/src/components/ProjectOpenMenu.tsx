@@ -4,6 +4,8 @@ import { Code2, FolderOpen, FileText, Loader2, Terminal, ChevronDown } from "luc
 import { Popover } from "./Popover";
 import { useProjectApps, openProject } from "../lib/project-apps";
 import type { Workspace } from "../lib/types";
+import { openProjectEditor } from "../lib/project-editor";
+import { projectRoots, projectDirectoryLabel } from "../lib/projects";
 export function ProjectOpenMenu({
   project,
   onChange,
@@ -15,10 +17,11 @@ export function ProjectOpenMenu({
 }) {
   const [open, setOpen] = useState(false);
   const apps = useProjectApps();
+  const roots = projectRoots(project);
   return (
     <Popover
       label="项目打开方式"
-      tooltip={project.filePath || project.path}
+      tooltip={`${project.name} · ${projectDirectoryLabel(project)}`}
       open={open}
       onOpenChange={(value) => {
         setOpen(value);
@@ -27,11 +30,38 @@ export function ProjectOpenMenu({
       trigger={
         <UiButton className="project-button project-actions" aria-label={`项目：${project.name}`}>
           {project.filePath ? <FileText size={15} /> : <FolderOpen size={15} />}
-          <span>{project.filePath?.split(/[\\/]/).pop() || project.name}</span>
+          <span>{project.name}</span>
           <ChevronDown size={12} />
         </UiButton>
       }
     >
+      <UiButton
+        className="project-menu-option"
+        disabled={disabled}
+        onClick={() => {
+          setOpen(false);
+          setTimeout(() => {
+            void openProjectEditor(project.id);
+          }, 0);
+        }}
+      >
+        <FolderOpen size={16} />
+        <span>编辑名称与关联目录…</span>
+      </UiButton>
+      {roots.length > 1 &&
+        roots.map((root) => (
+          <UiButton
+            className="project-menu-option"
+            key={root.id}
+            onClick={() => {
+              setOpen(false);
+              void openProject(root.path, "folder");
+            }}
+          >
+            <FolderOpen size={16} />
+            <span>{root.name}</span>
+          </UiButton>
+        ))}
       {apps.loading && (
         <div className="project-menu-hint">
           <Loader2 size={14} className="spin" />

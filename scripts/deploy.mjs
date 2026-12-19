@@ -8,19 +8,52 @@ import {
   deploymentHost,
   deploymentAdmin,
   deploymentAsset,
+  deploymentSshArgs,
 } from "./deployment-environment.mjs";
 import { pluginPackages } from "./plugin-packages.mjs";
+import { deploymentValidation } from "./lib/deployment-validation.mjs";
+import { mapConcurrent, readWithRetry } from "./lib/release-io.mjs";
 const root = resolve(import.meta.dirname, "..");
 const { values } = parseArgs({
-  options: { "defer-plugin-registration": { type: "boolean", default: false } },
+  options: {
+    "defer-plugin-registration": { type: "boolean", default: false },
+    validation: { type: "string", default: "auto" },
+  },
 });
+if (!["auto", "full", "verified"].includes(values.validation))
+  throw Error("Deployment validation must be auto, full or verified");
 const operator = deploymentEnvironment();
 const host = deploymentHost(operator);
 const admin = deploymentAdmin(operator);
 const origin = deploymentOrigin(operator);
 const release = operator.LUMO_RELEASE || new Date().toISOString().replace(/[-:.]/g, "");
 if (!/^[A-Za-z0-9._-]+$/.test(release)) throw new Error("Invalid LUMO_RELEASE");
-const sshArgs = operator.LUMO_SSH_CONTROL ? ["-S", operator.LUMO_SSH_CONTROL] : [];
+const sshArgs = deploymentSshArgs(operator);
+const staging = resolve(root, "work", "deploy", release);
+await mkdir(staging, { recursive: true });
+const report = { release, startedAt: new Date().toISOString(), passed: false, steps: [] };
+let reportWrite = Promise.resolve();
+const saveReport = () => {
+  const bytes = JSON.stringify(report, null, 2) + "\n";
+  reportWrite = reportWrite.then(() =>
+    writeFile(resolve(staging, "deployment-report.json"), bytes),
+  );
+  return reportWrite;
+};
+async function measure(label, operation) {
+  const started = performance.now();
+  const step = { label, passed: false };
+  try {
+    const result = await operation();
+    step.passed = true;
+    return result;
+  } finally {
+    step.seconds = Math.round((performance.now() - started) / 10) / 100;
+    report.steps.push(step);
+    await saveReport();
+    console.log(`${label}: ${step.passed ? "passed" : "failed"} (${step.seconds}s)`);
+  }
+}
 const env = {
   ...operator,
   VITE_LUMO_API: origin,
@@ -31,56 +64,56 @@ const env = {
 };
 const quote = (value) => "'" + String(value).replaceAll("'", "'\\''") + "'";
 function run(command, args, options = {}) {
-  return new Promise((done, reject) => {
-    const { input, ...spawnOptions } = options;
-    const windowsPnpm = process.platform === "win32" && command === "pnpm";
-    const child = spawn(windowsPnpm ? "pnpm.cmd" : command, args, {
-      cwd: root,
-      env,
-      stdio: input === undefined ? "inherit" : ["pipe", "inherit", "inherit"],
-      shell: windowsPnpm,
-      ...spawnOptions,
-    });
-    if (input !== undefined) {
-      child.stdin.on("error", reject);
-      child.stdin.end(input);
-    }
-    child.on("error", reject);
-    child.on("exit", (code) =>
-      code === 0 ? done() : reject(new Error(`${command} exited ${code}`)),
-    );
-  });
-}
-const officialPlugins = (await pluginPackages(root)).map((plugin) => plugin.package);
-async function npmMetadata(plugin) {
-  const url = `https://registry.npmjs.org/${encodeURIComponent(plugin.name)}/${plugin.version}`;
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(30000) });
-      if (response.status >= 500) throw new Error(`npm HTTP ${response.status}`);
-      return response;
-    } catch (error) {
-      if (attempt === 3)
-        throw new Error(`无法验证 npm 发布 ${plugin.name}@${plugin.version}：${error.message}`, {
-          cause: error,
+  return measure(
+    command === "ssh" ? "SSH operation" : [command, ...args].join(" "),
+    () =>
+      new Promise((done, reject) => {
+        const { input, ...spawnOptions } = options;
+        const windowsPnpm = process.platform === "win32" && command === "pnpm";
+        const child = spawn(windowsPnpm ? "pnpm.cmd" : command, args, {
+          cwd: root,
+          env,
+          stdio: input === undefined ? "inherit" : ["pipe", "inherit", "inherit"],
+          shell: windowsPnpm,
+          ...spawnOptions,
         });
-      console.warn(`npm 网络暂不可用，重试验证 ${plugin.name}@${plugin.version}（${attempt}/3）`);
-    }
-  }
+        if (input !== undefined) {
+          child.stdin.on("error", reject);
+          child.stdin.end(input);
+        }
+        child.on("error", reject);
+        child.on("exit", (code) =>
+          code === 0 ? done() : reject(new Error(`${command} exited ${code}`)),
+        );
+      }),
+  );
 }
-for (const plugin of values["defer-plugin-registration"] ? [] : officialPlugins) {
-  const npmRelease = await npmMetadata(plugin);
-  if (!npmRelease.ok)
-    throw new Error(
-      `请先将 ${plugin.name}@${plugin.version} 公开发布到 npm，再执行部署（HTTP ${npmRelease.status}）`,
-    );
-  const npmMeta = await npmRelease.json();
-  if (
-    !isDeepStrictEqual(npmMeta.lumo, plugin.lumo) ||
-    new URL(npmMeta.dist?.tarball).origin !== "https://registry.npmjs.org"
-  )
-    throw new Error("npm 已发布清单与本地插件不一致");
+// Fail on authentication, unreachable hosts or missing runtime configuration
+// before validation and frontend builds consume several minutes.
+await run("ssh", [
+  ...sshArgs,
+  host,
+  "test -f /opt/lumo/shared/runtime.env && docker compose version >/dev/null",
+]);
+const officialPlugins = (await pluginPackages(root)).map((plugin) => plugin.package);
+async function npmMetadata(plugin, signal) {
+  const url = `https://registry.npmjs.org/${encodeURIComponent(plugin.name)}/${plugin.version}`;
+  return readWithRetry(url, { signal, redirect: "error" });
 }
+await measure("Verify public npm manifests", () =>
+  mapConcurrent(
+    values["defer-plugin-registration"] ? [] : officialPlugins,
+    3,
+    async (plugin, _index, signal) => {
+      const npmMeta = await npmMetadata(plugin, signal);
+      if (
+        !isDeepStrictEqual(npmMeta.lumo, plugin.lumo) ||
+        new URL(npmMeta.dist?.tarball).origin !== "https://registry.npmjs.org"
+      )
+        throw new Error(`npm 已发布清单与本地插件不一致：${plugin.name}@${plugin.version}`);
+    },
+  ),
+);
 // Deployment credentials are for production bootstrap and verification only.
 // Test instances must not inherit an administrator from the release shell.
 // React/Vite tests need their test exports; production is only for the build
@@ -98,21 +131,42 @@ for (const key of [
   "PORT",
 ])
   delete validationEnv[key];
-await run("pnpm", ["run", "check"], { env: validationEnv });
-await run("pnpm", ["test"], { env: validationEnv });
+report.validation = await measure("Resolve validated deployment source", () =>
+  deploymentValidation({
+    root,
+    mode: values.validation,
+    repository: operator.LUMO_GITHUB_REPOSITORY,
+    token: operator.GH_TOKEN,
+  }),
+);
+console.log(`Deployment validation: ${report.validation.mode}; ${report.validation.reason}`);
+if (report.validation.mode === "full") {
+  await run("pnpm", ["run", "check"], { env: validationEnv });
+  await run("pnpm", ["test"], { env: validationEnv });
+}
 const browserEnv = {
   ...env,
   VITE_LUMO_API: "same-origin",
   VITE_LUMO_ADMIN_URL: "/admin/",
   EXPO_PUBLIC_LUMO_API: "same-origin",
 };
-await run("pnpm", ["--filter", "@lumo/web", "run", "build"], { env: browserEnv });
-await run("pnpm", ["--filter", "@lumo/admin", "run", "build", "--base=/admin/"], {
-  env: browserEnv,
-});
-await run("pnpm", ["--filter", "@lumo/mobile", "run", "build"], { env: browserEnv });
-const staging = resolve(root, "work", "deploy", release);
-await mkdir(staging, { recursive: true });
+await mapConcurrent(
+  [
+    ["--filter", "@lumo/web", "run", "build"],
+    ["--filter", "@lumo/admin", "run", "build", "--base=/admin/"],
+    ["--filter", "@lumo/mobile", "run", "build"],
+  ],
+  2,
+  (args) => run("pnpm", args, { env: browserEnv }),
+);
+if (report.validation.mode === "verified")
+  await deploymentValidation({
+    root,
+    mode: "verified",
+    repository: report.validation.repository,
+    token: operator.GH_TOKEN,
+    expectedSha: report.validation.sourceSha,
+  });
 for (const file of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".dockerignore"])
   await copyFile(resolve(root, file), resolve(staging, file));
 for (const dir of [
@@ -194,3 +248,6 @@ await run("ssh", [
   `chmod +x /opt/lumo/releases/${release}/deploy/*.sh && LUMO_PUBLIC_ORIGIN=${quote(origin)} /opt/lumo/releases/${release}/deploy/activate.sh ${quote(release)}`,
 ]);
 console.log(`Deployment ${release} activated. Public verification: ${origin}/health`);
+report.passed = true;
+report.completedAt = new Date().toISOString();
+await saveReport();

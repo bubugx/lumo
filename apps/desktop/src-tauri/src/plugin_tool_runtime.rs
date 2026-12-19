@@ -166,8 +166,11 @@ pub fn runtime(root: &Path, plugin: &str, action: &str, args: &Value) -> Result<
             let request:Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
             if request!=args["request"] {return Err("工具范围与已接纳请求不一致".into());}
             let data=crate::plugin_tools::snapshot(root)?;
+            let session_scope=request["scope"]["toolScope"]=="session";
             let authorized=data["sessions"].as_array().into_iter().flatten().filter(|s|s["id"]==args["sessionId"] && !s["archivedAt"].is_number()).flat_map(|s|s["pluginContexts"].as_array().into_iter().flatten()).any(|g|g["id"]==request["reference"] && g["pluginId"]==plugin && g["scope"]==request["scope"]);
-            if !authorized {return Err("插件会话授权已撤销".into());}
+            let session_authorized=session_scope && data["sessions"].as_array().into_iter().flatten().any(|s|s["id"]==args["sessionId"] && !s["archivedAt"].is_number())
+                && data["plugins"].as_array().into_iter().flatten().any(|p|p["id"]==plugin && p["enabled"]==true && p["manifest"]["contributes"]["tools"].as_array().into_iter().flatten().any(|t|t["method"]=="plugin.command" && t["scope"]=="session" && t["command"]==request["tool"] && (t["readOnly"]==true)==(request["readOnly"]==true)));
+            if !(authorized || session_authorized) {return Err("插件会话授权已撤销".into());}
             Ok(json!({"authorized":true}))
         }
         "claim" => {
@@ -238,6 +241,12 @@ pub async fn plugin_tool_runtime(
     args: Value,
 ) -> Result<Value, String> {
     plugin_api::authorize(&state, &plugin_id, "agent.tools")?;
+    if action=="authorize" {
+        if let Some(run_id)=args["request"]["gateway"]["runId"].as_str() {
+            let runs=state.runs.lock().await;
+            if !runs.get(run_id).is_some_and(|r|r.request.session_id==args["sessionId"].as_str().unwrap_or("") && !*r.done.borrow() && !*r.cancel.borrow()) {return Err("来源执行已结束，插件不能继续调用工具".into());}
+        }
+    }
     let root = state.file.parent().ok_or("应用目录不存在")?.to_owned();
     tokio::task::spawn_blocking(move || runtime(&root, &plugin_id, &action, &args))
         .await

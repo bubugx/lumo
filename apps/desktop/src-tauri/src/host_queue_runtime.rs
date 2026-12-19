@@ -212,6 +212,11 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
     };
     if !crate::task_inbox::automation::can_claim_on(&tx, session)? { return Ok(Step::Wait); }
     let mut next = job(&tx, &id)?;
+    let roots = crate::task_inbox::admission::roots(&next.spec.request)?;
+    if crate::task_inbox::admission::wait_on(&tx, &next.spec.request, &roots)?.is_some() {
+        return Ok(Step::Wait);
+    }
+    crate::task_inbox::concierge::runtime::guard(&tx, &next.spec.request)?;
     let team_table: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='host_teams')",
@@ -353,10 +358,11 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
             // The durable pause event is picked up by replay even if no view exists.
             return Ok(Step::Paused(records));
         }
-        if same_identity && outcome.thread.is_some() {
+        let bounded_context = next.spec.assistant["lumoContext"] == true;
+        if !bounded_context && same_identity && outcome.thread.is_some() {
             next.spec.request.resume_id = outcome.thread;
             next.spec.request.prompt = next.spec.resume_prompt.clone();
-        } else {
+        } else if !bounded_context {
             next.spec.request.resume_id = None;
             let summaries = {
                 let mut q=tx.prepare("SELECT j.run_id,j.outcome,q.message,j.document FROM host_queue_jobs j JOIN host_queue q ON q.message_id=j.message_id WHERE q.session_id=?1 AND j.outcome IS NOT NULL ORDER BY j.dispatch_sequence").map_err(database)?;
@@ -446,6 +452,7 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
     {
         next.spec.request.request_title = None;
     }
+    crate::task_inbox::admission::reserve_on(&tx, &next.spec.request, &roots)?;
     next.entry.status = "running".into();
     next.entry.revision += 1;
     next.entry.updated_at = now();
@@ -644,7 +651,7 @@ fn retry_storage<T>(mut action: impl FnMut() -> Result<T, String>) -> Result<T, 
 fn worker_failure(error: &str) -> Value {
     let (stage, source) = error.split_once('|').unwrap_or(("scheduler", error));
     let stage = match stage {
-        "interrupt" | "cancelled" | "running" | "result" | "finish" | "claim" | "baseline" | "after_launch" => stage,
+        "interrupt" | "cancelled" | "running" | "result" | "finish" | "claim" | "baseline" | "launch" | "after_launch" => stage,
         _ => "scheduler",
     };
     // Public events contain only an allowlisted diagnosis, never arbitrary
@@ -680,6 +687,20 @@ fn fail_worker(store: &HostStore, session: &str, error: &str) -> Result<Vec<Stor
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database)?;
+    // A failed launch may have reserved a directory before it could create
+    // an Agent receipt. Once its queue intent is interrupted, release that
+    // unstarted lease immediately instead of keeping a phantom 60-second hold.
+    // A still-active Agent receipt or queue intent keeps its reservation.
+    let leases: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_directory_leases')", [], |row| row.get(0)).map_err(database)?;
+    if leases {
+        // Read terminal intents here as well, so a retry after finish committed
+        // but the pause/cleanup transaction failed still releases the lease.
+        tx.execute("DELETE FROM task_directory_leases
+            WHERE run_id IN(SELECT j.run_id FROM host_queue_jobs j JOIN host_queue q USING(message_id)
+                WHERE q.session_id=?1 AND q.status='interrupted' AND j.state='interrupted')
+            AND NOT EXISTS(SELECT 1 FROM host_commands c WHERE c.command_id=task_directory_leases.run_id AND c.status IN ('accepted','running'))
+            AND NOT EXISTS(SELECT 1 FROM host_queue_jobs j WHERE j.run_id=task_directory_leases.run_id AND j.state='running')", [session]).map_err(database)?;
+    }
     let diagnosis = worker_failure(error);
     let reason = diagnosis["reason"].as_str().unwrap();
     pause(&tx, session, reason)?;
@@ -830,9 +851,14 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         }
         let db = store.clone();
         let key = session.to_owned();
+        // Direct conversation runs reserve their command under this gate too.
+        // Keep queue reservations from slipping between their guard and claim.
+        let automation = app.state::<Arc<crate::task_inbox::automation::Runtime>>();
+        let admission = automation.gate.lock().await;
         let next = tauri::async_runtime::spawn_blocking(move || retry_storage(|| claim_next(&db, &key)))
             .await
             .map_err(database)?;
+        drop(admission);
         let next = match next {
             Ok(step) => {
                 claim_busy = false;
@@ -878,13 +904,12 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                 .await
                 .map_err(database)??;
                 let run = value.spec.request.run_id.clone();
-                if crate::run_agent(app.clone(), app.state::<crate::Hub>(), value.spec.request)
+                crate::run_agent(app.clone(), app.state::<crate::Hub>(), value.spec.request)
                     .await
-                    .is_err()
-                {
-                    // run_agent records a failed receipt; the next iteration
-                    // projects it without copying possible secrets into errors.
-                }
+                    // Admission can fail before run_agent creates a receipt.
+                    // Release the queue intent and pause via fail_worker;
+                    // otherwise this unlaunched turn occupies a slot forever.
+                    .map_err(|error| format!("launch|{error}"))?;
                 let db = store.clone();
                 let key = session.to_owned();
                 let stopped = tauri::async_runtime::spawn_blocking(move || retry_storage(|| {
@@ -1025,6 +1050,7 @@ fn control_prepared(
         if lease > now() as i64 {
             return Err("任务正在编辑，请先保存或取消编辑".into());
         }
+        let previous_run = value.spec.request.run_id.clone();
         if let Some(spec) = prepared {
             let used:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_commands WHERE command_id=?1) OR EXISTS(SELECT 1 FROM host_queue_jobs WHERE json_extract(document,'$.request.runId')=?1)",[&spec.request.run_id],|r|r.get(0)).map_err(database)?;
             if used {
@@ -1056,6 +1082,10 @@ fn control_prepared(
             &value.spec.assistant,
             Some(&value.entry.message),
         )?;
+        let has_directory_leases:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='task_directory_leases')",[],|r|r.get(0)).map_err(database)?;
+        if has_directory_leases && previous_run != value.spec.request.run_id {
+            tx.execute("DELETE FROM task_directory_leases WHERE run_id=?1 AND NOT EXISTS(SELECT 1 FROM host_commands WHERE command_id=?1 AND status IN ('accepted','running'))",[&previous_run]).map_err(database)?;
+        }
         value.spec.allow_failure = true;
         value.entry.status = "queued".into();
         value.entry.revision += 1;
@@ -1246,6 +1276,8 @@ pub async fn host_queue_snapshot(state: State<'_, crate::Hub>) -> Result<Value, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[path = "task_admission_tests.rs"]
+    mod task_admission_tests;
     use crate::host_queue::{list, mutate, schema, Mutation};
     struct Fixture {
         root: std::path::PathBuf,
@@ -1297,6 +1329,40 @@ mod tests {
         add(&f.store, "immediate", guide);
         finish(&f.store, &first.entry.message_id, outcome("interrupted", "partial work")).unwrap();
         assert_eq!(claimed(&f.store).entry.message_id, "immediate");
+    }
+
+    #[test]
+    fn lumo_queue_neither_resumes_native_history_nor_reinjects_old_results() {
+        let f=Fixture::new();
+        let mut one=spec("one");
+        one.assistant["nativeKey"]=json!("codex/default/lumo");
+        one.assistant["lumoContext"]=json!(true);
+        add(&f.store,"one",one);
+        claimed(&f.store);
+        finish(&f.store,"one",outcome("succeeded",&"OLD_HUGE_RESULT".repeat(5000))).unwrap();
+        let mut two=spec("two");
+        two.assistant["nativeKey"]=json!("codex/default/lumo");
+        two.assistant["lumoContext"]=json!(true);
+        two.request.prompt="BOUNDED_LUMO_CONTEXT".into();
+        add(&f.store,"two",two);
+        let second=claimed(&f.store);
+        assert!(second.spec.request.resume_id.is_none());
+        assert_eq!(second.spec.request.prompt,"BOUNDED_LUMO_CONTEXT");
+    }
+
+    #[test]
+    fn ordinary_role_named_lumo_keeps_native_continuation() {
+        let f=Fixture::new();
+        let mut first=spec("one");
+        first.assistant["nativeKey"]=json!("codex/default/lumo");
+        add(&f.store,"one",first);
+        claimed(&f.store);
+        finish(&f.store,"one",outcome("succeeded","ordinary role output")).unwrap();
+        let mut second=spec("two");
+        second.assistant["nativeKey"]=json!("codex/default/lumo");
+        add(&f.store,"two",second);
+        let resumed=claimed(&f.store);
+        assert_eq!(resumed.spec.request.resume_id.as_deref(),Some("new-thread"));
     }
 
     #[test]
@@ -1411,8 +1477,10 @@ mod tests {
     #[test]
     fn changing_an_additional_project_starts_fresh_and_preserves_prior_results() {
         let f = Fixture::new();
+        std::fs::create_dir_all(f.root.join("removed-task-worktree")).unwrap();
+        std::fs::create_dir_all(f.root.join("original-project")).unwrap();
         let mut first = spec("one");
-        first.request.additional_directories = vec![std::env::temp_dir()
+        first.request.additional_directories = vec![f.root
             .join("removed-task-worktree")
             .to_string_lossy()
             .into()];
@@ -1425,7 +1493,7 @@ mod tests {
         )
         .unwrap();
         let mut next = spec("two");
-        next.request.additional_directories = vec![std::env::temp_dir()
+        next.request.additional_directories = vec![f.root
             .join("original-project")
             .to_string_lossy()
             .into()];

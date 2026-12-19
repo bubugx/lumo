@@ -5,6 +5,7 @@ import { useHub } from "../../apps/desktop/src/lib/store";
 import { useTheme } from "../../apps/desktop/src/lib/theme";
 import { call } from "../../apps/desktop/src/lib/bridge";
 import { taskInboxStage, taskInboxWorkspaceIds } from "../../packages/protocol/task-inbox";
+import { chooseTaskExecutionLocation } from "./task-automation-checks";
 
 export function taskFileActionsChecks({ click, fill, capture, all, until, errors }: any) {
   const check = (value: unknown, message: string) => {
@@ -39,16 +40,8 @@ export function taskFileActionsChecks({ click, fill, capture, all, until, errors
       await click("完成", projects);
       const advanced = document.querySelector<HTMLDetailsElement>(".inbox-workspace-settings")!;
       advanced.open = true;
+      await chooseTaskExecutionLocation({ click, until }, "自定义工作目录");
       await fill("运行工作目录", "/unused-previous-task-directory");
-      await click("执行位置");
-      const worktree = await until(
-        () =>
-          [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((node) =>
-            node.textContent?.includes("创建独立 worktree"),
-          ),
-        "worktree option",
-      );
-      worktree.click();
       advanced.open = false;
       await click("执行项目");
       check(

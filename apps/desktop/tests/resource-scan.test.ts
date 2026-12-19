@@ -13,6 +13,18 @@ const resource = (id: string, path: string, content = "rule"): Resource => ({
 });
 
 describe("resource scan during navigation", () => {
+  it("preserves other project homes while replacing the global library and selected project resources", () => {
+    const own = resource("own", "/data/projects/a/.lumo/rules/a.md");
+    const other = resource("other", "/data/projects/b/.lumo/rules/b.md");
+    const global = resource("global", "/data/rules/global.md");
+    const result = mergeScannedResources(
+      [own, other, global],
+      ["/data", "/data/projects/a"],
+      [global],
+      ["/data/projects/b"],
+    );
+    expect(result).toEqual([other, global]);
+  });
   it("shares concurrent reads but a subsequent refresh reads the filesystem again", async () => {
     let finish!: (resources: Resource[]) => void;
     const read = vi.fn(

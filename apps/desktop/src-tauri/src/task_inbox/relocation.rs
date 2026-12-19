@@ -98,9 +98,6 @@ pub(crate) fn reconcile(
     if get_on(&tx, &owner)?.revision != revision {
         return Err("任务目录更新期间状态已改变，请重试".into());
     }
-    if let Some(reason) = automation::directory_conflict(&item, &automation::all_on(&tx)?) {
-        return Err(reason);
-    }
     let command = format!(
         "inbox.relocate.{}.{}",
         &host_store::fingerprint(&json!(session_id))[..32],

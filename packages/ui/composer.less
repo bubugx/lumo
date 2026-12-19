@@ -93,6 +93,32 @@
   font-size: 11px;
   color: var(--muted, var(--subtle));
 }
+.composer-attachments .attachment-card.has-upload-progress {
+  padding-bottom: 32px;
+}
+.attachment-upload-progress {
+  position: absolute;
+  inset: auto 7px 6px;
+  display: grid;
+  gap: 4px;
+  color: var(--text-secondary, var(--text));
+  font-size: 10px;
+  text-align: center;
+}
+.attachment-upload-progress progress {
+  width: 100%;
+  height: 4px;
+  accent-color: var(--accent, var(--text));
+}
+.attachment-card[data-upload-state="failed"] .attachment-upload-progress {
+  color: var(--danger, #bf3e3e);
+}
+.composer-upload-status {
+  margin: 4px 12px;
+  color: var(--text-secondary, var(--text));
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 .composer-image-dialog {
   max-width: min(900px, calc(100vw - 32px));
 }

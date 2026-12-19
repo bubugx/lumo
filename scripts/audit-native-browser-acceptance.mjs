@@ -1,9 +1,11 @@
 // Read-only evidence audit of an ordinary desktop session and the local test website.
 // No App replacement, simulated IPC, Agent peer or browser driver is used here.
+import { historyMessages } from "./lib/history-messages.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { gunzipSync } from "node:zlib";
 
 const options = Object.fromEntries(
   process.argv.slice(2).reduce((pairs, value, index, args) => {
@@ -169,7 +171,7 @@ const nextUser = session.messages.findIndex(
 const messages = session.messages.slice(boundary, nextUser < 0 ? undefined : nextUser);
 const startedAt = Number(messages[0].time);
 const endedAt = nextUser < 0 ? Date.now() : Number(session.messages[nextUser].time);
-for (const message of messages)
+for (const message of historyMessages(root, messages))
   for (const block of message.blocks || []) {
     if (block.type !== "tool") continue;
     let text = block.text;
@@ -179,8 +181,10 @@ for (const message of messages)
         continue;
       }
       try {
-        text = await readFile(join(root, "transcript-payloads", block.textSource + ".txt"), "utf8");
-        assert.equal(createHash("sha256").update(text).digest("hex"), block.textSource);
+        const stored = await readFile(join(root, "transcript-payloads", block.textSource + ".txt"));
+        const bytes = stored[0] === 0x1f && stored[1] === 0x8b ? gunzipSync(stored) : stored;
+        assert.equal(createHash("sha256").update(bytes).digest("hex"), block.textSource);
+        text = bytes.toString("utf8");
       } catch {
         unavailablePayloads.push(block.textSource);
         continue;

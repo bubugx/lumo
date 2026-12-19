@@ -4,6 +4,7 @@ import { PluginDispatcher, type PluginDispatcherDependencies } from "../src/lib/
 import { usePluginArtifact } from "../src/lib/plugin-artifact";
 import type { ToolJob } from "../src/lib/plugins/runtime-policy";
 import { registerTaskArtifactPreview } from "../src/lib/task-artifact-preview";
+import { pluginCompatibilityIssue } from "../src/lib/plugin-permissions";
 
 function fixture(runtimeOnly = false, readOnly?: boolean, pluginId = "test.plugin") {
   let state = {
@@ -61,6 +62,75 @@ function fixture(runtimeOnly = false, readOnly?: boolean, pluginId = "test.plugi
 }
 
 describe("plugin application service", () => {
+  test("old tool registrations surface an upgrade instruction", () => {
+    expect(
+      pluginCompatibilityIssue({
+        apiVersion: 1,
+        id: "old.plugin",
+        name: "旧插件",
+        version: "1.0.0",
+        description: "",
+        permissions: [],
+        contributes: { agentTools: [] },
+      }),
+    ).toContain("请升级插件");
+  });
+  test("plugin SDK methods dispatch directly through the unified capability service", async () => {
+    const f = fixture();
+    await f.dispatcher.invoke("storage.get", { key: "one" });
+    expect(f.call).toHaveBeenCalledWith(
+      "plugin_storage",
+      expect.objectContaining({ write: false }),
+    );
+    f.state().plugins[0].manifest.permissions = [];
+    await expect(f.dispatcher.invoke("storage.set", { key: "one", value: 1 })).rejects.toThrow();
+  });
+  test("gateway discovery and calls use authenticated plugin and bound session identities", async () => {
+    const f = fixture();
+    f.state().plugins[0].manifest.permissions.push("tools.call");
+    await f.dispatcher.invoke("tools.search", { query: "skill" });
+    expect(f.call).toHaveBeenLastCalledWith("plugin_tool_gateway", {
+      pluginId: "test.plugin",
+      sessionId: "session",
+      method: "tools_search",
+      args: { query: "skill" },
+      job: undefined,
+    });
+    expect(f.dependencies.syncState).not.toHaveBeenCalled();
+    await f.dispatcher.invoke("tools.call", {
+      module: "resources",
+      tool: "resource_create",
+      arguments: {},
+      commandId: "write",
+    });
+    expect(f.call).toHaveBeenLastCalledWith(
+      "plugin_tool_gateway",
+      expect.objectContaining({ pluginId: "test.plugin", method: "tools_call" }),
+    );
+  });
+  test("plugins cannot use the gateway without permission or escalate a readonly runtime", async () => {
+    const untrusted = fixture();
+    await expect(untrusted.dispatcher.invoke("tools.search")).rejects.toThrow("tools.read");
+    const read = fixture();
+    read.state().plugins[0].manifest.permissions.push("tools.read");
+    await expect(read.dispatcher.invoke("tools.call", {})).rejects.toThrow("写入授权");
+    const runtime = fixture(true, true);
+    runtime.state().plugins[0].manifest.permissions.push("tools.call");
+    await expect(runtime.dispatcher.invoke("tools.call", {})).rejects.toThrow("只读调用链");
+    await runtime.dispatcher.invoke("tools.read", {
+      module: "resources",
+      tool: "resource_list",
+      arguments: {},
+      commandId: "read",
+    });
+    expect(runtime.call).toHaveBeenLastCalledWith(
+      "plugin_tool_gateway",
+      expect.objectContaining({
+        sessionId: "session",
+        job: expect.objectContaining({ claim: "claim" }),
+      }),
+    );
+  });
   test("workflow authoring forwards selected bytes and rejects forged or excessive attachments", async () => {
     const f = fixture(false, undefined, "lumo.workflow-studio");
     f.setState({

@@ -1,3 +1,4 @@
+import { LumoSettingsPanel } from "./LumoSettings";
 import { saveRole } from "../lib/role-persistence";
 import { VoiceSettingsPanel } from "./VoiceInput";
 import { useShallow } from "zustand/react/shallow";
@@ -24,6 +25,7 @@ const MemorySettings = lazy(() =>
 const NotificationSettings = lazy(() =>
   import("./NotificationSettings").then((m) => ({ default: m.NotificationSettings })),
 );
+const StorageSettings = lazy(() => import("./StorageSettings"));
 import { AgentMark as SharedAgentMark } from "./AgentMark";
 import {
   Check,
@@ -33,6 +35,7 @@ import {
   BookOpen,
   Bell,
   BrainCircuit,
+  HardDrive,
   Download,
   FileText,
   Layers3,
@@ -89,9 +92,11 @@ export function Badge({
 const AgentMark = SharedAgentMark;
 
 const settingsIcons = {
+  lumo: Settings2,
   general: Settings2,
   notifications: Bell,
   updates: RefreshCw,
+  storage: HardDrive,
   archive: Archive,
   remote: Link2,
   agents: Sparkles,
@@ -176,10 +181,16 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
             </section>
           ) : tab === "updates" ? (
             <ClientUpdateSettings />
+          ) : tab === "storage" ? (
+            <Suspense fallback={<p role="status">正在加载存储空间…</p>}>
+              <StorageSettings />
+            </Suspense>
           ) : tab === "archive" ? (
             <ArchivedSessions />
           ) : tab === "remote" ? (
             <DevicesSettings target={target?.tab === "remote" ? target.itemId : undefined} />
+          ) : tab === "lumo" ? (
+            <LumoSettingsPanel />
           ) : tab === "general" ? (
             <General />
           ) : tab === "notifications" ? (
@@ -242,41 +253,6 @@ function General() {
     <>
       <Heading title="通用" />
       <Appearance />
-      <VoiceSettingsPanel />
-      <section className="setting-section">
-        <h2>资源存储</h2>
-        <div className="setting-row">
-          <div>
-            <strong>本机资源目录</strong>
-            <code className="resource-directory">{s.libraryRoot || "~/.lumo"}</code>
-          </div>
-          <UiButton
-            className="secondary"
-            onClick={() =>
-              void navigator.clipboard
-                .writeText(s.libraryRoot || "~/.lumo")
-                .then(() => s.notify("资源目录已复制"))
-                .catch((error) => s.notify(errorText(error)))
-            }
-          >
-            复制路径
-          </UiButton>
-        </div>
-      </section>
-      <section className="setting-section">
-        <h2>帮助</h2>
-        <div className="setting-row">
-          <div>
-            <strong>新手引导</strong>
-          </div>
-          <UiButton
-            className="secondary"
-            onClick={() => window.dispatchEvent(new CustomEvent("lumo:onboarding"))}
-          >
-            查看引导
-          </UiButton>
-        </div>
-      </section>
       <section className="setting-section">
         <h2>桌面宠物</h2>
         <div className="pet-settings">
@@ -304,14 +280,35 @@ function General() {
           </div>
         </div>
       </section>
-      <section className="setting-section">
-        <h2>数据</h2>
+      <VoiceSettingsPanel />
+      <section className="setting-section" aria-label="资源与帮助">
         <div className="setting-row">
           <div>
-            <strong>会话与配置</strong>
-            <p>会话与凭据保存在本机应用目录；Codex 历史记录独立保存。</p>
+            <strong>本机资源目录</strong>
+            <code className="resource-directory">{s.libraryRoot || "~/.lumo"}</code>
           </div>
-          <Badge>本地</Badge>
+          <UiButton
+            className="secondary"
+            onClick={() =>
+              void navigator.clipboard
+                .writeText(s.libraryRoot || "~/.lumo")
+                .then(() => s.notify("资源目录已复制"))
+                .catch((error) => s.notify(errorText(error)))
+            }
+          >
+            复制路径
+          </UiButton>
+        </div>
+        <div className="setting-row">
+          <div>
+            <strong>新手引导</strong>
+          </div>
+          <UiButton
+            className="secondary"
+            onClick={() => window.dispatchEvent(new CustomEvent("lumo:onboarding"))}
+          >
+            查看引导
+          </UiButton>
         </div>
       </section>
       <p className="version">Lumo {clientVersion}</p>
@@ -1255,7 +1252,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
               }
               onSubmit={() => {}}
               onFiles={() => s.notify("请通过 @ 引用 Skill、知识库或项目资源")}
-              placeholder="定义角色，@ 引用 Skill、知识库等能力…"
+              placeholder="说明适合的任务类型、复杂度、交付标准；@ 引用 Skill、知识库等能力…"
               resources={s.resources.map((r) => ({
                 id: "resource:" + r.id,
                 name: r.name,

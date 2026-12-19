@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { clientDownloadURL } from "@lumo/protocol/client-download";
+import { clientDownloadURL } from "../../packages/protocol/client-download.ts";
 import { releaseBase, validateManifests, verifyBytes } from "../github-release.mjs";
 import { verifyUpdateSignature } from "../update-signature.mjs";
 import { assetMatches, validateProvenance } from "./release-publication.mjs";
 import { tagCommit } from "./release-github.mjs";
+import { mapConcurrent, readWithRetry } from "./release-io.mjs";
 
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -79,16 +80,10 @@ export async function verifyDistribution({
 }) {
   if (!publicKey?.trim())
     throw Error("Set LUMO_UPDATER_PUBLIC_KEY for public distribution verification");
-  const get = async (url) => {
-    const response = await request(new URL(url, origin), { signal: AbortSignal.timeout(300_000) });
-    if (!response.ok)
-      throw Error(`Public distribution request failed (HTTP ${response.status}): ${url}`);
-    return response;
-  };
-  if ((await (await get("/health")).json()).ok !== true)
-    throw Error("Public API health check failed");
+  const json = (url) => readWithRetry(new URL(url, origin), { fetch: request });
+  if ((await json("/health")).ok !== true) throw Error("Public API health check failed");
   onCheck("Public HTTPS API health");
-  const site = await (await get("/downloads/latest.json")).json();
+  const site = await json("/downloads/latest.json");
   for (const item of latest.artifacts) {
     const published = site.artifacts?.find((a) => a.platform === item.platform);
     if (
@@ -110,37 +105,46 @@ export async function verifyDistribution({
     if (item.signature) entry.signatures.push(item);
     downloads.set(url, entry);
   }
-  for (const [url, { expected, signatures }] of downloads) {
-    const response = await get(url);
-    if (!signatures.length) await verifyBytes(expected, response.body);
-    else {
-      const chunks = [];
-      async function* collect() {
-        for await (const chunk of response.body) {
-          chunks.push(Buffer.from(chunk));
-          yield chunk;
-        }
-      }
-      await verifyBytes(expected, collect());
-      const bytes = Buffer.concat(chunks);
+  await mapConcurrent(
+    [...downloads],
+    2,
+    async ([url, { expected, signatures }], _index, signal) => {
+      const bytes = await readWithRetry(url, {
+        fetch: request,
+        timeout: 300_000,
+        signal,
+        consume: async (response) => {
+          if (!signatures.length) return verifyBytes(expected, response.body);
+          const chunks = [];
+          async function* collect() {
+            for await (const chunk of response.body) {
+              chunks.push(Buffer.from(chunk));
+              yield chunk;
+            }
+          }
+          await verifyBytes(expected, collect());
+          return Buffer.concat(chunks);
+        },
+      });
       for (const item of signatures) verifyUpdateSignature(publicKey, item, updates.version, bytes);
-    }
-    onCheck(`Verified public download: ${new URL(url).pathname.split("/").pop()}`);
-  }
+      onCheck(`Verified public download: ${new URL(url).pathname.split("/").pop()}`);
+    },
+  );
   for (const item of updates.artifacts) {
     const [os, arch] = item.target.split("-");
     const path = `/v1/client-updates/${os}/${arch}/`;
-    const feed = await (await get(path + "0.0.0")).json();
+    const feed = await json(path + "0.0.0");
     if (
       feed.version !== updates.version ||
       feed.url !== item.url ||
       feed.signature !== item.signature
     )
       throw Error(`Update feed differs from the signed release: ${item.target}`);
-    const current = await request(new URL(path + updates.version, origin), {
-      signal: AbortSignal.timeout(30_000),
+    const current = await readWithRetry(new URL(path + updates.version, origin), {
+      fetch: request,
+      consume: (response) => response.status,
     });
-    if (current.status !== 204)
+    if (current !== 204)
       throw Error(`Current version unexpectedly receives an update: ${item.target}`);
     onCheck(`Verified update feed and current-version response: ${item.target}`);
   }

@@ -4,7 +4,15 @@ import { shallow } from "zustand/shallow";
 
 export type NavigationSession = Pick<
   Session,
-  "id" | "name" | "workspaceId" | "mode" | "archivedAt" | "scheduleId" | "pinnedAt" | "created"
+  | "id"
+  | "kind"
+  | "name"
+  | "workspaceId"
+  | "mode"
+  | "archivedAt"
+  | "scheduleId"
+  | "pinnedAt"
+  | "created"
 > & {
   activity: number;
   busy: boolean;
@@ -29,6 +37,7 @@ export function createNavigationSelector() {
       const old = byId.get(session.id);
       const projection: NavigationSession = {
         id: session.id,
+        kind: session.kind,
         name: session.name,
         workspaceId: session.workspaceId,
         mode: session.mode,

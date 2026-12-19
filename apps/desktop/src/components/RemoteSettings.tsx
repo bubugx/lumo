@@ -1,19 +1,14 @@
 import { Button as UiButton, Textarea as UiTextarea } from "@lumo/ui";
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
-import { Link2, RefreshCw, ShieldCheck, Monitor, Unplug, Copy } from "lucide-react";
+import { Link2, RefreshCw, Monitor, Unplug, Copy } from "lucide-react";
 import { pairingLink, pairingCode } from "@lumo/protocol";
 import { useHub } from "../lib/store";
 import { call, desktop, errorText } from "../lib/bridge";
 import { desktopRemote, mobileRemote, type RemoteConfig } from "../lib/remote";
 import { serviceAddress } from "../lib/service";
 import { RemoteAvailabilitySettings } from "./RemoteAvailabilitySettings";
-import {
-  setUsageMetricsEnabled,
-  usageMetricsEnabled,
-  useUsageStatus,
-  flushUsageMetrics,
-} from "../lib/usage";
+import { setUsageMetricsEnabled, usageMetricsEnabled } from "../lib/usage";
 export function RemoteSettings({ kind = "desktop" }: { kind?: "desktop" | "mobile" }) {
   const { useRemote, remoteStart, remoteClose, rememberRemote, restoreRemote, newRemoteKey } =
     kind === "mobile" ? mobileRemote : desktopRemote;
@@ -28,7 +23,6 @@ export function RemoteSettings({ kind = "desktop" }: { kind?: "desktop" | "mobil
   const showQr = kind === "mobile";
   const [copied, setCopied] = useState(false);
   const [telemetry, setTelemetry] = useState(usageMetricsEnabled);
-  const usage = useUsageStatus();
   const link = state.config
     ? pairingLink(
         state.config.server,
@@ -138,10 +132,6 @@ export function RemoteSettings({ kind = "desktop" }: { kind?: "desktop" | "mobil
             </strong>
             {kind === "desktop" && (
               <>
-                <p>
-                  将配对串粘贴到调度电脑的「设备与协作 → 添加电脑」，发起连接后，在这台电脑上确认。
-                  配对成功后可分配任务并汇总结果，重启或网络中断后自动恢复。重新生成或解除配对会使原配对信息失效。
-                </p>
                 <label className="computer-pairing-label" htmlFor="computer-pairing-code">
                   这台电脑的配对串
                 </label>
@@ -164,7 +154,6 @@ export function RemoteSettings({ kind = "desktop" }: { kind?: "desktop" | "mobil
                 ) : (
                   <p role="status">正在生成二维码…</p>
                 )}
-                <p>打开 Lumo 移动端扫码，然后在这台电脑确认连接。</p>
               </div>
             )}
             <div className="row-actions">
@@ -202,23 +191,12 @@ export function RemoteSettings({ kind = "desktop" }: { kind?: "desktop" | "mobil
           </div>
         </div>
       )}
-      <div className="remote-privacy">
-        <ShieldCheck size={17} />
-        <p>连接采用端到端加密；远程操作遵循会话审批设置，新建会话逐项确认。</p>
-      </div>
       {kind === "mobile" && <MobileDownloadEntry />}
       {kind === "mobile" && <RemoteAvailabilitySettings />}
       <article className="setting-row">
         <div>
           <strong>匿名使用统计</strong>
-          <p>收集匿名使用计数，不含对话或文件内容。</p>
-          <details className="settings-help remote-telemetry-details">
-            <summary>统计内容</summary>
-            <p>
-              包含启动、功能使用、Agent
-              执行结果、插件标识和工具调用计数，通过随机安装标识估算活跃设备。不包含模型信息、工具参数或错误内容。关闭后停止上报并清空待发统计。
-            </p>
-          </details>
+          <p>上报功能计数、执行结果与插件标识，不含对话或文件内容。</p>
         </div>
         <UiButton
           className={`toggle ${telemetry ? "on" : ""}`}
@@ -232,26 +210,6 @@ export function RemoteSettings({ kind = "desktop" }: { kind?: "desktop" | "mobil
           <span />
         </UiButton>
       </article>
-      {telemetry && (
-        <div className="usage-sync-status" role="status">
-          <span>
-            {usage.phase === "sending"
-              ? "正在同步匿名统计…"
-              : usage.phase === "error"
-                ? `统计同步失败：${usage.error}`
-                : usage.lastSent
-                  ? `最近同步：${new Date(usage.lastSent).toLocaleTimeString()}`
-                  : "等待同步匿名统计"}
-          </span>
-          <UiButton
-            className="secondary"
-            disabled={usage.phase === "sending"}
-            onClick={() => void flushUsageMetrics()}
-          >
-            立即同步
-          </UiButton>
-        </div>
-      )}
     </section>
   );
 }

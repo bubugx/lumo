@@ -22,6 +22,7 @@ import remarkGfm from "remark-gfm";
 import { MarkdownCodeBlock } from "./MessageMarkdown";
 import type { Message, ToolBlock } from "../lib/types";
 import { agentHealthLabel } from "../lib/agent-health";
+import { stoppedPendingRecord } from "@lumo/protocol/message-text";
 import { ToolImage, toolImagePath } from "./ToolImage";
 import {
   activityDetails,
@@ -44,7 +45,8 @@ export const ExecutionTrace = memo(
     active?: boolean;
     sessionId: string;
   }) {
-    const working = active && ["thinking", "approval"].includes(message.status || "");
+    const stopped = stoppedPendingRecord(message);
+    const working = active && !stopped && ["thinking", "approval"].includes(message.status || "");
     const [open, setOpen] = useState(false);
     const visible = blocks.filter(
       (b) =>
@@ -55,19 +57,21 @@ export const ExecutionTrace = memo(
       1,
       Math.round(((message.finishedAt || Date.now()) - message.time) / 1000),
     );
-    const failed = message.status === "error" || visible.some(activityFailed);
+    const failed = stopped || message.status === "error" || visible.some(activityFailed);
     const current = visible.filter((b) => b.type !== "text").at(-1);
     const currentLabel = current ? activityLabel(current) : undefined;
-    const label = working
-      ? message.status === "approval"
-        ? "等待你的确认"
-        : agentHealthLabel(message) || "正在工作"
-      : message.status === "cancelled"
-        ? "已停止"
-        : failed
-          ? "执行记录"
-          : "已完成";
-    const health = working ? message.agentHealth : undefined;
+    const label = stopped
+      ? "执行记录"
+      : working
+        ? message.status === "approval"
+          ? "等待你的确认"
+          : agentHealthLabel(message) || "正在工作"
+        : message.status === "cancelled"
+          ? "已停止"
+          : failed
+            ? "执行记录"
+            : "已完成";
+    const health = working || stopped ? message.agentHealth : undefined;
     if (!visible.length && !health) return null;
     return (
       <div className={`execution-summary ${working ? "working" : ""}`}>

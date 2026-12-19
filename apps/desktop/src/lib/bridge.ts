@@ -2,6 +2,8 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { diagnostic } from "./diagnostics";
 import { encodeSnapshot } from "./snapshot-encoding";
+import { decodeWorkspaceSnapshot } from "./snapshot-decoding";
+import { createSnapshotTransfer, type SnapshotReceipt } from "./snapshot-delta";
 import type { StartupPreview } from "./types";
 export const desktop = isTauri();
 const quietCommands = new Set([
@@ -26,11 +28,11 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
     try {
       const value =
         command === "load_state"
-          ? await loadWorkspaceSnapshot<T>(args)
+          ? await workspaceTransfer.load(() => loadWorkspaceSnapshot<T>(args))
           : command === "archive_transcript_message"
             ? await invoke<T>(command, await encodeSnapshot(args?.message))
             : command === "save_state"
-              ? await saveWorkspaceSnapshot<T>(args?.snapshot)
+              ? await workspaceTransfer.save(args?.snapshot)
               : command === "host_prepare_single_fast"
                 ? await invoke<T>(command, await encodeSnapshot(args?.input))
                 : await invoke<T>(command, args);
@@ -41,7 +43,7 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
         !(command === "plugin_tool_runtime" && args?.action === "claim")
       )
         diagnostic("native_ok", command, elapsed);
-      return value;
+      return value as T;
     } catch (error) {
       if (command !== "client_log")
         diagnostic("native_error", command, performance.now() - started);
@@ -76,25 +78,13 @@ function loadWorkspaceSnapshot<T>(args?: Record<string, unknown>): Promise<T> {
   }).then(decodeWorkspaceSnapshot<T>);
 }
 
-async function saveWorkspaceSnapshot<T>(snapshot: unknown): Promise<T> {
+const workspaceTransfer = createSnapshotTransfer(async (snapshot) => {
   const started = performance.now();
   const bytes = await encodeSnapshot(snapshot, true);
   const elapsed = performance.now() - started;
   if (elapsed >= 1000) diagnostic("native_ok", "snapshot_save_encode", elapsed);
-  return invoke<T>("save_state_fast", bytes);
-}
-
-function decodeWorkspaceSnapshot<T>(bytes: ArrayBuffer | number[]): Promise<T> {
-  const buffer = Array.isArray(bytes) ? Uint8Array.from(bytes).buffer : bytes;
-  const response = new Response(buffer);
-  const prefix = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 2));
-  if (prefix[0] === 0x1f && prefix[1] === 0x8b && response.body) {
-    return new Response(
-      response.body.pipeThrough(new DecompressionStream("gzip")),
-    ).json() as Promise<T>;
-  }
-  return response.json() as Promise<T>;
-}
+  return invoke<SnapshotReceipt>("save_state_fast", bytes);
+});
 
 export async function chooseDirectory(title = "选择工作区"): Promise<string | null> {
   if (!desktop) throw new Error("请在桌面应用中选择本地目录");

@@ -2,6 +2,37 @@ use super::*;
 use std::{fs, path::PathBuf, process::Command};
 
 struct Fixture(PathBuf);
+
+#[tokio::test]
+async fn logical_project_discovers_and_switches_independent_mounted_repositories() {
+    let fixture = Fixture::new();
+    let web = fixture.0.join("web"); let api = fixture.0.join("api");
+    fs::create_dir_all(&web).unwrap(); fs::create_dir_all(&api).unwrap();
+    setup(&web); setup(&api);
+    let app = fixture.0.join("app"); fs::create_dir_all(&app).unwrap();
+    let store = HostStore::open(&app.join("host-runtime")).unwrap();
+    let manifest: Value = serde_json::from_str(include_str!("../../../../../plugins/git-workspace/lumo.plugin.json")).unwrap();
+    let mut data = json!({"plugins":[{"id":PLUGIN,"enabled":true,"manifest":manifest}],
+        "workspaces":[{"id":"project","name":"商城","path":web,"roots":[
+            {"id":"web","name":"web","path":web},{"id":"api","name":"api","path":api}]}],
+        "sessions":[{"id":"chat","workspaceId":"project","name":"task"}]});
+    let context = execute(&app,&store,&data,PLUGIN,"chat","context",&json!({}),false).await.unwrap();
+    assert_eq!(context["repositories"].as_array().unwrap().len(),2);
+    let second = context["repositories"].as_array().unwrap().iter().find(|repo|repo["root"]==json!(api)).unwrap();
+    execute(&app,&store,&data,PLUGIN,"chat","selectRepository",&json!({"repositoryId":second["id"]}),false).await.unwrap();
+    let switched = execute(&app,&store,&data,PLUGIN,"chat","context",&json!({}),false).await.unwrap();
+    assert_eq!(switched["repository"]["root"],json!(api));
+    // Ordinary conversations browse the current project; task views retain their snapshot.
+    data["sessions"][0]["projectDirectories"] = data["workspaces"][0]["roots"].clone();
+    data["workspaces"][0]["roots"] = json!([]);
+    let empty = execute(&app,&store,&data,PLUGIN,"chat","context",&json!({}),false).await.unwrap();
+    assert!(empty["repository"].is_null());
+    data["sessions"][0]["inboxId"] = json!("task");
+    data["sessions"][0]["directory"] = json!(web);
+    let pinned = execute(&app,&store,&data,PLUGIN,"chat","context",&json!({}),false).await.unwrap();
+    assert_eq!(pinned["repositories"].as_array().unwrap().len(), 2);
+    assert!(web.join(".git").is_dir() && api.join(".git").is_dir());
+}
 impl Fixture {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!("lumo-git-{}", uuid::Uuid::new_v4()));

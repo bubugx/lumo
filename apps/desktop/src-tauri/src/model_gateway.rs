@@ -238,14 +238,101 @@ struct Upstream {
     native: bool,
 }
 
+fn valid_json_reply(api: Api, value: &Value) -> bool {
+    if value.get("error").is_some_and(|error| !error.is_null()) {
+        return false;
+    }
+    match api {
+        Api::Messages => value["type"] == "message" && value["content"].is_array(),
+        Api::Chat => value["choices"]
+            .as_array()
+            .is_some_and(|choices| choices.iter().any(|choice| choice["message"].is_object())),
+        Api::Responses => value["output"].is_array() && value["object"] == "response",
+    }
+}
+
+fn provider_message(value: &Value) -> Option<&str> {
+    value["error"]["message"]
+        .as_str()
+        .or(value["error"].as_str())
+        .or(value["message"].as_str())
+        .or(value["error_msg"].as_str())
+}
+
+// Some compatible gateways encode endpoint/auth errors inside HTTP 200. Only
+// an explicit endpoint rejection permits another API attempt; an unrecognized
+// response may already represent a paid generation and must never be replayed.
+fn reported_status(value: &Value) -> StatusCode {
+    for code in [
+        &value["error"]["code"],
+        &value["error"]["type"],
+        &value["code"],
+        &value["status"],
+        &value["status_code"],
+    ] {
+        if let Some(number) = code.as_u64().and_then(|n| u16::try_from(n).ok()) {
+            if let Ok(status) = StatusCode::from_u16(number) {
+                if status.is_client_error() || status.is_server_error() {
+                    return status;
+                }
+            }
+        }
+        match code.as_str().unwrap_or("").to_ascii_lowercase().as_str() {
+            "404" | "not_found" | "not_found_error" | "model_not_found" => {
+                return StatusCode::NOT_FOUND
+            }
+            "405" | "method_not_allowed" => return StatusCode::METHOD_NOT_ALLOWED,
+            "501" | "not_implemented" => return StatusCode::NOT_IMPLEMENTED,
+            "401" | "authentication_error" | "invalid_api_key" => return StatusCode::UNAUTHORIZED,
+            "403" | "permission_error" => return StatusCode::FORBIDDEN,
+            "429" | "rate_limit_error" => return StatusCode::TOO_MANY_REQUESTS,
+            _ => {}
+        }
+    }
+    if provider_message(value).is_some_and(|message| {
+        let message = message.to_ascii_lowercase();
+        message == "not found"
+            || message.starts_with("not found.")
+            || message.contains("endpoint not found")
+            || message.contains("route not found")
+    }) {
+        return StatusCode::NOT_FOUND;
+    }
+    StatusCode::BAD_GATEWAY
+}
+
+async fn remember_success(state: &Shared, api: Api) {
+    *state.selected.lock().await = Some(api);
+    remember_api(&state.profile, &state.key, api);
+}
+
+async fn read_body(mut response: reqwest::Response) -> Result<Bytes, (StatusCode, String)> {
+    let mut bytes = vec![];
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        (
+            StatusCode::BAD_GATEWAY,
+            "模型供应商响应读取中断，请检查网络连接".into(),
+        )
+    })? {
+        if bytes.len() + chunk.len() > LIMIT {
+            return Err((StatusCode::BAD_GATEWAY, "模型响应超过 32 MiB 限制".into()));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(bytes))
+}
+
 // Both first-party OpenAI endpoints accept the same routing key. An arbitrary
 // compatible server may reject unknown fields, so don't opt it in or retry.
 fn forward_cache_key(base: &str, from: Api, to: Api, request: &Value, body: &mut Value) {
-    if matches!((from, to), (Api::Responses, Api::Chat) | (Api::Chat, Api::Responses))
-        && request["prompt_cache_key"].as_str().is_some_and(|key| !key.is_empty())
-        && reqwest::Url::parse(base).is_ok_and(|url|
-            url.scheme() == "https" && url.host_str() == Some("api.openai.com")
-        )
+    if matches!(
+        (from, to),
+        (Api::Responses, Api::Chat) | (Api::Chat, Api::Responses)
+    ) && request["prompt_cache_key"]
+        .as_str()
+        .is_some_and(|key| !key.is_empty())
+        && reqwest::Url::parse(base)
+            .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("api.openai.com"))
     {
         body["prompt_cache_key"] = request["prompt_cache_key"].clone();
     }
@@ -303,7 +390,7 @@ async fn connect(
                 "无法连接模型供应商，请检查地址与网络".into(),
             )
         })?;
-        let status = response.status();
+        let mut status = response.status();
         #[cfg(test)]
         eprintln!(
             "MODEL_GATEWAY upstream {:?} HTTP {} headersMs={}",
@@ -311,9 +398,13 @@ async fn connect(
             status,
             request_started.elapsed().as_millis()
         );
-        if status.is_success() {
-            *state.selected.lock().await = Some(*api);
-            remember_api(&state.profile, &state.key, *api);
+        if status.is_success()
+            && response
+                .headers()
+                .get("content-type")
+                .and_then(|h| h.to_str().ok())
+                .is_some_and(|h| h.contains("text/event-stream"))
+        {
             return Ok(Upstream {
                 response,
                 api: *api,
@@ -321,11 +412,35 @@ async fn connect(
                 native: *api == from,
             });
         }
-        let status = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-        let bytes = response.bytes().await.unwrap_or_default();
-        let details: Value =
-            serde_json::from_slice(&bytes[..bytes.len().min(64 * 1024)]).unwrap_or(Value::Null);
+        let headers = response.headers().clone();
+        let bytes = read_body(response).await?;
+        let details: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        if status.is_success() {
+            if valid_json_reply(*api, &details) {
+                // Keep the validated bytes for the normal response/stream path.
+                let mut buffered = axum::http::Response::new(bytes);
+                *buffered.status_mut() = status;
+                *buffered.headers_mut() = headers;
+                remember_success(state, *api).await;
+                return Ok(Upstream {
+                    response: buffered.into(),
+                    api: *api,
+                    catalog,
+                    native: *api == from,
+                });
+            }
+            status = reported_status(&details);
+        }
         let code = details["error"]["code"].as_str().unwrap_or("");
+        let message = provider_message(&details).unwrap_or(if details.is_null() {
+            if bytes.is_empty() {
+                "模型供应商返回无效响应：正文为空"
+            } else {
+                "模型供应商返回无效响应：正文不是 JSON，请检查接口地址与代理配置"
+            }
+        } else {
+            "响应不是所选协议的有效模型数据，请检查供应商接口地址与协议设置"
+        });
         // Retry only missing endpoint responses, never authentication failures,
         // rate limits, rejected payloads, or a missing model. No duplicate paid
         // generation is issued after an accepted request.
@@ -336,14 +451,11 @@ async fn connect(
                 StatusCode::NOT_IMPLEMENTED,
             ]
             .contains(&status)
-            && !code.contains("model")
+            && !code.to_ascii_lowercase().contains("model")
+            && !message.to_ascii_lowercase().contains("model")
         {
             continue;
         }
-        let message = details["error"]["message"]
-            .as_str()
-            .or(details["message"].as_str())
-            .unwrap_or("请检查供应商地址、模型 ID 与密钥");
         return Err((
             status,
             scrub(
@@ -356,6 +468,33 @@ async fn connect(
         StatusCode::BAD_GATEWAY,
         "未找到可用的模型接口，可在高级设置中指定供应商接口".into(),
     ))
+}
+
+// A provider may ignore stream=true and return a complete Message. Reframe the
+// same response, preserving vendor content blocks, instead of making Claude
+// retry the generation as a non-streaming request.
+fn message_json_stream(message: &Value) -> String {
+    fn event(value: Value) -> String {
+        format!(
+            "event: {}\ndata: {value}\n\n",
+            value["type"].as_str().unwrap()
+        )
+    }
+    let mut start = message.clone();
+    start["content"] = json!([]);
+    start["stop_reason"] = Value::Null;
+    start["stop_sequence"] = Value::Null;
+    start["usage"]["output_tokens"] = json!(0);
+    let mut wire = event(json!({"type":"message_start","message":start}));
+    for (index, block) in message["content"].as_array().unwrap().iter().enumerate() {
+        wire += &event(json!({"type":"content_block_start","index":index,"content_block":block}));
+        wire += &event(json!({"type":"content_block_stop","index":index}));
+    }
+    wire += &event(json!({"type":"message_delta","delta":{
+        "stop_reason":message["stop_reason"],"stop_sequence":message["stop_sequence"]
+    },"usage":message["usage"]}));
+    wire += &event(json!({"type":"message_stop"}));
+    wire
 }
 async fn handle(
     State(state): State<Arc<Shared>>,
@@ -412,6 +551,10 @@ async fn handle(
                 }
             }
             return match serde_json::from_slice::<Value>(&bytes) {
+                Ok(value) if from == Api::Messages && requested_stream => (
+                    [("content-type", "text/event-stream"), ("cache-control", "no-cache")],
+                    message_json_stream(&value),
+                ).into_response(),
                 Ok(value) => Json(value).into_response(),
                 Err(_) => error(StatusCode::BAD_GATEWAY,&format!("模型供应商返回无效响应（HTTP {status}，{content_type}，{} 字节）：{}。请检查接口地址与代理配置",bytes.len(),if bytes.is_empty(){"正文为空"}else{"正文不是 JSON"})),
             };
@@ -427,10 +570,14 @@ async fn handle(
         return stream_body(state, upstream, from, true, false, "text/event-stream");
     }
     let catalog = upstream.catalog.clone();
+    let api = upstream.api;
     let mut reply = Reply::default();
     let result = tokio::select! {r=consume(upstream,&mut reply,None)=>r,_=stop.changed()=>Err("模型任务已结束".into())};
     match result.and_then(|_| Emitter::new(from, &state.profile.model).json(&reply, &catalog)) {
-        Ok(v) => Json(v).into_response(),
+        Ok(v) => {
+            remember_success(&state, api).await;
+            Json(v).into_response()
+        }
         Err(e) => error(StatusCode::BAD_GATEWAY, &scrub(&state, &e)),
     }
 }
@@ -444,6 +591,7 @@ fn stream_body(
 ) -> Response {
     let (tx, rx) = mpsc::channel::<Result<Bytes, Infallible>>(16);
     let catalog = upstream.catalog.clone();
+    let api = upstream.api;
     tokio::spawn(async move {
         let mut stop = state.stop.clone();
         let mut emitter = Emitter::new(from, &state.profile.model);
@@ -458,19 +606,42 @@ fn stream_body(
                     if size > LIMIT {
                         return Err("模型输出超过 32 MiB 限制".into());
                     }
-                    let ended = frames
-                        .push(&chunk)?
-                        .iter()
-                        .any(|data| terminal_event(data, upstream.api));
+                    let mut ended = false;
+                    for data in frames.push(&chunk)? {
+                        if data != "[DONE]" {
+                            let value: Value =
+                                serde_json::from_str(&data).map_err(|_| "模型流包含无效 JSON")?;
+                            reply.accept(api, &value)?;
+                        }
+                        ended |= terminal_event(&data, api);
+                    }
+                    if ended && !reply.ended {
+                        return Err("模型连接在完成事件前中断，请重试".into());
+                    }
                     if tx.send(Ok(chunk)).await.is_err() || ended {
+                        if ended {
+                            remember_success(&state, api).await;
+                        }
                         return Ok(());
                     }
                 }
+                for data in frames.finish()? {
+                    if data != "[DONE]" {
+                        let value: Value =
+                            serde_json::from_str(&data).map_err(|_| "模型流包含无效 JSON")?;
+                        reply.accept(api, &value)?;
+                    }
+                }
+                if !reply.ended {
+                    return Err("模型流在完成事件前结束，请检查供应商接口与网络连接".into());
+                }
+                remember_success(&state, api).await;
             } else {
                 let _ = tx.send(Ok(Bytes::from(emitter.start()))).await;
                 consume(upstream, &mut reply, Some((&tx, &mut emitter))).await?;
                 match emitter.finish(&reply, &catalog) {
                     Ok(s) => {
+                        remember_success(&state, api).await;
                         let _ = tx.send(Ok(Bytes::from(s))).await;
                     }
                     Err(e) => return Err(e),
@@ -657,18 +828,26 @@ pub(crate) async fn draft(
     prompt: &str,
 ) -> Result<String, String> {
     let gateway = Gateway::start(profile, key).await?;
-    let response = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(48)).build()
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(48))
+        .build()
         .map_err(|_| "无法初始化模型连接")?
         .post(format!("{}/chat/completions", gateway.base_url))
         .bearer_auth(&gateway.token)
         .json(&json!({"model":profile.model,"messages":[
             {"role":"system","content":instructions},{"role":"user","content":prompt}
         ],"max_tokens":2048,"stream":false}))
-        .send().await.map_err(|_| "生成提交说明时，模型连接失败或超时")?;
+        .send()
+        .await
+        .map_err(|_| "生成提交说明时，模型连接失败或超时")?;
     let status = response.status();
     let result: Value = response.json().await.map_err(|_| "模型响应格式无效")?;
     if !status.is_success() {
-        return Err(result["error"]["message"].as_str().unwrap_or("模型生成失败").into());
+        return Err(result["error"]["message"]
+            .as_str()
+            .unwrap_or("模型生成失败")
+            .into());
     }
     let mut reply = Reply::default();
     reply.accept(Api::Chat, &result)?;

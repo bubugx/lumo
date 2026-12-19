@@ -51,20 +51,35 @@ export function createHostStream(options: Options) {
     options.apply(event);
     if (cursor() !== event.sequence) throw new Error("执行投影未保存对应游标");
   };
-  const drain = () => {
-    for (const sequence of pending.keys()) if (sequence <= cursor()) pending.delete(sequence);
-    for (;;) {
-      const next = pending.get(cursor() + 1);
-      if (!next) break;
-      apply(next);
-      pending.delete(next.sequence);
-    }
-  };
   const replay = (): Promise<void> => {
     if (stopped) return Promise.resolve();
     dirty = true;
     if (!pumping) {
       pumping = (async () => {
+        let sliceStarted = 0;
+        let sliceCount = 0;
+        const resetSlice = () => {
+          sliceStarted = performance.now();
+          sliceCount = 0;
+        };
+        const sliceExpired = () => sliceCount >= 50 || performance.now() - sliceStarted >= 8;
+        // Hidden windows must keep consuming events, so yield independently of paint.
+        const yieldToInput = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+        const drain = async () => {
+          for (const sequence of pending.keys()) if (sequence <= cursor()) pending.delete(sequence);
+          while (!stopped && pending.has(cursor() + 1)) {
+            if (sliceExpired()) {
+              await yieldToInput();
+              resetSlice();
+              // A live burst can replace or clear the buffer while this turn yields.
+              continue;
+            }
+            const next = pending.get(cursor() + 1)!;
+            apply(next);
+            pending.delete(next.sequence);
+            sliceCount++;
+          }
+        };
         do {
           dirty = false;
           const page = await options.replay(cursor());
@@ -85,20 +100,24 @@ export function createHostStream(options: Options) {
               throw new Error("宿主恢复快照游标无效，当前会话未被替换");
             options.restore(checkpoint.snapshot);
             if (cursor() !== checkpoint.cursor) throw new Error("恢复投影未保存对应游标");
-            drain();
+            resetSlice();
+            await drain();
             dirty = true;
             continue;
           }
           if (page.hasMore && !page.events.length) throw new Error("宿主事件分页没有进展");
+          resetSlice();
           for (let i = 0; i < page.events.length; i++) {
             apply(page.events[i]);
-            // Yield without requestAnimationFrame: hidden windows must keep
-            // consuming the host stream and remain responsive on restore.
-            if (i > 0 && i % 50 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+            sliceCount++;
+            if (i + 1 < page.events.length && sliceExpired()) {
+              await yieldToInput();
+              resetSlice();
+            }
             if (stopped) return;
           }
           if (page.nextCursor !== cursor()) throw new Error("宿主事件游标与分页内容不一致");
-          drain();
+          await drain();
           dirty ||= page.hasMore;
         } while (!stopped && dirty);
       })().finally(() => {
@@ -110,6 +129,29 @@ export function createHostStream(options: Options) {
   // Live delivery keeps polling on errors. Startup and structural mutations
   // await replay directly so they can stop if the projection is incomplete.
   const sync = () => replay().catch(options.error);
+  const receiveRecord = (event: StoredHostEvent, checkLiveSize: boolean) => {
+    if (stopped || event.sequence <= cursor()) return;
+    if (checkLiveSize && JSON.stringify(event).length > 32768) {
+      void sync();
+      return;
+    }
+    if (!pumping && event.sequence === cursor() + 1) {
+      try {
+        apply(event);
+        pending.delete(event.sequence);
+        lastLiveAt = performance.now();
+        if (!pending.size) return;
+      } catch (error) {
+        options.error(error);
+      }
+    }
+    // Discarded previews are already durable and are recovered by replay.
+    if (event.sequence > cursor() && (checkLiveSize || JSON.stringify(event).length <= 32768)) {
+      if (pending.size >= 128) pending.clear();
+      pending.set(event.sequence, event);
+    }
+    void sync();
+  };
   const poll = async (force = false) => {
     if (stopped || !pollDelay || polling) return;
     clearTimeout(timer);
@@ -130,54 +172,20 @@ export function createHostStream(options: Options) {
     sync,
     replay,
     receiveRecord(event: StoredHostEvent) {
-      if (stopped || event.sequence <= cursor()) return;
-      if (JSON.stringify(event).length > 32768) {
-        void sync();
-        return;
-      }
-      pending.set(event.sequence, event);
-      if (pending.size > 128) pending.clear();
-      try {
-        if (!pumping) drain();
-        if (event.sequence <= cursor()) lastLiveAt = performance.now();
-      } catch (error) {
-        options.error(error);
-      }
-      if (pending.size) void sync();
+      receiveRecord(event, true);
     },
     receive(delivery: HostDelivery) {
-      if (stopped || delivery.sequence <= cursor()) return;
-      const event: StoredHostEvent = {
-        sequence: delivery.sequence,
-        commandId: delivery.event.runId,
-        sessionId: delivery.event.sessionId,
-        kind: "agent." + delivery.event.kind,
-        data: delivery.event.data,
-        at: Date.now(),
-      };
-      if (!pumping && event.sequence === cursor() + 1) {
-        try {
-          apply(event);
-          lastLiveAt = performance.now();
-          return;
-        } catch (error) {
-          options.error(error);
-        }
-      }
-      // Bound memory during a stalled replay; discarded previews are already
-      // durable and will be fetched again, never discarded from the outbox.
-      if (pending.size >= 128) pending.clear();
-      if (JSON.stringify(event).length > 32768) {
-        void sync();
-        return;
-      }
-      pending.set(event.sequence, event);
-      try {
-        if (!pumping) drain();
-      } catch (error) {
-        options.error(error);
-      }
-      if (pending.size) void sync();
+      receiveRecord(
+        {
+          sequence: delivery.sequence,
+          commandId: delivery.event.runId,
+          sessionId: delivery.event.sessionId,
+          kind: "agent." + delivery.event.kind,
+          data: delivery.event.data,
+          at: Date.now(),
+        },
+        false,
+      );
     },
     startPolling(delay: number | (() => number) = 1500) {
       if (stopped || pollDelay) return;

@@ -8,6 +8,7 @@ import { Conversation } from "../../apps/desktop/src/components/Conversation";
 import { ActivityFloat } from "../../apps/desktop/src/components/ActivityFloat";
 import { SessionTaskDialog } from "../../apps/desktop/src/components/ConversationTask";
 import { taskAutomationChecks } from "./task-automation-checks";
+import { taskColumnChecks } from "./task-column-checks";
 import { taskFileActionsChecks } from "./task-file-actions-checks";
 import { taskSummaryChecks } from "./task-summary-checks";
 import { call } from "../../apps/desktop/src/lib/bridge";
@@ -60,7 +61,8 @@ const errors: string[] = [];
 window.addEventListener("error", (event) => errors.push(event.message));
 window.addEventListener("unhandledrejection", (event) => errors.push(String(event.reason)));
 const visible = (element: Element) =>
-  !!(element as HTMLElement).offsetParent || element.getClientRects().length > 0;
+  !element.closest(':is(.popover-content, .menu-content, .select-content)[data-state="closed"]') &&
+  (!!(element as HTMLElement).offsetParent || element.getClientRects().length > 0);
 const until = async <T,>(
   fn: () => T | Promise<T>,
   label: string,
@@ -93,7 +95,7 @@ const click = async (name: string, root: ParentNode = document) => {
     return found && !found.disabled ? found : undefined;
   }, "button " + name);
   button.focus();
-  if (button.getAttribute("aria-haspopup") === "menu")
+  if (button.getAttribute("aria-haspopup") === "menu" || button.getAttribute("role") === "menuitem")
     button.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
     );
@@ -1149,6 +1151,138 @@ async function persistence(before: Awaited<ReturnType<typeof snapshot>>) {
   );
   check(errors.length === 0, "WebView errors after restart: " + errors.join("\n"));
   return { taskCount: tasks.length, reviewLoop: complete.id, errors };
+}
+
+async function sessionLinksPrepare() {
+  await getCurrentWindow().setSize(new LogicalSize(1440, 940));
+  useTheme.getState().set({ mode: "light" });
+  const source = useHub.getState().newSession("single", "project-a")!;
+  check(source, "Original conversation was not created");
+  useHub.getState().renameSession(source.id, "开发者工具 · 已有跟进会话");
+  void useHub
+    .getState()
+    .send("BOARD_HOLD：原会话正在跟进开发者工具问题", [], { sessionId: source.id });
+  await until(
+    () =>
+      useHub
+        .getState()
+        .sessions.find((session) => session.id === source.id)
+        ?.messages.some((message) => message.runId && message.status === "thinking"),
+    "original conversation is running",
+  );
+  useHub.getState().update({ page: "inbox" });
+  const pending = await create("已有任务 · 关联原会话", "保持当前任务目标并跟进原会话");
+  await refreshTaskInbox();
+  await open(pending);
+  const count = sessionCount();
+  await post("/record/start", { name: "existing-session-followup" });
+  await fill("任务名称", "开发者工具问题 · 保留编辑后的任务名称");
+  await click("关联已有会话");
+  await fill("搜索可关联会话", "开发者工具");
+  await click("选择会话：开发者工具 · 已有跟进会话");
+  await capture("session-link-picker-light");
+  const confirm = named("关联并跟进")!;
+  check(confirm && !confirm.disabled, "Session link confirmation is unavailable");
+  confirm.focus();
+  return { id: pending.id, sessionId: source.id, sessions: count, source: pending.source };
+}
+
+async function sessionLinksVerify(before: {
+  id: string;
+  sessionId: string;
+  sessions: number;
+  source: unknown;
+}) {
+  try {
+    const linked = await until(async () => {
+      const entry = await item(before.id);
+      return entry.sessionId === before.sessionId && entry;
+    }, "native keyboard linked the existing task");
+    check(
+      linked.title === "开发者工具问题 · 保留编辑后的任务名称",
+      "Unsaved task edits were lost when linking",
+    );
+    check(
+      JSON.stringify(linked.source) === JSON.stringify(before.source),
+      "Session linking overwrote the original task source",
+    );
+    check(
+      linked.executionLinked && taskInboxStage(linked) === "running",
+      "Task did not follow the original active run",
+    );
+    check(
+      sessionCount() === before.sessions,
+      "Linking an existing task created a new conversation",
+    );
+    const firstRun = linked.runId;
+    await until(
+      () =>
+        document.querySelector(".inbox-task-conversation")?.textContent?.includes("原会话正在跟进"),
+      "embedded original transcript",
+    );
+    await capture("session-link-running");
+    void useHub.getState().send("BOARD_RELEASE：继续在同一会话交付", [], {
+      sessionId: before.sessionId,
+      immediate: true,
+    });
+    const review = await stage(before.id, "review");
+    check(review.sessionId === before.sessionId, "Follow-up changed the execution conversation");
+    await tab("交付与审核");
+    await capture("session-link-review");
+    const reworking = await taskInbox.review(
+      review,
+      "changes",
+      "继续核对原会话上下文。BOARD_QUICK",
+    );
+    check(reworking.sessionId === before.sessionId, "Rework created a replacement conversation");
+    const delivered = await stage(before.id, "review");
+    const done = await taskInbox.review(delivered, "approve", "原会话跟进验收通过");
+    check(
+      taskInboxStage(done) === "done" && done.sessionId === before.sessionId,
+      "Acceptance lost the conversation link",
+    );
+    check(
+      sessionCount() === before.sessions,
+      "Task continuation duplicated its existing conversation",
+    );
+    await close();
+    const duplicate = await create("避免同一会话重复关联任务", "选择已有会话时明确重复关联原因");
+    await refreshTaskInbox();
+    await open(duplicate);
+    useTheme.getState().set({ mode: "dark" });
+    await click("关联已有会话");
+    await fill("搜索可关联会话", "开发者工具");
+    const occupied = named("选择会话：开发者工具 · 已有跟进会话")!;
+    check(
+      occupied?.disabled && occupied.textContent?.includes("已关联任务"),
+      "Occupied conversation was not explained and disabled",
+    );
+    await capture("session-link-occupied-dark");
+    await getCurrentWindow().setSize(new LogicalSize(1050, 700));
+    await capture("session-link-narrow");
+    check(
+      document.documentElement.scrollWidth <= innerWidth,
+      "Session picker escaped the native window",
+    );
+    await click("取消", document.querySelector(".inbox-session-picker")!);
+    check((await item(duplicate.id)).sessionId === undefined, "Cancel unexpectedly linked a task");
+    check(errors.length === 0, errors.join("; "));
+    return {
+      taskId: linked.id,
+      sessionId: before.sessionId,
+      firstRun,
+      followupRun: review.runId,
+      reworkRun: delivered.runId,
+      sessions: before.sessions,
+      noNewConversation: true,
+      preservedSource: true,
+      savedEdits: true,
+      actualStages: ["running", "review", "done"],
+      errors,
+    };
+  } finally {
+    await post("/record/stop", {});
+  }
 }
 
 async function connections() {
@@ -2497,6 +2631,18 @@ async function inspectDragFeedback({
 }
 
 const jobs: Record<string, (args: any) => Promise<unknown>> = {
+  ...taskColumnChecks({
+    click,
+    fill,
+    capture,
+    all,
+    until,
+    errors,
+    record: async (action, name) => {
+      const result = await post("/record/" + action, { name });
+      check(result.ok, "Native column recording " + action);
+    },
+  }),
   ...taskFileActionsChecks({ click, fill, capture, all, until, errors, post }),
   ...taskAutomationChecks({
     click,
@@ -2552,6 +2698,8 @@ const jobs: Record<string, (args: any) => Promise<unknown>> = {
   pluginDelivery,
   persistence,
   connections,
+  sessionLinksPrepare,
+  sessionLinksVerify,
 };
 
 void (async () => {

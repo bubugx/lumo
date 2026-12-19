@@ -279,7 +279,7 @@ fn queue_policy_is_rechecked_after_preparation_before_the_native_job_is_committe
 }
 
 #[test]
-fn business_queues_share_capacity_project_locks_dependencies_and_task_permission() {
+fn business_queues_allow_shared_projects_and_respect_capacity_dependencies_and_task_permission() {
     let (dir, store) = store();
     let file = launch_fixture(&dir);
     let mut settings = business_queue(&store, true);
@@ -306,9 +306,12 @@ fn business_queues_share_capacity_project_locks_dependencies_and_task_permission
     )
     .unwrap();
     let db = store.connection().unwrap();
+    // Scheduling creates a waiter. This scenario exercises an actual claimed
+    // turn, which owns a computer execution slot and allows the same project.
+    db.execute("UPDATE host_queue_jobs SET state='running' WHERE message_id IN (SELECT message_id FROM host_queue WHERE session_id=?1)", [running.session_id.as_deref()]).unwrap();
     assert!(
-        !automation::automatic_dispatch_allowed_on(&db, &second).unwrap(),
-        "Another queue must respect the same project's lock"
+        automation::automatic_dispatch_allowed_on(&db, &second).unwrap(),
+        "Another queue may run in the same project when capacity is available"
     );
     let mut other_project = second.clone();
     other_project.draft.workspace_id = "other-project".into();

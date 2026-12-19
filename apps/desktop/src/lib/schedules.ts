@@ -379,13 +379,14 @@ export async function reconcileScheduledRuns() {
   let receiptChanged = false;
   if (desktop) {
     const snapshot = useHub.getState();
+    let views: ExecutionView[] | undefined;
     for (const task of snapshot.schedules || [])
       for (const run of task.runs) {
         if (run.dispatchState !== "unknown" || running.has(task.id)) continue;
         const session = snapshot.sessions.find((t) => t.id === run.sessionId);
         const executionId = session?.execution?.id || scheduledReply(session)?.executionId;
         if (session && executionId) {
-          const views = await call<ExecutionView[]>("host_execution_list");
+          views ??= await call<ExecutionView[]>("host_execution_list");
           const view = Array.isArray(views)
             ? views.find((v) => v.id === executionId && v.sessionId === session.id)
             : undefined;
@@ -474,18 +475,19 @@ export async function reconcileScheduledRuns() {
   }
   const s = useHub.getState();
   let changed = receiptChanged;
-  const schedules = (s.schedules || []).map((t) => ({
+  if (!s.schedules?.some((task) => task.runs.length)) return;
+  const sessions = new Map<string, Session>();
+  for (const session of s.sessions) {
+    if (!sessions.has(session.id)) sessions.set(session.id, session);
+  }
+  const schedules = s.schedules.map((t) => ({
     ...t,
     runs: t.runs.map((r) => {
-      const state = scheduledRunState(
-        r,
-        s.sessions.find((x) => x.id === r.sessionId),
-      );
+      const session = sessions.get(r.sessionId);
+      const state = scheduledRunState(r, session);
       const result =
         r.result ||
-        (!state.dispatchState && terminal(state.status)
-          ? scheduledRunResult(s.sessions.find((x) => x.id === r.sessionId))
-          : undefined);
+        (!state.dispatchState && terminal(state.status) ? scheduledRunResult(session) : undefined);
       if (
         r.status === state.status &&
         r.dispatchState === state.dispatchState &&

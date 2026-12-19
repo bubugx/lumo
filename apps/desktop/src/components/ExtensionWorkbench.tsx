@@ -44,7 +44,7 @@ const terminalClip = (inset?: TerminalInset) =>
     ? `polygon(0 0, 100% 0, 100% 100%, calc(100% - ${inset.sidebar}px) 100%, calc(100% - ${inset.sidebar}px) calc(100% - ${inset.height}px), 0 calc(100% - ${inset.height}px))`
     : undefined;
 const overlays =
-  ".resize-shield, .modal-shade, [role=dialog], dialog[open], [data-radix-popper-content-wrapper], .file-layout-customizer, .extension-editor-notice, .lumo-message, .toast";
+  ".resize-shield, .modal-shade, [data-editor-suggestions], [role=dialog], dialog[open], [data-radix-popper-content-wrapper], .file-layout-customizer, .extension-editor-notice, .lumo-message, .toast";
 type Region = { x: number; y: number; width: number; height: number };
 function subtractRegion(region: Region, overlay: Region): Region[] {
   const left = Math.max(region.x, overlay.x),

@@ -207,6 +207,33 @@ mod tests {
     }
 
     #[test]
+    fn project_lookup_ignores_unrelated_history_and_observes_project_removal() {
+        let f = Fixture::new();
+        let host = crate::host_store::HostStore::open(&f.0.join("host")).unwrap();
+        let file = f.0.join("global/workspace.json");
+        let global = f.path("global");
+        let project = f.path("project-a");
+        let lookup =
+            || crate::resource_destination_root(&global, &file, &host, "knowledge", Some(&project));
+        let mut index = serde_json::json!({
+            "version": 2, "_historyGeneration": "a".repeat(64),
+            "workspaces": [{"id":"p","path":project}],
+            "sessions": [{"id":"s","messages":[{"id":"msg","_history":["b".repeat(64)]}]}]
+        });
+        fs::write(&file, index.to_string()).unwrap();
+        assert_eq!(
+            Path::new(&lookup().unwrap()),
+            fs::canonicalize(&project).unwrap()
+        );
+        assert!(!f.0.join("global/workspace-history.sqlite").exists());
+        index["workspaces"] = serde_json::json!([]);
+        fs::write(&file, index.to_string()).unwrap();
+        assert!(lookup().is_err());
+        fs::write(&file, b"{").unwrap();
+        assert!(lookup().is_err());
+    }
+
+    #[test]
     fn only_registered_project_destinations_are_accepted() {
         let f = Fixture::new();
         let projects = serde_json::json!([{ "path": f.path("project-a") }]);

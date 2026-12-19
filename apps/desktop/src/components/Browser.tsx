@@ -291,7 +291,7 @@ export function Browser({
         lastLayout = signature;
         const version = ++revision;
         void (async () => {
-          if (dragging && !passthrough)
+          if (blocked || (dragging && !passthrough))
             await (preparing ??= (async () => {
               const source = await call<string | null>("browser_snapshot", { tabId }).catch(
                 () => null,
@@ -306,7 +306,7 @@ export function Browser({
             })());
           if (disposed || revision !== version) return;
           await setNativeLayout(show ? bounds : hiddenBounds, show, mirror, passthrough);
-          if (!dragging) {
+          if (!dragging && !blocked) {
             await painted();
             if (disposed || revision !== version) return;
             preparing = undefined;
@@ -325,8 +325,9 @@ export function Browser({
     observer.observe(element);
     const shell = element.closest(".app-shell");
     if (shell) observer.observe(shell);
+    // Native webviews paint above the DOM top layer, including editor popovers.
     const overlay =
-      ".modal-shade, [data-radix-popper-content-wrapper]:not(:has(> .tool-tooltip)), dialog[open], .lumo-message, .toast";
+      ".modal-shade, [data-editor-suggestions], [data-radix-popper-content-wrapper]:not(:has(> .tool-tooltip)), dialog[open], .lumo-message, .toast";
     const layoutSelector = `${overlay}, .resize-shield`;
     const mutations = new MutationObserver((records) => {
       if (

@@ -23,10 +23,13 @@ const execute = promisify(execFile);
 
 const fileActionsRun = process.argv.includes("--file-actions");
 const automationRun = process.argv.includes("--automation");
+const columnsDragOnly = process.argv.includes("--columns-drag-only");
+const columnsOnly = process.argv.includes("--columns-only") || columnsDragOnly;
 const workspacesOnly = process.argv.includes("--workspaces-only");
 const showcaseOnly = process.argv.includes("--showcase-only");
 const emptyOnly = process.argv.includes("--empty-only");
-const connectionsRun = process.argv.includes("--connections");
+const sessionLinksRun = process.argv.includes("--session-links");
+const connectionsRun = process.argv.includes("--connections") || sessionLinksRun;
 const statusSyncRun = process.argv.includes("--status-sync");
 const taskFixesRun = process.argv.includes("--task-fixes");
 const editingRun = process.argv.includes("--editing") || taskFixesRun;
@@ -54,23 +57,25 @@ const output = resolve(
                   : "work/qa/task-board"),
 );
 const buildRoot = resolve(process.env.LUMO_QA_BUILD_ROOT || output);
-const identifier = fileActionsRun
-  ? "studio.lumo.qa.task-file-actions"
-  : automationRun
-    ? "studio.lumo.qa.task-automation"
-    : summaryRun
-      ? "studio.lumo.qa.task-summary"
-      : composerRun
-        ? "studio.lumo.qa.task-composer"
-        : editingRun
-          ? "studio.lumo.qa.task-editing"
-          : statusSyncRun
-            ? "studio.lumo.qa.task-status-sync"
-            : connectionsRun
-              ? "studio.lumo.qa.task-connections"
-              : emptyOnly
-                ? "studio.lumo.qa.task-board-empty"
-                : "studio.lumo.qa.task-board";
+const identifier = columnsOnly
+  ? "studio.lumo.qa.task-columns." + Date.now()
+  : fileActionsRun
+    ? "studio.lumo.qa.task-file-actions"
+    : automationRun
+      ? "studio.lumo.qa.task-automation"
+      : summaryRun
+        ? "studio.lumo.qa.task-summary"
+        : composerRun
+          ? "studio.lumo.qa.task-composer"
+          : editingRun
+            ? "studio.lumo.qa.task-editing"
+            : statusSyncRun
+              ? "studio.lumo.qa.task-status-sync"
+              : connectionsRun
+                ? "studio.lumo.qa.task-connections"
+                : emptyOnly
+                  ? "studio.lumo.qa.task-board-empty"
+                  : "studio.lumo.qa.task-board";
 const applicationName = fileActionsRun
   ? "Lumo Task Files QA"
   : automationRun
@@ -263,7 +268,7 @@ const broker = createServer(async (req, res) => {
       join(output, name + ".layout.json"),
       JSON.stringify({ ...state, html: undefined }, null, 2),
     );
-    if ((editingRun || composerRun || summaryRun || automationRun) && native) {
+    if ((editingRun || composerRun || summaryRun || automationRun || sessionLinksRun) && native) {
       try {
         const { stdout } = await execute(
           "swift",
@@ -491,6 +496,12 @@ try {
   if (!process.argv.includes("--prepare-only")) {
     native = launch();
     await until(() => ready, "isolated native host", 90000);
+    if (columnsOnly)
+      await execute(
+        "swift",
+        [resolve("scripts/fixtures/task-board-input.swift"), String(native.pid), "--activate"],
+        { timeout: 30000 },
+      );
     if (fileActionsRun) {
       const { runTaskFileActionsQA } = await import("./lib/verify-task-file-actions.mjs");
       await runTaskFileActionsQA({
@@ -566,7 +577,12 @@ try {
       ])
         pass("接入入口透明背景、无边框与窗口布局", await rpc("taskFixesLayout", scenario));
       pass("接入与测试四标签与草稿保留", await rpc("integration"));
-    } else if (automationRun && process.argv.includes("--queues-only")) {
+    } else if (
+      automationRun &&
+      (process.argv.includes("--queues-only") ||
+        process.argv.includes("--admission-only") ||
+        columnsOnly)
+    ) {
       await execute(
         "swiftc",
         [
@@ -578,9 +594,85 @@ try {
         { timeout: 60000 },
       );
       pass(
-        "业务队列创建、确认门禁、自动接续、五阶段归属与原生界面",
-        await rpc("automationQueues", {}, 150000),
+        columnsOnly
+          ? columnsDragOnly
+            ? "准备列头交互验收数据"
+            : "看板列折叠、展开、实时数量、筛选、偏好与布局"
+          : process.argv.includes("--admission-only")
+            ? "保存并执行、同目录真实并行、返工与自动调度、总并发限制"
+            : "业务队列创建、空队列可见、排序保存、确认门禁、自动接续与原生界面",
+        await rpc(
+          columnsOnly
+            ? columnsDragOnly
+              ? "prepareColumnInteractions"
+              : "automationCollapsedColumns"
+            : process.argv.includes("--admission-only")
+              ? "automationAdmission"
+              : "automationQueues",
+          {},
+          150000,
+        ),
       );
+      if (columnsOnly) {
+        await fetch(endpoint + "/record/start", {
+          method: "POST",
+          body: JSON.stringify({ name: "column-order" }),
+        });
+        try {
+          for (const cancelled of [false, true]) {
+            await execute(
+              "swift",
+              [
+                resolve("scripts/fixtures/task-board-input.swift"),
+                String(native.pid),
+                "--activate",
+              ],
+              { timeout: 30000 },
+            );
+            const drag = await rpc(
+              "prepareColumnDrag",
+              cancelled ? { from: "clarify", to: "ready" } : { from: "ready", to: "running" },
+            );
+            await execute(
+              "swift",
+              [
+                resolve("scripts/fixtures/task-board-input.swift"),
+                String(native.pid),
+                ...drag.coordinates.map(String),
+                ...(cancelled ? ["--cancel"] : []),
+              ],
+              { timeout: 30000 },
+            );
+            pass(
+              cancelled ? "原生列头拖拽按 Escape 取消" : "原生列头拖拽排序与菜单排序",
+              await rpc("checkColumnDrag", { ...drag, cancelled }),
+            );
+          }
+          const cardDrag = await rpc("prepareColumnCardDrag");
+          await execute(
+            "swift",
+            [
+              resolve("scripts/fixtures/task-board-input.swift"),
+              String(native.pid),
+              ...cardDrag.coordinates.map(String),
+            ],
+            { timeout: 30000 },
+          );
+          pass("列头排序后原有任务卡片拖拽仍可用", await rpc("checkColumnCardDrag", cardDrag));
+        } finally {
+          await fetch(endpoint + "/record/stop", { method: "POST" });
+        }
+      }
+      if (process.argv.includes("--queues-only") || columnsOnly) {
+        await stop();
+        ready = false;
+        native = launch();
+        await until(() => ready, "native host restart with saved queues", 90000);
+        pass(
+          columnsOnly ? "重启原生宿主后恢复折叠列与任务" : "重启原生宿主后恢复队列顺序及空队列",
+          await rpc(columnsOnly ? "automationCollapsedColumnsReload" : "automationQueuesReload"),
+        );
+      }
     } else if (automationRun && showcaseOnly) {
       await execute(
         "swiftc",
@@ -599,6 +691,10 @@ try {
         );
       pass("并发预设、自定义输入校验与原生保存", await rpc("automationConcurrencySettings"));
     } else if (automationRun && workspacesOnly) {
+      pass(
+        "项目与 worktree 自动确定目录、模式切换清除路径、真实表单保存与执行",
+        await rpc("automationExecutionLocations", {}, 150000),
+      );
       const workspace = await rpc(
         "automationWorkspaces",
         {
@@ -607,7 +703,7 @@ try {
         },
         150000,
       );
-      pass("工作目录输入、原生执行路径、默认创建、目录保留与打开菜单", workspace);
+      pass("自定义目录必填、原生执行路径、默认创建、保存回显与用户文件保留", workspace);
       for (const scenario of [
         { theme: "light", width: 1440, height: 940 },
         { theme: "dark", width: 1440, height: 940 },
@@ -913,6 +1009,32 @@ try {
         { timeout: 20000 },
       );
       pass("原生键盘 Enter 确认并执行", await rpc("checkKeyboardExecution", { id: visual.taskId }));
+    } else if (sessionLinksRun) {
+      await execute(
+        "swiftc",
+        [
+          "-parse-as-library",
+          resolve("scripts/fixtures/task-window-record.swift"),
+          "-o",
+          join(buildRoot, "window-recorder"),
+        ],
+        { timeout: 60000 },
+      );
+      const prepared = await rpc("sessionLinksPrepare", {}, 90000);
+      const entriesBefore = (await readFile(log, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      assert.equal(entriesBefore.filter((entry) => entry.kind === "turn").length, 1);
+      await execute(
+        "swift",
+        [resolve("scripts/fixtures/task-board-input.swift"), String(native.pid), "--key-space"],
+        { timeout: 20000 },
+      );
+      pass(
+        "已有任务关联原会话、真实键盘确认、无新会话、状态投影与原会话返工",
+        await rpc("sessionLinksVerify", prepared, 120000),
+      );
     } else if (statusSyncRun) {
       pass("原会话续跑自动同步任务状态、卡片、详情与审核，不手动刷新", await rpc("statusSync"));
     } else if (emptyOnly) {

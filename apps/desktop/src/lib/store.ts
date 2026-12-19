@@ -1,5 +1,8 @@
+import { openProjectEditor } from "./project-editor";
+import { projectResourcePaths } from "./projects";
 import { messageBody, messageReferences, referenceBlock } from "./text-references";
 import { LUMO_MENTION } from "./lumo-guide";
+import { normalizeLumoSettings } from "./lumo-settings";
 import { isPluginReference, resolveComposerReferences } from "./composer-references";
 import { diagnostic } from "./diagnostics";
 import { recordFeatureUsage } from "./usage";
@@ -51,27 +54,18 @@ import { validateHostSnapshot } from "./host-recovery";
 import { projectHostSessions } from "./host-sessions";
 import {
   failedUserMessage,
+  lastMessage,
   sessionBusy,
   sessionModeBlockReason,
   replaceFailedTurn,
-  insertTurnReply,
 } from "./sessions";
 import type { Hub } from "./hub-types";
 import { sessionActions } from "./hub-sessions";
 import { parseExecutionCommand, pausedExecution, reconcileCompletedExecution } from "./execution";
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
-import { call, chooseDirectory, chooseFile, uid, desktop, errorText } from "./bridge";
-import type {
-  Workspace,
-  AgentEvent,
-  Detection,
-  Message,
-  Plugin,
-  Resource,
-  Session,
-  Snapshot,
-} from "./types";
+import { call, chooseDirectory, uid, desktop, errorText } from "./bridge";
+import type { AgentEvent, Detection, Message, Plugin, Resource, Session, Snapshot } from "./types";
 const scanResourceRoot = createResourceScanner((cwd) =>
   call<Resource[]>("scan_resources", { cwd }),
 );
@@ -83,6 +77,8 @@ const agentDetector = createAgentDetector({
 });
 let applyingReplayableOutput = false;
 const replayableOutputKinds = new Set([
+  // These receipts are already committed in the host outbox, even when the
+  // workspace snapshot has not advanced to their cursor yet.
   "agent.text",
   "agent.thought",
   "agent.tool",
@@ -90,10 +86,17 @@ const replayableOutputKinds = new Set([
   "agent.log",
   "agent.notice",
   "agent.diff",
+  "agent.health",
+  "agent.usage",
+  "agent.quota",
+  "execution.files",
+  "queue.files",
+  "team.files",
 ]);
 const stateSave = createScheduledSave(
   () => call("save_state", { snapshot: snapshot(useHub.getState()) }),
   (error) => useHub.getState().notify(errorText(error)),
+  () => useHub.getState(),
 );
 let stopHostStream: (() => Promise<void>) | undefined;
 let syncHostStream: (() => Promise<void>) | undefined;
@@ -122,12 +125,6 @@ const immediateRestarts = new Set<string>();
 const pendingDeliveries = new Set<string>();
 const queueEdits = new Map<string, string>();
 const queueLeases = new Map<string, { owner: string; timer: ReturnType<typeof setInterval> }>();
-function lastMessage(messages: Message[], predicate: (message: Message) => boolean) {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    if (predicate(messages[index])) return messages[index];
-  }
-}
-
 const queueMigrations = new Map<string, Promise<void>>();
 const runtime = createHubRuntime(() => useHub.getState());
 async function ensureQueueMigration(sessionId: string): Promise<void> {
@@ -269,6 +266,8 @@ export function setSessionMode(id: string, mode: Session["mode"], roleIds?: stri
   const state = useHub.getState();
   const session = state.sessions.find((item) => item.id === id);
   if (!session) throw Error("会话不存在");
+  if (session.kind === "lumo" && mode !== "single")
+    throw Error("Lumo 会在独立任务中安排协作，请直接描述目标");
   if (session.mode === mode && roleIds === undefined) return;
   const reason = sessionModeBlockReason(session);
   if (reason) throw Error(reason);
@@ -458,6 +457,7 @@ export const useHub = create<Hub>((set, get) => ({
     let saved: Snapshot | null;
     const preferred = readNavigation();
     saved = await call<Snapshot | null>("load_state", {
+      pagedHistory: true,
       preferredSession: preferred?.activeSession,
       preferredWorkspace: preferred?.activeWorkspace,
     });
@@ -473,6 +473,7 @@ export const useHub = create<Hub>((set, get) => ({
       set({
         ...initial,
         ...saved,
+        lumoSettings: normalizeLumoSettings(saved.lumoSettings),
         providerInstances: validInstances(saved),
         defaultPermissionMode: permissionPreference(saved),
         agentStateVersion: 1,
@@ -542,7 +543,11 @@ export const useHub = create<Hub>((set, get) => ({
           }),
         restore: restoreHostSnapshot,
         apply: (event) => {
-          applyingReplayableOutput = replayableOutputKinds.has(event.kind);
+          // Only periodic progress can wait. A goal stopping or changing state
+          // still follows the normal edit deadline.
+          applyingReplayableOutput =
+            replayableOutputKinds.has(event.kind) ||
+            (event.kind === "agent.goal" && event.data.status === "active");
           try {
             if (event.kind === "session.changed") {
               const projected = projectHostSessions(get(), event);
@@ -785,25 +790,8 @@ export const useHub = create<Hub>((set, get) => ({
   async addWorkspace(kind = "directory", associate = false) {
     const sourceSession = get().activeSession;
     try {
-      const path = kind === "file" ? await chooseFile() : await chooseDirectory();
-      if (!path) return;
-      const target: Omit<Workspace, "id"> =
-        kind === "file"
-          ? await call("workspace_target", { path })
-          : { path, name: path.split(/[\\/]/).pop() || path };
-      let workspace = get().workspaces.find(
-        (w) => w.path === target.path && w.filePath === target.filePath,
-      );
-      if (!workspace) {
-        workspace = { ...target, id: uid() };
-        get().update({ workspaces: [...get().workspaces, workspace] });
-      }
-      if (workspace.hidden)
-        get().update({
-          workspaces: get().workspaces.map((item) =>
-            item.id === workspace!.id ? { ...item, hidden: false } : item,
-          ),
-        });
+      const workspace = await openProjectEditor(undefined, kind);
+      if (!workspace) return;
       // Sidebar registration must never move the currently open conversation.
       if (!associate) return workspace;
       if (get().activeSession !== sourceSession) return;
@@ -842,13 +830,25 @@ export const useHub = create<Hub>((set, get) => ({
       if (!libraryRoot) return;
       if (get().libraryRoot !== libraryRoot) set({ libraryRoot });
       const session = s.sessions.find((item) => item.id === s.activeSession);
-      const projectRoot = directory ?? workspace?.path ?? session?.directory;
-      const roots = [...new Set([libraryRoot, ...(projectRoot ? [projectRoot] : [])])];
+      const projectPaths =
+        directory !== undefined
+          ? Array.isArray(directory)
+            ? directory
+            : [directory]
+          : workspace
+            ? projectResourcePaths(workspace)
+            : session?.directory
+              ? [session.directory]
+              : [];
+      const roots = [...new Set([libraryRoot, ...projectPaths].filter(Boolean))];
       const found = (await Promise.all(roots.map(scanResourceRoot))).flat();
       // Another workspace scan or a user toggle may finish while this read is
       // pending. Merge into the current state, never the captured old snapshot.
       const current = get().resources;
-      const resources = mergeScannedResources(current, roots, found);
+      const preservedHomes = get().workspaces.flatMap((project) =>
+        project.homePath && !projectPaths.includes(project.homePath) ? [project.homePath] : [],
+      );
+      const resources = mergeScannedResources(current, roots, found, preservedHomes);
       if (resources !== current) get().update({ resources });
     } catch (e) {
       s.notify(errorText(e));
@@ -1752,13 +1752,24 @@ export const useHub = create<Hub>((set, get) => ({
           t.execution?.status === "active"
             ? { ...pausedExecution(t.execution, "error"), detail: errorText(e) }
             : t.execution,
-        messages: insertTurnReply(t.messages, retry?.id, {
-          id: uid(),
-          role: "system",
-          name: "Lumo",
-          time: Date.now(),
-          blocks: [{ id: uid(), type: "text", text: errorText(e) }],
-        }),
+        messages: (() => {
+          const start = t.messages.findIndex((message) => message.id === user.id);
+          const next = t.messages.findIndex(
+            (message, index) => index > start && message.role === "user",
+          );
+          const replies = t.messages.slice(start + 1, next < 0 ? undefined : next);
+          // runMember already owns failures after an Agent message exists.
+          // Preparation failures belong to the sending turn, without a second Lumo reply.
+          return replies.some(
+            (message) => message.role === "assistant" && message.status === "error",
+          )
+            ? t.messages
+            : t.messages.map((message) =>
+                message.id === user.id
+                  ? { ...message, status: "error" as const, sendError: errorText(e) }
+                  : message,
+              );
+        })(),
       }));
     } finally {
       // Replaying an earlier turn creates a fresh native thread without the

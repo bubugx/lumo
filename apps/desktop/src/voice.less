@@ -293,10 +293,21 @@
     transform: rotate(360deg);
   }
 }
-.voice-settings h2 {
+.voice-settings-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 15px;
+}
+.voice-settings-heading h2 {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin: 0;
 }
 .voice-settings .lumo-select-trigger {
   min-width: 125px;
@@ -329,8 +340,9 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
-  margin-top: 12px;
+  margin-left: auto;
 }
 .voice-settings-actions .voice-settings-link {
   margin-top: 0;

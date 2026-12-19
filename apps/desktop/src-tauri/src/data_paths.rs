@@ -1,7 +1,11 @@
 //! One policy for user-owned deliverables and disposable execution scratch space.
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+};
 
-fn valid_id(id: &str) -> Result<(), String> {
+pub(crate) fn valid_id(id: &str) -> Result<(), String> {
     if id.is_empty()
         || id.len() > 128
         || !id
@@ -66,14 +70,54 @@ pub fn run_artifacts(cwd: &Path, session_id: &str, run_id: &str) -> Result<PathB
     }
     Ok(path)
 }
-pub fn scratch(session_id: &str) -> Result<PathBuf, String> {
+static SCRATCH_USERS: LazyLock<Mutex<HashMap<PathBuf, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) struct Scratch(PathBuf);
+
+impl Scratch {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let mut users = SCRATCH_USERS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = users.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                users.remove(&self.0);
+            }
+        }
+    }
+}
+
+pub(crate) fn scratch_root() -> PathBuf {
+    let temp = std::env::temp_dir();
+    dunce::canonicalize(&temp).unwrap_or(temp).join("lumo")
+}
+
+pub(crate) fn scratch(session_id: &str) -> Result<Scratch, String> {
+    scratch_at(&scratch_root(), session_id)
+}
+
+pub(crate) fn scratch_at(root: &Path, session_id: &str) -> Result<Scratch, String> {
     valid_id(session_id)?;
-    let path = std::env::temp_dir()
-        .join("lumo")
-        .join(std::process::id().to_string())
-        .join(session_id);
+    let path = root.join(std::process::id().to_string()).join(session_id);
+    let mut users = SCRATCH_USERS.lock().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    Ok(path)
+    *users.entry(path.clone()).or_default() += 1;
+    Ok(Scratch(path))
+}
+
+pub(crate) fn retire_scratch(path: &Path, retired: &Path) -> std::io::Result<bool> {
+    let users = SCRATCH_USERS.lock().map_err(|_| std::io::Error::other("临时目录忙碌"))?;
+    if users.contains_key(path) {
+        return Ok(false);
+    }
+    std::fs::rename(path, retired)?;
+    Ok(true)
 }
 pub fn instructions(artifacts: &Path, scratch: &Path) -> String {
     format!("[Lumo 文件归属]\n本次任务的需求文档、设计稿、PPT、PDF、表格等新交付物默认保存到 {}。用户指定路径优先；对项目已有文件的修改保留原位置，不要复制或搬迁。中间脚本、转换图片、下载缓存等可丢弃文件放到 {}，不要把唯一交付物放在临时目录。最终回复用 Markdown 链接列出实际生成的交付文件；未生成的文件不要宣称完成。", artifacts.display(), scratch.display())
@@ -199,9 +243,11 @@ pub fn attachment_root(state_file: &Path, session_id: Option<&str>) -> Result<Pa
     };
     let project = state["workspaces"]
         .as_array()
-        .and_then(|items| items.iter().find(|w| w["id"] == session["workspaceId"]))
-        .and_then(|w| w["path"].as_str());
-    if let Some(cwd) = project {
+        .and_then(|items| items.iter().find(|w| w["id"] == session["workspaceId"]));
+    if let Some(home) = project.filter(|project| project["roots"].is_array()) {
+        return session_content(&crate::projects::managed_home(root, home["id"].as_str().ok_or("项目标识无效")?)?, id);
+    }
+    if let Some(cwd) = project.and_then(|project| project["path"].as_str()) {
         return session_content(Path::new(cwd), id);
     }
     let directory = root.join("chats").join(id);
@@ -209,8 +255,47 @@ pub fn attachment_root(state_file: &Path, session_id: Option<&str>) -> Result<Pa
     Ok(directory)
 }
 
+pub(crate) fn project_home_for_session(state_file: &Path, session_id: &str) -> Result<Option<PathBuf>, String> {
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(state_file).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+    let session = state["sessions"].as_array().into_iter().flatten().find(|s| s["id"] == session_id);
+    let project = session.and_then(|s| state["workspaces"].as_array()?.iter().find(|w|w["id"] == s["workspaceId"]));
+    project.filter(|p|p["roots"].is_array()).map(|p|
+        crate::projects::managed_home(state_file.parent().ok_or("应用目录不可用")?, p["id"].as_str().ok_or("项目标识无效")?)
+    ).transpose()
+}
+
+pub(crate) fn project_content_roots(state_file: &Path, session_id: &str) -> Result<Vec<PathBuf>, String> {
+    let mut roots: Vec<_> = project_home_for_session(state_file, session_id)?.into_iter().collect();
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(state_file).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+    let session = state["sessions"].as_array().into_iter().flatten().find(|session| session["id"] == session_id);
+    if let Some(legacy) = session.and_then(|session| state["workspaces"].as_array()?.iter().find(|project| project["id"] == session["workspaceId"]))
+        .and_then(|project| project["legacyPath"].as_str()).map(PathBuf::from)
+    {
+        if legacy.is_absolute() && !roots.contains(&legacy) { roots.push(legacy); }
+    }
+    Ok(roots)
+}
+
 #[cfg(test)]
 mod artifact_tests {
+    #[test]
+    fn logical_project_content_locations_keep_legacy_deliveries_after_mount_removal() {
+        let root = std::env::temp_dir().join(format!("lumo-project-content-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let legacy = root.join("legacy");
+        std::fs::create_dir_all(&legacy).unwrap();
+        let file = root.join("workspace.json");
+        std::fs::write(&file, serde_json::json!({"workspaces":[{"id":"project","path":"/unused","roots":[],"legacyPath":legacy}],"sessions":[{"id":"chat","workspaceId":"project"}]}).to_string()).unwrap();
+        let home = super::project_home_for_session(&file, "chat").unwrap().unwrap();
+        assert_eq!(super::project_content_roots(&file, "chat").unwrap(), vec![home.clone(), legacy.clone()]);
+        for base in [&home, &legacy] {
+            let output = super::run_artifacts(base, "chat", "run").unwrap();
+            std::fs::write(output.join("report.md"), "retained").unwrap();
+            assert_eq!(super::list_artifacts(base.to_str().unwrap(), "chat", Some("run"), &[]).unwrap().len(), 1);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn discovers_only_requested_run_and_confines_explicit_links() {
         let root = std::env::temp_dir().join(format!("lumo-artifact-{}", uuid::Uuid::new_v4()));

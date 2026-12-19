@@ -50,6 +50,13 @@ impl Diagnostics {
     pub fn phase(&self, operation: &str, started: std::time::Instant) {
         self.outcome(operation, started, true);
     }
+    pub(crate) fn clear(&self, report: &mut crate::storage_maintenance::Report) -> Result<(), String> {
+        let _guard = self.lock.lock().map_err(|_| "日志忙碌")?;
+        crate::storage_cleanup::clear_files(&self.root, |path| {
+            path.extension().is_none_or(|ext| ext != "jsonl")
+        }, report);
+        Ok(())
+    }
     pub fn outcome(&self, operation: &str, started: std::time::Instant, success: bool) {
         let _ = self.append(Event {
             event: if success { "native_ok" } else { "native_error" }.into(),

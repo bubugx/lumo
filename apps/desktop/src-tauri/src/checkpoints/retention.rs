@@ -5,9 +5,12 @@
 //! bridges SQLite expiry and Git's compare-and-delete across a process crash.
 use super::*;
 use crate::host_store::{fingerprint, projection_cursor};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 use serde_json::Value;
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::Path,
+};
 
 const RETAIN_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const BATCH: usize = 16;
@@ -31,23 +34,28 @@ struct Plan {
 
 // Conservatively pin exact identifiers anywhere in a projection or durable
 // workflow. This includes copied history and future/new reference fields.
-fn strings(value: &Value, into: &mut BTreeSet<String>) {
+fn mark(value: &Value, unseen: &mut HashSet<&str>) {
     match value {
-        Value::String(s) => {
-            // Task/session/checkpoint IDs are capped at 200 bytes. Do not copy
-            // potentially megabytes of transcript bodies into the mark set.
-            if s.len() <= 200 {
-                into.insert(s.clone());
-            }
+        Value::String(s) if s.len() <= 200 => {
+            unseen.remove(s.as_str());
         }
-        Value::Array(items) => items.iter().for_each(|v| strings(v, into)),
-        Value::Object(items) => items.values().for_each(|v| strings(v, into)),
+        Value::Array(items) => items.iter().for_each(|v| mark(v, unseen)),
+        Value::Object(items) => items.values().for_each(|v| mark(v, unseen)),
         _ => (),
     }
 }
-fn pins(db: &Connection, snapshot: &Value) -> Result<BTreeSet<String>, String> {
-    let mut pinned = BTreeSet::new();
-    strings(snapshot, &mut pinned);
+fn pinned_runs(db: &Connection, snapshot: &Value) -> Result<BTreeSet<String>, String> {
+    // Index only checkpoint identities. Unrelated transcript strings never
+    // need copying or a correlated json_each scan for each checkpoint.
+    let identities = db
+        .prepare("SELECT run_id,session_id,id FROM task_checkpoints")
+        .map_err(failure)?
+        .query_map([], |r| Ok([r.get::<_, String>(0)?, r.get(1)?, r.get(2)?]))
+        .map_err(failure)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(failure)?;
+    let mut unseen: HashSet<_> = identities.iter().flatten().map(String::as_str).collect();
+    mark(snapshot, &mut unseen);
     // The fallback projection may still contain a deleted session. Keep its
     // snapshots until compaction has also advanced that recovery source.
     for sql in [
@@ -62,13 +70,13 @@ fn pins(db: &Connection, snapshot: &Value) -> Result<BTreeSet<String>, String> {
         "SELECT document FROM host_team_imports",
     ] {
         let mut query = db.prepare(sql).map_err(failure)?;
-        let rows = query.query_map([], |r| r.get::<_, String>(0)).map_err(failure)?;
+        let rows = query.query_map([], |row| crate::startup_payload::sqlite_json(row, 0)).map_err(failure)?;
         for row in rows {
             // Invalid recovery evidence prevents collection, never weakens pins.
-            let value:Value=serde_json::from_str(&row.map_err(failure)?).map_err(failure)?;
+            let value = row.map_err(failure)?;
             if !value.is_object() {return Err("检查点保留依据格式无效".into());}
             if sql=="SELECT snapshot FROM host_checkpoint" {crate::host_snapshot::valid_workspace(&value)?;}
-            strings(&value,&mut pinned);
+            mark(&value, &mut unseen);
         }
     }
     let mut q = db.prepare("SELECT session_id FROM host_commands WHERE status IN ('accepted','running') UNION SELECT session_id FROM host_queue WHERE status IN ('queued','running')").map_err(failure)?;
@@ -76,9 +84,14 @@ fn pins(db: &Connection, snapshot: &Value) -> Result<BTreeSet<String>, String> {
         .query_map([], |r| r.get::<_, String>(0))
         .map_err(failure)?
     {
-        pinned.insert(row.map_err(failure)?);
+        unseen.remove(row.map_err(failure)?.as_str());
     }
-    Ok(pinned)
+    // A reference to either the before or after checkpoint pins the whole run.
+    Ok(identities
+        .iter()
+        .filter(|keys| keys.iter().any(|key| !unseen.contains(key.as_str())))
+        .map(|keys| keys[0].clone())
+        .collect())
 }
 
 fn prepare(store: &HostStore, snapshot: &Value, at: u64) -> Result<usize, String> {
@@ -87,25 +100,30 @@ fn prepare(store: &HostStore, snapshot: &Value, at: u64) -> Result<usize, String
     }
     crate::host_snapshot::valid_workspace(snapshot)?;
     let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(failure)?;
+    // Read the fallback and workflow evidence without reserving the WAL writer.
+    // A concurrent commit makes promotion of this snapshot fail atomically.
+    // Maintenance will retry from fresh evidence on its next tick.
+    let tx = db.transaction().map_err(failure)?;
     crate::host_store::validate_projection_on(&tx, snapshot)?;
     let head: i64 = tx.query_row("SELECT MAX(COALESCE((SELECT MAX(sequence) FROM host_events),0),(SELECT value FROM host_meta WHERE key='retained_after'))",[],|r|r.get(0)).map_err(failure)?;
     if projection_cursor(snapshot)? != Some(head as u64) {
         // An unsynchronized projection is not proof of unreachability.
         return Ok(0);
     }
-    let pinned = serde_json::to_string(&pins(&tx, snapshot)?).map_err(failure)?;
-    tx.execute("DELETE FROM task_checkpoint_retention WHERE document IS NULL AND run_id IN (
-      SELECT c.run_id FROM task_checkpoints c WHERE EXISTS(SELECT 1 FROM json_each(?1) p WHERE p.value IN (c.run_id,c.session_id,c.id)))", [&pinned]).map_err(failure)?;
+    let pinned = serde_json::to_string(&pinned_runs(&tx, snapshot)?).map_err(failure)?;
+    tx.execute(
+        "DELETE FROM task_checkpoint_retention WHERE document IS NULL AND run_id IN (
+      SELECT value FROM json_each(?1))",
+        [&pinned],
+    )
+    .map_err(failure)?;
     let candidates = {
         let mut q = tx.prepare("SELECT c.run_id,MAX(CAST(json_extract(c.document,'$.createdAt') AS INTEGER)),r.observed_at
           FROM task_checkpoints c JOIN host_commands h ON h.command_id=c.run_id AND h.session_id=c.session_id
           LEFT JOIN task_checkpoint_retention r ON r.run_id=c.run_id
           WHERE h.kind='agent.run' AND h.status IN ('succeeded','failed','cancelled','interrupted')
           AND json_extract(c.document,'$.state') IN ('captured','unavailable')
-          AND NOT EXISTS(SELECT 1 FROM task_checkpoints other JOIN json_each(?1) p ON p.value IN (other.run_id,other.session_id,other.id) WHERE other.run_id=c.run_id)
+          AND c.run_id NOT IN (SELECT value FROM json_each(?1))
           AND (r.document IS NULL)
           GROUP BY c.run_id ORDER BY COALESCE(r.observed_at,0),c.run_id LIMIT ?2").map_err(failure)?;
         let rows = q
@@ -302,6 +320,59 @@ fn sweep(store: &HostStore) -> Result<usize, String> {
     Ok(finished)
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn prepare_file(file: &Path, store: &HostStore, at: u64) -> Result<(), String> {
+    // These read-only checks can only defer work. Never authorize expiry or
+    // reset an observation using just an index or a stale projection.
+    let db = store.connection()?;
+    let sessions = db
+        .prepare(
+            "SELECT DISTINCT session_id FROM task_checkpoints
+                  WHERE json_extract(document,'$.state') IN ('captured','unavailable')",
+        )
+        .map_err(failure)?
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(failure)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(failure)?;
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    let raw = match std::fs::read(file) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(failure(e)),
+    };
+    let mut snapshot: Value = serde_json::from_slice(&raw).map_err(failure)?;
+    drop(raw);
+    if projection_cursor(&snapshot)? != Some(store.head()?) {
+        return Ok(());
+    }
+    let visible: HashSet<_> = snapshot["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|session| session["id"].as_str())
+        .collect();
+    if sessions.iter().all(|id| visible.contains(id.as_str()))
+        && !db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_checkpoint_retention WHERE document IS NULL)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(failure)?
+    {
+        return Ok(());
+    }
+    drop(db);
+    // A copied tool block may be the last reference to a restore point.
+    // Resolve it before opening the host write transaction, or abort this sweep.
+    crate::workspace_history::hydrate(file, &mut snapshot, None)?;
+    prepare(store, &snapshot, at)?;
+    Ok(())
+}
+
 pub(crate) fn maintain(file: &Path, store: &HostStore) -> Result<(), String> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -314,14 +385,7 @@ pub(crate) fn maintain(file: &Path, store: &HostStore) -> Result<(), String> {
         let Ok(_capture) = CAPTURE_LOCK.try_lock() else {
             return Ok(());
         };
-        let raw = match std::fs::read(file) {
-            Ok(raw) => raw,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(failure(e)),
-        };
-        let snapshot: Value = serde_json::from_slice(&raw).map_err(failure)?;
-        prepare(store, &snapshot, now())?;
-        Ok(())
+        prepare_file(file, store, now())
     }
 }
 

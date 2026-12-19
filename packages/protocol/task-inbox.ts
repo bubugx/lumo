@@ -51,6 +51,8 @@ export type TaskManagement = {
   rolePolicy?: string;
   role?: { id?: string; name: string; version: number; reason: string };
   workspace?: TaskWorkspace;
+  /** Explicit cleanup request, processed by the host once execution is idle. */
+  workspaceCleanupRequested?: string;
   checkpointRun?: string;
   notificationError?: string;
   checkpointError?: string;
@@ -104,9 +106,12 @@ export type TaskInboxAction = {
     | "unarchive"
     | "release"
     | "restore-workspace"
+    | "request-cleanup"
+    | "cancel-cleanup"
     | "enable-auto"
     | "pause-auto"
-    | "queue";
+    | "queue"
+    | "link-session";
   note?: string;
   beforeId?: string;
   runId?: string;
@@ -131,9 +136,9 @@ export type TaskInboxDraft = {
   workspaceId: string;
   /** Selected projects, ordered with the primary execution project first. */
   workspaceIds?: string[];
-  /** Projects run in place by default; worktree isolation is explicitly selected. */
-  workspaceMode?: "project" | "worktree";
-  /** Optional override on the execution computer. */
+  /** Projects run in place by default; worktree and custom locations are explicit. */
+  workspaceMode?: "project" | "worktree" | "custom";
+  /** Required for custom locations, interpreted on the execution computer. */
   workspacePath?: string;
   agentId: string;
   profileId: string;
@@ -144,6 +149,12 @@ export type TaskInboxDraft = {
 };
 export function taskInboxWorkspaceIds(draft: Pick<TaskInboxDraft, "workspaceId" | "workspaceIds">) {
   return [...new Set([draft.workspaceId, ...(draft.workspaceIds || [])].filter(Boolean))];
+}
+/** Older drafts specified custom locations through the path alone. */
+export function taskInboxWorkspaceMode(
+  draft: Pick<TaskInboxDraft, "workspaceMode" | "workspacePath">,
+): NonNullable<TaskInboxDraft["workspaceMode"]> {
+  return draft.workspacePath?.trim() ? "custom" : draft.workspaceMode || "project";
 }
 /** The editable Markdown retains reference IDs; readers see their selected labels. */
 export function taskInboxNoteText(note: string) {

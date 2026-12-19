@@ -57,7 +57,6 @@ export async function publishOfficialPlugin({
     "@lumo-app/figma": "lumo.figma",
     "@lumo-app/requirements": "lumo.requirements",
     "@lumo-app/deploy": "lumo.deploy",
-    "@lumo-app/office": "lumo.office",
     "@lumo-app/team-console": "lumo.team-console",
     "@lumo-app/workflow-studio": "lumo.workflow-studio",
     "@lumo-app/git-workspace": "lumo.git-workspace",

@@ -26,7 +26,10 @@ const METHODS: &[&str] = &[
     "plugin.command",
 ];
 pub fn validate(manifest: &Value) -> Result<(), String> {
-    let Some(value) = manifest.pointer("/contributes/agentTools") else {
+    if manifest.pointer("/contributes/agentTools").is_some() {
+        return Err("此插件使用旧版工具注册协议 contributes.agentTools，请升级插件后再启用".into());
+    }
+    let Some(value) = manifest.pointer("/contributes/tools") else {
         return Ok(());
     };
     let tools = value
@@ -55,6 +58,7 @@ pub fn validate(manifest: &Value) -> Result<(), String> {
             return Err("插件工具只支持宿主提供的接口".into());
         }
         if method == "plugin.command" {
+            if tool.get("scope").is_some_and(|s|s!="session" && s!="reference") {return Err("插件工具 scope 仅支持 session 或 reference".into());}
             if !tool["inputSchema"].is_object()
                 || tool["inputSchema"]["type"] != "object"
                 || tool["inputSchema"].to_string().len() > 16000
@@ -181,7 +185,7 @@ pub(crate) fn tools(data: &Value, session: &str) -> Vec<Value> {
         {
             result.push(json!({"name":"lumo_figma_design_create","description":"在已安装的 Design 插件中新建可编辑设计稿，自动绑定当前会话新建的项目。适用于用户要求设计稿、App UI、画布设计；无需先手工关联。不会读取或授权其他已有设计稿。返回引用后重新加载模块，再用 design_document/design_edit 编排节点，不要写 HTML 代替设计稿。","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":120},"commandId":{"type":"string","minLength":1,"maxLength":120}},"required":["name","commandId"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}}));
         }
-        for t in p["manifest"]["contributes"]["agentTools"]
+        for t in p["manifest"]["contributes"]["tools"]
             .as_array()
             .into_iter()
             .flatten()
@@ -225,9 +229,8 @@ pub(crate) fn tools(data: &Value, session: &str) -> Vec<Value> {
                 })
                 .map(|r| json!({"reference":r["id"],"label":r["label"],"targetNodeId":r["scope"]["nodeId"]}))
                 .collect::<Vec<_>>();
-            if refs.is_empty() {
-                continue;
-            }
+            let session_scoped=custom && t["scope"]=="session";
+            if refs.is_empty() && !session_scoped {continue;}
             let mut schema = json!({"type":"object","properties":{"reference":{"type":"string"},"nodeId":{"type":"string"}},"required":["reference"],"additionalProperties":false});
             if edit && !custom && !history {
                 schema["properties"]["expectedRevision"] = json!({"type":"integer","minimum":1});
@@ -268,6 +271,7 @@ pub(crate) fn tools(data: &Value, session: &str) -> Vec<Value> {
                     .remove("nodeId");
                 schema["properties"]["input"] = t["inputSchema"].clone();
                 schema["required"] = json!(["reference", "commandId", "input"]);
+                if session_scoped {schema["properties"].as_object_mut().unwrap().remove("reference");schema["required"]=json!(["commandId","input"]);}
             }
             if custom || history {
                 schema["properties"]["commandId"] = json!({"type":"string","maxLength":160,"description":"唯一调用 ID；结果不明时仅以相同 ID 和参数查询，禁止重复执行"});
@@ -277,6 +281,9 @@ pub(crate) fn tools(data: &Value, session: &str) -> Vec<Value> {
                 "annotations":{"readOnlyHint":!edit,"destructiveHint":edit}}));
         }
     }
+    let mut counts=std::collections::HashMap::new();
+    for tool in &result { *counts.entry(tool["name"].as_str().unwrap_or("").to_owned()).or_insert(0usize)+=1; }
+    result.retain(|tool|counts.get(tool["name"].as_str().unwrap_or(""))==Some(&1));
     result
 }
 fn contains_node(node: &Value, id: &str) -> bool {
@@ -355,17 +362,20 @@ pub(crate) fn validate_input(schema: &Value, input: &Value, depth: usize) -> Res
     }
     Ok(())
 }
-async fn invoke(
+#[cfg(test)]
+async fn invoke(root:&Path,data:&Value,session:&str,name:&str,args:&Value)->Result<Value,String> {invoke_context(root,data,session,name,args,None).await}
+async fn invoke_context(
     root: &Path,
     data: &Value,
     session: &str,
     name: &str,
     args: &Value,
+    lineage: Option<&crate::tool_gateway::Lineage>,
 ) -> Result<Value, String> {
     for p in data["plugins"].as_array().into_iter().flatten() {
         let Some(pid)=p["id"].as_str() else {continue};
         if plugin(data,pid).is_none(){continue;}
-        for t in p["manifest"]["contributes"]["agentTools"].as_array().into_iter().flatten(){
+        for t in p["manifest"]["contributes"]["tools"].as_array().into_iter().flatten(){
             let Some(action)=t["method"].as_str().and_then(|m|m.strip_prefix("deploy.")) else {continue};
             if format!("{}_{}",pid.replace(['.','-'],"_"),t["name"].as_str().unwrap_or(""))!=name {continue;}
             if !p["manifest"]["permissions"].as_array().is_some_and(|ps|ps.contains(&json!(crate::deployment::permission(action)))){return Err("部署权限已撤销".into());}
@@ -375,7 +385,7 @@ async fn invoke(
         }
     }
     if let Some(p) = plugin(data, crate::plugin_git::PLUGIN) {
-        for tool in p["manifest"]["contributes"]["agentTools"].as_array().into_iter().flatten() {
+        for tool in p["manifest"]["contributes"]["tools"].as_array().into_iter().flatten() {
             let Some(action) = tool["method"].as_str().and_then(|m|m.strip_prefix("git.")) else {continue};
             let tool_name = format!("{}_{}", crate::plugin_git::PLUGIN.replace(['.', '-'], "_"), tool["name"].as_str().unwrap_or(""));
             if tool_name != name { continue; }
@@ -392,7 +402,7 @@ async fn invoke(
     for p in data["plugins"].as_array().into_iter().flatten() {
         let Some(pid)=p["id"].as_str() else {continue};
         if plugin(data,pid).is_none(){continue;}
-        for t in p["manifest"]["contributes"]["agentTools"].as_array().into_iter().flatten(){
+        for t in p["manifest"]["contributes"]["tools"].as_array().into_iter().flatten(){
             let Some(action)=t["method"].as_str().and_then(|m|m.strip_prefix("requirements.")) else {continue};
             if format!("{}_{}",pid.replace(['.','-'],"_"),t["name"].as_str().unwrap_or(""))!=name {continue;}
             if !p["manifest"]["permissions"].as_array().is_some_and(|ps|ps.contains(&json!(crate::requirements::permission(action)))){return Err("需求权限已撤销".into());}
@@ -421,6 +431,17 @@ async fn invoke(
             args["name"].as_str().ok_or("缺少名称")?,
         );
     }
+    for p in data["plugins"].as_array().into_iter().flatten() {
+        let Some(pid)=p["id"].as_str() else {continue};
+        if plugin(data,pid).is_none() {continue;}
+        for tool in p["manifest"]["contributes"]["tools"].as_array().into_iter().flatten() {
+            if tool["method"]=="plugin.command" && tool["scope"]=="session" && format!("{}_{}",pid.replace(['.','-'],"_"),tool["name"].as_str().unwrap_or(""))==name {
+                session_check(data,session)?;
+                let scope=json!({"sessionId":session,"toolScope":"session","access":if tool["readOnly"]==true {"read"}else{"write"}});
+                return custom_call(root,pid,session,name,tool,args,&scope,"",lineage).await;
+            }
+        }
+    }
     let reference = args["reference"].as_str().ok_or("缺少设计引用")?;
     let allowed = grants(data, session);
     let grant = allowed.iter().copied().find(|r| r["id"] == reference).ok_or_else(|| {
@@ -430,7 +451,7 @@ async fn invoke(
     })?;
     let pid = grant["pluginId"].as_str().ok_or("插件标识无效")?;
     let p = plugin(data, pid).ok_or("插件已停用或工具权限已撤销")?;
-    let tool = p["manifest"]["contributes"]["agentTools"]
+    let tool = p["manifest"]["contributes"]["tools"]
         .as_array()
         .into_iter()
         .flatten()
@@ -448,27 +469,12 @@ async fn invoke(
         if tool["readOnly"] != true && scope["access"] != "write" {
             return Err("此引用未授权插件工具写入".into());
         }
-        let command = args["commandId"].as_str().ok_or("缺少 commandId")?;
-        validate_input(&tool["inputSchema"], &args["input"], 0)?;
-        let request = json!({"tool":tool["command"],"input":args["input"],"scope":scope,"reference":reference,"readOnly":tool["readOnly"]==true});
-        crate::plugin_tool_runtime::enqueue(root, pid, session, command, &request)?;
-        loop {
-            let latest = snapshot(root)?;
-            if plugin(&latest, pid).is_none()
-                || !grants(&latest, session).into_iter().any(|g| g == grant)
-            {
-                return Err("插件或会话授权已撤销，工具结果尚未接收".into());
-            }
-            if let Some(result) = crate::plugin_tool_runtime::receipt(root, pid, session, command)?
-            {
-                return Ok(result);
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        }
+        return custom_call(root,pid,session,name,tool,args,scope,reference,lineage).await;
     }
     if method == "design.preview" && scope["projectId"].is_string() {
         let command = format!("preview-{}", uuid::Uuid::new_v4());
-        let request = json!({"tool":"preview","input":{"nodeId":args["nodeId"]},"scope":scope,"reference":reference,"readOnly":true});
+        let mut request = json!({"tool":"preview","input":{"nodeId":args["nodeId"]},"scope":scope,"reference":reference,"readOnly":true});
+        if let Some(lineage)=lineage {request["gateway"]=serde_json::to_value(lineage).map_err(|e|e.to_string())?;}
         crate::plugin_tool_runtime::enqueue(root, pid, session, &command, &request)?;
         loop {
             let fresh = snapshot(root)?;
@@ -573,6 +579,24 @@ async fn invoke(
     }
     Ok(value)
 }
+fn session_check(data:&Value,session:&str)->Result<(),String> {
+    if !data["sessions"].as_array().into_iter().flatten().any(|s|s["id"]==session && !s["archivedAt"].is_number()) {return Err("来源会话不存在或已归档".into());}Ok(())
+}
+async fn custom_call(root:&Path,pid:&str,session:&str,name:&str,tool:&Value,args:&Value,scope:&Value,reference:&str,lineage:Option<&crate::tool_gateway::Lineage>)->Result<Value,String> {
+    let command=args["commandId"].as_str().ok_or("缺少 commandId")?;
+    validate_input(&tool["inputSchema"],&args["input"],0)?;
+    let mut request=json!({"tool":tool["command"],"input":args["input"],"scope":scope,"reference":reference,"readOnly":tool["readOnly"]==true});
+    if let Some(lineage)=lineage {request["gateway"]=serde_json::to_value(lineage).map_err(|e|e.to_string())?;}
+    crate::plugin_tool_runtime::enqueue(root,pid,session,command,&request)?;
+    loop {
+        let latest=snapshot(root)?;
+        if !tools(&latest,session).iter().any(|t|t["name"]==name) || (!reference.is_empty() && !grants(&latest,session).iter().any(|g|g["id"]==reference && g["scope"]==*scope)) {
+            return Err("插件或会话授权已撤销，工具结果尚未接收".into());
+        }
+        if let Some(result)=crate::plugin_tool_runtime::receipt(root,pid,session,command)? {return Ok(result);}
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
 pub fn inject(root: &Path, session: &str, servers: &mut Vec<Value>) -> Result<(), String> {
     if servers.iter().any(|s| s["name"] == "lumo_plugins") {
         return Err("lumo_plugins 为内置插件工具服务名称".into());
@@ -589,7 +613,12 @@ pub fn inject(root: &Path, session: &str, servers: &mut Vec<Value>) -> Result<()
     }
     Ok(())
 }
-pub(crate) async fn rpc(root: &Path, session: &str, request: &Value) -> Option<Value> {
+pub(crate) async fn rpc(root: &Path, session: &str, request: &Value) -> Option<Value> {rpc_context(root,session,request,None).await}
+pub(crate) async fn invoke_gateway(root:&Path,session:&str,name:&str,args:&Value,lineage:&crate::tool_gateway::Lineage)->Result<Value,String> {
+    let request=json!({"id":lineage.parent_id,"method":"tools/call","params":{"name":name,"arguments":args}});
+    Ok(rpc_context(root,session,&request,Some(lineage)).await.ok_or("插件没有返回回执")?["result"].clone())
+}
+async fn rpc_context(root: &Path, session: &str, request: &Value,lineage:Option<&crate::tool_gateway::Lineage>) -> Option<Value> {
     let id = request.get("id")?;
     let result = match request["method"].as_str().unwrap_or("") {
         "initialize" => {
@@ -604,12 +633,13 @@ pub(crate) async fn rpc(root: &Path, session: &str, request: &Value) -> Option<V
             let original = snapshot(root);
             let outcome = match original.as_ref() {
                 Ok(data) => {
-                    invoke(
+                    invoke_context(
                         root,
                         data,
                         session,
                         request["params"]["name"].as_str().unwrap_or(""),
                         &request["params"]["arguments"],
+                        lineage,
                     )
                     .await
                 }
@@ -653,7 +683,7 @@ pub(crate) async fn rpc(root: &Path, session: &str, request: &Value) -> Option<V
             let name = request["params"]["name"].as_str().unwrap_or("");
             if let Some(plugin) = original.as_ref().ok().and_then(|data| data["plugins"].as_array()).and_then(|plugins| plugins.iter().find(|p| {
                 let Some(pid) = p["id"].as_str() else {return false};
-                (pid == "lumo.figma" && name == "lumo_figma_design_create") || p["manifest"]["contributes"]["agentTools"].as_array().is_some_and(|tools| tools.iter().any(|t| format!("{}_{}",pid.replace(['.','-'],"_"),t["name"].as_str().unwrap_or("")) == name))
+                (pid == "lumo.figma" && name == "lumo_figma_design_create") || p["manifest"]["contributes"]["tools"].as_array().is_some_and(|tools| tools.iter().any(|t| format!("{}_{}",pid.replace(['.','-'],"_"),t["name"].as_str().unwrap_or("")) == name))
             })).and_then(|p|p["id"].as_str()) {
                 let root = root.to_owned();
                 let plugin = plugin.to_owned();
@@ -715,7 +745,7 @@ pub fn serve_cli() -> bool {
 mod tests {
     use super::*;
     fn fixture() -> Value {
-        json!({"plugins":[{"id":"sample.design","enabled":true,"manifest":{"permissions":["agent.tools","storage"],"contributes":{"agentTools":[{"name":"notes","method":"storage.get","description":"读取设计标注"}]}}}],"sessions":[{"id":"a","pluginContexts":[{"id":"ref","pluginId":"sample.design","label":"设计页","scope":{"fileKey":"design","nodeId":"1:2"},"dataKey":"notes"}]},{"id":"b"}]})
+        json!({"plugins":[{"id":"sample.design","enabled":true,"manifest":{"permissions":["agent.tools","storage"],"contributes":{"tools":[{"name":"notes","method":"storage.get","description":"读取设计标注"}]}}}],"sessions":[{"id":"a","pluginContexts":[{"id":"ref","pluginId":"sample.design","label":"设计页","scope":{"fileKey":"design","nodeId":"1:2"},"dataKey":"notes"}]},{"id":"b"}]})
     }
     #[test]
     fn tool_scope_and_declaration() {
@@ -725,10 +755,19 @@ mod tests {
         data["plugins"][0]["enabled"] = json!(false);
         assert!(tools(&data, "a").is_empty());
         let mut m = fixture()["plugins"][0]["manifest"].clone();
-        m["contributes"]["agentTools"][0]["method"] = json!("figma.connect");
+        m["contributes"]["tools"][0]["method"] = json!("figma.connect");
         assert!(validate(&m).is_err());
-        m["contributes"]["agentTools"][0]["method"] = json!("figma.nodes");
+        m["contributes"]["tools"][0]["method"] = json!("figma.nodes");
         assert!(validate(&m).is_err());
+    }
+    #[test]
+    fn legacy_tool_registration_is_rejected_with_upgrade_guidance() {
+        let mut manifest = fixture()["plugins"][0]["manifest"].clone();
+        manifest["contributes"]["agentTools"] = manifest["contributes"]["tools"].clone();
+        manifest["contributes"].as_object_mut().unwrap().remove("tools");
+        let error = validate(&manifest).unwrap_err();
+        assert!(error.contains("contributes.agentTools"));
+        assert!(error.contains("升级"));
     }
     #[test]
     fn invalid_tool_arguments_report_the_exact_field_and_bounds() {
@@ -759,7 +798,7 @@ mod tests {
         )
         .unwrap();
         let mut data = fixture();
-        data["plugins"][0]["manifest"] = json!({"permissions":["agent.tools","design.read","design.write"],"contributes":{"agentTools":[{"name":"document","method":"design.document","description":"read"},{"name":"edit","method":"design.edit","description":"edit"}]}});
+        data["plugins"][0]["manifest"] = json!({"permissions":["agent.tools","design.read","design.write"],"contributes":{"tools":[{"name":"document","method":"design.document","description":"read"},{"name":"edit","method":"design.edit","description":"edit"}]}});
         data["sessions"][0]["pluginContexts"][0]["scope"] =
             json!({"projectId":"project","access":"read","fileKey":"project","nodeId":"document"});
         assert_eq!(tools(&data, "a").len(), 1);
@@ -812,7 +851,7 @@ mod tests {
             std::env::temp_dir().join(format!("lumo-generic-tools-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let mut data = fixture();
-        data["plugins"][0]["manifest"] = json!({"permissions":["agent.tools"],"contributes":{"agentTools":[{"name":"sum","method":"plugin.command","command":"sum","description":"add numbers","readOnly":false,"inputSchema":{"type":"object","properties":{"a":{"type":"integer","minimum":0}},"required":["a"],"additionalProperties":false}}]}});
+        data["plugins"][0]["manifest"] = json!({"permissions":["agent.tools"],"contributes":{"tools":[{"name":"sum","method":"plugin.command","command":"sum","description":"add numbers","readOnly":false,"inputSchema":{"type":"object","properties":{"a":{"type":"integer","minimum":0}},"required":["a"],"additionalProperties":false}}]}});
         data["sessions"][0]["pluginContexts"][0]["scope"] =
             json!({"kind":"plugin","resourceId":"calculator","access":"read"});
         assert!(tools(&data, "a").is_empty());
@@ -867,6 +906,42 @@ mod tests {
         assert!(invoke(&root, &data, "a", "sample_design_sum", &args)
             .await
             .is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn session_tools_are_shared_without_resource_grants_and_preserve_gateway_lineage() {
+        let root=std::env::temp_dir().join(format!("lumo-shared-tool-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut data=fixture();
+        data["plugins"][0]["manifest"]=json!({"permissions":["agent.tools","tools.read"],"contributes":{"tools":[{"name":"sum","method":"plugin.command","scope":"session","command":"sum","description":"sum numbers","readOnly":true,"inputSchema":{"type":"object","properties":{"a":{"type":"integer"}},"required":["a"],"additionalProperties":false}}]}});
+        data["sessions"][0]["pluginContexts"]=json!([]);
+        let specs=tools(&data,"a");assert_eq!(specs.len(),1);
+        assert!(specs[0]["inputSchema"]["properties"].get("reference").is_none());
+        storage::save(&root.join("workspace.json"),&data).unwrap();
+        let lineage=crate::tool_gateway::Lineage{session_id:"a".into(),trace_id:"trace".into(),parent_id:Some("parent".into()),plugins:vec!["caller.plugin".into()],read_only:true,..Default::default()};
+        let worker_root=root.clone();let expected=serde_json::to_value(&lineage).unwrap();
+        let worker=tokio::task::spawn_blocking(move || {
+            for _ in 0..200 {
+                let mut job=crate::plugin_tool_runtime::runtime(&worker_root,"sample.design","claim",&json!({})).unwrap();
+                if !job.is_null() {
+                    assert_eq!(job["request"]["gateway"],expected);
+                    assert_eq!(job["request"]["scope"]["sessionId"],"a");
+                    crate::plugin_tool_runtime::runtime(&worker_root,"sample.design","authorize",&job).unwrap();
+                    let mut forged=job.clone();forged["request"]["gateway"]["readOnly"]=json!(false);
+                    assert!(crate::plugin_tool_runtime::runtime(&worker_root,"sample.design","authorize",&forged).is_err());
+                    job["result"]=json!({"value":5});
+                    crate::plugin_tool_runtime::runtime(&worker_root,"sample.design","respond",&job).unwrap();return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("provider did not receive shared tool call");
+        });
+        let args=json!({"commandId":"once","input":{"a":4}});
+        let result=invoke_gateway(&root,"a","sample_design_sum",&args,&lineage).await.unwrap();
+        worker.await.unwrap();assert_ne!(result["isError"],true);assert!(result["content"][0]["text"].as_str().unwrap().contains("5"));
+        let again=invoke_gateway(&root,"a","sample_design_sum",&args,&lineage).await.unwrap();assert_eq!(again,result);
+        data["plugins"][0]["enabled"]=json!(false);storage::save(&root.join("workspace.json"),&data).unwrap();
+        assert_eq!(invoke_gateway(&root,"a","sample_design_sum",&args,&lineage).await.unwrap()["isError"],true);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]

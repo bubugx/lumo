@@ -14,7 +14,11 @@ export function resourceInstallation(task: string) {
 
 // Keep this layout in sync with host_preparation/resources.rs. Only the
 // unselected directory is optional when explicit instructions fill the budget.
-export function resourceContext(resources: Resource[], selected: Set<string>, project?: string) {
+export function resourceContext(
+  resources: Resource[],
+  selected: Set<string>,
+  projects: string[] = [],
+) {
   const paths = [policy.defaults];
   const sections: string[] = [];
   const skills: Resource[] = [];
@@ -38,7 +42,7 @@ export function resourceContext(resources: Resource[], selected: Set<string>, pr
     if (!body && kind !== "skill") continue;
     const label =
       kind === "rule"
-        ? resourceInScope(resource, project)
+        ? resourceInScope(resource, ...projects)
           ? "项目规则"
           : "用户规则"
         : kind === "map"

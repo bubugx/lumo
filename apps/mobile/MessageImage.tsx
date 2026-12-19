@@ -12,6 +12,7 @@ import {
 import Ionicons from "./MobileIcon";
 import { connection } from "./connection";
 import { colors } from "./mobile-theme";
+import { messageImageCache, type MessageImageScope } from "./message-image-cache";
 
 type Props = {
   sessionId: string;
@@ -19,6 +20,7 @@ type Props = {
   reference: string;
   attachment?: boolean;
   name?: string;
+  version?: string;
 };
 export function MessageImage({
   sessionId,
@@ -26,51 +28,44 @@ export function MessageImage({
   reference,
   attachment = false,
   name = "图片",
+  version,
 }: Props) {
+  const deviceId = connection.state.activeDeviceId || "";
+  const scope: MessageImageScope = {
+    deviceId,
+    sessionId,
+    messageId,
+    reference,
+    attachment,
+    thumbnail: true,
+    version,
+  };
   const [thumbnail, setThumbnail] = useState("");
   const [large, setLarge] = useState("");
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [largeBusy, setLargeBusy] = useState(false);
   const generation = useRef(0);
-  const load = async (small: boolean, stamp: number) => {
-    let offset = 0,
-      data = "";
-    for (let page = 0; page < 120; page++) {
-      const result = await connection.request<{
-        data: string;
-        mime: string;
-        nextOffset: number | null;
-      }>("get_message_image", {
-        sessionId,
-        messageId,
-        reference,
-        attachment,
-        thumbnail: small,
-        offset,
-      });
-      if (stamp !== generation.current) return "";
-      if (
-        result.mime !== "image/png" ||
-        typeof result.data !== "string" ||
-        result.data.length > 196608
-      )
-        throw Error("图片数据无效");
-      data += result.data;
-      if (data.length > 24 * 1024 * 1024) throw Error("图片过大，无法预览");
-      if (result.nextOffset === null) return `data:image/png;base64,${data}`;
-      if (!Number.isSafeInteger(result.nextOffset) || result.nextOffset <= offset)
-        throw Error("图片读取中断，请重试");
-      offset = result.nextOffset;
-    }
-    throw Error("图片过大，无法预览");
-  };
+  const thumbnailRead = useRef<AbortController | undefined>(undefined);
+  const largeRead = useRef<AbortController | undefined>(undefined);
+  const load = (small: boolean, signal: AbortSignal) =>
+    messageImageCache.load(
+      { ...scope, thumbnail: small },
+      (id, args) => connection.requestToDevice(id, "get_message_image", args),
+      signal,
+    );
   const refresh = async () => {
     const stamp = ++generation.current;
+    thumbnailRead.current?.abort();
+    largeRead.current?.abort();
+    const controller = new AbortController();
+    thumbnailRead.current = controller;
     setError("");
     setBusy(true);
+    setLargeBusy(false);
     try {
-      const url = await load(true, stamp);
+      const url = await load(true, controller.signal);
       if (stamp === generation.current) setThumbnail(url);
     } catch (e) {
       if (stamp === generation.current) setError((e as Error).message);
@@ -79,24 +74,45 @@ export function MessageImage({
     }
   };
   useEffect(() => {
+    setThumbnail("");
+    setLarge("");
+    setLargeBusy(false);
+    setOpen(false);
     void refresh();
+    let previous = connection.snapshotFor(deviceId)?.status;
+    const unsubscribe = connection.subscribe(() => {
+      const status = connection.snapshotFor(deviceId)?.status;
+      if (status === "connected" && previous !== "connected") void refresh();
+      previous = status;
+    });
     return () => {
       ++generation.current;
+      thumbnailRead.current?.abort();
+      largeRead.current?.abort();
+      unsubscribe();
     };
-  }, [sessionId, messageId, reference, attachment]);
+  }, [deviceId, sessionId, messageId, reference, attachment, version]);
   const preview = async () => {
     setOpen(true);
-    if (large) return;
+    if (large || largeBusy) return;
     const stamp = generation.current;
-    setBusy(true);
+    largeRead.current?.abort();
+    const controller = new AbortController();
+    largeRead.current = controller;
+    setLargeBusy(true);
     setError("");
     try {
-      const url = await load(false, stamp);
-      if (stamp === generation.current) setLarge(url);
+      const url = await load(false, controller.signal);
+      if (stamp === generation.current && largeRead.current === controller) setLarge(url);
     } catch (e) {
-      if (stamp === generation.current) setError((e as Error).message);
+      if (
+        stamp === generation.current &&
+        largeRead.current === controller &&
+        (e as Error).name !== "AbortError"
+      )
+        setError((e as Error).message);
     } finally {
-      if (stamp === generation.current) setBusy(false);
+      if (stamp === generation.current && largeRead.current === controller) setLargeBusy(false);
     }
   };
   return (
@@ -112,6 +128,11 @@ export function MessageImage({
             accessibilityLabel={name}
             style={s.thumbnail}
             resizeMode="contain"
+            onError={() => {
+              messageImageCache.invalidate(scope);
+              setThumbnail("");
+              setError("图片显示失败，请重新加载");
+            }}
           />
         </Pressable>
       ) : busy ? (
@@ -137,6 +158,9 @@ export function MessageImage({
           onRequestClose={() => {
             setOpen(false);
             setLarge("");
+            largeRead.current?.abort();
+            largeRead.current = undefined;
+            setLargeBusy(false);
           }}
         >
           <View style={s.modal} accessibilityViewIsModal>
@@ -150,13 +174,16 @@ export function MessageImage({
                 onPress={() => {
                   setOpen(false);
                   setLarge("");
+                  largeRead.current?.abort();
+                  largeRead.current = undefined;
+                  setLargeBusy(false);
                 }}
                 style={s.close}
               >
                 <Ionicons name="close" size={24} color={colors.text} />
               </Pressable>
             </View>
-            {busy && <ActivityIndicator accessibilityLabel="加载大图" color={colors.accent} />}
+            {largeBusy && <ActivityIndicator accessibilityLabel="加载大图" color={colors.accent} />}
             {!!error && (
               <Pressable accessibilityRole="button" onPress={() => void preview()}>
                 <Text style={s.error}>{error} · 重试</Text>
@@ -173,6 +200,11 @@ export function MessageImage({
                 accessibilityLabel={`大图：${name}`}
                 resizeMode="contain"
                 style={s.large}
+                onError={() => {
+                  messageImageCache.invalidate({ ...scope, thumbnail: false });
+                  setLarge("");
+                  setError("图片显示失败，请重试");
+                }}
               />
             </ScrollView>
           </View>

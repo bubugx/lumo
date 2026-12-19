@@ -71,7 +71,10 @@ export class FixStore {
     this.invoke = invoke;
     this.tail = Promise.resolve();
   }
-  async load() {
+  load() {
+    return this.serial(() => this.reconcile());
+  }
+  private async reconcile() {
     const data = (await this.invoke("storage.get", { key: "fix-journal" })) || {
       entries: [],
       repos: {},
@@ -80,18 +83,24 @@ export class FixStore {
       never: [],
     };
     let changed = false;
-    for (const entry of data.entries.filter((e) => e.state === "prepared")) {
+    for (const entry of data.entries.filter(
+      (e) => e.state === "prepared" || e.state === "undoing",
+    )) {
       try {
         const current = await this.invoke("execution.project.read", {
           root: entry.root,
           path: entry.file,
         });
-        entry.state =
-          current.hash === entry.afterHash
-            ? "applied"
-            : current.hash === entry.hash
-              ? "failed"
-              : "conflict";
+        if (entry.state === "undoing") {
+          entry.state = current.hash === entry.undoHash ? "undone" : "applied";
+          delete entry.undoHash;
+        } else
+          entry.state =
+            current.hash === entry.afterHash
+              ? "applied"
+              : current.hash === entry.hash
+                ? "failed"
+                : "conflict";
         changed = true;
       } catch {}
     }
@@ -144,7 +153,7 @@ export class FixStore {
       const p = await this.preview(root, action, fix.id);
       if (expected && expected !== p.hash) throw Error("文件已改变，请重新预览");
       if (p.before === p.after) return { unchanged: true };
-      const data = await this.load();
+      const data = await this.reconcile();
       if (data.entries.filter((e) => e.state !== "undone").length >= 100)
         throw Error("修复记录已满，请先撤销旧记录");
       const entry: Record<string, any> = {
@@ -164,35 +173,30 @@ export class FixStore {
       };
       data.entries.push(entry);
       await this.save(data);
-      try {
-        await this.invoke("execution.project.write", {
-          root,
-          path: p.file,
-          expectedHash: p.hash,
-          text: p.after,
-        });
-        entry.state = "applied";
-        data.log.push({
-          at: now(),
-          kind: "applied",
-          title: fix.title,
-          repo: fix.repo,
-          file: p.file,
-          entry: entry.id,
-        });
-        await this.save(data);
-      } catch (error) {
-        entry.state = "failed";
-        entry.detail = String(error);
-        await this.save(data);
-        throw error;
-      }
+      // Leave the prepared backup intact on an ambiguous write or commit.
+      // load() resolves it against the actual file before the next operation.
+      await this.invoke("execution.project.write", {
+        root,
+        path: p.file,
+        expectedHash: p.hash,
+        text: p.after,
+      });
+      entry.state = "applied";
+      data.log.push({
+        at: now(),
+        kind: "applied",
+        title: fix.title,
+        repo: fix.repo,
+        file: p.file,
+        entry: entry.id,
+      });
+      await this.save(data);
       return { entry: entry.id };
     });
   }
   undo(id) {
     return this.serial(async () => {
-      const data = await this.load(),
+      const data = await this.reconcile(),
         entry = data.entries.find((e) => e.id === id);
       if (!entry || !["applied", "prepared"].includes(entry.state))
         throw Error("未找到可撤销的记录");
@@ -238,12 +242,16 @@ export class FixStore {
         }
         text = JSON.stringify(edited, null, 2) + "\n";
       } else throw Error("配置已被其他操作修改，请手动核对后撤销");
+      entry.state = "undoing";
+      entry.undoHash = await sha(text);
+      await this.save(data);
       await this.invoke("execution.project.write", {
         root: entry.root,
         path: entry.file,
         expectedHash: current.hash,
         text,
       });
+      delete entry.undoHash;
       entry.state = "undone";
       data.log.push({
         at: now(),

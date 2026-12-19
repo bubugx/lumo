@@ -1,6 +1,7 @@
+import { openProjectEditor } from "../lib/project-editor";
 import { useRef, useState, type ReactNode } from "react";
 import * as Context from "@radix-ui/react-context-menu";
-import { Archive, FolderOpen, Pin, PinOff, Trash2 } from "lucide-react";
+import { Archive, FolderPen, FolderOpen, Pin, PinOff, Trash2 } from "lucide-react";
 import type { Workspace } from "../lib/types";
 import { useHub } from "../lib/store";
 import { openProject } from "../lib/project-apps";
@@ -46,6 +47,17 @@ export function ProjectContext({ project, children }: { project: Workspace; chil
           >
             {project.pinnedAt ? <PinOff size={15} /> : <Pin size={15} />}
             <span>{project.pinnedAt ? "取消固定项目" : "固定项目到顶部"}</span>
+          </Context.Item>
+          <Context.Item
+            className="menu-item session-menu-item"
+            onSelect={() =>
+              action(() => {
+                void openProjectEditor(project.id);
+              })
+            }
+          >
+            <FolderPen size={15} />
+            <span>编辑项目…</span>
           </Context.Item>
           <Context.Item
             className="menu-item session-menu-item"

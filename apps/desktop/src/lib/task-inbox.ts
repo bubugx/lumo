@@ -27,21 +27,27 @@ export const useTaskInbox = create<{ page: TaskInboxPage; error: string }>(() =>
 export const useTaskAutomation = create<{ settings?: TaskAutomationSettings; error: string }>(
   () => ({ error: "" }),
 );
+let automationVersion = 0;
+export function acceptTaskAutomationSettings(settings: TaskAutomationSettings) {
+  const current = useTaskAutomation.getState().settings;
+  if (current && current.revision > settings.revision) return current;
+  automationVersion++;
+  useTaskAutomation.setState({ settings, error: "" });
+  return settings;
+}
 export async function refreshTaskAutomation() {
+  const version = ++automationVersion;
   try {
-    useTaskAutomation.setState({
-      settings: await call<TaskAutomationSettings>("task_automation_settings"),
-      error: "",
-    });
+    acceptTaskAutomationSettings(await call<TaskAutomationSettings>("task_automation_settings"));
   } catch (error) {
-    useTaskAutomation.setState({ error: String(error) });
+    if (version === automationVersion) useTaskAutomation.setState({ error: String(error) });
   }
 }
 export async function saveTaskAutomation(settings: TaskAutomationSettings) {
   const saved = await call<TaskAutomationSettings>("task_automation_save", { settings });
-  useTaskAutomation.setState({ settings: saved, error: "" });
+  const latest = acceptTaskAutomationSettings(saved);
   await refreshTaskInbox();
-  return saved;
+  return useTaskAutomation.getState().settings || latest;
 }
 let refresh: Promise<void> | undefined;
 let refreshAgain = false;
@@ -297,6 +303,7 @@ export function createTaskInboxClient(backend: {
       item: TaskInboxItem,
       input: Omit<TaskInboxAction, "id" | "revision" | "commandId"> & { commandId?: string },
     ) {
+      if (input.action === "link-session") await synchronize();
       const updated = await invoke<TaskInboxItem>("task_inbox_action", {
         request: {
           ...input,
@@ -306,7 +313,7 @@ export function createTaskInboxClient(backend: {
           commandId: input.commandId || uid(),
         },
       });
-      if (["rework", "stop", "delete"].includes(input.action)) await synchronize();
+      if (["rework", "stop", "delete", "link-session"].includes(input.action)) await synchronize();
       await refresh();
       return updated;
     },

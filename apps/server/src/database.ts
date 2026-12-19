@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { retireOfficePlugin } from "./retired-plugins.ts";
 export function database(path) {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
@@ -55,6 +56,7 @@ export function database(path) {
     if (!releaseColumns.has("reviewed_at"))
       db.exec("ALTER TABLE releases ADD COLUMN reviewed_at INTEGER");
     if (!releaseColumns.has("icon_data")) db.exec("ALTER TABLE releases ADD COLUMN icon_data TEXT");
+    retireOfficePlugin(db);
     db.exec("COMMIT");
     return db;
   } catch (error) {

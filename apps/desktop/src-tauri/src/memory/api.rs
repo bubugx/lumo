@@ -365,3 +365,13 @@ pub fn serve_cli() -> bool {
 pub(super) fn test_rpc(request: &Value, root: &Path, scope: &str, run: &str) -> Value {
     rpc(request, root, scope, run).unwrap()
 }
+
+/// Lumo reads another registered project's evidence through the same scoped API.
+pub(crate) fn project_reference(root:&Path,path:&str,args:&Value)->Result<Value,String> {
+    let name=if args["id"].is_string(){"memory_read"}else{"memory_search"};
+    let input=if name=="memory_read"{json!({"id":args["id"]})}else{json!({"query":args["query"].as_str().unwrap_or("")})};
+    let response=rpc(&json!({"id":"lumo-project-memory","method":"tools/call","params":{"name":name,"arguments":input}}),root,&super::scope(path),"").ok_or("记忆接口无回执")?;
+    let result=&response["result"];
+    if result["isError"]==true {return Err(result["content"][0]["text"].as_str().unwrap_or("记忆读取失败").into());}
+    serde_json::from_str(result["content"][0]["text"].as_str().ok_or("记忆回执无效")?).map_err(err)
+}

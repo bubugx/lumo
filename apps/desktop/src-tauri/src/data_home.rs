@@ -154,6 +154,10 @@ pub fn initialize(destination: &Path, previous: &Path) -> Result<PathBuf, String
     let mut snapshot: Value =
         serde_json::from_str(&fs::read_to_string(&source).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
+    // Resolve the source's committed history (including WAL) before relocating
+    // embedded paths. Publish new chunks instead of copying a live SQLite file.
+    let split_history = snapshot["version"] == 2;
+    crate::workspace_history::hydrate(&source, &mut snapshot, None)?;
     rewrite(&mut snapshot, &mappings);
     let stage = destination.join(format!(".migration-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
@@ -166,7 +170,13 @@ pub fn initialize(destination: &Path, previous: &Path) -> Result<PathBuf, String
                     .join(plugin["id"].as_str().ok_or("插件 ID 无效")?));
             }
         }
-        for name in ["attachments", "chats", "agent-state", "model-discovery"] {
+        for name in [
+            "attachments",
+            "chats",
+            "agent-state",
+            "model-discovery",
+            "transcript-payloads",
+        ] {
             copy_missing(&previous.join(name), &stage.join(name))?;
         }
         copy_missing(&old_library.join(".lumo"), &stage)?;
@@ -206,7 +216,11 @@ pub fn initialize(destination: &Path, previous: &Path) -> Result<PathBuf, String
             &destination.join("migration.json"),
             &json!({"from":previous,"resourceRoot":destination,"version":1,"originalPreserved":true}),
         )?;
-        storage::save(&file, &snapshot)?;
+        if split_history {
+            crate::workspace_history::save(&file, &snapshot)?;
+        } else {
+            storage::save(&file, &snapshot)?;
+        }
         Ok(file)
     })();
     let _ = fs::remove_dir_all(&stage);
@@ -216,6 +230,54 @@ pub fn initialize(destination: &Path, previous: &Path) -> Result<PathBuf, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn migrates_split_history_and_payloads_without_replacing_the_source() {
+        let temp = std::env::temp_dir().join(format!("lumo-move-{}", uuid::Uuid::new_v4()));
+        let previous = temp.join("old");
+        let next = temp.join("new");
+        let old_file = previous.join("workspace.json");
+        fs::create_dir_all(&previous).unwrap();
+        let original = "工具详情".repeat(6000);
+        let mut state = json!({
+            "version":1, "agents":[], "profiles":[], "plugins":[], "resources":[],
+            "roles":[], "workspaces":[], "sessions":[
+                {"id":"chat", "messages":[{"id":"m","blocks":[
+                    {"type":"tool","text":original},
+                    {"type":"text","text":"x".repeat(8192),"previewPath":previous.join("attachments/file.png")}
+                ]}]}
+            ]
+        });
+        crate::transcript_payload::compact(&previous, &mut state).unwrap();
+        crate::workspace_history::save(&old_file, &state).unwrap();
+        let before = fs::read(&old_file).unwrap();
+        let file = initialize(&next, &previous).unwrap();
+        assert_eq!(fs::read(&old_file).unwrap(), before);
+        let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        crate::workspace_history::hydrate(&file, &mut saved, None).unwrap();
+        let blocks = &saved["sessions"][0]["messages"][0]["blocks"];
+        assert_eq!(
+            blocks[1]["previewPath"],
+            json!(next.join("attachments/file.png"))
+        );
+        let hash = blocks[0]["textSource"].as_str().unwrap();
+        assert_eq!(
+            crate::transcript_payload::read(&next, hash).unwrap(),
+            original
+        );
+        assert_eq!(
+            crate::transcript_payload::read(&previous, hash).unwrap(),
+            original
+        );
+
+        let mut damaged: Value = serde_json::from_slice(&before).unwrap();
+        damaged["sessions"][0]["messages"][0]["_history"] = json!(["0".repeat(64)]);
+        fs::write(&old_file, damaged.to_string()).unwrap();
+        let retry = temp.join("retry");
+        assert!(initialize(&retry, &previous).is_err());
+        assert!(!retry.join("workspace.json").exists());
+        fs::remove_dir_all(temp).unwrap();
+    }
+
     #[test]
     fn relocates_resources_and_references_and_retains_original() {
         let temp = std::env::temp_dir().join(format!("lumo-home-{}", uuid::Uuid::new_v4()));

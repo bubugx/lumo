@@ -8,11 +8,14 @@ import {
   useRef,
   useState,
   type PointerEvent,
+  type RefObject,
   type ReactElement,
   type ReactNode,
 } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
+  ChevronLeft,
+  ChevronRight,
   Crop,
   Download,
   Eraser,
@@ -64,26 +67,84 @@ const tools = [
 type Tool = (typeof tools)[number][0];
 const fullCrop = { x: 0, y: 0, width: 1, height: 1 };
 const noAnnotations: ImageAnnotation[] = [];
+type ImageHistory = { edits: ImageEdit[]; cursor: number };
+
+export type ImagePreviewItem = {
+  id: string;
+  name: string;
+  openInSystem?: () => Promise<unknown>;
+  children: ReactNode;
+};
 
 type ViewerProps = {
+  imageId?: string;
   name: string;
   sessionId?: string;
   openInSystem?: () => Promise<unknown>;
   children: ReactNode;
+  gallery?: ImagePreviewItem[];
+  onOpenChange?: (open: boolean) => void;
 };
 
 export function ImagePreviewDialog(props: ViewerProps & { trigger: ReactElement }) {
   return <ScopedImagePreview key={useOverlayScope()} {...props} />;
 }
 
-function ScopedImagePreview({ trigger, ...viewer }: ViewerProps & { trigger: ReactElement }) {
+function ScopedImagePreview({
+  trigger,
+  imageId,
+  gallery,
+  onOpenChange,
+  ...viewer
+}: ViewerProps & { trigger: ReactElement }) {
   const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState<string>();
+  const histories = useRef(new Map<string, RefObject<ImageHistory>>());
+  const current = gallery?.find((item) => item.id === (selected || imageId)) || {
+    id: imageId || viewer.name,
+    ...viewer,
+  };
+  const index = gallery?.findIndex((item) => item.id === current.id) ?? -1;
+  let history = histories.current.get(current.id);
+  if (!history) {
+    history = { current: { edits: [], cursor: 0 } };
+    histories.current.set(current.id, history);
+  }
+  function changeOpen(next: boolean) {
+    setOpen(next);
+    if (!next) {
+      setSelected(undefined);
+      histories.current.clear();
+    }
+    onOpenChange?.(next);
+  }
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
+    <Dialog.Root open={open} onOpenChange={changeOpen}>
       <Dialog.Trigger asChild>{trigger}</Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-shade image-viewer-backdrop" />
-        <ImageViewer {...viewer} onClose={() => setOpen(false)} />
+        <ImageViewer
+          key={current.id}
+          name={current.name}
+          sessionId={viewer.sessionId}
+          openInSystem={current.openInSystem}
+          historyStore={history}
+          navigation={
+            gallery && gallery.length > 1 && index >= 0
+              ? {
+                  index,
+                  total: gallery.length,
+                  select: (delta) => {
+                    const next = gallery[index + delta];
+                    if (next) setSelected(next.id);
+                  },
+                }
+              : undefined
+          }
+          onClose={() => changeOpen(false)}
+        >
+          {current.children}
+        </ImageViewer>
       </Dialog.Portal>
     </Dialog.Root>
   );
@@ -95,7 +156,13 @@ function ImageViewer({
   openInSystem,
   children,
   onClose,
-}: ViewerProps & { onClose: () => void }) {
+  historyStore,
+  navigation,
+}: ViewerProps & {
+  onClose: () => void;
+  historyStore: RefObject<ImageHistory>;
+  navigation?: { index: number; total: number; select: (delta: number) => void };
+}) {
   const source = useConversationSource();
   const canAttachLocally = useHub(
     (state) =>
@@ -128,10 +195,7 @@ function ImageViewer({
   const [bounds, setBounds] = useState<ImageSize>({ width: 0, height: 0 });
   const [image, setImage] = useState<HTMLImageElement>();
   const [tool, setTool] = useState<Tool>();
-  const [history, setHistory] = useState<{ edits: ImageEdit[]; cursor: number }>({
-    edits: [],
-    cursor: 0,
-  });
+  const [history, setHistory] = useState(historyStore.current);
   const [crop, setCrop] = useState<ImageCrop>(fullCrop);
   const [dimensions, setDimensions] = useState({ width: "", height: "" });
   const [keepAspect, setKeepAspect] = useState(true);
@@ -160,6 +224,11 @@ function ImageViewer({
     [resized.width, resized.height].every(
       (value) => Number.isInteger(value) && value > 0 && value <= maxImageSide,
     ) && resized.width * resized.height <= maxImagePixels;
+  const canNavigate = !busy && !tool && !commentAt;
+
+  useLayoutEffect(() => {
+    historyStore.current = history;
+  }, [history, historyStore]);
 
   useLayoutEffect(() => {
     const view = viewport.current!;
@@ -540,10 +609,30 @@ function ImageViewer({
           event.preventDefault();
           stepHistory(event.shiftKey ? 1 : -1);
         }
+        if (
+          navigation &&
+          canNavigate &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          !event.shiftKey &&
+          !(event.target as Element).closest("[contenteditable='true'], [role='slider']") &&
+          (event.key === "ArrowLeft" || event.key === "ArrowRight")
+        ) {
+          event.preventDefault();
+          navigation.select(event.key === "ArrowLeft" ? -1 : 1);
+        }
       }}
     >
       <header className="image-viewer-header">
-        <Dialog.Title>{name}</Dialog.Title>
+        <div className="image-viewer-title">
+          <Dialog.Title>{name}</Dialog.Title>
+          {navigation && (
+            <span className="image-viewer-position" role="status" aria-live="polite">
+              {navigation.index + 1} / {navigation.total}
+            </span>
+          )}
+        </div>
         <div className="image-viewer-actions" role="group" aria-label="图片操作">
           <ToolIconButton
             className="icon-button"
@@ -600,11 +689,35 @@ function ImageViewer({
             !busy &&
             !edits.length &&
             !tool &&
-            !(event.target as Element).closest(".image-viewer-frame")
+            !(event.target as Element).closest(".image-viewer-frame, .image-viewer-navigation")
           )
             onClose();
         }}
       >
+        {navigation &&
+          ([-1, 1] as const).map((direction) => {
+            const previous = direction === -1;
+            const Icon = previous ? ChevronLeft : ChevronRight;
+            return (
+              <div
+                key={direction}
+                className={`image-viewer-navigation image-viewer-${previous ? "previous" : "next"}`}
+              >
+                <ToolIconButton
+                  tooltip={previous ? "上一张图片" : "下一张图片"}
+                  tooltipSide={previous ? "right" : "left"}
+                  aria-keyshortcuts={previous ? "ArrowLeft" : "ArrowRight"}
+                  disabled={
+                    !canNavigate ||
+                    (previous ? navigation.index === 0 : navigation.index === navigation.total - 1)
+                  }
+                  onClick={() => navigation.select(direction)}
+                >
+                  <Icon size={24} strokeWidth={1.75} aria-hidden="true" />
+                </ToolIconButton>
+              </div>
+            );
+          })}
         <div
           ref={viewport}
           className="image-viewer-viewport"

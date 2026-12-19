@@ -1,3 +1,4 @@
+import { historyShape } from "./fixtures/history-shape.mjs";
 import { build } from "vite";
 import { createServer } from "node:http";
 import { spawn, execFileSync } from "node:child_process";
@@ -11,20 +12,7 @@ await mkdir(output, { recursive: true });
 const identifier = "studio.lumo.qa.conversation-performance." + Date.now(),
   stateRoot = join(homedir(), ".lumo/instances", identifier);
 const temporary = await mkdtemp(join(tmpdir(), "lumo-conversation-native-"));
-const local = JSON.parse(await readFile(join(homedir(), ".lumo/workspace.json"), "utf8"));
-const shape = local.sessions
-  .map((s) =>
-    s.messages.map((m) => ({
-      role: m.role,
-      blocks: m.blocks.map((b) => ({ type: b.type, length: b.text.length })),
-    })),
-  )
-  .sort(
-    (a, b) =>
-      b.reduce((n, m) => n + m.blocks.reduce((v, b) => v + b.length, 0), 0) -
-      a.reduce((n, m) => n + m.blocks.reduce((v, b) => v + b.length, 0), 0),
-  )
-  .slice(0, 2);
+const shape = [historyShape(), historyShape(80)];
 const swift = join(temporary, "window.swift"),
   helper = join(temporary, "window");
 await writeFile(
@@ -60,7 +48,10 @@ const server = createServer(async (req, res) => {
     if (req.url === "/wheel") {
       execFileSync(helper, [String(child.pid), String(row.pixels)], { timeout: 10000 });
     } else if (req.url === "/capture") {
-      const id = execFileSync(helper, [String(child.pid)], { encoding: "utf8" }).trim(),
+      const id = execFileSync(helper, [String(child.pid)], {
+          encoding: "utf8",
+          timeout: 10000,
+        }).trim(),
         path = join(output, `scroll-${captures.length}.png`);
       execFileSync("screencapture", ["-x", "-o", "-l", id, path], { timeout: 10000 });
       const png = PNG.sync.read(await readFile(path)),

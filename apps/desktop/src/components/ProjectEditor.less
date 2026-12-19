@@ -1,0 +1,99 @@
+.project-editor {
+  width: min(560px, calc(100vw - 32px));
+}
+.project-editor-name {
+  display: grid;
+  gap: 8px;
+}
+.project-editor-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 22px;
+}
+.project-editor-heading small,
+.project-editor-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+.project-editor-drop {
+  position: relative;
+  min-width: 0;
+  margin-top: 8px;
+  padding: 0 12px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  transition:
+    border-color var(--motion-fast),
+    background-color var(--motion-fast);
+}
+.project-editor-drop[data-dragging] {
+  border-color: var(--text);
+  background: var(--soft);
+}
+.project-editor-drop-hint {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--soft);
+  border-radius: inherit;
+  pointer-events: none;
+}
+.project-editor-hint {
+  line-height: 1.6;
+  margin: 6px 0 12px;
+}
+.project-editor-roots {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.project-editor-roots li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0;
+}
+.project-editor-roots li + li {
+  border-top: 1px solid var(--border);
+}
+.project-editor-roots li > span {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.project-editor-roots strong {
+  font-weight: 500;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.project-editor-roots small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.project-editor-path {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.project-editor-roots li > svg,
+.project-editor-roots li > button {
+  flex-shrink: 0;
+}
+.project-editor-empty {
+  display: grid;
+  justify-items: center;
+  gap: 9px;
+  min-height: 124px;
+  padding: 26px 14px;
+  text-align: center;
+}
+.project-editor-error {
+  color: var(--danger, #b42318);
+  font-size: 13px;
+}

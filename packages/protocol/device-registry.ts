@@ -32,7 +32,7 @@ export class DeviceRegistry {
   private foreground = true;
   private views = new Map<
     string,
-    { sessionId: string; epoch: number | undefined; promise: Promise<void> }
+    { sessionId: string; epoch: number | undefined; promise: Promise<boolean> }
   >();
   private get current() {
     return this.clients.get(this.state.activeDeviceId || "");
@@ -265,7 +265,7 @@ export class DeviceRegistry {
     if (!client) throw new Error("设备不存在");
     await client.connect(this.links.get(id));
   }
-  viewSession(id: string, sessionId: string, force = false): Promise<void> {
+  viewSession(id: string, sessionId: string, force = false): Promise<boolean> {
     const client = this.clients.get(id);
     if (!client) return Promise.reject(new Error("设备不存在"));
     const running = this.views.get(id);
@@ -276,6 +276,9 @@ export class DeviceRegistry {
     )
       return running.promise;
     const pairing = client.state.pairing;
+    const initialSession = client.state.snapshot.sessions.find(
+      (session) => session.id === sessionId,
+    );
     const current = () =>
       this.clients.get(id) === client &&
       client.state.pairing === pairing &&
@@ -292,7 +295,7 @@ export class DeviceRegistry {
             ? { version: cached.historyVersion || cached.detailVersion }
             : {}),
         });
-        if (!current()) return;
+        if (!current()) return false;
         if (result?.sessionId !== sessionId || typeof result.version !== "string")
           throw Error("电脑返回的会话无效");
         if (result.unchanged) {
@@ -310,14 +313,32 @@ export class DeviceRegistry {
           }
         } else snapshot = result.snapshot;
       } else snapshot = await client.request<Snapshot>("snapshot", { sessionId });
-      if (!current()) return;
+      if (!current()) return false;
       if (!snapshot || !Array.isArray(snapshot.sessions)) throw new Error("电脑返回的会话无效");
-      client.update({ snapshot });
+      const refreshed = snapshot.sessions.find((session) => session.id === sessionId);
+      if (!refreshed) throw new Error("电脑返回的会话无效");
+      // Legacy peers have no sortable revision. Do not replace a newer live
+      // view with a refresh that began before that view arrived.
+      if (
+        force &&
+        !refreshed.detailVersion &&
+        client.state.snapshot.sessions.find((session) => session.id === sessionId) !==
+          initialSession
+      )
+        return false;
+      // An explicit refresh must discard stale retained history, including
+      // gaps caused by replies inserted into older turns outside the live window.
+      client.update({ snapshot }, force ? sessionId : undefined);
+      return (
+        !force ||
+        client.state.snapshot.sessions.find((session) => session.id === sessionId)?.messages ===
+          refreshed.messages
+      );
     };
     const view = {
       sessionId,
       epoch: client.state.connectionEpoch,
-      promise: Promise.resolve() as Promise<void>,
+      promise: Promise.resolve(false),
     };
     this.views.set(id, view);
     view.promise = load().finally(() => {

@@ -118,7 +118,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("lumo-plugin-rpc-usage-{}", uuid::Uuid::new_v4()));
         collect(&root, true, None).unwrap();
-        let data = json!({"plugins":[{"id":"sample.requirements","enabled":true,"manifest":{"permissions":["agent.tools","requirements.read"],"contributes":{"agentTools":[{"name":"list","method":"requirements.list","description":"List","inputSchema":{"type":"object","properties":{}}}]}}}],"sessions":[{"id":"a"}]});
+        let data = json!({"plugins":[{"id":"sample.requirements","enabled":true,"manifest":{"permissions":["agent.tools","requirements.read"],"contributes":{"tools":[{"name":"list","method":"requirements.list","description":"List","inputSchema":{"type":"object","properties":{}}}]}}}],"sessions":[{"id":"a"}]});
         std::fs::write(root.join("workspace.json"), data.to_string()).unwrap();
         let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sample_requirements_list","arguments":{}}});
         let result = crate::plugin_tools::rpc(&root, "a", &request)

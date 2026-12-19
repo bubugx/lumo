@@ -208,6 +208,8 @@
   font-size: 13px;
   line-height: 1.7;
   color: var(--muted, #757b84);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 .lumo-confirm footer {
   display: flex;
@@ -293,15 +295,23 @@
   opacity: 0.4;
   pointer-events: none;
 }
+[data-radix-popper-content-wrapper]:has(> .lumo-tooltip) {
+  pointer-events: none;
+}
 .lumo-tooltip {
   z-index: 10020;
-  max-width: min(360px, calc(100vw - 16px));
+  max-width: min(
+    360px,
+    var(--radix-tooltip-content-available-width, calc(100vw - 16px)),
+    calc(100vw - 16px)
+  );
   padding: 5px 9px;
   border: 1px solid var(--border, #ddd);
   border-radius: 6px;
   background: var(--surface, #fff);
   color: var(--text, #34383e);
-  box-shadow: 0 3px 12px #0002;
+  // Cast one shadow around the combined bubble and arrow.
+  filter: drop-shadow(0 3px 6px #0002);
   font:
     12px/1.4 -apple-system,
     BlinkMacSystemFont,
@@ -312,6 +322,15 @@
 .lumo-tooltip-disabled {
   display: inline-flex;
   flex: none;
+}
+.lumo-tooltip-arrow {
+  overflow: visible;
+  fill: var(--surface, #fff);
+  stroke: var(--border, #ddd);
+  stroke-width: 1px;
+  stroke-linejoin: round;
+  // Cover the bubble border at the base of the open chevron.
+  transform: translateY(-1px);
 }
 .lumo-tooltip-disabled > button {
   pointer-events: none;
@@ -741,6 +760,9 @@ input.lumo-input:not(
 .lumo-select-trigger {
   height: var(--control-height, 32px);
   padding: 4px 9px;
+}
+.lumo-select-menu .lumo-select-option {
+  padding-inline: 4px;
 }
 .lumo-select-search {
   position: sticky;

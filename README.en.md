@@ -103,7 +103,7 @@ work without file conflicts can run in parallel. Handoffs retain their sources,
 and delivery review can lead to another round of fixes.
 
 The team console shows role execution, dependencies, waiting reasons, handoffs,
-and artifacts. The collaboration office adds a spatial view and replay.
+and artifacts.
 [Role catalog](docs/role-catalog.md)
 
 <details>
@@ -129,8 +129,7 @@ The execution computer must remain online with Lumo running.
 ## Plugins and recurring work
 
 The [plugin catalog](https://lumo.org.cn/plugins) includes requirements, Design,
-Git hosting, knowledge, deployment, workflows, the team console, collaboration
-office, and execution analysis. Built-in tools generate and preview Word,
+Git hosting, knowledge, deployment, workflows, the team console, and execution analysis. Built-in tools generate and preview Word,
 PowerPoint, and Excel files. MCP servers, skills, rules, and knowledge resources
 can be shared globally or attached to a project. Plugins declare permissions
 and run in isolated native WebViews and sandboxes.

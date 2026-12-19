@@ -1,5 +1,5 @@
 import { validateComposerFiles } from "@lumo/ui/composer-files";
-import type { ComposerFile } from "@lumo/ui/composer";
+import type { ComposerFile, ComposerUploadProgress } from "@lumo/ui/composer";
 import type { MobileAttachment, Snapshot } from "@lumo/protocol/remote-types";
 import { create } from "zustand";
 import { computerObjectId } from "./computer-identity";
@@ -20,6 +20,7 @@ export type ComputerDraft = {
     fileIds?: string[];
   };
   stop?: { token: string };
+  upload?: { active: boolean; message: string; files: Record<string, ComposerUploadProgress> };
 };
 const emptyDraft = (): ComputerDraft => ({ text: "", mentionIds: [], files: [] });
 export const useComputerDrafts = create<{ drafts: Record<string, ComputerDraft> }>(() => ({
@@ -69,7 +70,7 @@ export function updateComputerDraft(
   const draft = { ...computerDraft(deviceId, sessionId), ...update };
   useComputerDrafts.setState((state) => ({ drafts: { ...state.drafts, [key]: draft } }));
   try {
-    const { files: _files, ...persisted } = draft;
+    const { files: _files, upload: _upload, ...persisted } = draft;
     localStorage.setItem(draftStorageKey(key), JSON.stringify(persisted));
   } catch {
     // Keep the live draft even when persistence is full.
@@ -87,13 +88,29 @@ export async function uploadComputerFile(
   file: ComposerFile,
   progress?: (received: number, total: number) => void,
 ): Promise<MobileAttachment> {
-  return uploadAttachment(
-    (method, args) => computerRequest(deviceId, method, args),
-    file,
-    progress,
-  );
+  const previous = uploads.get(deviceId) || Promise.resolve();
+  const operation = previous
+    .catch(() => {})
+    .then(() =>
+      uploadAttachment((method, args) => computerRequest(deviceId, method, args), file, progress),
+    );
+  uploads.set(deviceId, operation);
+  try {
+    return await operation;
+  } finally {
+    if (uploads.get(deviceId) === operation) uploads.delete(deviceId);
+  }
 }
 
+const uploads = new Map<string, Promise<unknown>>();
+function updateUpload(deviceId: string, sessionId: string, upload: ComputerDraft["upload"]) {
+  const key = computerObjectId(deviceId, sessionId);
+  const draft = computerDraft(deviceId, sessionId);
+  // Progress is transient: avoid rewriting local storage on every acknowledged chunk.
+  useComputerDrafts.setState((state) => ({
+    drafts: { ...state.drafts, [key]: { ...draft, upload } },
+  }));
+}
 const sends = new Map<string, Promise<void>>();
 export function sendComputerMessage(
   deviceId: string,
@@ -109,20 +126,46 @@ export function sendComputerMessage(
     if (current.pending) throw Error("上一条消息的发送结果待核对，请先核对原消息。");
     const draft = submission || current;
     const attachments: MobileAttachment[] = [];
+    const states: Record<string, ComposerUploadProgress> = Object.fromEntries(
+      draft.files.map((file) => [
+        file.id,
+        { received: 0, total: file.size, state: "queued" as const },
+      ]),
+    );
+    const report = (message: string) => {
+      updateUpload(deviceId, sessionId, { active: true, message, files: { ...states } });
+      progress?.(message);
+    };
+    report(draft.files.length ? "正在准备附件上传…" : "正在发送至执行电脑…");
     try {
-      for (const file of draft.files)
+      for (const file of draft.files) {
         attachments.push(
           await uploadComputerFile(deviceId, file, (received, total) => {
-            progress?.(
+            states[file.id] = {
+              received,
+              total,
+              state: received >= total ? "saving" : "uploading",
+            };
+            report(
               `正在传到执行电脑：${file.name} · ${Math.round((received / Math.max(1, total)) * 100)}%`,
             );
           }),
         );
+        states[file.id] = { received: file.size, total: file.size, state: "uploaded" };
+        report(`附件已上传：${file.name}`);
+      }
     } catch (error) {
       for (const attachment of attachments)
         void computerRequest(deviceId, "upload_remove", { uploadId: attachment.id }).catch(
           () => {},
         );
+      updateUpload(deviceId, sessionId, {
+        active: false,
+        message: "附件上传失败，文件已保留，可重新发送。",
+        files: Object.fromEntries(
+          Object.entries(states).map(([id, state]) => [id, { ...state, state: "failed" as const }]),
+        ),
+      });
       throw error;
     }
     const pending = {
@@ -133,14 +176,18 @@ export function sendComputerMessage(
       fileIds: draft.files.map((file) => file.id),
     };
     updateComputerDraft(deviceId, sessionId, { pending });
-    progress?.("正在发送至执行电脑…");
-    await computerRequest(deviceId, "send_message", {
-      sessionId,
-      clientMessageId: pending.id,
-      text: pending.text,
-      mentionIds: pending.mentionIds,
-      attachmentIds: pending.attachmentIds,
-    });
+    report("正在发送至执行电脑…");
+    try {
+      await computerRequest(deviceId, "send_message", {
+        sessionId,
+        clientMessageId: pending.id,
+        text: pending.text,
+        mentionIds: pending.mentionIds,
+        attachmentIds: pending.attachmentIds,
+      });
+    } finally {
+      updateUpload(deviceId, sessionId, { active: false, message: "", files: { ...states } });
+    }
     acceptComputerMessage(deviceId, sessionId, pending.id);
     await refreshComputerConversation(deviceId, sessionId).catch(() => {});
   })().finally(() => sends.delete(key));
@@ -156,6 +203,7 @@ export function acceptComputerMessage(deviceId: string, sessionId: string, id: s
     void computerRequest(deviceId, "upload_remove", { uploadId }).catch(() => {});
   updateComputerDraft(deviceId, sessionId, {
     pending: undefined,
+    upload: undefined,
     files: draft.files.filter((file) => !draft.pending?.fileIds?.includes(file.id)),
     ...(sameText ? { text: "", mentionIds: [] } : {}),
   });

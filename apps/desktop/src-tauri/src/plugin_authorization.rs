@@ -68,14 +68,14 @@ struct Session {
     forge: Value,
 }
 #[derive(PartialEq, Eq)]
-struct Stamp {
+pub(crate) struct Stamp {
     len: u64,
     modified: SystemTime,
     created: Option<SystemTime>,
     identity: u64,
     changed: (i64, i64),
 }
-fn stamp(meta: &std::fs::Metadata) -> Result<Stamp, String> {
+pub(crate) fn stamp(meta: &std::fs::Metadata) -> Result<Stamp, String> {
     #[cfg(unix)]
     let identity = {
         use std::os::unix::fs::MetadataExt;

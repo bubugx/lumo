@@ -31,22 +31,43 @@ pub fn valid_workspace(snapshot: &Value) -> Result<(), String> {
     crate::host_store::session_revision(snapshot)?;
     Ok(())
 }
-fn read_profiled(file: &Path, phase: &impl Fn(&str, std::time::Instant)) -> Result<Option<Value>, String> {
+// An unavailable database must not cause a valid workspace to be rolled back.
+enum ReadFailure {
+    Damaged(String),
+    Unavailable(String),
+}
+fn read_profiled(file: &Path, pages: Option<&mut crate::workspace_history::StartupPages>, phase: &impl Fn(&str, std::time::Instant)) -> Result<Option<(Value, Option<String>)>, ReadFailure> {
     let started=std::time::Instant::now();
+    #[cfg(unix)]
+    let stamp = std::fs::metadata(file).ok();
     let bytes=std::fs::read(file);
     phase("startup_disk_read",started);
     match bytes {
         Ok(raw) => {
             let started=std::time::Instant::now();
-            let value=serde_json::from_slice(&raw).map(Some).map_err(|_| "本地会话快照无法读取，原数据已保留".into());
+            let mut snapshot:Value=serde_json::from_slice(&raw).map_err(|_| ReadFailure::Damaged("本地会话快照无法读取，原数据已保留".into()))?;
             phase("startup_json_parse",started);
-            value
+            let started=std::time::Instant::now();
+            let generation = crate::workspace_history::load_index(file, &mut snapshot,pages).map_err(|error| {
+                if crate::workspace_history::damaged(&error) { ReadFailure::Damaged(error) }
+                else { ReadFailure::Unavailable(error) }
+            })?;
+            phase("startup_history_read",started);
+            #[cfg(unix)]
+            if let Some(stamp) = stamp.filter(|stamp| same_generation(file,stamp)) {
+                remember_saved(file, &stamp, &snapshot);
+            }
+            Ok(Some((snapshot,generation)))
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("无法读取本地会话快照：{error}")),
+        Err(error) => Err(ReadFailure::Unavailable(format!("无法读取本地会话快照：{error}"))),
     }
 }
-fn read(file: &Path) -> Result<Option<Value>, String> { read_profiled(file,&|_,_|{}) }
+fn read(file: &Path) -> Result<Option<Value>, String> {
+    read_profiled(file,None,&|_,_|{}).map(|loaded| loaded.map(|(snapshot,_)| snapshot)).map_err(|failure| match failure {
+        ReadFailure::Damaged(error) | ReadFailure::Unavailable(error) => error,
+    })
+}
 fn valid(store: &HostStore, snapshot: &Value) -> Result<(), String> {
     valid_workspace(snapshot)?;
     store.validate_projection(snapshot)
@@ -58,28 +79,29 @@ pub fn load(file: &Path, store: &HostStore) -> Result<Value, String> {
 }
 /// Public text and execution metadata are sufficient for memory and UI reads.
 pub fn load_compact(file: &Path, store: &HostStore) -> Result<Value,String> {
-    load_profiled(file,store,|_,_|{})
+    load_profiled(file,store,None,|_,_|{}).map(|(snapshot,_)| snapshot)
 }
-pub fn load_profiled(file: &Path, store: &HostStore, phase: impl Fn(&str,std::time::Instant)) -> Result<Value,String> {
+pub fn load_profiled(file: &Path, store: &HostStore, pages: Option<&mut crate::workspace_history::StartupPages>, phase: impl Fn(&str,std::time::Instant)) -> Result<(Value,Option<String>),String> {
     let root = file.parent().ok_or("会话目录不存在")?;
-    let current = read_profiled(file,&phase);
+    let current = read_profiled(file,pages,&phase);
     let started=std::time::Instant::now();
     let failure = match current {
-        Ok(Some(snapshot)) => match crate::host_sessions::rebase_owned(store, snapshot) {
+        Ok(Some((snapshot,generation))) => match crate::host_sessions::rebase_owned(store, snapshot) {
             Ok((mut projected, changed)) => {
                 phase("startup_projection",started);
-                crate::transcript_payload::compact(root, &mut projected)?;
+                let compacted = crate::transcript_payload::compact(root, &mut projected)?;
                 if changed {
-                    crate::storage::save(file, &projected)?;
+                    crate::workspace_history::save(file, &projected)?;
                 }
                 crate::host_team::role_policy::publish(store,&projected)?;
-                return Ok(projected);
+                return Ok((projected, generation.filter(|_| !changed && !compacted)));
             }
             Err(error) => error.clone(),
         },
-        Ok(None) if store.checkpoint()?.is_none() => return Ok(Value::Null),
+        Ok(None) if store.checkpoint()?.is_none() => return Ok((Value::Null,None)),
         Ok(None) => "本地会话快照缺失".into(),
-        Err(error) => error.clone(),
+        Err(ReadFailure::Unavailable(error)) => return Err(error),
+        Err(ReadFailure::Damaged(error)) => error,
     };
     let checkpoint = store.checkpoint()?.ok_or(failure)?;
     if projection_cursor(&checkpoint.snapshot)? != Some(checkpoint.cursor) {
@@ -110,19 +132,25 @@ pub fn load_profiled(file: &Path, store: &HostStore, phase: impl Fn(&str,std::ti
     } else {
         None
     };
-    crate::storage::save(file, &snapshot)?;
+    crate::workspace_history::save(file, &snapshot)?;
     snapshot["recoveryNotice"] = json!(if backup.is_some() {
         "已从宿主快照恢复会话，原数据已另存为恢复备份；任务不会重复执行。"
     } else {
         "已从宿主快照恢复会话；任务不会重复执行。"
     });
     crate::host_team::role_policy::publish(store,&snapshot)?;
-    Ok(snapshot)
+    Ok((snapshot,None))
 }
 pub(crate) struct PreparedSnapshot {
-    staged: crate::storage::PreparedSave,
+    staged: crate::workspace_history::Prepared,
     #[cfg(unix)]
     previous: Option<(std::fs::Metadata, Result<Option<u64>, String>)>,
+}
+
+impl PreparedSnapshot {
+    pub(crate) fn generation(&self) -> Option<&str> {
+        self.staged.generation.as_deref()
+    }
 }
 
 fn validated_cursor(snapshot: &Value) -> Result<Option<u64>, String> {
@@ -131,7 +159,7 @@ fn validated_cursor(snapshot: &Value) -> Result<Option<u64>, String> {
 }
 
 #[cfg(unix)]
-// Cache only a generation we durably wrote; external changes still require a full read.
+// Cache only a generation we durably wrote or validated on read.
 static SAVED_GENERATION: std::sync::Mutex<Option<(std::path::PathBuf, std::fs::Metadata, Option<u64>)>> = std::sync::Mutex::new(None);
 
 pub(crate) fn remember_saved(file: &Path, metadata: &std::fs::Metadata, snapshot: &Value) {
@@ -163,7 +191,10 @@ fn previous_generation(file: &Path) -> Option<(std::fs::Metadata, Result<Option<
     let cursor = std::io::Read::read_to_end(&mut handle, &mut bytes)
         .map_err(|error| error.to_string())
         .and_then(|_| serde_json::from_slice(&bytes).map_err(|_| "本地会话快照无法读取，原数据已保留".into()))
-        .and_then(|snapshot| validated_cursor(&snapshot));
+        .and_then(|mut snapshot| {
+            crate::workspace_history::hydrate(file, &mut snapshot, None)?;
+            validated_cursor(&snapshot)
+        });
     Some((metadata, cursor))
 }
 
@@ -182,7 +213,7 @@ fn same_metadata(new: &std::fs::Metadata, old: &std::fs::Metadata) -> bool {
 pub(crate) fn prepare_save(file: &Path, snapshot: &mut Value) -> Result<PreparedSnapshot, String> {
     valid_workspace(snapshot)?;
     crate::transcript_payload::compact(file.parent().ok_or("会话目录不存在")?, snapshot)?;
-    let staged = crate::storage::prepare_save(file, snapshot)?;
+    let staged = crate::workspace_history::prepare(file, snapshot)?;
     Ok(PreparedSnapshot {
         staged,
         #[cfg(unix)]
@@ -191,6 +222,18 @@ pub(crate) fn prepare_save(file: &Path, snapshot: &mut Value) -> Result<Prepared
 }
 
 pub(crate) fn publish_save(
+    file: &Path,
+    store: &HostStore,
+    snapshot: &Value,
+    prepared: PreparedSnapshot,
+) -> Result<(), String> {
+    commit_save(file, store, snapshot, prepared)?;
+    crate::host_team::role_policy::publish(store,snapshot)
+}
+
+// Successful return is the publication boundary. Subsequent host projections
+// can fail independently and must not leave the renderer on the previous base.
+pub(crate) fn commit_save(
     file: &Path,
     store: &HostStore,
     snapshot: &Value,
@@ -217,8 +260,7 @@ pub(crate) fn publish_save(
             return Err("当前执行投影落后于已保存会话，正在恢复；原数据未被覆盖".into());
         }
     }
-    prepared.staged.commit(snapshot)?;
-    crate::host_team::role_policy::publish(store,snapshot)
+    prepared.staged.commit(file, snapshot)
 }
 
 #[cfg(test)]

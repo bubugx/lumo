@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   taskInboxCanMove,
+  taskInboxWorkspaceMode,
   type TaskInboxDraft,
   type TaskInboxItem,
   type TaskInboxPage,
@@ -92,6 +93,40 @@ beforeEach(() => {
 });
 
 describe("task inbox workbench service", () => {
+  it("restores legacy custom paths while keeping automatic and explicit worktree locations distinct", () => {
+    expect(taskInboxWorkspaceMode({})).toBe("project");
+    expect(taskInboxWorkspaceMode({ workspaceMode: "worktree" })).toBe("worktree");
+    expect(taskInboxWorkspaceMode({ workspaceMode: "custom" })).toBe("custom");
+    for (const workspaceMode of [undefined, "project", "worktree", "custom"] as const)
+      expect(
+        taskInboxWorkspaceMode({ workspaceMode, workspacePath: " /project with spaces " }),
+      ).toBe("custom");
+    expect(taskInboxWorkspaceMode({ workspaceMode: "worktree", workspacePath: "  " })).toBe(
+      "worktree",
+    );
+  });
+  it("links the existing task with a revision-checked action and synchronizes the original conversation without starting a turn", async () => {
+    await taskInbox.action(item("existing-task"), {
+      action: "link-session",
+      note: "original-session",
+    });
+    expect(mutations()).toEqual([
+      [
+        "task_inbox_action",
+        {
+          request: {
+            id: "existing-task",
+            revision: 7,
+            commandId: "command-1",
+            runId: undefined,
+            action: "link-session",
+            note: "original-session",
+          },
+        },
+      ],
+    ]);
+    expect(fixture.sync).toHaveBeenCalledTimes(2);
+  });
   it("offers clarification transitions to collect missing information without permitting fabricated completion", () => {
     const clarification = item("clarify", {
       stage: "clarify",

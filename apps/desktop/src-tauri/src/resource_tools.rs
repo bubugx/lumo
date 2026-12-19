@@ -192,46 +192,73 @@ pub(crate) async fn dispatch(
     if *run.done.borrow() || *run.cancel.borrow() {
         return Err("任务已结束".into());
     }
-    let library = crate::resource_root(&hub)?;
-    let scope = args["scope"].as_str();
-    let project = run.request.cwd.clone();
-    let file = hub.file.clone();
-    let host = hub.host.clone();
-    let snapshot = {
-        let _lock = hub.save_lock.lock().await;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::host_snapshot::load_compact(&file, &host)
-        })
-        .await
-        .map_err(|e| e.to_string())??
+    if spec["annotations"]["readOnlyHint"] != true {
+        run.authorize_host_operation("管理共享资源", json!({"method":name,"args":args}))
+            .await?;
+    }
+    let context = crate::tool_gateway::Context {
+        app: app.clone(),
+        caller: format!("agent:{}", run.request.agent.id),
+        lineage: crate::tool_gateway::Lineage {
+            session_id: run.request.session_id.clone(),
+            run_id: Some(run_id.into()),
+            ..Default::default()
+        },
     };
+    dispatch_context(&context, name, args).await
+}
+
+pub(crate) async fn dispatch_context(
+    context: &crate::tool_gateway::Context,
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let app = &context.app;
+    let hub = app.state::<crate::Hub>();
+    let library = crate::resource_root(&hub)?;
+    let snapshot = context.snapshot().await?;
     let session = snapshot["sessions"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|s| s["id"] == run.request.session_id)
+        .find(|s| s["id"] == context.lineage.session_id && !s["archivedAt"].is_number())
         .ok_or("来源会话不存在")?;
+    let scope = args["scope"].as_str();
     let has_project = session["workspaceId"]
         .as_str()
         .is_some_and(|id| !id.is_empty());
+    let project = if context.lineage.run_id.is_some() {
+        context.run().await?.request.cwd.clone()
+    } else {
+        session["directory"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                snapshot["workspaces"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|w| w["id"] == session["workspaceId"])
+                    .and_then(|w| w["path"].as_str())
+            })
+            .unwrap_or(&library)
+            .to_owned()
+    };
     if scope == Some("project") && !has_project {
-        return Err("当前会话未绑定项目，请显式选择 global".into());
+        return Err("当前会话未绑定项目，请选择 global".into());
     }
     let root = if scope == Some("global") || !has_project {
         library.clone()
     } else {
-        project.clone()
+        snapshot["workspaces"].as_array().into_iter().flatten()
+            .find(|workspace| workspace["id"] == session["workspaceId"])
+            .and_then(|workspace| workspace["homePath"].as_str()).unwrap_or(&project).to_owned()
     };
-    if spec["annotations"]["readOnlyHint"] != true {
-        run.authorize_host_operation(
-            "管理共享资源",
-            json!({"method":name,"root":root,"args":args}),
-        )
-        .await?;
-    }
-    if *run.done.borrow() || *run.cancel.borrow() {
-        return Err("任务已结束".into());
-    }
+    let spec = tools()
+        .into_iter()
+        .find(|t| t["name"] == name)
+        .ok_or("未知资源工具")?;
+    crate::plugin_tools::validate_input(&spec["inputSchema"], args, 0)?;
     let result = if name == "resource_save_knowledge" {
         if args.get("path").is_some() {
             check_revision(&selected(&root, args)?, args)?;
@@ -258,9 +285,6 @@ pub(crate) async fn dispatch(
     } else {
         static RESOURCE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _lock = RESOURCE_LOCK.lock().await;
-        if *run.done.borrow() || *run.cancel.borrow() {
-            return Err("任务已结束".into());
-        }
         let root = root.clone();
         let project = project.clone();
         let name = name.to_owned();

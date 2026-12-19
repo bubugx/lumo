@@ -76,7 +76,7 @@ impl Lease {
     }
 }
 
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     if pid == 0 {
         return true;
     }

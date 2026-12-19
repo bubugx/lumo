@@ -40,13 +40,13 @@ test("distribution metadata and declared tools remain consistent", async () => {
     pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   assert.deepEqual(pkg.lumo.manifest, manifest);
   assert(manifest.permissions.includes("deploy.manage"));
-  assert.equal(manifest.contributes.agentTools.length, 10);
+  assert.equal(manifest.contributes.tools.length, 10);
   assert(
-    !manifest.contributes.agentTools.some((t) =>
+    !manifest.contributes.tools.some((t) =>
       ["deploy.bind", "deploy.server_save", "deploy.fingerprint"].includes(t.method),
     ),
   );
-  assert(manifest.contributes.agentTools.some((t) => t.method === "deploy.transfer"));
+  assert(manifest.contributes.tools.some((t) => t.method === "deploy.transfer"));
 });
 
 test("late history responses cannot turn completed work back into running", async () => {

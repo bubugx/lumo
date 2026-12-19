@@ -1,3 +1,4 @@
+import { projectDirectoryLabel, projectRoots } from "../lib/projects";
 import { useState } from "react";
 import { Button, Checkbox, SearchInput } from "@lumo/ui";
 import { ChevronDown, FolderClosed, FolderOpen, X } from "lucide-react";
@@ -10,13 +11,15 @@ export function TaskProjectPicker({
   choosing,
   onChange,
   onBrowse,
+  remote,
 }: {
   value: string[];
-  workspaces: { id: string; name: string; path: string; hidden?: boolean }[];
+  workspaces: import("../lib/types").Workspace[];
   disabled: boolean;
   choosing: boolean;
   onChange: (ids: string[]) => void;
   onBrowse?: () => Promise<void>;
+  remote?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -24,7 +27,11 @@ export function TaskProjectPicker({
   const projects = workspaces
     .filter((item) => !item.hidden || value.includes(item.id))
     .filter((item) =>
-      `${item.name} ${item.path}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+      `${item.name} ${projectRoots(item)
+        .map((root) => root.path)
+        .join(" ")}`
+        .toLocaleLowerCase()
+        .includes(query.trim().toLocaleLowerCase()),
     );
   return (
     <>
@@ -70,7 +77,7 @@ export function TaskProjectPicker({
               }}
             >
               <FolderOpen size={16} aria-hidden="true" />
-              选择其他文件夹…
+              创建项目…
             </Button>
           )}
           <p className="inbox-project-list-label">已添加的工作项目</p>
@@ -82,18 +89,21 @@ export function TaskProjectPicker({
                   checked={value.includes(item.id)}
                   onChange={(event) =>
                     onChange(
-                      event.target.checked
-                        ? [...value, item.id]
-                        : value.filter((id) => id !== item.id),
+                      event.target.checked ? [item.id] : value.filter((id) => id !== item.id),
                     )
                   }
                 />
                 <FolderClosed size={16} aria-hidden="true" />
                 <span>
                   {item.name}
-                  {item.path && <small title={item.path}>{item.path}</small>}
+                  <small
+                    title={projectRoots(item)
+                      .map((root) => root.path)
+                      .join("\n")}
+                  >
+                    {remote ? "远程项目" : projectDirectoryLabel(item)}
+                  </small>
                 </span>
-                {value[0] === item.id && <small>主项目</small>}
               </label>
             ))}
             {!projects.length && <p className="inbox-muted">没有匹配的项目</p>}
@@ -115,19 +125,9 @@ export function TaskProjectPicker({
       </div>
       {value.length > 1 && (
         <div className="inbox-selected-projects" aria-label="已选执行项目">
-          {value.map((id, index) => (
+          {value.map((id) => (
             <span key={id}>
-              <Button
-                type="button"
-                className="text-button"
-                aria-label={index ? `设为主项目：${name(id)}` : `主项目：${name(id)}`}
-                disabled={disabled || choosing}
-                aria-pressed={!index}
-                onClick={() => onChange([id, ...value.filter((other) => other !== id)])}
-              >
-                {name(id)}
-                {!index && <small>主项目</small>}
-              </Button>
+              <span>{name(id)}</span>
               <Button
                 type="button"
                 className="icon-button"

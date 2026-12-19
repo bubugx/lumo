@@ -4,6 +4,7 @@ import { ArrowUpRight, Check, Clock3, Plug, MessageSquare, Play, Puzzle } from "
 import { Select } from "./Select";
 import { Modal } from "./Modal";
 import { useHub } from "../lib/store";
+import { taskInboxAgentOptions } from "../lib/task-inbox-availability";
 import { call, errorText, uid } from "../lib/bridge";
 import { saveScheduledTask, runScheduledTask } from "../lib/schedules";
 import { useTaskInbox } from "../lib/task-inbox";
@@ -127,12 +128,11 @@ export function TaskInboxSources({
             <span>检查执行器</span>
             <Select
               label="检查执行器"
+              classes={{ menu: "select-content inbox-agent-menu" }}
               value={agent}
               onValueChange={setAgent}
               disabled={!!busy}
-              options={hub.agents
-                .filter((a) => hub.detections.some((d) => d.id === a.id && d.installed))
-                .map((a) => ({ value: a.id, label: a.name }))}
+              options={taskInboxAgentOptions(hub.agents, hub.detections, hub.detecting)}
             />
           </div>
         </div>

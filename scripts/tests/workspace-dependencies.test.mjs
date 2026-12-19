@@ -45,4 +45,10 @@ test("dependency check rejects competing lockfiles and registry ranges for inter
   rmSync(join(root, "apps/client/package-lock.json"));
   const valid = spawnSync(process.execPath, [check], { cwd: root, encoding: "utf8" });
   assert.equal(valid.status, 0, valid.stderr);
+  write("plugins/removed/package.json", '{"name":"removed-plugin"}');
+  write("plugins/removed/package-lock.json", "");
+  assert.equal(spawnSync("git", ["add", "plugins/removed"], { cwd: root }).status, 0);
+  rmSync(join(root, "plugins/removed"), { recursive: true });
+  const deleted = spawnSync(process.execPath, [check], { cwd: root, encoding: "utf8" });
+  assert.equal(deleted.status, 0, deleted.stderr);
 });

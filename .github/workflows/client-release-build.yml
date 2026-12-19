@@ -42,8 +42,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  publication:
+    if: inputs.build && inputs.mode != 'check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      published: ${{ steps.prepare.outputs.published }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tooling_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify tag and private draft writes before allocating builders
+        id: prepare
+        env:
+          GH_TOKEN: ${{ secrets.LUMO_RELEASE_TOKEN || github.token }}
+          LUMO_PUBLICATION_CREDENTIAL: ${{ secrets.LUMO_RELEASE_TOKEN != '' && 'LUMO_RELEASE_TOKEN' || 'GITHUB_TOKEN' }}
+          LUMO_RELEASE_SHA: ${{ inputs.sha }}
+          TAG: ${{ inputs.tag }}
+          MODE: ${{ inputs.mode }}
+        run: node scripts/prepare-github-release.mjs
+
   preflight:
-    if: inputs.build && inputs.source == 'build' && inputs.artifact_run_id == '' && inputs.mode != 'check'
+    needs: publication
+    if: inputs.build && inputs.source == 'build' && inputs.artifact_run_id == '' && inputs.mode != 'check' && needs.publication.outputs.published != 'true'
     runs-on: ${{ vars.LUMO_MACOS_INTEL_RUNNER || 'macos-26-intel' }}
     timeout-minutes: 10
     steps:
@@ -68,9 +96,12 @@ jobs:
         run: node scripts/release-preflight.mjs
 
   build:
-    needs: preflight
+    needs: [publication, preflight]
     if: >-
-      always() && !cancelled() && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped') &&
+      always() && !cancelled() &&
+      (needs.publication.result == 'success' || needs.publication.result == 'skipped') &&
+      needs.publication.outputs.published != 'true' &&
+      (needs.preflight.result == 'success' || needs.preflight.result == 'skipped') &&
       inputs.build && inputs.source == 'build' && inputs.artifact_run_id == ''
     strategy:
       fail-fast: false
@@ -204,7 +235,8 @@ jobs:
           overwrite: true
 
   hosted:
-    if: inputs.build && inputs.source == 'archive'
+    needs: publication
+    if: inputs.build && inputs.source == 'archive' && needs.publication.outputs.published != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -223,9 +255,10 @@ jobs:
           overwrite: true
 
   release:
-    needs: [build, hosted]
+    needs: [publication, build, hosted]
     if: >-
-      always() &&
+      always() && !cancelled() && needs.publication.result == 'success' &&
+      needs.publication.outputs.published != 'true' &&
       inputs.build && inputs.mode != 'check' &&
       ((inputs.source == 'build' &&
       (needs.build.result == 'success' ||
@@ -255,8 +288,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - name: Install only distribution dependencies
+        run: pnpm --filter @lumo/server... install --prod --frozen-lockfile --ignore-scripts --config.node-linker=isolated
         working-directory: ${{ env.RELEASE_TOOLS }}
       - uses: actions/download-artifact@v4
         with:
@@ -284,7 +317,7 @@ jobs:
           node --experimental-strip-types "$RELEASE_TOOLS/scripts/assemble-github-release.mjs" "$TAG" "$GITHUB_REPOSITORY"
       - name: Create the source tag and publish without overwriting public assets
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.LUMO_RELEASE_TOKEN || github.token }}
           LUMO_RELEASE_SHA: ${{ inputs.sha }}
           MODE: ${{ inputs.mode }}
         run: node --experimental-strip-types "$RELEASE_TOOLS/scripts/publish-github-release.mjs"
@@ -300,10 +333,11 @@ jobs:
           overwrite: true
 
   sync:
-    needs: [release]
+    needs: [publication, release]
     if: >-
-      always() && inputs.sync &&
-      (needs.release.result == 'success' || !inputs.build)
+      always() && !cancelled() && inputs.sync &&
+      (needs.release.result == 'success' || !inputs.build ||
+      (needs.publication.result == 'success' && needs.publication.outputs.published == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -327,8 +361,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - name: Install only distribution dependencies
+        run: pnpm --filter @lumo/server... install --prod --frozen-lockfile --ignore-scripts --config.node-linker=isolated
         working-directory: ${{ env.RELEASE_TOOLS }}
       - name: Configure the deployment SSH identity and pinned host keys
         env:
@@ -342,11 +376,11 @@ jobs:
           printf '%s\n' "$DEPLOY_KEY" > "$HOME/.ssh/id_ed25519"
           chmod 600 "$HOME/.ssh/id_ed25519"
           printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
-          printf 'Host *\n  BatchMode yes\n  StrictHostKeyChecking yes\n' > "$HOME/.ssh/config"
+          printf 'Host *\n  BatchMode yes\n  StrictHostKeyChecking yes\n  ConnectTimeout 15\n  ServerAliveInterval 15\n  ServerAliveCountMax 3\n' > "$HOME/.ssh/config"
       - name: Register downloads and signed updates, then verify public distribution
         working-directory: ${{ env.RELEASE_TOOLS }}
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.LUMO_RELEASE_TOKEN || github.token }}
           LUMO_GITHUB_REPOSITORY: ${{ github.repository }}
           LUMO_RELEASE_SHA: ${{ inputs.sha }}
           LUMO_DEPLOY_HOST: ${{ secrets.LUMO_DEPLOY_HOST }}

@@ -2550,8 +2550,8 @@ mod tests {
         let (view, _) = control(&f.store, "lumo-guide-command", "team", "session", "guide", Some(user.clone())).unwrap();
         assert_eq!(view.guidance.last(), Some(&user));
         let next = launch(&f);
-        assert!(next.request.instructions.contains("## @lumo 能力指南"));
-        assert!(next.request.instructions.contains("不代表批准创建"));
+        assert!(next.request.instructions.contains("## @lumo 统一管家"));
+        assert!(next.request.instructions.contains("用户只要求分析或设计时"));
         assert!(!view.guidance.last().unwrap()["blocks"][0]["text"].as_str().unwrap().contains("tools_search"));
     }
     #[test]

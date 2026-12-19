@@ -1,3 +1,4 @@
+import { projectResourcePaths } from "../lib/projects";
 import { useEffect, useRef, useState } from "react";
 import { Button, message } from "@lumo/ui";
 import { ComposerAttachmentList } from "@lumo/ui/composer";
@@ -43,7 +44,7 @@ export function TaskInboxComposer({
   const workspaceIds = taskInboxWorkspaceIds(draft);
   const projectRoots = hub.workspaces
     .filter((entry) => workspaceIds.includes(entry.id))
-    .map((entry) => entry.path);
+    .flatMap(projectResourcePaths);
   const scope = JSON.stringify([workspaceIds, projectRoots]);
   useEffect(() => {
     let active = true;
@@ -136,7 +137,8 @@ export function TaskInboxComposer({
         p.x / scale >= rect.left &&
         p.x / scale <= rect.right &&
         p.y / scale >= rect.top &&
-        p.y / scale <= rect.bottom
+        p.y / scale <= rect.bottom &&
+        surface.current?.contains(document.elementFromPoint(p.x / scale, p.y / scale))
       );
       setFileDrop(inside && event.payload.type !== "drop");
       if (!inside || event.payload.type !== "drop" || !event.payload.paths.length) return;

@@ -55,6 +55,11 @@ export const design: typeof Contract.design = {
 
 /** Register a sandboxed Agent tool handler in the background runtime. */
 export const tools: typeof Contract.tools = {
+  search: (options = {}) => request("tools.search", options),
+  load: (options) => request("tools.load", options),
+  read: (options) => request("tools.read", options),
+  call: (options) => request("tools.call", options),
+  graph: (options = {}) => request("tools.graph", options),
   handle: (command, handler) => {
     if (!globalThis.lumo?.isRuntime || !globalThis.lumo?.tools) return () => {};
     return globalThis.lumo.tools.handle(command, handler);

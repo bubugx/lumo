@@ -171,12 +171,24 @@ export function useComputerSessionSource(
       readImage: async (messageId: string, reference: string, attachment: boolean) => {
         let data = "",
           offset = 0,
-          mime = "image/png";
+          mime = "image/png",
+          revision: string | undefined;
         for (;;) {
-          const page = await request<{ data: string; mime: string; nextOffset: number | null }>(
-            "get_message_image",
-            { messageId, reference, attachment, thumbnail: false, offset },
-          );
+          const page = await request<{
+            data: string;
+            mime: string;
+            nextOffset: number | null;
+            revision?: string;
+          }>("get_message_image", {
+            messageId,
+            reference,
+            attachment,
+            thumbnail: false,
+            offset,
+            ...(revision ? { revision } : {}),
+          });
+          if (offset && page.revision !== revision) throw Error("图片已更新，请重新读取。");
+          revision = page.revision;
           data += page.data;
           mime = page.mime;
           if (page.nextOffset === null) return { data, mime };
@@ -193,6 +205,7 @@ export function useComputerSessionSource(
           attachmentIds: attachments?.map((file) => file.id),
           clientMessageId: crypto.randomUUID(),
         });
+        options?.onAccepted?.();
         await refresh();
       },
       fork: async (fromMessageId, toMessageId) => {

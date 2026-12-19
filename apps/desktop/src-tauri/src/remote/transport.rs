@@ -28,6 +28,8 @@ fn trusted(app: &AppHandle, c: &Config) -> bool {
     })
 }
 fn event(app: &AppHandle, c: &Config, mut v: Value) {
+    // Local delivery metadata separates a stalled renderer from relay latency.
+    v["receivedAt"] = json!(crate::host_store::now());
     v["connectionId"] = json!(c.connection_id);
     v["channel"] = json!(c.channel);
     v["nativeRetry"] = json!(true);

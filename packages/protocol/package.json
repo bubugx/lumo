@@ -23,12 +23,14 @@
     "./attachment-upload": "./attachment-upload.ts",
     "./device-channel": "./device-channel.ts",
     "./coordination": "./coordination.ts",
+    "./context-sharing": "./context-sharing.ts",
     "./device-registry": "./device-registry.ts",
     "./project-groups": "./project-groups.ts",
     "./plugin-contract": "./plugin-contract.json",
     "./client-download": "./client-download.ts",
     "./mermaid": "./mermaid.ts",
-    "./voice-input": "./voice-input.ts"
+    "./voice-input": "./voice-input.ts",
+    "./projects": "./projects.ts"
   },
   "scripts": {
     "check": "tsc --noEmit -p tsconfig.json"

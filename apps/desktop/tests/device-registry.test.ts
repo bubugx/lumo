@@ -219,7 +219,7 @@ test("legacy hosts still load a snapshot and an explicit refresh bypasses the co
     unchanged: false,
     snapshot: cachedSnapshot("a"),
   });
-  await h.registry.viewSession(h.id, "a", true);
+  expect(await h.registry.viewSession(h.id, "a", true)).toBe(true);
   expect(read).toHaveBeenLastCalledWith("view_session", { sessionId: "a" });
 });
 
@@ -254,6 +254,105 @@ test("an unchanged receipt arriving after a newer preview cannot mark stale cont
   expect(read).toHaveBeenCalledTimes(2);
   expect(read).toHaveBeenLastCalledWith("view_session", { sessionId: "a" });
   expect(h.client.state.snapshot.sessions[0].historyVersion).toBe("epoch:9");
+});
+
+test("an explicit refresh replaces only the target transcript after cached history develops a gap", async () => {
+  const h = await viewHarness();
+  const message = (id: string) => ({ id, role: "assistant", name: "Agent", text: id, time: 1 });
+  const a: MobileSession = {
+    ...cachedSession("a"),
+    messageTotal: 4,
+    messages: [message("first"), message("old-middle"), message("last")],
+  };
+  const b: MobileSession = {
+    ...cachedSession("b"),
+    messageTotal: 2,
+    messages: [message("b-first"), message("b-last")],
+  };
+  h.client.update({ snapshot: { ...cachedSnapshot("a", "b"), sessions: [a, b] } });
+  const updated: Snapshot = {
+    ...cachedSnapshot("a", "b"),
+    sessions: [
+      { ...a, detailVersion: "epoch:3", messages: [message("inserted-middle"), message("last")] },
+      { ...b, messageView: "preview", messages: [message("b-last")] },
+    ],
+  };
+  const read = vi.spyOn(h.client, "request").mockResolvedValue({
+    sessionId: "a",
+    version: "epoch:3",
+    unchanged: false,
+    snapshot: updated,
+  });
+  await h.registry.viewSession(h.id, "a");
+  expect(h.client.state.snapshot.sessions[0].messages.map((item) => item.id)).toEqual([
+    "first",
+    "old-middle",
+    "inserted-middle",
+    "last",
+  ]);
+  await h.registry.viewSession(h.id, "a", true);
+  expect(read).toHaveBeenLastCalledWith("view_session", { sessionId: "a" });
+  expect(h.client.state.snapshot.sessions[0].messages.map((item) => item.id)).toEqual([
+    "inserted-middle",
+    "last",
+  ]);
+  expect(h.client.state.snapshot.sessions[0].messageTotal).toBe(4);
+  expect(h.client.state.snapshot.sessions[1].messages).toBe(b.messages);
+});
+
+test("a delayed explicit refresh cannot overwrite a newer broadcast or revive its approvals", async () => {
+  const h = await viewHarness();
+  h.client.update({ snapshot: cachedSnapshot("a") });
+  let finish!: (value: unknown) => void;
+  vi.spyOn(h.client, "request").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const pending = h.registry.viewSession(h.id, "a", true);
+  const latest = {
+    ...cachedSession("a"),
+    detailVersion: "epoch:4",
+    status: "completed",
+    pendingApprovals: [],
+  };
+  h.client.update({ snapshot: { ...cachedSnapshot("a"), sessions: [latest] } });
+  finish({
+    sessionId: "a",
+    version: "epoch:3",
+    unchanged: false,
+    snapshot: {
+      ...cachedSnapshot("a"),
+      sessions: [{ ...cachedSession("a"), detailVersion: "epoch:3", status: "approval" }],
+    },
+  });
+  expect(await pending).toBe(false);
+  expect(h.client.state.snapshot.sessions[0]).toMatchObject({
+    detailVersion: "epoch:4",
+    status: "completed",
+    pendingApprovals: [],
+  });
+});
+
+test("legacy unversioned refreshes preserve a live view received while the read was in flight", async () => {
+  const h = await viewHarness();
+  const initial = { ...cachedSession("a"), detailVersion: undefined };
+  h.client.update({ snapshot: { ...emptySnapshot, sessions: [initial] } });
+  let finish!: (value: unknown) => void;
+  vi.spyOn(h.client, "request").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const pending = h.registry.viewSession(h.id, "a", true);
+  h.client.update({
+    snapshot: { ...emptySnapshot, sessions: [{ ...initial, name: "live name" }] },
+  });
+  finish({ ...emptySnapshot, sessions: [{ ...initial, name: "old refresh" }] });
+  expect(await pending).toBe(false);
+  expect(h.client.state.snapshot.sessions[0].name).toBe("live name");
 });
 
 test("a restored connection cannot reuse the previous connection's rejected view promise", async () => {

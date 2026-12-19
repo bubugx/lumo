@@ -12,6 +12,7 @@ import { randomBytes, createHash, scrypt, timingSafeEqual, createHmac } from "no
 import { promisify } from "node:util";
 import semver from "semver";
 import { database } from "./database.ts";
+import { isRetiredPlugin } from "./retired-plugins.ts";
 import { addRegister, estimate, mergeRegisters } from "./analytics.ts";
 import { addPluginUsage, pluginAnalytics, pluginUsageSchema } from "./plugin-analytics.ts";
 import { registerFeedback } from "./feedback.ts";
@@ -521,6 +522,8 @@ export async function createApp(options: AppOptions = {}) {
     const u = user(request, true);
     const { version, status, notes } = request.body || {};
     if (!["published", "rejected", "withdrawn"].includes(status)) throw fail("审核状态无效");
+    if (status === "published" && isRetiredPlugin(request.params.id))
+      throw fail("协作办公室已停止提供，不再接受发布");
     if (typeof version !== "string" || !semver.valid(version)) throw fail("版本号无效");
     if (notes !== undefined && (typeof notes !== "string" || notes.length > 2000))
       throw fail("审核说明最多 2000 字");

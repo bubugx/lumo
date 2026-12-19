@@ -18,10 +18,14 @@ export function mergeScannedResources(
   current: Resource[],
   roots: string[],
   found: Resource[],
+  preservedRoots: string[] = [],
 ): Resource[] {
   const existing = new Map(current.map((resource) => [resource.id, resource]));
   const result = [
-    ...current.filter((resource) => !resourceInScope(resource, ...roots)),
+    ...current.filter(
+      (resource) =>
+        !resourceInScope(resource, ...roots) || resourceInScope(resource, ...preservedRoots),
+    ),
     ...found.map((resource) => {
       const previous = existing.get(resource.id);
       const next = {

@@ -45,6 +45,8 @@ mod host_store;
 mod task_inbox;
 mod schedule_tools;
 mod management_tools;
+mod tool_gateway;
+mod session_tools;
 mod resource_tools;
 mod host_team;
 mod host_team_runtime;
@@ -72,6 +74,7 @@ mod plugin_authorization;
 mod plugin_contract;
 mod plugin_surface;
 mod startup_payload;
+mod workspace_history;
 mod transcript_payload;
 mod requirements;
 mod requirements_workflow;
@@ -83,6 +86,7 @@ mod session_deliveries;
 mod plugin_tool_runtime;
 mod tool_catalog;
 mod project_apps;
+mod projects;
 mod provider_accounts;
 mod remote;
 mod remote_availability;
@@ -104,6 +108,8 @@ mod oauth;
 mod provider_connections;
 mod skills;
 mod storage;
+mod storage_inventory;
+mod storage_cleanup;
 mod storage_maintenance;
 mod terminal;
 mod terminal_tools;
@@ -372,21 +378,30 @@ fn claim_onboarding(state: State<Hub>, legacy_complete: bool) -> Result<bool, St
 }
 #[tauri::command]
 async fn load_state(app: AppHandle, state: State<'_, Hub>) -> Result<Value, String> {
+    load_workspace(app, state, false, false).await.map(|(state,_)|state)
+}
+
+async fn load_workspace(app: AppHandle, state: State<'_, Hub>, include_base: bool, paged:bool) -> Result<(Value,Option<workspace_history::StartupPages>), String> {
     let _lock = state.save_lock.lock().await;
     let file = state.file.clone();
     let host = state.host.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let phase_started = std::time::Instant::now();
-        let mut snapshot = host_snapshot::load_profiled(&file, &host, |operation,started|app.state::<diagnostics::Diagnostics>().phase(operation,started))?;
+        let mut pages=paged.then(workspace_history::StartupPages::default);
+        let (mut snapshot, generation) = host_snapshot::load_profiled(&file, &host, pages.as_mut(), |operation,started|app.state::<diagnostics::Diagnostics>().phase(operation,started))?;
         app.state::<diagnostics::Diagnostics>().phase("startup_snapshot_read", phase_started);
         let phase_started = std::time::Instant::now();
         if !snapshot.is_null() {
+            snapshot.as_object_mut().unwrap().remove("_historyBase");
+            if include_base {
+                if let Some(id) = generation { snapshot["_historyBase"] = Value::String(id); }
+            }
             pet_preferences::apply(&file, &mut snapshot)?;
             storage::refresh_installed_plugins(&file, &mut snapshot);
             storage::defer_managed_plugin_assets(&file, &mut snapshot);
         }
         app.state::<diagnostics::Diagnostics>().phase("startup_plugins_refresh", phase_started);
-        Ok(snapshot)
+        Ok((snapshot,pages))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -399,6 +414,7 @@ async fn load_state_fast(
     view: tauri::Webview,
     state: State<'_, Hub>,
     gzip: Option<bool>,
+    paged_history: Option<bool>,
     preferred_session: Option<String>,
     preferred_workspace: Option<String>,
     on_preview: Option<tauri::ipc::JavaScriptChannelId>,
@@ -408,7 +424,7 @@ async fn load_state_fast(
     }
     // Optional IPC arguments deserialize the channel ID before it is bound to this view.
     let channel = on_preview.map(|id| id.channel_on(view));
-    let snapshot = load_state(app.clone(), state).await?;
+    let (mut snapshot, pages) = load_workspace(app.clone(), state, true, paged_history == Some(true)).await?;
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(channel) = channel {
             if let Some(preview) = startup_payload::preview(
@@ -420,7 +436,10 @@ async fn load_state_fast(
             }
         }
         let phase_started = std::time::Instant::now();
-        let bytes = startup_payload::encode(&snapshot, gzip.unwrap_or(false))?;
+        let bytes = match pages.map(|p|p.encode(&mut snapshot)).transpose()?.flatten() {
+            Some(bytes)=>bytes,
+            None=>startup_payload::encode(&snapshot, gzip.unwrap_or(false))?,
+        };
         app.state::<diagnostics::Diagnostics>()
             .phase("startup_encode", phase_started);
         Ok(tauri::ipc::Response::new(bytes))
@@ -430,11 +449,12 @@ async fn load_state_fast(
 }
 #[tauri::command]
 async fn save_state(app: AppHandle, state: State<'_, Hub>, snapshot: Value) -> Result<(), String> {
-    save_workspace(&app, &state, || Ok(snapshot)).await
+    let receipt = save_workspace(&app, &state, || Ok(snapshot)).await?;
+    receipt.post_commit_error.map_or(Ok(()),Err)
 }
 
 #[tauri::command]
-async fn save_state_fast(app: AppHandle, state: State<'_, Hub>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+async fn save_state_fast(app: AppHandle, state: State<'_, Hub>, request: tauri::ipc::Request<'_>) -> Result<SaveReceipt, String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("状态保存需要二进制数据".into());
     };
@@ -450,11 +470,19 @@ async fn save_state_fast(app: AppHandle, state: State<'_, Hub>, request: tauri::
     }).await
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveReceipt {
+    generation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    post_commit_error: Option<String>,
+}
+
 async fn save_workspace(
     app: &AppHandle,
     hub: &Hub,
     decode: impl FnOnce() -> Result<Value, String> + Send + 'static,
-) -> Result<(), String> {
+) -> Result<SaveReceipt, String> {
     // Keep IPC saves ordered while readers and native publishers can use the
     // committed workspace during compression, archive creation and disk writes.
     let _order = hub.save_preparation.lock().await;
@@ -483,14 +511,25 @@ async fn save_workspace(
             log.phase("snapshot_save_wait", waiting);
         }
         let started = std::time::Instant::now();
-        let saved = host_snapshot::publish_save(&file, &host, &snapshot, prepared);
+        let generation = prepared.generation().map(str::to_owned);
+        let saved = host_snapshot::commit_save(&file, &host, &snapshot, prepared);
         if saved.is_err() || started.elapsed() >= std::time::Duration::from_secs(1) {
             log.outcome("snapshot_save_persist", started, saved.is_ok());
         }
         saved?;
-        let events = host.execution_reconcile_completed(&snapshot)?;
-        if !events.is_empty() { host_execution::publish(&app, events); }
-        Ok(())
+        let projections = host_team::role_policy::publish(&host, &snapshot)
+            .and_then(|_| host.execution_reconcile_completed(&snapshot));
+        let post_commit_error = match projections {
+            Ok(events) => {
+                if !events.is_empty() { host_execution::publish(&app, events); }
+                None
+            }
+            Err(error) => {
+                log.outcome("snapshot_save_projection", started, false);
+                Some(error)
+            }
+        };
+        Ok(SaveReceipt { generation, post_commit_error })
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -840,6 +879,7 @@ async fn run_agent(
         let events = task_inbox::relocation::reconcile(&hub.host, &hub.file, &session)?;
         let resumed = request.resume_id.is_some();
         task_inbox::automation::guard_request(&hub.host, &mut request)?;
+        task_inbox::admission::reserve(&hub.host, &request)?;
         if resumed && request.resume_id.is_none() {
             host_preparation::preserve_relocated_context(&hub.file, &hub.host, &mut request)?;
         }
@@ -970,25 +1010,40 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
     {
         request.instructions.push_str("\n当前工作区曾经过检查点恢复，本次使用新的原生上下文。历史对话中关于文件内容、执行结果及变更的假设可能已失效；请先检查当前实际文件与 Git 状态，再继续任务，不要将历史描述当作当前文件事实。\n");
     }
-    // Recall is bounded and local; failures must not prevent an unrelated Agent task.
+    // Admission and recall must see the same durable turn. Only the snapshot
+    // read (including recovery) needs the save lock. Memory stays best effort.
     {
+        let file = state.file.clone();
+        let host = state.host.clone();
+        let save = state.save_lock.clone().lock_owned().await;
+        let (admitted, snapshot) = tauri::async_runtime::spawn_blocking(move || {
+            let snapshot = host_snapshot::load_compact(&file, &host)?;
+            drop(save);
+            task_inbox::concierge::runtime::prepare(&host, &snapshot, &mut request)?;
+            Ok::<_, String>((request, snapshot))
+        }).await.map_err(|e| e.to_string())??;
+        request = admitted;
         let started = std::time::Instant::now();
-        let _save = state.save_lock.lock().await;
         let file = state.file.clone();
         let host = state.host.clone();
         let memory_request = request.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
-            let snapshot = host_snapshot::load_compact(&file, &host)?;
             let mut next = memory_request;
+            let lumo_context = snapshot["sessions"].as_array().into_iter().flatten()
+                .any(|s|s["id"]==next.session_id && task_inbox::concierge::is_lumo_turn(s))
+                .then(||task_inbox::concierge::task_page(&host,&next.session_id,0,20)).transpose()?.filter(|v|v["total"].as_u64().unwrap_or(0)>0);
             host_queue_runtime::refresh_title_request(&mut next, &snapshot);
-            let memory = memory::prepare_with_host(file.parent().ok_or("应用目录不存在")?, &host, &mut next, &snapshot);
-            Ok::<_, String>((next.request_title, memory.map(|()| next)))
+            let memory = memory::prepare_with_host(file.parent().ok_or("应用目录不存在")?, &host, &mut next, snapshot);
+            Ok::<_, String>((next.request_title, memory.map(|()| next), lumo_context))
         })
         .await;
-        app.state::<diagnostics::Diagnostics>().outcome("memory_prepare", started, matches!(&result, Ok(Ok((_, Ok(_))))));
-        if let Ok(Ok((title, prepared))) = result {
+        app.state::<diagnostics::Diagnostics>().outcome("memory_prepare", started, matches!(&result, Ok(Ok((_, Ok(_), _)))));
+        if let Ok(Ok((title, prepared, lumo_context))) = result {
             request = prepared.unwrap_or(request);
             request.request_title = title;
+            if let Some(tasks) = lumo_context {
+                request.prompt.push_str(&format!("\n\n[Lumo 已派发任务，宿主状态参考] {tasks}\n使用 concierge 模块 lumo_task 读取具体结果或翻页；已有任务不要重复派发。"));
+            }
         }
     }
     let mut checkpoint_request = request.clone();
@@ -1232,6 +1287,10 @@ async fn steer_agent(
 }
 #[tauri::command]
 async fn stop_agent(state: State<'_, Hub>, run_id: String) -> Result<(), String> {
+    let children = task_inbox::concierge::runtime::stop_parent(&state.host, &run_id)?;
+    for child in children {
+        if let Some(p) = state.runs.lock().await.get(&child) { let _ = p.cancel.send(true); }
+    }
     if let Some(p) = state.runs.lock().await.get(&run_id) {
         let _ = p.cancel.send(true);
     }
@@ -1347,14 +1406,33 @@ fn resource_root(state: &Hub) -> Result<String, String> {
 fn library_directory(state: State<Hub>) -> Result<String, String> {
     resource_root(&state)
 }
+// Resource operations only need the registered project roots. Missing or
+// unreadable indexes still go through the normal host recovery path.
+fn resource_workspaces(
+    file: &std::path::Path,
+    host: &host_store::HostStore,
+) -> Result<Value, String> {
+    let mut catalog = plugin_authorization::read(file)
+        .or_else(|_| host_snapshot::load_compact(file, host))?;
+    Ok(catalog.get_mut("workspaces").map(Value::take).unwrap_or_default())
+}
 #[tauri::command]
 async fn remove_resource(state: State<'_, Hub>, cwd: String, path: String) -> Result<String, String> {
-    let file=state.file.clone();let host=state.host.clone();
-    let snapshot=tauri::async_runtime::spawn_blocking(move || host_snapshot::load(&file,&host)).await.map_err(|e|e.to_string())??;
+    let file = state.file.clone();
+    let host = state.host.clone();
     let global = resource_root(&state)?;
-    let allowed = cwd == global || snapshot["workspaces"].as_array().is_some_and(|items| items.iter().any(|w|w["path"].as_str()==Some(cwd.as_str())));
-    if !allowed { return Err("资源不属于已选择的项目或 Lumo 全局空间".into()); }
-    tauri::async_runtime::spawn_blocking(move || resource_removal::remove(&cwd,&path)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let workspaces = resource_workspaces(&file, &host)?;
+        let allowed = cwd == global || workspaces.as_array().is_some_and(|items| {
+            items.iter().any(|w| w["path"].as_str() == Some(cwd.as_str()))
+        });
+        if !allowed {
+            return Err("资源不属于已选择的项目或 Lumo 全局空间".into());
+        }
+        resource_removal::remove(&cwd, &path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 fn preview_agent_import(
@@ -1390,8 +1468,7 @@ fn resource_destination_root(
     let Some(cwd) = cwd else {
         return Ok(library.into());
     };
-    let snapshot = host_snapshot::load(file, host)?;
-    resource_files::destination(library, kind, cwd, &snapshot["workspaces"])
+    resource_files::destination(library, kind, cwd, &resource_workspaces(file, host)?)
 }
 #[tauri::command]
 async fn create_resource(
@@ -1487,19 +1564,26 @@ async fn knowledge_embedding_status(state: State<'_, Hub>) -> Result<Value, Stri
 }
 #[tauri::command]
 async fn prepare_knowledge_embeddings(
-    app: AppHandle,
     state: State<'_, Hub>,
     paths: Vec<String>,
 ) -> Result<Value, String> {
     let root = state.file.parent().ok_or("应用目录不存在")?.to_path_buf();
     embeddings::download(&root).await?;
     let library = resource_root(&state)?;
-    let data = load_state(app.clone(), state.clone()).await?;
+    let file = state.file.clone();
+    let host = state.host.clone();
+    let save = state.save_lock.clone().lock_owned().await;
+    let workspaces = tauri::async_runtime::spawn_blocking(move || {
+        let _save = save;
+        resource_workspaces(&file, &host)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     for path in paths.iter().take(100) {
         let cwd = if path.starts_with(&(library.clone() + "/")) {
             library.clone()
         } else {
-            data["workspaces"]
+            workspaces
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -1925,9 +2009,19 @@ async fn git_file_original(view: tauri::Webview, cwd: String, path: String, work
     file_preview::original(cwd, path).await
 }
 #[tauri::command]
-async fn list_session_artifacts(cwd: String, session_id: String, run_id: Option<String>, paths: Vec<String>) -> Result<Vec<Value>, String> {
+async fn list_session_artifacts(state: State<'_, Hub>, cwd: String, session_id: String, run_id: Option<String>, paths: Vec<String>) -> Result<Vec<Value>, String> {
+    let file = state.file.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        data_paths::list_artifacts(&cwd, &session_id, run_id.as_deref(), &paths)
+        let mut files = data_paths::list_artifacts(&cwd, &session_id, run_id.as_deref(), &paths)?;
+        for home in data_paths::project_content_roots(&file, &session_id)? {
+            if home != std::path::Path::new(&cwd) {
+                for mut entry in data_paths::list_artifacts(&home.to_string_lossy(), &session_id, run_id.as_deref(), &paths)? {
+                    if let Some(path) = entry["path"].as_str() { entry["path"] = json!(home.join(path)); }
+                    if !files.iter().any(|file|file["path"] == entry["path"]) { files.push(entry); }
+                }
+            }
+        }
+        Ok(files)
     }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
@@ -2668,6 +2762,25 @@ pub fn run() {
             });
             app.state::<diagnostics::Diagnostics>().phase("startup_native_setup", setup_started);
             app.state::<diagnostics::Diagnostics>().phase("startup_native_launch", launch_started);
+            transcript_payload::start_maintenance(destination.clone());
+            let history_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                // Short sessions should also get a pass. Stagger with startup
+                // and the first checkpoint sweep, outside the host writer.
+                tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+                loop {
+                    let file = history_app.state::<Hub>().file.clone();
+                    let started=std::time::Instant::now();
+                    let result = tauri::async_runtime::spawn_blocking(move || {
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                        workspace_history::maintain(&file, now.as_secs())
+                    }).await;
+                    if !matches!(result,Ok(Ok(()))) {
+                        history_app.state::<diagnostics::Diagnostics>().outcome("history_maintenance",started,false);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                }
+            });
             let maintenance_root = destination.clone();
             let maintenance_installations = app.state::<Hub>().installations.clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -2782,6 +2895,10 @@ pub fn run() {
             client_updates::client_update_download,
             client_updates::client_update_install,
             client_updates::client_update_discard,
+            storage_inventory::storage_inventory,
+            storage_inventory::clear_storage_web_cache,
+            storage_maintenance::compact_storage_database,
+            storage_cleanup::clear_storage_directory,
             storage_maintenance::maintain_storage,
             diagnostics::client_log,
             diagnostics::collect_client_logs,
@@ -2877,6 +2994,7 @@ pub fn run() {
             host_execution::host_execution_guide,
             host_queue::host_queue_list,
             task_inbox::task_inbox_list,
+            task_inbox::concierge::lumo_work_list,
             task_inbox::automation::task_automation_settings,
             task_inbox::automation::task_automation_save,
             task_inbox::task_inbox_get,
@@ -2895,6 +3013,7 @@ pub fn run() {
             task_inbox::summary::task_inbox_summary_list,
             task_inbox::summary::task_inbox_summary_dismiss,
             schedule_tools::schedule_tool_reply,
+            tool_gateway::plugin_tool_gateway,
             host_queue::host_queue_enqueue,
             host_queue::host_queue_schedule,
             host_queue_runtime::host_queue_control,
@@ -2940,6 +3059,7 @@ pub fn run() {
             browse_remote_projects,
             select_remote_project,
             workspace_target,
+            projects::prepare_project,
             desktop_device_info,
             git_file_original,
             write_workspace_file,

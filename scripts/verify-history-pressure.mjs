@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile, mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { homedir, tmpdir } from "node:os";
+import { historyShape } from "./fixtures/history-shape.mjs";
+import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { build } from "vite";
 import { chromium, webkit } from "playwright";
@@ -17,19 +18,12 @@ const temporary = process.env.LUMO_SCROLL_BUILD_DIR
   ? resolve(process.env.LUMO_SCROLL_BUILD_DIR)
   : await mkdtemp(join(tmpdir(), "lumo-history-pressure-"));
 await mkdir(temporary, { recursive: true });
-const snapshot = JSON.parse(await readFile(join(homedir(), ".lumo/workspace.json"), "utf8"));
-// Keep only the local workload's lengths and types. Test prose and tool output
-// are generated; no conversation content leaves the user's snapshot.
-const session = snapshot.sessions.find((s) => s.id === "4d2f772a-b45f-447a-8706-47279813cf48");
-assert(session, "the reported local conversation must exist");
-let shape = session.messages.map((message) => ({
-  role: message.role,
-  blocks: message.blocks.map((block) => ({ type: block.type, length: block.text.length })),
-}));
+let shape;
 try {
   shape = JSON.parse(await readFile(join(output, "workload.json"), "utf8"));
 } catch (error) {
   if (error.code !== "ENOENT") throw error;
+  shape = historyShape();
   await writeFile(join(output, "workload.json"), JSON.stringify(shape, null, 2));
 }
 const workloadDigest = createHash("sha256").update(JSON.stringify(shape)).digest("hex");

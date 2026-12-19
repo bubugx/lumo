@@ -2,11 +2,8 @@ import { beforeEach, expect, test } from "vitest";
 import { mergeHistory } from "../../../packages/protocol/message-history";
 import { outgoingByAnchor } from "../../../apps/mobile/outgoing-message";
 import { teamTargets } from "../src/lib/team-targets";
-import { recordTeamFrames } from "../src/lib/team-events";
-import { replayTeam } from "../../../plugins/office/src/model";
 import { useToolDock } from "../src/lib/tool-dock";
 import type { Snapshot } from "../../../packages/protocol/remote-types";
-import type { TeamRun } from "../src/lib/types";
 const snapshot = (ids: number[]): Snapshot => ({
   updated: 1,
   agents: [],
@@ -105,59 +102,4 @@ test("explicit member identities and pasted Chinese mentions bypass coordinator 
   expect(teamTargets(roles, [], "@产品战略负责人 请汇总")).toEqual(["a"]);
   expect(teamTargets(roles, [], "请转交 @产品探索顾问：分析")).toEqual(["b"]);
   expect(teamTargets(roles, [], "普通消息")).toEqual([]);
-});
-test("replay follows recorded assignment and simultaneous activations, without projecting future results", () => {
-  const base: TeamRun = {
-    id: "r",
-    userMessageId: "u",
-    coordinatorId: "a",
-    status: "active",
-    revision: 1,
-    tasks: [
-      {
-        id: "t1",
-        roleId: "a",
-        title: "分析",
-        phase: "work",
-        instruction: "",
-        access: "read",
-        paths: [],
-        dependsOn: [],
-        status: "pending",
-      },
-      {
-        id: "t2",
-        roleId: "b",
-        title: "验证",
-        phase: "review",
-        instruction: "",
-        access: "read",
-        paths: [],
-        dependsOn: [],
-        status: "pending",
-      },
-    ],
-  };
-  const frames = recordTeamFrames(undefined, base, 100);
-  const active = {
-    ...base,
-    revision: 2,
-    timeline: frames,
-    tasks: base.tasks.map((t) => ({ ...t, status: "running" as const })),
-  };
-  const running = recordTeamFrames(base, active, 200); // Use the actual prior saved frames below.
-  const events = [...frames, ...running];
-  expect(replayTeam(active, events, 1).tasks.every((t) => t.status === "pending")).toBe(true);
-  expect(
-    replayTeam(active, events, events.length - 1).tasks.filter((t) => t.status === "running"),
-  ).toHaveLength(2);
-  const completed = {
-    ...active,
-    revision: 3,
-    tasks: active.tasks.map((t) => ({ ...t, status: "completed" as const })),
-  };
-  const final = recordTeamFrames({ ...active, timeline: events }, completed, 300);
-  expect(
-    replayTeam(completed, final, final.length - 1).tasks.every((t) => t.status === "completed"),
-  ).toBe(true);
 });

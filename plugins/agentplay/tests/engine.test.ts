@@ -670,6 +670,7 @@ test(
     const published = new Promise((resolve) => {
       firstReady = resolve;
     });
+    const journal = JSON.stringify({ ...start, sessionId: "b", runId: "b" });
     const service = new AnalysisService(
       async (method, args) => {
         if (method === "execution.projects") return [];
@@ -685,12 +686,12 @@ test(
             ],
           };
         if (method === "execution.journals")
-          return [{ name: "b.jsonl", sessionId: "b", size: 20, modified: 1 }];
+          return [{ name: "b.jsonl", sessionId: "b", size: journal.length, modified: 1 }];
         if (method === "execution.journal.read") {
           await blocked;
           return {
-            bytes: btoa(JSON.stringify({ ...start, sessionId: "b", runId: "b" })),
-            nextOffset: 20,
+            bytes: btoa(journal),
+            nextOffset: journal.length,
           };
         }
         return null;
@@ -798,3 +799,239 @@ test(
     assert.equal(checks, 0);
   },
 );
+
+test("historical scan releases missing journals and gives every same-name project a stable label", async () => {
+  const paths = ["/one/sample", "/two/sample"];
+  const data = JSON.stringify({ ...start, sessionId: "a" });
+  let present = true;
+  let reads = 0;
+  const service = new AnalysisService(async (method) => {
+    if (method === "execution.projects") return paths.map((path) => ({ path, name: "sample" }));
+    if (method === "execution.catalog") return { sessions: [{ id: "a", records: [start] }] };
+    if (method === "execution.journals")
+      return present ? [{ name: "a.jsonl", sessionId: "a", size: data.length, modified: 1 }] : [];
+    if (method === "execution.journal.read") {
+      reads++;
+      return { bytes: btoa(data), nextOffset: data.length };
+    }
+    return null;
+  });
+  await service.init();
+  await service.scan();
+  const first = new Map(service.projects.map((p) => [p.path, p.name]));
+  paths.reverse();
+  await service.scan(true);
+  assert.deepEqual(new Map(service.projects.map((p) => [p.path, p.name])), first);
+  assert.equal(reads, 1);
+  present = false;
+  await service.scan(true);
+  assert.equal(service.cache.size, 0);
+  present = true;
+  await service.scan(true);
+  assert.equal(reads, 2);
+});
+
+test("a partial or changed history read is never saved as complete", async () => {
+  const empty = new AnalysisService(async () => assert.fail("an empty file needs no pages"));
+  assert.deepEqual(await empty.read("execution.history.read", {}, { size: 0 }), []);
+  const meta = { size: 4, modified: 3 };
+  for (const page of [
+    { bytes: "", nextOffset: 0 },
+    { bytes: btoa("{}"), nextOffset: 4 },
+    { bytes: btoa("null"), nextOffset: 4, modified: 4 },
+  ]) {
+    const service = new AnalysisService(async () => page);
+    await assert.rejects(service.read("execution.history.read", { path: "history" }, meta));
+    assert.equal(service.cache.size, 0);
+  }
+});
+
+test("progress exposes ordered snapshots without changing the last view or duplicating replacements", () => {
+  const service = new AnalysisService(async () => null);
+  const map = (id, at) => ({ session: { id, startedAt: new Date(at).toISOString() } });
+  const a = map("a", 1),
+    b = map("b", 2),
+    replacement = map("a", 2);
+  service.publishMap(a);
+  const first = service.maps;
+  service.publishMap(b);
+  service.publishMap(replacement);
+  assert.deepEqual(first, [a]);
+  assert.deepEqual(service.maps, [b, replacement]);
+  const second = service.maps;
+  service.publishMap(b);
+  assert.equal(service.maps, second);
+  assert.equal(service.revision, 3);
+});
+
+test("journal pages split inside UTF-8 recover after a concurrent save without caching partial rows", async () => {
+  const bytes = Buffer.from(
+    [start, record("tool", 1100, { id: "t", tool: "Read", path: "项目.js" })]
+      .map((r) => JSON.stringify(r))
+      .join("\n"),
+  );
+  const split = bytes.indexOf("项") + 1;
+  let changed = true;
+  const offsets: number[] = [];
+  const service = new AnalysisService(async (method, args) => {
+    if (method === "execution.projects") return [];
+    if (method === "execution.catalog") return { sessions: [{ id: "s", records: [start] }] };
+    if (method === "execution.journals")
+      return [{ name: "s.jsonl", sessionId: "s", size: bytes.length, modified: 1 }];
+    if (method === "execution.journal.read") {
+      const { offset } = args;
+      offsets.push(offset);
+      const nextOffset = offset ? bytes.length : split;
+      return {
+        bytes: bytes.subarray(offset, nextOffset).toString("base64"),
+        offset,
+        nextOffset,
+        size: bytes.length,
+        modified: changed && offset ? 2 : 1,
+      };
+    }
+    return null;
+  });
+  await service.init();
+  await service.scan();
+  assert.match(service.config.error, /重新扫描/);
+  assert.equal(service.cache.size, 0);
+  assert.equal(service.maps[0].files.length, 0);
+  changed = false;
+  await service.scan(true);
+  await service.scan(true);
+  assert.equal(service.config.error, "");
+  assert.equal((await service.request("/api/map-doc?id=lumo:s")).files[0].path, "项目.js");
+  assert.deepEqual(offsets, [0, split, 0, split]);
+});
+
+test("failed settings saves keep the previous privacy policy and snapshot", async () => {
+  const service = new AnalysisService(async (method) => {
+    if (method === "execution.projects" || method === "execution.journals") return [];
+    if (method === "execution.catalog")
+      return { sessions: [{ id: "s", title: "title", records: [start] }] };
+    if (method === "storage.set") throw Error("disk full");
+    return null;
+  });
+  await service.init();
+  await service.scan();
+  await assert.rejects(service.request("/api/lumo/config", "POST", { titles: false }), /disk full/);
+  assert.equal((await service.request("/api/lumo/config")).titles, true);
+  assert.equal(service.maps[0].session.title, "title");
+});
+
+test("a lost write reply or journal commit can be recovered and undone", async () => {
+  for (const fail of ["execution.project.write", "storage.set"]) {
+    const h = memoryHost();
+    const store = new FixStore(async (method, args) => {
+      if (method === fail && args.value?.entries[0]?.state === "applied")
+        throw Error("commit failed");
+      const result = await h.invoke(method, args);
+      if (method === fail && method === "execution.project.write") throw Error("reply lost");
+      return result;
+    });
+    await assert.rejects(
+      store.apply(
+        "/work/project",
+        { id: "a", repo: "project" },
+        { kind: "claude_md", file: "AGENTS.md", lines: ["check"] },
+      ),
+      /commit failed|reply lost/,
+    );
+    const recovered = new FixStore(h.invoke);
+    const [entry] = (await recovered.load()).entries;
+    assert.equal(entry.state, "applied");
+    await recovered.undo(entry.id);
+    assert.equal(h.files.get("AGENTS.md"), "");
+  }
+});
+
+function tuningFixture() {
+  const h = memoryHost();
+  let granted = false;
+  const service = new AnalysisService(async (method, args) => {
+    if (method === "execution.projects")
+      return [
+        { path: "/work/project", name: "project" },
+        { path: "/work/other", name: "other" },
+      ];
+    if (method === "execution.journals") return [];
+    if (method === "execution.catalog")
+      return {
+        sessions: Array.from({ length: 5 }, (_, i) => ({
+          id: String(i),
+          records: [
+            start,
+            record("tool", 1100, { id: "a", tool: "exec_command", verb: "npm test" }),
+            record("tool", 1200, { id: "b", tool: "Edit", path: "a.js" }),
+            record("done", 1300),
+          ],
+        })),
+      };
+    if (method === "execution.project.grant") granted = true;
+    if (method === "execution.project.revoke") granted = false;
+    if (
+      ["execution.project.status", "execution.project.grant", "execution.project.revoke"].includes(
+        method,
+      )
+    )
+      return { granted: granted && args.root === "/work/project" };
+    if (method === "execution.project.write") assert.ok(granted);
+    return h.invoke(method, args);
+  });
+  return { service, ...h };
+}
+
+test("a second project without verification evidence adds no hooks to the first project", async () => {
+  const { service } = tuningFixture();
+  await service.init();
+  const { fixes } = await service.request("/api/health");
+  assert.equal(fixes.length, 1);
+  assert.equal(fixes[0].repo, "project");
+  assert.deepEqual(
+    fixes[0].actions.map((a) => a.kind),
+    ["claude_md", "stop_hook"],
+  );
+  assert.equal(fixes[0].actions[0].file, "AGENTS.md");
+});
+
+test("autotune honors current grants and file scope, and skips revoked projects", async () => {
+  for (const shared of [false, true]) {
+    const { service, files } = tuningFixture();
+    await service.init();
+    const tune = (action, value = false) =>
+      service.request("/api/autotune", "POST", { repo: "project", action, value });
+    const grant = (action) => service.request("/api/repos", "POST", { repo: "project", action });
+    await assert.rejects(tune("enable"), /授权/);
+    await grant("grant");
+    assert.equal((await tune("enable")).repos[0].enabled, true);
+    assert.equal((await tune("shared", shared)).repos[0].claudeMd, shared ? "auto" : "ask");
+    await grant("revoke");
+    await assert.rejects(tune("shared"), /授权/);
+    await tune("run");
+    assert.equal(files.size, 0);
+    await grant("grant");
+    await tune("run");
+    assert.deepEqual([...files.keys()], [shared ? "CLAUDE.md" : "CLAUDE.local.md"]);
+    assert.equal((await tune("disable")).repos[0].enabled, false);
+  }
+});
+
+test("undo after a lost reply reconciles the exact restored bytes, including later edits", async () => {
+  const h = memoryHost();
+  const store = new FixStore(h.invoke);
+  const { entry } = await store.apply(
+    "/work/project",
+    { id: "f", repo: "project" },
+    { kind: "claude_md", file: "AGENTS.md", lines: ["check"] },
+  );
+  h.files.set("AGENTS.md", h.files.get("AGENTS.md") + "added\n");
+  const failing = new FixStore(async (method, args) => {
+    const result = await h.invoke(method, args);
+    if (method === "execution.project.write") throw Error("reply lost");
+    return result;
+  });
+  await assert.rejects(failing.undo(entry), /reply lost/);
+  assert.equal(h.files.get("AGENTS.md").trim(), "added");
+  assert.equal((await store.load()).entries[0].state, "undone");
+});

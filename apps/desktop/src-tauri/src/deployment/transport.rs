@@ -72,7 +72,7 @@ pub fn connect(root: &Path, p: &str, server: &Value) -> Result<Session, String> 
         "agent" => s.userauth_agent(user),
         "key" => {
             let folder = crate::data_paths::scratch(&uuid::Uuid::new_v4().to_string())?;
-            let key = folder.join("identity");
+            let key = folder.path().join("identity");
             let mut options = std::fs::OpenOptions::new();
             options.write(true).create_new(true);
             #[cfg(unix)]
@@ -90,7 +90,7 @@ pub fn connect(root: &Path, p: &str, server: &Value) -> Result<Session, String> 
                     .map_err(|_| "SSH 私钥认证失败".to_string())
             })();
             let _ = std::fs::remove_file(key);
-            let _ = std::fs::remove_dir(folder);
+            let _ = std::fs::remove_dir(folder.path());
             result?;
             return if s.authenticated() {
                 Ok(s)

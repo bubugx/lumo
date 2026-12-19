@@ -1,6 +1,99 @@
 const controlTags = ["lumo-team", "lumo-goal", "lumo-title", "lumo-task"];
 const openingTags = controlTags.map((name) => `<${name}>`);
 
+type FailureMessage = {
+  role: string;
+  name?: string;
+  status?: string;
+  sendError?: string;
+  text?: string;
+  blocks?: readonly { type: string; text: string; status?: string }[];
+  attachments?: readonly unknown[];
+  fileChanges?: readonly unknown[];
+  artifacts?: readonly unknown[];
+};
+
+/** The executor has exited while accepted output and its terminal record drain. */
+export function stoppedPendingRecord(message?: {
+  status?: string;
+  agentHealth?: { state: string };
+}) {
+  return (
+    !!message &&
+    ["thinking", "approval"].includes(message.status || "") &&
+    message.agentHealth?.state === "stopped_pending_record"
+  );
+}
+
+/** The host's diagnostic is separate from any partial Agent response. */
+export function messageFailureText(
+  message: Pick<FailureMessage, "status" | "sendError" | "blocks">,
+) {
+  if (message.status !== "error") return undefined;
+  return (
+    message.sendError?.trim() ||
+    message.blocks
+      ?.filter((block) => block.type === "text" && block.status === "error")
+      .at(-1)
+      ?.text.trim() ||
+    undefined
+  );
+}
+
+/** Older hosts recorded a launch failure on both the Agent and a Lumo row.
+ * Keep one diagnostic within a user turn without changing stored history. */
+export function visibleConversationMessages<T extends FailureMessage>(messages: T[]): T[] {
+  const failures = new Map<string, { message: T; text: string }>();
+  let visible: T[] | undefined;
+  const diagnostic = (text: string) => text.trim().replace(/^(?:Error:\s*)+/, "");
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (message.role === "user") failures.clear();
+    // Normal streaming output can be large. Only inspect text on rows that
+    // could participate in the legacy failure pair.
+    if (
+      !(message.role === "assistant" && message.status === "error") &&
+      !(message.role === "system" && message.name === "Lumo")
+    ) {
+      visible?.push(message);
+      continue;
+    }
+    const textBlocks = message.blocks?.filter((block) => block.type === "text") || [];
+    const text = message.blocks?.length
+      ? textBlocks.map((block) => block.text).join("\n")
+      : message.text || "";
+    const duplicate =
+      message.role === "system" &&
+      message.name === "Lumo" &&
+      !message.blocks?.some((block) => block.type !== "text") &&
+      !message.attachments?.length &&
+      !message.fileChanges?.length &&
+      !message.artifacts?.length &&
+      !!diagnostic(text) &&
+      failures.has(diagnostic(text));
+    if (duplicate) {
+      visible ??= messages.slice(0, index);
+      const source = failures.get(diagnostic(text))!;
+      if (!messageFailureText(source.message)) {
+        const position = visible.indexOf(source.message);
+        // Legacy launch failures had only a body block. Once the duplicate
+        // identifies that diagnostic, present it in the same error notice as
+        // current hosts while preserving the original history object.
+        if (position >= 0) visible[position] = { ...source.message, sendError: source.text.trim() };
+      }
+    } else visible?.push(message);
+    if (message.role === "assistant" && message.status === "error") {
+      for (const failure of [
+        message.sendError || "",
+        ...textBlocks.map((block) => block.text),
+        text,
+      ])
+        if (diagnostic(failure)) failures.set(diagnostic(failure), { message, text: failure });
+    }
+  }
+  return visible || messages;
+}
+
 /** Inline references in prose. Callers keep links, code and assistant output literal. */
 export function splitMessageMentions(text: string, labels: readonly string[] = []) {
   const names = [...new Set(labels.filter(Boolean))].sort((a, b) => b.length - a.length);

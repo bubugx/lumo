@@ -73,6 +73,10 @@ export function CliManager({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("load");
   const [taskId, setTaskId] = useState("");
+  const [taskAgent, setTaskAgent] = useState("");
+  const [taskDone, setTaskDone] = useState(false);
+  const [taskOperation, setTaskOperation] = useState<"install" | "update">("install");
+  const running = busy === "execute" || busy === "resume";
   const mounted = useRef(true);
   const request = useRef(0);
   const working = useRef(false);
@@ -84,6 +88,7 @@ export function CliManager({ onClose }: { onClose: () => void }) {
       setInstalled(inventory.installations);
       setDiscovered(inventory.discovered);
     }
+    return inventory;
   };
   useEffect(() => {
     mounted.current = true;
@@ -92,7 +97,7 @@ export function CliManager({ onClose }: { onClose: () => void }) {
         const [value, inventory, tasks] = await Promise.all([
           call<Catalog>("cli_install_catalog"),
           call<Inventory>("cli_install_inventory", { agents: useHub.getState().agents }),
-          call<Array<{ id: string; target: { kind: string }; phase: string }>>(
+          call<Array<{ id: string; target: { kind: string; id: string }; phase: string }>>(
             "installation_tasks",
           ),
         ]);
@@ -105,11 +110,29 @@ export function CliManager({ onClose }: { onClose: () => void }) {
             t.target.kind === "cli" &&
             !["succeeded", "failed", "cancelled", "interrupted"].includes(t.phase),
         );
-        if (active) setTaskId(active.id);
+        if (active) {
+          setTaskId(active.id);
+          setTaskAgent(active.target.id);
+          setSelected(active.target.id);
+          setView(
+            inventory.installations.some((item) => item.agentId === active.target.id) ||
+              inventory.discovered.some((item) => item.agentId === active.target.id)
+              ? "installed"
+              : "available",
+          );
+          setMethod(
+            value.catalog.agents
+              .find((item) => item.id === active.target.id)
+              ?.methods.find((item) => supports(item, value.system, value.architecture))?.id || "",
+          );
+          working.current = true;
+          setBusy("resume");
+        } else setBusy("");
       } catch (e) {
-        if (mounted.current) setError(errorText(e));
-      } finally {
-        if (mounted.current) setBusy("");
+        if (mounted.current) {
+          setError(errorText(e));
+          setBusy("");
+        }
       }
     })();
     return () => {
@@ -130,14 +153,16 @@ export function CliManager({ onClose }: { onClose: () => void }) {
   const shown =
     catalog?.catalog.agents.filter(
       (a) =>
-        (view === "available"
-          ? !hostSelected || !present.has(a.id)
-          : hostSelected && present.has(a.id)) &&
+        ((a.id === selected && a.id === taskAgent) ||
+          (view === "available"
+            ? !hostSelected || !present.has(a.id)
+            : hostSelected && present.has(a.id))) &&
         a.name.toLowerCase().includes(query.trim().toLowerCase()),
     ) || [];
   useEffect(() => {
     if (
       selected &&
+      selected !== taskAgent &&
       hostSelected &&
       (view === "available" ? present.has(selected) : !present.has(selected))
     ) {
@@ -145,12 +170,15 @@ export function CliManager({ onClose }: { onClose: () => void }) {
       setSelected("");
       setPlan(undefined);
     }
-  }, [selected, hostSelected, view, installed, discovered]);
+  }, [selected, taskAgent, hostSelected, view, installed, discovered]);
   const methods = agent?.methods.filter((m) => supports(m, system, architecture)) || [];
   const invalidate = () => {
     request.current++;
     setPlan(undefined);
     setError("");
+    setTaskId("");
+    setTaskAgent("");
+    setTaskDone(false);
     if (!working.current) setBusy("");
   };
   const choose = (id: string) => {
@@ -189,7 +217,10 @@ export function CliManager({ onClose }: { onClose: () => void }) {
     working.current = true;
     const id = uid();
     setTaskId(id);
+    setTaskAgent(plan.agentId);
+    setTaskDone(false);
     setBusy("execute");
+    setTaskOperation(plan.action === "update" ? "update" : "install");
     setError("");
     try {
       const result = await call<{ phase: string; detail: string }>("cli_install_execute", {
@@ -199,11 +230,12 @@ export function CliManager({ onClose }: { onClose: () => void }) {
         action: plan.action,
         expectedDigest: plan.digest,
       });
+      if (result.phase === "cancelled") return;
       if (result.phase !== "succeeded") throw new Error(result.detail);
       if (mounted.current) {
         setPlan(undefined);
         await refresh();
-        if (plan.action === "install") setSelected("");
+        setView(plan.action === "remove" ? "available" : "installed");
       }
       void useHub.getState().detect();
     } catch (e) {
@@ -231,13 +263,10 @@ export function CliManager({ onClose }: { onClose: () => void }) {
     >
       <Dialog.Portal>
         <Dialog.Overlay className="modal-shade" />
-        <Dialog.Content className="modal cli-manager">
+        <Dialog.Content className="modal cli-manager" aria-describedby={undefined}>
           <header>
             <div>
               <Dialog.Title>Agent 安装管理</Dialog.Title>
-              <Dialog.Description>
-                选择官方安装方式，检查依赖后安装。账号配置独立保留。
-              </Dialog.Description>
             </div>
             <Dialog.Close className="icon-button" aria-label="关闭安装管理">
               <X size={18} />
@@ -271,7 +300,7 @@ export function CliManager({ onClose }: { onClose: () => void }) {
                     key={value}
                     className={view === value ? "active" : ""}
                     aria-pressed={view === value}
-                    disabled={busy === "execute" || (value === "installed" && !hostSelected)}
+                    disabled={running || (value === "installed" && !hostSelected)}
                     onClick={() => {
                       invalidate();
                       setView(value);
@@ -301,7 +330,7 @@ export function CliManager({ onClose }: { onClose: () => void }) {
                         key={a.id}
                         className={selected === a.id ? "active" : ""}
                         aria-pressed={selected === a.id}
-                        disabled={busy === "execute"}
+                        disabled={running}
                         onClick={() => choose(a.id)}
                       >
                         <span>{a.name}</span>
@@ -410,72 +439,108 @@ export function CliManager({ onClose }: { onClose: () => void }) {
                                   : "此版本由官方安装器或系统包管理器维护，卸载请按官方文档操作。"}
                             </p>
                           )}
-                          {plan && (
+                          {(plan || (taskId && taskAgent === selected)) && (
                             <div
                               className="cli-install-review"
                               role="region"
                               aria-label="CLI 安装确认"
                             >
                               <strong>
-                                {actions[plan.action]} {agent.name}
+                                {plan ? actions[plan.action] : "安装"} {agent.name}
                               </strong>
-                              <p>{plan.notice}</p>
-                              {Object.entries(plan.packages).map(([name, version]) => (
-                                <div className="cli-plan-package" key={name}>
-                                  <span>{name === "sourceRevision" ? "源码提交" : name}</span>
-                                  <code>{version}</code>
-                                </div>
-                              ))}
-                              {!!Object.keys(plan.dependencies).length && (
-                                <details>
-                                  <summary>已检查的运行依赖</summary>
-                                  {Object.entries(plan.dependencies).map(([name, path]) => (
-                                    <p key={name} title={path}>
-                                      {name}
-                                      <code>{path}</code>
-                                    </p>
+                              {plan && (
+                                <>
+                                  {Object.entries(plan.packages).map(([name, version]) => (
+                                    <div className="cli-plan-package" key={name}>
+                                      <span>{name === "sourceRevision" ? "源码提交" : name}</span>
+                                      <code>{version}</code>
+                                    </div>
                                   ))}
-                                </details>
+                                  <details className="cli-plan-details">
+                                    <summary>安装详情</summary>
+                                    <p>{plan.notice}</p>
+                                    {!!Object.keys(plan.dependencies).length && (
+                                      <details>
+                                        <summary>已检查的运行依赖</summary>
+                                        {Object.entries(plan.dependencies).map(([name, path]) => (
+                                          <p key={name} title={path}>
+                                            {name}
+                                            <code>{path}</code>
+                                          </p>
+                                        ))}
+                                      </details>
+                                    )}
+                                    {plan.scriptHash && (
+                                      <details>
+                                        <summary>官方脚本校验</summary>
+                                        <code>{plan.scriptHash}</code>
+                                      </details>
+                                    )}
+                                  </details>
+                                  {!!plan.blockers.length && (
+                                    <ul className="cli-install-blockers">
+                                      {plan.blockers.map((blocker) => (
+                                        <li key={blocker}>{blocker}</li>
+                                      ))}
+                                    </ul>
+                                  )}
+                                  {(!taskId || taskDone) && (
+                                    <UiButton
+                                      className="primary"
+                                      disabled={!!busy || !!plan.blockers.length}
+                                      onClick={() => void execute()}
+                                    >
+                                      <Check size={14} />
+                                      确认{actions[plan.action]}
+                                    </UiButton>
+                                  )}
+                                </>
                               )}
-                              {plan.scriptHash && (
-                                <details>
-                                  <summary>官方脚本校验</summary>
-                                  <code>{plan.scriptHash}</code>
-                                </details>
+                              {taskId && taskAgent === selected && (
+                                <InstallationProgress
+                                  key={taskId}
+                                  taskId={taskId}
+                                  inline
+                                  operation={taskOperation}
+                                  onComplete={() => {
+                                    setTaskDone(true);
+                                    if (busy === "resume") {
+                                      working.current = false;
+                                      setBusy("");
+                                      void refresh()
+                                        .then((inventory) => {
+                                          if (mounted.current)
+                                            setView(
+                                              inventory.installations.some(
+                                                (item) => item.agentId === selected,
+                                              ) ||
+                                                inventory.discovered.some(
+                                                  (item) => item.agentId === selected,
+                                                )
+                                                ? "installed"
+                                                : "available",
+                                            );
+                                        })
+                                        .catch((e) => {
+                                          if (mounted.current) setError(errorText(e));
+                                        });
+                                      void useHub.getState().detect();
+                                    }
+                                  }}
+                                />
                               )}
-                              {!!plan.blockers.length && (
-                                <ul className="cli-install-blockers">
-                                  {plan.blockers.map((blocker) => (
-                                    <li key={blocker}>{blocker}</li>
-                                  ))}
-                                </ul>
-                              )}
-                              <UiButton
-                                loading={busy === "execute"}
-                                className="primary"
-                                disabled={!!busy || !!plan.blockers.length}
-                                onClick={() => void execute()}
-                              >
-                                <Check size={14} />
-                                确认{actions[plan.action]}
-                              </UiButton>
                             </div>
                           )}
                         </>
                       )}
                     </>
                   ) : (
-                    <Empty
-                      size="compact"
-                      title="选择一个 Agent"
-                      description={view === "installed" ? "管理已安装版本。" : "查看安装方式。"}
-                    />
+                    <Empty size="compact" title="选择一个 Agent" />
                   )}
                 </section>
               </div>
             </>
           )}
-          {taskId && <InstallationProgress taskId={taskId} />}
           {error && <MessageFeedback>{error}</MessageFeedback>}
           <footer>
             <RefreshButton
@@ -485,7 +550,6 @@ export function CliManager({ onClose }: { onClose: () => void }) {
             >
               刷新安装状态
             </RefreshButton>
-            <span>关闭窗口后安装继续，可再次打开查看进度。</span>
           </footer>
         </Dialog.Content>
       </Dialog.Portal>

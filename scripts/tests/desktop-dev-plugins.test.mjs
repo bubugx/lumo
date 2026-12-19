@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -73,6 +74,7 @@ test("desktop only rebuilds stale plugins and retries failed builds", async (t) 
     }),
   );
   const assets = (directory) => readFile(join(directory, "index.js"), "utf8");
+  const builds = t.mock.method(childProcess, "spawnSync");
   const log = t.mock.method(console, "log", () => {});
   const build = () => buildDevPlugins(root, process.env);
   const ready = (cached) =>
@@ -80,8 +82,10 @@ test("desktop only rebuilds stale plugins and retries failed builds", async (t) 
 
   assert.deepEqual(await build(), dirs);
   ready(0);
+  assert.ok(builds.mock.calls[0].arguments[1].includes("--workspace-concurrency=2"));
   await build();
   ready(2);
+  assert.equal(builds.mock.callCount(), 1);
 
   const firstSource = join(dirs[0], "source.js");
   await writeFile(firstSource, "changed");

@@ -15,6 +15,7 @@ import { connection, type MobileSession } from "./connection";
 import { MessageImage } from "./MessageImage";
 import { MessageChanges } from "./MessageChanges";
 import { conversationCache } from "./conversation-cache";
+import { messageFailureText, stoppedPendingRecord } from "@lumo/protocol/message-text";
 
 type MessageBlock = NonNullable<MobileSession["messages"][number]["blocks"]>[number];
 
@@ -24,6 +25,7 @@ function ProcessItem({
   messageId,
   assistant = false,
   messageStatus,
+  messageStopped = false,
   mentionNames,
 }: {
   block: MessageBlock;
@@ -31,6 +33,7 @@ function ProcessItem({
   messageId: string;
   assistant?: boolean;
   messageStatus?: string;
+  messageStopped?: boolean;
   mentionNames?: readonly string[];
 }) {
   const deviceId = connection.state.activeDeviceId || "";
@@ -160,7 +163,7 @@ function ProcessItem({
         onPress={() => void expand()}
         style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8 }}
       >
-        {activityRunning(block) ? (
+        {!messageStopped && activityRunning(block) ? (
           <ActivityIndicator size="small" color={colors.accent} accessibilityLabel="正在执行" />
         ) : (
           <Ionicons
@@ -180,7 +183,12 @@ function ProcessItem({
         <Ionicons name={open ? "chevron-down" : "chevron-forward"} size={16} color={colors.muted} />
       </Pressable>
       {block.image && (
-        <MessageImage sessionId={sessionId} messageId={messageId} reference={block.id} />
+        <MessageImage
+          sessionId={sessionId}
+          messageId={messageId}
+          reference={block.id}
+          version={block.contentVersion}
+        />
       )}
       {open && (
         <View accessibilityLabel="执行详情">
@@ -238,25 +246,31 @@ export function MessageContent({
   sessionId: string;
   fallback: string;
 }) {
-  const failed = message.status === "error";
-  const failure = failed ? message.sendError?.trim() : undefined;
+  const failure = messageFailureText(message);
+  const stopped = stoppedPendingRecord(message);
+  const processStopped =
+    stopped || ["completed", "error", "cancelled"].includes(message.status || "");
+  // A user's error status also marks an executed turn as retryable. Only a
+  // sendError represents a failed send; the Agent row owns execution failures.
+  const failed = message.status === "error" && (message.role !== "user" || !!failure);
   const mentionNames = message.role === "user" ? message.mentionNames || [] : undefined;
   // The host retains its failure in the transcript as well as sendError.
   // Render that diagnostic once, keeping any partial Agent reply in the body.
   const blocks = (message.blocks || []).filter(
-    (block) =>
-      !(
-        failed &&
-        block.type === "text" &&
-        (block.status === "error" || (failure && block.text.trim() === failure))
-      ),
+    (block) => !(failed && block.type === "text" && failure && block.text.trim() === failure),
   );
   return (
     <ArtifactScope message={message} sessionId={sessionId}>
       <View>
+        {stopped && (
+          <Text role="status" style={styles.smallMuted}>
+            已停止，等待保存记录
+            {message.agentHealth?.detail ? ` · ${message.agentHealth.detail}` : ""}
+          </Text>
+        )}
         {!message.blocks?.length &&
           message.text.trim() !== failure &&
-          (message.text.trim() || (!failed && message.role !== "user")) && (
+          (message.text.trim() || (!failed && !stopped && message.role !== "user")) && (
             <MarkdownMessage
               text={message.text || fallback}
               assistant={message.role === "assistant"}
@@ -272,6 +286,7 @@ export function MessageContent({
               messageId={message.id}
               assistant={message.role === "assistant"}
               messageStatus={message.status}
+              messageStopped={processStopped}
               mentionNames={mentionNames}
             />
           ) : (
@@ -280,6 +295,7 @@ export function MessageContent({
               blocks={blocks}
               sessionId={sessionId}
               messageId={message.id}
+              messageStopped={processStopped}
             />
           ),
         )}
@@ -326,15 +342,17 @@ function ProcessGroup({
   blocks,
   sessionId,
   messageId,
+  messageStopped = false,
 }: {
   blocks: MessageBlock[];
   sessionId: string;
   messageId: string;
+  messageStopped?: boolean;
 }) {
   const view = conversationCache.view(connection.state.activeDeviceId || "", sessionId);
   const expansionKey = `${messageId}:group:${blocks[0].id}`;
   const [open, setOpen] = useState(() => view.expanded.has(expansionKey));
-  const running = blocks.some(activityRunning);
+  const running = !messageStopped && blocks.some(activityRunning);
   return (
     <View style={{ marginVertical: 8 }}>
       <Pressable
@@ -362,7 +380,13 @@ function ProcessGroup({
       </Pressable>
       {open &&
         blocks.map((block) => (
-          <ProcessItem key={block.id} block={block} sessionId={sessionId} messageId={messageId} />
+          <ProcessItem
+            key={block.id}
+            block={block}
+            sessionId={sessionId}
+            messageId={messageId}
+            messageStopped={messageStopped}
+          />
         ))}
     </View>
   );

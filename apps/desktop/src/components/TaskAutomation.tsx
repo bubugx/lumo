@@ -1,18 +1,24 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Button, Checkbox, ErrorState, Input, Textarea, message } from "@lumo/ui";
-import { MoreHorizontal, Pause, Play, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, MoreHorizontal, Pause, Play, Plus, X } from "lucide-react";
 import type {
   TaskAutomation,
   TaskAutomationSettings,
   TaskInboxDraft,
   TaskInboxItem,
 } from "@lumo/protocol/task-inbox";
+import { taskInboxWorkspaceMode } from "@lumo/protocol/task-inbox";
 import { call, errorText, uid } from "../lib/bridge";
 import { computerRequest } from "../lib/computer-workspace";
 import { useComputerTasks } from "../lib/computer-tasks";
 import { computerReference } from "../lib/computer-identity";
 import { useHub } from "../lib/store";
-import { saveTaskAutomation, useTaskAutomation, useTaskInbox } from "../lib/task-inbox";
+import {
+  acceptTaskAutomationSettings,
+  saveTaskAutomation,
+  useTaskAutomation,
+  useTaskInbox,
+} from "../lib/task-inbox";
 import { Menu, Select } from "./Select";
 import { Modal } from "./Modal";
 import { DirectoryOpenMenu } from "./ProjectOpenMenu";
@@ -62,11 +68,13 @@ export function TaskAutomationFields({
         </label>
         <p className="inbox-muted">
           开启执行电脑的自动调度后生效。交付仍需验收，操作权限沿用任务设置。
-          {draft.workspaceMode === "worktree"
-            ? "独立 worktree 使用已提交的版本，原目录的未提交文件保留在原处。"
-            : draft.workspaceId
-              ? "直接在所选项目目录中执行。"
-              : "未选择项目时使用独立任务目录。"}
+          {taskInboxWorkspaceMode(draft) === "custom"
+            ? "在自定义工作目录中执行。"
+            : draft.workspaceMode === "worktree"
+              ? "独立 worktree 使用已提交的版本，原目录的未提交文件保留在原处。"
+              : draft.workspaceId
+                ? "直接在所选项目目录中执行。"
+                : "未选择项目时使用独立任务目录。"}
         </p>
         <div className="inbox-field-grid">
           <div className="inbox-field">
@@ -166,36 +174,51 @@ export function TaskAutomationToolbar({
   deviceId,
   version,
   onSettings,
+  onQueueCreated,
 }: {
   deviceId?: string;
   version: unknown;
   onSettings: (value?: TaskAutomationSettings) => void;
+  onQueueCreated?: (id: string) => void;
 }) {
   const local = useTaskAutomation((state) => state.settings);
-  const [remote, setRemote] = useState<TaskAutomationSettings>();
+  const [remote, setRemote] = useState<{ deviceId: string; settings: TaskAutomationSettings }>();
+  const remoteValue = useRef(remote);
   const [error, setError] = useState("");
   const [open, setOpen] = useState<"settings" | "create-queue" | "queues">();
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
+  const readVersion = useRef(0);
   const moreButton = useRef<HTMLButtonElement>(null);
   const openDialog = (dialog: "settings" | "create-queue" | "queues") => {
     moreButton.current?.focus({ preventScroll: true });
     setOpen(dialog);
   };
-  const settings = deviceId ? remote : local;
+  const settings = deviceId ? (remote?.deviceId === deviceId ? remote.settings : undefined) : local;
+  const acceptRemote = (owner: string, value: TaskAutomationSettings) => {
+    const previous = remoteValue.current;
+    const next =
+      previous?.deviceId === owner && previous.settings.revision > value.revision
+        ? previous
+        : { deviceId: owner, settings: value };
+    remoteValue.current = next;
+    setRemote(next);
+    return next.settings;
+  };
   const request = <T,>(method: string, args?: Record<string, unknown>) =>
     deviceId ? computerRequest<T>(deviceId, method, args || {}) : call<T>(method, args);
   useEffect(() => {
     let active = true;
+    const version = ++readVersion.current;
     void request<TaskAutomationSettings>("task_automation_settings")
       .then((value) => {
-        if (!active) return;
-        if (deviceId) setRemote(value);
-        else useTaskAutomation.setState({ settings: value, error: "" });
+        if (!active || version !== readVersion.current) return;
+        if (deviceId) acceptRemote(deviceId, value);
+        else acceptTaskAutomationSettings(value);
         setError("");
       })
       .catch((reason) => {
-        if (active) setError(errorText(reason));
+        if (active && version === readVersion.current) setError(errorText(reason));
       });
     return () => {
       active = false;
@@ -209,10 +232,12 @@ export function TaskAutomationToolbar({
     pending.current = true;
     setBusy(true);
     try {
-      const result = deviceId
+      const saved = deviceId
         ? await request<TaskAutomationSettings>("task_automation_save", { settings: value })
         : await saveTaskAutomation(value);
-      if (deviceId) setRemote(result);
+      const result = deviceId ? acceptRemote(deviceId, saved) : saved;
+      readVersion.current++;
+      onSettings(result);
       setError("");
       return result;
     } catch (reason) {
@@ -286,8 +311,14 @@ export function TaskAutomationToolbar({
               busy={busy}
               onClose={() => setOpen(undefined)}
               onSave={async (value) => {
-                await save(value);
+                const result = await save(value);
                 setOpen(undefined);
+                if (open === "create-queue" && result) {
+                  const created = result.columns.find(
+                    (column) => !settings.columns.some((existing) => existing.id === column.id),
+                  );
+                  if (created) onQueueCreated?.(created.id);
+                }
               }}
             />
           )
@@ -453,7 +484,7 @@ function TaskAutomationSettingsDialog({
                 setDraft((current) => ({ ...current, rules, mentionIds }))
               }
             />
-            <p className="inbox-muted">修改从下一轮生效，同一项目同时执行一个写入任务</p>
+            <p className="inbox-muted">修改从下一轮生效，同一项目支持多个任务并行执行</p>
           </div>
           <ScheduleNotificationPicker
             label="需要我处理时通知"
@@ -527,6 +558,22 @@ function TaskWorkflowDialog({
     ? draft.columns.filter((column) => !existingIds.current.has(column.id))
     : draft.columns;
   const hintId = useId();
+  const [orderNotice, setOrderNotice] = useState("");
+  const moveQueue = (id: string, direction: number) => {
+    const index = queues.findIndex((column) => column.id === id);
+    const target = queues[index + direction];
+    if (!target) return;
+    setDraft((current) => {
+      const columns = [...current.columns];
+      const from = columns.findIndex((column) => column.id === id);
+      const to = columns.findIndex((column) => column.id === target.id);
+      columns.splice(to, 0, columns.splice(from, 1)[0]);
+      return { ...current, columns };
+    });
+    setOrderNotice(
+      `已将「${queues[index].name || "未命名队列"}」移至第 ${index + direction + 1} 位`,
+    );
+  };
   return (
     <Modal
       title={creating ? "创建任务队列" : "管理任务队列"}
@@ -559,6 +606,7 @@ function TaskWorkflowDialog({
                 <div className="inbox-workflow-heading" aria-hidden="true">
                   <span>队列名称</span>
                   <span>需要确认</span>
+                  <span>顺序</span>
                   <span />
                 </div>
               )}
@@ -600,6 +648,32 @@ function TaskWorkflowDialog({
                   >
                     <span />
                   </Button>
+                  <div
+                    className="inbox-workflow-order"
+                    role="group"
+                    aria-label={`调整队列顺序：${column.name || index + 1}`}
+                  >
+                    <Button
+                      type="button"
+                      className="icon-button"
+                      aria-label={`上移队列：${column.name || index + 1}`}
+                      title="上移"
+                      disabled={busy || index === 0}
+                      onClick={() => moveQueue(column.id, -1)}
+                    >
+                      <ArrowUp size={15} aria-hidden="true" />
+                    </Button>
+                    <Button
+                      type="button"
+                      className="icon-button"
+                      aria-label={`下移队列：${column.name || index + 1}`}
+                      title="下移"
+                      disabled={busy || index === queues.length - 1}
+                      onClick={() => moveQueue(column.id, 1)}
+                    >
+                      <ArrowDown size={15} aria-hidden="true" />
+                    </Button>
+                  </div>
                   <Button
                     type="button"
                     className="icon-button"
@@ -615,6 +689,9 @@ function TaskWorkflowDialog({
                   </Button>
                 </div>
               ))}
+              <span className="inbox-workflow-order-status" role="status">
+                {orderNotice}
+              </span>
               <Button
                 type="button"
                 className="inbox-workflow-add"
@@ -670,6 +747,11 @@ export function TaskWorkspaceDetails({ item }: { item: TaskInboxItem }) {
   return (
     <section className="inbox-workspace-details" aria-label="任务执行现场">
       <h3>任务执行现场</h3>
+      {management?.workspaceCleanupRequested && (
+        <p role="status" className="inbox-muted">
+          已登记清理请求，等待执行和终端退出后保存成果并释放空间。可在任务更多操作中取消清理。
+        </p>
+      )}
       {item.executionWaiting && (
         <p className="inbox-muted">
           {management?.waitingSuspended

@@ -14,7 +14,11 @@ function olderVersion(previous?: string, incoming?: string) {
 }
 
 /** Keep the desktop's transcript order, including replies inserted into earlier turns. */
-export function mergeHistory(previous: Snapshot, incoming: Snapshot): Snapshot {
+export function mergeHistory(
+  previous: Snapshot,
+  incoming: Snapshot,
+  replaceHistoryFor?: string,
+): Snapshot {
   const previousById = new Map<string, MobileSession>();
   for (const session of previous.sessions)
     if (!previousById.has(session.id)) previousById.set(session.id, session);
@@ -31,6 +35,7 @@ export function mergeHistory(previous: Snapshot, incoming: Snapshot): Snapshot {
       historyVersion: view === "full" ? session.historyVersion || session.detailVersion : undefined,
     };
     if (old && olderVersion(old.detailVersion, session.detailVersion)) return old;
+    if (session.id === replaceHistoryFor) return received;
     if (
       !old ||
       (session.messageTotal !== undefined &&
@@ -80,8 +85,8 @@ export class HistoryCache {
   clear() {
     this.recent.clear();
   }
-  merge(previous: Snapshot, incoming: Snapshot) {
-    const result = mergeHistory(previous, incoming);
+  merge(previous: Snapshot, incoming: Snapshot, replaceHistoryFor?: string) {
+    const result = mergeHistory(previous, incoming, replaceHistoryFor);
     const incomingById = new Map<string, MobileSession>();
     for (const session of incoming.sessions)
       if (!incomingById.has(session.id)) incomingById.set(session.id, session);

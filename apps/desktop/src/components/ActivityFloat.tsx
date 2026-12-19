@@ -1,3 +1,6 @@
+import { LumoTasks } from "./LumoTasks";
+import { useLumoWork } from "../lib/lumo-work";
+import { watchLumoWork } from "../lib/lumo-work-host";
 import { ConversationTask } from "./ConversationTask";
 import { SessionDeliveries } from "./SessionDeliveries";
 import { Subagents } from "./Subagents";
@@ -45,6 +48,12 @@ function createArtifact(kind: string) {
 }
 export function ActivityFloat() {
   const session = useHub((s) => s.sessions.find((t) => t.id === s.activeSession));
+  const lumoWork = useLumoWork(session?.id || "");
+  const concierge = session?.kind === "lumo" || lumoWork.length > 0;
+  useEffect(
+    () => (concierge && session ? watchLumoWork(session.id) : undefined),
+    [concierge, session?.id],
+  );
   const enabled = useHub((s) => s.activityFloatEnabled !== false);
   const page = useHub((s) => s.page);
   const hasDraft = useTaskSummaries((s) => s.jobs.some((job) => job.sessionId === session?.id));
@@ -121,7 +130,9 @@ export function ActivityFloat() {
   }, [session?.id, page]);
   const visible =
     page === "workbench" &&
-    (executionStarted(session) || hasDraft) &&
+    (concierge
+      ? session?.messages.some((message) => message.role === "user" || message.role === "assistant")
+      : executionStarted(session) || hasDraft) &&
     executionFloatVisible(floatState, enabled);
   useEffect(() => {
     const element = ref.current;
@@ -147,63 +158,73 @@ export function ActivityFloat() {
   const processes = terminals.filter((t) => t.running && t.sessionId === session?.id);
   return (
     <aside ref={ref} className="execution-float" hidden={!visible} aria-label="会话执行概览">
-      {session && !session.archivedAt && (
-        <section aria-label="关联任务">
-          <header>
-            <span>关联任务</span>
-          </header>
-          <ConversationTask session={session} />
-        </section>
-      )}
-      <section>
-        <header>
-          <span>输出内容</span>
-          {visible && (
-            <Menu
-              label="创建文件或站点"
-              trigger={
-                <UiButton className="icon-button" aria-label="创建文件或站点">
-                  <Plus size={15} />
-                </UiButton>
-              }
-              items={["文档", "表格", "演示文稿", "网站"].map((kind) => ({
-                label: `创建${kind}`,
-                onSelect: () => createArtifact(kind),
-              }))}
-            />
+      {concierge && session ? (
+        <LumoTasks sessionId={session.id} variant="panel" />
+      ) : (
+        <>
+          {session && !session.archivedAt && (
+            <section aria-label="关联任务">
+              <header>
+                <span>关联任务</span>
+              </header>
+              <ConversationTask session={session} />
+            </section>
           )}
-        </header>
-        {outputFiles.length ? (
-          outputFiles.slice(-3).map((file) => (
-            <UiButton
-              className="execution-resource"
-              key={file.path}
-              onClick={() => openArtifact(file.path, true)}
-              title={file.path}
-            >
-              <File size={14} />
-              <span>{file.path.split(/[\\/]/).pop()}</span>
-              {file.additions != null && <small className="lines-added">+{file.additions}</small>}
-              {file.deletions != null && <small className="lines-removed">−{file.deletions}</small>}
-            </UiButton>
-          ))
-        ) : (
-          <UiButton className="execution-empty-action" onClick={() => createArtifact("文档")}>
-            <FilePlus2 size={14} />
-            创建文件或站点
-          </UiButton>
-        )}
-        {outputFiles.length > 3 && (
-          <UiButton
-            className="execution-see-all"
-            onClick={() => openArtifact(outputFiles.at(-1)!.path, true)}
-          >
-            查看全部 {outputFiles.length} 个变更
-          </UiButton>
-        )}
-      </section>
-      <SessionDeliveries session={page === "workbench" ? session : undefined} />
-      {visible && <Subagents key={session?.id} session={session} />}
+          <section>
+            <header>
+              <span>输出内容</span>
+              {visible && (
+                <Menu
+                  label="创建文件或站点"
+                  trigger={
+                    <UiButton className="icon-button" aria-label="创建文件或站点">
+                      <Plus size={15} />
+                    </UiButton>
+                  }
+                  items={["文档", "表格", "演示文稿", "网站"].map((kind) => ({
+                    label: `创建${kind}`,
+                    onSelect: () => createArtifact(kind),
+                  }))}
+                />
+              )}
+            </header>
+            {outputFiles.length ? (
+              outputFiles.slice(-3).map((file) => (
+                <UiButton
+                  className="execution-resource"
+                  key={file.path}
+                  onClick={() => openArtifact(file.path, true)}
+                  title={file.path}
+                >
+                  <File size={14} />
+                  <span>{file.path.split(/[\\/]/).pop()}</span>
+                  {file.additions != null && (
+                    <small className="lines-added">+{file.additions}</small>
+                  )}
+                  {file.deletions != null && (
+                    <small className="lines-removed">−{file.deletions}</small>
+                  )}
+                </UiButton>
+              ))
+            ) : (
+              <UiButton className="execution-empty-action" onClick={() => createArtifact("文档")}>
+                <FilePlus2 size={14} />
+                创建文件或站点
+              </UiButton>
+            )}
+            {outputFiles.length > 3 && (
+              <UiButton
+                className="execution-see-all"
+                onClick={() => openArtifact(outputFiles.at(-1)!.path, true)}
+              >
+                查看全部 {outputFiles.length} 个变更
+              </UiButton>
+            )}
+          </section>
+          <SessionDeliveries session={page === "workbench" ? session : undefined} />
+          {visible && <Subagents key={session?.id} session={session} />}
+        </>
+      )}
       <section>
         <header>
           <span>后台进程</span>

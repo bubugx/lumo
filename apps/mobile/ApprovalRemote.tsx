@@ -5,6 +5,7 @@ import { connection } from "./connection";
 import { Glass, Action } from "./MobileControls";
 import { colors } from "./mobile-theme";
 import { styles } from "./mobile-styles";
+import { approvalResponseIssue } from "./session-sync";
 export function ApprovalRemote({
   sessionId,
   messageId,
@@ -45,6 +46,8 @@ export function ApprovalRemote({
     : [{ id: "answer", title: approval.title || "请补充信息", options: [] }];
   const respond = async (allow: boolean) => {
     if (!connected || busy) return;
+    const deviceId = connection.state.activeDeviceId;
+    if (!deviceId) return;
     const owner = identity,
       version = generation.current;
     setError("");
@@ -58,8 +61,20 @@ export function ApprovalRemote({
         answer: approval.question ? JSON.stringify(answers) : undefined,
       });
     } catch (e) {
-      if (mounted.current && current.current === owner && generation.current === version)
-        setError(`审批结果尚未确认，请连接恢复后核对审批状态，再手动重试。${(e as Error).message}`);
+      if (!mounted.current || current.current !== owner || generation.current !== version) return;
+      const issue = approvalResponseIssue(e);
+      setError(issue.message);
+      if (issue.rejected) {
+        await connection
+          .viewSession(deviceId, sessionId, true)
+          .then((applied) => {
+            if (!applied) throw Error("审批状态读取已被更新的会话取代");
+          })
+          .catch(() => {
+            if (mounted.current && current.current === owner && generation.current === version)
+              setError("这条审批的状态已变化，未重复提交。最新状态暂时无法读取，请重新同步会话。");
+          });
+      }
     } finally {
       if (mounted.current && current.current === owner && generation.current === version)
         setBusy(false);

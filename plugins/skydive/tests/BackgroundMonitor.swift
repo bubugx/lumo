@@ -38,5 +38,7 @@ DispatchQueue.global().async {
             return
         }
     }
+    // The parent disappeared without requesting a final window sample.
+    exit(1)
 }
 RunLoop.main.run()

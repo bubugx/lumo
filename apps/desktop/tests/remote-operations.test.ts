@@ -13,8 +13,41 @@ import { dispatchRemote, useRemote, remoteClose } from "../src/lib/remote";
 import { invalidateModelCatalogs } from "../src/lib/agent-models";
 import { useTaskInbox, emptyInboxPage } from "../src/lib/task-inbox";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
+import { createContextSnapshot } from "@lumo/protocol/context-sharing";
 const seed = useHub.getState();
 const request = (method: string, args = {}) => dispatchRemote({ type: "request", method, args });
+
+test("workspace search scans once across pages and invalidates on query, body or schedule changes", async () => {
+  const read = vi.fn(() => [{ type: "text", text: "needle" }]);
+  const sessions = Array.from({ length: 501 }, (_, i) => ({
+    id: "s-" + i,
+    name: "chat",
+    messages: [Object.defineProperty({}, "blocks", { get: read })],
+  }));
+  useHub.setState({ sessions, schedules: [] });
+  const page = (offset: number, query = "needle") => request("workspace_search", { query, offset });
+  const first = await page(0);
+  expect(first.items).toHaveLength(100);
+  expect(first.total).toBe(501);
+  for (let offset = 100; offset <= 500; offset += 100) {
+    const next = await page(offset);
+    expect(next.version).toBe(first.version);
+    expect(next.items[0]).toEqual({ kind: "session", id: "s-" + offset });
+  }
+  expect(read).toHaveBeenCalledTimes(501);
+  await expect(page(0, "different")).resolves.toMatchObject({ total: 0 });
+  await expect(page(0)).resolves.toMatchObject({ total: 501 });
+  expect(read).toHaveBeenCalledTimes(1503);
+  useHub.setState({ sessions: [{ ...sessions[0], messages: [] }, ...sessions.slice(1)] });
+  const changed = await page(0);
+  expect(changed.version).not.toBe(first.version);
+  expect(changed.total).toBe(500);
+  useHub.setState({ schedules: [{ id: "task", name: "task", prompt: "needle" }] });
+  const scheduled = await page(500);
+  expect(scheduled.version).not.toBe(changed.version);
+  expect(scheduled.items).toEqual([{ kind: "schedule", id: "task" }]);
+  await expect(page(-1)).rejects.toThrow("分页位置无效");
+});
 
 test("remote transcript carries reference labels and distinguishes diagnostics from partial replies", async () => {
   const { id } = await request("new_session", { agentId: "codex" });
@@ -1223,6 +1256,137 @@ test("device dispatch retains source conversation identity and rejects reusing i
       origin: { ...origin, deviceName: 42 },
     }),
   ).rejects.toThrow("来源会话信息");
+});
+
+test("device dispatch persists an immutable context snapshot and exposes ordered task state", async () => {
+  useHub.setState({
+    workspaces: [{ id: "context-project", name: "上下文项目", path: "/tmp" } as any],
+  });
+  const contextSnapshot = createContextSnapshot({
+    taskId: "device-context-123",
+    attemptId: "attempt-context-123",
+    title: "远端上下文",
+    instruction: "执行带版本上下文的检查",
+    projectRefs: [{ logicalProjectId: "context-project", role: "primary" }],
+    history: { mode: "new_run_with_pack", sourceSessionId: "source-session" },
+    executionPolicy: { allowQueue: true, allowBackground: false },
+  });
+  const result = await request("dispatch_device_task", {
+    taskId: contextSnapshot.taskId,
+    commandId: "command-context-123",
+    attemptId: contextSnapshot.attemptId,
+    text: contextSnapshot.intent.instruction,
+    workspaceId: "context-project",
+    agentId: "codex",
+    contextSnapshot,
+  });
+  const session = useHub.getState().sessions.find((item) => item.id === result.id)!;
+  expect(session.deviceTask?.contextSnapshot?.digest).toBe(contextSnapshot.digest);
+  expect(session.deviceTask?.contextProjection).toMatchObject({
+    taskId: contextSnapshot.taskId,
+    attemptId: contextSnapshot.attemptId,
+    state: "accepted",
+    eventSeq: 1,
+  });
+  expect(session.deviceTask?.contextEvents).toHaveLength(1);
+  const visible = await request("snapshot");
+  expect(visible.sessions[0].deviceTask).toMatchObject({
+    id: contextSnapshot.taskId,
+    commandId: "command-context-123",
+    attemptId: contextSnapshot.attemptId,
+    contextDigest: contextSnapshot.digest,
+  });
+  expect(JSON.stringify(visible)).not.toContain("执行带版本上下文的检查");
+  expect(await request("device_task_state", { taskId: contextSnapshot.taskId })).toMatchObject({
+    taskId: contextSnapshot.taskId,
+    attemptId: contextSnapshot.attemptId,
+    state: "accepted",
+    eventSeq: 1,
+  });
+  patchSession(session.id, (current) => ({
+    ...current,
+    messages: [
+      {
+        id: "context-reply",
+        role: "assistant",
+        name: "Codex",
+        time: 2,
+        status: "completed",
+        blocks: [{ id: "context-text", type: "text", text: "通过" }],
+      },
+    ],
+    status: "idle",
+  }));
+  const events = await request("device_task_events", {
+    taskId: contextSnapshot.taskId,
+    afterSeq: 0,
+  });
+  expect(events.events.map((item: any) => item.seq)).toEqual([1, 2]);
+  expect(events.events.at(-1)).toMatchObject({ state: "succeeded", data: { result: "通过" } });
+  expect(
+    useHub.getState().sessions.find((item) => item.id === session.id)?.deviceTask?.contextEvents,
+  ).toHaveLength(2);
+});
+
+test("context attachments are accepted only after the received bytes match the snapshot digest", async () => {
+  useHub.setState({
+    workspaces: [{ id: "digest-project", name: "摘要项目", path: "/tmp" } as any],
+  });
+  const upload = await request("upload_begin", { name: "digest.txt", size: 3 });
+  await request("upload_chunk", { uploadId: upload.id, offset: 0, data: "YWJj" });
+  await request("upload_finish", { uploadId: upload.id });
+  const attachment = {
+    attachmentId: upload.id,
+    digest: "sha256-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    size: 3,
+    mediaType: "text/plain",
+  };
+  const contextSnapshot = createContextSnapshot({
+    taskId: "device-digest-123",
+    attemptId: "attempt-digest-123",
+    instruction: "使用已核验附件执行检查",
+    projectRefs: [{ logicalProjectId: "digest-project", role: "primary" }],
+    attachments: [attachment],
+  });
+  const args = {
+    taskId: contextSnapshot.taskId,
+    text: contextSnapshot.intent.instruction,
+    workspaceId: "digest-project",
+    agentId: "codex",
+    contextSnapshot,
+  };
+  await expect(request("dispatch_device_task", { ...args, commandId: "a\nb" })).rejects.toThrow(
+    "命令标识",
+  );
+  await expect(request("dispatch_device_task", { ...args, attemptId: "other" })).rejects.toThrow(
+    "执行标识",
+  );
+  const accepted = await request("dispatch_device_task", args);
+  expect(accepted).toMatchObject({ state: "accepted" });
+  expect(useHub.getState().send).toHaveBeenCalledExactlyOnceWith(
+    args.text,
+    [expect.objectContaining({ id: "saved", name: "digest.txt", path: "/local/copied/notes.txt" })],
+    { sessionId: accepted.id },
+  );
+  const invalid = createContextSnapshot({
+    taskId: "device-digest-invalid",
+    attemptId: "attempt-digest-invalid",
+    instruction: contextSnapshot.intent.instruction,
+    projectRefs: [{ logicalProjectId: "digest-project", role: "primary" }],
+    attachments: [{ ...attachment, digest: "sha256-invalid" }],
+  });
+  await expect(
+    request("dispatch_device_task", {
+      taskId: invalid.taskId,
+      text: invalid.intent.instruction,
+      workspaceId: "digest-project",
+      agentId: "codex",
+      contextSnapshot: invalid,
+    }),
+  ).rejects.toThrow("附件");
+  await request("upload_remove", { uploadId: upload.id });
+  await expect(request("dispatch_device_task", args)).resolves.toEqual(accepted);
+  expect(useHub.getState().send).toHaveBeenCalledTimes(1);
 });
 
 test("mobile keeps every project conversation beyond the former snapshot cap under verbose histories", async () => {

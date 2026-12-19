@@ -1,9 +1,10 @@
 /** A flush waits for the snapshot which includes that caller's changes. New
  * streaming events may schedule another save without extending earlier waits. */
-export function createSaveCoordinator(write: () => Promise<void>) {
+export function createSaveCoordinator(write: () => Promise<void>, currentState?: () => object) {
   let requested = 0,
     completed = 0,
     running = false;
+  let inFlight: { revision: number; state: object; result: Promise<void> } | undefined;
   const waiters: {
     revision: number;
     resolve: () => void;
@@ -15,7 +16,11 @@ export function createSaveCoordinator(write: () => Promise<void>) {
     try {
       while (completed < requested) {
         const revision = requested;
-        await write();
+        const state = currentState?.();
+        const result = write();
+        if (state) inFlight = { revision, state, result };
+        await result;
+        inFlight = undefined;
         completed = revision;
         for (let i = waiters.length - 1; i >= 0; i--) {
           if (waiters[i].revision <= completed) waiters.splice(i, 1)[0].resolve();
@@ -27,10 +32,15 @@ export function createSaveCoordinator(write: () => Promise<void>) {
       requested = completed;
       for (const waiter of waiters.splice(0)) waiter.reject(error);
     } finally {
+      inFlight = undefined;
       running = false;
     }
   }
   return () => {
+    // Share only a write that already captured this exact immutable state.
+    // A later queued edit or a completed save requires a fresh native check.
+    if (inFlight && inFlight.revision === requested && inFlight.state === currentState?.())
+      return inFlight.result;
     const revision = ++requested;
     const result = new Promise<void>((resolve, reject) =>
       waiters.push({ revision, resolve, reject }),
@@ -41,8 +51,12 @@ export function createSaveCoordinator(write: () => Promise<void>) {
   };
 }
 
-export function createScheduledSave(write: () => Promise<void>, onError: (error: unknown) => void) {
-  const enqueue = createSaveCoordinator(write);
+export function createScheduledSave(
+  write: () => Promise<void>,
+  onError: (error: unknown) => void,
+  currentState?: () => object,
+) {
+  const enqueue = createSaveCoordinator(write, currentState);
   let editTimer: ReturnType<typeof setTimeout> | undefined;
   let outputTimer: ReturnType<typeof setTimeout> | undefined;
 

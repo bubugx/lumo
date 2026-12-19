@@ -113,8 +113,16 @@ async fn fixture(api: Api, mode: &str) -> Fixture {
         if mode=="html" {return ([("content-type","text/html")],"<html>proxy or login page</html>").into_response()}
         if mode=="empty" {return (StatusCode::BAD_GATEWAY,"").into_response()}
         if mode=="empty_answer" {return Json(json!({"choices":[{"message":{"content":""},"finish_reason":"length"}]})).into_response()}
-        if !path.ends_with(api.path()) {return error(StatusCode::NOT_FOUND,"endpoint not found")}
+        if mode=="soft_auth" {return Json(json!({"error":{"code":"authentication_error","message":"upstream-secret is invalid"}})).into_response()}
+        if mode=="wrong_json" {return Json(json!({"ok":true,"data":[]})).into_response()}
+        if mode=="soft_model_missing" {return Json(json!({"error":{"code":"model_not_found","message":"model not found"}})).into_response()}
+        if mode=="empty_sse" {return ([("content-type","text/event-stream")],"").into_response()}
+        if !path.ends_with(api.path()) {
+            if mode=="soft_missing" {return Json(json!({"error":{"code":"not_found_error","message":"Not Found"}})).into_response()}
+            return error(StatusCode::NOT_FOUND,"endpoint not found")
+        }
         if mode=="model_missing" {return (StatusCode::NOT_FOUND,Json(json!({"error":{"code":"model_not_found","message":"model not found"}}))).into_response()}
+        if mode=="message_json" {return Json(json!({"id":"msg-json","type":"message","role":"assistant","model":"configured-model","content":[{"type":"thinking","thinking":"vendor thought","signature":"signed-thought"},{"type":"text","text":"你好，Lumo"},{"type":"tool_use","id":"call-original","name":"fetch_doc","input":{"query":"资料"}}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":17,"output_tokens":9}})).into_response()}
         if api==Api::Chat && body["stream"]==false {return Json(json!({"id":"chat-json","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1}})).into_response()}
         let name=match api {Api::Chat=>body["tools"][0]["function"]["name"].as_str(),Api::Responses=>body["tools"][0]["name"].as_str(),Api::Messages=>body["tools"][0]["name"].as_str()}.unwrap_or("fetch_doc");
         let use_tools=body["tools"].as_array().is_some_and(|t|!t.is_empty());let args="{\"query\":\"中文资料\"}";
@@ -143,6 +151,115 @@ async fn fixture(api: Api, mode: &str) -> Fixture {
         requests,
         task,
     }
+}
+
+#[tokio::test]
+async fn claude_auto_detection_rejects_http_200_endpoint_errors_and_converts_the_working_api() {
+    let server = fixture(Api::Chat, "soft_missing").await;
+    let gateway = Gateway::start(&profile(&server.url, "auto"), "upstream-secret")
+        .await
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for streaming in [true, false] {
+        let response = client
+            .post(format!("{}/messages", gateway.base_url))
+            .bearer_auth(&gateway.token)
+            .json(&request(Api::Messages, streaming))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        let wire = response.text().await.unwrap();
+        assert!(wire.contains("你好") && wire.contains("Lumo"), "{wire}");
+        assert!(
+            wire.contains(if streaming {
+                "message_stop"
+            } else {
+                "\"type\":\"message\""
+            }),
+            "{wire}"
+        );
+    }
+    let records = server.requests.lock().await;
+    assert_eq!(records.len(), 3);
+    assert!(records[0].0.ends_with("messages"));
+    assert!(records[1..]
+        .iter()
+        .all(|r| r.0.ends_with("chat/completions")));
+}
+
+#[tokio::test]
+async fn http_200_auth_and_unrecognized_json_never_count_as_api_success_or_trigger_fallback() {
+    for mode in ["soft_auth", "wrong_json", "soft_model_missing"] {
+        let server = fixture(Api::Chat, mode).await;
+        let p = profile(&server.url, "auto");
+        let gateway = Gateway::start(&p, "upstream-secret").await.unwrap();
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("{}/messages", gateway.base_url))
+            .bearer_auth(&gateway.token)
+            .json(&request(Api::Messages, false))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            !response.status().is_success(),
+            "{mode}: invalid JSON was exposed as HTTP 200"
+        );
+        assert!(!response.text().await.unwrap().contains("upstream-secret"));
+        assert_eq!(server.requests.lock().await.len(), 1);
+        assert!(cached_api(&p, "upstream-secret").is_none());
+    }
+}
+
+#[tokio::test]
+async fn complete_native_messages_are_streamed_without_retry_and_keep_vendor_blocks() {
+    let server = fixture(Api::Messages, "message_json").await;
+    let gateway = Gateway::start(&profile(&server.url, "anthropic"), "upstream-secret")
+        .await
+        .unwrap();
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{}/messages", gateway.base_url))
+        .bearer_auth(&gateway.token)
+        .json(&request(Api::Messages, true))
+        .send()
+        .await
+        .unwrap();
+    assert!(response.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .contains("text/event-stream"));
+    let wire = response.text().await.unwrap();
+    assert!(wire.contains("message_start") && wire.contains("message_stop"));
+    assert!(wire.contains("你好，Lumo") && wire.contains("signed-thought"));
+    assert!(wire.contains("fetch_doc") && wire.contains("call-original"));
+    assert_eq!(server.requests.lock().await.len(), 1);
+}
+
+#[tokio::test]
+async fn native_empty_stream_is_an_error_and_never_poisoned_into_the_capability_cache() {
+    let server = fixture(Api::Messages, "empty_sse").await;
+    let p = profile(&server.url, "auto");
+    let gateway = Gateway::start(&p, "upstream-secret").await.unwrap();
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{}/messages", gateway.base_url))
+        .bearer_auth(&gateway.token)
+        .json(&request(Api::Messages, true))
+        .send()
+        .await
+        .unwrap();
+    let wire = response.text().await.unwrap();
+    assert!(wire.contains("model_bridge_error"), "{wire}");
+    assert!(cached_api(&p, "upstream-secret").is_none());
+    assert_eq!(server.requests.lock().await.len(), 1);
 }
 fn profile(url: &str, protocol: &str) -> Profile {
     Profile {
@@ -508,7 +625,12 @@ fn only_matching_openai_translations_forward_an_existing_routing_key() {
         (official, Api::Responses, Api::Chat, true),
         (official, Api::Messages, Api::Chat, false),
         (official, Api::Responses, Api::Messages, false),
-        ("https://api.openai.com.example.org/v1", Api::Responses, Api::Chat, false),
+        (
+            "https://api.openai.com.example.org/v1",
+            Api::Responses,
+            Api::Chat,
+            false,
+        ),
         ("http://localhost:8888", Api::Chat, Api::Responses, false),
     ] {
         let mut body = json!({});
@@ -569,10 +691,17 @@ fn reordered_namespaces_produce_identical_prefixes_and_route_tools_by_name() {
     assert_eq!(history, &second["tools"][0]["function"]["name"]);
     assert_eq!(chosen, &second["tools"][1]["function"]["name"]);
     let mut reply = Reply::default();
-    reply.accept(Api::Chat, &json!({"choices":[{"message":{"tool_calls":[{
+    reply
+        .accept(
+            Api::Chat,
+            &json!({"choices":[{"message":{"tool_calls":[{
         "id":"action","function":{"name":chosen,"arguments":"{}"}
-    }]},"finish_reason":"tool_calls"}]})).unwrap();
-    let wire = Emitter::new(Api::Responses, "fixture").json(&reply, &catalog).unwrap();
+    }]},"finish_reason":"tool_calls"}]}),
+        )
+        .unwrap();
+    let wire = Emitter::new(Api::Responses, "fixture")
+        .json(&reply, &catalog)
+        .unwrap();
     assert_eq!(wire["output"][0]["name"], "search");
     assert_eq!(wire["output"][0]["namespace"], "beta");
 

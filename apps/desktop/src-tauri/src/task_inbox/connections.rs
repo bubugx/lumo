@@ -2,6 +2,78 @@
 use super::*;
 use std::path::Path;
 
+/// Attaching an existing task changes metadata only. Keep its proposal and
+/// source intact, without creating a conversation or submitting a turn.
+pub(super) fn link_session_on(
+    db: &rusqlite::Connection,
+    snapshot: &Value,
+    item: &mut Item,
+    session_id: &str,
+) -> Result<(), String> {
+    host_store::valid_id(session_id)?;
+    if item.state != "pending"
+        || item.session_id.is_some()
+        || item.run_id.is_some()
+        || item.recorded_stage.is_some()
+        || item.management.archived_at.is_some()
+        || item.management.workspace.is_some()
+    {
+        return Err("只有尚未开始且未归档的任务可以关联已有会话".into());
+    }
+    let session = snapshot["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|session| session["id"] == session_id && !session["archivedAt"].is_number())
+        .ok_or("会话已移除或归档，请刷新后重新选择")?;
+    if session["mode"] != "single" {
+        return Err("请选择独立会话，团队会话请继续在原团队中跟进".into());
+    }
+    let assigned: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_inbox WHERE id!=?1 AND state!='dismissed' AND json_extract(document,'$.sessionId')=?2)",
+        params![item.id, session_id], |row| row.get(0),
+    ).map_err(error)?;
+    if assigned || session["inboxId"].as_str().is_some_and(|id| id != item.id) {
+        return Err("该会话已关联其他任务，请选择其他会话".into());
+    }
+    let workspace_id = session["workspaceId"].as_str().unwrap_or("");
+    if item.project_required && workspace_id.is_empty() {
+        return Err("此任务要求执行项目，请选择已绑定项目的会话".into());
+    }
+    item.draft.workspace_id = workspace_id.into();
+    item.draft.workspace_ids = session["workspaceIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect();
+    item.draft.workspace_mode = None;
+    item.draft.workspace_path = session["directory"].as_str().unwrap_or("").into();
+    item.draft.agent_id = session["agentId"].as_str().unwrap_or("").into();
+    item.draft.profile_id = session["profileId"].as_str().unwrap_or("").into();
+    item.draft.native_model = session["nativeModel"].as_str().map(str::to_owned);
+    item.draft.reasoning_effort = session["reasoningEffort"].as_str().map(str::to_owned);
+    item.draft.permission_mode = session["permissionMode"].as_str().unwrap_or("ask").into();
+    // Following a conversation does not opt it into automatic execution or
+    // allocate a task-owned workspace around the user's existing directory.
+    let policy = item.draft.automation.get_or_insert_with(Default::default);
+    policy.enabled = false;
+    policy.role_mode = "direct".into();
+    policy.role_id = None;
+    item.management.error = None;
+    item.management.role = None;
+    item.management.role_policy.clear();
+    item.management.rules_snapshot.clear();
+    item.management.rules_run = None;
+    item.clarification_required = false;
+    item.clarification_note = None;
+    item.state = "started".into();
+    item.session_id = Some(session_id.into());
+    item.execution_linked = true;
+    validate(&item.draft)?;
+    Ok(())
+}
+
 pub(super) fn from_session(
     store: &HostStore,
     snapshot: &Value,

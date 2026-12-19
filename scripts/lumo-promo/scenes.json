@@ -77,10 +77,10 @@
     "id": "ecosystem",
     "duration": 8.466666666666667,
     "label": "YOUR PLUGIN ECOSYSTEM",
-    "voice": "知识空间整理资料，部署空间连接运维，AgentPlay 回放执行，协作办公室呈现团队。还可生成和预览 Word、PPT 与 Excel。",
+    "voice": "知识空间整理资料，部署空间连接运维，AgentPlay 回放执行，团队执行台呈现分工。还可生成和预览 Word、PPT 与 Excel。",
     "captions": [
       "知识空间整理资料，部署空间连接运维",
-      "AgentPlay 回放执行，协作办公室呈现团队",
+      "AgentPlay 回放执行，团队执行台呈现分工",
       "还可生成和预览 Word、PPT 与 Excel。"
     ]
   },

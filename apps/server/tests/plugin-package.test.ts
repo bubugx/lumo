@@ -10,17 +10,24 @@ async function archive(
   t,
   {
     panel = "<h1>Plugin</h1>",
+    id = "test.plugin",
     duplicate = false,
     icon,
     permissions = ["storage"],
-  }: { panel?: string; duplicate?: boolean; icon?: string; permissions?: string[] } = {},
+  }: {
+    id?: string;
+    panel?: string;
+    duplicate?: boolean;
+    icon?: string;
+    permissions?: string[];
+  } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), "lumo-archive-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, "package"));
   const manifest = {
     apiVersion: 1,
-    id: "test.plugin",
+    id,
     name: "Plugin",
     version: "1.0.0",
     permissions,
@@ -78,4 +85,9 @@ test("catalog icon bytes come from the verified package, regardless of manifest 
   );
   const noIcon = await archive(t);
   assert.equal((await verifyPluginArchive(noIcon.bytes)).iconData, null);
+});
+
+test("retired office packages cannot be submitted again", async (t) => {
+  const { bytes } = await archive(t, { id: "lumo.office" });
+  await assert.rejects(verifyPluginArchive(bytes), /已停止提供/);
 });

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { taskInboxExecutionUnavailable } from "../src/lib/task-inbox-availability";
+import {
+  taskInboxAgentOptions,
+  taskInboxExecutionUnavailable,
+} from "../src/lib/task-inbox-availability";
+import { AGENTS } from "../src/lib/hub-defaults";
 
 const context = () => ({
   agents: [{ id: "codex", command: "codex" }],
@@ -15,6 +19,53 @@ const task = {
   workspaceId: "project",
   profileId: "",
 };
+
+describe("task executor options", () => {
+  it("keeps every configured built-in and custom Agent visible instead of filtering by installation", () => {
+    const agents = [...AGENTS, { id: "custom", name: "自定义执行器", command: "custom-cli" }];
+    const options = taskInboxAgentOptions(agents, [
+      { id: "claude", installed: true },
+      { id: "cursor", installed: true },
+      { id: "codebuddy", installed: true },
+      { id: "codex", installed: false },
+    ]);
+    expect(options.map((option) => option.value)).toEqual(agents.map((agent) => agent.id));
+    expect(options.find((option) => option.value === "codex")).toMatchObject({
+      label: "Codex",
+      description: "未安装",
+      disabled: true,
+    });
+    expect(options.find((option) => option.value === "custom")).toMatchObject({
+      label: "自定义执行器",
+      description: "尚未检测",
+      disabled: true,
+    });
+    expect(options.find((option) => option.value === "cursor")?.disabled).toBe(false);
+  });
+
+  it("updates pending and installed states without losing the selected Agent", () => {
+    const agents = AGENTS.filter((agent) => ["codex", "claude"].includes(agent.id));
+    const pending = taskInboxAgentOptions(agents, [{ id: "claude", installed: true }], true);
+    expect(pending[0]).toMatchObject({ value: "codex", description: "检测中…", disabled: true });
+    expect(pending[1].disabled).toBe(false);
+    const ready = taskInboxAgentOptions(agents, [{ id: "codex", installed: true }]);
+    expect(ready[0]).toMatchObject({ value: "codex", description: "已安装", disabled: false });
+  });
+
+  it("keeps unavailable and unconfigured Agents visible while preserving login and execution rules", () => {
+    const options = taskInboxAgentOptions(
+      [{ id: "empty", name: "未配置", command: "  " }, ...AGENTS.slice(0, 2)],
+      [
+        { id: "empty", installed: true },
+        { id: "codex", installed: true, readiness: "unavailable" },
+        { id: "claude", installed: true, readiness: "login_required" },
+      ],
+    );
+    expect(options[0]).toMatchObject({ description: "未配置启动命令", disabled: true });
+    expect(options[1]).toMatchObject({ description: "当前不可用", disabled: true });
+    expect(options[2]).toMatchObject({ description: "需要登录", disabled: false });
+  });
+});
 
 describe("task execution preflight", () => {
   it("permits a new task with CLI default model and no existing session", () => {

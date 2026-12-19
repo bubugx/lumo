@@ -4,6 +4,9 @@ import contract from "@lumo/protocol/plugin-contract";
 import type { Plugin } from "./types";
 export const permissionNames: Record<string, string> = {
   "computer.control": "优先使用 Skydive 操作电脑应用；仍遵守会话授权与系统辅助功能权限",
+  "tools.read": "通过统一网关读取客户端和当前会话已授权的插件工具能力",
+  "tools.call":
+    "通过统一网关调用客户端与插件工具，含资源、任务、计划、会话等写入；仍受来源调用链及会话授权限制",
   "agent.tools": "向 Agent 提供插件工具，执行时仍需通过会话授权",
   "git.read": "查看项目 Git 状态、历史、差异、远程仓库与合并请求",
   "git.write": "管理 Git 仓库与托管账号，记录 Agent 执行历史",
@@ -31,6 +34,9 @@ export function unsupportedPluginPermissions(manifest: Plugin["manifest"]): stri
 }
 
 export function pluginCompatibilityIssue(manifest: Plugin["manifest"]): string | undefined {
+  if (manifest.contributes?.agentTools) {
+    return "此插件使用旧版工具注册协议（contributes.agentTools），请升级插件到统一工具网关版本后再启用。";
+  }
   const minimum = manifest.minimumClientVersion;
   if (minimum && (!valid(minimum) || lt(clientVersion, minimum)))
     return `需要客户端 ${minimum} 或更高版本，当前为 ${clientVersion}。请先在“应用更新”中更新客户端。`;

@@ -58,7 +58,9 @@ function pump() {
         let size = 0;
         while (!next.done && size < 512 * 1024 && performance.now() - started < 8) {
           batch.push(next.value);
-          size += typeof next.value.value === "string" ? next.value.value.length * 2 : 128;
+          size +=
+            next.value.estimatedBytes ??
+            (typeof next.value.value === "string" ? next.value.value.length * 2 : 128);
           next = parts.next();
         }
         if (first && next.done) worker!.postMessage({ id, snapshot: job.snapshot, gzip: job.gzip });

@@ -30,6 +30,19 @@ export interface RemoteMessage {
   capabilities?: string[];
   receiptId?: string;
 }
+export type {
+  ContextApplyResult,
+  ContextAttachmentRef,
+  ContextExecutionPolicy,
+  ContextHistory,
+  ContextProjectRef,
+  ContextProjection,
+  ContextResourceRef,
+  ContextRuntimeEvent,
+  ContextSnapshot,
+  ContextSnapshotInput,
+  ContextState,
+} from "./context-sharing.ts";
 import { gcm } from "@noble/ciphers/aes";
 export const PROTOCOL_VERSION = 1;
 export const REMOTE_PACKET_MAX_AGE_MS = 120_000;
@@ -52,6 +65,8 @@ export const REMOTE_METHODS = [
   "configure_session",
   "manage_queue",
   "manage_team",
+  "device_task_state",
+  "device_task_events",
 ];
 export function pairingLink(server: string, room: string, token: string, key: string): string {
   return `lumo://pair?${new URLSearchParams({ server: normalizeServer(server), room, token, key })}`;

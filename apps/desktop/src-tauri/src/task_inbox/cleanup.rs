@@ -37,6 +37,11 @@ pub(super) fn apply(
         return Err("工作区仍在保留中".into());
     }
     if !restore && original.status == "released" {
+        if item.management.workspace_cleanup_requested.take().is_some() {
+            item.revision += 1;
+            item.updated_at = host_store::now();
+            write_on(&tx, &item)?;
+        }
         board::command_receipt(&tx, request, &item)?;
         tx.commit().map_err(error)?;
         return Ok(item);
@@ -69,6 +74,7 @@ pub(super) fn apply(
         return Err("现场操作期间任务已改变，请核对工作区状态".into());
     }
     let failure = result.err();
+    current.management.workspace_cleanup_requested = None;
     if failure.is_none() {
         current.management.workspace = item.management.workspace;
         current.management.checkpoint_run = item.management.checkpoint_run;
@@ -114,6 +120,10 @@ pub(super) fn recover(store: &HostStore, file: &Path) -> Result<(), String> {
             continue;
         }
         let revision = item.revision;
+        if pending(&item) {
+            // An interrupted filesystem operation is reconciled, never replayed.
+            item.management.workspace_cleanup_requested = None;
+        }
         let restored = workspace::recover(file, &item);
         item.draft
             .automation

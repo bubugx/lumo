@@ -9,6 +9,7 @@ import {
   deploymentOrigin,
   deploymentHost,
   deploymentAdmin,
+  deploymentSshArgs,
 } from "./deployment-environment.mjs";
 import { validateClientRelease } from "../apps/server/src/client-updates.ts";
 const environment = deploymentEnvironment();
@@ -72,7 +73,7 @@ try{
 `;
 await new Promise((done, reject) => {
   const args = [
-    ...(environment.LUMO_SSH_CONTROL ? ["-S", environment.LUMO_SSH_CONTROL] : []),
+    ...deploymentSshArgs(environment),
     deploymentHost(environment),
     "docker exec -i lumo-api-1 node --experimental-strip-types --input-type=module -",
   ];

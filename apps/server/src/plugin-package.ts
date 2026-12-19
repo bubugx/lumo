@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { entries as archiveEntries } from "tar";
 import contract from "@lumo/protocol/plugin-contract" with { type: "json" };
+import { isRetiredPlugin } from "./retired-plugins.ts";
 
 export const pluginPermissions = contract.permissions;
 const invalid = (message) => Object.assign(new Error(message), { statusCode: 400 });
@@ -54,6 +55,8 @@ export async function verifyPluginArchive(
   }
   if (!manifest || (expectedManifest && !isDeepStrictEqual(manifest, expectedManifest)))
     throw invalid("npm 元数据与包内 lumo.plugin.json 必须完全一致");
+  if (isRetiredPlugin(manifest.id, metadata?.name))
+    throw invalid("协作办公室已停止提供，不再接受发布");
   if (manifest.apiVersion !== contract.apiVersion || manifest.runtime !== undefined)
     throw invalid("插件 API 版本或外部运行环境无效");
   if (

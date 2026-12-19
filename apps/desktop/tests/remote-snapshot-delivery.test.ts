@@ -3,9 +3,11 @@ import { decryptPacket, encryptPacket, encode64 } from "@lumo/protocol";
 
 const boundary = vi.hoisted(() => ({
   call: vi.fn(),
+  diagnostic: vi.fn(),
   listener: undefined as any,
   changed: undefined as any,
 }));
+vi.mock("../src/lib/diagnostics", () => ({ diagnostic: boundary.diagnostic }));
 vi.mock("../src/lib/bridge", () => ({
   desktop: true,
   call: boundary.call,
@@ -73,6 +75,27 @@ test("the production host negotiates snapshot receipts and fences them across pe
     await vi.advanceTimersByTimeAsync(750);
     expect(snapshots()).toHaveLength(1);
     expect(snapshots()[0].receiptId).toBe("1");
+    boundary.diagnostic.mockClear();
+    await boundary.listener({ payload: { type: "ready", receivedAt: Date.now() - 1200 } });
+    expect(boundary.diagnostic).toHaveBeenCalledExactlyOnceWith(
+      "native_ok",
+      "remote_event_delivery",
+      1200,
+    );
+    await boundary.listener({ payload: { type: "ready", receivedAt: Date.now() } });
+    expect(boundary.diagnostic).toHaveBeenCalledTimes(1);
+    await receive({
+      type: "request",
+      id: "private-request",
+      method: "message_history",
+      args: { sessionId: "private-session", before: "private-message" },
+    });
+    expect(boundary.diagnostic).toHaveBeenLastCalledWith(
+      "native_error",
+      "remote_read_prepare",
+      expect.any(Number),
+    );
+    expect(JSON.stringify(boundary.diagnostic.mock.calls)).not.toContain("private");
     for (let n = 0; n < 100; n++) boundary.changed();
     await vi.advanceTimersByTimeAsync(5000);
     expect(snapshots()).toHaveLength(1);

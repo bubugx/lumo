@@ -171,7 +171,13 @@ try {
       .evaluate((el) => getComputedStyle(el).transitionDuration),
     "0s",
   );
-  const draggedWidth = await page.locator(".app-tools-layout").evaluate((el) => el.clientWidth);
+  // ResizeHandle commits the last pointermove on requestAnimationFrame.
+  // Read on that frame while the pointer is still held down.
+  const draggedWidth = await page
+    .locator(".app-tools-layout")
+    .evaluate(
+      (el) => new Promise((resolve) => requestAnimationFrame(() => resolve(el.clientWidth))),
+    );
   assert(Math.abs(draggedWidth - startWidth - 80) < 3);
   await page.mouse.up();
   assert.equal(await page.locator(".resize-shield").count(), 0);

@@ -50,7 +50,6 @@ deploy.env
 !/.lumo/skills/find-skills/
 /exports/
 /scripts/cleanup-local-storage.mjs
-/scripts/verify-office-installed-refresh.mjs
 /scripts/verify-plugin-performance-native.mjs
 
 # Toolchains, QA artifacts, transfer indexes and caches.

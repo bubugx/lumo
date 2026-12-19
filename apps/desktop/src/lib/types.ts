@@ -1,3 +1,4 @@
+import type { ProjectDefinition } from "@lumo/protocol/projects";
 import type * as NativeWire from "@lumo/protocol/native-wire";
 export type Page =
   | "workbench"
@@ -68,13 +69,9 @@ export interface Profile extends Omit<NativeWire.Profile, "protocol" | "hasKey">
   protocol: "auto" | "responses" | "anthropic" | "openai";
   hasKey: boolean;
 }
-export interface Workspace {
+export interface Workspace extends ProjectDefinition {
   pinnedAt?: number;
   hidden?: boolean;
-  filePath?: string;
-  id: string;
-  name: string;
-  path: string;
 }
 export interface Role {
   /** Version of the role definition used by newly prepared executions. */
@@ -333,6 +330,17 @@ export interface Attachment extends Omit<NativeWire.Attachment, "preview"> {
   preview?: string;
 }
 export interface Session {
+  projectResourceDirectories?: { id: string; name: string; path: string }[];
+  projectRevision?: number;
+  lumoDelegation?: {
+    parentSessionId: string;
+    sourceRunId: string;
+    sourceMessageId?: string;
+    kind: "task" | "session";
+    roleId?: string;
+    reason?: string;
+  };
+  kind?: "lumo";
   remoteCreationId?: string;
   historyImport?: {
     key: string;
@@ -351,6 +359,11 @@ export interface Session {
   deviceTargets?: { deviceId: string; workspaceId: string; agentId: string }[];
   channelTask?: import("./channel-tasks").ChannelTask;
   deviceTask?: {
+    commandId?: string;
+    attemptId?: string;
+    contextSnapshot?: import("@lumo/protocol/context-sharing").ContextSnapshot;
+    contextProjection?: import("@lumo/protocol/context-sharing").ContextProjection;
+    contextEvents?: import("@lumo/protocol/context-sharing").ContextRuntimeEvent[];
     execution?: import("@lumo/protocol/coordination").DeviceAssignment["execution"];
     origin?: import("@lumo/protocol/coordination").DeviceTaskOrigin;
     id: string;
@@ -457,7 +470,8 @@ export interface Plugin {
       }[];
       sidebar?: PluginContribution;
       tool?: PluginContribution;
-      agentTools?: {
+      tools?: {
+        scope?: "session" | "reference";
         name: string;
         method:
           | "figma.nodes"
@@ -473,6 +487,8 @@ export interface Plugin {
         readOnly?: boolean;
         description: string;
       }[];
+      /** @deprecated Removed from the unified gateway contract. Kept only to explain upgrade state. */
+      agentTools?: unknown[];
     };
   };
   iconData?: string;
@@ -485,6 +501,7 @@ export interface PluginContribution {
   description?: string;
 }
 export interface Snapshot {
+  lumoSettings?: import("./lumo-settings").LumoSettings;
   roleRecords?: import("./role-records").RoleRecordsState;
   roleCatalogVersion?: number;
   providerInstances?: ProviderInstance[];

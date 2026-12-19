@@ -1,3 +1,4 @@
+import { projectResourcePaths, sessionProjectDirectories } from "./projects";
 import { resourceInScope } from "./mention-suggestions";
 import { messageBody } from "./text-references";
 import { availableRoles } from "./role-mode";
@@ -6,6 +7,7 @@ import { taskGuidance } from "./task-guidance";
 import { teamObjectiveContext, teamTaskContext, teamSharedContext } from "./team-context";
 import { emptyRoleRecords, selectRoleMemoryContext } from "./role-records";
 import { readProjectBranch } from "./project-git-branch";
+import { runFileChanges } from "./run-file-changes";
 import { resourceContext, resourceInstallation } from "./resource-context";
 import { designReferenceInstructions } from "./design-reference";
 import { lumoGuideInstructions } from "./lumo-guide";
@@ -821,7 +823,7 @@ export function createHubRuntime(get: () => Hub) {
         ? -1
         : stored.messages.findIndex((m, i) => i > retryIndex && m.role === "user");
     // Replaying an earlier failed turn must not expose later messages as input.
-    const session = queuedUser
+    let session = queuedUser
       ? {
           ...stored,
           execution: undefined,
@@ -843,6 +845,23 @@ export function createHubRuntime(get: () => Hub) {
     }
     if (role?.archivedAt) throw Error("该角色已归档，请先在角色管理中恢复后再调用");
     const workspace = s.workspaces.find((w) => w.id === session.workspaceId);
+    if (workspace?.roots && !session.inboxId && !session.deviceTask) {
+      const changed = session.projectRevision !== workspace.revision;
+      session = {
+        ...session,
+        directory: workspace.path || undefined,
+        projectDirectories: sessionProjectDirectories(workspace),
+        projectRevision: workspace.revision,
+        ...(changed ? { nativeIds: {} } : {}),
+      };
+      patchSession(sessionId, (current) => ({
+        ...current,
+        directory: session.directory,
+        projectDirectories: session.projectDirectories,
+        projectRevision: session.projectRevision,
+        ...(changed ? { nativeIds: {} } : {}),
+      }));
+    }
     const cwd =
       session.directory ||
       workspace?.path ||
@@ -883,6 +902,7 @@ export function createHubRuntime(get: () => Hub) {
           profiles: s.profiles,
           providerInstances: s.providerInstances || [],
           roles: s.roles,
+          lumoSettings: s.lumoSettings,
           resources: s.resources,
           workspaces: s.workspaces,
           libraryRoot: s.libraryRoot,
@@ -979,7 +999,13 @@ export function createHubRuntime(get: () => Hub) {
           (r.enabled && (!step || r.kind === "rule" || r.kind === "map"))) &&
         !r.path.split(/[\\/]/).includes("..") &&
         (r.kind !== "rule" || ruleApplies(r.content, taskText, selectedIds.has(r.id))) &&
-        resourceInScope(r, workspace?.path || session.directory, s.libraryRoot),
+        resourceInScope(
+          r,
+          ...(workspace ? projectResourcePaths(workspace) : [session.directory]),
+          s.workspaces.some((project) => project.homePath && resourceInScope(r, project.homePath))
+            ? undefined
+            : s.libraryRoot,
+        ),
     );
     const knowledgePaths = resources
       .filter((r) => r.kind === "knowledge")
@@ -1017,12 +1043,21 @@ export function createHubRuntime(get: () => Hub) {
       .filter((id) => id.startsWith("requirement:"))
       .map((id) => id.slice(12))
       .filter((id) => id.length > 0 && new TextEncoder().encode(id).length <= 100);
-    const { sections, catalog } = resourceContext(resources, selectedIds, workspace?.path);
+    const { sections, catalog } = resourceContext(
+      resources,
+      selectedIds,
+      workspace ? projectResourcePaths(workspace) : [],
+    );
     const prefix = [
       role
         ? `## 角色与职责\n你的身份：${role.name}\n${role.identity || ""}`
         : "## 角色与职责\n你是 Lumo 工作台的编程助手。按用户要求完成当前任务。有实际改动时说明改动和验证结果。",
       ...sections,
+      ...(session.projectDirectories?.length
+        ? [
+            `## 当前任务的工作目录\n${session.projectDirectories.map((directory) => `- ${directory.name}：${JSON.stringify(directory.path)}`).join("\n")}\n以上目录均为本任务的工作目录，地位相同。按任务需要在各目录中分析、修改和运行命令；保持各目录已有文件与未提交修改。`,
+          ]
+        : []),
     ];
     const turn = [
       !team && !step && role && turnMentions?.includes(role.id)
@@ -1276,13 +1311,7 @@ export function createHubRuntime(get: () => Hub) {
         get().sessions.find((t) => t.id === sessionId)?.teamRun?.status !== "active")
     )
       return "cancelled";
-    type FileChange = NonNullable<Message["fileChanges"]>[number] & {
-      fingerprint?: string;
-      stamp?: string;
-    };
-    const changesBeforeJob = call<{ files: FileChange[] }>("git_change_baseline", {
-      cwd,
-    }).catch(() => null);
+    const filesJob = hostExecution ? undefined : runFileChanges(cwd);
     patchSession(sessionId, (t) => ({
       ...t,
       status: t.messages.some((m) => m.status === "approval") ? "approval" : "thinking",
@@ -1298,42 +1327,23 @@ export function createHubRuntime(get: () => Hub) {
           : t.teamRun,
     }));
     const result = new Promise<Status>((resolve) => waiters.set(runId, resolve));
-    let changesBefore: { files: FileChange[] } | null = null;
-    let watchFiles = true,
-      readingFiles = false;
-    const collectChanges = async () => {
-      if (hostExecution || !watchFiles || readingFiles || !changesBefore) return;
-      readingFiles = true;
-      try {
-        const after = await call<{ files: FileChange[] }>("git_changes", {
-          cwd,
-        });
-        if (!watchFiles) return;
-        const before = new Map(
-          changesBefore.files.map((f) => [f.path, f.stamp || f.fingerprint || JSON.stringify(f)]),
-        );
-        const changed = after.files
-          .filter((f) => before.get(f.path) !== (f.stamp || f.fingerprint || JSON.stringify(f)))
-          .map(({ fingerprint: _fingerprint, stamp: _stamp, ...file }) => file);
-        patchMessages(
-          sessionId,
-          runId,
-          (m) =>
-            JSON.stringify(m.fileChanges || []) === JSON.stringify(changed)
-              ? m
-              : { ...m, fileChanges: changed },
-          false,
-        );
-      } catch {
-        /* The final capture reports available Git records; a non-Git project can still emit file tools. */
-      } finally {
-        readingFiles = false;
-      }
+    let files: Awaited<typeof filesJob>;
+    let unwatch: (() => void) | undefined;
+    const reportFiles = (changed: NonNullable<Message["fileChanges"]>) => {
+      patchMessages(
+        sessionId,
+        runId,
+        (m) =>
+          JSON.stringify(m.fileChanges || []) === JSON.stringify(changed)
+            ? m
+            : { ...m, fileChanges: changed },
+        false,
+      );
     };
-    const fileTimer = setInterval(() => void collectChanges(), 4000);
     const preparationStarted = performance.now();
     try {
-      [changesBefore] = await Promise.all([changesBeforeJob, get().save()]);
+      [files] = await Promise.all([filesJob, get().save()]);
+      unwatch = files?.watch(reportFiles);
       diagnostic("native_ok", "agent_prepare", performance.now() - preparationStarted);
       if (cancellations.has(sessionId)) {
         handleEvent({ sessionId, runId, kind: "done", data: { status: "cancelled" } });
@@ -1367,8 +1377,7 @@ export function createHubRuntime(get: () => Hub) {
       // child. Recheck once registration has completed so it cannot be lost.
       if (cancellations.has(sessionId)) await call("stop_agent", { runId });
     } catch (e) {
-      watchFiles = false;
-      clearInterval(fileTimer);
+      unwatch?.();
       waiters.delete(runId);
       const current = get()
         .sessions.find((s) => s.id === sessionId)
@@ -1384,45 +1393,30 @@ export function createHubRuntime(get: () => Hub) {
       }
       if (current && ["thinking", "approval"].includes(current.status || ""))
         recordAgentOutcome("error", agentId);
-      patchMessages(sessionId, runId, (m) => ({
-        ...m,
-        status: "error",
-        blocks: [...m.blocks, { id: uid(), type: "text", text: errorText(e) }],
-      }));
+      patchMessages(sessionId, runId, (m) => {
+        // A terminal event may reach the transcript before IPC rejects. Retain
+        // that diagnostic instead of adding a second transport copy.
+        const failure = m.sendError || errorText(e);
+        return {
+          ...m,
+          status: "error",
+          sendError: failure,
+          finishedAt: Date.now(),
+          approval: undefined,
+          blocks: m.blocks.some((block) => block.type === "text" && block.text === failure)
+            ? m.blocks
+            : [...m.blocks, { id: uid(), type: "text", text: failure }],
+        };
+      });
       throw e;
     }
     const status = await result;
-    watchFiles = false;
-    clearInterval(fileTimer);
-    if (
-      !hostExecution &&
-      (status === "completed" || status === "error" || status === "cancelled")
-    ) {
-      const changesAfter = await call<{ files: FileChange[] }>("git_changes", {
-        cwd,
-      }).catch(() => null);
-      const before = new Map(
-        changesBefore?.files?.map((f) => [f.path, f.stamp || f.fingerprint || JSON.stringify(f)]),
-      );
-      const changed =
-        changesAfter?.files?.filter(
-          (f) => before.get(f.path) !== (f.stamp || f.fingerprint || JSON.stringify(f)),
-        ) || [];
-      if (changed.length) {
-        patchMessages(
-          sessionId,
-          runId,
-          (m) => ({
-            ...m,
-            fileChanges: changed.map(({ fingerprint: _, stamp: _stamp, ...f }) => f),
-          }),
-          false,
-        );
-        if (typeof window !== "undefined")
-          window.dispatchEvent(
-            new CustomEvent("lumo:files-changed", { detail: { sessionId, cwd } }),
-          );
-      }
+    unwatch?.();
+    if (files && (status === "completed" || status === "error" || status === "cancelled")) {
+      const changed = await files.finish();
+      if (changed) reportFiles(changed);
+      if (changed?.length && typeof window !== "undefined")
+        window.dispatchEvent(new CustomEvent("lumo:files-changed", { detail: { sessionId, cwd } }));
     }
     return status;
   }
@@ -1902,7 +1896,7 @@ export function createHubRuntime(get: () => Hub) {
       patchMessages(sessionId, runId, (m) => {
         let blocks = m.blocks;
         const failure = data.error && status !== "cancelled" ? agentFailureText(data.error) : "";
-        if (failure)
+        if (failure && !blocks.some((block) => block.type === "text" && block.text === failure))
           blocks = [
             ...blocks,
             {
@@ -2090,20 +2084,20 @@ export function createHubRuntime(get: () => Hub) {
               : kind === "tool" && data.type === "reasoning"
                 ? "thought"
                 : (kind as ToolBlock["type"]);
-          const block: ToolBlock = {
-            id,
-            type,
-            text: kind === "thought" ? String(data.text || "") : JSON.stringify(data, null, 2),
-            title: String(data.title || data.command || data.name || data.type || "工具调用"),
-            status: String(data.status || ""),
-          };
           const idx = m.blocks.findIndex((b) => b.id === id && b.type === type);
           const blocks = [...m.blocks];
-          if (kind === "tool" && type === "tool") {
-            const merged = mergeToolActivity(idx < 0 ? undefined : blocks[idx], id, data);
-            if (idx < 0) blocks.push(merged);
-            else blocks[idx] = merged;
-          } else if (idx < 0) blocks.push(block);
+          const block: ToolBlock =
+            kind === "tool" && type === "tool"
+              ? mergeToolActivity(blocks[idx], id, data)
+              : {
+                  id,
+                  type,
+                  text:
+                    kind === "thought" ? String(data.text || "") : JSON.stringify(data, null, 2),
+                  title: String(data.title || data.command || data.name || data.type || "工具调用"),
+                  status: String(data.status || ""),
+                };
+          if (idx < 0) blocks.push(block);
           else
             blocks[idx] =
               kind === "thought" || kind === "log" || kind === "notice"

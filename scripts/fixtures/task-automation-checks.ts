@@ -26,6 +26,20 @@ type QA = {
   roleStarted: (title: string) => Promise<boolean>;
   record: (action: "start" | "stop", name: string) => Promise<void>;
 };
+export async function chooseTaskExecutionLocation(qa: Pick<QA, "click" | "until">, label: string) {
+  const advanced = document.querySelector<HTMLDetailsElement>(".inbox-workspace-settings");
+  if (advanced) advanced.open = true;
+  await qa.click("执行位置");
+  const option = await qa.until(
+    () =>
+      [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (node) => node.textContent?.trim() === label,
+      ),
+    `execution location: ${label}`,
+  );
+  option.click();
+  await qa.until(() => !document.querySelector('[role="listbox"]'), "location menu closes");
+}
 function check(value: unknown, message: string): asserts value {
   if (!value) throw Error(message);
 }
@@ -52,7 +66,7 @@ async function create(
       instruction: `完成 ${title}，验证并交付。AUTOMATION_${mode}`,
       note: "",
       workspaceId: project,
-      workspaceMode: "worktree",
+      workspaceMode: project ? "worktree" : undefined,
       agentId: "codex",
       profileId: "",
       permissionMode: "ask",
@@ -112,6 +126,266 @@ export function taskAutomationChecks(qa: QA) {
   const checks: string[] = [];
   const pass = (name: string) => checks.push(name);
   return {
+    async automationExecutionLocations() {
+      await saveTaskAutomation({ ...(await settings()), enabled: false });
+      const projectPath = useHub
+        .getState()
+        .workspaces.find((work) => work.id === "project-a")!.path;
+      const results: { mode: string; id: string; path: string }[] = [];
+      for (const [mode, label] of [
+        ["project", "直接在项目执行"],
+        ["worktree", "创建独立 worktree"],
+      ]) {
+        document.querySelector<HTMLButtonElement>('[aria-label="关闭任务详情"]')?.click();
+        await qa.click("在待执行新建任务");
+        const dialog = await qa.until(
+          () => document.querySelector<HTMLElement>(".task-inbox-create-modal"),
+          "execution location form",
+        );
+        check(
+          !dialog.querySelector<HTMLDetailsElement>(".inbox-workspace-settings")?.open &&
+            !dialog.querySelector('[aria-label="运行工作目录"]'),
+          "Default form exposes directory selection",
+        );
+        const title = `执行位置验收：${label}`;
+        await qa.fill("任务名称", title);
+        await qa.fill("任务说明", "AUTOMATION_QUICK 验证自动确定的执行路径。");
+        await qa.click("执行项目");
+        const project = await qa.until(
+          () =>
+            [...document.querySelectorAll<HTMLLabelElement>(".inbox-project-option")].find((node) =>
+              node.textContent?.includes("验收项目甲"),
+            ),
+          "execution project option",
+        );
+        const checkbox = project.querySelector<HTMLInputElement>("input")!;
+        if (!checkbox.checked) checkbox.click();
+        await qa.click("完成", document.querySelector(".inbox-project-picker")!);
+        await chooseTaskExecutionLocation(qa, "自定义工作目录");
+        await qa.fill("运行工作目录", "/unused-custom-location");
+        await chooseTaskExecutionLocation(qa, label);
+        check(
+          !dialog.querySelector('[aria-label="运行工作目录"]') &&
+            !dialog.querySelector('[aria-label="选择运行工作目录"]'),
+          "Automatic execution mode exposes directory selection",
+        );
+        await qa.capture(`execution-location-${mode}`);
+        await chooseTaskExecutionLocation(qa, "自定义工作目录");
+        check(
+          dialog.querySelector<HTMLInputElement>('[aria-label="运行工作目录"]')?.value === "",
+          "Switching away from custom retained its path",
+        );
+        await chooseTaskExecutionLocation(qa, label);
+        await qa.click("创建任务", dialog);
+        const created = await qa.until(
+          async () => (await qa.all()).find((entry) => entry.title === title),
+          "execution mode saved",
+        );
+        check(
+          created.workspaceMode === mode && !created.workspacePath,
+          "Saved mode or path differs",
+        );
+        await taskInbox.start(created, inboxDraft(created));
+        const finished = await waitStage(qa, created.id, "review");
+        const work = finished.management!.workspace!;
+        check(work.kind === mode, "Executor ignored selected mode");
+        check(
+          mode === "project"
+            ? work.path === projectPath
+            : work.path !== projectPath && !work.custom && work.path.includes("task-workspaces/"),
+          "Executor did not automatically determine the expected directory",
+        );
+        results.push({ mode, id: created.id, path: work.path });
+      }
+      document.querySelector<HTMLButtonElement>('[aria-label="关闭任务详情"]')?.click();
+      return { modes: results, errors: [...qa.errors] };
+    },
+    async automationAdmission() {
+      await saveTaskAutomation({ ...(await settings()), enabled: false, concurrency: 2 });
+      await getCurrentWindow().setSize(new LogicalSize(1440, 940));
+      useTheme.getState().set({ mode: "light" });
+      await qa.record("start", "save-and-start-admission");
+      try {
+        let queued = await create("同项目排队任务 · 尚未领取", "QUICK", { enabled: false });
+        queued = await taskInbox.update(queued, "edit", {
+          ...inboxDraft(queued),
+          workspaceMode: undefined,
+        });
+        const sessionId = `inbox-thread-${queued.id}`;
+        // Keep a real queued task paused before it is claimed. An unprepared
+        // entry prevents the empty-queue reset from clearing the pause flag.
+        const placeholder = await call<{ messageId: string; revision: number }>(
+          "host_queue_enqueue",
+          {
+            commandId: uid(),
+            sessionId,
+            message: { id: uid(), role: "user", blocks: [{ type: "text", text: "QA setup" }] },
+          },
+        );
+        await call("host_queue_control", { commandId: uid(), sessionId, action: "pause" });
+        queued = await taskInbox.start(queued, inboxDraft(queued));
+        await call("host_queue_remove", {
+          commandId: uid(),
+          sessionId,
+          messageId: placeholder.messageId,
+          revision: placeholder.revision,
+        });
+        check(
+          (await get(queued.id)).executionStatus === "queued",
+          "Fixture task must wait without an Agent reservation",
+        );
+
+        let candidate = await create("保存并执行 · 原名称", "QUICK", { enabled: false });
+        candidate = await taskInbox.update(candidate, "edit", {
+          ...inboxDraft(candidate),
+          workspaceMode: undefined,
+        });
+        await open(qa, candidate.id, "任务");
+        await qa.fill("任务名称", "保存并执行 · 内容已保存并完成");
+        await qa.click("开始执行");
+        const completed = await waitStage(qa, candidate.id, "review");
+        check(
+          completed.title === "保存并执行 · 内容已保存并完成",
+          "The edited task must be saved before execution",
+        );
+        check(
+          (await get(queued.id)).executionStatus === "queued",
+          "The other task must still be queued",
+        );
+        await qa.capture("same-project-waiter-save-and-start");
+
+        const oldRun = completed.runId;
+        await taskInbox.review(
+          completed,
+          "changes",
+          "保留同项目排队任务，验证返工接续。AUTOMATION_QUICK",
+        );
+        const reworked = await waitStage(qa, candidate.id, "review");
+        check(reworked.runId !== oldRun, "Rework must proceed despite a same-project waiter");
+        const entries =
+          await call<Array<{ messageId: string; revision: number }>>("host_queue_list");
+        const waiting = entries.find((entry) => entry.messageId === `inbox.message.${queued.id}`);
+        check(waiting, "The paused turn must remain available");
+        await call("host_queue_control", {
+          commandId: uid(),
+          sessionId,
+          action: "resume",
+          messageId: waiting.messageId,
+          revision: waiting.revision,
+        });
+        await waitStage(qa, queued.id, "review");
+
+        let writer = await create("同项目原目录 · 批量并行验收 A", "HOLD", { enabled: false });
+        writer = await taskInbox.update(writer, "edit", {
+          ...inboxDraft(writer),
+          workspaceMode: undefined,
+        });
+        await taskInbox.start(writer, inboxDraft(writer));
+        await qa.until(
+          async () => (await get(writer.id)).executionStatus === "running",
+          "a real writer running in the project directory",
+        );
+        let parallel = await create("同目录并行 · 原名称", "HOLD", { enabled: false });
+        parallel = await taskInbox.update(parallel, "edit", {
+          ...inboxDraft(parallel),
+          workspaceMode: undefined,
+        });
+        await open(qa, parallel.id, "任务");
+        await qa.fill("任务名称", "同目录并行 · 保存后正常执行 B");
+        await qa.click("开始执行");
+        const [activeWriter, activeParallel] = await qa.until(async () => {
+          const pair = await Promise.all([get(writer.id), get(parallel.id)]);
+          return pair.every((item) => item.executionStatus === "running") && pair;
+        }, "two real executions running in the same project directory");
+        check(
+          activeParallel.title === "同目录并行 · 保存后正常执行 B",
+          "Saving and starting alongside an active writer must preserve edits",
+        );
+        check(
+          activeWriter.management?.workspace?.path === activeParallel.management?.workspace?.path &&
+            activeParallel.management?.workspace?.kind === "project",
+          "Both tasks must use the selected original directory",
+        );
+        check(
+          activeWriter.sessionId !== activeParallel.sessionId,
+          "Each task keeps its conversation",
+        );
+        await qa.capture("same-directory-two-active-tasks");
+        const parallelCompleted = await waitStage(qa, parallel.id, "review");
+        check(
+          (await get(writer.id)).executionStatus === "running",
+          "Writer A must still be active",
+        );
+        await taskInbox.review(
+          parallelCompleted,
+          "changes",
+          "同目录另有真实写入任务，继续返工。AUTOMATION_QUICK",
+        );
+        const parallelReworked = await waitStage(qa, parallel.id, "review");
+        check(
+          parallelReworked.runId !== parallelCompleted.runId,
+          "Shared-directory rework must start",
+        );
+
+        let automatic = await create("同目录自动调度 · 已有真实写入", "QUICK");
+        automatic = await taskInbox.update(automatic, "edit", {
+          ...inboxDraft(automatic),
+          workspaceMode: undefined,
+        });
+        await saveTaskAutomation({ ...(await settings()), enabled: true });
+        await waitStage(qa, automatic.id, "review");
+        await saveTaskAutomation({ ...(await settings()), enabled: false, concurrency: 1 });
+        check((await get(writer.id)).executionStatus === "running", "Writer A remains active");
+
+        let limited = await create("总并发已满 · 保存的任务", "QUICK", { enabled: false });
+        limited = await taskInbox.update(limited, "edit", {
+          ...inboxDraft(limited),
+          workspaceMode: undefined,
+        });
+        await open(qa, limited.id, "任务");
+        await qa.fill("任务名称", "提高总并发后可直接执行");
+        await qa.click("开始执行");
+        await qa.until(
+          () =>
+            [...document.querySelectorAll(".lumo-message")].find((entry) =>
+              entry.textContent?.includes("执行槽位已满"),
+            ),
+          "the configured computer concurrency still applies",
+        );
+        check(
+          (await get(limited.id)).title === "提高总并发后可直接执行",
+          "Saved edits survive a full computer",
+        );
+        check(!(await get(limited.id)).sessionId, "A capacity refusal creates no conversation");
+        await qa.capture("computer-concurrency-limit");
+        await saveTaskAutomation({ ...(await settings()), concurrency: 2 });
+        await qa.click("开始执行");
+        await waitStage(qa, limited.id, "review");
+        check(
+          (await get(writer.id)).executionStatus === "running",
+          "Retry must not require stopping A",
+        );
+        await taskInbox.action(await get(writer.id), { action: "stop" });
+        check(qa.errors.length === 0, qa.errors.join("; "));
+        return {
+          savedAndStarted: true,
+          queuedTaskDoesNotBlock: true,
+          rework: true,
+          pausedTaskResumed: true,
+          activeWriterDoesNotBlock: true,
+          sameOriginalDirectory: true,
+          twoRealExecutionsOverlap: true,
+          separateConversations: true,
+          reworkWhileWriterActive: true,
+          automaticWhileWriterActive: true,
+          configuredConcurrencyRespected: true,
+          savedEditPreserved: true,
+          retryAfterIncreasingConcurrency: true,
+        };
+      } finally {
+        await qa.record("stop", "save-and-start-admission");
+      }
+    },
     async automationQueues() {
       await getCurrentWindow().setSize(new LogicalSize(1440, 940));
       useTheme.getState().set({ mode: "light" });
@@ -130,8 +404,16 @@ export function taskAutomationChecks(qa: QA) {
         }
       }
       await qa.click("显示设置");
+      const saveQueues = async () => {
+        await qa.click("保存任务队列");
+        await qa.until(
+          () => !document.querySelector('[role="dialog"]'),
+          "queue save completes and closes its dialog",
+        );
+      };
       await qa.record("start", "business-queues");
       try {
+        await qa.click("收起任务导航");
         await qa.click("创建任务队列");
         await qa.fill("队列名称 1", "版本发布");
         const dialog = document.querySelector('[role="dialog"]')!;
@@ -157,7 +439,7 @@ export function taskAutomationChecks(qa: QA) {
         await qa.fill("队列名称 2", "内容制作");
         await qa.click("队列 2需要确认");
         await qa.capture("queues-create-light");
-        await qa.click("保存任务队列");
+        await saveQueues();
         const [release, content] = (await settings()).columns;
         check(
           release && content && !release.automatic && content.automatic,
@@ -166,6 +448,88 @@ export function taskAutomationChecks(qa: QA) {
         check(
           (await settings()).columns.every((column) => !column.stage),
           "New queues must be independent of stages",
+        );
+        const queueButtons = () => [
+          ...document.querySelectorAll<HTMLButtonElement>(
+            '[aria-label="任务队列"] [data-queue-id]',
+          ),
+        ];
+        const visibleOrder = () => queueButtons().map((button) => button.dataset.queueId);
+        const modalOrder = () =>
+          [...document.querySelectorAll<HTMLInputElement>(".inbox-workflow-row input")].map(
+            (input) => input.value,
+          );
+        await qa.until(() => visibleOrder().length === 2, "new empty queues in navigation");
+        check(
+          document.querySelector(".inbox-management-sidebar")?.getAttribute("aria-hidden") ===
+            "false",
+          "Creation must reveal collapsed navigation",
+        );
+        check(
+          queueButtons().every(
+            (button) => button.querySelector("small")?.textContent?.trim() === "0",
+          ),
+          "Empty queues must be visible with zero tasks",
+        );
+        check(
+          queueButtons()[0].getAttribute("aria-current") === "page",
+          "Creation must select the new queue",
+        );
+        await qa.capture("queues-empty-visible-light");
+
+        await qa.click("创建任务队列");
+        await qa.fill("队列名称 1", "测试验收");
+        await saveQueues();
+        const acceptance = (await settings()).columns[2];
+        await qa.until(
+          () =>
+            visibleOrder().length === 3 &&
+            queueButtons()[2].getAttribute("aria-current") === "page",
+          "the newly added empty acceptance queue",
+        );
+        await qa.click("管理任务队列");
+        await qa.click("上移队列：测试验收");
+        await qa.click("下移队列：版本发布");
+        check(
+          modalOrder().join("|") === "测试验收|版本发布|内容制作",
+          "Arrow buttons must move whole queue rows",
+        );
+        const firstUp = document.querySelector<HTMLButtonElement>(
+          '[aria-label="上移队列：测试验收"]',
+        );
+        const lastDown = document.querySelector<HTMLButtonElement>(
+          '[aria-label="下移队列：内容制作"]',
+        );
+        check(
+          firstUp?.disabled && lastDown?.disabled,
+          "First and last queue boundaries must be disabled",
+        );
+        await qa.capture("queues-reorder-light");
+        await saveQueues();
+        await qa.until(
+          () => visibleOrder().join("|") === [acceptance.id, release.id, content.id].join("|"),
+          "saved queue order in navigation",
+        );
+        check(
+          JSON.stringify((await settings()).columns) ===
+            JSON.stringify([acceptance, release, content]),
+          "Order must persist without changing queue identities or confirmation switches",
+        );
+        await qa.click("管理任务队列");
+        await qa.until(
+          () => document.querySelector(".inbox-workflow-row"),
+          "reopened queue editor",
+        );
+        await qa.capture("queues-reopened-order");
+        check(
+          modalOrder().join("|") === "测试验收|版本发布|内容制作",
+          "Reopening must preserve the saved order: " + JSON.stringify(modalOrder()),
+        );
+        await qa.click("下移队列：测试验收");
+        await qa.click("取消", document.querySelector('[role="dialog"]')!);
+        check(
+          (await settings()).columns[0].id === acceptance.id,
+          "Cancel must discard order changes",
         );
         const gated = await create("版本发布 · 人工确认后开始", "CONTINUE", {
           columnId: release.id,
@@ -262,6 +626,13 @@ export function taskAutomationChecks(qa: QA) {
           manualStart: true,
           continuation: true,
           taskPermission: true,
+          emptyQueuesVisible: true,
+          collapsedNavigationRevealed: true,
+          createdQueueSelected: true,
+          reorder: true,
+          orderPersistsOnReopen: true,
+          cancelDiscardsOrder: true,
+          queueIdentityAndConfirmationPreserved: true,
           stages: 5,
           preservedMembership: true,
           releaseTask: accepted.id,
@@ -271,6 +642,33 @@ export function taskAutomationChecks(qa: QA) {
         await qa.record("stop", "business-queues");
         await saveTaskAutomation({ ...(await settings()), enabled: false });
       }
+    },
+    async automationQueuesReload() {
+      const saved = await settings();
+      const buttons = await qa.until(() => {
+        const entries = [
+          ...document.querySelectorAll<HTMLButtonElement>(
+            '[aria-label="任务队列"] [data-queue-id]',
+          ),
+        ];
+        return entries.length === 3 && entries;
+      }, "queues after native host restart");
+      check(
+        saved.columns.map((column) => column.name).join("|") === "测试验收|版本发布|内容制作",
+        "Native storage must preserve the saved order",
+      );
+      check(
+        buttons.map((button) => button.dataset.queueId).join("|") ===
+          saved.columns.map((column) => column.id).join("|"),
+        "Navigation must restore stored order",
+      );
+      check(
+        buttons[0].querySelector("small")?.textContent?.trim() === "0",
+        "An empty queue must remain visible after restart",
+      );
+      await qa.click("查看队列：测试验收");
+      await qa.capture("queues-restarted-empty");
+      return { nativeRestart: true, orderPreserved: true, emptyQueueVisible: true };
     },
     async automationShowcase({ reduced }: { reduced: boolean }) {
       const name = reduced ? "roles-and-motion-reduced" : "roles-and-motion-normal";
@@ -499,11 +897,19 @@ export function taskAutomationChecks(qa: QA) {
         "new task dialog",
       );
       check(
-        !dialog.querySelector<HTMLInputElement>('[aria-label="运行工作目录"]')?.value,
-        "New tasks unexpectedly select a custom path",
+        !dialog.querySelector('[aria-label="运行工作目录"]') &&
+          !dialog.querySelector('[aria-label="选择运行工作目录"]') &&
+          !dialog.querySelector<HTMLDetailsElement>(".inbox-workspace-settings")?.open,
+        "Automatic directory selection is visible or advanced options are expanded",
       );
       await qa.fill("任务名称", "用户指定工作目录与保留验证");
       await qa.fill("任务说明", "AUTOMATION_QUICK 验证指定目录、已有文件与用户管理的清理方式。");
+      await chooseTaskExecutionLocation(qa, "自定义工作目录");
+      await qa.click("创建任务", dialog);
+      await qa.until(
+        () => document.body.innerText.includes("自定义工作目录请先选择文件夹"),
+        "custom mode requires a path",
+      );
       await qa.fill("运行工作目录", "relative/path");
       await qa.click("创建任务", dialog);
       await qa.until(
@@ -517,17 +923,48 @@ export function taskAutomationChecks(qa: QA) {
       await qa.fill("运行工作目录", customPath);
       await qa.capture("workspace-create-light");
       await qa.click("创建任务", dialog);
-      const created = await qa.until(
+      let created = await qa.until(
         async () => (await qa.all()).find((item) => item.title === "用户指定工作目录与保留验证"),
         "saved custom directory",
       );
-      check(created.workspacePath === customPath, "Saved draft lost the chosen path");
+      check(
+        created.workspacePath === customPath && created.workspaceMode === "custom",
+        "Saved draft lost the chosen path or mode",
+      );
+      // Restore the path-only representation used by older clients, then edit it
+      // through the real form. Clearing it must leave custom mode selected.
+      created = await taskInbox.update(created, "edit", {
+        ...inboxDraft(created),
+        workspaceMode: undefined,
+      });
       await open(qa, created.id, "任务");
       check(
         document.querySelector<HTMLInputElement>('[aria-label="运行工作目录"]')?.value ===
           customPath,
         "Task edit did not restore the path",
       );
+      const advanced = document.querySelector<HTMLDetailsElement>(".inbox-workspace-settings")!;
+      check(!advanced.open, "Saved task expanded advanced options by default");
+      advanced.open = true;
+      await qa.fill("运行工作目录", "");
+      check(
+        document.querySelector('[aria-label="运行工作目录"]') &&
+          document.querySelector('[aria-label="执行位置"]')?.textContent === "自定义工作目录",
+        "Clearing a legacy custom path removed its input or changed its mode",
+      );
+      await qa.fill("运行工作目录", customPath);
+      await qa.click("保存任务");
+      created = await qa.until(async () => {
+        const saved = await get(created.id);
+        return saved.workspaceMode === "custom" && saved.workspacePath === customPath && saved;
+      }, "legacy custom mode saved explicitly");
+      const input = document.querySelector<HTMLInputElement>('[aria-label="运行工作目录"]')!;
+      input.scrollIntoView({ block: "center" });
+      check(
+        document.querySelector('[aria-label="执行位置"]')?.textContent === "自定义工作目录",
+        "Custom execution location did not restore in the task form",
+      );
+      await qa.capture("workspace-saved-custom-light");
       await taskInbox.start(created, inboxDraft(created));
       const custom = await waitStage(qa, created.id, "review");
       check(
@@ -550,6 +987,7 @@ export function taskAutomationChecks(qa: QA) {
         title: "指定位置创建项目 worktree",
         instruction: "AUTOMATION_QUICK 验证在指定目录创建项目 worktree",
         workspaceId: "project-a",
+        workspaceMode: "custom" as const,
         workspacePath: projectPath,
         automation: policy({ enabled: false }),
       };
@@ -571,36 +1009,10 @@ export function taskAutomationChecks(qa: QA) {
       );
 
       await open(qa, custom.id, "任务");
-      const details = document.querySelector<HTMLElement>('[aria-label="任务执行现场"]')!;
-      details.scrollIntoView({ block: "center" });
       check(
-        details.innerText.includes("用户指定的工作目录") &&
-          details.innerText.includes("不会删除此目录"),
-        "Workspace origin and cleanup policy are unclear",
-      );
-      await qa.click("打开工作目录", details);
-      const menu = await qa.until(
-        () => document.querySelector<HTMLElement>('[aria-label="工作目录打开方式"]'),
-        "directory open menu",
-      );
-      await qa.until(
-        async () =>
-          (await call<unknown[]>("detect_project_apps")).length &&
-          menu.querySelectorAll("button").length > 1,
-        "installed application choices",
-      );
-      const options = [...menu.querySelectorAll("button")].map((button) =>
-        button.textContent?.trim(),
-      );
-      check(
-        options.includes("在文件夹中打开") && options.some((label) => label?.includes("终端")),
-        "Folder or terminal choice is missing",
-      );
-      await qa.capture("workspace-open-menu-light");
-      await qa.click("在文件夹中打开", menu);
-      await qa.until(
-        () => !document.querySelector('[aria-label="工作目录打开方式"]'),
-        "folder open request closes menu",
+        !document.querySelector('[aria-label="任务执行现场"]') &&
+          !document.querySelector('[aria-label="运行工作目录"]'),
+        "Started task exposes retired execution-site details or an editable location",
       );
       return {
         customId: custom.id,
@@ -609,7 +1021,8 @@ export function taskAutomationChecks(qa: QA) {
         customPath,
         projectPath,
         autoPath: auto.management.workspace.path,
-        openOptions: options,
+        customModeRestored: true,
+        legacyPathClearedAndSaved: true,
         errors: [...qa.errors],
       };
     },
@@ -636,6 +1049,7 @@ export function taskAutomationChecks(qa: QA) {
         "workspace form layout",
       );
       await qa.fill("任务名称", "自定义任务工作目录");
+      await chooseTaskExecutionLocation(qa, "自定义工作目录");
       await qa.fill(
         "运行工作目录",
         customPath + "/较长目录名称和 spaces/用来验证完整路径显示与输入区域布局",
@@ -670,8 +1084,11 @@ export function taskAutomationChecks(qa: QA) {
       };
       await qa.click("取消", dialog);
       await open(qa, customId, "任务");
-      const details = document.querySelector<HTMLElement>('[aria-label="任务执行现场"]')!;
-      details.scrollIntoView({ block: "center" });
+      const details = document.querySelector<HTMLElement>(".inbox-task-detail")!;
+      check(
+        !details.querySelector('[aria-label="运行工作目录"]'),
+        "Started task allowed its execution location to be edited",
+      );
       await qa.capture(`workspace-details-${theme}-${width}`);
       check(details.scrollWidth <= details.clientWidth + 1, "Workspace details overflow");
       check(document.documentElement.scrollWidth <= innerWidth + 1, "Workspace page overflow");

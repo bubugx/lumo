@@ -26,6 +26,7 @@ export function agentHealthLabel(message: Pick<Message, "agentHealth">): string 
           compacting: "正在整理上下文",
           checkpoint: "正在阶段交接",
           tool_wait: "等待工具返回",
+          stopped_pending_record: "已停止，等待保存记录",
         } as Record<string, string>
       )[state]
     : undefined;

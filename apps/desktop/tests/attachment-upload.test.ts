@@ -50,6 +50,9 @@ test("a batch can contain more than twelve files, and accepted turns release the
     ids.push(id);
   }
   expect(uploads.files(ids)).toHaveLength(15);
+  expect(uploads.digest(ids[0])).toBe(
+    "sha256-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  );
   for (const id of ids) uploads.remove(id);
   for (let batch = 0; batch < 3; batch++) {
     const { id } = uploads.begin("large.txt", 20 * 1024 * 1024);
@@ -103,4 +106,43 @@ test("old desktops retain their smaller chunks and errors are not blindly retrie
     uploadAttachment(rejected, { name: "x.txt", size: 3, data: "YWJj" }),
   ).rejects.toThrow("授权");
   expect(rejected.mock.calls.filter(([method]) => method === "upload_chunk")).toHaveLength(1);
+});
+
+test("a lost begin acknowledgement removes the known upload instead of leaving occupied slots", async () => {
+  const { uploads } = receiver();
+  const seen: string[] = [];
+  const request = async <T>(method: string, args: Record<string, unknown>): Promise<T> => {
+    if (method === "upload_begin") {
+      seen.push(String(args.uploadId));
+      uploads.begin(args.name, args.size, args.uploadId);
+      throw Error("桌面连接已断开");
+    }
+    return uploads.remove(String(args.uploadId)) as T;
+  };
+  for (let index = 0; index < 3; index++)
+    await expect(
+      uploadAttachment(request, { name: "file.txt", size: 3, data: "YWJj" }),
+    ).rejects.toThrow("断开");
+  expect(new Set(seen).size).toBe(3);
+  expect(() => uploads.begin("next.txt", 3)).not.toThrow();
+});
+
+test("replayed begin is idempotent but rejects different files under the same upload ID", () => {
+  const { uploads } = receiver();
+  const id = crypto.randomUUID();
+  const first = uploads.begin("file.txt", 3, id);
+  expect(uploads.begin("file.txt", 3, id)).toEqual(first);
+  expect(() => uploads.begin("other.txt", 3, id)).toThrow("不同文件");
+  expect(() => uploads.begin("file.txt", 3, "not-an-id")).toThrow("标识");
+});
+
+test("a late finish after reset leaves a replacement with the same id intact", async () => {
+  const { uploads } = receiver();
+  const { id } = uploads.begin("old.txt", 0);
+  const old = uploads.finish(id);
+  uploads.reset();
+  uploads.begin("new.txt", 3, id);
+  await expect(old).rejects.toThrow("重置");
+  uploads.chunk(id, 0, "YWJj");
+  await expect(uploads.finish(id)).resolves.toMatchObject({ name: "new.txt", size: 3 });
 });

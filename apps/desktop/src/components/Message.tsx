@@ -1,3 +1,4 @@
+import { LumoTasks } from "./LumoTasks";
 import { executionMessage } from "../lib/execution";
 import { messageBody, messageReferences } from "../lib/text-references";
 import { requestSessionTask, useTaskInbox } from "../lib/task-inbox";
@@ -21,7 +22,11 @@ import { ArrowUpRight, ListTodo, Pencil, RotateCcw, Workflow } from "lucide-reac
 import { ApprovalCard } from "./ApprovalCard";
 import { ShieldCheck, Loader2, Check, Copy, FileText } from "lucide-react";
 import { MessageMarkdown } from "./MessageMarkdown";
-import { visibleAssistantText } from "@lumo/protocol/message-text";
+import {
+  messageFailureText,
+  stoppedPendingRecord,
+  visibleAssistantText,
+} from "@lumo/protocol/message-text";
 import { useHub } from "../lib/store";
 import { formatTime, errorText } from "../lib/bridge";
 import type { Message } from "../lib/types";
@@ -241,8 +246,8 @@ export const MessageView = memo(function MessageView({
         mentionIds: m.mentionIds,
         contextIds: m.contextIds,
         commands: m.commands,
+        onAccepted: () => setEditingText(null),
       });
-      setEditingText(null);
     } catch (error) {
       s.notify(errorText(error));
     } finally {
@@ -282,8 +287,11 @@ export const MessageView = memo(function MessageView({
   // Text stays in the timeline when later tool calls arrive. Only contiguous
   // process blocks are grouped; a response is never moved into a collapsed trace.
   const references = m.role === "user" ? messageReferences(m) : [];
+  const failure = messageFailureText(m);
+  const stopped = stoppedPendingRecord(m);
   const timeline: { blocks: typeof m.blocks; text: boolean }[] = [];
   for (const block of m.blocks) {
+    if (failure && block.type === "text" && block.text.trim() === failure) continue;
     if (m.role === "user" && block.type === "text" && (block.textReference || !block.text.trim()))
       continue;
     const text = block.type === "text";
@@ -349,7 +357,7 @@ export const MessageView = memo(function MessageView({
           {role && <span className="message-agent-label">{agent?.name}</span>}
           {m.teamTaskTitle && <span className="message-task-title">{m.teamTaskTitle}</span>}
           <time>{formatTime(m.time)}</time>
-          {m.status === "thinking" && (
+          {m.status === "thinking" && !stopped && (
             <span className="thinking-label">
               <Loader2 size={11} className="spin" />
               正在工作
@@ -428,7 +436,7 @@ export const MessageView = memo(function MessageView({
                     text={b.text}
                     assistant={m.role === "assistant"}
                     remote={!!m.deviceExecution}
-                    streaming={m.status === "thinking"}
+                    streaming={m.status === "thinking" && !stopped}
                     mentionNames={mentionNames}
                   />
                 ))
@@ -451,12 +459,12 @@ export const MessageView = memo(function MessageView({
               <p>上下文已压缩。可以继续当前会话。</p>
             </div>
           )}
-        {m.status === "thinking" && !m.blocks.length && m.teamTaskTitle && (
+        {m.status === "thinking" && !stopped && !m.blocks.length && m.teamTaskTitle && (
           <p className="team-live-status">
             {m.name} 正在{m.teamTaskTitle}，等待 Agent 返回内容；执行输出会实时显示在这里。
           </p>
         )}
-        {m.status === "thinking" && !m.blocks.length && (
+        {m.status === "thinking" && !stopped && !m.blocks.length && (
           <div
             className="thinking-dots"
             role="status"
@@ -518,15 +526,16 @@ export const MessageView = memo(function MessageView({
             disabled={!!source && !source.online}
           />
         )}
-        {m.status === "error" && (
-          <div className="message-error">
-            {m.sendError || "执行遇到问题，请检查上方信息后重试。"}
-          </div>
+        {m.status === "error" && (m.role !== "user" || !!failure) && (
+          <div className="message-error">{failure || "执行遇到问题，请检查上方信息后重试。"}</div>
         )}
         {executionKind && (
           <span className="message-execution-tag">
             {executionKind === "goal" ? "目标执行" : "循环执行"}
           </span>
+        )}
+        {m.role === "assistant" && m.runId && session && (
+          <LumoTasks sessionId={session.id} runId={m.runId} variant="message" />
         )}
         {m.role === "user" && (
           <div className="user-message-actions">

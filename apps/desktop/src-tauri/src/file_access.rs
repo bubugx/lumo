@@ -89,13 +89,15 @@ pub fn write_path(
     let Some(id) = session_id else {
         return crate::storage::within(cwd, path);
     };
+    crate::data_paths::valid_id(id)?;
     let session = snapshot["sessions"]
         .as_array()
         .and_then(|items| items.iter().find(|s| s["id"] == id))
         .ok_or("会话不存在")?;
-    let project_root = snapshot["workspaces"]
+    let project = snapshot["workspaces"]
         .as_array()
-        .and_then(|items| items.iter().find(|w| w["id"] == session["workspaceId"]))
+        .and_then(|items| items.iter().find(|w| w["id"] == session["workspaceId"]));
+    let project_root = project
         .and_then(|w| w["path"].as_str())
         .or_else(|| session["directory"].as_str())
         .filter(|s| !s.is_empty());
@@ -103,18 +105,27 @@ pub fn write_path(
         session["directory"].as_str().filter(|path| !path.is_empty()).or(project_root)
     } else { project_root };
     let base = root.unwrap_or(cwd);
-    let target = preview_path(base, path)?;
+    let target = preview_path(if cwd.is_empty() { base } else { cwd }, path)?;
     if session["permissionMode"] == "full" {
         return Ok(target);
     }
-    if session["inboxId"].is_string() {
-        for directory in session["projectDirectories"].as_array().into_iter().flatten()
-            .filter_map(|project| project["path"].as_str())
-            .chain(session["directory"].as_str())
-        {
-            if let Ok(path) = crate::storage::within(directory, &target.to_string_lossy()) { return Ok(path); }
-        }
-        return Err("当前任务只能编辑已绑定项目的执行目录内文件".into());
+    let task = session["inboxId"].is_string();
+    let directories = if task {
+        session["projectDirectories"].as_array().cloned().unwrap_or_default()
+    } else {
+        project.map(crate::projects::roots).unwrap_or_default()
+    };
+    let mut allowed: Vec<_> = directories.iter().filter_map(|directory| directory["path"].as_str()).collect();
+    if task || project.is_none() { allowed.extend(session["directory"].as_str()); }
+    let home = project.and_then(|project| project["homePath"].as_str()).map(|home| {
+        if task { Path::new(home).join(".lumo/sessions").join(id) } else { PathBuf::from(home) }
+    });
+    if let Some(home) = &home { allowed.extend(home.to_str()); }
+    for directory in allowed {
+        if let Ok(path) = crate::storage::within(directory, &target.to_string_lossy()) { return Ok(path); }
+    }
+    if task {
+        return Err("当前任务只能编辑已绑定项目的执行目录和本会话成果内文件".into());
     }
     let root = root.ok_or("编辑文件需要会话目录，或将当前会话设为完全访问")?;
     crate::storage::within(root, &target.to_string_lossy()).map_err(|_| {
@@ -125,6 +136,27 @@ pub fn write_path(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn logical_project_edits_use_the_viewed_mount_and_task_snapshots_survive_unmounting() {
+        let root = std::env::temp_dir().join(format!("lumo-mount-write-{}", uuid::Uuid::new_v4()));
+        let web = root.join("web"); let api = root.join("api"); let home = root.join("data");
+        for path in [&web, &api, &home] { std::fs::create_dir_all(path).unwrap(); }
+        let roots = json!([{"id":"web","path":web},{"id":"api","path":api}]);
+        let mut state = json!({"workspaces":[{"id":"p","path":web,"homePath":home,"roots":roots}],"sessions":[{"id":"s","workspaceId":"p","directory":web,"permissionMode":"auto","projectDirectories":roots}]});
+        assert_eq!(write_path(&state, Some("s"), api.to_str().unwrap(), "note.md").unwrap(), api.canonicalize().unwrap().join("note.md"));
+        assert!(write_path(&state, Some("s"), web.to_str().unwrap(), root.join("outside.md").to_str().unwrap()).is_err());
+        state["workspaces"][0]["roots"] = json!([]);
+        state["workspaces"][0]["path"] = json!(home);
+        assert!(write_path(&state, Some("s"), api.to_str().unwrap(), "note.md").is_err());
+        state["sessions"][0]["inboxId"] = json!("task");
+        assert!(write_path(&state, Some("s"), api.to_str().unwrap(), "note.md").is_ok());
+        let output = home.join(".lumo/sessions/s/artifacts/run");
+        std::fs::create_dir_all(&output).unwrap();
+        assert!(write_path(&state, Some("s"), output.to_str().unwrap(), "report.md").is_ok());
+        assert!(write_path(&state, Some("s"), home.to_str().unwrap(), "other-session.md").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn searches_unexpanded_and_session_artifact_directories() {
         let root = std::env::temp_dir().join(format!("lumo-search-{}",uuid::Uuid::new_v4()));

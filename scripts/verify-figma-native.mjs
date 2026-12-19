@@ -22,7 +22,7 @@ await extract({
 const manifest = JSON.parse(await readFile(join(temp, "package/lumo.plugin.json"), "utf8"));
 assert.ok(manifest.contributes.tool);
 assert.ok(!manifest.contributes.sidebar, "设计稿只应贡献右侧工具入口");
-assert.equal(manifest.contributes.agentTools.length, 3);
+assert.equal(manifest.contributes.tools.length, 3);
 assert.ok(!manifest.runtime);
 let finish;
 const result = new Promise((done) => (finish = done));

@@ -79,6 +79,11 @@ export class PluginDispatcher {
   }
 
   async invoke(method: string, args: Record<string, any> = {}): Promise<unknown> {
+    this.assertActive();
+    return this.invokeCapability(method, args);
+  }
+
+  private async invokeCapability(method: string, args: Record<string, any> = {}): Promise<unknown> {
     const requestStartedAt = performance.now();
     this.assertActive();
     if (typeof method !== "string" || !method || method.length > 100) throw Error("插件方法无效");
@@ -122,6 +127,11 @@ export class PluginDispatcher {
       "git.stashes",
       "git.history",
       "git.openDiff",
+      "tools.search",
+      "tools.load",
+      "tools.read",
+      "tools.call",
+      "tools.graph",
     ].includes(method);
     if (
       method !== "designReference.read" &&
@@ -141,6 +151,26 @@ export class PluginDispatcher {
     const current = state.plugins.find((p) => p.id === this.pluginId);
     if (!current?.enabled) throw new Error("插件已停用");
     const permissions = current.manifest.permissions;
+    if (
+      ["tools.search", "tools.load", "tools.read", "tools.call", "tools.graph"].includes(method)
+    ) {
+      if (!permissions.includes("tools.read") && !permissions.includes("tools.call"))
+        throw Error("插件缺少 tools.read 或 tools.call 权限");
+      const job = this.dependencies.activeJob();
+      if (this.runtimeOnly && !job) throw Error("后台工具没有来源调用上下文");
+      if (
+        method === "tools.call" &&
+        (!permissions.includes("tools.call") || (job && job.request.readOnly))
+      )
+        throw Error("当前插件或只读调用链没有写入授权，请使用 tools.read");
+      return this.dependencies.call("plugin_tool_gateway", {
+        pluginId: this.pluginId,
+        sessionId: job?.sessionId || state.activeSession,
+        method: method.replace(".", "_"),
+        args,
+        job: job || undefined,
+      });
+    }
     await authorizeRuntimeRequest(
       method,
       args,

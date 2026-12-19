@@ -152,6 +152,22 @@ pub async fn voice_start(
     });
     Ok(())
 }
+pub(crate) fn clear_cache(app: &AppHandle, report: &mut crate::storage_maintenance::Report) -> Result<(), String> {
+    let state = app.state::<Voice>();
+    let active = state.active.lock().map_err(|_| "语音输入忙碌")?;
+    if active.is_some() {
+        report.in_use += 1;
+        return Ok(());
+    }
+    let directory = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    if std::fs::symlink_metadata(&directory).is_ok_and(|meta| meta.is_dir()) {
+        crate::storage_cleanup::clear_files(&directory.join("system-speech"), |path| {
+            !matches!(path.file_name().and_then(|name| name.to_str()), Some("lumo-speech" | "recognizer.ps1"))
+        }, report);
+    }
+    Ok(())
+}
+
 fn spawn_recognizer(app: &AppHandle, language: &str) -> Result<tokio::process::Child, String> {
     let directory = app
         .path()

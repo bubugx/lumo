@@ -23,8 +23,8 @@ def notify(method, params):
 
 
 def consult(question):
-    assert "## @lumo 能力指南" in instructions, "Missing mention policy at CLI boundary"
-    assert "不代表批准创建" in instructions, "Missing consultation boundary"
+    assert "## @lumo 统一管家" in instructions, "Missing mention policy at CLI boundary"
+    assert "用户只要求分析或设计时" in instructions, "Missing user intent boundary"
     spec = configuration["mcp_servers"]["lumo_tools"]
     process = subprocess.Popen(
         [spec["command"], *spec.get("args", [])],

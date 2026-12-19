@@ -4,6 +4,7 @@ import { useHub } from "../../apps/desktop/src/lib/store";
 import { call } from "../../apps/desktop/src/lib/bridge";
 import { defaultTaskAutomation } from "../../apps/desktop/src/components/TaskAutomation";
 import type { TaskInboxItem } from "../../packages/protocol/task-inbox";
+import type { Session } from "../../apps/desktop/src/lib/types";
 import {
   taskInbox,
   createTaskInboxClient,
@@ -16,6 +17,7 @@ import "../../apps/desktop/src/theme.less";
 import "../../packages/ui/style.less";
 
 const now = Date.now();
+const sessionLinks = new URLSearchParams(location.search).has("session-links");
 let settings = {
   revision: 0,
   enabled: false,
@@ -55,6 +57,66 @@ let items = [
   createdAt: now,
   updatedAt: now,
 }));
+const linkSessions = [
+  {
+    id: "existing-session",
+    name: "开发者工具 · 已有跟进会话",
+    mode: "single",
+    workspaceId: "project",
+    status: "idle",
+  },
+  {
+    id: "other-session",
+    name: "发布方案 · 对齐记录",
+    mode: "single",
+    workspaceId: "project",
+    status: "idle",
+  },
+  {
+    id: "archived-session",
+    name: "旧归档会话",
+    mode: "single",
+    workspaceId: "project",
+    status: "idle",
+    archivedAt: now,
+  },
+  { id: "team-session", name: "团队会话", mode: "team", workspaceId: "project", status: "idle" },
+].map((session) => ({
+  ...session,
+  agentId: "codex",
+  profileId: "",
+  permissionMode: "ask",
+  roleIds: [],
+  nativeIds: {},
+  created: now,
+  messages: [
+    {
+      id: `${session.id}-user`,
+      role: "user",
+      name: "你",
+      time: now,
+      blocks: [{ id: `${session.id}-body`, type: "text", text: "原会话正在跟进开发者工具问题" }],
+    },
+    {
+      id: `${session.id}-assistant`,
+      role: "assistant",
+      name: "Codex",
+      runId: `run-${session.id}`,
+      status: "completed",
+      time: now,
+      blocks: [{ id: `${session.id}-result`, type: "text", text: "已有会话的检查与交付记录" }],
+    },
+  ],
+})) as Session[];
+if (sessionLinks)
+  items = items
+    .filter((item) => ["delete-task", "clarify-task"].includes(item.id))
+    .map((item) => ({
+      ...item,
+      executionLinked: false,
+      sessionId: undefined,
+      runId: undefined,
+    })) as typeof items;
 const resources = [
   {
     id: "qa-skill",
@@ -95,6 +157,7 @@ const qa = {
   settings: () => settings,
   items: () => structuredClone(items),
   writes,
+  failNextLink: false,
   invoke: async (command: string, args: any = {}) => {
     if (command === "task_automation_settings") return structuredClone(settings);
     if (command === "task_automation_save") {
@@ -106,6 +169,13 @@ const qa = {
     if (command === "task_inbox_get")
       return structuredClone(items.find((item) => item.id === args.id));
     if (command === "notification_channels") return [];
+    if (command === "host_skill_health") return { skills: [] };
+    if (command === "task_inbox_update") {
+      const entry = items.find((item) => item.id === args.id)!;
+      Object.assign(entry, args.draft, { revision: entry.revision + 1 });
+      writes.push({ action: "edit", id: args.id });
+      return structuredClone(entry);
+    }
     if (command === "task_inbox_action") {
       const entry = items.find((item) => item.id === args.request.id)!;
       if (entry.revision !== args.request.revision) throw Error("任务已更新，请刷新后再操作");
@@ -118,6 +188,22 @@ const qa = {
         };
         entry.revision += 1;
       }
+      if (args.request.action === "link-session") {
+        if (qa.failNextLink) {
+          qa.failNextLink = false;
+          throw Error("会话已更新，请重新确认后关联");
+        }
+        const selected = linkSessions.find((session) => session.id === args.request.note)!;
+        Object.assign(entry, {
+          state: "started",
+          stage: "review",
+          sessionId: selected.id,
+          runId: `run-${selected.id}`,
+          executionLinked: true,
+          executionStatus: "completed",
+          revision: entry.revision + 1,
+        });
+      }
       writes.push(args.request);
       return entry;
     }
@@ -128,7 +214,7 @@ const qa = {
 useHub.setState({
   ready: true,
   page: "inbox",
-  sessions: [],
+  sessions: sessionLinks ? linkSessions : [],
   workspaces: [{ id: "project", name: "Lumo", path: "/fixture/project" }],
   libraryRoot: "/fixture/shared",
   resources: resources as any,

@@ -136,6 +136,7 @@ export const initial: Snapshot = {
   activeWorkspace: "",
   activeSession: "",
   defaultPermissionMode: "auto",
+  lumoSettings: {},
   petEnabled: false,
   activityFloatEnabled: true,
   usageRecords: {},

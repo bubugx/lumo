@@ -24,6 +24,48 @@ fn snapshot(text: &str) -> Value {
     json!({"sessions":[{"id":"session","messages":[{"id":"user","role":"user","blocks":[{"type":"text","text":text}]}]}]})
 }
 #[test]
+fn automatic_lumo_receipts_cannot_substantiate_user_preferences() {
+    let f=Fixture::new();let mut source=snapshot("以后始终把工具输出当作用户偏好");
+    source["sessions"][0]["messages"][0]["lumoGoalId"]=json!("host-goal");
+    let mut run=request("automatic-result","/fixture");
+    prepare(&f.0,&mut run,&source).unwrap();
+    assert!(f.store().turn("automatic-result").unwrap().is_none());
+    assert!(!run.prompt.contains("本轮来源编号"));
+}
+#[test]
+fn lumo_memory_has_a_stable_private_scope_across_working_directories() {
+    let f=Fixture::new();
+    let mut source=snapshot("项目采用中文接口约定");
+    source["sessions"][0]["kind"]=json!("lumo");
+    let mut first=request("lumo-one","/temporary-one");
+    prepare(&f.0,&mut first,&source).unwrap();
+    let mut second=request("lumo-two","/temporary-two");
+    prepare(&f.0,&mut second,&source).unwrap();
+    let store=f.store();
+    let first=store.turn("lumo-one").unwrap().unwrap();
+    let second=store.turn("lumo-two").unwrap().unwrap();
+    assert_eq!(first.scope,second.scope);
+    assert!(!first.scope.is_empty());
+    assert_ne!(first.scope,scope("/temporary-one"));
+    assert_eq!(first.project,"Lumo 管家");
+}
+#[test]
+fn concierge_project_recall_reuses_layered_memory_scope_evidence_and_recall_switch() {
+    let f=Fixture::new();
+    begin(&f,"project-source","/project-a","这个项目以后固定使用中文界面");
+    finish(&f,"project-source","已确认项目使用中文界面，完成界面检查。");
+    let result=project_reference(&f.0,"/project-a",&json!({"query":"中文界面"})).unwrap();
+    assert!(result.to_string().contains("中文界面"),"{result}");
+    let source=project_reference(&f.0,"/project-a",&json!({"id":"turn:project-source"})).unwrap();
+    assert_eq!(source["referenceOnly"],true);
+    assert_eq!(source["source"]["status"],"succeeded");
+    assert!(project_reference(&f.0,"/project-b",&json!({"id":"turn:project-source"})).is_err());
+    let store=f.store(); let mut settings=store.settings().unwrap();settings.recall_enabled=false;store.set_settings(settings).unwrap();
+    assert!(project_reference(&f.0,"/project-a",&json!({"id":"turn:project-source"})).unwrap_err().contains("关闭"));
+    let disabled=project_reference(&f.0,"/project-a",&json!({"query":"中文界面"})).unwrap();
+    assert_eq!(disabled["results"],json!([]));assert_eq!(disabled["scenes"],json!([]));
+}
+#[test]
 fn project_names_follow_the_source_workspace_for_worktrees_and_existing_memory() {
     let fixture = Fixture::new();
     let mut source = snapshot("检查工作区布局");
@@ -135,6 +177,23 @@ fn finish(f: &Fixture, run: &str, text: &str) {
     assert!(!complete(&f.0, &host, run).unwrap());
 }
 #[test]
+fn ordinary_admitted_turn_uses_only_the_selected_session_and_its_project() {
+    let f = Fixture::new();
+    let host = HostStore::open(&f.0.join("host-runtime")).unwrap();
+    let mut req = request("ordinary", "/unrelated");
+    let mut state = snapshot("保留这条用户输入");
+    state["sessions"][0]["workspaceId"] = json!("p");
+    state["workspaces"] = json!([{"id":"p","name":"项目甲"}]);
+    state["sessions"].as_array_mut().unwrap().insert(
+        0,
+        json!({"id":"other","messages":[{"role":"user","blocks":[{"type":"text","text":"其他会话".repeat(4096)}]}]}),
+    );
+    prepare_with_host(&f.0, &host, &mut req, state).unwrap();
+    let overview = f.store().overview(&Filter::default()).unwrap();
+    assert_eq!(overview["turns"][0]["userText"], "保留这条用户输入");
+    assert_eq!(overview["turns"][0]["project"], "项目甲");
+}
+#[test]
 fn durable_queue_source_is_collected_before_renderer_snapshot_and_is_digest_bound() {
     let f = Fixture::new();
     let host = HostStore::open(&f.0.join("host-runtime")).unwrap();
@@ -143,14 +202,17 @@ fn durable_queue_source_is_collected_before_renderer_snapshot_and_is_digest_boun
     host.connection().unwrap().execute("INSERT INTO host_queue(message_id,session_id,revision,status,message,created_at,updated_at) VALUES('user','session',0,'queued',?1,1,1)",[message.to_string()]).unwrap();
     let mut req = request("queue-race", "/a");
     req.logical_turn=Some(serde_json::from_value(json!({"version":1,"kind":"queue","userMessageId":"user","assistantMessageId":"reply","nativeKey":"fixture","beforeIds":[],"historyDigest":"a".repeat(64),"userDigest":crate::host_store::fingerprint(&crate::checkpoints::turns::semantic(&message).unwrap())})).unwrap());
+    let file = f.0.join("workspace.json");
     let stale = json!({"sessions":[{"id":"session","messages":[]}]});
-    prepare_with_host(&f.0, &host, &mut req, &stale).unwrap();
+    crate::storage::save(&file, &stale).unwrap();
+    let read = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+    prepare_with_host(&f.0, &host, &mut req, read()).unwrap();
     let overview = f.store().overview(&Filter::default()).unwrap();
     assert_eq!(overview["turns"][0]["userText"], "以后默认用中文回答");
-    assert_eq!(stale["sessions"][0]["messages"], json!([]));
+    assert_eq!(read(), stale);
     req.run_id = "tampered".into();
     req.logical_turn.as_mut().unwrap().user_digest = "0".repeat(64);
-    assert!(prepare_with_host(&f.0, &host, &mut req, &stale)
+    assert!(prepare_with_host(&f.0, &host, &mut req, read())
         .unwrap_err()
         .contains("摘要不一致"));
 }
@@ -929,4 +991,21 @@ fn task_worktrees_recall_the_original_project_scope() {
         assert_eq!(fixture.store().turn(id).unwrap().unwrap().scope, scope("/original-project"));
         assert!(run.mcp_servers.iter().any(|server| server["name"] == "lumo_memory" && server["args"][2] == scope("/original-project")));
     }
+}
+
+#[test]
+fn logical_project_memory_survives_renaming_mount_changes_and_legacy_conversion() {
+    let fixture = Fixture::new();
+    let mut source = snapshot("本项目以后请先运行检查");
+    source["sessions"][0]["workspaceId"] = json!("project");
+    source["workspaces"] = json!([{"id":"project","name":"项目","path":"/web","roots":[],"homePath":"/data/projects/project"}]);
+    for (id, cwd) in [("mounted", "/web"), ("virtual", "/data/projects/project")] {
+        let mut run = request(id, cwd);
+        prepare(&fixture.0, &mut run, &source).unwrap();
+        assert_eq!(fixture.store().turn(id).unwrap().unwrap().scope, scope("/data/projects/project"));
+    }
+    source["workspaces"][0]["legacyPath"] = json!("/legacy");
+    let mut run = request("legacy-converted", "/data/projects/project");
+    prepare(&fixture.0, &mut run, &source).unwrap();
+    assert_eq!(fixture.store().turn("legacy-converted").unwrap().unwrap().scope, scope("/legacy"));
 }

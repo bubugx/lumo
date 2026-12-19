@@ -17,6 +17,7 @@ import type { Session } from "../lib/types";
 import { MessageView } from "./Message";
 import { MessageSelection } from "./MessageSelection";
 import { TeamPreparation } from "./TeamProgress";
+import { visibleConversationMessages } from "@lumo/protocol/message-text";
 
 export const MessageHistory = memo(function MessageHistory({
   session,
@@ -25,7 +26,7 @@ export const MessageHistory = memo(function MessageHistory({
   session: Session;
   onReference: (reference: TextReference) => void;
 }) {
-  const { messages } = session;
+  const messages = useMemo(() => visibleConversationMessages(session.messages), [session.messages]);
   const host = useRef<HTMLDivElement>(null);
   const topSpacer = useRef<HTMLDivElement>(null);
   const bottomSpacer = useRef<HTMLDivElement>(null);

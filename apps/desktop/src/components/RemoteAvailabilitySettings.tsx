@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { RemoteAvailability } from "@lumo/protocol/remote-types";
 import { call, desktop, errorText } from "../lib/bridge";
-import { MessageFeedback, Button } from "@lumo/ui";
+import { MessageFeedback, Button, Input } from "@lumo/ui";
+import "./RemoteAvailabilitySettings.less";
 
 export function RemoteAvailabilitySettings() {
+  const formId = useId();
   const [status, setStatus] = useState<RemoteAvailability>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -49,34 +51,18 @@ export function RemoteAvailabilitySettings() {
     }
   }
   const toggles = [
-    ["onPower", "接电时保持远程可用", "允许熄屏和锁屏，拔电后恢复系统睡眠策略。"],
+    ["onPower", "接电时保持远程可用", "拔电后恢复系统睡眠策略。"],
     ["duringTasks", "执行任务时防止自动睡眠", "低电量、合盖和手动睡眠仍受系统限制。"],
-    ["launchAtLogin", "登录后自动恢复", "登录后在后台启动并恢复手机连接；磁盘解锁遵循系统要求。"],
-    ["wakeBridge", "为其他电脑提供局域网唤醒", "已配对手机可通过本机唤醒同一局域网中的电脑。"],
+    ["launchAtLogin", "登录后自动恢复手机连接", ""],
+    ["wakeBridge", "允许手机唤醒同一局域网内的其他电脑", ""],
   ] as const;
   return (
     <div className="remote-availability-settings">
-      <div className="settings-heading">
-        <div>
-          <h3>远程可用性</h3>
-          <p role="status">
-            {!desktop
-              ? "请在桌面应用中设置。"
-              : !status
-                ? "正在读取电脑状态…"
-                : status.preventingSleep
-                  ? "后台保持运行 · 可以熄屏和锁屏"
-                  : status.powerSource === "battery"
-                    ? "正在使用电池 · 按系统电源策略运行"
-                    : "当前允许系统自动睡眠"}
-          </p>
-        </div>
-      </div>
       {toggles.map(([key, label, description]) => (
         <article className="setting-row" key={key}>
           <div>
             <strong>{label}</strong>
-            <p>{description}</p>
+            {description && <p>{description}</p>}
           </div>
           <Button
             className={`toggle ${status?.settings[key] ? "on" : ""}`}
@@ -89,35 +75,57 @@ export function RemoteAvailabilitySettings() {
           </Button>
         </article>
       ))}
-      <details style={{ margin: "16px 0" }}>
+      <details className="remote-wake-settings">
         <summary>睡眠唤醒设置</summary>
-        <p>需要支持网络唤醒的网卡和同一局域网内的在线唤醒桥。保存后可在手机端选择唤醒桥。</p>
-        <label style={{ display: "block", margin: "10px 0" }}>
-          网卡 MAC 地址
-          <input
-            aria-label="唤醒网卡地址"
-            value={mac}
-            placeholder="00:11:22:33:44:55"
-            onChange={(e) => setMac(e.target.value)}
-          />
-        </label>
-        <label style={{ display: "block", margin: "10px 0" }}>
-          局域网广播地址
-          <input
-            aria-label="唤醒广播地址"
-            value={broadcast}
-            onChange={(e) => setBroadcast(e.target.value)}
-          />
-        </label>
-        <Button
-          className="secondary"
-          disabled={busy || !status}
-          onClick={() => void save({ wakeMac: mac.trim(), wakeBroadcast: broadcast.trim() })}
+        <form
+          className="remote-wake-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!busy && status?.supported)
+              void save({ wakeMac: mac.trim(), wakeBroadcast: broadcast.trim() });
+          }}
         >
-          保存唤醒地址
-        </Button>
-        <p>能否唤醒取决于网卡、睡眠状态和供电；手机会等待电脑实际上线。</p>
+          <p className="remote-wake-hint" id={`${formId}-hint`}>
+            需要支持网络唤醒的网卡，以及同一局域网内在线的唤醒桥。
+          </p>
+          <div className="remote-wake-field">
+            <label htmlFor={`${formId}-mac`}>网卡 MAC 地址</label>
+            <Input
+              id={`${formId}-mac`}
+              aria-label="唤醒网卡地址"
+              aria-describedby={`${formId}-hint`}
+              value={mac}
+              placeholder="00:11:22:33:44:55"
+              spellCheck={false}
+              autoCapitalize="none"
+              disabled={!status?.supported}
+              onChange={(e) => setMac(e.target.value)}
+            />
+          </div>
+          <div className="remote-wake-field">
+            <label htmlFor={`${formId}-broadcast`}>局域网广播地址</label>
+            <Input
+              id={`${formId}-broadcast`}
+              aria-label="唤醒广播地址"
+              value={broadcast}
+              spellCheck={false}
+              disabled={!status?.supported}
+              onChange={(e) => setBroadcast(e.target.value)}
+            />
+          </div>
+          <div className="remote-wake-actions">
+            <Button
+              type="submit"
+              className="secondary"
+              disabled={busy || !status?.supported}
+              aria-busy={busy}
+            >
+              保存唤醒地址
+            </Button>
+          </div>
+        </form>
       </details>
+      {!desktop && <p className="muted">请在桌面应用中设置。</p>}
       <p className="muted">关闭窗口继续运行；退出 Lumo 或注销会断开连接。</p>
       {!!(error || status?.error) && <MessageFeedback>{error || status?.error}</MessageFeedback>}
     </div>

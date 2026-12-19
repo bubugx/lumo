@@ -1,4 +1,5 @@
 import { MessageView } from "./Message";
+import { visibleConversationMessages } from "@lumo/protocol/message-text";
 import { ConversationSourceScope } from "../lib/conversation-source";
 import { ConversationSessionScope } from "../lib/conversation-scope";
 import { useComputerSessionSource } from "../lib/computer-session-source";
@@ -6,10 +7,14 @@ import { PermissionPicker } from "./ComposerControls";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Empty, MessageFeedback, Textarea, message } from "@lumo/ui";
 import { ComposerAttachmentList, useComposerFiles } from "@lumo/ui/composer";
+import { validateComposerFiles } from "@lumo/ui/composer-files";
 import { ArrowLeft, FileText, FolderOpen, Loader2, Monitor, Plus } from "lucide-react";
 import type { MobileSession, RemoteComposerCatalog } from "@lumo/protocol/remote-types";
 import { devices } from "../lib/devices";
-import { errorText } from "../lib/bridge";
+import { desktop, errorText } from "../lib/bridge";
+import { readLocalComposerFile, pickLocalComposerFiles } from "../lib/composer-local-files";
+import { useComposerDropZone } from "../lib/use-composer-drop-zone";
+import { browserReferenceFile } from "../lib/composer-browser-reference";
 import { useHub } from "../lib/store";
 import { useConversationScroll } from "../lib/use-conversation-scroll";
 import type { Message, PermissionMode } from "../lib/types";
@@ -37,7 +42,7 @@ import {
 } from "../lib/computer-conversation";
 import { ApprovalCard } from "./ApprovalCard";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
-import { RichEditor } from "./RichEditor";
+import { RichEditor, type RichEditorHandle } from "./RichEditor";
 import { Menu, Select } from "./Select";
 import { ComposerToolbarLayout } from "./ConversationComposerToolbar";
 import { ComputerModelPicker } from "./ComputerModelPicker";
@@ -119,10 +124,51 @@ export function ComputerConversation({
   const { scroll, content } = useConversationScroll(computerObjectId(deviceId, target.sessionId));
   const capturedTarget = useRef(target);
   capturedTarget.current = target;
+  const conversationRef = useRef<HTMLElement>(null);
+  const editorRef = useRef<RichEditorHandle>(null);
   const { files, setFiles, importing, addFiles, pickFiles, fileInput } = useComposerFiles(
     setError,
     initialDraft.files,
+    {
+      ...(desktop ? { readPath: readLocalComposerFile, pickPaths: pickLocalComposerFiles } : {}),
+      onAdded: (added) => {
+        const files = [...computerDraft(deviceId, draftSessionId).files, ...added];
+        validateComposerFiles(files);
+        updateComputerDraft(deviceId, draftSessionId, { files });
+        return files;
+      },
+    },
   );
+  const { dragging: fileDrop, ...fileDropHandlers } = useComposerDropZone(conversationRef, {
+    onFiles: addFiles,
+    onError: setError,
+    onFocus: () => editorRef.current?.focus(),
+    enabled: knownComputer,
+  });
+  const sending = !!draft.upload?.active || pending === "send";
+  const picker = useRef(pickFiles);
+  picker.current = pickFiles;
+  const fileAdder = useRef(addFiles);
+  fileAdder.current = addFiles;
+  useEffect(() => {
+    const add = () => {
+      if (knownComputer && (!embedded || conversationRef.current?.contains(document.activeElement)))
+        void picker.current();
+    };
+    const reference = (event: Event) => {
+      if (!knownComputer || embedded) return;
+      fileAdder.current([
+        browserReferenceFile((event as CustomEvent<import("./Browser").BrowserReference>).detail),
+      ]);
+      editorRef.current?.focus();
+    };
+    window.addEventListener("lumo:add-source", add);
+    window.addEventListener("lumo:browser-reference", reference);
+    return () => {
+      window.removeEventListener("lumo:add-source", add);
+      window.removeEventListener("lumo:browser-reference", reference);
+    };
+  }, [knownComputer, embedded]);
   const patchDraft = (update: Parameters<typeof updateComputerDraft>[2]) =>
     updateComputerDraft(deviceId, draftSessionId, update);
   const synchronizedFiles = useRef(initialDraft.files);
@@ -211,7 +257,15 @@ export function ComputerConversation({
   };
   const send = () =>
     void perform("send", async () => {
-      if (!online || !capable || draft.pending || (!draft.text.trim() && !files.length)) return;
+      if (
+        !online ||
+        !capable ||
+        importing ||
+        draft.upload?.active ||
+        draft.pending ||
+        (!draft.text.trim() && !files.length)
+      )
+        return;
       let sessionId = target.sessionId;
       if (!sessionId) {
         if (!agentId) throw Error("请选择这台电脑上的执行器。");
@@ -371,6 +425,8 @@ export function ComputerConversation({
     <ConversationSessionScope.Provider value={computerObjectId(deviceId, target.sessionId)}>
       <ConversationSourceScope.Provider value={source}>
         <section
+          ref={conversationRef}
+          {...fileDropHandlers}
           className={`conversation computer-remote-conversation${embedded ? " embedded-conversation" : ""}`}
           data-computer-id={deviceId}
           data-session-id={target.sessionId}
@@ -610,7 +666,7 @@ export function ComputerConversation({
                         </Button>
                       </Empty>
                     )}
-                    {source?.session.messages
+                    {visibleConversationMessages(source?.session.messages || [])
                       .filter((message) => messages.some((item) => item.id === message.id))
                       .map((message) => (
                         <MessageView
@@ -630,7 +686,7 @@ export function ComputerConversation({
                                 }
                               : message
                           }
-                          sessionId={source.session.id}
+                          sessionId={source?.session.id}
                         />
                       ))}
                     {[...approvals]
@@ -654,7 +710,8 @@ export function ComputerConversation({
                 </div>
               </div>
               <div className="composer-area">
-                <div className="composer-wrap">
+                <div className={`composer-wrap${fileDrop ? " is-file-drop" : ""}`}>
+                  {fileDrop && <div className="composer-drop-hint">松开即可添加到当前会话</div>}
                   <div className="context-bar">
                     <ComputerSessionInfo target={target} name={name} />
                     <Select
@@ -699,13 +756,24 @@ export function ComputerConversation({
                       </>
                     )}
                   </div>
-                  <ComposerSurface onFiles={addFiles}>
+                  <ComposerSurface>
                     <ComposerAttachmentList
                       attachments={files}
                       importing={importing}
-                      onRemove={(id) => setFiles((files) => files.filter((file) => file.id !== id))}
+                      uploadProgress={draft.upload?.files}
+                      onRemove={
+                        sending || draft.pending
+                          ? undefined
+                          : (id) => setFiles((files) => files.filter((file) => file.id !== id))
+                      }
                     />
+                    {draft.upload?.message && (
+                      <p className="composer-upload-status" role="status">
+                        {draft.upload.message}
+                      </p>
+                    )}
                     <RichEditor
+                      ref={editorRef}
                       value={draft.text}
                       label={`发给 ${name} 的消息`}
                       onChange={(text, mentionIds) => patchDraft({ text, mentionIds })}
@@ -812,13 +880,22 @@ export function ComputerConversation({
                             !online ||
                             !capable ||
                             !!pending ||
+                            sending ||
                             importing ||
                             !!draft.pending ||
                             (!draft.text.trim() && !files.length) ||
                             (!target.sessionId && !agentId)
                           }
-                          loading={pending === "send"}
-                          title={busy ? "追加到执行电脑的队列" : "发送任务"}
+                          loading={sending}
+                          title={
+                            sending
+                              ? draft.upload?.message || "正在发送…"
+                              : importing
+                                ? "正在读取附件…"
+                                : busy
+                                  ? "追加到执行电脑的队列"
+                                  : "发送任务"
+                          }
                           aria-label={busy ? "追加到队列" : "发送任务"}
                           onClick={send}
                         />

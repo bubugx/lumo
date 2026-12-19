@@ -54,6 +54,60 @@ fn input() -> SingleTurnPreparation {
 }
 
 #[test]
+fn logical_project_loads_mounts_for_conversations_and_keeps_explicit_execution_scope() {
+    let mut request = input();
+    let primary = request.cwd.clone();
+    let second = fixture_path("/api");
+    request.configuration["workspaces"][0]["roots"] = json!([
+        {"id":"web","name":"web","path":primary}, {"id":"api","name":"api","path":second}
+    ]);
+    let plan = prepare(request.clone()).unwrap();
+    assert!(plan.request.additional_directories.contains(&second));
+    assert!(plan.request.instructions.contains(&second));
+    assert!(plan.request.instructions.contains("地位相同"));
+    request.session["projectDirectories"] = json!([{"id":"web","name":"web","path":request.cwd}]);
+    let pinned = prepare(request).unwrap();
+    assert!(!pinned.request.additional_directories.contains(&second));
+}
+
+#[test]
+fn logical_project_resources_do_not_leak_from_sibling_homes_under_the_global_root() {
+    let mut value = input();
+    value.configuration["libraryRoot"] = json!(fixture_path("/data"));
+    value.configuration["workspaces"][0]["homePath"] = json!(fixture_path("/data/projects/p"));
+    value.configuration["workspaces"].as_array_mut().unwrap().push(json!({"id":"other","path":fixture_path("/other"),"homePath":fixture_path("/data/projects/q"),"roots":[]}));
+    value.configuration["resources"] = json!([
+        {"id":"own","kind":"rule","name":"own","path":fixture_path("/data/projects/p/.lumo/rules/own.md"),"content":"OWN_PROJECT_RULE","enabled":true},
+        {"id":"private","kind":"rule","name":"private","path":fixture_path("/data/projects/q/.lumo/rules/private.md"),"content":"OTHER_PROJECT_PRIVATE_RULE","enabled":true},
+        {"id":"global","kind":"rule","name":"global","path":fixture_path("/data/rules/global.md"),"content":"GLOBAL_RULE","enabled":true}
+    ]);
+    let plan = prepare(value).unwrap();
+    assert!(plan.request.instructions.contains("OWN_PROJECT_RULE"));
+    assert!(plan.request.instructions.contains("GLOBAL_RULE"));
+    assert!(!plan.request.instructions.contains("OTHER_PROJECT_PRIVATE_RULE"));
+}
+
+#[test]
+fn lumo_keeps_a_bounded_visible_window_and_complete_audit_history() {
+    let mut input=input();
+    input.session["kind"]=json!("lumo");
+    input.session["messages"]=json!((0..30).map(|i|json!({"id":format!("message-{i}"),"role":if i%2==0{"user"}else{"assistant"},"name":"你","status":"completed","blocks":[{"id":format!("block-{i}"),"type":"text","text":format!("VISIBLE_{i}_{}", "界".repeat(2000))}]})).collect::<Vec<_>>());
+    input.session["messages"].as_array_mut().unwrap().push(json!({"id":"current-user","role":"user","name":"你","blocks":[{"id":"current-body","type":"text","text":"CURRENT_REQUEST"}]}));
+    input.session["nativeIds"]=json!({"codex///lumo":"stale-provider-thread"});
+    let plan=prepare(input).unwrap();
+    assert!(plan.request.resume_id.is_none());
+    assert!(plan.request.prompt.contains("CURRENT_REQUEST"));
+    assert!(plan.request.prompt.contains("VISIBLE_28_"));
+    assert!(!plan.request.prompt.contains("VISIBLE_0_"));
+    assert!(plan.request.prompt.chars().count()<33000);
+    assert_eq!(plan.request.logical_turn.unwrap().before_ids.len(),30);
+    assert_eq!(plan.assistant["name"],"Lumo");
+    assert_eq!(plan.assistant["lumoContext"],true);
+    assert!(plan.assistant["nativeKey"].as_str().unwrap().ends_with("/lumo"));
+    assert!(plan.request.instructions.contains("lumo_dispatch"));
+}
+
+#[test]
 fn role_context_rotation_limits_model_history_but_preserves_the_full_audit_boundary() {
     let mut input=input();
     input.configuration["roles"]=json!([{"id":"partner","name":"长期伙伴","identity":"职责","agentId":input.agent_id,"profileId":""}]);
@@ -338,20 +392,29 @@ fn selected_design_reference_is_in_instructions_not_visible_user_text() {
 }
 
 #[test]
-fn lumo_reference_requests_read_only_guidance_only_for_the_current_turn() {
+fn lumo_reference_uses_bounded_concierge_only_for_the_current_turn() {
     let mut request = input();
     let user = request.session["messages"].as_array_mut().unwrap().last_mut().unwrap();
     user["mentionIds"] = json!(["lumo:guide"]);
     let plan = prepare(request.clone()).unwrap();
     assert!(plan.request.instructions.contains("tools_load({module:\"lumo\""));
     assert!(plan.request.instructions.contains("lumo_guide"));
-    assert!(plan.request.instructions.contains("不代表批准创建"));
-    assert!(!plan.request.prompt.contains("不代表批准创建"));
+    assert!(plan.request.instructions.contains("lumo_dispatch"));
+    assert!(plan.request.instructions.contains("用户只要求分析或设计时"));
+    assert_eq!(plan.assistant["name"], "Lumo");
+    assert_eq!(plan.assistant["lumoContext"], true);
+    assert!(plan.request.resume_id.is_none());
+    let mut mixed = request.clone();
+    mixed.configuration["roles"] = json!([{"id":"worker","name":"执行者","agentId":mixed.agent_id}]);
+    mixed.session["messages"].as_array_mut().unwrap().last_mut().unwrap()["mentionIds"] = json!(["lumo:guide","worker"]);
+    assert!(prepare(mixed).err().unwrap().contains("身份冲突"));
     request.session["messages"].as_array_mut().unwrap().push(json!({
         "id":"next-user","role":"user","name":"用户",
         "blocks":[{"id":"next-text","type":"text","text":"另一个普通问题"}]
     }));
-    assert!(!prepare(request).unwrap().request.instructions.contains("## @lumo 能力指南"));
+    let ordinary = prepare(request).unwrap();
+    assert!(!ordinary.request.instructions.contains("## @lumo 统一管家"));
+    assert_ne!(ordinary.assistant["lumoContext"], true);
 }
 
 

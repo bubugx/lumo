@@ -1,5 +1,11 @@
-import type { Session } from "./types";
+import type { Message, Session } from "./types";
 import { visibleTeamText } from "./team";
+
+export function lastMessage(messages: Message[], predicate: (message: Message) => boolean) {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (predicate(messages[index])) return messages[index];
+  }
+}
 
 export const sessionBusy = (session: Session) =>
   ["thinking", "approval"].includes(session.status) ||
@@ -133,6 +139,7 @@ export function forkSessionSnapshot(
   }
   return {
     ...fork,
+    kind: undefined,
     id: crypto.randomUUID(),
     name: `${source.name} · 分支`.slice(0, 120),
     forkedFrom: source.id,

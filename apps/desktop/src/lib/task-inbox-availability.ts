@@ -13,6 +13,38 @@ type ExecutionContext = {
   sessions: Pick<Session, "id" | "inboxId">[];
 };
 
+/** Keep configured executors visible even while detection is pending or unsuccessful. */
+export function taskInboxAgentOptions(
+  agents: Pick<Agent, "id" | "name" | "command">[],
+  detections: ExecutionContext["detections"],
+  detecting = false,
+) {
+  const detected = new Map(detections.map((entry) => [entry.id, entry]));
+  return agents.map((agent) => {
+    const detection = detected.get(agent.id);
+    const configured = !!agent.command.trim();
+    const description = !configured
+      ? "未配置启动命令"
+      : detection?.installed
+        ? detection.readiness === "unavailable"
+          ? "当前不可用"
+          : detection.readiness === "login_required"
+            ? "需要登录"
+            : "已安装"
+        : !detection && detecting
+          ? "检测中…"
+          : detection
+            ? "未安装"
+            : "尚未检测";
+    return {
+      value: agent.id,
+      label: agent.name,
+      description,
+      disabled: !configured || !detection?.installed || detection.readiness === "unavailable",
+    };
+  });
+}
+
 /** Known missing configuration disables execution before dragging or submitting. */
 export function taskInboxExecutionUnavailable(
   draft: Pick<TaskInboxDraft, "agentId" | "workspaceId" | "profileId"> &

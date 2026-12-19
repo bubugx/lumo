@@ -20,7 +20,7 @@
 
 不要求选定项目的功能也可以使用，例如笔记、存储和填写草稿。读取项目文件时才需要关联项目。
 
-当前没有终端执行、任意文件写入、自动发送消息、调用模型密钥、注册 MCP 服务、替换 Agent 或定时任务钩子的插件 API。MCP 和 Skills 在工具配置中独立管理。请按照下面已提供的 API 设计插件。
+插件可以通过统一工具网关按需管理规则、Skill、MCP 配置、知识库、角色、工作流、任务、定时任务和会话，也可以调用其他插件注册的工具。需要实时执行上下文的浏览器、终端、电脑操作等工具仍需有效的来源 Agent 执行；后台工具继承来源会话与执行授权。网关不提供任意凭据读取或任意原生 IPC 转发，具体能力以发现和加载结果为准。
 
 ## 2. 五分钟创建一个插件
 
@@ -511,7 +511,7 @@ await lumo.invoke('agent.attachContext', {
 
 耗时可在 Performance 面板查询 `lumo.design-reference.chip-paint`（宿主接收请求至按钮提交后的下一帧）、`lumo.design-reference.persist`（引用登记后的持久化阶段）及插件上下文中的 `lumo.design-reference.roundtrip`（选择到请求返回）。这些阶段可以区分 UI 更新、保存与通信耗时；浏览器替身延迟不代表实体客户端磁盘基准。
 
-清单声明 `contributes.agentTools` 数组，每项包含 `name`、`description`、`method`。最多 16 项，名称由 ASCII 字母、数字和下划线组成，且不得重复。`method` 是受限宿主接口，不能提供任意脚本或命令：
+清单声明 `contributes.tools` 数组，每项包含 `name`、`description`、`method`。最多 16 项，名称由 ASCII 字母、数字和下划线组成，且不得重复。`method` 是受限宿主接口，不能提供任意脚本或命令：
 
 | method | 额外权限 | 功能 |
 | --- | --- | --- |
@@ -525,7 +525,9 @@ await lumo.invoke('agent.attachContext', {
 
 ## 通用 Agent 工具运行时（客户端 0.1.22）
 
-任意插件都可在 `contributes.agentTools` 声明宿主工具或 `plugin.command`。声明需要 `agent.tools` 权限；工具只向已关联该插件引用的会话提供，每次调用重新检查插件是否启用、权限与引用。自定义写工具还要求引用的 `scope.access = "write"`。插件自身使用的设计、知识库、存储等 API 继续需要对应权限。
+任意插件都可在 `contributes.tools` 声明宿主工具或 `plugin.command`。声明需要 `agent.tools` 权限；默认只向已关联该插件引用的会话提供；普通自定义工具可显式声明 `scope: "session"`，供当前会话的 Agent 和其他插件调用，无需资源引用。每次调用重新检查插件是否启用、权限与引用。自定义写工具还要求引用的 `scope.access = "write"`。插件自身使用的设计、知识库、存储等 API 继续需要对应权限。
+
+`contributes.agentTools` 是旧版注册字段，已从统一工具网关中移除。新客户端不会把旧字段转换成新工具，也不会通过兼容适配器执行；安装、启用或打开旧插件时会提示升级插件。插件发布时应直接迁移到 `contributes.tools`，并使用下面的 `tools.handle` 注册处理函数。
 
 ```json
 {"name":"calculate","method":"plugin.command","command":"calculate","readOnly":true,"description":"计算数据","inputSchema":{"type":"object","properties":{"value":{"type":"number"}},"required":["value"],"additionalProperties":false}}
@@ -583,7 +585,7 @@ const {records, bytes, quota} = await storage.stats();
 
 需求接口为 `requirements.list/get/bound/create/edit/comment/resolve/status/bind/archive`。UI 和 Agent 使用相同的主库事务。写操作必须提供唯一 commandId 和当前 expectedRevision（create 除外）；重试同一命令不会产生重复操作。comment 可传 `{from,to,quote}` 的 UTF-16 anchor 与 documentRevision 创建划词评论，并可用 parentId 回复、kind 标记开发/测试/评审/交付、runId/artifact 记录执行及产出关联。status 必须填写 note，按草稿、待开发、开发中、测试中、已完成的相邻阶段流转，支持明确返工回退。所有变化保留活动历史。
 
-Agent 工具由 `contributes.agentTools` 声明并通过现有工具目录按需发现和加载，无需把完整需求正文预先注入上下文。安装时授予的需求库权限允许创建、搜索和管理需求；每次调用仍核对插件启用状态、权限和有效会话。插件 manifest 中的 inputSchema 是实际校验依据，详见 `plugins/requirements/lumo.plugin.json`。
+Agent 工具由 `contributes.tools` 声明并通过现有工具目录按需发现和加载，无需把完整需求正文预先注入上下文。安装时授予的需求库权限允许创建、搜索和管理需求；每次调用仍核对插件启用状态、权限和有效会话。插件 manifest 中的 inputSchema 是实际校验依据，详见 `plugins/requirements/lumo.plugin.json`。
 
 ### 需求多会话与项目关联（0.1.29）
 
@@ -612,7 +614,7 @@ messages 包含当前运行的公开文字输出、角色和 @ 身份、任务�
 
 可视化面板用 `collaboration.openResource({key})` 打开准确的原始文档或任务。需要 `session.read`，仅允许用户交互面板调用；宿主按当前会话重新查询记录，不接受模型自报的任意 ID，也不改变需求绑定或部署环境。支持精确定位的目标插件应声明 `contributes.resourceNavigation: true`。旧插件未声明时显示更新提示，不把默认页当作准确定位。目标插件通过 `resource.read` 读取用户点击的导航请求，返回自己的当前会话资源与 `focusRevision`，无请求时为 null；该读取要求对应的 requirements.read、design.read 或 deploy.read。监听 `resource.changed` 处理同一插件内连续定位，首次挂载也应读取。异步加载须丢弃过期定位；设计有未保存修改时应保留修改并说明原因。API 仅导航，不写入业务内容、不导入副本、不触发部署执行。
 
-会话内容、成员或活动会话变化时发送 `collaboration.changed`，插件应合并并发刷新。`surface.changed` 的 visible=false 时应暂停渲染与回放。回放界面、时间还原、办公室场景和动画属于独立 `lumo.office` 插件，客户端不内置可视化依赖或入口。`session.read` 同时允许读取当前会话的执行正文，安装时应向用户说明。
+会话内容、成员或活动会话变化时发送 `collaboration.changed`，插件应合并并发刷新。`surface.changed` 的 visible=false 时应暂停渲染与回放。团队执行台使用共享协作接口展示任务与交接。`session.read` 同时允许读取当前会话的执行正文，安装时应向用户说明。
 
 角色执行中的共享召回通过 `team_context` MCP 模块提供，不属于可视化面板 API。先 search/load，再用 tools_read 调用 `team_context_search({query?,taskId?,roleId?,offset?,limit?})` 或 `team_context_read({id,offset?,limit?})`。搜索每页最多 8 条，读取每页最多 6000 个 Unicode 字符，返回 revision、fingerprint 和 nextOffset。revisionScope=workflow 表明 revision 是工作流修订号，状态更新也会令其变化；记录内容是否变化以 fingerprint 为准。记录包含 objective、roles、brief、history、requirements、tasks、artifacts、outcome:N、guidance:N。roles 提供可用员工的用户配置职责，仍不公开执行器配置或凭据。宿主从当前活跃执行标识确定会话与团队，模型不能选择其他会话；任务结束后原执行凭据不能继续读取。
 
@@ -636,7 +638,7 @@ AI 不依赖 Tiptap 付费服务，用户预览后应用建议；正文变化后
 
 客户端插件容器会在创建文档时显示「正在打开」，启动阶段调用宿主接口时显示「正在读取插件数据」，直到初始宿主请求结束且面板完成首次渲染后再展示内容。超过 8 秒会提供等待说明和重新加载入口；启动脚本异常会显示错误。首次文档也继承宿主主题，避免深色模式下出现亮色闪屏。插件自行延后执行的后台任务仍应在自己的界面中提供加载反馈。
 
-读取类 API 使用原生持久化授权和实时启用/权限检查，不等待全量会话保存；需要写入的操作仍经过授权快照同步。纯前端 `context.read`、`collaboration.snapshot` 不触发磁盘保存。互不依赖的首屏读取使用 `Promise.all`；需求空间与知识空间已采用。会话流式变更引起的重复失效通知以 100 ms 窗口合并，响应与有序流数据不经过这个队列。
+读取类 API 使用原生持久化授权和实时启用/权限检查，不等待全量会话保存；需要写入的操作仍经过授权快照同步。`context.read`、`collaboration.snapshot` 的业务读取不保存全量会话；桌面网关仅登记轻量调用元数据。互不依赖的首屏读取使用 `Promise.all`；需求空间与知识空间已采用。会话流式变更引起的重复失效通知以 100 ms 窗口合并，响应与有序流数据不经过这个队列。
 
 已托管安装的插件脚本和面板按需从安装目录读取，工作台初始状态只传插件元数据。仅在安装清单一致且对应资源文件可读时移除快照里的代码副本；外部旧插件或缺失资源的安装保留原有内嵌代码。首次打开仍重新核对启用状态与 manifest。调试日志记录 `plugin_ready`、`plugin_first_request` 和各 `startup_*` 阶段的耗时，不记录参数或正文。完整原生启动验证见 `scripts/verify-client-startup.mjs`，真实插件面板验证见 `scripts/verify-plugin-panels-native.mjs`。
 
@@ -664,3 +666,60 @@ await briefs.set("release-plan", {
 宿主用条目 ID、标题和说明搜索候选，用户发送后读取该条目的当前正文，并将正文作为本轮参考数据。使用相同 ID 更新正文，删除记录即可从候选移除。每条消息最多引用 8 项，每项正文最多 20,000 个字符，超出时会注明截断。需求空间和 Design 使用宿主提供的原始数据来源，用户仍可通过已授权的工具按需查询详情。
 
 插件也可在用户点击操作时，通过 `composer.write("", { mode: "append", references: [{ sourceId: "briefs", itemId: "release-plan" }] })` 将自身声明的条目加入当前会话草稿。此入口需要 `composer.write` 权限。
+
+
+## 统一工具网关：Agent、客户端与插件互调
+
+`@lumo/plugin-sdk` 的 `tools` 同时提供消费者和提供者 API。Agent 使用 MCP 的四个固定入口；插件通过 `tools.search/load/read/call` 使用同一份目录、参数校验和执行核心。插件声明的提供者工具直接注册到统一网关，生产桌面端不再维护旧能力适配层。内部运行时的 `tools.respond` 只负责提交已认领任务的回执。
+
+插件声明 `tools.read` 后可以发现、加载并调用只读工具；`tools.call` 包含读取与写入能力，需要用户在安装或更新插件时接受。它们不会自动加入旧插件清单。`agent.tools` 用于提供工具，并不自动授予跨插件调用权限。
+
+```ts
+import { tools } from '@lumo/plugin-sdk';
+
+await tools.search({ query: 'resources' });
+await tools.load({ module: 'resources', tools: ['resource_list', 'resource_create'] });
+const result = await tools.call({
+  module: 'resources',
+  tool: 'resource_create',
+  commandId: 'create-review-skill-v1',
+  arguments: {
+    kind: 'skill', name: 'review-guide',
+    content: '---\nname: review-guide\ndescription: Review changes\n---\nRead the connected code and verify the result.',
+  },
+});
+if (result.isError) throw Error(result.content.filter(x => x.type === 'text').map(x => x.text).join('\n'));
+```
+
+未使用打包 SDK 的纯 JavaScript 插件可通过 `lumo.invoke("tools.search", { query: "resources" })` 等同名入口调用，参数与 SDK 一致。
+
+`load` 每次最多 8 个工具，单个消费者最多加载 24 个工具和 4 个模块。`read/call` 返回 MCP 格式回执；先检查 `isError`，再读取 `content` 中的文字或图片。`commandId` 是消费者侧的稳定操作 ID；结果不明时保留 ID 和参数，先查询原资源，不能用新 ID 重建写操作。
+
+主要模块：`resources` 管理规则、Skill、MCP、知识和映射；`roles` 管理角色；`workflows` 管理工作流；`task_inbox` 管理任务；`schedules` 管理定时任务；`sessions` 管理普通会话。会话创建不启动执行，也不切换用户前台。插件工具使用 `plugin:<插件安装 ID>` 模块，准确工具名从 search/load 返回结果取得。
+
+提供一个供所有消费者使用的普通工具，在 `contributes.tools` 中声明：
+
+```json
+{
+  "name": "summarize",
+  "description": "Summarize the supplied text",
+  "method": "plugin.command",
+  "scope": "session",
+  "command": "summarize",
+  "readOnly": true,
+  "inputSchema": {
+    "type": "object",
+    "properties": { "text": { "type": "string", "maxLength": 20000 } },
+    "required": ["text"],
+    "additionalProperties": false
+  }
+}
+```
+
+处理函数继续使用 `tools.handle('summarize', async (input, context) => ...)`。此声明需要 `agent.tools`；若处理函数还要调用其他工具，则另需 `tools.read` 或 `tools.call`。声明 `readOnly: true` 的工具只能委托读取，不能间接写入。默认的 reference 范围继续要求用户选定具体资源；不要把需要设计稿授权的工具改成 session 范围来绕过引用。
+
+调用链携带宿主生成的会话、原始执行、traceId、父调用与只读限制。插件不能通过参数替换这些身份。后台提供方使用原调用的会话，不跟随当前前台页面；来源执行结束、插件停用或授权撤销后不再继续授权。重复工具路径或超过 8 层的链路会被拒绝。
+
+`await tools.graph({ traceId, offset: 0, limit: 50 })` 返回当前会话的 `nodes`、`edges`、`items` 和 `total`。Agent 可加载 `gateway` 模块中的 `gateway_graph` 获取相同数据。图谱包括消费者、工具和提供方，以及 parentId、状态和耗时，不返回工具输入、结果正文或凭据。元数据与写操作回执存入现有私有宿主 SQLite，已结束记录按 30 天保留期逐批回收；结果尚未确认的 running 记录保留供核对。
+
+用户独立配置的第三方 MCP 继续使用原有传输和 OAuth，本次不会自动向插件开放第三方 MCP 凭据或将它们转换成插件 API。插件原有的安装、启停与 UI 布局命令属于宿主管理，不是可任意转发的工具。

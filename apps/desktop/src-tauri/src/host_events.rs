@@ -2,11 +2,11 @@
 //! live events are published only after the corresponding outbox commit.
 use crate::{host_store::HostStore, types::AgentEvent};
 use serde_json::json;
+use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc, Mutex, Condvar,
+    Arc, Condvar, Mutex,
 };
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
@@ -21,27 +21,89 @@ pub struct Publisher {
     queue: Arc<(Mutex<Pending>, Condvar)>,
     bytes: Arc<AtomicUsize>,
     failure: watch::Sender<u8>,
+    drained: watch::Receiver<bool>,
 }
+/// Failure recovery waits for already accepted output before appending the
+/// fallback terminal event, otherwise that terminal receipt would discard it.
+pub(crate) struct Drain {
+    queue: Arc<(Mutex<Pending>, Condvar)>,
+    finished: watch::Receiver<bool>,
+}
+impl Drain {
+    pub(crate) async fn wait(mut self) {
+        {
+            let (lock, ready) = &*self.queue;
+            if let Ok(mut pending) = lock.lock() {
+                pending.closed = true;
+                ready.notify_one();
+            }
+        }
+        if !*self.finished.borrow() {
+            let _ = self.finished.wait_for(|finished| *finished).await;
+        }
+    }
+}
+struct Finished(watch::Sender<bool>);
+impl Drop for Finished {
+    fn drop(&mut self) { self.0.send_replace(true); }
+}
+
 #[derive(Default)]
-struct Pending { events: VecDeque<(AgentEvent, usize)>, closed: bool }
-fn merge_delta(previous: &mut AgentEvent, next: &AgentEvent) -> bool {
-    if previous.run_id != next.run_id || previous.session_id != next.session_id || previous.kind != next.kind
-        || !matches!(next.kind.as_str(), "text" | "thinking") || previous.data["delta"] != true || next.data["delta"] != true { return false; }
-    let Some(a) = previous.data.as_object_mut() else { return false; };
-    let Some(b) = next.data.as_object() else { return false; };
-    if a.len() != b.len() || b.iter().any(|(k,v)| k != "text" && a.get(k) != Some(v)) { return false; }
-    let Some(text) = b.get("text").and_then(|v| v.as_str()) else { return false; };
-    let Some(serde_json::Value::String(current)) = a.get_mut("text") else { return false; };
-    current.push_str(text);
-    true
+struct Pending {
+    events: VecDeque<(AgentEvent, usize)>,
+    closed: bool,
+}
+/// Returns the serialized bytes appended by a merge. `thought` is the
+/// providers' implicit append stream; unlike text it has no `delta` flag.
+fn merge_growth(previous: &AgentEvent, next: &AgentEvent) -> Option<usize> {
+    if previous.run_id != next.run_id
+        || previous.session_id != next.session_id
+        || previous.kind != next.kind
+        || !matches!(next.kind.as_str(), "text" | "thinking" | "thought")
+    {
+        return None;
+    }
+    let delta = |event: &AgentEvent| {
+        event.data["delta"] == true
+            || (event.kind == "thought" && event.data.get("delta").is_none())
+    };
+    if !delta(previous) || !delta(next) {
+        return None;
+    }
+    let a = previous.data.as_object()?;
+    let b = next.data.as_object()?;
+    if a.len() != b.len()
+        || b.iter()
+            .any(|(key, value)| key != "text" && a.get(key) != Some(value))
+    {
+        return None;
+    }
+    a.get("text")?.as_str()?;
+    let text = b.get("text")?.as_str()?;
+    // Only the encoded text survives the merge. Counting each delta's JSON
+    // envelope made a long stream of tiny chunks exhaust the 32 MiB budget
+    // even though the retained text occupied a fraction of that space.
+    Some(serde_json::to_string(text).ok()?.len() - 2)
+}
+fn merge_delta(previous: &mut AgentEvent, next: &AgentEvent) {
+    let text = next.data["text"].as_str().expect("merge checked text");
+    if let serde_json::Value::String(current) = &mut previous.data["text"] {
+        current.push_str(text);
+    }
 }
 impl Drop for Publisher {
     fn drop(&mut self) {
         let (lock, ready) = &*self.queue;
-        if let Ok(mut pending) = lock.lock() { pending.closed = true; ready.notify_one(); }
+        if let Ok(mut pending) = lock.lock() {
+            pending.closed = true;
+            ready.notify_one();
+        }
     }
 }
 impl Publisher {
+    pub(crate) fn drain_handle(&self) -> Drain {
+        Drain { queue: self.queue.clone(), finished: self.drained.clone() }
+    }
     pub fn submit(&self, event: AgentEvent) {
         if *self.failure.borrow() != 0 {
             return;
@@ -53,54 +115,70 @@ impl Publisher {
             // Large text snapshots are safely representable as one replacement
             // followed by ordered deltas. Never truncate output or split JSON
             // tool records whose meaning depends on the complete object.
-            if matches!(event.kind.as_str(), "text" | "thinking") {
+            if matches!(event.kind.as_str(), "text" | "thinking" | "thought") {
                 if let Some(text) = event.data["text"].as_str() {
-                    if text.len() > MAX_EVENT / 2 {
-                        let mut start=0;
-                        while start<text.len() {
-                            let mut end=(start+MAX_EVENT/2).min(text.len());
-                            while !text.is_char_boundary(end) {end-=1;}
-                            let mut part=event.clone();part.data["text"]=json!(&text[start..end]);
-                            if start>0 {part.data["delta"]=json!(true);}
-                            self.submit(part);start=end;
+                    // JSON may expand one byte to six (for example a control
+                    // character). Bound encoded chunks, including the envelope
+                    // and the delta flag added after a replacement's first part.
+                    let encoded_text = serde_json::to_vec(text).map(|bytes| bytes.len()).unwrap_or(size);
+                    let envelope = size.saturating_sub(encoded_text);
+                    let chunk_limit = MAX_EVENT.saturating_sub(envelope.saturating_add(32)) / 6;
+                    if chunk_limit >= 4 && text.len() > chunk_limit {
+                        let mut start = 0;
+                        while start < text.len() {
+                            let mut end = (start + chunk_limit).min(text.len());
+                            while !text.is_char_boundary(end) {
+                                end -= 1;
+                            }
+                            let mut part = event.clone();
+                            part.data["text"] = json!(&text[start..end]);
+                            if start > 0 && event.kind != "thought" {
+                                part.data["delta"] = json!(true);
+                            }
+                            self.submit(part);
+                            start = end;
                         }
                         return;
                     }
                 }
             }
-            let _ = self.failure.send(4); return;
-        }
-        if self
-                .bytes
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                    current
-                        .checked_add(size)
-                        .filter(|total| *total <= MAX_BYTES)
-                })
-                .is_err()
-        {
-            let _ = self.failure.send(3);
+            let _ = self.failure.send(4);
             return;
         }
         let (lock, ready) = &*self.queue;
         let Ok(mut pending) = lock.lock() else {
-            self.bytes.fetch_sub(size, Ordering::AcqRel);
             let _ = self.failure.send(1);
             return;
         };
-        if let Some((previous, previous_size)) = pending.events.back_mut() {
-            if *previous_size + size <= MAX_EVENT && merge_delta(previous, &event) {
-                *previous_size += size;
-                ready.notify_one();
-                return;
-            }
-        }
-        if pending.closed || pending.events.len() >= 2048 {
-            self.bytes.fetch_sub(size, Ordering::AcqRel);
+        let growth = pending.events.back().and_then(|(previous, previous_size)| {
+            merge_growth(previous, &event)
+                .filter(|growth| previous_size.saturating_add(*growth) <= MAX_EVENT)
+        });
+        if pending.closed || (growth.is_none() && pending.events.len() >= 2048) {
             let _ = self.failure.send(3);
             return;
         }
-        pending.events.push_back((event,size));
+        let retained = growth.unwrap_or(size);
+        if self
+            .bytes
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                current
+                    .checked_add(retained)
+                    .filter(|total| *total <= MAX_BYTES)
+            })
+            .is_err()
+        {
+            let _ = self.failure.send(3);
+            return;
+        }
+        if let Some(growth) = growth {
+            let (previous, previous_size) =
+                pending.events.back_mut().expect("merge candidate exists");
+            merge_delta(previous, &event);
+            *previous_size += growth;
+        } else {
+            pending.events.push_back((event, size));
+        }
         ready.notify_one();
     }
 }
@@ -112,9 +190,11 @@ fn start(store: HostStore, publish: Publish) -> (Publisher, watch::Receiver<u8>)
     let queued = bytes.clone();
     let (failure, failed) = watch::channel(0u8);
     let fail = failure.clone();
+    let (finished, drained) = watch::channel(false);
     // Tauri's blocking pool is independent of the WebView lifecycle. The
     // receiver drains after sender drop, including a CLI's final done event.
     tauri::async_runtime::spawn_blocking(move || {
+        let _finished = Finished(finished);
         loop {
             let (lock, ready) = &*receive;
             let mut pending = lock.lock().unwrap();
@@ -173,9 +253,34 @@ fn start(store: HostStore, publish: Publish) -> (Publisher, watch::Receiver<u8>)
             queue,
             bytes,
             failure,
+            drained,
         },
         failed,
     )
+}
+
+/// A failed stream cannot carry its own final event. Keep the durable
+/// reservation until storage recovers and this terminal event is committed.
+/// record_agent_events leaves a completion committed by the writer unchanged.
+pub(crate) async fn persist_terminal(store: HostStore, event: AgentEvent) {
+    persist_terminal_with_retry(store, event, || tokio::time::sleep(Duration::from_secs(5))).await;
+}
+async fn persist_terminal_with_retry<F, Wait>(store: HostStore, event: AgentEvent, mut retry: F)
+where
+    F: FnMut() -> Wait,
+    Wait: std::future::Future<Output = ()>,
+{
+    loop {
+        let writing = store.clone();
+        let terminal = event.clone();
+        if matches!(
+            tokio::task::spawn_blocking(move || writing.record_agent_events(&[terminal])).await,
+            Ok(Ok(_))
+        ) {
+            return;
+        }
+        retry().await;
+    }
 }
 
 pub fn for_app(app: AppHandle, store: HostStore) -> (Publisher, watch::Receiver<u8>) {
@@ -209,11 +314,12 @@ mod tests {
     fn merges_only_adjacent_deltas_for_the_same_block_without_losing_content() {
         let event = |id: &str, text: &str| AgentEvent { run_id: "r".into(), session_id: "s".into(), kind: "text".into(), data: json!({"id":id,"text":text,"delta":true}) };
         let mut first = event("one", "你好");
-        assert!(merge_delta(&mut first, &event("one", "世界")));
+        assert!(merge_growth(&first, &event("one", "世界")).is_some());
+        merge_delta(&mut first, &event("one", "世界"));
         assert_eq!(first.data["text"], "你好世界");
-        assert!(!merge_delta(&mut first, &event("two", "不应合并")));
+        assert!(merge_growth(&first, &event("two", "不应合并")).is_none());
         let mut replacement = event("one", "完整快照"); replacement.data["delta"] = json!(false);
-        assert!(!merge_delta(&mut first, &replacement));
+        assert!(merge_growth(&first, &replacement).is_none());
     }
     #[tokio::test]
     async fn stream_publication_observes_committed_receipts_and_outbox() {
@@ -294,3 +400,7 @@ mod tests {
         drop(publisher);std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "host_events_tests.rs"]
+mod recovery_tests;
