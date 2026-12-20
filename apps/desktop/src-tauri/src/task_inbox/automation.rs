@@ -538,7 +538,6 @@ pub async fn start_item(
     automatic: bool,
 ) -> Result<Item, String> {
     let runtime = app.state::<Arc<Runtime>>();
-    let _gate = runtime.gate.lock().await;
     let hub = app.state::<crate::Hub>();
     let store = hub.host.clone();
     let file = hub.file.clone();
@@ -554,6 +553,8 @@ pub async fn start_item(
         return Ok(item);
     }
     let choice = super::roles::choose(app, &draft).await?;
+    // Role selection may call a model. Reserve admission only when ready to commit.
+    let _gate = runtime.gate.lock().await;
     let next = app.clone();
     let task_id = id.clone();
     let (item, events) = tauri::async_runtime::spawn_blocking(move || {
@@ -561,23 +562,10 @@ pub async fn start_item(
         let _lock = hub.save_lock.blocking_lock();
         let db = store.connection()?;
         let tx = write_transaction(&db)?;
+        if let Some(item) = start_preflight_on(&tx, &task_id, revision, &draft, automatic)? {
+            return Ok((item, vec![]));
+        }
         let mut item = get_on(&tx, &task_id)?;
-        if item.revision != revision || item.management.archived_at.is_some() {
-            return Err("角色准备期间任务已更新，未开始执行".into());
-        }
-        if automatic {
-            let latest = settings_on(&tx)?;
-            if !latest.enabled || !item.draft.automation.as_ref().is_some_and(|p| p.enabled) {
-                return Ok((item, vec![]));
-            }
-            let fresh = all_on(&tx)?;
-            let occupants = execution_occupants_on(&tx)?;
-            if wait_reason(&item, &fresh, &latest).is_some()
-                || capacity(&item, &occupants, &latest).is_err()
-            {
-                return Ok((item, vec![]));
-            }
-        }
         item.management.role = Some(choice);
         item.management.role_policy = role_policy(&draft);
         snapshot_rules(&store, &mut item, &draft)?;
@@ -835,7 +823,6 @@ pub(crate) fn guard_request(
 
 pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, String> {
     let runtime = app.state::<Arc<Runtime>>();
-    let _gate = runtime.gate.lock().await;
     let hub = app.state::<crate::Hub>();
     let store = hub.host.clone();
     let checking_request = request.clone();
@@ -871,7 +858,7 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
         return Ok(item.clone());
     }
     let key = role_policy(&item.draft);
-    if key != item.management.role_policy
+    let choice = if key != item.management.role_policy
         || item.management.role.is_none()
         || item
             .draft
@@ -879,40 +866,42 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
             .as_ref()
             .is_some_and(|policy| policy.role_mode != "auto")
     {
-        let choice = super::roles::choose(app, &item.draft).await?;
-        let store = hub.host.clone();
-        let saving_request = request.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let db = store.connection()?;
-            let tx = write_transaction(&db)?;
-            let mut current = board::command_current(&tx, &saving_request)?;
+        Some(super::roles::choose(app, &item.draft).await?)
+    } else {
+        None
+    };
+    let _gate = runtime.gate.lock().await;
+    let store = hub.host.clone();
+    let saving_request = request.clone();
+    let unchanged = tauri::async_runtime::spawn_blocking(move || {
+        let db = store.connection()?;
+        let tx = write_transaction(&db)?;
+        if let Some(prior) = board::command_replay(&tx, &saving_request)? {
+            return Ok(Some(prior));
+        }
+        let mut current = board::command_current(&tx, &saving_request)?;
+        let latest = settings_on(&tx)?;
+        if let Err(reason) = capacity_on(&tx, &current, &latest) {
+            return if automatic { Ok(Some(current)) } else { Err(reason) };
+        }
+        if let Some(reason) = start_wait_reason(&current, &all_on(&tx)?, &latest, automatic) {
+            return if automatic { Ok(Some(current)) } else { Err(reason) };
+        }
+        if automatic && !latest.enabled {
+            return Ok(Some(current));
+        }
+        if let Some(choice) = choice {
             current.management.role = Some(choice);
             current.management.role_policy = key;
             write_on(&tx, &current)?;
-            tx.commit().map_err(error)
-        })
-        .await
-        .map_err(error)??;
-    }
-    if request.command_id.starts_with("task-continue-") {
-        let store = hub.host.clone();
-        let id = request.id.clone();
-        let unchanged = tauri::async_runtime::spawn_blocking(move || {
-            let db = store.connection()?;
-            let latest = settings_on(&db)?;
-            let current = get_on(&db, &id)?;
-            Ok::<_, String>(
-                (!latest.enabled
-                    || !current.draft.automation.as_ref().is_some_and(|p| p.enabled)
-                    || wait_reason(&current, &all_on(&db)?, &latest).is_some())
-                .then_some(current),
-            )
-        })
-        .await
-        .map_err(error)??;
-        if let Some(current) = unchanged {
-            return Ok(current);
         }
+        tx.commit().map_err(error)?;
+        Ok(None)
+    })
+    .await
+    .map_err(error)??;
+    if let Some(current) = unchanged {
+        return Ok(current);
     }
     super::board::task_inbox_action(app.clone(), request).await
 }

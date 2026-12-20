@@ -1,17 +1,6 @@
-import type { PermissionMode, Session } from "./types";
-
-export interface LumoSettings {
-  agentId?: string;
-  providerInstanceId?: string;
-  profileId?: string;
-  nativeModel?: string;
-  reasoningEffort?: string;
-  permissionMode?: PermissionMode;
-  confirmDispatch?: boolean;
-  instructions?: string;
-  /** Omitted by default: all roles available for automatic dispatch. */
-  roleIds?: string[];
-}
+import type { Session } from "./types";
+import type { LumoSettings } from "@lumo/protocol/lumo";
+export type { LumoSettings } from "@lumo/protocol/lumo";
 
 /** Drop retired execution limits when loading or saving older configurations. */
 export function normalizeLumoSettings(settings: LumoSettings = {}): LumoSettings {

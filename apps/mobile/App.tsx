@@ -31,6 +31,9 @@ import { Glass, GlassMaterial, Action, Pressable } from "./MobileControls";
 import { ApprovalRemote } from "./ApprovalRemote";
 import { TaskQueue } from "./TaskQueue";
 import { TaskCenter } from "./TaskCenter";
+import { useLumo } from "./use-lumo";
+import { LumoPanel } from "./LumoPanel";
+import { LumoAvatar } from "./LumoAvatar";
 import { TeamTasks } from "./TeamTasks";
 import { colors, navigationColors as nav, warn } from "./mobile-theme";
 import { styles } from "./mobile-styles";
@@ -215,7 +218,13 @@ function Mobile() {
   const [showLatest, setShowLatest] = useState(false);
 
   const [state, setState] = useState(connection.state);
-  const { tab, setTab, sessionId, setSessionId, back } = useMobileNavigation();
+  const { tab, setTab, sessionId, setSessionId, back, navigate } = useMobileNavigation();
+  const lumo = useLumo(state);
+  const [lumoPanel, setLumoPanel] = useState<"work" | "settings">();
+  const [lumoOpening, setLumoOpening] = useState(false);
+  const [lumoError, setLumoError] = useState("");
+  const [lumoRetry, setLumoRetry] = useState(0);
+  const [openTaskId, setOpenTaskId] = useState("");
   const scrollKey = JSON.stringify([state.activeDeviceId || "", sessionId]);
   const followNativeBottom = () => {
     if (nativeScrollFrame.current !== undefined) return;
@@ -355,6 +364,9 @@ function Mobile() {
       setDirectory(undefined);
       setSearch("");
       setPicker(null);
+      setLumoPanel(undefined);
+      setOpenTaskId("");
+      setLumoError("");
     }
     previousDevice.current = state.activeDeviceId;
   }, [state.activeDeviceId]);
@@ -497,6 +509,44 @@ function Mobile() {
   }
   const deviceId = state.activeDeviceId;
   const connected = state.status === "connected";
+  const lumoPage = contentTab === "lumo";
+  useEffect(() => {
+    if (
+      !lumoPage ||
+      !connected ||
+      !lumo.supported ||
+      !deviceId ||
+      state.authorization === "revoked"
+    )
+      return;
+    let cancelled = false;
+    setLumoOpening(true);
+    setLumoError("");
+    void connection
+      .requestToDevice<{ id: string; snapshot: Snapshot }>(deviceId, "lumo_open")
+      .then((result) => {
+        if (cancelled) return;
+        connection.update({ snapshot: result.snapshot });
+        navigate("lumo", result.id);
+      })
+      .catch((error: Error) => {
+        if (!cancelled) setLumoError(error.message);
+      })
+      .finally(() => {
+        if (!cancelled) setLumoOpening(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    lumoPage,
+    connected,
+    lumo.supported,
+    deviceId,
+    state.connectionEpoch,
+    state.authorization,
+    lumoRetry,
+  ]);
   const supportsBackground = !!state.availability?.nativeTasks;
   const { catalog: backgroundCatalog, error: backgroundCatalogError } = useBackgroundCatalog(
     deviceId,
@@ -515,7 +565,7 @@ function Mobile() {
   const current =
     desktopSession ?? (backgroundTask ? backgroundSession(backgroundTask) : undefined);
   const displaySessions = [
-    ...state.snapshot.sessions.filter((session) => !session.scheduleId),
+    ...state.snapshot.sessions.filter((session) => !session.scheduleId && session.kind !== "lumo"),
     ...backgroundTasks
       .filter((task) => !state.snapshot.sessions.some((session) => session.id === task.sessionId))
       .map(backgroundSession),
@@ -837,7 +887,10 @@ function Mobile() {
         : [],
     ) ??
     [];
-  const showComposer = !current?.archivedAt && (desktopSession || (connected && !sessionId));
+  const showComposer =
+    (!lumoPage || (current?.kind === "lumo" && lumo.supported && !lumoOpening)) &&
+    !current?.archivedAt &&
+    (desktopSession || (connected && !sessionId));
   const composerOverlap =
     showComposer && current?.messages.length && !pendingApprovals.length ? 16 : 0;
   const selectedPermission = permissions.find((item) => item.id === activePermission)?.name;
@@ -859,7 +912,8 @@ function Mobile() {
     !!current?.teamRun?.hostManaged &&
     (teamStatus === "active" || teamStatus === "paused" || teamStatus === "waiting") &&
     !!state.snapshot.capabilities?.includes("host_team");
-  const modeName = selectedMode === "team" ? "角色协作" : "单 Agent";
+  const modeName =
+    current?.kind === "lumo" ? "Lumo 管家" : selectedMode === "team" ? "角色协作" : "单 Agent";
   const modeLock = current?.archivedAt
     ? "恢复会话后可切换模式"
     : current?.teamRun?.interaction
@@ -1216,12 +1270,21 @@ function Mobile() {
     [picker, drawerWidth, reduceMotion],
   );
   const openSearch = () => setTab("search");
+  const enterLumo = () => {
+    if (requestInFlight.current) return;
+    clearFiles();
+    setDraft("");
+    setBackground(false);
+    setSourceMessageId("");
+    setPicker(null);
+    navigate("lumo", lumo.parent?.id || "");
+    if (lumoPage) setLumoRetry((value) => value + 1);
+  };
   const open = (session: MobileSession) => {
     if (busy) return;
     if (tab === "search") setPickerState(null);
     clearFiles();
-    setSessionId(session.id);
-    setTab("new");
+    navigate(session.kind === "lumo" ? "lumo" : "new", session.id);
     setDraft("");
   };
   const openTaskSession = (targetDeviceId: string, id: string) =>
@@ -1640,7 +1703,9 @@ function Mobile() {
                   ? "任务中心"
                   : contentTab === "settings"
                     ? "设置"
-                    : current?.name || (sessionId ? "会话" : "新对话")}
+                    : lumoPage
+                      ? "Lumo 管家"
+                      : current?.name || (sessionId ? "会话" : "新对话")}
             </Text>
             {!utilityPage && (
               <View style={styles.headerMeta}>
@@ -1651,9 +1716,15 @@ function Mobile() {
                   ]}
                 />
                 <Text numberOfLines={1} style={styles.chatSubtitle}>
-                  {connected && current
-                    ? `${workspaceName} · ${modeName} · ${savingStoppedRun ? "保存记录中" : statusLabel(current.status)}`
-                    : connectionLabel}
+                  {lumoPage
+                    ? !connected
+                      ? connectionLabel
+                      : lumoOpening
+                        ? "正在打开管家…"
+                        : lumo.activity?.description || "随时交办，持续跟进"
+                    : connected && current
+                      ? `${workspaceName} · ${modeName} · ${savingStoppedRun ? "保存记录中" : statusLabel(current.status)}`
+                      : connectionLabel}
                 </Text>
               </View>
             )}
@@ -1685,6 +1756,54 @@ function Mobile() {
             </View>
           )}
         </View>
+        {!utilityPage && (lumoPage || current?.lumoDelegation) && (
+          <View style={styles.lumoToolbar}>
+            {lumoPage ? (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="已安排的工作"
+                  disabled={!lumo.supported}
+                  onPress={() => setLumoPanel("work")}
+                  style={styles.lumoWorkEntry}
+                >
+                  <LumoAvatar
+                    state={connected ? lumo.motion : "paused"}
+                    reducedMotion={reduceMotion}
+                    size={32}
+                    testID="mobile-lumo-work-avatar"
+                  />
+                  <Text style={styles.lumoToolbarText}>已安排 {lumo.work.length} 项工作</Text>
+                  {!!lumo.activity && (
+                    <Text style={styles.lumoToolbarMeta}>{lumo.activity.label}</Text>
+                  )}
+                  <Ionicons name="chevron-forward" size={14} color={nav.secondary} />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="管家设置"
+                  disabled={!lumo.supported}
+                  onPress={() => setLumoPanel("settings")}
+                  style={styles.iconButton}
+                >
+                  <Ionicons name="options-outline" size={19} color={nav.accent} />
+                </Pressable>
+              </>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="返回 Lumo 管家"
+                onPress={enterLumo}
+                style={styles.lumoWorkEntry}
+              >
+                <Ionicons name="sparkles-outline" size={16} color={nav.accent} />
+                <Text style={styles.lumoToolbarText}>由 Lumo 管家安排</Text>
+                <Text style={styles.lumoToolbarMeta}>返回管家</Text>
+                <Ionicons name="chevron-forward" size={14} color={nav.secondary} />
+              </Pressable>
+            )}
+          </View>
+        )}
         {contentTab === "tasks" ? (
           <TaskCenter
             key={deviceId}
@@ -1692,6 +1811,8 @@ function Mobile() {
             snapshot={state.snapshot}
             connected={connected}
             authorized={state.authorization !== "revoked"}
+            openTaskId={openTaskId}
+            onTaskOpened={() => setOpenTaskId("")}
             onOpenSession={(id) => {
               setSessionId(id);
               setTab("new");
@@ -1855,7 +1976,28 @@ function Mobile() {
                     </Pressable>
                   </View>
                 )}
-                {current && messages.length ? (
+                {lumoPage && (!lumo.supported || lumoOpening || lumoError) ? (
+                  <View style={styles.emptyChat}>
+                    {lumoOpening ? (
+                      <ActivityIndicator color={nav.accent} accessibilityLabel="正在打开管家" />
+                    ) : (
+                      <Ionicons name="sparkles-outline" size={28} color={nav.accent} />
+                    )}
+                    <Text style={styles.emptyChatTitle}>
+                      {lumoOpening ? "正在打开管家" : "Lumo 管家"}
+                    </Text>
+                    <Text accessibilityLiveRegion="polite" style={styles.emptyChatBody}>
+                      {lumoError ||
+                        (connected
+                          ? "请更新电脑端，开启手机上的管家对话和工作管理。"
+                          : "连接电脑后，可向管家交办工作、查看执行进度和处理任务。")}
+                    </Text>
+                    {!!lumoError && (
+                      <Action title="重试打开管家" onPress={() => setLumoRetry((v) => v + 1)} />
+                    )}
+                    {!connected && <Action title="连接电脑" onPress={() => setTab("device")} />}
+                  </View>
+                ) : current && messages.length ? (
                   <>
                     {!!historyLoadError && (
                       <View accessibilityRole="alert" style={{ paddingVertical: 8 }}>
@@ -2043,20 +2185,35 @@ function Mobile() {
                   !currentOldRun &&
                   !visibleOutgoing.length ? (
                   <View style={styles.emptyChat}>
-                    <View style={styles.emptyChatIcon}>
-                      <Ionicons name="sparkles-outline" size={22} color={colors.accent} />
+                    <View
+                      style={[
+                        styles.emptyChatIcon,
+                        lumoPage && { width: 72, height: 72, backgroundColor: "transparent" },
+                      ]}
+                    >
+                      {lumoPage ? (
+                        <LumoAvatar state={lumo.motion} reducedMotion={reduceMotion} size={56} />
+                      ) : (
+                        <Ionicons name="sparkles-outline" size={22} color={colors.accent} />
+                      )}
                     </View>
                     <Text style={styles.emptyChatTitle}>
-                      {current?.archivedAt ? "会话已归档" : "想一起完成什么？"}
+                      {current?.archivedAt
+                        ? "会话已归档"
+                        : lumoPage
+                          ? "交给 Lumo 管家"
+                          : "想一起完成什么？"}
                     </Text>
                     <Text style={styles.emptyChatBody}>
                       {current?.archivedAt
                         ? "恢复会话后可继续工作。"
-                        : connected
-                          ? selectedMode === "team"
-                            ? "描述任务，电脑上的角色会自动分工。"
-                            : "描述任务，电脑上的 Agent 会接着工作。"
-                          : "连接电脑，同步项目和会话，随时继续工作。"}
+                        : lumoPage && connected
+                          ? "告诉我目标和项目，我会安排执行，并持续跟进结果。"
+                          : connected
+                            ? selectedMode === "team"
+                              ? "描述任务，电脑上的角色会自动分工。"
+                              : "描述任务，电脑上的 Agent 会接着工作。"
+                            : "连接电脑，同步项目和会话，随时继续工作。"}
                     </Text>
                     {!connected && (
                       <Action
@@ -2309,9 +2466,9 @@ function Mobile() {
                   <View style={styles.composerContext}>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="会话模式"
+                      accessibilityLabel={lumoPage ? "管家执行配置" : "会话模式"}
                       disabled={busy || !connected}
-                      onPress={() => setPicker("mode")}
+                      onPress={() => (lumoPage ? setLumoPanel("settings") : setPicker("mode"))}
                       style={[
                         styles.contextButton,
                         styles.contextFlexible,
@@ -2319,7 +2476,13 @@ function Mobile() {
                       ]}
                     >
                       <Ionicons
-                        name={selectedMode === "team" ? "people-outline" : "terminal-outline"}
+                        name={
+                          lumoPage
+                            ? "sparkles-outline"
+                            : selectedMode === "team"
+                              ? "people-outline"
+                              : "terminal-outline"
+                        }
                         size={15}
                         color={colors.accent}
                       />
@@ -2379,9 +2542,9 @@ function Mobile() {
                     )}
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="任务配置"
+                      accessibilityLabel={lumoPage ? "管家配置" : "任务配置"}
                       disabled={busy || !connected}
-                      onPress={() => setPicker("composer")}
+                      onPress={() => (lumoPage ? setLumoPanel("settings") : setPicker("composer"))}
                       style={[styles.iconButton, { marginLeft: "auto" }]}
                     >
                       <Ionicons name="options-outline" size={17} color={colors.secondary} />
@@ -2611,21 +2774,29 @@ function Mobile() {
       >
         {[
           { page: "new" as const, title: "会话", icon: "chatbubble-outline" },
+          { page: "lumo" as const, title: "管家", icon: "sparkles-outline" },
           { page: "tasks" as const, title: "任务", icon: "file-tray-outline" },
           { page: "device" as const, title: "设备", icon: "desktop-outline" },
         ].map((entry) => (
           <Pressable
             key={entry.page}
             accessibilityRole="tab"
-            accessibilityLabel={entry.title}
+            accessibilityLabel={
+              entry.page === "lumo"
+                ? `Lumo 管家${lumo.activity ? `，${connected ? "" : "上次同步："}${lumo.activity.label}` : ""}`
+                : entry.title
+            }
             accessibilityState={{ selected: contentTab === entry.page }}
             onPress={() => {
               setPicker(null);
-              setTab(entry.page);
+              if (entry.page === "lumo") enterLumo();
+              else if (entry.page === "new" && current?.kind === "lumo") newConversation();
+              else setTab(entry.page);
             }}
             style={{
               minHeight: 46,
-              minWidth: 68,
+              flex: 1,
+              minWidth: 0,
               alignItems: "center",
               justifyContent: "center",
               gap: 3,
@@ -2640,11 +2811,20 @@ function Mobile() {
                 justifyContent: "center",
               }}
             >
-              <Ionicons
-                name={entry.icon as never}
-                size={18}
-                color={contentTab === entry.page ? nav.accent : colors.muted}
-              />
+              {entry.page === "lumo" ? (
+                <LumoAvatar
+                  state={connected ? lumo.motion : "paused"}
+                  reducedMotion={reduceMotion}
+                  size={28}
+                  testID="mobile-lumo-tab-avatar"
+                />
+              ) : (
+                <Ionicons
+                  name={entry.icon as never}
+                  size={18}
+                  color={contentTab === entry.page ? nav.accent : colors.muted}
+                />
+              )}
               {entry.page === "tasks" && !!state.snapshot.taskInboxCounts?.pending && (
                 <View
                   testID="task-pending-badge"
@@ -2686,11 +2866,33 @@ function Mobile() {
                 color: contentTab === entry.page ? nav.accent : colors.muted,
               }}
             >
-              {entry.title}
+              {entry.page === "lumo" && lumo.activity
+                ? `管家 · ${lumo.activity.label}`
+                : entry.title}
             </Text>
           </Pressable>
         ))}
       </View>
+      <LumoPanel
+        key={deviceId}
+        panel={lumoPanel}
+        onPanel={setLumoPanel}
+        state={state}
+        work={lumo.work}
+        error={lumo.error}
+        onRefresh={lumo.refresh}
+        onOpenSession={(id) => {
+          setLumoPanel(undefined);
+          clearFiles();
+          setDraft("");
+          navigate("new", id);
+        }}
+        onOpenTask={(id) => {
+          setLumoPanel(undefined);
+          setOpenTaskId(id);
+          setTab("tasks");
+        }}
+      />
       {(picker !== null || scanning || searchPresented) && (
         <Modal
           visible={picker !== null || scanning || searchPresented}
@@ -2794,6 +2996,16 @@ function Mobile() {
                       </View>
                     </Pressable>
                     <SessionFilters value={filter} onChange={setFilter} />
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Lumo 管家"
+                      onPress={enterLumo}
+                      style={styles.lumoToolbar}
+                    >
+                      <Ionicons name="sparkles-outline" size={18} color={nav.accent} />
+                      <Text style={styles.lumoToolbarText}>Lumo 管家</Text>
+                      <Text style={styles.lumoToolbarMeta}>{lumo.activity?.label || ""}</Text>
+                    </Pressable>
                     <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1 }}>
                       <SessionList
                         sessions={filterSessions(displaySessions, filter)}
@@ -3007,6 +3219,7 @@ function Mobile() {
                               <ProjectGit sessionId={current.id} deviceId={state.activeDeviceId} />
                             )}
                           {state.snapshot.capabilities?.includes("session_permission") &&
+                            current?.kind !== "lumo" &&
                             !current?.archivedAt && (
                               <Pressable
                                 accessibilityRole="button"

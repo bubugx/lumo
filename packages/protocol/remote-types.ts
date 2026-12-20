@@ -71,6 +71,15 @@ export type RemoteSessionView = {
   snapshot?: Snapshot;
 };
 export type MobileSession = {
+  kind?: "lumo";
+  inboxId?: string;
+  lumoDelegation?: {
+    parentSessionId: string;
+    sourceRunId: string;
+    kind: "task" | "session";
+    roleId?: string;
+    reason?: string;
+  };
   /** Source revision and fidelity of the last received transcript window. */
   detailVersion?: string;
   messageView?: "full" | "preview";

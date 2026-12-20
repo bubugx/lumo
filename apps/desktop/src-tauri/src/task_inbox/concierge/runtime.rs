@@ -616,7 +616,7 @@ pub(crate) async fn tick(app: &AppHandle) -> Result<(), String> {
         let file = hub.file.clone();
         let host = store.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            crate::host_snapshot::load_compact(&file, &host)
+            crate::task_inbox::dispatch::load_snapshot(&file, &host)
         })
         .await
         .map_err(error)??
@@ -834,7 +834,7 @@ fn schedule_delivery(
         })
         .ok_or("管家执行目录不可用")?;
     let plan = crate::host_preparation::prepare(SingleTurnPreparation {
-        configuration: snapshot.clone(),
+        configuration: crate::host_preparation::execution_configuration(snapshot),
         session: logical,
         agent_id: session["agentId"].as_str().unwrap_or("codex").into(),
         profile_id: session["profileId"].as_str().unwrap_or("").into(),

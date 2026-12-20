@@ -321,7 +321,11 @@ export function useComputerTaskPage(scopeOverride?: string) {
   const pages = useComputerTasks((state) => state.pages);
   const local = useTaskInbox((state) => state.page);
   const indexes = useComputerWorkspace((state) => state.indexes);
-  const localSessions = useHub((state) => state.sessions);
+  // Only the combined task page with other computers includes synthetic
+  // execution rows from local conversations.
+  const localSessions = useHub((state) =>
+    scope === "all" && computers.length ? state.sessions : undefined,
+  );
   useEffect(() => {
     if (scope === "local") return;
     const selected = computers.filter((computer) => scope === "all" || computer.id === scope);

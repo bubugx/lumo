@@ -4,7 +4,6 @@ import { agentSelection } from "../lib/agent-selection";
 import type { Agent, PermissionMode, Session } from "../lib/types";
 import { ContextPicker, PermissionPicker, type ContextKind } from "./ComposerControls";
 import { ModelPicker } from "./ModelPicker";
-import { ProviderInstancePicker } from "./ProviderAccounts";
 import { Menu, Select } from "./Select";
 
 export function ComposerToolbarLayout({
@@ -122,14 +121,6 @@ export function ConversationComposerToolbar({
                 onLeaveAgent?.();
                 patch({ agentId, ...agentSelection(agentId), nativeIds: {} });
               }}
-            />
-            <ProviderInstancePicker
-              agent={agent}
-              value={session?.providerInstanceId}
-              disabled={disabled}
-              onChange={(providerInstanceId) =>
-                patch({ providerInstanceId, nativeModel: undefined, reasoningEffort: undefined })
-              }
             />
             <ModelPicker
               agent={agent ? { ...agent, instanceId: session?.providerInstanceId } : undefined}

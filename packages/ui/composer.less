@@ -93,31 +93,35 @@
   font-size: 11px;
   color: var(--muted, var(--subtle));
 }
-.composer-attachments .attachment-card.has-upload-progress {
-  padding-bottom: 32px;
-}
-.attachment-upload-progress {
+.attachment-upload-overlay {
   position: absolute;
-  inset: auto 7px 6px;
-  display: grid;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   gap: 4px;
-  color: var(--text-secondary, var(--text));
-  font-size: 10px;
-  text-align: center;
+  border-radius: inherit;
+  background: rgba(18, 20, 25, 0.78);
+  color: white;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
-.attachment-upload-progress progress {
-  width: 100%;
-  height: 4px;
-  accent-color: var(--accent, var(--text));
+.attachment-upload-meter {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
 }
-.attachment-card[data-upload-state="failed"] .attachment-upload-progress {
-  color: var(--danger, #bf3e3e);
+.composer-attachments [data-remove-hidden] {
+  visibility: hidden;
 }
-.composer-upload-status {
-  margin: 4px 12px;
-  color: var(--text-secondary, var(--text));
-  font-size: 12px;
-  overflow-wrap: anywhere;
+.attachment-card[data-upload-state="failed"] .icon-button {
+  position: relative;
+  z-index: 1;
+}
+.attachment-image[data-upload-state="failed"] .icon-button {
+  position: absolute;
 }
 .composer-image-dialog {
   max-width: min(900px, calc(100vw - 32px));

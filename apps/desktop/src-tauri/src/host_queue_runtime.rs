@@ -212,10 +212,6 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
     };
     if !crate::task_inbox::automation::can_claim_on(&tx, session)? { return Ok(Step::Wait); }
     let mut next = job(&tx, &id)?;
-    let roots = crate::task_inbox::admission::roots(&next.spec.request)?;
-    if crate::task_inbox::admission::wait_on(&tx, &next.spec.request, &roots)?.is_some() {
-        return Ok(Step::Wait);
-    }
     crate::task_inbox::concierge::runtime::guard(&tx, &next.spec.request)?;
     let team_table: bool = tx
         .query_row(
@@ -452,7 +448,6 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
     {
         next.spec.request.request_title = None;
     }
-    crate::task_inbox::admission::reserve_on(&tx, &next.spec.request, &roots)?;
     next.entry.status = "running".into();
     next.entry.revision += 1;
     next.entry.updated_at = now();
@@ -687,20 +682,6 @@ fn fail_worker(store: &HostStore, session: &str, error: &str) -> Result<Vec<Stor
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database)?;
-    // A failed launch may have reserved a directory before it could create
-    // an Agent receipt. Once its queue intent is interrupted, release that
-    // unstarted lease immediately instead of keeping a phantom 60-second hold.
-    // A still-active Agent receipt or queue intent keeps its reservation.
-    let leases: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_directory_leases')", [], |row| row.get(0)).map_err(database)?;
-    if leases {
-        // Read terminal intents here as well, so a retry after finish committed
-        // but the pause/cleanup transaction failed still releases the lease.
-        tx.execute("DELETE FROM task_directory_leases
-            WHERE run_id IN(SELECT j.run_id FROM host_queue_jobs j JOIN host_queue q USING(message_id)
-                WHERE q.session_id=?1 AND q.status='interrupted' AND j.state='interrupted')
-            AND NOT EXISTS(SELECT 1 FROM host_commands c WHERE c.command_id=task_directory_leases.run_id AND c.status IN ('accepted','running'))
-            AND NOT EXISTS(SELECT 1 FROM host_queue_jobs j WHERE j.run_id=task_directory_leases.run_id AND j.state='running')", [session]).map_err(database)?;
-    }
     let diagnosis = worker_failure(error);
     let reason = diagnosis["reason"].as_str().unwrap();
     pause(&tx, session, reason)?;
@@ -851,8 +832,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         }
         let db = store.clone();
         let key = session.to_owned();
-        // Direct conversation runs reserve their command under this gate too.
-        // Keep queue reservations from slipping between their guard and claim.
+        // Share task capacity checks with launches that bypass the queue.
         let automation = app.state::<Arc<crate::task_inbox::automation::Runtime>>();
         let admission = automation.gate.lock().await;
         let next = tauri::async_runtime::spawn_blocking(move || retry_storage(|| claim_next(&db, &key)))
@@ -1050,7 +1030,6 @@ fn control_prepared(
         if lease > now() as i64 {
             return Err("任务正在编辑，请先保存或取消编辑".into());
         }
-        let previous_run = value.spec.request.run_id.clone();
         if let Some(spec) = prepared {
             let used:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_commands WHERE command_id=?1) OR EXISTS(SELECT 1 FROM host_queue_jobs WHERE json_extract(document,'$.request.runId')=?1)",[&spec.request.run_id],|r|r.get(0)).map_err(database)?;
             if used {
@@ -1082,10 +1061,6 @@ fn control_prepared(
             &value.spec.assistant,
             Some(&value.entry.message),
         )?;
-        let has_directory_leases:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='task_directory_leases')",[],|r|r.get(0)).map_err(database)?;
-        if has_directory_leases && previous_run != value.spec.request.run_id {
-            tx.execute("DELETE FROM task_directory_leases WHERE run_id=?1 AND NOT EXISTS(SELECT 1 FROM host_commands WHERE command_id=?1 AND status IN ('accepted','running'))",[&previous_run]).map_err(database)?;
-        }
         value.spec.allow_failure = true;
         value.entry.status = "queued".into();
         value.entry.revision += 1;

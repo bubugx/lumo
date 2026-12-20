@@ -12,18 +12,12 @@ import {
   type TaskAutomationSettings,
 } from "@lumo/protocol/task-inbox";
 import { call, desktop, uid } from "./bridge";
-import { syncHostProjection, useHub } from "./store";
+import { syncHostEvents, syncHostProjection, useHub } from "./store";
 import type { HostDelivery } from "./host-stream";
 
-export const emptyInboxPage: TaskInboxPage = {
-  items: [],
-  total: 0,
-  counts: { pending: 0, started: 0, dismissed: 0 },
-};
-export const useTaskInbox = create<{ page: TaskInboxPage; error: string }>(() => ({
-  page: emptyInboxPage,
-  error: "",
-}));
+import { emptyInboxPage, useTaskInbox } from "./task-inbox-state";
+export { emptyInboxPage, useTaskInbox } from "./task-inbox-state";
+
 export const useTaskAutomation = create<{ settings?: TaskAutomationSettings; error: string }>(
   () => ({ error: "" }),
 );
@@ -51,6 +45,31 @@ export async function saveTaskAutomation(settings: TaskAutomationSettings) {
 }
 let refresh: Promise<void> | undefined;
 let refreshAgain = false;
+let receivedMutation = 0;
+const compareItems = (a: TaskInboxItem, b: TaskInboxItem) =>
+  (a.order ?? -a.createdAt) - (b.order ?? -b.createdAt) || b.createdAt - a.createdAt;
+
+function applyMutation(item: TaskInboxItem, previous: TaskInboxItem, deleted: boolean) {
+  receivedMutation++;
+  useTaskInbox.setState(({ page }) => {
+    const current = page.items.find((entry) => entry.id === item.id);
+    if (current && current.revision > item.revision) return {};
+    const items = page.items.filter((entry) => entry.id !== item.id);
+    if (!deleted && item.state !== "dismissed") items.push(item);
+    const counts = { ...page.counts };
+    if (current && (deleted || current.state !== item.state)) {
+      counts[current.state] = Math.max(0, counts[current.state] - 1);
+    }
+    if (!deleted && current?.state !== item.state) {
+      if (previous.state === "dismissed") counts.dismissed = Math.max(0, counts.dismissed - 1);
+      counts[item.state]++;
+    }
+    items.sort(compareItems);
+    return { page: { ...page, items, total: items.length, counts }, error: "" };
+  });
+  scheduleRuntimeRefresh();
+}
+
 async function listAllInboxItems(): Promise<TaskInboxPage> {
   let offset = 0;
   const collected = new Map<string, TaskInboxItem>();
@@ -62,9 +81,7 @@ async function listAllInboxItems(): Promise<TaskInboxPage> {
     offset += page.items.length;
     if (!page.items.length || offset >= page.total) break;
   }
-  const items = [...collected.values()].sort(
-    (a, b) => (a.order ?? -a.createdAt) - (b.order ?? -b.createdAt) || b.createdAt - a.createdAt,
-  );
+  const items = [...collected.values()].sort(compareItems);
   return { items, total: items.length, counts };
 }
 export function refreshTaskInbox() {
@@ -72,12 +89,15 @@ export function refreshTaskInbox() {
     refreshAgain = true;
     return refresh;
   }
+  const mutation = receivedMutation;
   return (refresh ??= listAllInboxItems()
     .then((page) => {
-      useTaskInbox.setState({ page, error: "" });
+      if (mutation === receivedMutation) useTaskInbox.setState({ page, error: "" });
+      else refreshAgain = true;
     })
     .catch((error) => {
-      useTaskInbox.setState({ error: String(error) });
+      if (mutation === receivedMutation) useTaskInbox.setState({ error: String(error) });
+      else refreshAgain = true;
     })
     .finally(() => {
       refresh = undefined;
@@ -108,7 +128,7 @@ export async function initTaskInbox() {
   if (!desktop || initialized) return;
   initialized = true;
   await listen("task-inbox-changed", () => {
-    void refreshTaskInbox();
+    scheduleRuntimeRefresh();
     void refreshTaskAutomation();
   });
   // Direct conversation turns publish committed agent receipts on host-event.
@@ -209,6 +229,8 @@ export function createTaskInboxClient(backend: {
   request: <T>(method: string, args?: Record<string, unknown>) => Promise<T>;
   refresh?: () => Promise<unknown>;
   synchronize?: () => Promise<unknown>;
+  synchronizeEvents?: () => Promise<unknown>;
+  applyMutation?: (item: TaskInboxItem, previous: TaskInboxItem, deleted: boolean) => void;
   listAll?: () => Promise<TaskInboxPage>;
   draft?: (item?: TaskInboxItem) => TaskInboxDraft;
   openSession?: (item: TaskInboxItem) => void;
@@ -313,6 +335,12 @@ export function createTaskInboxClient(backend: {
           commandId: input.commandId || uid(),
         },
       });
+      if (input.action === "delete" && backend.applyMutation) {
+        backend.applyMutation(updated, item, true);
+        if (updated.sessionId && backend.synchronizeEvents)
+          void backend.synchronizeEvents().catch(() => {});
+        return updated;
+      }
       if (["rework", "stop", "delete", "link-session"].includes(input.action)) await synchronize();
       await refresh();
       return updated;
@@ -370,7 +398,8 @@ export function createTaskInboxClient(backend: {
         action,
         draft,
       });
-      await refresh();
+      if (backend.applyMutation) backend.applyMutation(updated, item, action === "delete");
+      else await refresh();
       return updated;
     },
     async start(item: TaskInboxItem, draft: TaskInboxDraft) {
@@ -406,6 +435,8 @@ export const taskInbox = createTaskInboxClient({
   request: call,
   refresh: refreshTaskInbox,
   synchronize: syncHostProjection,
+  synchronizeEvents: () => syncHostEvents(),
+  applyMutation,
 });
 
 export function requestSessionTask(

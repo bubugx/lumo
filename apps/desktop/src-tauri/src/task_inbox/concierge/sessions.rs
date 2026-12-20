@@ -86,7 +86,7 @@ pub(super) fn result(store: &HostStore, parent: &str, id: &str) -> Result<Value,
         result["status"] = json!("stopping");
     }
     result["waiting"] = if result["status"] == "queued" {
-        json!("等待执行槽位或项目目录；管家可结束本轮，宿主会自动续接")
+        json!("已进入执行队列，宿主会在子会话完成后自动续接")
     } else if result["status"] == "approval" {
         json!("等待用户批准或补充信息")
     } else {
@@ -155,7 +155,7 @@ pub(super) fn create(
     let mut logical = session.clone();
     logical["messages"] = json!([message]);
     let plan = crate::host_preparation::prepare(crate::types::SingleTurnPreparation {
-        configuration: snapshot.clone(),
+        configuration: crate::host_preparation::execution_configuration(snapshot),
         session: logical,
         agent_id: draft.agent_id.clone(),
         profile_id: draft.profile_id.clone(),
@@ -199,7 +199,7 @@ pub(super) fn create(
     if let Some(event) = creation.event {
         events.insert(0, event);
     }
-    let result = json!({"id":id,"kind":"session","revision":1,"title":draft.title,"sessionId":id,"runId":child_run,"workspaceIds":projects::ids(draft),"agentId":draft.agent_id,"roleId":role,"sourceRunId":run,"reason":args["reason"],"status":"queued","instruction":draft.instruction,"waiting":"等待执行目录，管家结束本轮后执行"});
+    let result = json!({"id":id,"kind":"session","revision":1,"title":draft.title,"sessionId":id,"runId":child_run,"workspaceIds":projects::ids(draft),"agentId":draft.agent_id,"roleId":role,"sourceRunId":run,"reason":args["reason"],"status":"queued","instruction":draft.instruction,"waiting":"已进入执行队列，宿主会在子会话完成后自动续接"});
     tx.execute(
         "INSERT INTO lumo_sessions VALUES(?1,?2,?3,?4,?5)",
         params![id, registration.goal, parent, child_run, result.to_string()],
@@ -231,7 +231,7 @@ pub(super) async fn dispatch(
     let (result, events) = tauri::async_runtime::spawn_blocking(move || {
         let hub = app2.state::<crate::Hub>();
         let _save = hub.save_lock.blocking_lock();
-        let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
+        let snapshot = crate::task_inbox::dispatch::load_snapshot(&hub.file, &hub.host)?;
         let source: Source = serde_json::from_value(prepared["source"].clone()).map_err(error)?;
         let (proposal, _) = super::proposal(
             &snapshot,

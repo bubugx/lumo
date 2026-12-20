@@ -124,7 +124,7 @@ await buildFixture({
       },
       load(id) {
         if (id === "\0qa-events")
-          return `export const listen=async()=>()=>{};export const emit=async()=>{};`;
+          return `export const listen=async()=>()=>{};export const emit=async()=>{};export const emitTo=emit;`;
         if (id === "\0qa-webview")
           return `export const getCurrentWebview=()=>({onDragDropEvent:async fn=>{window.__qaNativeDrop=fn;return()=>{delete window.__qaNativeDrop;}}});`;
         if (id === "\0qa-window")

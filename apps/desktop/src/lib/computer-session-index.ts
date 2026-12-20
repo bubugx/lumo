@@ -23,6 +23,9 @@ export function computerSessionSummaries(sessions: Session[]) {
     if (cached) return cached;
     const item: RemoteSessionSummary = {
       id: session.id,
+      kind: session.kind,
+      inboxId: session.inboxId,
+      lumoDelegation: session.lumoDelegation,
       name: session.name,
       workspaceId: session.workspaceId,
       agentId: session.agentId,

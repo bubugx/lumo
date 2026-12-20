@@ -1,0 +1,135 @@
+import { useEffect, useState } from "react";
+import { Clock3, ListTodo, Loader2, Pause, ShieldAlert } from "lucide-react";
+import { Button } from "@lumo/ui";
+import { lumoActivity } from "@lumo/protocol/lumo";
+import type { Snapshot } from "@lumo/protocol/remote-types";
+import { openLumo } from "../lib/lumo";
+import { lumoActivity as localLumoActivity, useLumoWork } from "../lib/lumo-work";
+import { watchLumoWork } from "../lib/lumo-work-host";
+import {
+  computerName,
+  computerRequest,
+  openComputerSession,
+  useComputerConnection,
+  useComputerWorkspace,
+} from "../lib/computer-workspace";
+import { devices } from "../lib/devices";
+import { errorText } from "../lib/bridge";
+import { useHub } from "../lib/store";
+import "./LumoTasks.less";
+
+export function LumoEntry({ active, deviceId }: { active: boolean; deviceId?: string }) {
+  const session = useHub((state) =>
+    state.sessions.find((item) => item.kind === "lumo" && !item.archivedAt),
+  );
+  const work = useLumoWork(session?.id || "");
+  useEffect(() => (session ? watchLumoWork(session.id) : undefined), [session?.id]);
+  return deviceId ? (
+    <RemoteLumoEntry key={deviceId} deviceId={deviceId} />
+  ) : (
+    <Entry active={active} activity={localLumoActivity(session, work)} onOpen={openLumo} />
+  );
+}
+
+function RemoteLumoEntry({ deviceId }: { deviceId: string }) {
+  const connection = useComputerConnection(deviceId);
+  const target = useComputerWorkspace((state) => state.active);
+  const [opening, setOpening] = useState(false);
+  const snapshot = connection?.authorization !== "revoked" ? connection?.snapshot : undefined;
+  const parent = snapshot?.sessions.find((item) => item.kind === "lumo" && !item.archivedAt);
+  const activity = lumoActivity(
+    parent,
+    (snapshot?.sessions || []).filter(
+      (item) => parent && item.lumoDelegation?.parentSessionId === parent.id && !item.archivedAt,
+    ),
+  );
+  const open = async () => {
+    if (opening) return;
+    const before = useComputerWorkspace.getState();
+    setOpening(true);
+    try {
+      const result = await computerRequest<{ id: string; snapshot: Snapshot }>(
+        deviceId,
+        "lumo_open",
+      );
+      devices.updateSnapshotFor(deviceId, result.snapshot);
+      const current = useComputerWorkspace.getState();
+      if (current.active === before.active && current.scopes.sessions === before.scopes.sessions)
+        openComputerSession(deviceId, result.id);
+    } catch (error) {
+      useHub.getState().notify(errorText(error));
+    } finally {
+      setOpening(false);
+    }
+  };
+  const supported = snapshot?.capabilities?.includes("lumo");
+  return (
+    <Entry
+      active={!!parent && target?.sessionId === parent.id}
+      activity={activity}
+      busy={opening}
+      disabled={connection?.status !== "connected" || !supported}
+      title={
+        connection?.status !== "connected"
+          ? `${computerName(deviceId)} 暂时无法连接`
+          : supported
+            ? `打开 ${computerName(deviceId)} 的 Lumo 管家`
+            : `请更新 ${computerName(deviceId)} 上的 Lumo`
+      }
+      onOpen={() => void open()}
+    />
+  );
+}
+
+function Entry({
+  active,
+  activity,
+  onOpen,
+  disabled,
+  busy,
+  title,
+}: {
+  active: boolean;
+  activity: ReturnType<typeof lumoActivity>;
+  onOpen: () => void;
+  disabled?: boolean;
+  busy?: boolean;
+  title?: string;
+}) {
+  const Indicator =
+    activity?.state === "approval"
+      ? ShieldAlert
+      : activity?.state === "queued"
+        ? Clock3
+        : activity?.state === "paused"
+          ? Pause
+          : Loader2;
+  return (
+    <Button
+      className={`lumo-entry${active ? " active" : ""}`}
+      aria-label="Lumo 统一管家"
+      title={[title, activity?.description].filter(Boolean).join(" · ") || "Lumo 统一管家"}
+      disabled={disabled}
+      loading={busy}
+      onClick={onOpen}
+    >
+      <ListTodo size={16} aria-hidden="true" />
+      <span className="lumo-entry-name">Lumo</span>
+      {activity && (
+        <span
+          className="lumo-entry-status"
+          data-state={activity.state}
+          role="status"
+          aria-label={activity.description}
+        >
+          <Indicator
+            size={12}
+            className={["running", "stopping"].includes(activity.state) ? "spin" : undefined}
+            aria-hidden="true"
+          />
+          {activity.state !== "running" && activity.label}
+        </span>
+      )}
+    </Button>
+  );
+}

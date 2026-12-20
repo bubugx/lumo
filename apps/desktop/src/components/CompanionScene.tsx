@@ -9,11 +9,13 @@ export function Companion({
   className = "",
   interactive = true,
   dragging = false,
+  label,
 }: {
   status?: CompanionState;
   className?: string;
   interactive?: boolean;
   dragging?: boolean;
+  label?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const statusRef = useRef(status);
@@ -26,6 +28,7 @@ export function Companion({
   useEffect(() => {
     if (!ref.current) return;
     let alive = true,
+      assetFailed = false,
       frame = 0,
       model: THREE.Group | undefined;
     const element = ref.current;
@@ -108,6 +111,9 @@ export function Companion({
     };
     const failed = (error: unknown) => {
       if (alive) {
+        assetFailed = true;
+        cancelAnimationFrame(frame);
+        frame = 0;
         report("fallback-asset", String(error));
         setFallback(true);
       }
@@ -239,22 +245,31 @@ export function Companion({
     intersection.observe(element);
     document.addEventListener("visibilitychange", updateVisibility);
     const start = performance.now();
+    let previousStatus = statusRef.current;
+    let statusChangedAt = start;
     function animate() {
-      if (!alive || !inViewport || document.hidden) {
+      if (!alive || assetFailed || !inViewport || document.hidden) {
         frame = 0;
         return;
       }
       frame = requestAnimationFrame(animate);
       const reduced = isReducedMotion();
       const t = reduced ? 0 : (performance.now() - start) / 1000;
-      const state = statusRef.current;
+      if (previousStatus !== statusRef.current) {
+        previousStatus = statusRef.current;
+        statusChangedAt = performance.now();
+      }
+      const state =
+        statusRef.current === "completed" && performance.now() - statusChangedAt > 2600
+          ? "idle"
+          : statusRef.current;
       if (model) {
         const greeting = Date.now() - touched.current < 2600;
         const idleWave = state === "idle" && t % 11 > 8.5;
         const tilt = draggingRef.current ? 0.14 : 0;
         const celebration = state === "completed" || greeting;
         const pose = companionPose(state, t, reduced);
-        const blend = 0.12;
+        const blend = reduced ? 1 : 0.12;
         model.position.x = THREE.MathUtils.lerp(model.position.x, pose.x, blend);
         model.position.y = THREE.MathUtils.lerp(
           model.position.y,
@@ -263,7 +278,7 @@ export function Companion({
         );
         model.rotation.y = THREE.MathUtils.lerp(
           model.rotation.y,
-          pose.ry + pointer.current.x * 0.06,
+          pose.ry + (reduced ? 0 : pointer.current.x * 0.06),
           blend,
         );
         model.rotation.z = THREE.MathUtils.lerp(
@@ -273,7 +288,7 @@ export function Companion({
         );
         model.rotation.x = THREE.MathUtils.lerp(
           model.rotation.x,
-          pose.rx + pointer.current.y * 0.025,
+          pose.rx + (reduced ? 0 : pointer.current.y * 0.025),
           blend,
         );
         if (!bindingsReady) {
@@ -350,10 +365,14 @@ export function Companion({
         const blink =
           !reduced && t % 4.7 > 4.53 ? Math.max(0.12, Math.abs(((t % 4.7) - 4.615) / 0.085)) : 1;
         eyes.forEach((eye, i) => {
-          eye.scale.y = THREE.MathUtils.lerp(eye.scale.y, blink * pose.eyeScale, 0.35);
+          eye.scale.y = THREE.MathUtils.lerp(
+            eye.scale.y,
+            blink * pose.eyeScale,
+            reduced ? 1 : 0.35,
+          );
           eye.position.x = THREE.MathUtils.lerp(
             eye.position.x,
-            eyePositions[i].x + pose.eyeX + pointer.current.x * 0.008,
+            eyePositions[i].x + pose.eyeX + (reduced ? 0 : pointer.current.x * 0.008),
             blend,
           );
           eye.position.y = THREE.MathUtils.lerp(
@@ -363,8 +382,8 @@ export function Companion({
           );
           eye.rotation.z = THREE.MathUtils.lerp(eye.rotation.z, (i ? -1 : 1) * pose.eyeTilt, blend);
         });
-        expression.visible = state === "thinking" || state === "approval";
-        thinkingMouth.visible = state === "thinking";
+        expression.visible = state === "thinking" || state === "approval" || state === "error";
+        thinkingMouth.visible = state === "thinking" || state === "error";
         approvalMouth.visible = state === "approval";
         browLeft.rotation.z = THREE.MathUtils.lerp(
           browLeft.rotation.z,
@@ -467,7 +486,8 @@ export function Companion({
       ref={ref}
       role={interactive ? "button" : "img"}
       tabIndex={interactive ? 0 : undefined}
-      aria-label="和 Lumo 打个招呼"
+      aria-label={label || (interactive ? "和 Lumo 打个招呼" : "Lumo 形象")}
+      data-state={status}
       draggable={false}
       onDragStart={(e) => e.preventDefault()}
       onPointerMove={(e) => {
@@ -489,7 +509,13 @@ export function Companion({
         }
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter") touched.current = Date.now();
+        if (interactive && !draggingRef.current && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          touched.current = Date.now();
+          e.currentTarget.classList.remove("greeting");
+          void e.currentTarget.offsetWidth;
+          e.currentTarget.classList.add("greeting");
+        }
       }}
     >
       {fallback && <img draggable={false} src="/mascot/lumo.png" alt="握着光之魔法棒的 Lumo" />}

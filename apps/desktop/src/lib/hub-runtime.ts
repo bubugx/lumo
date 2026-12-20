@@ -12,6 +12,10 @@ import { runFileChanges } from "./run-file-changes";
 import { resourceContext, resourceInstallation } from "./resource-context";
 import { designReferenceInstructions } from "./design-reference";
 import { lumoGuideInstructions } from "./lumo-guide";
+import { petStatus } from "./pet-status";
+import { lumoWork, useLumoReceipts } from "./lumo-work-host";
+import { useTaskInbox } from "./task-inbox-state";
+import type { LumoMotionFrame } from "@lumo/protocol/lumo";
 import { teamTargets } from "./team-targets";
 import { designQualityInstructions } from "./design-quality";
 import { nominateTeam, teamTaskKind, asksForTeamwork } from "./team-governance";
@@ -840,7 +844,9 @@ export function createHubRuntime(get: () => Hub) {
         ? s.roles.find((r) => r.agentId && turnMentions?.includes(r.id))
         : undefined;
     const remoteId =
-      !role && !team && !step && session.mode === "single" ? a2aAgentId(turnMentions) : undefined;
+      !role && !team && !step && session.mode === "single" && session.kind !== "lumo"
+        ? a2aAgentId(turnMentions)
+        : undefined;
     if (remoteId !== undefined) {
       agentId = remoteId;
       profileId = "";
@@ -2143,6 +2149,7 @@ export function createHubRuntime(get: () => Hub) {
     publishPet();
   }
   let petTimer: ReturnType<typeof setTimeout> | undefined;
+  const petFrames = new Map<string, LumoMotionFrame>();
   function publishPet() {
     if (!desktop || petTimer) return;
     petTimer = setTimeout(() => {
@@ -2153,35 +2160,16 @@ export function createHubRuntime(get: () => Hub) {
   function publishPetNow() {
     if (!desktop) return;
     const s = get();
-    const active = s.sessions.filter((t) => ["thinking", "approval"].includes(t.status));
-    const status = active.some((t) => t.status === "approval")
-      ? "approval"
-      : active.length
-        ? "thinking"
-        : s.sessions.some((t) => t.status === "completed")
-          ? "completed"
-          : "idle";
-    void emit("companion-status", {
-      status,
-      animationStatus:
-        status === "thinking" &&
-        active.some((t) => {
-          const blocks = t.messages.at(-1)?.blocks || [];
-          const latest = blocks.filter((b) => b.type === "thought" || b.type === "tool").at(-1);
-          return (
-            latest?.type === "tool" &&
-            !["completed", "failed", "error"].includes(latest.status || "")
-          );
-        })
-          ? "running"
-          : status,
-      count: active.length,
-      sessionId: (active.find((t) => t.status === "approval") || active[0])?.id || s.activeSession,
-      title: active[0]?.name || "Lumo 陪着你",
-      tasks: [...active]
-        .sort((a, b) => (b.messages.at(-1)?.time || 0) - (a.messages.at(-1)?.time || 0))
-        .map((t) => ({ id: t.id, title: t.name, status: t.status })),
-    });
+    if (!s.petEnabled) petFrames.clear();
+    const tasks = useTaskInbox.getState().page.items;
+    const receipts = useLumoReceipts.getState().byParent;
+    void emit(
+      "companion-status",
+      petStatus(s.sessions, s.activeSession, Date.now(), {
+        frames: petFrames,
+        work: (parentId) => lumoWork(parentId, s.sessions, tasks, receipts[parentId]),
+      }),
+    );
   }
 
   async function currentDirectory(): Promise<string> {

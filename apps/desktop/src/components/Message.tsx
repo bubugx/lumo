@@ -57,6 +57,7 @@ const MessageText = memo(function MessageText({
   mentionNames,
   block,
   messageId,
+  sessionId,
 }: {
   text: string;
   assistant: boolean;
@@ -65,6 +66,7 @@ const MessageText = memo(function MessageText({
   mentionNames?: readonly string[];
   block?: ToolBlock & { truncated?: boolean };
   messageId?: string;
+  sessionId?: string;
 }) {
   const source = useConversationSource();
   const [expanded, setExpanded] = useState<string>();
@@ -101,6 +103,7 @@ const MessageText = memo(function MessageText({
         remote={remote}
         streaming={streaming}
         mentionNames={mentionNames}
+        sessionId={sessionId}
         text={(assistant
           ? messageText(visibleAssistantText(text))
           : executionMessage(text)?.objective || text
@@ -123,9 +126,11 @@ const MessageText = memo(function MessageText({
 export const MessageView = memo(function MessageView({
   message,
   sessionId,
+  delegatedWork,
 }: {
   message: Message;
   sessionId?: string;
+  delegatedWork?: import("react").ReactNode;
 }) {
   const source = useConversationSource();
   const [remoteOpen, setRemoteOpen] = useState(false);
@@ -433,6 +438,7 @@ export const MessageView = memo(function MessageView({
                     key={b.id}
                     block={b}
                     messageId={m.id}
+                    sessionId={ownerId}
                     text={b.text}
                     assistant={m.role === "assistant"}
                     remote={!!m.deviceExecution}
@@ -534,7 +540,8 @@ export const MessageView = memo(function MessageView({
             {executionKind === "goal" ? "目标执行" : "循环执行"}
           </span>
         )}
-        {m.role === "assistant" && m.runId && session && (
+        {delegatedWork}
+        {!source && m.role === "assistant" && m.runId && session && (
           <LumoTasks sessionId={session.id} runId={m.runId} variant="message" />
         )}
         {m.role === "user" && (

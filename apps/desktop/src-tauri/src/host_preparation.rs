@@ -162,6 +162,24 @@ pub(crate) fn prepare(input: SingleTurnPreparation) -> Result<SingleTurnPlan, St
     prepare_with_history(input, None)
 }
 
+pub(crate) fn execution_configuration(snapshot: &Value) -> Value {
+    Value::Object(
+        [
+            "agents",
+            "profiles",
+            "providerInstances",
+            "roles",
+            "workspaces",
+            "resources",
+            "libraryRoot",
+            "lumoSettings",
+        ]
+        .into_iter()
+        .filter_map(|key| snapshot.get(key).map(|value| (key.into(), value.clone())))
+        .collect(),
+    )
+}
+
 fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Result<SingleTurnPlan, String> {
     let config = &input.configuration;
     let session = &input.session;
@@ -217,12 +235,26 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     } else {None};
     let lumo = crate::task_inbox::concierge::is_lumo_turn(session);
     let mut remote_mentions = mentions.iter().filter_map(|id| id.strip_prefix("a2a:"));
-    let remote = remote_mentions.next();
-    if remote.is_some() && (remote_mentions.next().is_some() || role.is_some() || lumo) {
+    let addressed_a2a = remote_mentions.next();
+    if addressed_a2a.is_some()
+        && (remote_mentions.next().is_some()
+            || role.is_some()
+            || (lumo && mentions.contains(&"lumo:guide")))
+    {
         return Err("一条消息请选择一个 A2A Agent、角色或管家".into());
     }
     if lumo && role.is_some() {
         return Err("本条消息请选择 @lumo 或指定角色，避免执行身份冲突".into());
+    }
+    let remote = addressed_a2a.filter(|_| !lumo);
+    let delegated_a2a = addressed_a2a.filter(|_| lumo);
+    if let Some(id) = delegated_a2a {
+        host_store::valid_id(id)?;
+        if !array(config, "agents").iter().any(|agent| {
+            agent["id"] == id && agent["protocol"] == "a2a" && crate::a2a::configured(agent)
+        }) {
+            return Err("A2A Agent 已移除或连接配置不可用".into());
+        }
     }
     let context_from = if lumo { user.saturating_sub(8) } else { role_context_from.unwrap_or(0) };
     let context_messages=&messages[context_from..];
@@ -230,9 +262,6 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     let agent_id = remote.unwrap_or_else(|| role.map_or(input.agent_id.as_str(), |r| string(r, "agentId")));
     let profile_id = if remote.is_some() { "" } else { role.map_or(input.profile_id.as_str(), |r| string(r, "profileId")) };
     let user_text = text(last);
-    if serde_json::to_vec(config).map_err(|_| "任务配置格式无效")?.len() > 16 * 1024 * 1024 {
-        return Err("任务配置超过 16 MB，请减少附加资源".into());
-    }
     if user_text.len() > 4 * 1024 * 1024 {
         return Err("本条消息超过 4 MB，请将大段资料作为附件导入".into());
     }
@@ -388,9 +417,20 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         let projects = directories.iter().map(|project|
             format!("- {}：{}", string(project, "name"), json!(string(project, "path")))
         ).collect::<Vec<_>>().join("\n");
-        instructions.push(format!("## 当前任务的工作目录\n{projects}\n以上目录均为本任务的工作目录，地位相同。按任务需要在各目录中分析、修改和运行命令；保持各目录已有文件与未提交修改。"));
+        let usage = if lumo {
+            "以上是当前管家关联的项目目录，地位相同。用于确认派发范围，项目检查、修改和命令执行由 lumo_dispatch 创建的执行会话完成；传递用户要求并保留各目录已有文件与未提交修改。"
+        } else {
+            "以上目录均为本任务的工作目录，地位相同。按任务需要在各目录中分析、修改和运行命令；保持各目录已有文件与未提交修改。"
+        };
+        instructions.push(format!("## 当前任务的工作目录\n{projects}\n{usage}"));
     }
     let catalog_position = instructions.len();
+    if let Some(id) = delegated_a2a {
+        instructions.push(format!(
+            "用户通过 @ 明确指定了本轮执行器。请求明确时，将任务交给 concierge.lumo_dispatch，使用 agentId={}，并通过 lumo_task 跟进实际结果。遵守用户要求的项目范围和管家派发确认设置。",
+            json!(id),
+        ));
+    }
     if let Some(guide) = crate::tool_catalog::lumo::reference_instructions(&mentions) {
         instructions.push(guide);
     }
@@ -475,6 +515,10 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
     if native_slash || a2a {
         prompt = user_text.clone();
     }
+    if lumo {
+        prompt.push_str("\n\n");
+        prompt.push_str(crate::task_inbox::concierge::ROUTING_REMINDER);
+    }
     let action = if agent.protocol == "codex" {
         commands::action(&body)
     } else {
@@ -547,6 +591,10 @@ fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Re
         goal: None,
         state_root: None,
     };
+    // The library is a lookup source. Only the resolved data is sent or queued.
+    if serde_json::to_vec(&request).map_err(|_| "任务执行数据格式无效")?.len() > 16 * 1024 * 1024 {
+        return Err("本轮执行数据超过 16 MB，请检查引用内容和 MCP 配置".into());
+    }
     crate::engine::validate_request(&request)?;
     let mut resume_prompt = if command_expanded {
         format!("用户要求执行项目命令：\n{expanded_request}")

@@ -6,7 +6,7 @@ const mock = vi.hoisted(() => ({ update: vi.fn(), sessions: [] as Session[] }));
 vi.mock("../src/lib/store", () => ({ useHub: { getState: () => mock } }));
 vi.mock("../src/lib/task-inbox", () => ({ useTaskInbox: vi.fn() }));
 import { useToolDock } from "../src/lib/tool-dock";
-import { lumoWork, lumoWorkStatus, openLumoWork } from "../src/lib/lumo-work";
+import { lumoActivity, lumoWork, lumoWorkStatus, openLumoWork } from "../src/lib/lumo-work";
 const session = (id: string, patch: Partial<Session> = {}): Session => ({
   id,
   name: id,
@@ -36,6 +36,42 @@ beforeEach(() => {
   vi.clearAllMocks();
   mock.sessions = [];
   useToolDock.setState({ context: "manager", tabs: [], activeId: "", selected: {} });
+});
+
+it("keeps a running child active when a follow-up is queued behind its current run", () => {
+  const child = session("child", {
+    status: "thinking",
+    queuedMessages: [{ id: "follow-up" } as Session["messages"][number]],
+  });
+  expect(lumoWork("manager", [child], [])[0].status).toBe("thinking");
+});
+
+it("keeps the manager active while delegated work runs after its own reply has finished", () => {
+  const manager = session("manager", { kind: "lumo", lumoDelegation: undefined });
+  const child = session("child", { status: "thinking" });
+  expect(lumoActivity(manager, lumoWork("manager", [manager, child], []))).toMatchObject({
+    state: "running",
+    label: "执行中",
+  });
+  expect(lumoActivity({ ...manager, status: "thinking" }, [])?.state).toBe("running");
+  expect(lumoActivity(manager, lumoWork("other", [manager, child], []))).toBeUndefined();
+  expect(lumoActivity(manager, lumoWork("manager", [manager], []))).toBeUndefined();
+  expect(lumoActivity(undefined, [])).toBeUndefined();
+});
+
+it("distinguishes queued and paused work from approval and execution", () => {
+  const manager = session("manager");
+  const [work] = lumoWork("manager", [], [task()]);
+  expect(lumoActivity(manager, [{ ...work, status: "queued" }])?.state).toBe("queued");
+  expect(lumoActivity(manager, [{ ...work, status: "approval" }, work])?.state).toBe("approval");
+  expect(lumoActivity({ ...manager, status: "approval" }, [])?.state).toBe("approval");
+  const pending = { id: "pending", queuePending: true } as Session["messages"][number];
+  expect(lumoActivity({ ...manager, messages: [pending] }, [])?.state).toBe("queued");
+  expect(lumoActivity({ ...manager, messages: [pending], queuePaused: true }, [])?.state).toBe(
+    "paused",
+  );
+  for (const status of ["completed", "succeeded", "cancelled", "failed", "error", "idle"])
+    expect(lumoActivity(manager, [{ ...work, status }])).toBeUndefined();
 });
 
 it("keeps executor selection separate from routing preferences", () => {

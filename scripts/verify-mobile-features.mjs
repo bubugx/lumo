@@ -1,4 +1,5 @@
 import { verifyMobileSessionRecovery } from "./lib/verify-mobile-session-recovery.mjs";
+import { createMobileLumoFixture, verifyMobileLumo } from "./lib/verify-mobile-lumo.mjs";
 import {
   createMobileImageFixture,
   verifyMobileImagePipeline,
@@ -52,6 +53,7 @@ const sessionSwitchOnly =
   process.argv.includes("--session-switch-only") ||
   process.argv.includes("--artifacts-only");
 const taskStatesOnly = process.argv.includes("--task-states-only");
+const lumoOnly = process.argv.includes("--lumo-only");
 const messageStatusOnly = process.argv.includes("--message-status-only");
 const imagePipelineOnly = process.argv.includes("--image-pipeline-only");
 const sessionPinsOnly = process.argv.includes("--session-pins-only");
@@ -81,7 +83,7 @@ await build({
     import {dispatchRemote,useRemote} from './apps/desktop/src/lib/remote';
     import {taskInbox,createTaskInboxClient,refreshTaskInbox,useTaskInbox} from './apps/desktop/src/lib/task-inbox';
     import {call} from './apps/desktop/src/lib/bridge';
-    if(${process.argv.includes("--task-models-only") || taskStatesOnly})Object.assign(taskInbox,createTaskInboxClient({request:call,refresh:refreshTaskInbox,synchronize:async()=>{}}));
+    if(${process.argv.includes("--task-models-only") || taskStatesOnly || lumoOnly})Object.assign(taskInbox,createTaskInboxClient({request:call,refresh:refreshTaskInbox,synchronize:async()=>{}}));
     useRemote.setState({approved:true});
     useHub.setState({sessions:[],detections:[{id:'codex',installed:true}],roles:[{id:'writer',name:'写作成员',agentId:'codex'},{id:'reviewer',name:'审阅成员',agentId:'codex'}],save:async()=>{},send:async(text,files,options)=>{
       globalThis.__mobileSmoke.sent={text,files,sessionId:options.sessionId};
@@ -162,6 +164,8 @@ if (process.argv.includes("--task-models-only"))
   globalThis.__mobileSmoke.taskModels = createMobileTaskModelFixture({ useHub, useTaskInbox });
 if (taskStatesOnly)
   globalThis.__mobileSmoke.taskModels = createMobileTaskStateFixture({ useHub, useTaskInbox });
+if (lumoOnly)
+  globalThis.__mobileSmoke.taskModels = createMobileLumoFixture({ useHub, useTaskInbox });
 if (messageStatusOnly)
   globalThis.__mobileSmoke.messageStatus = createMobileMessageStatusFixture(useHub);
 if (imagePipelineOnly) createMobileImageFixture(useHub);
@@ -338,6 +342,7 @@ verification: try {
             throw Error("fixture conversation temporarily unavailable");
           if (
             !process.argv.includes("--models-only") &&
+            !lumoOnly &&
             !process.argv.includes("--voice-only") &&
             request.method === "send_message" &&
             !globalThis.__mobileSmoke.sent
@@ -450,6 +455,7 @@ verification: try {
   fixtureLink = pairingLink(origin, pairing.room, pairing.mobileToken, key);
   if (
     (sessionPinsOnly ||
+      lumoOnly ||
       messageStatusOnly ||
       taskStatesOnly ||
       process.argv.includes("--task-models-only") ||
@@ -462,7 +468,10 @@ verification: try {
     break verification;
   }
   const engine = process.env.LUMO_MOBILE_ENGINE || "chromium";
-  browser = await (engine === "webkit" ? webkit : chromium).launch({
+  const engines = process.env.LUMO_QA_PLAYWRIGHT
+    ? await import(pathToFileURL(resolve(process.env.LUMO_QA_PLAYWRIGHT)).href)
+    : { webkit, chromium };
+  browser = await (engine === "webkit" ? engines.webkit : engines.chromium).launch({
     headless: true,
     ...(taskStatesOnly ? { slowMo: 120 } : {}),
     ...(engine === "webkit" ? {} : { channel: "chrome" }),
@@ -484,7 +493,7 @@ verification: try {
   await context.addInitScript((link) => {
     if (window === window.top) localStorage.setItem("lumo.pairing", link);
   }, link);
-  if (process.argv.includes("--composer-only") || sessionRecoveryOnly)
+  if (process.argv.includes("--composer-only") || sessionRecoveryOnly || lumoOnly)
     await context.addInitScript(() => {
       window.__qaSockets = [];
       window.WebSocket = class extends WebSocket {
@@ -528,6 +537,19 @@ verification: try {
     await page.screenshot({ path: capture(name) });
   };
   await page.goto(address);
+  if (lumoOnly) {
+    await verifyMobileLumo({
+      page,
+      fixture: globalThis.__mobileSmoke.taskModels,
+      useHub,
+      output: screenshots,
+      errors,
+      alerts,
+      engine,
+      browserVersion: browser.version(),
+    });
+    break verification;
+  }
   if (imagePipelineOnly) {
     await verifyMobileImagePipeline({
       page,

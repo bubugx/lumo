@@ -23,7 +23,7 @@ await build({
         if (id === resolve("apps/desktop/src/main.tsx")) return source;
         if (id === resolve("apps/desktop/src/lib/bridge.ts"))
           return code
-            .replace("export const desktop = isTauri();", "export const desktop = true;")
+            .replace("export const desktop = isLumoDesktop();", "export const desktop = true;")
             .replace(
               "  if (desktop) {",
               `  if(command === "task_checkpoint_restores") return (window as any).restoreViews as T;\n  if (desktop) {`,

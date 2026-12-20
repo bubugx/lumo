@@ -55,6 +55,7 @@ import {
 } from "lucide-react";
 import { useHub } from "../lib/store";
 import { call, errorText, uid } from "../lib/bridge";
+import { defaultA2aConnection } from "../lib/a2a";
 import type { Agent, Profile, Role } from "../lib/types";
 import { Companion } from "./Companion";
 import { Select, SelectField } from "./Select";
@@ -268,8 +269,13 @@ function General() {
                 { value: "idle", label: "陪伴" },
                 { value: "thinking", label: "思考" },
                 { value: "running", label: "执行任务" },
+                { value: "queued", label: "排队等待" },
+                { value: "paused", label: "暂停等待" },
                 { value: "approval", label: "等待授权" },
                 { value: "completed", label: "任务完成" },
+                { value: "stopping", label: "停止中" },
+                { value: "error", label: "执行异常" },
+                { value: "cancelled", label: "已停止" },
               ]}
               onValueChange={(v) => setState(v as CompanionState)}
             />
@@ -319,63 +325,86 @@ function General() {
 function Agents() {
   const [tab, setTab] = useState<"local" | "a2a">("local");
   const [installing, setInstalling] = useState(false);
-  const hub = useHub();
+  const [editingA2a, setEditingA2a] = useState<Agent>();
+  const hasA2aAgents = useHub((s) => s.agents.some((agent) => agent.protocol === "a2a"));
+  const detecting = useHub((s) => s.detecting);
+  const detect = useHub((s) => s.detect);
+  const isLocal = tab === "local";
   return (
     <>
-      <Heading title="Agents">
-        {tab === "local" && (
-          <>
-            <UiButton className="secondary" onClick={() => setInstalling(true)}>
+      <Heading title="Agents" />
+      <div className="agent-management-toolbar">
+        <div className="import-tabs" role="tablist" aria-label="Agent 类型">
+          {(
+            [
+              ["local", "本地 Agent"],
+              ["a2a", "A2A Agent"],
+            ] as const
+          ).map(([id, label]) => (
+            <UiButton
+              key={id}
+              id={`agents-tab-${id}`}
+              role="tab"
+              aria-selected={tab === id}
+              tabIndex={tab === id ? 0 : -1}
+              aria-controls="agents-tab-panel"
+              onClick={() => setTab(id)}
+              onKeyDown={(event) => {
+                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                event.preventDefault();
+                const next =
+                  event.key === "Home"
+                    ? "local"
+                    : event.key === "End"
+                      ? "a2a"
+                      : id === "local"
+                        ? "a2a"
+                        : "local";
+                setTab(next);
+                document.getElementById(`agents-tab-${next}`)?.focus();
+              }}
+            >
+              {label}
+            </UiButton>
+          ))}
+        </div>
+        <div className="agent-management-actions">
+          {(isLocal || hasA2aAgents) && (
+            <UiButton className="secondary" loading={detecting} onClick={() => void detect()}>
+              <RefreshCw size={14} />
+              {isLocal ? "重新检测" : "检测连接"}
+            </UiButton>
+          )}
+          {isLocal ? (
+            <UiButton className="primary" onClick={() => setInstalling(true)}>
               <Download size={14} />
               安装管理
             </UiButton>
+          ) : (
             <UiButton
-              className="secondary"
-              loading={hub.detecting}
-              onClick={() => void hub.detect()}
+              className="primary"
+              onClick={() =>
+                setEditingA2a({
+                  id: uid(),
+                  protocol: "a2a",
+                  command: "",
+                  args: [],
+                  env: {},
+                  name: "",
+                  description: "",
+                  color: "var(--accent)",
+                  a2a: defaultA2aConnection,
+                })
+              }
             >
-              <RefreshCw size={14} />
-              重新检测
+              <Plus size={14} />
+              添加 A2A Agent
             </UiButton>
-          </>
-        )}
-      </Heading>
-      <div className="import-tabs agent-management-tabs" role="tablist" aria-label="Agent 类型">
-        {(
-          [
-            ["local", "本地 Agent"],
-            ["a2a", "A2A Agent"],
-          ] as const
-        ).map(([id, label]) => (
-          <UiButton
-            key={id}
-            id={`agents-tab-${id}`}
-            role="tab"
-            aria-selected={tab === id}
-            tabIndex={tab === id ? 0 : -1}
-            aria-controls="agents-tab-panel"
-            onClick={() => setTab(id)}
-            onKeyDown={(event) => {
-              if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-              event.preventDefault();
-              const next =
-                event.key === "Home"
-                  ? "local"
-                  : event.key === "End"
-                    ? "a2a"
-                    : id === "local"
-                      ? "a2a"
-                      : "local";
-              setTab(next);
-              document.getElementById(`agents-tab-${next}`)?.focus();
-            }}
-          >
-            {label}
-          </UiButton>
-        ))}
+          )}
+        </div>
       </div>
       <div id="agents-tab-panel" role="tabpanel" aria-labelledby={`agents-tab-${tab}`}>
-        {tab === "local" ? <LocalAgents /> : <A2aAgents />}
+        {isLocal ? <LocalAgents /> : <A2aAgents editing={editingA2a} onEdit={setEditingA2a} />}
       </div>
       {installing && <CliManager onClose={() => setInstalling(false)} />}
     </>
@@ -480,7 +509,9 @@ function LocalAgents() {
         </p>
       </details>
       {editing && <AgentForm agent={editing} onClose={() => setEditing(null)} />}
-      {accounts && <ProviderAccounts agent={accounts} onClose={() => setAccounts(null)} />}
+      {accounts && (
+        <ProviderAccounts agent={accounts} allowAccountSwitch onClose={() => setAccounts(null)} />
+      )}
     </>
   );
 }
@@ -584,10 +615,19 @@ export const Roles = memo(function Roles({ target }: { target?: SettingsTarget }
         roles: state.roles,
         agents: state.agents,
         detections: state.detections,
-        sessions: state.sessions,
       })),
     ),
     [editing, setEditing] = useState<Role | null>(null);
+  const runningByRole = useHub(
+    useShallow((state) => {
+      const counts = new Map<string, number>();
+      for (const session of state.sessions)
+        for (const task of session.teamRun?.tasks || [])
+          if (task.status === "running")
+            counts.set(task.roleId, (counts.get(task.roleId) || 0) + 1);
+      return counts;
+    }),
+  );
   useEffect(() => {
     if (target?.itemId) {
       listPosition.current = { scroll: 0, roleId: target.itemId };
@@ -709,13 +749,7 @@ export const Roles = memo(function Roles({ target }: { target?: SettingsTarget }
                 {rolePreset(r.id)?.summary || r.identity}
               </p>
               <small className="muted">
-                {roleReadiness(r, s.detections)} ·{" "}
-                {
-                  s.sessions
-                    .flatMap((session) => session.teamRun?.tasks || [])
-                    .filter((task) => task.roleId === r.id && task.status === "running").length
-                }{" "}
-                项执行中
+                {roleReadiness(r, s.detections)} · {runningByRole.get(r.id) || 0} 项执行中
               </small>
             </div>
             <UiButton

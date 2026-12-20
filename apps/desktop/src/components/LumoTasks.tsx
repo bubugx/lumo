@@ -7,7 +7,7 @@ import {
   MessageSquare,
   Settings2,
 } from "lucide-react";
-import { useLumoWork, openLumoWork, lumoWorkStatus } from "../lib/lumo-work";
+import { useLumoWork, openLumoWork, lumoWorkStatus, type LumoWork } from "../lib/lumo-work";
 import { useHub } from "../lib/store";
 import "./LumoTasks.less";
 
@@ -23,6 +23,38 @@ export function LumoTasks({
   const work = useLumoWork(sessionId);
   const agents = useHub((s) => s.agents);
   const roles = useHub((s) => s.roles);
+  return (
+    <LumoWorkList
+      work={work}
+      runId={runId}
+      variant={variant}
+      agentName={(id) => agents.find((agent) => agent.id === id)?.name}
+      roleName={(id) => roles.find((role) => role.id === id)?.name}
+      onOpen={(item) => openLumoWork(sessionId, item)}
+      onSettings={() =>
+        useHub.getState().update({ page: "settings", settingsTarget: { tab: "lumo" } })
+      }
+    />
+  );
+}
+
+export function LumoWorkList({
+  work,
+  runId,
+  variant = "compact",
+  agentName,
+  roleName,
+  onOpen,
+  onSettings,
+}: {
+  work: LumoWork[];
+  runId?: string;
+  variant?: "compact" | "panel" | "message";
+  agentName: (id: string) => string | undefined;
+  roleName: (id?: string) => string | undefined;
+  onOpen: (item: LumoWork) => void;
+  onSettings?: () => void;
+}) {
   const shown = runId ? work.filter((item) => item.sourceRunId === runId) : work;
   if (!shown.length && variant !== "panel") return null;
   const running = shown.filter((item) =>
@@ -35,7 +67,7 @@ export function LumoTasks({
         <Button
           key={item.id}
           className="lumo-work-row"
-          onClick={() => openLumoWork(sessionId, item)}
+          onClick={() => onOpen(item)}
           title={item.reason || item.title}
         >
           {item.kind === "task" ? <ListTodo size={15} /> : <MessageSquare size={15} />}
@@ -43,9 +75,7 @@ export function LumoTasks({
             <strong>{item.title}</strong>
             <small>
               {item.kind === "task" ? "任务" : "会话"} ·{" "}
-              {roles.find((r) => r.id === item.roleId)?.name ||
-                agents.find((a) => a.id === item.agentId)?.name ||
-                item.agentId}
+              {roleName(item.roleId) || agentName(item.agentId) || item.agentId}
             </small>
           </span>
           <em data-status={item.status}>{lumoWorkStatus(item.status)}</em>
@@ -74,15 +104,11 @@ export function LumoTasks({
     <section className="lumo-work-panel" aria-label="管家派发概览">
       <header>
         <strong>已安排的工作</strong>
-        <Button
-          aria-label="管家设置"
-          className="icon-button"
-          onClick={() =>
-            useHub.getState().update({ page: "settings", settingsTarget: { tab: "lumo" } })
-          }
-        >
-          <Settings2 size={14} />
-        </Button>
+        {onSettings && (
+          <Button aria-label="管家设置" className="icon-button" onClick={onSettings}>
+            <Settings2 size={14} />
+          </Button>
+        )}
       </header>
       <div className="lumo-work-counts">
         <span>

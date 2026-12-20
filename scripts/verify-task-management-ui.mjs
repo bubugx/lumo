@@ -23,7 +23,7 @@ const vite = await createServer({
           return `import ${JSON.stringify(resolve("scripts/fixtures/task-management-main.tsx"))};`;
         if (id === resolve("apps/desktop/src/lib/bridge.ts"))
           return code
-            .replace("export const desktop = isTauri();", "export const desktop = false;")
+            .replace("export const desktop = isLumoDesktop();", "export const desktop = false;")
             .replace(
               "  if (desktop) {",
               "  if (window.taskManagementQA) return window.taskManagementQA.invoke(command, args);\n  if (desktop) {",

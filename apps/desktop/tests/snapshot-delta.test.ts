@@ -4,7 +4,8 @@ import { call } from "../src/lib/bridge";
 import { snapshotBytes } from "../src/lib/snapshot-bytes";
 
 const native = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true, invoke: native }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: native }));
+vi.mock("../src/lib/desktop-surface", () => ({ isLumoDesktop: () => true }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("../src/lib/diagnostics", () => ({ diagnostic: vi.fn() }));
 vi.mock("../src/lib/snapshot-encoding", () => ({

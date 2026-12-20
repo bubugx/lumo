@@ -16,6 +16,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import {
   ChevronLeft,
   ChevronRight,
+  Copy,
   Crop,
   Download,
   Eraser,
@@ -36,7 +37,9 @@ import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import { isTaskPreviewSession } from "../lib/task-artifact-preview";
 import { attachVisualAnnotation, imageBlobData } from "../lib/visual-annotation";
+import { copyImage } from "../lib/image-clipboard";
 import { ImageAnnotationEditor } from "./ImageAnnotationEditor";
+import { ImageCopyMenu } from "./ImageCopyMenu";
 import { Popover } from "./Popover";
 import {
   cropBetween,
@@ -578,6 +581,9 @@ function ImageViewer({
     });
   }
 
+  const readPng = () =>
+    image ? imageEditsPng(image, edits) : Promise.reject(Error("图片尚未加载"));
+
   return (
     <Dialog.Content
       ref={dialog}
@@ -666,6 +672,19 @@ function ImageViewer({
           )}
           <ToolIconButton
             className="icon-button"
+            tooltip="复制图片"
+            disabled={busy || !image || tool === "draw"}
+            onClick={() =>
+              void run(async () => {
+                await copyImage(readPng);
+                useHub.getState().notify("图片已复制");
+              })
+            }
+          >
+            <Copy size={16} aria-hidden="true" />
+          </ToolIconButton>
+          <ToolIconButton
+            className="icon-button"
             tooltip="导出 PNG 副本"
             disabled={busy || !image || tool === "draw"}
             onClick={() => output(false)}
@@ -736,124 +755,132 @@ function ImageViewer({
                 : undefined
             }
           >
-            <div
-              ref={frame}
-              className="image-viewer-frame"
-              data-ready={(!!size && fit > 0) || undefined}
-              data-tool={tool}
-              data-painted={painted || undefined}
-              style={
-                size && fit > 0 ? { width: size.width * fit, height: size.height * fit } : undefined
-              }
-              onLoadCapture={(event) => {
-                if (
-                  event.target instanceof HTMLImageElement &&
-                  !event.target.hasAttribute("data-thumbnail") &&
-                  event.target.naturalWidth
-                ) {
-                  setImage(event.target);
-                }
-              }}
-              onErrorCapture={(event) => {
-                if (
-                  event.target instanceof HTMLImageElement &&
-                  !event.target.hasAttribute("data-thumbnail")
-                ) {
-                  setImage(undefined);
-                  setError("无法读取图片");
-                }
-              }}
-              onPointerDown={startPointer}
-              onPointerMove={movePointer}
-              onPointerUp={(event) => endPointer(event, true)}
-              onPointerCancel={(event) => endPointer(event, false)}
-              onLostPointerCapture={(event) => endPointer(event, false)}
+            <ImageCopyMenu
+              readPng={readPng}
+              disabled={busy || !image || !!tool}
+              container={dialog.current}
             >
-              {children}
-              {painted && <canvas ref={canvas} role="img" aria-label={name + "编辑预览"} />}
-              {tool === "draw" && size && annotationToolbar.current && (
-                <ImageAnnotationEditor
-                  initialItems={initialAnnotations}
-                  frameSize={{ width: size.width * fit, height: size.height * fit }}
-                  toolbarHost={annotationToolbar.current}
-                  onCancel={() => selectTool()}
-                  onSave={(items) => {
-                    if (items !== initialAnnotations) commit({ kind: "annotations", items });
-                    selectTool();
-                  }}
-                />
-              )}
-              {tool === "crop" && (
-                <div
-                  className="image-viewer-crop"
-                  style={{
-                    left: `${crop.x * 100}%`,
-                    top: `${crop.y * 100}%`,
-                    width: `${crop.width * 100}%`,
-                    height: `${crop.height * 100}%`,
-                  }}
-                />
-              )}
-              {comments.map((item) => (
-                <Popover
-                  key={item.number}
-                  label={`评论 ${item.number}`}
-                  className="image-comment-popover"
-                  side="right"
-                  align="start"
-                  open={commentAt?.number === item.number}
-                  onOpenAutoFocus={focusComment}
-                  onOpenChange={(open) => {
-                    if (open) editComment(item);
-                    else if (commentAt?.number === item.number) closeComment();
-                  }}
-                  trigger={
-                    <button
-                      type="button"
-                      className="image-viewer-pin"
-                      aria-label={`编辑评论 ${item.number}`}
-                      data-comment-number={item.number}
-                      disabled={busy || (!!tool && tool !== "comment")}
-                      style={{
-                        left: `clamp(13px, ${item.point.x * 100}%, calc(100% - 13px))`,
-                        top: `clamp(13px, ${item.point.y * 100}%, calc(100% - 13px))`,
-                      }}
-                      onPointerDown={(event) => event.stopPropagation()}
-                    >
-                      {item.number}
-                    </button>
+              <div
+                ref={frame}
+                className="image-viewer-frame"
+                data-ready={(!!size && fit > 0) || undefined}
+                data-tool={tool}
+                data-painted={painted || undefined}
+                style={
+                  size && fit > 0
+                    ? { width: size.width * fit, height: size.height * fit }
+                    : undefined
+                }
+                onLoadCapture={(event) => {
+                  if (
+                    event.target instanceof HTMLImageElement &&
+                    !event.target.hasAttribute("data-thumbnail") &&
+                    event.target.naturalWidth
+                  ) {
+                    setImage(event.target);
                   }
-                >
-                  {commentAt?.number === item.number && commentEditor()}
-                </Popover>
-              ))}
-              {tool === "comment" && commentAt && commentAt.number === undefined && (
-                <Popover
-                  label="添加图片评论"
-                  className="image-comment-popover"
-                  side="right"
-                  align="start"
-                  open
-                  onOpenChange={(open) => {
-                    if (!open) closeComment();
-                  }}
-                  onOpenAutoFocus={focusComment}
-                  trigger={
-                    <button
-                      type="button"
-                      className="image-viewer-pin"
-                      aria-label="待添加的评论"
-                      style={{ left: `${commentAt.x * 100}%`, top: `${commentAt.y * 100}%` }}
-                      onPointerDown={(event) => event.stopPropagation()}
-                    >
-                      +
-                    </button>
+                }}
+                onErrorCapture={(event) => {
+                  if (
+                    event.target instanceof HTMLImageElement &&
+                    !event.target.hasAttribute("data-thumbnail")
+                  ) {
+                    setImage(undefined);
+                    setError("无法读取图片");
                   }
-                >
-                  {commentEditor()}
-                </Popover>
-              )}
-            </div>
+                }}
+                onPointerDown={startPointer}
+                onPointerMove={movePointer}
+                onPointerUp={(event) => endPointer(event, true)}
+                onPointerCancel={(event) => endPointer(event, false)}
+                onLostPointerCapture={(event) => endPointer(event, false)}
+              >
+                {children}
+                {painted && <canvas ref={canvas} role="img" aria-label={name + "编辑预览"} />}
+                {tool === "draw" && size && annotationToolbar.current && (
+                  <ImageAnnotationEditor
+                    initialItems={initialAnnotations}
+                    frameSize={{ width: size.width * fit, height: size.height * fit }}
+                    toolbarHost={annotationToolbar.current}
+                    onCancel={() => selectTool()}
+                    onSave={(items) => {
+                      if (items !== initialAnnotations) commit({ kind: "annotations", items });
+                      selectTool();
+                    }}
+                  />
+                )}
+                {tool === "crop" && (
+                  <div
+                    className="image-viewer-crop"
+                    style={{
+                      left: `${crop.x * 100}%`,
+                      top: `${crop.y * 100}%`,
+                      width: `${crop.width * 100}%`,
+                      height: `${crop.height * 100}%`,
+                    }}
+                  />
+                )}
+                {comments.map((item) => (
+                  <Popover
+                    key={item.number}
+                    label={`评论 ${item.number}`}
+                    className="image-comment-popover"
+                    side="right"
+                    align="start"
+                    open={commentAt?.number === item.number}
+                    onOpenAutoFocus={focusComment}
+                    onOpenChange={(open) => {
+                      if (open) editComment(item);
+                      else if (commentAt?.number === item.number) closeComment();
+                    }}
+                    trigger={
+                      <button
+                        type="button"
+                        className="image-viewer-pin"
+                        aria-label={`编辑评论 ${item.number}`}
+                        data-comment-number={item.number}
+                        disabled={busy || (!!tool && tool !== "comment")}
+                        style={{
+                          left: `clamp(13px, ${item.point.x * 100}%, calc(100% - 13px))`,
+                          top: `clamp(13px, ${item.point.y * 100}%, calc(100% - 13px))`,
+                        }}
+                        onPointerDown={(event) => event.stopPropagation()}
+                      >
+                        {item.number}
+                      </button>
+                    }
+                  >
+                    {commentAt?.number === item.number && commentEditor()}
+                  </Popover>
+                ))}
+                {tool === "comment" && commentAt && commentAt.number === undefined && (
+                  <Popover
+                    label="添加图片评论"
+                    className="image-comment-popover"
+                    side="right"
+                    align="start"
+                    open
+                    onOpenChange={(open) => {
+                      if (!open) closeComment();
+                    }}
+                    onOpenAutoFocus={focusComment}
+                    trigger={
+                      <button
+                        type="button"
+                        className="image-viewer-pin"
+                        aria-label="待添加的评论"
+                        style={{ left: `${commentAt.x * 100}%`, top: `${commentAt.y * 100}%` }}
+                        onPointerDown={(event) => event.stopPropagation()}
+                      >
+                        +
+                      </button>
+                    }
+                  >
+                    {commentEditor()}
+                  </Popover>
+                )}
+              </div>
+            </ImageCopyMenu>
           </div>
         </div>
       </div>

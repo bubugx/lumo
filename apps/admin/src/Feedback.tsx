@@ -198,7 +198,7 @@ export function Feedback({ request }) {
                 >
                   <td>
                     <UiButton className="feedback-summary" onClick={() => setSelected(i.id)}>
-                      {i.summary}
+                      {i.summary || "未填写问题描述"}
                     </UiButton>
                     <small>编号 {i.id}</small>
                   </td>
@@ -277,7 +277,7 @@ export function Feedback({ request }) {
                   <br />
                   编号 {detail.id}
                 </small>
-                <p className="feedback-issue-text">{detail.description}</p>
+                <p className="feedback-issue-text">{detail.description || "未填写问题描述"}</p>
                 {!!detail.images.length && (
                   <div className="feedback-shots">
                     {detail.images.map((image) => (

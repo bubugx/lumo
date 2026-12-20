@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import * as Context from "@radix-ui/react-context-menu";
 import { Button, Checkbox, Empty, Input, confirmAction } from "@lumo/ui";
-import { Network, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Network, Plus, Trash2 } from "lucide-react";
 import type { A2aConnection } from "@lumo/protocol/native-wire";
 import { defaultA2aConnection, sameA2aEndpoint } from "../lib/a2a";
 import {
@@ -19,10 +19,15 @@ import "./A2aAgents.less";
 
 type HeaderRow = { id: string; name: string; value: string };
 
-export function A2aAgents() {
+export function A2aAgents({
+  editing,
+  onEdit,
+}: {
+  editing?: Agent;
+  onEdit: (agent?: Agent) => void;
+}) {
   const hub = useHub();
   const agents = hub.agents.filter((agent) => agent.protocol === "a2a");
-  const [editing, setEditing] = useState<Agent>();
 
   async function remove(agent: Agent) {
     const confirmed = await confirmAction(`移除「${agent.name}」及其保存的连接凭证？`, {
@@ -35,31 +40,6 @@ export function A2aAgents() {
 
   return (
     <>
-      <div className="a2a-toolbar">
-        {agents.length > 0 && (
-          <Button className="secondary" loading={hub.detecting} onClick={() => void hub.detect()}>
-            <RefreshCw size={14} /> 检测连接
-          </Button>
-        )}
-        <Button
-          className="primary"
-          onClick={() =>
-            setEditing({
-              id: uid(),
-              protocol: "a2a",
-              command: "",
-              args: [],
-              env: {},
-              name: "",
-              description: "",
-              color: "var(--accent)",
-              a2a: defaultA2aConnection,
-            })
-          }
-        >
-          <Plus size={15} /> 添加 A2A Agent
-        </Button>
-      </div>
       <div className="settings-list">
         {agents.map((agent) => {
           const detection = hub.detections.find((item) => item.id === agent.id);
@@ -91,7 +71,7 @@ export function A2aAgents() {
                       <p className="agent-readiness unavailable">{detection?.detail}</p>
                     )}
                   </div>
-                  <Button className="secondary" onClick={() => setEditing(agent)}>
+                  <Button className="secondary" onClick={() => onEdit(agent)}>
                     配置
                   </Button>
                 </article>
@@ -114,7 +94,7 @@ export function A2aAgents() {
         })}
         {!agents.length && <Empty title="尚未连接 A2A Agent" size="compact" />}
       </div>
-      {editing && <ConnectionForm agent={editing} onClose={() => setEditing(undefined)} />}
+      {editing && <ConnectionForm agent={editing} onClose={() => onEdit(undefined)} />}
     </>
   );
 }

@@ -4,6 +4,8 @@ import { projectResourcePaths } from "./projects";
 import { messageBody, messageReferences, referenceBlock } from "./text-references";
 import { LUMO_MENTION } from "./lumo-guide";
 import { normalizeLumoSettings } from "./lumo-settings";
+import { useLumoReceipts } from "./lumo-work-host";
+import { useTaskInbox } from "./task-inbox-state";
 import { isPluginReference, resolveComposerReferences } from "./composer-references";
 import { diagnostic } from "./diagnostics";
 import { recordFeatureUsage } from "./usage";
@@ -102,12 +104,15 @@ const stateSave = createScheduledSave(
 let stopHostStream: (() => Promise<void>) | undefined;
 let syncHostStream: (() => Promise<void>) | undefined;
 let saveAfterRecovery = false;
+export async function syncHostEvents(): Promise<void> {
+  if (!syncHostStream) throw new Error("本机执行记录尚未连接，请稍后重试");
+  await syncHostStream();
+}
 /** Structural host mutations require a fully consumed and persisted projection.
  * The native commit checks the actual head again, so a racing event is retried
  * without ever repeating its preceding filesystem operation. */
 export async function syncHostProjection(): Promise<void> {
-  if (!syncHostStream) throw new Error("本机执行记录尚未连接，请稍后重试");
-  await syncHostStream();
+  await syncHostEvents();
   await useHub.getState().save();
 }
 const sendJobs = new Set<string>();
@@ -699,6 +704,21 @@ export const useHub = create<Hub>((set, get) => ({
         }
         listeners.push(await listen("pet-ready", () => publishPet()));
         listeners.push(
+          useHub.subscribe((state, previous) => {
+            if (
+              (state.petEnabled || previous.petEnabled) &&
+              (state.sessions !== previous.sessions || state.petEnabled !== previous.petEnabled)
+            )
+              publishPet();
+          }),
+          useLumoReceipts.subscribe(() => {
+            if (get().petEnabled) publishPet();
+          }),
+          useTaskInbox.subscribe((state, previous) => {
+            if (get().petEnabled && state.page.items !== previous.page.items) publishPet();
+          }),
+        );
+        listeners.push(
           await listen<boolean>("pet-visibility-changed", (event) => {
             get().update({ petEnabled: event.payload });
           }),
@@ -1102,7 +1122,6 @@ export const useHub = create<Hub>((set, get) => ({
         throw Error("A2A Agent 已移除或连接配置不可用");
       if (
         session.mode !== "single" ||
-        session.kind === "lumo" ||
         requestsTeam(text, effectiveMentions) ||
         effectiveMentions.filter((id) => id.startsWith(A2A_MENTION)).length > 1 ||
         effectiveMentions.some(
@@ -1112,14 +1131,14 @@ export const useHub = create<Hub>((set, get) => ({
             s.roles.some((role) => role.id === id),
         )
       )
-        throw Error("请在普通会话中单独指派一个 A2A Agent");
+        throw Error("每条消息只能单独指派一个 A2A Agent，请移除其他执行对象");
       if (
         parseExecutionCommand(text) ||
         (session.execution && ["active", "paused", "blocked"].includes(session.execution.status))
       )
         throw Error("当前会话有持续任务，请另开会话调用 A2A Agent");
     }
-    const teamRequested = requestsTeam(text, options.mentionIds);
+    const teamRequested = session.kind !== "lumo" && requestsTeam(text, options.mentionIds);
     if (teamRequested && !availableRoles(s.roles, s.detections, options.mentionIds || []).length)
       throw Error("请先配置至少一个可用角色，再使用 @team");
     if (
@@ -1761,10 +1780,11 @@ export const useHub = create<Hub>((set, get) => ({
         await startTeam(id, user.id, mentionIds);
         return;
       } else {
+        const directA2aId = session.kind === "lumo" ? undefined : remoteId;
         const status = await runMember(
           id,
-          remoteId || session.agentId,
-          remoteId ? "" : session.profileId,
+          directA2aId || session.agentId,
+          directA2aId ? "" : session.profileId,
         );
         if (status !== "completed") {
           patchSession(id, (t) => ({ ...t, status }));

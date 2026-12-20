@@ -2,7 +2,11 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { createConversationScroll } from "@lumo/ui/conversation-scroll";
 import { useMessageFocus } from "./message-focus";
 
-export function useConversationScroll(sessionId: string | undefined) {
+export function useConversationScroll(
+  sessionId: string | undefined,
+  messages: readonly unknown[] | undefined,
+  hidden = false,
+) {
   const focus = useMessageFocus();
   const scroll = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -21,8 +25,10 @@ export function useConversationScroll(sessionId: string | undefined) {
     };
   }, [sessionId]);
   useLayoutEffect(() => {
-    controller.current?.reconcile();
-  });
+    if (!hidden) controller.current?.reconcile();
+    // The observers handle composer height changes. Typing on the same line
+    // must not force a layout of the transcript to measure the scroll position.
+  }, [hidden, messages]);
   useLayoutEffect(() => {
     if (focus.sessionId !== sessionId || !focus.messageId) return;
     const element = document.getElementById(`message-${focus.messageId}`);

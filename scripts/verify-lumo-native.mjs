@@ -9,12 +9,16 @@ import { resolve, join } from "node:path";
 
 const output = resolve(process.env.LUMO_CONCIERGE_QA_OUTPUT || "work/qa/lumo");
 await mkdir(output, { recursive: true });
-const temp = await mkdtemp(join(tmpdir(), "lumo-concierge-native-"));
+const temp = await mkdtemp(
+  join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo-concierge-native-"),
+);
 const project = join(temp, "project");
 await mkdir(project);
 const identifier = "studio.lumo.qa.concierge." + Date.now();
 const stateRoot = join(homedir(), ".lumo/instances", identifier);
 let finish;
+const largeCatalog = process.env.LUMO_CONCIERGE_LARGE_CATALOG_QA === "1";
+const a2aRequests = [];
 const result = new Promise((done) => {
   finish = done;
 });
@@ -25,6 +29,23 @@ const server = createServer(async (req, res) => {
   if (req.url === "/result") {
     finish(JSON.parse(body));
     res.end("{}");
+  } else if (largeCatalog && req.url === "/a2a") {
+    const { id, method, params } = JSON.parse(body);
+    a2aRequests.push({ method, text: params?.message?.parts?.[0]?.text });
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          kind: "message",
+          role: "agent",
+          messageId: "qa-a2a-reply",
+          contextId: "qa-a2a-context",
+          parts: [{ kind: "text", text: "QA_A2A_REPLY 已完成指定执行" }],
+        },
+      }),
+    );
   } else {
     res.statusCode = 404;
     res.end();
@@ -34,6 +55,8 @@ await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const endpoint = `http://127.0.0.1:${server.address().port}/result`;
 const realModel = process.env.LUMO_CONCIERGE_REAL_MODEL === "1";
 const routingOnly = realModel && process.env.LUMO_CONCIERGE_ROUTING_EVAL === "1";
+const implementationOnly = realModel && process.env.LUMO_CONCIERGE_IMPLEMENTATION_EVAL === "1";
+const dependencyOnly = realModel && process.env.LUMO_CONCIERGE_DEPENDENCY_EVAL === "1";
 const agent = {
   id: "codex",
   name: "Lumo 验收执行器",
@@ -92,22 +115,97 @@ const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.st
  const parent=state().sessions.find(s=>s.id===stopSession.id).messages.filter(m=>m.role==='assistant').at(-1);await call('stop_agent',{runId:parent.runId});
  await until(async()=>{const p=await call('task_inbox_list',{offset:0,limit:100});return p.items.some(t=>t.source.id==='lumo:'+stopSession.id&&['cancelled','error','interrupted'].includes(t.executionStatus))},'手动停止执行');
  await wait(5500);
+ state().update({lumoSettings:{confirmDispatch:true}});
+ for (const allow of [false,true]) {
+   const manager=state().newSession('single','qa-project',{kind:'lumo'});await state().save();
+   const count=(await call('task_inbox_list',{offset:0,limit:100})).total;
+   const sending=state().send(allow?'CONFIRM_LUMO_ALLOW：先确认，再执行项目任务。':'CONFIRM_LUMO_DENY：拒绝本次项目派发。');
+   await until(()=>state().sessions.find(s=>s.id===manager.id)?.messages.some(m=>m.status==='approval'&&m.approval),'实际派发确认');
+   check((await call('task_inbox_list',{offset:0,limit:100})).total===count,'确认前已创建任务');
+   const approval=state().sessions.find(s=>s.id===manager.id).messages.find(m=>m.status==='approval'&&m.approval);
+   await state().approve(approval,allow);
+   await sending;
+   await until(()=>state().sessions.find(s=>s.id===manager.id)?.messages.some(m=>m.blocks.some(b=>b.text?.includes(allow?'CONFIRM_LUMO_APPROVED':'CONFIRM_LUMO_DECLINED'))),'派发确认结果');
+   check((await call('task_inbox_list',{offset:0,limit:100})).total===count+(allow?1:0),'允许/拒绝后的任务数错误');
+ }
+ state().update({lumoSettings:{confirmDispatch:false}});
+ const failedDependency=state().newSession('single','qa-project',{kind:'lumo'});await state().save();
+ await state().send('FAILED_DEP_LUMO：验证前置失败不得启动下游，汇报真实失败。');
+ await until(()=>state().sessions.find(s=>s.id===failedDependency.id)?.messages.some(m=>m.blocks.some(b=>b.text?.includes('FAILED_DEP_LUMO_OK'))),'失败依赖阻止执行并自动汇总');
  const continuous=state().newSession('single','qa-project');
  state().update({lumoSettings:{maxTasks:1,maxElapsedMs:1,maxTokens:1,maxToolCalls:1,maxContinuations:1}});await state().save();
  await state().send('CONTINUOUS_LUMO_PARENT：持续派发并检测22轮，超过旧数量和自动续接上限后仍继续。',[],{mentionIds:['lumo:guide']});
  await until(()=>state().sessions.find(s=>s.id===continuous.id)?.messages.some(m=>m.blocks.some(b=>b.text?.includes('CONTINUOUS_LUMO_OK'))),'22轮持续执行与自动续接');
- const finalTasks=await call('task_inbox_list',{offset:0,limit:100});check(finalTasks.total===27,'持续派发任务数不符');
+ const finalTasks=await call('task_inbox_list',{offset:0,limit:100});check(finalTasks.total===30,'持续派发任务数不符');
  const continuousTasks=finalTasks.items.filter(t=>t.source.id==='lumo:'+continuous.id);check(continuousTasks.length===22&&continuousTasks.every(t=>t.executionStatus==='completed'),'持续派发未全部完成');
  const work=await call('lumo_work_list',{parentId:continuous.id});check(work.items.length===22,'子任务不能独立管理查看');
- await report({passed:true,directRoleWithoutTask:true,oneOffSessionWithoutTask:true,roleExecutorSelection:true,automaticRolesEnabledByDefault:true,oneOffReplaySuppressed:true,realNativeQueue:true,deferredMcpDispatch:true,projectAssignment:true,duplicateSuppressed:true,failedReplayDoesNotRestart:true,ordinaryTaskDenied:true,realCompletionAndFailure:true,boundedProviderContext:true,originalHistoryReadable:true,taskLedgerRestored:true,persistentEntry:true,projectMentionDispatch:true,projectInherited:true,sessionLedgerIsolated:true,automaticResultContinuation:true,dependencyDispatch:true,workingCheckpointRestored:true,directoryYieldWithoutDeadlock:true,crossTurnStepDedupe:true,parentStopCancelsChild:true,legacyLimitsIgnored:true,continuousDispatches:22,childWorkIndividuallyVisible:true,continuousSessionId:continuous.id,taskCount:finalTasks.total});
+ await report({passed:true,directRoleWithoutTask:true,oneOffSessionWithoutTask:true,roleExecutorSelection:true,automaticRolesEnabledByDefault:true,oneOffReplaySuppressed:true,realNativeQueue:true,dispatchConfirmationAccepted:true,dispatchConfirmationRejectedWithoutOrphan:true,failedDependencyNeverStarted:true,deferredMcpDispatch:true,projectAssignment:true,duplicateSuppressed:true,failedReplayDoesNotRestart:true,ordinaryTaskDenied:true,realCompletionAndFailure:true,boundedProviderContext:true,originalHistoryReadable:true,taskLedgerRestored:true,persistentEntry:true,projectMentionDispatch:true,projectInherited:true,sessionLedgerIsolated:true,automaticResultContinuation:true,dependencyDispatch:true,workingCheckpointRestored:true,directoryYieldWithoutDeadlock:true,crossTurnStepDedupe:true,parentStopCancelsChild:true,legacyLimitsIgnored:true,continuousDispatches:22,childWorkIndividuallyVisible:true,continuousSessionId:continuous.id,taskCount:finalTasks.total});
  }catch(error){await report({passed:false,error:String(error),stack:error.stack,body:document.body.innerText.slice(-2500)})}})();`;
-if (realModel) {
+if (largeCatalog) {
+  const executor = {
+    id: "merlin-a2a",
+    name: "Merlin A2A 验收夹具",
+    command: "",
+    args: [],
+    protocol: "a2a",
+    env: {},
+    description: "",
+    color: "#777",
+    a2a: {
+      url: new URL("/a2a", endpoint).href,
+      version: "0.3",
+      binding: "JSONRPC",
+      streaming: false,
+    },
+  };
+  source = source
+    .replace("resources:[],plugins:[]", "resources,plugins:[]")
+    .replace(
+      " const workspace={",
+      `
+ const resources=Array.from({length:18},(_,i)=>({id:'qa-skill-'+i,name:'qa-skill-'+i,kind:'skill',enabled:true,path:${JSON.stringify(join(stateRoot, "skills"))}+'/qa-skill-'+i+'/SKILL.md',content:'x'.repeat(1024*1024)}));
+ const catalogBytes=new TextEncoder().encode(JSON.stringify(resources)).length;
+ const workspace={`,
+    )
+    .replace(
+      " await call('save_state'",
+      ` workspace.agents.push(${JSON.stringify(executor)});
+ await call('save_state'`,
+    )
+    .replace(
+      / await state\(\)\.save\(\);await state\(\)\.send\('DIRECT_LUMO_SETUP[\s\S]*?(?= \}catch\(error\))/,
+      `
+ const finished=id=>state().sessions.find(s=>s.id===id)?.messages.some(m=>m.blocks.some(b=>b.text?.includes('LARGE_CATALOG_DONE')));
+ await state().save();
+ await state().send('LARGE_CATALOG_LUMO：检查默认执行器任务和明确指定的 A2A 一次性会话。');
+ await until(()=>finished(id),'独立管家派发与回传');
+ const projectSession=state().newSession('single','qa-project');
+ await state().save();
+ await state().send('LARGE_CATALOG_LUMO_PROJECT：指定 A2A 执行器安排任务。',[],{mentionIds:['lumo:guide']});
+ await until(()=>finished(projectSession.id),'项目 @lumo 派发与回传');
+ const direct=state().newSession('single','qa-project');
+ await state().save();
+ await state().send('QA_LARGE_CATALOG_DIRECT_A2A',[],{mentionIds:['a2a:merlin-a2a']});
+ await until(()=>state().sessions.find(s=>s.id===direct.id)?.messages.some(m=>m.role==='assistant'&&m.agentId==='merlin-a2a'&&m.status==='completed'&&m.blocks.some(b=>b.text?.includes('QA_A2A_REPLY'))),'普通会话直接 @ A2A');
+ const tasks=await call('task_inbox_list',{offset:0,limit:20});
+ check(tasks.total===2,'任务去重或一次性会话边界失效');
+ check(tasks.items.every(t=>t.executionStatus==='completed'),'执行结果未回传');
+ const work=await call('lumo_work_list',{parentId:id});
+ check(work.items.some(t=>t.kind==='session'&&t.agentId==='merlin-a2a'&&t.status==='succeeded'),'指定 A2A 子会话没有成功回执');
+ await report({passed:true,catalogBytes,defaultDispatch:true,namedA2aTask:true,namedA2aSession:true,projectMention:true,directA2aMention:true,automaticContinuation:true,replaySuppressed:true,taskCount:tasks.total});
+`,
+    );
+} else if (realModel) {
   await writeFile(join(project, "seed.txt"), "42\n");
+  if (implementationOnly)
+    await writeFile(join(project, "greeting.mjs"), 'export const greet = (name) => "Hello";\n');
   source = (await readFile(resolve("scripts/fixtures/lumo-real-eval-main.tsx"), "utf8"))
     .replaceAll("__QA_ENDPOINT__", JSON.stringify(endpoint))
     .replaceAll("__QA_AGENT__", JSON.stringify(agent))
     .replaceAll("__QA_PROJECT__", JSON.stringify(project))
-    .replaceAll("__QA_ROUTING_ONLY__", JSON.stringify(routingOnly));
+    .replaceAll("__QA_ROUTING_ONLY__", JSON.stringify(routingOnly))
+    .replaceAll("__QA_DEPENDENCY_ONLY__", JSON.stringify(dependencyOnly))
+    .replaceAll("__QA_IMPLEMENTATION_ONLY__", JSON.stringify(implementationOnly));
 }
 let native;
 let receivedReport;
@@ -185,7 +283,19 @@ try {
     }),
   ]).finally(() => clearTimeout(timer));
   receivedReport = report;
-  if (report.passed && !realModel) {
+  if (report.passed && largeCatalog) {
+    assert(report.catalogBytes > 16 * 1024 * 1024);
+    assert.deepEqual(a2aRequests, [
+      { method: "message/send", text: "QA_LARGE_CATALOG_A2A" },
+      { method: "message/send", text: "QA_LARGE_CATALOG_A2A" },
+      { method: "message/send", text: "QA_LARGE_CATALOG_DIRECT_A2A" },
+    ]);
+    report.a2aRequestsVerified = a2aRequests.length;
+    assert.equal(
+      await readFile(join(project, "lumo-worker-proof.txt"), "utf8"),
+      "verified native task output",
+    );
+  } else if (report.passed && !realModel) {
     const db = new DatabaseSync(join(stateRoot, "host-runtime/host.sqlite"), { readOnly: true });
     try {
       const goal = db
@@ -217,7 +327,36 @@ try {
       "verified native task output",
     );
   }
-  if (report.passed && realModel && !routingOnly) {
+  if (report.passed && implementationOnly) {
+    const db = new DatabaseSync(join(stateRoot, "host-runtime/host.sqlite"), { readOnly: true });
+    try {
+      const parentId = report.cases[0].sessionId;
+      const tasks = db
+        .prepare("SELECT document FROM task_inbox WHERE source_id=?")
+        .all("lumo:" + parentId)
+        .map((row) => JSON.parse(row.document));
+      assert.equal(tasks.length, 1, "natural implementation request did not create one task");
+      assert.equal(tasks[0].workspaceId, "qa-project");
+      assert.notEqual(tasks[0].sessionId, parentId);
+      assert.equal(tasks[0].state, "started");
+      const child = db
+        .prepare("SELECT status FROM host_commands WHERE command_id=?")
+        .get(tasks[0].runId);
+      assert.equal(child.status, "succeeded");
+      report.checkedFromHostDatabase = true;
+      report.taskId = tasks[0].id;
+      report.childSessionId = tasks[0].sessionId;
+    } finally {
+      db.close();
+    }
+    const actualFile = await readFile(join(project, "greeting.mjs"), "utf8");
+    const { greet } = await import(join(project, "greeting.mjs"));
+    assert.ok(greet("Ada").includes("Ada"));
+    assert.ok(greet("Lumo").includes("Lumo"));
+    report.actualFileVerified = true;
+    await writeFile(join(output, "implementation-result.mjs"), actualFile);
+  }
+  if (report.passed && realModel && !routingOnly && !implementationOnly) {
     const db = new DatabaseSync(join(stateRoot, "host-runtime/host.sqlite"), { readOnly: true });
     try {
       const session = report.cases.at(-1).sessionId;

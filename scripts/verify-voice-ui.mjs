@@ -14,11 +14,11 @@ import React,{useState}from'react';import{createRoot}from'react-dom/client';impo
 localStorage.setItem('lumo.telemetry','false');initializeTheme();const requests=[];const notifications=[];
 const target={sessionId:'voice-qa-chat',workspaceId:'voice-qa-project',name:'Lumo · 交互优化'};
 const session={id:target.sessionId,name:target.name,created:Date.now(),workspaceId:target.workspaceId,agentId:'codex',profileId:'',permissionMode:'auto',roleIds:[],contextIds:[],nativeIds:{},mode:'single',status:'idle',messages:[{id:'a',role:'assistant',name:'Codex',time:Date.now(),blocks:[{id:'at',type:'text',text:'继续描述希望调整的交互细节，或者直接开始语音输入。'}]}]};
-useHub.setState({ready:true,page:'workbench',activeSession:session.id,activeWorkspace:target.workspaceId,init:async()=>{},scan:async()=>{},notify:message=>notifications.push(message),sessions:[session],workspaces:[{id:target.workspaceId,name:'Lumo',path:'/example/Lumo'}],detections:[{id:'codex',installed:true}],plugins:[],resources:[],send:async(text,attachments,options)=>{if(window.__voiceQA?.reject)return;requests.push({text,attachments,sessionId:options?.sessionId});const id=crypto.randomUUID();useHub.setState(s=>({sessions:s.sessions.map(item=>item.id===options?.sessionId?{...item,status:'thinking',messages:[...item.messages,{id,role:'user',name:'你',time:Date.now(),blocks:[{id:id+'t',type:'text',text}]}]}:item)}));options?.onAccepted?.();setTimeout(()=>useHub.setState(s=>({sessions:s.sessions.map(item=>item.id===options?.sessionId?{...item,status:'completed',messages:[...item.messages,{id:id+'reply',role:'assistant',name:'Codex',time:Date.now(),blocks:[{id:id+'replytext',type:'text',text:'已检查输入流程，正在整理修改结果。'}]}]}:item)})),600);}});
+useHub.setState({ready:true,page:'workbench',activeSession:session.id,activeWorkspace:target.workspaceId,init:async()=>{},scan:async()=>{},notify:message=>notifications.push(message),sessions:[session],workspaces:[{id:target.workspaceId,name:'Lumo',path:'/example/Lumo'}],detections:[{id:'codex',installed:true}],plugins:[],resources:[],send:async(text,attachments,options)=>{if(window.__voiceQA?.reject)return;requests.push({text,attachments,sessionId:options?.sessionId});const id=options?.clientMessageId||crypto.randomUUID();useHub.setState(s=>({sessions:s.sessions.map(item=>item.id===options?.sessionId?{...item,status:'thinking',messages:[...item.messages,{id,role:'user',name:'你',time:Date.now(),blocks:[{id:id+'t',type:'text',text}]}]}:item)}));options?.onAccepted?.();setTimeout(()=>useHub.setState(s=>({sessions:s.sessions.map(item=>item.id===options?.sessionId?{...item,status:'completed',messages:[...item.messages,{id:id+'reply',role:'assistant',name:'Codex',time:Date.now(),blocks:[{id:id+'replytext',type:'text',text:'已检查输入流程，正在整理修改结果。'}]}]}:item)})),600);}});
 let partial='';let lastUtterance='';let manual=false;
 window.__voiceQA={target,requests,notifications,start:async id=>{partial='';lastUtterance='';manual=false;setTimeout(()=>voice.receive({id,kind:'ready'}),100);['检查任务中心','检查任务中心的交互细节，','检查任务中心的交互细节，补齐相关测试。'].forEach((text,i)=>setTimeout(()=>{if(!manual&&voice.state.id===id&&voice.state.phase==='listening'){partial=text;voice.receive({id,kind:'partial',text})}},900*(i+1)))},stop:async(id,cancel)=>{if(!cancel)setTimeout(()=>voice.receive({id,kind:'final',text:partial,utterance:lastUtterance,confirmed:true}),220)},text:text=>{manual=true;partial=text;voice.receive({id:voice.state.id,kind:'partial',text})},utterance:text=>{manual=true;lastUtterance=text;partial=partial+(partial?'。':'')+text;voice.receive({id:voice.state.id,kind:'utterance',text:partial,utterance:text})},level:level=>voice.receive({id:voice.state.id,kind:"level",level}),state:()=>voice.state,draft:()=>readVoiceDraft(target.workspaceId,target.sessionId),seed:text=>writeVoiceDraft(target.workspaceId,target.sessionId,text),clear:()=>writeVoiceDraft(target.workspaceId,target.sessionId,''),theme:mode=>useTheme.getState().set({mode}),motion:mode=>document.documentElement.dataset.motion=mode};
 function action(a){if(a==='cancel')void closeVoice();if(a==='stop')void voice.stop();if(a==='record')void voice.start(target,true);if(a==='send')void voice.requestSend();if(a.startsWith('edit:')){if(voice.state.phase==='idle')voice.open(target);voice.edit(a.slice(5))}}
-function Demo(){const state=useVoice(s=>s.state);const output=useVoiceOutput(s=>s.output);const[scene,setScene]=useState('app');window.__voiceQA.scene=setScene;window.__voiceQA.background=async(platform='mac')=>{await closeVoice();setScene(platform);await openVoice(target)};return <><App initialOnboarding={false}/>{scene!=='app'&&<div className={'qa-desktop qa-'+scene}><div className='qa-menubar'><span>●  访达   文件   编辑   显示   前往   窗口   帮助</span><span>Wi-Fi   电量   星期四 14:30</span></div><div className='qa-desktop-note'>{scene==='mac'?'macOS 顶部与刘海结合位置示意':'Windows 屏幕下方快捷输入'}</div></div>}{scene==='mac'&&<div className='qa-notch'/>}{<div className={'qa-system qa-'+scene}><VoiceSurface output={scene==='app'?null:output} state={state.background?state:emptyVoice} platform={scene==='windows'?'windows':'mac'} safeTop={scene==='mac'?32:0} action={action}/></div>}<nav className='qa-controls' aria-label='演示场景'><button onClick={async()=>{await closeVoice();setScene('app')}}>会话内</button><button onClick={()=>window.__voiceQA.background('mac')}>macOS 顶部</button><button onClick={()=>window.__voiceQA.background('windows')}>Windows</button><span>交互演示 · 合成识别 · 刘海几何示意，无真实录音</span></nav><style>{'.qa-desktop{position:fixed;inset:0;z-index:2000;background:radial-gradient(ellipse at 70% 78%,#c6b4c9,transparent 60%),radial-gradient(ellipse at 20% 30%,#a9b7c8,transparent 58%),#707d92}.qa-menubar{height:32px;padding:0 20px;display:flex;align-items:center;justify-content:space-between;background:#ffffff3d;font:12px system-ui;color:#202737}.qa-notch{position:fixed;top:0;left:50%;transform:translateX(-50%);width:184px;height:32px;background:#000;border-radius:0 0 12px 12px;z-index:2200}.qa-desktop-note{position:absolute;left:40px;bottom:90px;color:#202737;font:14px system-ui}.qa-system{position:fixed;z-index:2100;width:420px;left:50%;transform:translateX(-50%)}.qa-system.qa-mac{top:0}.qa-system.qa-windows{bottom:48px}.qa-controls{position:fixed;left:20px;bottom:16px;z-index:2300;display:flex;gap:8px;align-items:center;background:#ffffffdf;padding:8px 10px;border-radius:10px;color:#46434b;font:11px system-ui}.qa-controls button{font:inherit;padding:4px 10px;border:1px solid #dedbe3;border-radius:5px;background:white;color:#312d38;cursor:pointer}.qa-controls span{padding:0 8px}.qa-windows .qa-menubar{display:none}'}</style></>}
+function Demo(){const state=useVoice(s=>s.state);const output=useVoiceOutput(s=>s.output);const[scene,setScene]=useState('app');window.__voiceQA.scene=setScene;window.__voiceQA.background=async(platform='mac',automatic=false)=>{await closeVoice();setScene(platform);await openVoice(automatic?{workspaceId:'',name:'Lumo 管家'}:target,automatic)};return <><App initialOnboarding={false}/>{scene!=='app'&&<div className={'qa-desktop qa-'+scene}><div className='qa-menubar'><span>●  访达   文件   编辑   显示   前往   窗口   帮助</span><span>Wi-Fi   电量   星期四 14:30</span></div><div className='qa-desktop-note'>{scene==='mac'?'macOS 顶部与刘海结合位置示意':'Windows 屏幕下方快捷输入'}</div></div>}{scene==='mac'&&<div className='qa-notch'/>}{<div className={'qa-system qa-'+scene}><VoiceSurface output={scene==='app'?null:output} state={state.background?state:emptyVoice} platform={scene==='windows'?'windows':'mac'} safeTop={scene==='mac'?32:0} action={action}/></div>}<nav className='qa-controls' aria-label='演示场景'><button onClick={async()=>{await closeVoice();setScene('app')}}>会话内</button><button onClick={()=>window.__voiceQA.background('mac')}>macOS 顶部</button><button onClick={()=>window.__voiceQA.background('windows')}>Windows</button><span>交互演示 · 合成识别 · 刘海几何示意，无真实录音</span></nav><style>{'.qa-desktop{position:fixed;inset:0;z-index:2000;background:radial-gradient(ellipse at 70% 78%,#c6b4c9,transparent 60%),radial-gradient(ellipse at 20% 30%,#a9b7c8,transparent 58%),#707d92}.qa-menubar{height:32px;padding:0 20px;display:flex;align-items:center;justify-content:space-between;background:#ffffff3d;font:12px system-ui;color:#202737}.qa-notch{position:fixed;top:0;left:50%;transform:translateX(-50%);width:184px;height:32px;background:#000;border-radius:0 0 12px 12px;z-index:2200}.qa-desktop-note{position:absolute;left:40px;bottom:90px;color:#202737;font:14px system-ui}.qa-system{position:fixed;z-index:2100;width:420px;left:50%;transform:translateX(-50%)}.qa-system.qa-mac{top:0}.qa-system.qa-windows{bottom:48px}.qa-controls{position:fixed;left:20px;bottom:16px;z-index:2300;display:flex;gap:8px;align-items:center;background:#ffffffdf;padding:8px 10px;border-radius:10px;color:#46434b;font:11px system-ui}.qa-controls button{font:inherit;padding:4px 10px;border:1px solid #dedbe3;border-radius:5px;background:white;color:#312d38;cursor:pointer}.qa-controls span{padding:0 8px}.qa-windows .qa-menubar{display:none}'}</style></>}
 createRoot(document.getElementById('root')).render(location.hash==='#voice-settings-qa'?<main style={{maxWidth:720,margin:'60px auto',padding:24}}><VoiceSettingsPanel/></main>:<Demo/>);
 `;
 const server = await createServer({
@@ -33,7 +33,10 @@ const server = await createServer({
       transform(code, id) {
         if (id === resolve("apps/desktop/src/main.tsx")) return source;
         if (id === resolve("apps/desktop/src/lib/bridge.ts"))
-          return code.replace("export const desktop = isTauri();", "export const desktop = false;");
+          return code.replace(
+            "export const desktop = isLumoDesktop();",
+            "export const desktop = false;",
+          );
         if (id === resolve("apps/desktop/src/lib/voice.ts")) {
           const start = code.indexOf("  start: async (id) => {"),
             end = code.indexOf("  read: (target)", start);
@@ -457,6 +460,40 @@ else {
         2,
       ),
     );
+    await page.evaluate(async () => {
+      const { useHub } = await import("/src/lib/store.ts");
+      useHub.getState().newSession("single", "", { kind: "lumo", activate: false });
+      await window.__voiceQA.background("mac", true);
+    });
+    const automatic = page.getByRole("region", { name: "Lumo 管家语音输入" });
+    const before = await page.evaluate(() => window.__voiceQA.requests.length);
+    await page.waitForFunction(() => window.__voiceQA.state().phase === "listening");
+    await page.evaluate(() => window.__voiceQA.text("先运行测试。"));
+    await pause(700);
+    assert.equal(await page.evaluate(() => window.__voiceQA.requests.length), before);
+    await page.evaluate(() => window.__voiceQA.text("先运行测试。再整理结果。"));
+    assert.equal(await automatic.getByRole("textbox").inputValue(), "先运行测试。再整理结果。");
+    const receipt = await automatic.getByRole("region", { name: "Lumo 管家回执" });
+    await receipt.getByRole("button", { name: "打开 Lumo 管家" }).waitFor();
+    await automatic.getByRole("textbox").waitFor({ state: "hidden" });
+    const delivery = await page.evaluate(async () => {
+      const { useHub } = await import("/src/lib/store.ts");
+      const hub = useHub.getState();
+      return {
+        request: window.__voiceQA.requests.at(-1),
+        count: window.__voiceQA.requests.length,
+        concierge: hub.sessions.find((session) => session.kind === "lumo")?.id,
+        active: hub.activeSession,
+      };
+    });
+    assert.equal(delivery.count, before + 1);
+    assert.equal(delivery.request.text, "先运行测试。再整理结果。");
+    assert.equal(delivery.request.sessionId, delivery.concierge);
+    assert.equal(delivery.active, "voice-qa-chat");
+    checks.push(
+      "shortcut submits both sentences once after silence to the background Lumo session",
+    );
+
     await page.goto("http://127.0.0.1:" + port + "/?voice-settings-qa=1#voice-settings-qa");
     const language = page.getByRole("combobox", { name: "语音识别语言", exact: true });
     await language.click();

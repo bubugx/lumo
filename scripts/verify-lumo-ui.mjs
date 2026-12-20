@@ -158,6 +158,91 @@ try {
   });
   await page.getByRole("heading", { name: "交给 Lumo 来安排" }).waitFor();
   assert.equal(await page.locator(".execution-float").isVisible(), false);
+  const entryStatus = entry.getByRole("status");
+  assert.equal(await entryStatus.count(), 0);
+  const entryLabelOffset = () =>
+    entry.locator(".lumo-entry-name").evaluate((label) => {
+      const entryLeft = label.parentElement.getBoundingClientRect().left;
+      return label.getBoundingClientRect().left - entryLeft;
+    });
+  const idleLabelOffset = await entryLabelOffset();
+  const expectRunningLoader = async () => {
+    const running = entry.getByRole("status", { name: "Lumo 管家正在执行" });
+    const spinner = running.locator("svg");
+    await spinner.waitFor();
+    assert.equal(await running.innerText(), "", "执行状态只显示转圈图标");
+    assert.equal(await spinner.evaluate((icon) => getComputedStyle(icon).animationName), "spin");
+  };
+  const managerStatus = (status) =>
+    page.evaluate(async (status) => {
+      const { useHub } = await import("/src/lib/store.ts");
+      const hub = useHub.getState();
+      hub.update({
+        sessions: hub.sessions.map((s) => (s.kind === "lumo" ? { ...s, status } : s)),
+      });
+    }, status);
+  await managerStatus("thinking");
+  await expectRunningLoader();
+  assert.equal(await entryLabelOffset(), idleLabelOffset, "转圈出现时 Lumo 名称不移位");
+  await page.screenshot({ path: join(output, "lumo-running-light.png") });
+  await page.evaluate(async () => {
+    const { useTheme } = await import("/src/lib/theme.ts");
+    useTheme.getState().set({ mode: "dark" });
+  });
+  await page.screenshot({ path: join(output, "lumo-running-dark.png") });
+  await page.getByRole("button", { name: "新聊天", exact: true }).click();
+  await expectRunningLoader();
+  assert.equal(await entry.evaluate((el) => el.classList.contains("active")), false);
+  await page.screenshot({ path: join(output, "lumo-running-other-chat.png") });
+  await managerStatus("approval");
+  await entryStatus.filter({ hasText: "待你处理" }).waitFor();
+  await managerStatus("completed");
+  await page.waitForFunction(() => !document.querySelector(".lumo-entry-status"));
+  const childStatus = (status) =>
+    page.evaluate(async (status) => {
+      const { useHub } = await import("/src/lib/store.ts");
+      const hub = useHub.getState();
+      const manager = hub.sessions.find((s) => s.kind === "lumo");
+      hub.update({
+        sessions: [
+          ...hub.sessions.filter((s) => s.id !== "qa-delegated-work"),
+          {
+            ...manager,
+            id: "qa-delegated-work",
+            kind: undefined,
+            name: "项目修复执行会话",
+            status,
+            lumoDelegation: { parentSessionId: manager.id, kind: "task" },
+          },
+        ],
+      });
+    }, status);
+  await childStatus("thinking");
+  await expectRunningLoader();
+  await page.screenshot({ path: join(output, "lumo-delegated-running.png") });
+  await childStatus("approval");
+  await entryStatus.filter({ hasText: "待你处理" }).waitFor();
+  await page.screenshot({ path: join(output, "lumo-waiting-approval.png") });
+  await childStatus("completed");
+  await page.waitForFunction(() => !document.querySelector(".lumo-entry-status"));
+  await page.evaluate(async () => {
+    const { useHub } = await import("/src/lib/store.ts");
+    useHub.getState().update({ sidebarWidth: 200 });
+  });
+  await managerStatus("thinking");
+  await expectRunningLoader();
+  assert.equal(
+    await entry.evaluate((el) => el.scrollWidth > el.clientWidth),
+    false,
+    "Lumo 状态在最窄侧栏溢出",
+  );
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(
+    await entryStatus.locator("svg").evaluate((icon) => getComputedStyle(icon).animationName),
+    "none",
+  );
+  await managerStatus("completed");
+  await entryStatus.waitFor({ state: "detached" });
   assert.deepEqual(errors, []);
   await writeFile(
     join(output, "ui-result.json"),
@@ -174,6 +259,15 @@ try {
         conciergeMention: true,
         narrowWindow: true,
         noPageErrors: true,
+        managerRunningStatus: true,
+        runningSpinnerOnly: true,
+        entryLabelPositionStable: true,
+        reducedMotionRespected: true,
+        statusPersistsInOtherChat: true,
+        delegatedRunningStatus: true,
+        approvalStatus: true,
+        completedStatusCleared: true,
+        statusFitsNarrowSidebar: true,
         noHorizontalOverflow: true,
         welcomeDescriptionGap: titleGap,
         emptyConciergeFloatHidden: true,

@@ -1,0 +1,93 @@
+import React, { useEffect, useRef, useState } from "react";
+import { Animated, AppState, Easing, Image, View } from "react-native";
+import type { LumoMotionState } from "@lumo/protocol/lumo";
+
+export function LumoAvatar({
+  state,
+  size = 30,
+  reducedMotion = false,
+  testID,
+}: {
+  state: LumoMotionState;
+  size?: number;
+  reducedMotion?: boolean;
+  testID?: string;
+}) {
+  const phase = useRef(new Animated.Value(0)).current;
+  const [foreground, setForeground] = useState(AppState.currentState !== "background");
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (next) =>
+      setForeground(next === "active"),
+    );
+    return () => subscription.remove();
+  }, []);
+  useEffect(() => {
+    phase.stopAnimation();
+    phase.setValue(0);
+    if (
+      reducedMotion ||
+      !foreground ||
+      ["idle", "paused", "cancelled", "error", "stopping"].includes(state)
+    )
+      return;
+    const duration =
+      state === "running" ? 650 : state === "completed" ? 450 : state === "queued" ? 1600 : 1200;
+    const sequence = Animated.sequence([
+      Animated.timing(phase, {
+        toValue: 1,
+        duration,
+        easing: Easing.inOut(Easing.sin),
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
+      Animated.timing(phase, {
+        toValue: 0,
+        duration,
+        easing: Easing.inOut(Easing.sin),
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
+    ]);
+    const animation = state === "completed" ? sequence : Animated.loop(sequence);
+    animation.start();
+    return () => {
+      animation.stop();
+      phase.stopAnimation();
+    };
+  }, [state, foreground, reducedMotion, phase]);
+  const lift = state === "running" || state === "completed" ? -3 : -1.5;
+  const tilt =
+    state === "thinking"
+      ? "-5deg"
+      : state === "approval"
+        ? "5deg"
+        : state === "completed"
+          ? "-6deg"
+          : "2deg";
+  return (
+    <View
+      testID={testID}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      aria-hidden
+      style={{ width: size, height: size }}
+    >
+      <Animated.View
+        style={{
+          width: size,
+          height: size,
+          transform: [
+            { translateY: phase.interpolate({ inputRange: [0, 1], outputRange: [0, lift] }) },
+            { rotate: phase.interpolate({ inputRange: [0, 1], outputRange: ["0deg", tilt] }) },
+          ],
+        }}
+      >
+        <Image
+          source={require("./assets/lumo.png")}
+          resizeMode="contain"
+          style={{ width: size, height: size }}
+        />
+      </Animated.View>
+    </View>
+  );
+}

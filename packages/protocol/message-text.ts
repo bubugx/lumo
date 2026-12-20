@@ -120,8 +120,7 @@ export function splitMessageMentions(text: string, labels: readonly string[] = [
   return parts;
 }
 
-/** Visible assistant prose. Lumo control blocks belong to the host state machine,
- * not Markdown. Keep quoted code intact; never infer execution state from prose. */
+/** Visible assistant prose with control blocks and provider thinking tags removed. */
 export function visibleAssistantText(text: string): string {
   let visible = "";
   for (let index = 0; index < text.length;) {
@@ -136,6 +135,23 @@ export function visibleAssistantText(text: string): string {
       visible += text.slice(index, end + code.length);
       index = end + code.length;
       continue;
+    }
+    if (rest[0] === "<") {
+      const thinking = /^<(\/?)(think(?::[0-9a-f]{1,64})?)>/i.exec(rest);
+      if (thinking) {
+        if (thinking[1]) {
+          // Older stopped streams can contain a closing marker by itself.
+          index += thinking[0].length;
+          continue;
+        }
+        const closing = new RegExp(`</${thinking[2]}>`, "ig");
+        closing.lastIndex = index + thinking[0].length;
+        const end = closing.exec(text);
+        if (!end) break;
+        index = closing.lastIndex;
+        continue;
+      }
+      if (/^<\/?think(?::[0-9a-f]{0,64})?$/i.test(rest)) break;
     }
     const tag =
       rest.startsWith("<lumo-") && controlTags.find((name) => rest.startsWith(`<${name}>`));

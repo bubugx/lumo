@@ -5,7 +5,8 @@ import { ToolIconButton } from "./Tooltip";
 import * as Context from "@radix-ui/react-context-menu";
 import { Copy, FilePlus2, Quote } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { call, errorText, uid } from "../lib/bridge";
+import { call, desktop, errorText, uid } from "../lib/bridge";
+import { copyRemoteFileToClipboard } from "../lib/remote-file-clipboard";
 import { useScopeDismiss } from "../lib/overlay-scope";
 import type { PluginDraft } from "../lib/plugin-composer";
 import { useHub } from "../lib/store";
@@ -16,10 +17,70 @@ export type FileReferenceTarget = {
   sessionId: string;
   cwd: string;
   path: string;
+  attachmentId?: string;
   readAsset?: () => Promise<{ data: string }>;
 };
 
 const selectionHighlight = "lumo-file-reference";
+
+type ClipboardFileTarget = Omit<FileReferenceTarget, "sessionId"> & {
+  sessionId?: string;
+  directory?: boolean;
+};
+
+function CopyFileItem({ target }: { target: ClipboardFileTarget }) {
+  const remote = computerReference(target.sessionId);
+  if (!desktop || !target.path || (remote && target.directory)) return null;
+  return (
+    <Context.Item
+      className="menu-item"
+      onSelect={() => {
+        void (async () => {
+          if (remote)
+            await copyRemoteFileToClipboard(
+              remote.deviceId,
+              remote.id,
+              target.path,
+              target.readAsset,
+            );
+          else if (target.attachmentId && target.sessionId) {
+            await useHub.getState().save();
+            await call("copy_chat_attachment_to_clipboard", {
+              sessionId: target.sessionId,
+              attachmentId: target.attachmentId,
+            });
+          } else {
+            await call("copy_local_file_to_clipboard", { cwd: target.cwd, path: target.path });
+          }
+          useHub.getState().notify(target.directory ? "文件夹已复制" : "文件已复制");
+        })().catch((error) => useHub.getState().notify(errorText(error)));
+      }}
+    >
+      <Copy size={14} aria-hidden="true" />
+      {target.directory ? "复制文件夹" : "复制文件"}
+    </Context.Item>
+  );
+}
+
+export function FileClipboardMenu({
+  target,
+  children,
+}: {
+  target: ClipboardFileTarget;
+  children: ReactNode;
+}) {
+  if (!desktop || (target.directory && computerReference(target.sessionId))) return children;
+  return (
+    <Context.Root modal={false}>
+      <Context.Trigger asChild>{children}</Context.Trigger>
+      <Context.Portal>
+        <Context.Content className="menu-content file-reference-menu" collisionPadding={10}>
+          <CopyFileItem target={target} />
+        </Context.Content>
+      </Context.Portal>
+    </Context.Root>
+  );
+}
 
 export async function addFileReference(target: FileReferenceTarget, selection = "") {
   const { sessionId, cwd, path, readAsset } = target;
@@ -297,6 +358,7 @@ export function FileReferenceMenu({
             <FilePlus2 size={14} aria-hidden="true" />
             将文件添加到会话
           </Context.Item>
+          {target && <CopyFileItem target={target} />}
           {selection && (
             <Context.Item
               className="menu-item"

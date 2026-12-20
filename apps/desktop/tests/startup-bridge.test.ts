@@ -3,9 +3,9 @@ import { expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
-  isTauri: () => true,
   invoke: mocks.invoke,
 }));
+vi.mock("../src/lib/desktop-surface", () => ({ isLumoDesktop: () => true }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("../src/lib/diagnostics", () => ({ diagnostic: vi.fn() }));
 import { call } from "../src/lib/bridge";

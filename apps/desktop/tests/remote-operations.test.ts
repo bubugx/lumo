@@ -94,6 +94,61 @@ test("remote transcript carries reference labels and distinguishes diagnostics f
   expect(JSON.stringify(question.mentionNames)).not.toContain("/private/");
 });
 
+test("opening a remote delegated conversation keeps the parent selected and its queue visible", async () => {
+  const { id: parent } = await request("lumo_open");
+  const { id: child } = await request("new_session", { agentId: "codex" });
+  patchSession(parent, (session) => ({
+    ...session,
+    queuedMessages: [
+      {
+        id: "waiting",
+        role: "user",
+        name: "你",
+        time: 1,
+        hostQueued: true,
+        queueRevision: 2,
+        blocks: [{ id: "text", type: "text", text: "待执行的补充要求" }],
+      },
+    ],
+  }));
+  patchSession(child, (session) => ({
+    ...session,
+    lumoDelegation: { parentSessionId: parent, sourceRunId: "manager-run", kind: "task" },
+  }));
+  await request("snapshot", { sessionId: parent });
+  const snapshot = await request("snapshot", { sideSessionId: child });
+  expect(snapshot.selectedSessionId).toBe(parent);
+  expect(snapshot.sessions.find((item: any) => item.id === parent)).toMatchObject({
+    messageView: "full",
+    queuedMessages: [{ id: "waiting", revision: 2 }],
+  });
+  expect(snapshot.sessions.find((item: any) => item.id === child)).toMatchObject({
+    messageView: "full",
+    lumoDelegation: { parentSessionId: parent },
+  });
+  await request("manage_queue", { sessionId: parent, action: "resume" });
+  await expect(
+    request("manage_queue", {
+      sessionId: parent,
+      action: "reorder",
+      order: [{ messageId: "waiting", revision: 1 }],
+    }),
+  ).rejects.toThrow("队列已变化");
+  await request("manage_queue", {
+    sessionId: parent,
+    action: "reorder",
+    order: [{ messageId: "waiting", revision: 2 }],
+  });
+  expect(mock.call).toHaveBeenCalledWith(
+    "host_queue_control",
+    expect.objectContaining({ sessionId: parent, action: "resume" }),
+  );
+  expect(mock.call).toHaveBeenCalledWith(
+    "host_queue_reorder",
+    expect.objectContaining({ sessionId: parent, order: [{ messageId: "waiting", revision: 2 }] }),
+  );
+});
+
 test("desktop message edits preserve native edit semantics and bind the original session", async () => {
   const { id } = await request("new_session", { agentId: "codex" });
   patchSession(id, (session) => ({

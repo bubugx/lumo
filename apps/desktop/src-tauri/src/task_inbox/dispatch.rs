@@ -5,7 +5,7 @@ use crate::{
 };
 use std::path::Path;
 
-fn load_snapshot(file: &Path, store: &HostStore) -> Result<Value, String> {
+pub(super) fn load_snapshot(file: &Path, store: &HostStore) -> Result<Value, String> {
     let mut snapshot = host_snapshot::load_compact(file, store)?;
     // The UI's library root is runtime state, omitted from workspace.json.
     snapshot["libraryRoot"] = json!(file.parent().ok_or("共享资源目录不可用")?);
@@ -194,22 +194,8 @@ pub(super) fn start_with_mode(
     }
     let mut logical = session.clone();
     logical["messages"] = json!([message]);
-    let configuration = Value::Object(
-        [
-            "agents",
-            "profiles",
-            "providerInstances",
-            "roles",
-            "workspaces",
-            "resources",
-            "libraryRoot",
-        ]
-        .into_iter()
-        .map(|k| (k.into(), snapshot[k].clone()))
-        .collect(),
-    );
     let mut prepared = host_preparation::prepare(SingleTurnPreparation {
-        configuration,
+        configuration: host_preparation::execution_configuration(&snapshot),
         session: logical,
         agent_id: draft.agent_id.clone(),
         profile_id: draft.profile_id.clone(),
@@ -459,22 +445,8 @@ fn continue_turn(
         .as_array_mut()
         .ok_or("关联会话消息无效")?
         .push(message.clone());
-    let configuration = Value::Object(
-        [
-            "agents",
-            "profiles",
-            "providerInstances",
-            "roles",
-            "workspaces",
-            "resources",
-            "libraryRoot",
-        ]
-        .into_iter()
-        .map(|k| (k.into(), snapshot[k].clone()))
-        .collect(),
-    );
     let mut prepared = host_preparation::prepare(SingleTurnPreparation {
-        configuration,
+        configuration: host_preparation::execution_configuration(&snapshot),
         session: logical,
         agent_id: draft.agent_id.clone(),
         profile_id: draft.profile_id.clone(),

@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./lumo-presence": "./lumo-presence.ts",
     ".": "./index.tsx",
     "./plugin-icon": "./plugin-icon.tsx",
     "./dom": "./dom.ts",

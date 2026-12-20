@@ -330,6 +330,11 @@ pub fn voice_overlay(app: AppHandle, view: Webview, visible: bool) -> Result<(),
     position_at_screen_top(&overlay)?;
     overlay.show().map_err(|e| e.to_string())?;
     overlay.set_focus().map_err(|e| e.to_string())?;
+    // Focusing the native window alone does not restore its WebView responder.
+    // Reused overlays must receive keyboard events without a click first.
+    AsRef::<Webview>::as_ref(&overlay)
+        .set_focus()
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 

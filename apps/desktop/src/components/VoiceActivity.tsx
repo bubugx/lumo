@@ -10,7 +10,11 @@ export function VoiceActivity({
   action: (action: string) => void;
 }) {
   return (
-    <section className="voice-activity" aria-label="Agent 输出" aria-busy={output.pending}>
+    <section
+      className="voice-activity"
+      aria-label={output.autoSubmit ? "Lumo 管家回执" : "Agent 输出"}
+      aria-busy={output.pending}
+    >
       <header>
         <strong role="status">
           <span
@@ -31,7 +35,7 @@ export function VoiceActivity({
         {output.text}
       </div>
       <Button type="button" className="voice-activity-open" onClick={() => action("open-session")}>
-        查看完整会话
+        {output.autoSubmit ? "打开 Lumo 管家" : "查看完整会话"}
         <ArrowUpRight size={13} />
       </Button>
     </section>

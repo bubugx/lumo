@@ -19,7 +19,10 @@ await build({
       enforce: "pre",
       transform(code, id) {
         if (id === resolve("apps/desktop/src/lib/bridge.ts"))
-          return code.replace("export const desktop = isTauri();", "export const desktop = false;");
+          return code.replace(
+            "export const desktop = isLumoDesktop();",
+            "export const desktop = false;",
+          );
       },
     },
   ],

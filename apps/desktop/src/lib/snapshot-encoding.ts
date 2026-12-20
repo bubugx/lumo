@@ -1,9 +1,12 @@
 import { snapshotParts, type SnapshotPart } from "./snapshot-parts";
 
 let sequence = 0;
+type EncodingPhases = { queueMs: number; copyMs: number; workerMs: number };
 type EncodingJob = {
   snapshot: unknown;
   gzip: boolean;
+  queuedAt: number;
+  report?: (phases: EncodingPhases) => void;
   resolve: (bytes: ArrayBuffer) => void;
   reject: (error: Error) => void;
 };
@@ -16,6 +19,8 @@ function pump() {
   if (!job) return;
   active = job;
   const id = ++sequence;
+  const queueMs = performance.now() - job.queuedAt;
+  let copyMs = 0;
   let worker: Worker | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let channel: MessageChannel | undefined;
@@ -40,15 +45,18 @@ function pump() {
     worker = new Worker(new URL("./snapshot.worker.ts", import.meta.url), { type: "module" });
     worker.onmessage = ({
       data,
-    }: MessageEvent<{ id: number; bytes?: ArrayBuffer; error?: string }>) => {
+    }: MessageEvent<{ id: number; bytes?: ArrayBuffer; error?: string; workerMs?: number }>) => {
       if (data.id !== id) return;
       finish(data.bytes ? { bytes: data.bytes } : { error: Error(data.error || "状态序列化失败") });
+      if (data.bytes) job.report?.({ queueMs, copyMs, workerMs: data.workerMs ?? 0 });
     };
     worker.onerror = () => finish({ error: Error("状态保存线程不可用") });
     worker.onmessageerror = () => finish({ error: Error("无法读取状态保存结果") });
     timeout = setTimeout(() => finish({ error: Error("状态保存超时，请重试") }), 120_000);
+    const discovery = performance.now();
     const parts = snapshotParts(job.snapshot);
     let next = parts.next();
+    copyMs += performance.now() - discovery;
     let first = true;
     const send = () => {
       if (active !== job) return;
@@ -65,6 +73,7 @@ function pump() {
         }
         if (first && next.done) worker!.postMessage({ id, snapshot: job.snapshot, gzip: job.gzip });
         else worker!.postMessage({ id, parts: batch, complete: next.done, gzip: job.gzip });
+        copyMs += performance.now() - started;
         first = false;
         if (!next.done) {
           channel ??= new MessageChannel();
@@ -84,9 +93,13 @@ function pump() {
 /** JSON encoding and UTF-8 conversion of large histories must not block typing.
  * Serialize worker jobs too: transcript archives and explicit saves can overlap.
  * Only the active job clones its history; transferred bytes avoid another IPC encode. */
-export function encodeSnapshot(snapshot: unknown, gzip = false): Promise<ArrayBuffer> {
+export function encodeSnapshot(
+  snapshot: unknown,
+  gzip = false,
+  report?: (phases: EncodingPhases) => void,
+): Promise<ArrayBuffer> {
   return new Promise((resolve, reject) => {
-    waiting.push({ snapshot, gzip, resolve, reject });
+    waiting.push({ snapshot, gzip, queuedAt: performance.now(), report, resolve, reject });
     pump();
   });
 }

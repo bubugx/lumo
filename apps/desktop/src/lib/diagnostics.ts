@@ -1,4 +1,5 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
+import { isLumoDesktop } from "./desktop-surface";
 import { monitorEventLoop } from "./event-loop-monitor";
 export type ClientLogs = {
   filename: string;
@@ -23,7 +24,7 @@ export function diagnostic(event: string, operation = "frontend", duration = 0) 
     operation: /^[a-z_]{1,64}$/.test(operation) ? operation : "native",
     duration: Math.min(4294967295, Math.max(0, Math.round(duration))),
   };
-  if (isTauri()) void invoke("client_log", { event: safe }).catch(() => {});
+  if (isLumoDesktop()) void invoke("client_log", { event: safe }).catch(() => {});
   else {
     recent.push({
       timestamp: Date.now(),
@@ -37,7 +38,7 @@ export function diagnostic(event: string, operation = "frontend", duration = 0) 
   }
 }
 export async function collectLogs(start: number, end: number): Promise<ClientLogs> {
-  if (isTauri()) return invoke("collect_client_logs", { start, end });
+  if (isLumoDesktop()) return invoke("collect_client_logs", { start, end });
   const rows = recent.filter((r) => r.timestamp >= start && r.timestamp <= end);
   const text = rows.map((r) => JSON.stringify(r) + "\n").join("");
   return {
@@ -52,9 +53,12 @@ export async function collectLogs(start: number, end: number): Promise<ClientLog
 }
 let stopEventLoopMonitor: (() => void) | undefined;
 export function initDiagnostics() {
-  const surface = new URLSearchParams(location.search).has("pet")
-    ? "frontend_pet"
-    : "frontend_main";
+  const params = new URLSearchParams(location.search);
+  const surface = params.has("voice")
+    ? "frontend_voice"
+    : params.has("pet")
+      ? "frontend_pet"
+      : "frontend_main";
   diagnostic("app_start", surface);
   if (surface === "frontend_main") {
     stopEventLoopMonitor?.();

@@ -27,7 +27,15 @@ import { DesignReferences } from "./DesignReferences";
 import { lazyView } from "./lazy-view";
 import { Button as UiButton } from "@lumo/ui";
 import { ArrowDown, X } from "lucide-react";
-import { memo, useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type SetStateAction,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 import { call, desktop, errorText, uid } from "../lib/bridge";
 import { builtinCommands, type AgentCommand } from "../lib/commands";
@@ -289,10 +297,49 @@ export const Conversation = memo(function Conversation({
     window.addEventListener("lumo:add-source", add);
     return () => window.removeEventListener("lumo:add-source", add);
   }, [embedded, hidden]);
-  const { scroll, content, atBottom, bottom } = useConversationScroll(session?.id);
-  const installed = s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed));
+  const { scroll, content, atBottom, bottom } = useConversationScroll(
+    session?.id,
+    session?.messages,
+    hidden,
+  );
+  const installed = useMemo(
+    () => s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed)),
+    [s.agents, s.detections],
+  );
   const agent = session?.agentId ? s.agents.find((a) => a.id === session.agentId) : installed[0];
+  const a2aSuggestions = embedded || session?.mode === "team" ? [] : a2aMentions(s.agents);
   const project = s.workspaces.find((w) => w.id === workspaceId);
+  const resourcePath = project?.path || session?.directory;
+  const resourceSuggestions = useMemo(
+    () => resourceMentions(s.resources, resourcePath, s.libraryRoot),
+    [s.resources, resourcePath, s.libraryRoot],
+  );
+  const memberSuggestions = useMemo(
+    () => callableRoles(s.roles, s.detections),
+    [s.roles, s.detections],
+  );
+  const searchDirectory = project && desktop ? session?.directory || project.path : undefined;
+  const mentionSources = useMemo(
+    () => [
+      ...composerReferenceSources(s.plugins),
+      ...(searchDirectory
+        ? [
+            {
+              id: "workspace-files",
+              label: "项目文件与目录",
+              search: (query: string, offset: number, limit: number) =>
+                call<MentionCandidate[]>("search_project_files", {
+                  cwd: searchDirectory,
+                  query,
+                  offset,
+                  limit,
+                }),
+            },
+          ]
+        : []),
+    ],
+    [s.plugins, searchDirectory],
+  );
   useEffect(() => {
     let disposed = false;
     const base = builtinCommands(agent?.protocol);
@@ -647,9 +694,11 @@ export const Conversation = memo(function Conversation({
             )
           ) : (
             <div className="welcome">
-              <div className="welcome-mascot">
-                <Companion interactive />
-              </div>
+              {session?.kind !== "lumo" && (
+                <div className="welcome-mascot">
+                  <Companion interactive />
+                </div>
+              )}
               <h1>
                 {session?.kind === "lumo"
                   ? "交给 Lumo 来安排"
@@ -882,9 +931,11 @@ export const Conversation = memo(function Conversation({
                   }}
                   resources={[
                     lumoMention,
-                    ...(session?.mode !== "team" && session?.kind !== "lumo" && !embedded
-                      ? a2aMentions(s.agents)
-                      : []),
+                    ...a2aSuggestions.map((item) =>
+                      session?.kind === "lumo"
+                        ? { ...item, description: "由 Lumo 管家派发" }
+                        : item,
+                    ),
                     ...(desktop && session && workflowAssistantEnabled(s)
                       ? [
                           {
@@ -920,30 +971,9 @@ export const Conversation = memo(function Conversation({
                           (t.state?.snapshot.workspaces.find((w) => w.id === t.workspaceId)?.name ||
                             "请先配置执行项目"),
                       })),
-                    ...resourceMentions(
-                      s.resources,
-                      project?.path || session?.directory,
-                      s.libraryRoot,
-                    ),
+                    ...resourceSuggestions,
                   ]}
-                  mentionSources={[
-                    ...composerReferenceSources(s.plugins),
-                    ...(project && desktop
-                      ? [
-                          {
-                            id: "workspace-files",
-                            label: "项目文件与目录",
-                            search: (query: string, offset: number, limit: number) =>
-                              call<MentionCandidate[]>("search_project_files", {
-                                cwd: session?.directory || project.path,
-                                query,
-                                offset,
-                                limit,
-                              }),
-                          },
-                        ]
-                      : []),
-                  ]}
+                  mentionSources={mentionSources}
                   onAdd={(kind) => (kind === "file" ? void pickFiles() : setContextKind(kind))}
                   commands={[
                     ...commands,
@@ -951,7 +981,7 @@ export const Conversation = memo(function Conversation({
                       (c) => !commands.some((x) => x.name === c.name),
                     ),
                   ]}
-                  members={callableRoles(s.roles, s.detections)}
+                  members={memberSuggestions}
                   onSubmit={submit}
                   onFiles={addAttachments}
                   placeholder={

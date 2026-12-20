@@ -31,19 +31,22 @@ export function registerFeedback(app, { db, user, mutation, audit }) {
     mime: { enum: ["image/png", "image/jpeg", "image/webp"] },
     data: string(2800000),
   });
-  const schema = object({
-    id: { type: "string", format: "uuid" },
-    description: { type: "string", minLength: 5, maxLength: 10000 },
-    version: { type: "string", pattern: "^[0-9A-Za-z.+_-]{1,40}$" },
-    platform: { enum: ["macos", "windows", "linux", "web"] },
-    logs: object({
-      text: string(512 * 1024),
-      start: { type: "integer", minimum: 0 },
-      end: { type: "integer", minimum: 0 },
-      truncated: { type: "boolean" },
-    }),
-    images: { type: "array", maxItems: 5, items: image },
-  });
+  const schema = object(
+    {
+      id: { type: "string", format: "uuid" },
+      description: { type: "string" },
+      version: { type: "string", pattern: "^[0-9A-Za-z.+_-]{1,40}$" },
+      platform: { enum: ["macos", "windows", "linux", "web"] },
+      logs: object({
+        text: string(512 * 1024),
+        start: { type: "integer", minimum: 0 },
+        end: { type: "integer", minimum: 0 },
+        truncated: { type: "boolean" },
+      }),
+      images: { type: "array", maxItems: 5, items: image },
+    },
+    ["id", "version", "platform", "logs", "images"],
+  );
   app.post(
     "/v1/feedback",
     {
@@ -54,7 +57,7 @@ export function registerFeedback(app, { db, user, mutation, audit }) {
     async (request, reply) => {
       if (request.headers["x-lumo-client"] !== "desktop") throw fail("缺少客户端标识", 403);
       const b = request.body;
-      if (b.description.trim().length < 5) throw fail("请至少填写 5 个字的问题描述");
+      const description = b.description ?? "";
       if (
         b.logs.start > b.logs.end ||
         b.logs.end > Date.now() + 60000 ||
@@ -83,13 +86,17 @@ export function registerFeedback(app, { db, user, mutation, audit }) {
         };
       });
       const bytes =
-        Buffer.byteLength(b.description + b.logs.text) +
+        Buffer.byteLength(description) +
+        Buffer.byteLength(b.logs.text) +
         images.reduce((n, i) => n + i.data.length, 0);
-      if (bytes > 5 * MiB) throw fail("反馈附件合计不能超过 5 MiB");
+      if (bytes > 5 * MiB) throw fail("反馈内容合计不能超过 5 MiB");
       const existing = db.prepare("SELECT id FROM feedback WHERE id=?").get(b.id);
       if (existing) return reply.code(202).send({ id: b.id }); // Safe retry; never return stored issue content.
+      // Even a feedback record with no content takes space for its UUID.
       if (
-        db.prepare("SELECT COALESCE(SUM(bytes),0) AS total FROM feedback").get().total + bytes >
+        db.prepare("SELECT COALESCE(SUM(bytes+length(id)),0) AS total FROM feedback").get().total +
+          bytes +
+          Buffer.byteLength(b.id) >
         512 * MiB
       )
         throw fail("反馈存储暂满，请稍后重试", 503);
@@ -100,7 +107,7 @@ export function registerFeedback(app, { db, user, mutation, audit }) {
           "INSERT INTO feedback(id,description,version,platform,created,updated,logs,log_start,log_end,log_truncated,bytes) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         ).run(
           b.id,
-          b.description.trim(),
+          description.trim(),
           b.version,
           b.platform,
           now,

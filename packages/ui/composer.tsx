@@ -6,7 +6,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { ArrowUp, FileText, Loader2, Square, X } from "lucide-react";
+import { ArrowUp, CircleAlert, Clock3, FileText, Loader2, Square, X } from "lucide-react";
 import { Button } from "./index";
 import { Modal } from "./dialog";
 import { readComposerFile, validateComposerFiles, type ComposerFile } from "./composer-files";
@@ -91,12 +91,14 @@ export function ComposerAttachmentList<T extends Attachment>({
   attachments,
   importing = false,
   onRemove,
+  removeDisabled = false,
   renderImage,
   uploadProgress,
 }: {
   attachments: T[];
   importing?: boolean;
   onRemove?: (id: string) => void;
+  removeDisabled?: boolean;
   renderImage?: (attachment: T) => ReactNode;
   uploadProgress?: Record<string, ComposerUploadProgress>;
 }) {
@@ -107,25 +109,14 @@ export function ComposerAttachmentList<T extends Attachment>({
       {attachments.map((attachment) => {
         const progress = uploadProgress?.[attachment.id];
         const percent =
-          progress?.state === "uploaded"
+          progress?.state === "saving"
             ? 100
-            : Math.min(
-                100,
-                Math.round(((progress?.received || 0) / Math.max(1, progress?.total || 0)) * 100),
-              );
-        const status =
-          progress &&
-          {
-            queued: "等待上传",
-            uploading: `${percent}%`,
-            saving: "正在保存",
-            uploaded: "上传完成",
-            failed: "上传失败",
-          }[progress.state];
+            : Math.round(((progress?.received || 0) / Math.max(1, progress?.total || 0)) * 100);
+        const UploadIcon = progress?.state === "queued" ? Clock3 : Loader2;
         return (
           <div
             key={attachment.id}
-            className={`attachment-card ${attachment.preview ? "attachment-image" : ""}${progress ? " has-upload-progress" : ""}`}
+            className={`attachment-card ${attachment.preview ? "attachment-image" : ""}`}
             title={attachment.name}
             data-upload-state={progress?.state}
           >
@@ -157,17 +148,41 @@ export function ComposerAttachmentList<T extends Attachment>({
                 className="icon-button"
                 aria-label={`移除附件 ${attachment.name}`}
                 title={`移除附件 ${attachment.name}`}
+                disabled={removeDisabled}
+                data-remove-hidden={removeDisabled || undefined}
                 onClick={() => onRemove(attachment.id)}
               >
                 <X size={12} aria-hidden="true" />
               </Button>
             )}
-            {progress && (
-              <div className="attachment-upload-progress" aria-live="polite">
-                <span>{status}</span>
-                <progress aria-label={`${attachment.name} 上传进度`} max={100} value={percent} />
+            {progress?.state === "failed" ? (
+              <div className="attachment-upload-overlay" role="status">
+                <CircleAlert size={14} aria-hidden="true" />
+                <span>上传失败</span>
               </div>
-            )}
+            ) : progress && progress.state !== "uploaded" ? (
+              <div className="attachment-upload-overlay">
+                <UploadIcon
+                  size={14}
+                  className={progress.state === "queued" ? undefined : "spin"}
+                  aria-hidden="true"
+                />
+                <span aria-hidden="true">{percent}%</span>
+                <progress
+                  className="attachment-upload-meter"
+                  aria-label={`${attachment.name} 上传进度`}
+                  aria-valuetext={
+                    progress.state === "queued"
+                      ? "等待上传"
+                      : progress.state === "saving"
+                        ? "正在保存"
+                        : undefined
+                  }
+                  max={100}
+                  value={percent}
+                />
+              </div>
+            ) : null}
           </div>
         );
       })}

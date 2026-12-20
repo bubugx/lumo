@@ -171,6 +171,41 @@ test("feedback workflow: anonymous submit, privileged inspection, update, retry,
     await app.close();
   }
 });
+test("feedback accepts optional descriptions and stores short and long descriptions", async () => {
+  const app = await createApp({ database: ":memory:", admin });
+  try {
+    const cookie = await login(app);
+    const long = "排查步骤".repeat(2501);
+    const examples = [undefined, "", "  \n  ", "卡顿", long];
+    const submitted = new Map();
+    for (const description of examples) {
+      const payload = body();
+      if (description === undefined) {
+        delete payload.description;
+        payload.logs.text = "";
+        payload.images = [];
+      } else payload.description = description;
+      const response = await submit(app, payload);
+      assert.equal(response.statusCode, 202, response.body);
+      assert.equal(response.json().id, payload.id);
+      const expected = description?.trim() ?? "";
+      submitted.set(payload.id, expected);
+      const detail = await app.inject({
+        url: `/v1/admin/feedback/${payload.id}`,
+        headers: auth(cookie),
+      });
+      assert.equal(detail.statusCode, 200, detail.body);
+      assert.equal(detail.json().issue.description, expected);
+    }
+    const list = await app.inject({ url: "/v1/admin/feedback", headers: auth(cookie) });
+    assert.equal(list.statusCode, 200, list.body);
+    assert.equal(list.json().total, examples.length);
+    for (const issue of list.json().issues)
+      assert.equal(issue.summary, submitted.get(issue.id)?.slice(0, 120));
+  } finally {
+    await app.close();
+  }
+});
 test("feedback rejects unknown data, invalid ranges, disguised images, oversize requests and abuse", async () => {
   const app = await createApp({ database: ":memory:" });
   try {
@@ -190,7 +225,7 @@ test("feedback rejects unknown data, invalid ranges, disguised images, oversize 
         ],
       }),
       (b) => ({ ...b, images: Array.from({ length: 6 }, () => b.images[0]) }),
-      (b) => ({ ...b, description: "     " }),
+      (b) => ({ ...b, description: "a".repeat(5 * 1024 * 1024 + 1) }),
       (b) => ({
         ...b,
         images: [

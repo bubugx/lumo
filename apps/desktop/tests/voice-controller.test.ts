@@ -31,7 +31,72 @@ function setup(base = "", patch: Partial<VoiceAdapter> = {}) {
     },
   };
 }
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.clearAllTimers();
+  vi.useRealTimers();
+});
+
+describe("automatic shortcut submission", () => {
+  it("waits through a short pause and submits both sentences once after the final result", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const { c, adapter, draft } = setup("另一会话的草稿");
+    await c.start(target, true, true);
+    const id = c.state.id;
+    c.receive({ id, kind: "ready" });
+    c.receive({ id, kind: "partial", text: "先运行测试。" });
+    await vi.advanceTimersByTimeAsync(1600);
+    c.receive({ id, kind: "level", level: 0.3 });
+    await vi.advanceTimersByTimeAsync(600);
+    c.receive({ id, kind: "partial", text: "先运行测试。再整理结果。" });
+    await vi.advanceTimersByTimeAsync(1900);
+    expect(c.state.phase).toBe("listening");
+    expect(c.state.text).toBe("先运行测试。再整理结果。");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(adapter.stop).toHaveBeenCalledExactlyOnceWith(id, false);
+    expect(adapter.send).not.toHaveBeenCalled();
+    const final = {
+      id,
+      kind: "final",
+      confirmed: true,
+      text: "先运行测试。再整理测试结果。",
+    };
+    c.receive(final);
+    c.receive(final);
+    expect(adapter.send).toHaveBeenCalledExactlyOnceWith(target, final.text);
+    expect(adapter.write).not.toHaveBeenCalled();
+    expect(draft()).toBe("另一会话的草稿");
+  });
+
+  it("does not send on silence, cancellation or a stale result", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const { c, adapter } = setup();
+    await c.start(target, true, true);
+    const id = c.state.id;
+    c.receive({ id, kind: "ready" });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(adapter.stop).not.toHaveBeenCalled();
+    c.receive({ id, kind: "partial", text: "准备取消的请求" });
+    await c.cancel();
+    await vi.advanceTimersByTimeAsync(2500);
+    c.receive({ id, kind: "final", confirmed: true, text: "准备取消的请求" });
+    expect(adapter.stop).toHaveBeenCalledExactlyOnceWith(id, true);
+    expect(adapter.send).not.toHaveBeenCalled();
+  });
+
+  it("retains incomplete recognition for a manual retry to the same target", async () => {
+    vi.useFakeTimers();
+    const { c, adapter } = setup();
+    await c.start(target, true, true);
+    const id = c.state.id;
+    c.receive({ id, kind: "partial", text: "已有转写" });
+    c.receive({ id, kind: "final", confirmed: false, text: "" });
+    expect(c.state).toMatchObject({ phase: "error", text: "已有转写", autoSubmit: true });
+    expect(adapter.send).not.toHaveBeenCalled();
+    c.edit("修正后的转写");
+    await c.requestSend();
+    expect(adapter.send).toHaveBeenCalledExactlyOnceWith(target, "修正后的转写");
+  });
+});
 describe("direct dictation", () => {
   it("streams revisions directly into the existing draft without duplication or an extra confirmation", async () => {
     const { c, draft, adapter } = setup("原草稿");

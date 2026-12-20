@@ -1,5 +1,6 @@
 import type { Status } from "./types";
-export type CompanionState = Status | "running";
+import type { LumoMotionState } from "@lumo/protocol/lumo";
+export type CompanionState = Status | LumoMotionState;
 export function companionPose(state: CompanionState, t: number, reduced = false) {
   const wave = reduced ? 0 : Math.sin(t * 1.6);
   const pose = {
@@ -75,6 +76,41 @@ export function companionPose(state: CompanionState, t: number, reduced = false)
       eyeScale: 0.82,
       hat: -stride * 0.045,
     });
+  } else if (state === "queued") {
+    Object.assign(pose, {
+      y: wave * 0.012,
+      ry: 0.035,
+      rz: -0.025,
+      left: -0.08,
+      right: -0.13,
+      eyeY: 0.015,
+      eyeScale: 0.9,
+      hat: 0.015,
+    });
+  } else if (state === "paused" || state === "cancelled" || state === "stopping") {
+    Object.assign(pose, {
+      y: 0,
+      rx: 0.025,
+      left: -0.08,
+      right: -0.2,
+      eyeScale: 0.72,
+      eyeY: -0.008,
+      hat: 0.012,
+    });
+  } else if (state === "error") {
+    Object.assign(pose, {
+      y: 0,
+      rx: -0.015,
+      rz: -0.045,
+      left: -0.22,
+      right: -0.23,
+      eyeScale: 0.85,
+      eyeTilt: 0.12,
+      eyeY: -0.016,
+      hat: 0.04,
+    });
+  } else if (state === "completed") {
+    Object.assign(pose, { y: wave * 0.04, left: -0.36, right: 0.16, eyeScale: 0.83, eyeY: 0.025 });
   }
   return pose;
 }

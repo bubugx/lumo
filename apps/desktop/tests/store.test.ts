@@ -1,6 +1,6 @@
 import { closeProjectEditor } from "../src/lib/project-editor";
 import { ROLE_CATALOG_VERSION } from "../src/lib/role-catalog";
-import { openLumo } from "../src/lib/lumo";
+import { openLumo, sendLumoMessage } from "../src/lib/lumo";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Session } from "../src/lib/types";
 const mock = vi.hoisted(() => ({
@@ -120,6 +120,121 @@ describe("Agent execution lifecycle", () => {
     const fork = useHub.getState().forkSession(first.id);
     expect(fork?.kind).toBeUndefined();
     expect(useHub.getState().sessions.filter((item) => item.kind === "lumo")).toHaveLength(1);
+  });
+  it("submits by message ID to the canonical Lumo conversation and returns on acceptance", async () => {
+    const send = vi.fn<typeof seed.send>(async (_text, _files, options) => {
+      options?.onAccepted?.();
+      await new Promise<void>(() => {});
+    });
+    useHub.setState({ send });
+
+    const first = await sendLumoMessage("核对进度", "speech-first");
+    expect(first.messageId).toBe("speech-first");
+    expect(send).toHaveBeenCalledWith(
+      "核对进度",
+      [],
+      expect.objectContaining({
+        sessionId: first.sessionId,
+        clientMessageId: "speech-first",
+        mentionIds: ["lumo:guide"],
+      }),
+    );
+    expect(useHub.getState()).toMatchObject({ activeSession: "task", activeWorkspace: "work" });
+    expect(useHub.getState().sessions.find((item) => item.id === first.sessionId)).toMatchObject({
+      kind: "lumo",
+      workspaceId: "",
+      mode: "single",
+    });
+
+    useHub.getState().archiveSession(first.sessionId);
+    await expect(sendLumoMessage("继续追问", "speech-second")).resolves.toEqual({
+      sessionId: first.sessionId,
+      messageId: "speech-second",
+    });
+    expect(useHub.getState().sessions.filter((item) => item.kind === "lumo")).toHaveLength(1);
+    expect(
+      useHub.getState().sessions.find((item) => item.id === first.sessionId)?.archivedAt,
+    ).toBeUndefined();
+
+    useHub.setState((state) => ({
+      sessions: state.sessions.map((item) =>
+        item.id === first.sessionId
+          ? {
+              ...item,
+              queuedMessages: [
+                {
+                  id: "speech-second",
+                  role: "user",
+                  name: "你",
+                  time: 0,
+                  blocks: [],
+                  hostQueued: true,
+                },
+              ],
+            }
+          : item,
+      ),
+    }));
+    await expect(sendLumoMessage("继续追问", "speech-second")).resolves.toMatchObject({
+      messageId: "speech-second",
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+  it("surfaces a voice send failure before acceptance and avoids creating a session for silence", async () => {
+    const send = vi.fn<typeof seed.send>().mockRejectedValue(new Error("queue unavailable"));
+    useHub.setState({ send });
+    await expect(sendLumoMessage(" ", "empty")).rejects.toThrow("请输入");
+    expect(useHub.getState().sessions).toHaveLength(1);
+    expect(send).not.toHaveBeenCalled();
+
+    await expect(sendLumoMessage("核对进度", "speech-failed")).rejects.toThrow("queue unavailable");
+    send.mockResolvedValue(undefined);
+    await expect(sendLumoMessage("核对进度", "speech-failed")).rejects.toThrow("未接收");
+  });
+  it("lets Lumo handle a spoken team request without converting its conversation", async () => {
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "session_directory") return "/fixture/lumo";
+      if (command === "run_agent") complete(args.request);
+    });
+    const { sessionId, messageId } = await sendLumoMessage("@team 检查项目", "speech-team");
+    await vi.waitFor(() => {
+      const concierge = useHub.getState().sessions.find((item) => item.id === sessionId);
+      expect(concierge).toMatchObject({ kind: "lumo", mode: "single", status: "completed" });
+      expect(concierge?.messages.find((item) => item.id === messageId)?.mentionIds).toContain(
+        "lumo:guide",
+      );
+    });
+  });
+  it("keeps an A2A mention on the user turn while launching the local Lumo executor", async () => {
+    useHub.setState({
+      sessions: [{ ...session(), kind: "lumo" }],
+      agents: [
+        ...seed.agents,
+        {
+          id: "merlin-a2a",
+          name: "Merlin",
+          protocol: "a2a",
+          command: "",
+          args: [],
+          env: {},
+          description: "",
+          color: "#777",
+          a2a: {
+            url: "https://example.com/a2a",
+            version: "1.0",
+            binding: "JSONRPC",
+            streaming: false,
+          },
+        },
+      ],
+    });
+
+    await useHub.getState().send("@Merlin 检查状态", [], { mentionIds: ["a2a:merlin-a2a"] });
+
+    const runs = mock.call.mock.calls.filter(([command]) => command === "run_agent");
+    expect(runs).toHaveLength(1);
+    expect(runs[0][1].request.agent.id).toBe("codex");
+    expect(useHub.getState().sessions[0].messages[0].mentionIds).toEqual(["a2a:merlin-a2a"]);
   });
   it.each([{ detections: [] }, { detections: [{ id: "codex", installed: false }] }])(
     "lets the native launcher resolve a configured CLI when detection is empty or stale ($detections)",
@@ -1370,8 +1485,8 @@ describe("Agent execution lifecycle", () => {
           count: 2,
           status: "approval",
           tasks: [
-            expect.objectContaining({ id: "thinking", status: "thinking" }),
             expect.objectContaining({ id: "approval", status: "approval" }),
+            expect.objectContaining({ id: "thinking", status: "thinking" }),
           ],
         }),
       ),
@@ -2742,6 +2857,9 @@ it("removes selected messages and invalidates the old native context", () => {
     blocks: [{ id: id + "-text", type: "text" as const, text: id }],
   }));
   useHub.setState({ sessions: [{ ...session(), nativeIds: { key: "old" }, messages }] });
+  const before = useHub.getState().sessions;
+  useHub.getState().removeMessages("task", ["already-removed"]);
+  expect(useHub.getState().sessions).toBe(before);
   useHub.getState().removeMessages("task", ["remove"]);
   expect(useHub.getState().sessions[0].messages.map((m) => m.id)).toEqual(["keep", "keep-too"]);
   expect(useHub.getState().sessions[0].nativeIds).toEqual({});

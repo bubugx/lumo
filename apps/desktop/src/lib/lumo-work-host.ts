@@ -1,14 +1,23 @@
 import { create } from "zustand";
 import { call, desktop } from "./bridge";
-import type { LumoWork } from "./lumo-work";
+import type { LumoWork } from "@lumo/protocol/lumo";
+import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
+import type { Session } from "./types";
 
 export const useLumoReceipts = create<{ byParent: Record<string, LumoWork[]> }>(() => ({
   byParent: {},
 }));
 
-// One watcher in the active conversation; message cards only subscribe to its cache.
+const watchers = new Map<string, { references: number; dispose: () => void }>();
+
+// The sidebar and active conversation share one poller, including while navigating away.
 export function watchLumoWork(parentId: string) {
   if (!desktop || !parentId) return;
+  const existing = watchers.get(parentId);
+  if (existing) {
+    existing.references++;
+    return releaseWatcher(parentId, existing);
+  }
   let disposed = false,
     busy = false;
   const refresh = async () => {
@@ -37,8 +46,88 @@ export function watchLumoWork(parentId: string) {
   };
   void refresh();
   const timer = setInterval(() => void refresh(), 2000);
-  return () => {
-    disposed = true;
-    clearInterval(timer);
+  const watcher = {
+    references: 1,
+    dispose: () => {
+      disposed = true;
+      clearInterval(timer);
+    },
   };
+  watchers.set(parentId, watcher);
+  return releaseWatcher(parentId, watcher);
+}
+
+function releaseWatcher(parentId: string, watcher: { references: number; dispose: () => void }) {
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--watcher.references > 0) return;
+    watcher.dispose();
+    watchers.delete(parentId);
+  };
+}
+
+export function lumoWork(
+  parentId: string,
+  sessions: Session[],
+  tasks: TaskInboxItem[],
+  receipts: LumoWork[] = [],
+): LumoWork[] {
+  const children = sessions.filter((s) => s.lumoDelegation?.parentSessionId === parentId);
+  const result: LumoWork[] = tasks
+    .filter((t) => t.source.id === `lumo:${parentId}` && t.state !== "dismissed")
+    .map((t) => {
+      const child = sessions.find((s) => s.id === t.sessionId);
+      let evidence: { runId?: string; reason?: string } = {};
+      try {
+        evidence = JSON.parse(t.source.evidence || "{}");
+      } catch {
+        /* Older tasks have a plain-text source. */
+      }
+      return {
+        id: t.id,
+        kind: "task",
+        title: t.title,
+        sessionId: t.sessionId,
+        taskId: t.id,
+        sourceRunId: child?.lumoDelegation?.sourceRunId || evidence?.runId,
+        status: t.executionWaiting
+          ? "approval"
+          : t.executionStatus || (t.state === "pending" ? "queued" : "idle"),
+        agentId: child?.agentId || t.agentId,
+        roleId: child?.lumoDelegation?.roleId || t.management?.role?.id,
+        reason: child?.lumoDelegation?.reason || evidence?.reason,
+      };
+    });
+  for (const child of children) {
+    if (result.some((item) => item.sessionId === child.id)) continue;
+    result.push({
+      id: child.inboxId || child.id,
+      kind: child.lumoDelegation!.kind,
+      title: child.name,
+      sessionId: child.id,
+      taskId: child.inboxId,
+      sourceRunId: child.lumoDelegation?.sourceRunId,
+      status: ["approval", "thinking"].includes(child.status)
+        ? child.status
+        : !!child.queuedMessages?.length || child.messages.some((m) => m.queuePending)
+          ? child.queuePaused
+            ? "paused"
+            : "queued"
+          : child.status,
+      agentId: child.agentId,
+      roleId: child.lumoDelegation?.roleId,
+      reason: child.lumoDelegation?.reason,
+    });
+  }
+  for (const receipt of receipts) {
+    const index = result.findIndex(
+      (item) =>
+        item.id === receipt.id || (receipt.sessionId && item.sessionId === receipt.sessionId),
+    );
+    if (index < 0) result.push(receipt);
+    else result[index] = { ...result[index], ...receipt };
+  }
+  return result;
 }

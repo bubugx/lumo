@@ -274,6 +274,33 @@ fn permanent_delete_preserves_revision_and_prevents_source_replay() {
 }
 
 #[test]
+fn unlinked_deletion_commits_once_without_running_the_session_stop_path() {
+    let (_dir, store) = store();
+    let item = submit(&store, proposal("unlinked-delete"), source()).unwrap();
+    let mut request = action(&item, "unlinked-remove-command", "delete");
+    request.revision += 1;
+    assert!(board::delete_unlinked(&store, &request).is_err());
+    request.revision = item.revision;
+    let deleted = board::delete_unlinked(&store, &request).unwrap().unwrap();
+    assert_eq!(deleted.id, item.id);
+    assert!(store.get(&request.command_id).unwrap().is_none());
+    let retry = board::delete_unlinked(&store, &request).unwrap().unwrap();
+    assert_eq!(retry.id, item.id);
+    assert!(retry.draft.instruction.is_empty());
+    assert!(submit(&store, proposal("unlinked-delete"), source()).is_err());
+
+    let linked = submit(&store, proposal("linked-delete"), source()).unwrap();
+    let db = store.connection().unwrap();
+    db.execute(
+        "UPDATE task_inbox SET document = json_set(document, '$.sessionId', 'linked') WHERE id=?1",
+        [&linked.id],
+    ).unwrap();
+    assert!(board::delete_unlinked(&store, &action(&linked, "linked-command", "delete"))
+        .unwrap().is_none());
+    assert!(get_on(&db, &linked.id).is_ok());
+}
+
+#[test]
 fn listing_keeps_one_snapshot_while_tasks_are_permanently_deleted() {
     let (_dir, store) = store();
     let tasks = (0..48).map(|i| submit(&store, proposal(&format!("concurrent-delete-{i}")), source()).unwrap()).collect::<Vec<_>>();

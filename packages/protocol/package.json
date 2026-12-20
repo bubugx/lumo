@@ -10,6 +10,7 @@
     "base64-js": "^1.5.1"
   },
   "exports": {
+    "./lumo": "./lumo.ts",
     "./reasoning-effort": "./reasoning-effort.ts",
     "./task-inbox": "./task-inbox.ts",
     "./task-center": "./task-center.ts",

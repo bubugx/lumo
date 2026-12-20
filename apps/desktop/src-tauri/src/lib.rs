@@ -34,6 +34,8 @@ mod editor_extensions;
 mod figma;
 mod figma_cache;
 mod file_preview;
+mod clipboard;
+mod clipboard_staging;
 mod host_authority;
 mod host_events;
 mod host_execution;
@@ -895,7 +897,13 @@ async fn run_agent(
         let events = task_inbox::relocation::reconcile(&hub.host, &hub.file, &session)?;
         let resumed = request.resume_id.is_some();
         task_inbox::automation::guard_request(&hub.host, &mut request)?;
-        task_inbox::admission::reserve(&hub.host, &request)?;
+        task_inbox::concierge::runtime::guard(&hub.host.connection()?, &request)?;
+        if std::iter::once(&request.cwd)
+            .chain(&request.additional_directories)
+            .any(|path| !std::path::Path::new(path).is_dir())
+        {
+            return Err("执行目录不可用，请核对项目后重试".into());
+        }
         if resumed && request.resume_id.is_none() {
             host_preparation::preserve_relocated_context(&hub.file, &hub.host, &mut request)?;
         }
@@ -3077,6 +3085,10 @@ pub fn run() {
             open_preview_in_system,
             open_conversation_image_in_system,
             export_image_copy,
+            clipboard::copy_image_to_clipboard,
+            clipboard::copy_local_file_to_clipboard,
+            clipboard_staging::copy_remote_file_to_clipboard,
+            clipboard::copy_chat_attachment_to_clipboard,
             close_html_preview,
             read_chat_attachment,
             read_tool_image,

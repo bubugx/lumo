@@ -734,6 +734,7 @@ export function ArtifactPreview({
           components={{
             img: ({ src, alt }) => (
               <MarkdownImage
+                cwd={cwd}
                 src={
                   src && artifactPath(src) && !/^(?:file:|[a-z]:[\\/]|\/)/i.test(src)
                     ? path.split("/").slice(0, -1).concat(src).join("/")

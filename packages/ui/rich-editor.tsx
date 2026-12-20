@@ -5,6 +5,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -24,7 +25,7 @@ import {
   UserRound,
   Workflow,
 } from "lucide-react";
-import { EditorContent, useEditor } from "@tiptap/react";
+import { EditorContent, useEditor, type UseEditorOptions } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Markdown } from "@tiptap/markdown";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -429,10 +430,10 @@ export const RichEditor = forwardRef<
     }, [selected]);
     useEffect(() => () => clearTimeout(searchTimer.current), []);
     const editorRef = useRef<ReturnType<typeof useEditor>>(null);
-    const editor = useEditor({
+    // Keep ProseMirror options stable when React receives each edited draft.
+    // Event handlers use refs for current props.
+    const [initialOptions] = useState<UseEditorOptions>(() => ({
       shouldRerenderOnTransaction: false,
-      editable: !disabled,
-      autofocus: autoFocus ? "end" : false,
       enableInputRules: false,
       extensions: [
         StarterKit.configure({
@@ -611,12 +612,6 @@ export const RichEditor = forwardRef<
             return false;
           },
         },
-        attributes: {
-          role: "textbox",
-          "aria-label": label,
-          "aria-multiline": "true",
-          spellcheck: "false",
-        },
         handleKeyDown: (view, event) => {
           if (suggestionRef.current) return false;
           if (event.key === "Escape" && !event.isComposing) {
@@ -665,6 +660,24 @@ export const RichEditor = forwardRef<
           return true;
         },
       },
+    }));
+    const editorProps = useMemo(
+      () => ({
+        ...initialOptions.editorProps,
+        attributes: {
+          role: "textbox",
+          "aria-label": label,
+          "aria-multiline": "true",
+          spellcheck: "false",
+        },
+      }),
+      [initialOptions, label],
+    );
+    const editor = useEditor({
+      ...initialOptions,
+      editable: !disabled,
+      autofocus: autoFocus ? "end" : false,
+      editorProps,
     });
     editorRef.current = editor;
     useEffect(() => {

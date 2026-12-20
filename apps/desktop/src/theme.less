@@ -21,6 +21,7 @@
   --on-strong: #ffffff;
   --selection: #ebebeb;
   --selection-text: #242424;
+  --selection-border: color-mix(in srgb, var(--accent) 18%, var(--border));
   --accent: #555555;
   --accent-soft: #f1f1f1;
   --on-accent: #ffffff;
@@ -263,7 +264,8 @@ a {
   border-color: var(--input-border);
 }
 .theme-option.selected {
-  border-color: var(--accent);
+  border-color: var(--selection-border);
+  background: var(--hover);
 }
 .theme-option-label {
   display: flex;
@@ -369,8 +371,8 @@ a {
   padding: 0;
 }
 .accent-swatch[aria-pressed="true"] {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
+  outline: 1px solid var(--selection-border);
+  outline-offset: 2px;
 }
 .custom-color {
   position: relative;

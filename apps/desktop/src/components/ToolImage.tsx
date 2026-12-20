@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import { ImagePreviewDialog, type ImagePreviewItem } from "./ImagePreviewDialog";
+import { ImageCopyMenu } from "./ImageCopyMenu";
 import { openConversationImageInSystem } from "../lib/file-preview";
 import { toolImagePath } from "@lumo/protocol/activity";
 export { toolImagePath };
@@ -130,34 +131,36 @@ function ToolImagePreview({
     }
   }
   return (
-    <figure className="tool-image">
-      {error ? (
-        <ErrorState error={error} title="无法读取图片" />
-      ) : url ? (
-        <ImagePreviewDialog
-          imageId={path}
-          name={name}
-          sessionId={sessionId}
-          gallery={gallery}
-          onOpenChange={setExpanded}
-          openInSystem={
-            desktop && !source
-              ? () => openConversationImageInSystem(sessionId, { kind: "tool", path })
-              : undefined
-          }
-          trigger={
-            <UiButton className="tool-image-thumbnail" aria-label={`查看大图：${name}`}>
-              <img src={url} alt={name} />
-            </UiButton>
-          }
-        >
-          <img src={url} alt={name} />
-        </ImagePreviewDialog>
-      ) : (
-        <span className="spin" role="status" aria-label="正在加载图片">
-          ◌
-        </span>
-      )}
-    </figure>
+    <ImageCopyMenu disabled={!url || !!error}>
+      <figure className="tool-image">
+        {error ? (
+          <ErrorState error={error} title="无法读取图片" />
+        ) : url ? (
+          <ImagePreviewDialog
+            imageId={path}
+            name={name}
+            sessionId={sessionId}
+            gallery={gallery}
+            onOpenChange={setExpanded}
+            openInSystem={
+              desktop && !source
+                ? () => openConversationImageInSystem(sessionId, { kind: "tool", path })
+                : undefined
+            }
+            trigger={
+              <UiButton className="tool-image-thumbnail" aria-label={`查看大图：${name}`}>
+                <img src={url} alt={name} />
+              </UiButton>
+            }
+          >
+            <img src={url} alt={name} />
+          </ImagePreviewDialog>
+        ) : (
+          <span className="spin" role="status" aria-label="正在加载图片">
+            ◌
+          </span>
+        )}
+      </figure>
+    </ImageCopyMenu>
   );
 }

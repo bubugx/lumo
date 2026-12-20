@@ -2,9 +2,16 @@ import { useCallback, useEffect, useRef } from "react";
 import { patchSession, useHub } from "../lib/store";
 import { useToolDock, type ToolTab } from "../lib/tool-dock";
 import { Conversation } from "./Conversation";
+import { computerReference } from "../lib/computer-identity";
+import { lazyView } from "./lazy-view";
+
+const ComputerConversation = lazyView(() =>
+  import("./ComputerConversation").then((module) => ({ default: module.ComputerConversation })),
+);
 
 export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
   const host = useRef<HTMLElement>(null);
+  const remote = computerReference(tab.sideSessionId);
   useEffect(() => {
     const dock = useToolDock.getState();
     const current = dock.tabs.find((item) => item.id === tab.id);
@@ -56,7 +63,13 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
 
   return (
     <section className="side-chat" aria-label="侧边聊天" ref={host}>
-      {tab.sideSessionId && (
+      {remote && visible ? (
+        <ComputerConversation
+          key={tab.sideSessionId}
+          target={{ deviceId: remote.deviceId, sessionId: remote.id }}
+          embedded
+        />
+      ) : tab.sideSessionId && !remote ? (
         <Conversation
           sessionId={tab.sideSessionId}
           embedded
@@ -64,7 +77,7 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
           textReferences={tab.textReferences}
           onRemoveTextReferences={removeReferences}
         />
-      )}
+      ) : null}
     </section>
   );
 }

@@ -1,21 +1,29 @@
 import { useEffect, useRef, useState } from "react";
 import { BackHandler, Platform } from "react-native";
-type Tab = "tasks" | "new" | "device" | "settings" | "search";
+type Tab = "tasks" | "new" | "device" | "settings" | "search" | "lumo";
 type Route = { tab: Tab; sessionId: string };
 const home: Route = { tab: "new", sessionId: "" };
 function readRoute(): Route {
   if (Platform.OS !== "web") return home;
   const [hash, query = ""] = location.hash.slice(1).split("?");
-  if (hash === "/tasks" || hash === "/device" || hash === "/settings" || hash === "/search")
+  if (
+    hash === "/tasks" ||
+    hash === "/device" ||
+    hash === "/settings" ||
+    hash === "/search" ||
+    hash === "/lumo"
+  )
     return {
       tab:
         hash === "/tasks"
           ? "tasks"
-          : hash === "/search"
-            ? "search"
-            : hash === "/settings"
-              ? "settings"
-              : "device",
+          : hash === "/lumo"
+            ? "lumo"
+            : hash === "/search"
+              ? "search"
+              : hash === "/settings"
+                ? "settings"
+                : "device",
       sessionId: new URLSearchParams(query).get("chat") || "",
     };
   if (hash.startsWith("/chat/")) {
@@ -32,6 +40,7 @@ function readRoute(): Route {
 }
 const key = (route: Route) =>
   route.tab === "tasks" ||
+  route.tab === "lumo" ||
   route.tab === "device" ||
   route.tab === "settings" ||
   route.tab === "search"
@@ -71,6 +80,7 @@ export function useMobileNavigation() {
   }, [route]);
   return {
     ...route,
+    navigate: (tab: Tab, sessionId: string) => setRoute({ tab, sessionId }),
     setTab: (tab: Tab) => setRoute((previous) => ({ ...previous, tab })),
     setSessionId: (sessionId: string) => setRoute((previous) => ({ ...previous, sessionId })),
     back: () => {

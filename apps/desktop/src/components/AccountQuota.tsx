@@ -1,4 +1,4 @@
-import { Button as UiButton, MessageFeedback } from "@lumo/ui";
+import { Button as UiButton } from "@lumo/ui";
 import {
   lowestQuotaRemaining,
   quotaRemaining,
@@ -40,7 +40,7 @@ export function AccountQuota({
       </header>
       {quota?.updatedAt ? <p>更新于 {new Date(quota.updatedAt).toLocaleString("zh-CN")}</p> : null}
       {read?.reading ? <p role="status">正在查询订阅额度…</p> : null}
-      {read?.error ? <MessageFeedback>{read.error}</MessageFeedback> : null}
+      {read?.error ? <p role="status">{read.error}</p> : null}
       {quota?.ordinaryUsageAllowed === false && <p role="status">订阅额度当前不可用</p>}
       {!windows.length && !hasBalance && !read?.reading && !read?.error && (
         <p>{quota ? unavailable : "暂无额度数据"}</p>

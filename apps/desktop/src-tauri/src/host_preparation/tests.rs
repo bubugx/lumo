@@ -54,6 +54,46 @@ fn input() -> SingleTurnPreparation {
 }
 
 #[test]
+fn large_catalog_keeps_discovery_and_explicit_resources_available() {
+    let mut request = input();
+    let root = fixture_path("/library");
+    request.configuration["libraryRoot"] = json!(root);
+    let library = request.configuration["resources"].as_array_mut().unwrap();
+    for index in 0..17 {
+        library.push(json!({
+            "id": format!("catalog-{index}"), "kind": "skill", "enabled": true,
+            "name": format!("catalog-skill-{index}"),
+            "path": format!("{root}/skills/catalog-{index}/SKILL.md"),
+            "content": "LIBRARY_BODY ".repeat(87_400)
+        }));
+    }
+    library.push(json!({
+        "id": "selected", "kind": "skill", "enabled": false, "name": "selected",
+        "path": format!("{root}/skills/selected/SKILL.md"), "content": "SELECTED_SKILL_BODY"
+    }));
+    let last = request.session["messages"].as_array_mut().unwrap().last_mut().unwrap();
+    last["mentionIds"] = json!(["resource:selected"]);
+    assert!(serde_json::to_vec(&request.configuration).unwrap().len() > 16 * 1024 * 1024);
+    let plan = prepare(request).unwrap();
+    assert!(plan.request.instructions.contains("catalog-skill-0"));
+    assert!(plan.request.instructions.contains("SELECTED_SKILL_BODY"));
+    assert!(!plan.request.instructions.contains("LIBRARY_BODY"));
+}
+
+#[test]
+fn oversized_resolved_mcp_configuration_still_rejects_the_turn() {
+    let mut request = input();
+    let root = fixture_path("/library");
+    request.configuration["libraryRoot"] = json!(root);
+    let mcp = json!({"qa": {"command": "fixture", "args": ["x".repeat(16 * 1024 * 1024)]}});
+    request.configuration["resources"] = json!([{
+        "id": "mcp", "kind": "mcp", "enabled": true, "name": "qa",
+        "path": format!("{root}/mcp/qa.json"), "content": mcp.to_string()
+    }]);
+    assert!(prepare(request).unwrap_err().contains("本轮执行数据超过 16 MB"));
+}
+
+#[test]
 fn logical_project_loads_mounts_for_conversations_and_keeps_explicit_execution_scope() {
     let mut request = input();
     let primary = request.cwd.clone();
@@ -105,6 +145,59 @@ fn lumo_keeps_a_bounded_visible_window_and_complete_audit_history() {
     assert_eq!(plan.assistant["lumoContext"],true);
     assert!(plan.assistant["nativeKey"].as_str().unwrap().ends_with("/lumo"));
     assert!(plan.request.instructions.contains("lumo_dispatch"));
+}
+
+#[test]
+fn lumo_routes_project_implementation_before_native_file_tools_for_both_entry_points() {
+    for standalone in [true, false] {
+        let mut input = input();
+        if standalone {
+            input.session["kind"] = json!("lumo");
+            input.session["workspaceId"] = json!("");
+        } else {
+            input.session["messages"].as_array_mut().unwrap().last_mut().unwrap()["mentionIds"] = json!(["lumo:guide"]);
+        }
+        let plan = prepare(input).unwrap();
+        assert!(plan.request.instructions.contains("必须先用 lumo_dispatch kind=task"));
+        assert!(plan.request.prompt.ends_with(crate::task_inbox::concierge::ROUTING_REMINDER));
+        assert!(!plan.request.instructions.contains("按任务需要在各目录中分析、修改和运行命令"));
+        assert!(!plan.request.instructions.contains("一次性的项目问题在当前会话直接完成"));
+    }
+    let mut child = input();
+    child.session["lumoDelegation"] = json!({"parentSessionId":"manager","kind":"task"});
+    child.session["messages"].as_array_mut().unwrap().last_mut().unwrap()["mentionIds"] = json!(["lumo:guide"]);
+    let plan = prepare(child).unwrap();
+    assert!(!plan.request.prompt.contains(crate::task_inbox::concierge::ROUTING_REMINDER));
+    assert_ne!(plan.assistant["lumoContext"], true);
+}
+
+#[test]
+fn explicit_a2a_target_keeps_lumo_as_the_local_executor() {
+    let mut request = input();
+    request.configuration["agents"].as_array_mut().unwrap().push(json!({
+        "id": "merlin-a2a",
+        "name": "Merlin",
+        "protocol": "a2a",
+        "command": "",
+        "args": [],
+        "env": {},
+        "a2a": {"url": "https://example.com/a2a", "version": "1.0", "binding": "JSONRPC", "streaming": false}
+    }));
+    let user = request.session["messages"].as_array_mut().unwrap().last_mut().unwrap();
+    user["mentionIds"] = json!(["a2a:merlin-a2a"]);
+    let ordinary = prepare(request.clone()).unwrap();
+    assert_eq!(ordinary.request.agent.id, "merlin-a2a");
+    assert_ne!(ordinary.assistant["lumoContext"], true);
+
+    request.session["kind"] = json!("lumo");
+    let manager = prepare(request.clone()).unwrap();
+    assert_eq!(manager.request.agent.id, request.agent_id);
+    assert_eq!(manager.assistant["lumoContext"], true);
+    assert!(manager.request.instructions.contains("concierge.lumo_dispatch"));
+    assert!(manager.request.instructions.contains("agentId=\"merlin-a2a\""));
+
+    request.agent_id = "merlin-a2a".into();
+    assert!(prepare(request).unwrap_err().contains("管家需要可调用 Lumo 工具的本地 Agent"));
 }
 
 #[test]

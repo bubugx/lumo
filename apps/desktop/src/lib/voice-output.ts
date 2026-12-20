@@ -6,11 +6,13 @@ export type VoiceOutput = {
   status: string;
   text: string;
   pending: boolean;
+  autoSubmit?: boolean;
 };
 export function projectVoiceOutput(
   session: Session | undefined,
   baseline: Set<string>,
   request: string,
+  messageId?: string,
 ): Omit<VoiceOutput, "target"> {
   if (!session || session.archivedAt)
     return {
@@ -19,7 +21,11 @@ export function projectVoiceOutput(
       pending: false,
     };
   const queued = session.queuedMessages?.some((message) =>
-    message.blocks.some((block) => block.type === "text" && block.text?.trim() === request.trim()),
+    messageId
+      ? message.id === messageId
+      : message.blocks.some(
+          (block) => block.type === "text" && block.text?.trim() === request.trim(),
+        ),
   );
   if (queued)
     return {
@@ -28,8 +34,19 @@ export function projectVoiceOutput(
       pending: true,
     };
   const messages = session.messages.filter((message) => !baseline.has(message.id));
-  const user = messages.findIndex((message) => message.role === "user");
-  const replies = messages.slice(user + 1).filter((message) => message.role === "assistant");
+  const user = messages.findIndex(
+    (message) => message.role === "user" && (!messageId || message.id === messageId),
+  );
+  if (messageId && user < 0)
+    return { status: "消息已交给 Lumo 管家", text: "等待会话更新…", pending: true };
+  if (messageId && messages[user]?.sendError)
+    return { status: "执行遇到问题", text: messages[user].sendError, pending: false };
+  const nextUser = messageId
+    ? messages.findIndex((message, index) => index > user && message.role === "user")
+    : -1;
+  const replies = messages
+    .slice(user + 1, nextUser < 0 ? undefined : nextUser)
+    .filter((message) => message.role === "assistant");
   const reply = replies.at(-1);
   const text = replies
     .flatMap((message) =>
@@ -38,18 +55,23 @@ export function projectVoiceOutput(
     .join("\n")
     .slice(-2400);
   const tool = reply?.blocks.filter((block) => block.type === "tool").at(-1);
-  const pending = ["thinking", "approval"].includes(session.status);
+  const activity = messageId ? reply?.status || (reply ? "completed" : "thinking") : session.status;
+  const pending = ["thinking", "approval"].includes(activity);
   const status =
-    session.status === "approval"
+    activity === "approval"
       ? "需要在客户端确认权限"
-      : session.status === "error"
+      : activity === "error"
         ? "执行遇到问题"
-        : session.status === "thinking"
-          ? "Agent 正在处理"
-          : session.status === "cancelled"
+        : activity === "thinking"
+          ? messageId
+            ? "Lumo 管家正在处理"
+            : "Agent 正在处理"
+          : activity === "cancelled"
             ? "任务已停止"
             : replies.length
-              ? "Agent 已回复"
+              ? messageId
+                ? "Lumo 管家已回复"
+                : "Agent 已回复"
               : "消息已提交";
   return {
     status,

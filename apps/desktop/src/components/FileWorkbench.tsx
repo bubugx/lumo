@@ -40,7 +40,7 @@ import { WorkspaceCode } from "./WorkspaceCode";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { ResizeHandle } from "./ResizeHandle";
 import { RevealFileButton } from "./RevealFileButton";
-import { FileReferenceButton, FileReferenceMenu } from "./FileReferenceMenu";
+import { FileClipboardMenu, FileReferenceButton, FileReferenceMenu } from "./FileReferenceMenu";
 import { RefreshButton } from "./RefreshButton";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 import { ToolIconButton } from "./Tooltip";
@@ -621,45 +621,49 @@ export function FileWorkbench({
   const renderTree = (path: string, depth = 0): React.ReactNode =>
     (tree[path] || []).filter(matches).map((entry) => (
       <div key={entry.path}>
-        <UiButton
-          className={`workspace-file-row ${selected === entry.path ? "selected" : ""}`}
-          style={{ paddingLeft: 8 + depth * 12 }}
-          title={entry.path}
-          aria-expanded={entry.directory ? expanded.has(entry.path) : undefined}
-          onClick={() => {
-            if (!entry.directory) {
-              open(entry.path);
-              return;
-            }
-            if (!expanded.has(entry.path))
-              void directory(entry.path).catch((e) => setListError(errorText(e)));
-            setExpanded((previous) => {
-              const next = new Set(previous);
-              if (next.has(entry.path)) next.delete(entry.path);
-              else next.add(entry.path);
-              return next;
-            });
-          }}
+        <FileClipboardMenu
+          target={{ cwd, path: entry.path, directory: entry.directory, sessionId }}
         >
-          {entry.directory ? (
-            expanded.has(entry.path) ? (
-              <ChevronDown size={12} />
+          <UiButton
+            className={`workspace-file-row ${selected === entry.path ? "selected" : ""}`}
+            style={{ paddingLeft: 8 + depth * 12 }}
+            title={entry.path}
+            aria-expanded={entry.directory ? expanded.has(entry.path) : undefined}
+            onClick={() => {
+              if (!entry.directory) {
+                open(entry.path);
+                return;
+              }
+              if (!expanded.has(entry.path))
+                void directory(entry.path).catch((e) => setListError(errorText(e)));
+              setExpanded((previous) => {
+                const next = new Set(previous);
+                if (next.has(entry.path)) next.delete(entry.path);
+                else next.add(entry.path);
+                return next;
+              });
+            }}
+          >
+            {entry.directory ? (
+              expanded.has(entry.path) ? (
+                <ChevronDown size={12} />
+              ) : (
+                <ChevronRight size={12} />
+              )
             ) : (
-              <ChevronRight size={12} />
-            )
-          ) : (
-            <span className="file-indent" />
-          )}
-          <FileTypeIcon
-            path={entry.path}
-            directory={entry.directory}
-            expanded={expanded.has(entry.path)}
-          />
-          <span>{entry.name}</span>
-          {changedPaths.get(entry.path) && (
-            <b className="file-status">{changedPaths.get(entry.path)!.status}</b>
-          )}
-        </UiButton>
+              <span className="file-indent" />
+            )}
+            <FileTypeIcon
+              path={entry.path}
+              directory={entry.directory}
+              expanded={expanded.has(entry.path)}
+            />
+            <span>{entry.name}</span>
+            {changedPaths.get(entry.path) && (
+              <b className="file-status">{changedPaths.get(entry.path)!.status}</b>
+            )}
+          </UiButton>
+        </FileClipboardMenu>
         {entry.directory && expanded.has(entry.path) && renderTree(entry.path, depth + 1)}
       </div>
     ));
@@ -1144,15 +1148,24 @@ export function FileWorkbench({
                           <p className="workspace-list-empty">没有匹配的文件</p>
                         )}
                         {searchResults.map((entry) => (
-                          <UiButton
+                          <FileClipboardMenu
                             key={entry.path}
-                            className={`workspace-file-row ${selected === entry.path ? "selected" : ""}`}
-                            title={entry.path}
-                            onClick={() => open(entry.path)}
+                            target={{
+                              cwd,
+                              path: entry.path,
+                              directory: entry.directory,
+                              sessionId,
+                            }}
                           >
-                            <FileTypeIcon path={entry.path} directory={entry.directory} />
-                            <span>{entry.path}</span>
-                          </UiButton>
+                            <UiButton
+                              className={`workspace-file-row ${selected === entry.path ? "selected" : ""}`}
+                              title={entry.path}
+                              onClick={() => open(entry.path)}
+                            >
+                              <FileTypeIcon path={entry.path} directory={entry.directory} />
+                              <span>{entry.path}</span>
+                            </UiButton>
+                          </FileClipboardMenu>
                         ))}
                       </>
                     ) : (

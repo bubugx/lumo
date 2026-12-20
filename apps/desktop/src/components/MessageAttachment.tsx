@@ -12,6 +12,9 @@ import { useHub } from "../lib/store";
 import { openSources } from "../lib/tool-resources";
 import type { Attachment } from "../lib/types";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
+import { ImageCopyMenu } from "./ImageCopyMenu";
+import { FileClipboardMenu } from "./FileReferenceMenu";
+import { readImageUrlPng } from "../lib/image-clipboard";
 
 export function MessageAttachment({
   attachment,
@@ -44,21 +47,91 @@ export function MessageAttachment({
       </span>
     </Button>
   );
-  if (!image || !sessionId) return card;
-  return (
-    <ImagePreviewDialog
-      name={name}
-      trigger={card}
-      sessionId={sessionId}
-      openInSystem={
-        desktop && !source
-          ? () => openConversationImageInSystem(sessionId, { kind: "attachment", attachmentId: id })
-          : undefined
+  if (!sessionId) return card;
+  if (!image)
+    return (
+      <FileClipboardMenu
+        target={{
+          cwd: "",
+          path: name,
+          sessionId,
+          attachmentId: id,
+          readAsset: source
+            ? () => source.call<{ data: string }>("read_chat_attachment", { attachmentId: id })
+            : undefined,
+        }}
+      >
+        {card}
+      </FileClipboardMenu>
+    );
+  const readPng = async () => {
+    if (desktop && !source && streamAttachmentImage(name, mime)) {
+      const lease = await openChatImagePreview(sessionId, id);
+      try {
+        return await readImageUrlPng(lease.url);
+      } finally {
+        void call("close_html_preview", { id: lease.id }).catch(() => {});
       }
-    >
-      <AttachmentImage attachment={attachment} sessionId={sessionId} messageId={messageId} />
-    </ImagePreviewDialog>
+    }
+    if (!desktop && !source && preview) return readImageUrlPng(preview);
+    const result = source
+      ? await readRemoteAttachment(source.readImage, messageId, id)
+      : await readLocalAttachment(sessionId, id, /\.svg$/i.test(name) ? "image/svg+xml" : mime);
+    const url = createAttachmentImageUrl(result);
+    try {
+      return await readImageUrlPng(url);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  };
+  return (
+    <ImageCopyMenu readPng={readPng}>
+      <span style={{ display: "contents" }}>
+        <ImagePreviewDialog
+          name={name}
+          trigger={card}
+          sessionId={sessionId}
+          openInSystem={
+            desktop && !source
+              ? () =>
+                  openConversationImageInSystem(sessionId, { kind: "attachment", attachmentId: id })
+              : undefined
+          }
+        >
+          <AttachmentImage attachment={attachment} sessionId={sessionId} messageId={messageId} />
+        </ImagePreviewDialog>
+      </span>
+    </ImageCopyMenu>
   );
+}
+
+function streamAttachmentImage(name: string, mime: string) {
+  return previewKind(name) === "image" && !/\.svg$/i.test(name) && mime !== "image/svg+xml";
+}
+
+async function readLocalAttachment(sessionId: string, id: string, mime: string) {
+  const read = () =>
+    call<{ data: string }>("read_chat_attachment", { sessionId, attachmentId: id });
+  const { data } = await read().catch(async (error) => {
+    if (!["会话不存在", "此来源不属于当前会话"].includes(errorText(error))) throw error;
+    await useHub.getState().save();
+    return read();
+  });
+  return { data, mime };
+}
+
+function readRemoteAttachment(
+  read: NonNullable<ReturnType<typeof useConversationSource>>["readImage"],
+  messageId: string | undefined,
+  id: string,
+) {
+  if (!messageId) throw Error("附件所属消息不存在");
+  return read(messageId, id, true);
+}
+
+function createAttachmentImageUrl({ data, mime }: { data: string; mime: string }) {
+  const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+  return URL.createObjectURL(new Blob([bytes], { type: mime }));
 }
 
 function AttachmentImage({
@@ -77,19 +150,16 @@ function AttachmentImage({
   useEffect(() => {
     let active = true;
     let release: (() => void) | undefined;
-    const svg = /\.svg$/i.test(name) || mime === "image/svg+xml";
     async function load() {
       if (source) {
-        if (!messageId) throw Error("附件所属消息不存在");
-        const result = await source.readImage(messageId, id, true);
+        const result = await readRemoteAttachment(source.readImage, messageId, id);
         if (!active) return;
-        const data = Uint8Array.from(atob(result.data), (character) => character.charCodeAt(0));
-        const objectUrl = URL.createObjectURL(new Blob([data], { type: result.mime }));
+        const objectUrl = createAttachmentImageUrl(result);
         release = () => URL.revokeObjectURL(objectUrl);
         setUrl(objectUrl);
         return;
       }
-      if (desktop && previewKind(name) === "image" && !svg) {
+      if (desktop && streamAttachmentImage(name, mime)) {
         let source;
         try {
           source = await openChatImagePreview(sessionId, id);
@@ -107,17 +177,13 @@ function AttachmentImage({
         else release();
         return;
       }
-      const read = () =>
-        call<{ data: string }>("read_chat_attachment", { sessionId, attachmentId: id });
-      const { data } = await read().catch(async () => {
-        await useHub.getState().save();
-        return read();
-      });
-      if (!active) return;
-      const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
-      const objectUrl = URL.createObjectURL(
-        new Blob([bytes], { type: svg ? "image/svg+xml" : mime }),
+      const result = await readLocalAttachment(
+        sessionId,
+        id,
+        /\.svg$/i.test(name) ? "image/svg+xml" : mime,
       );
+      if (!active) return;
+      const objectUrl = createAttachmentImageUrl(result);
       release = () => URL.revokeObjectURL(objectUrl);
       setUrl(objectUrl);
     }

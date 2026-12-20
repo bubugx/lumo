@@ -34,15 +34,35 @@ struct Stamp {
     identity: (u64, u64, i64, i64),
 }
 fn stamp(path: &Path) -> Option<Stamp> {
+    stamp_metadata(&fs::metadata(path).ok()?)
+}
+fn stamp_metadata(meta: &fs::Metadata) -> Option<Stamp> {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
-    let meta = fs::metadata(path).ok()?;
     Some(Stamp {
         modified: meta.modified().ok()?,
         len: meta.len(),
         #[cfg(unix)]
         identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
     })
+}
+
+struct DeltaBase {
+    digest: String,
+    #[cfg(unix)]
+    stamp: Option<Stamp>,
+}
+
+impl DeltaBase {
+    fn matches(&self, path: &Path) -> Result<bool, String> {
+        #[cfg(unix)]
+        if let Some(before) = self.stamp.as_ref() {
+            if stamp(path).as_ref() == Some(before) {
+                return Ok(true);
+            }
+        }
+        Ok(digest(&fs::read(path).map_err(failure)?) == self.digest)
+    }
 }
 type Verified = (std::path::PathBuf, Stamp, Option<Stamp>);
 // Verification covers exactly the pages of one index. A failed or abandoned
@@ -346,8 +366,16 @@ fn apply_delta(
     index: &mut Value,
     delta: &Delta,
     pages: &mut HashMap<String, Vec<u8>>,
-) -> Result<String, String> {
-    let raw = fs::read(file).map_err(failure)?;
+) -> Result<DeltaBase, String> {
+    let mut handle = File::open(file).map_err(failure)?;
+    #[cfg(unix)]
+    let before = handle.metadata().ok().as_ref().and_then(stamp_metadata);
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(&mut handle, &mut raw).map_err(failure)?;
+    #[cfg(unix)]
+    let unchanged = before.filter(|value| {
+        handle.metadata().ok().as_ref().and_then(stamp_metadata).as_ref() == Some(value)
+    });
     let mut previous: Value = serde_json::from_slice(&raw).map_err(failure)?;
     if previous["version"] != 2 || previous["_historyGeneration"] != delta.base {
         return Err(STALE.into());
@@ -413,7 +441,11 @@ fn apply_delta(
             return Err(INVALID.into());
         }
     }
-    Ok(digest(&raw))
+    Ok(DeltaBase {
+        digest: digest(&raw),
+        #[cfg(unix)]
+        stamp: unchanged,
+    })
 }
 
 fn without(value: &Value, key: &str) -> Value {
@@ -496,7 +528,7 @@ fn referenced(index: &Value, require_body: bool) -> Result<HashSet<&str>, String
 pub(crate) struct Prepared {
     staged: crate::storage::PreparedSave,
     pub generation: Option<String>,
-    base: Option<String>,
+    base: Option<DeltaBase>,
     // Collection never races a staged or unpublished set of pages.
     _pin: Option<File>,
 }
@@ -588,7 +620,7 @@ pub(crate) fn prepare(file: &Path, snapshot: &Value) -> Result<Prepared, String>
 impl Prepared {
     pub fn commit(self, file: &Path, snapshot: &Value) -> Result<(), String> {
         if let Some(base) = self.base {
-            if digest(&fs::read(file).map_err(failure)?) != base {
+            if !base.matches(file)? {
                 return Err("保存期间会话发生变化，请同步后重试".into());
             }
         } else if self.generation.is_some() {

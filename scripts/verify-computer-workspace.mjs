@@ -541,14 +541,14 @@ try {
   );
 
   await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.C);
-  await page.locator(".computer-remote-queue summary").click();
-  await page.getByRole("button", { name: "编辑", exact: true }).click();
+  const remoteQueue = page.locator(".computer-remote-conversation .composer-wrap .queue-tray");
+  await remoteQueue.getByRole("button", { name: "编辑任务", exact: true }).click();
   await page
     .getByRole("textbox", { name: "队列任务内容", exact: true })
     .fill("我在 A 写下的队列修改");
   await hostPages.C.evaluate(() => window.__computerQA.revoke());
   await page.waitForFunction(() => !document.querySelector('[aria-label="队列任务内容"]'));
-  assert.equal(await page.locator(".computer-remote-queue").count(), 0);
+  assert.equal(await remoteQueue.count(), 0);
   assert.equal(await page.getByText("C 的排队正文", { exact: true }).count(), 0);
   assert.equal(
     await page.evaluate((id) => window.__computerQA.devices.snapshotFor(id).authorization, ids.C),

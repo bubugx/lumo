@@ -163,12 +163,16 @@ export function TaskCenter({
   authorized = true,
   deviceId,
   onOpenSession,
+  openTaskId,
+  onTaskOpened,
 }: {
   snapshot: Snapshot;
   connected: boolean;
   authorized?: boolean;
   deviceId: string;
   onOpenSession: (id: string) => void;
+  openTaskId?: string;
+  onTaskOpened?: () => void;
 }) {
   const [section, setSection] = useState<"inbox" | "schedules">("inbox"),
     [state, setState] = useState<TaskFilter>("all");
@@ -343,6 +347,12 @@ export function TaskCenter({
       setSettings(false);
       setNotice("");
     });
+  useEffect(() => {
+    if (!openTaskId || !connected || !authorized || !supported) return;
+    setSection("inbox");
+    void openTask({ id: openTaskId } as TaskInboxItem);
+    onTaskOpened?.();
+  }, [openTaskId, connected, authorized, supported]);
   const openSchedule = (entry: RemoteSchedule) =>
     perform(async () => {
       const full = await request<RemoteSchedule>("schedule_get", { id: entry.id });

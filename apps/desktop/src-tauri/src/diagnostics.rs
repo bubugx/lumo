@@ -244,6 +244,7 @@ pub async fn collect_client_logs(app: AppHandle, start: u64, end: u64) -> Result
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Draft {
     id: String,
+    #[serde(default)]
     description: String,
     start: u64,
     end: u64,
@@ -276,8 +277,6 @@ async fn send_feedback(state: &Diagnostics, server: String, draft: Draft) -> Res
         return Err("服务地址需要 HTTPS".into());
     }
     if uuid::Uuid::parse_str(&draft.id).is_err()
-        || draft.description.trim().chars().count() < 5
-        || draft.description.chars().count() > 10000
         || draft.images.len() > 5
         || draft.images.iter().any(|i| {
             i.data.len() > 2800000
@@ -287,16 +286,33 @@ async fn send_feedback(state: &Diagnostics, server: String, draft: Draft) -> Res
     {
         return Err("反馈内容无效或图片过大".into());
     }
-    let logs = state.collect(draft.start, draft.end)?;
+    let (log_text, log_start, log_end, truncated) = if draft.include_logs {
+        let logs = state.collect(draft.start, draft.end)?;
+        (logs.text, logs.start, logs.end, logs.truncated)
+    } else {
+        (String::new(), 0, 0, false)
+    };
     let platform = match std::env::consts::OS {
         "macos" => "macos",
         "windows" => "windows",
         _ => "linux",
     };
-    let payload = json!({"id":draft.id,"description":draft.description,"version":env!("CARGO_PKG_VERSION"),"platform":platform,"logs":{"text":if draft.include_logs{logs.text}else{String::new()},"start":draft.start,"end":draft.end,"truncated":draft.include_logs&&logs.truncated},"images":draft.images});
+    let payload = json!({
+        "id": draft.id,
+        "description": draft.description,
+        "version": env!("CARGO_PKG_VERSION"),
+        "platform": platform,
+        "logs": {
+            "text": log_text,
+            "start": log_start,
+            "end": log_end,
+            "truncated": truncated,
+        },
+        "images": draft.images,
+    });
     let encoded = serde_json::to_vec(&payload).map_err(|_| "反馈编码失败")?;
     if encoded.len() > 8 * 1024 * 1024 {
-        return Err("反馈附件过大，请减少图片".into());
+        return Err("反馈内容过大，请缩短说明或减少图片".into());
     }
     let mut response = crate::network::builder(&url)
         .redirect(reqwest::redirect::Policy::none())
@@ -470,24 +486,40 @@ mod tests {
         let job = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        for include_logs in [true, false] {
+        for (include_logs, description) in [
+            (true, Some("native feedback smoke test".into())),
+            (false, None),
+            (false, Some("短".into())),
+            (false, Some("长".repeat(10001))),
+        ] {
             let time = now();
-            let draft = Draft {
-                id: uuid::Uuid::new_v4().to_string(),
-                description: "native feedback smoke test".into(),
-                start: time - 60000,
-                end: time,
-                include_logs,
-                images: vec![],
-            };
+            let start = if include_logs { time - 60000 } else { time + 1 };
+            let mut request = json!({
+                "id": uuid::Uuid::new_v4().to_string(),
+                "start": start,
+                "end": time,
+                "includeLogs": include_logs,
+                "images": [],
+            });
+            if let Some(description) = &description {
+                request["description"] = json!(description);
+            }
+            let draft = serde_json::from_value::<Draft>(request).unwrap();
             assert!(send_feedback(&log, format!("http://{addr}"), draft)
                 .await
                 .is_ok());
             let payload = rx.recv().await.unwrap();
+            assert_eq!(payload["description"], description.unwrap_or_default());
             assert_eq!(
                 payload["logs"]["text"].as_str().unwrap().is_empty(),
                 !include_logs
             );
+            assert_eq!(
+                payload["logs"]["start"],
+                if include_logs { start } else { 0 }
+            );
+            assert_eq!(payload["logs"]["end"], if include_logs { time } else { 0 });
+            assert_eq!(payload["logs"]["truncated"], false);
             assert!(payload.get("workspace").is_none());
         }
         job.abort();

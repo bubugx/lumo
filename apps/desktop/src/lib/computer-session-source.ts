@@ -144,6 +144,7 @@ export async function readComputerFile<T>(
 export function useComputerSessionSource(
   deviceId: string,
   sessionId: string,
+  side = false,
 ): ConversationSource | undefined {
   const connection = useComputerConnection(deviceId);
   const known = useComputerWorkspace((state) =>
@@ -159,7 +160,7 @@ export function useComputerSessionSource(
   >(() => {
     const request = <T>(method: string, args: Record<string, unknown>) =>
       computerRequest<T>(deviceId, method, { sessionId, ...args });
-    const refresh = () => refreshComputerConversation(deviceId, sessionId);
+    const refresh = () => refreshComputerConversation(deviceId, sessionId, side);
     return {
       deviceId,
       call: <T>(command: string, args?: Record<string, unknown>) =>
@@ -218,7 +219,25 @@ export function useComputerSessionSource(
       },
       remove: async (messageId) => {
         await request("remove_message", { messageId });
-        await refresh();
+        const snapshot = devices.snapshotFor(deviceId)?.snapshot;
+        if (snapshot) {
+          const current = snapshot.sessions.find((item) => item.id === sessionId);
+          if (current?.messages.some((message) => message.id === messageId))
+            devices.updateSnapshotFor(deviceId, {
+              ...snapshot,
+              sessions: snapshot.sessions.map((item) =>
+                item === current
+                  ? {
+                      ...item,
+                      messages: item.messages.filter((message) => message.id !== messageId),
+                    }
+                  : item,
+              ),
+            });
+        }
+        // Removing a single known ID can be reflected immediately after the host commits it.
+        // Refresh the remaining transcript window and derived metadata outside the UI action.
+        void refresh().catch(() => {});
       },
       approve: async (message, allow, answer) => {
         await request("respond_approval", {
@@ -230,7 +249,7 @@ export function useComputerSessionSource(
         await refresh();
       },
     };
-  }, [deviceId, sessionId]);
+  }, [deviceId, sessionId, side]);
   return useMemo(
     () =>
       session

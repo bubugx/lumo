@@ -121,9 +121,18 @@ export default function StorageSettings() {
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(25);
   const pending = useRef(false);
+  const inventoryScan = useRef<Promise<void> | undefined>(undefined);
 
-  async function refresh(includeBackupReferences = false) {
-    setData(await call<Inventory>("storage_inventory", { includeBackupReferences }));
+  function refresh(includeBackupReferences = false) {
+    const previous = inventoryScan.current;
+    const scan = (previous?.catch(() => {}) || Promise.resolve())
+      .then(() => call<Inventory>("storage_inventory", { includeBackupReferences }))
+      .then(setData)
+      .finally(() => {
+        if (inventoryScan.current === scan) inventoryScan.current = undefined;
+      });
+    inventoryScan.current = scan;
+    return scan;
   }
 
   async function run(action: () => Promise<void>) {
@@ -151,11 +160,9 @@ export default function StorageSettings() {
         const result = await action();
         if (result) message(result, "success");
       } finally {
-        try {
-          await refresh();
-        } catch (error) {
+        void refresh().catch((error) => {
           message("刷新统计失败。 " + errorText(error), "error");
-        }
+        });
       }
     });
   }

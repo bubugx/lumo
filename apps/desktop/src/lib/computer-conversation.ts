@@ -77,8 +77,16 @@ export function updateComputerDraft(
   }
 }
 
-export async function refreshComputerConversation(deviceId: string, sessionId: string) {
-  const snapshot = await computerRequest<Snapshot>(deviceId, "snapshot", { sessionId });
+export async function refreshComputerConversation(
+  deviceId: string,
+  sessionId: string,
+  side = false,
+) {
+  const snapshot = await computerRequest<Snapshot>(
+    deviceId,
+    "snapshot",
+    side ? { sideSessionId: sessionId } : { sessionId },
+  );
   devices.updateSnapshotFor(deviceId, snapshot);
   return snapshot.sessions.find((session) => session.id === sessionId);
 }

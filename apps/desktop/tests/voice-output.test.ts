@@ -54,6 +54,25 @@ it("reports queueing and permission approval from real session state", () => {
   current.status = "approval";
   expect(projectVoiceOutput(current, new Set(), "补充要求").status).toBe("需要在客户端确认权限");
 });
+it("keeps a shortcut receipt tied to its turn when the same text is sent more than once", () => {
+  const current = session({
+    messages: [
+      message("voice-a", "user", "整理结果"),
+      message("reply-a", "assistant", "第一条的回复"),
+      message("voice-b", "user", "整理结果"),
+      message("reply-b", "assistant", "第二条的回复"),
+    ],
+    queuedMessages: [message("voice-c", "user", "整理结果")],
+  });
+  expect(projectVoiceOutput(current, new Set(), "整理结果", "voice-b").text).toBe("第二条的回复");
+  expect(projectVoiceOutput(current, new Set(), "整理结果", "voice-c").status).toBe(
+    "消息已加入等待队列",
+  );
+  expect(projectVoiceOutput(current, new Set(), "整理结果", "new-receipt")).toMatchObject({
+    text: "等待会话更新…",
+    pending: true,
+  });
+});
 it("bounds large output and handles removed or archived conversations", () => {
   const current = session({ messages: [message("reply", "assistant", "长输出".repeat(2000))] });
   expect(projectVoiceOutput(current, new Set(), "任务").text.length).toBe(2400);

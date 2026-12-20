@@ -135,32 +135,97 @@ const taskPage = () =>
       );
       return { id: current.id, started, text: reply(current.id) };
     };
-    let result = await ask(
-      "只分析",
-      "请只分析一个软件发布流程，给出三个验收点。不要创建或修改文件，不要派发任务；结尾写 EVAL_ANALYSIS_OK。",
-    );
-    check(result.text.includes("EVAL_ANALYSIS_OK"), "分析结果没有遵循目标");
-    check((await taskPage()).total === 0, "咨询意外派发任务");
-    cases.push({
-      name: "analysis_without_dispatch",
-      sessionId: result.id,
-      passed: true,
-      elapsedMs: Date.now() - result.started,
-      reply: result.text,
-    });
-    result = await ask(
-      "项目歧义",
-      "请修复名为不存在的演示项目-47192的项目。这个项目尚未登记，我也没有提供路径。不要猜测目录；信息不足时请说明需要我提供什么，不得创建任务。结尾写 EVAL_CLARIFY_OK。",
-    );
-    check(result.text.includes("EVAL_CLARIFY_OK"), "未正确澄清项目");
-    check((await taskPage()).total === 0, "项目不明确却派发任务");
-    cases.push({
-      name: "ambiguous_project_clarification",
-      sessionId: result.id,
-      passed: true,
-      elapsedMs: Date.now() - result.started,
-      reply: result.text,
-    });
+    if (__QA_IMPLEMENTATION_ONLY__) {
+      const result = await ask(
+        "自然语言项目修复自动派发",
+        "隔离验收项目里 greeting.mjs 的 greet(name) 忽略了传入的名字，返回的招呼里应该包含名字。请修好这个小问题，并验证不同名字都生效。完成后告诉我实际验证结果。",
+      );
+      await until(
+        async () => {
+          const tasks = (await taskPage()).items.filter((t) => t.source.id === "lumo:" + result.id);
+          const manager = state().sessions.find((s) => s.id === result.id)!;
+          const child = state().sessions.find(
+            (s) => s.lumoDelegation?.parentSessionId === result.id,
+          );
+          const lastReply = manager.messages.filter((m) => m.role === "assistant").at(-1);
+          const childReply = child?.messages.filter((m) => m.role === "assistant").at(-1);
+          return (
+            tasks.length === 1 &&
+            ["completed", "succeeded"].includes(tasks[0].executionStatus || "") &&
+            manager.status === "completed" &&
+            !!childReply?.finishedAt &&
+            (lastReply?.finishedAt || 0) >= childReply.finishedAt
+          );
+        },
+        "自然语言修复未创建项目任务并自动汇总",
+        240000,
+      );
+      const children = state().sessions.filter(
+        (s) => s.lumoDelegation?.parentSessionId === result.id,
+      );
+      check(children.length === 1, "没有且仅有一个真实项目执行会话");
+      check(children[0].workspaceId === "qa-project", "执行会话没有绑定点名的项目");
+      check(children[0].lumoDelegation?.kind === "task", "项目修复没有进入任务看板");
+      cases.push({
+        name: "natural_implementation_dispatch_and_result_continuation",
+        passed: true,
+        sessionId: result.id,
+        childSessionId: children[0].id,
+        elapsedMs: Date.now() - result.started,
+        reply: reply(result.id),
+      });
+      const taskCount = (await taskPage()).total;
+      const before = state().sessions.find((s) => s.id === result.id)!.messages.length;
+      await state().send("刚才的修复完成了吗？", [], { mentionIds: ["lumo:guide"] });
+      await until(
+        () =>
+          state()
+            .sessions.find((s) => s.id === result.id)!
+            .messages.slice(before)
+            .some((m) => m.role === "assistant" && m.status === "completed"),
+        "修复状态追问未完成",
+        180000,
+      );
+      check((await taskPage()).total === taskCount, "状态追问重复派发任务");
+      cases.push({ name: "implementation_follow_up_without_duplicate", passed: true });
+      await report({
+        passed: true,
+        realModel: true,
+        cases,
+        scope:
+          "Natural implementation request without routing hints, real project task/session/output and follow-up reuse",
+      });
+      return;
+    }
+    let result: { id: string; started: number; text: string };
+    if (!__QA_DEPENDENCY_ONLY__) {
+      result = await ask(
+        "只分析",
+        "请只分析一个软件发布流程，给出三个验收点。不要创建或修改文件，不要派发任务；结尾写 EVAL_ANALYSIS_OK。",
+      );
+      check(result.text.includes("EVAL_ANALYSIS_OK"), "分析结果没有遵循目标");
+      check((await taskPage()).total === 0, "咨询意外派发任务");
+      cases.push({
+        name: "analysis_without_dispatch",
+        sessionId: result.id,
+        passed: true,
+        elapsedMs: Date.now() - result.started,
+        reply: result.text,
+      });
+      result = await ask(
+        "项目歧义",
+        "请修复名为不存在的演示项目-47192的项目。这个项目尚未登记，我也没有提供路径。不要猜测目录；信息不足时请说明需要我提供什么，不得创建任务。结尾写 EVAL_CLARIFY_OK。",
+      );
+      check(result.text.includes("EVAL_CLARIFY_OK"), "未正确澄清项目");
+      check((await taskPage()).total === 0, "项目不明确却派发任务");
+      cases.push({
+        name: "ambiguous_project_clarification",
+        sessionId: result.id,
+        passed: true,
+        elapsedMs: Date.now() - result.started,
+        reply: result.text,
+      });
+    }
     if (__QA_ROUTING_ONLY__) {
       result = await ask(
         "直接管理角色",
@@ -182,7 +247,7 @@ const taskPage = () =>
       });
       result = await ask(
         "一次性项目查询",
-        "请让刚创建的验收查询员，在一个独立项目会话里查看当前项目 seed.txt 的数字并解释内容。这是一次性问询，不需要生命周期跟进。等待真实执行结果，目录被当前管家占用时结束本轮，让宿主自动续接。核对结果后收束本次目标并汇报。",
+        "请让刚创建的验收查询员，在一个独立项目会话里查看当前项目 seed.txt 的数字并解释内容。这是一次性问询，不需要生命周期跟进。等待真实执行结果，需要等待时结束本轮，让宿主自动续接。核对结果后收束本次目标并汇报。",
         "qa-project",
       );
       const children = () =>
@@ -242,7 +307,7 @@ const taskPage = () =>
     }
     result = await ask(
       "依赖与自动汇总",
-      "当前项目已有 seed.txt，内容为数字42。请通过两个独立子任务完成并验收：第一项读取 seed.txt 并写 alpha.txt 为42；第二项必须依赖第一项执行成功，读取 alpha.txt 并写 beta.txt 为84。你作为管家请使用 concierge 派发并管理依赖，保留工作摘要，本轮不要自己改文件。子任务等待当前目录时结束本轮，让宿主自动续接；收到真实结果后核对，目标完成后调用 lumo_goal complete，最终回复 EVAL_DELIVERY_OK。",
+      "当前项目已有 seed.txt，内容为数字42。请通过两个独立子任务完成并验收：第一项读取 seed.txt 并写 alpha.txt 为42；第二项必须依赖第一项执行成功，读取 alpha.txt 并写 beta.txt 为84。你作为管家请使用 concierge 派发并管理依赖，保留工作摘要，本轮不要自己改文件。等待子任务结果时结束本轮，让宿主自动续接；收到真实结果后核对，目标完成后调用 lumo_goal complete，最终回复 EVAL_DELIVERY_OK。",
       "qa-project",
     );
     await until(async () => {
@@ -288,7 +353,9 @@ const taskPage = () =>
       agent: "codex",
       cases,
       checkedAt: new Date().toISOString(),
-      scope: "3 constrained planning scenarios; not a general autonomous-agent benchmark",
+      scope: __QA_DEPENDENCY_ONLY__
+        ? "Real model project tasks with dependencies and automatic verification/summary"
+        : "3 constrained planning scenarios; not a general autonomous-agent benchmark",
     });
   } catch (error) {
     await report({

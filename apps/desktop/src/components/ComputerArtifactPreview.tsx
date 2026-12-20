@@ -3,6 +3,7 @@ import { Button, MessageFeedback } from "@lumo/ui";
 import { Download } from "lucide-react";
 import { Modal } from "./Modal";
 import { MessageMarkdown } from "./MessageMarkdown";
+import { ImageCopyMenu } from "./ImageCopyMenu";
 import { computerName, computerRequest, useComputerWorkspace } from "../lib/computer-workspace";
 import { errorText } from "../lib/bridge";
 
@@ -266,7 +267,14 @@ export function ComputerArtifactPreview({
           )}
           {url &&
             (mime.startsWith("image/") ? (
-              <img className="computer-artifact-image" src={url} alt={artifact.name} />
+              <ImageCopyMenu>
+                <img
+                  tabIndex={0}
+                  className="computer-artifact-image"
+                  src={url}
+                  alt={artifact.name}
+                />
+              </ImageCopyMenu>
             ) : (
               <iframe
                 title={artifact.name}

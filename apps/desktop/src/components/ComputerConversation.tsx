@@ -10,6 +10,7 @@ import { ComposerAttachmentList, useComposerFiles } from "@lumo/ui/composer";
 import { validateComposerFiles } from "@lumo/ui/composer-files";
 import { ArrowLeft, FileText, FolderOpen, Loader2, Monitor, Plus } from "lucide-react";
 import type { MobileSession, RemoteComposerCatalog } from "@lumo/protocol/remote-types";
+import type { LumoWork } from "@lumo/protocol/lumo";
 import { devices } from "../lib/devices";
 import { desktop, errorText } from "../lib/bridge";
 import { readLocalComposerFile, pickLocalComposerFiles } from "../lib/composer-local-files";
@@ -47,7 +48,12 @@ import { Menu, Select } from "./Select";
 import { ComposerToolbarLayout } from "./ConversationComposerToolbar";
 import { ComputerModelPicker } from "./ComputerModelPicker";
 import { ComputerSessionInfo } from "./ComputerSessionInfo";
+import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { Modal } from "./Modal";
+import { QueueTray } from "./TaskTray";
+import { LumoWorkList } from "./LumoTasks";
+import { useToolDock } from "../lib/tool-dock";
+import { restoreToolTab } from "../lib/tool-resources";
 import "./computer-workspace.less";
 
 export { useComputerConnection } from "../lib/computer-workspace";
@@ -105,7 +111,8 @@ export function ComputerConversation({
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
   const [notReceived, setNotReceived] = useState(false);
-  const source = useComputerSessionSource(deviceId, target.sessionId);
+  const keepParentSelected = embedded && !!sourceSnapshot?.capabilities?.includes("lumo");
+  const source = useComputerSessionSource(deviceId, target.sessionId, keepParentSelected);
   const showFiles = () => {
     if (embedded) openComputerSession(deviceId, target.sessionId);
     useHub.getState().update({ tool: "files", page: "workbench", pluginId: "", pluginSurface: "" });
@@ -121,7 +128,10 @@ export function ComputerConversation({
   const [loading, setLoading] = useState(!!target.sessionId);
   const [queueEdit, setQueueEdit] = useState<{ id: string; revision: number; text: string }>();
   const operating = useRef(false);
-  const { scroll, content } = useConversationScroll(computerObjectId(deviceId, target.sessionId));
+  const { scroll, content } = useConversationScroll(
+    computerObjectId(deviceId, target.sessionId),
+    session?.messages,
+  );
   const capturedTarget = useRef(target);
   capturedTarget.current = target;
   const conversationRef = useRef<HTMLElement>(null);
@@ -146,6 +156,83 @@ export function ComputerConversation({
     enabled: knownComputer,
   });
   const sending = !!draft.upload?.active || pending === "send";
+  const isLumo = session?.kind === "lumo";
+  const hasLumoWork =
+    isLumo ||
+    sourceSnapshot?.sessions.some(
+      (item) => item.lumoDelegation?.parentSessionId === target.sessionId,
+    );
+  const lumoSupported = sourceSnapshot?.capabilities?.includes("lumo");
+  const [lumoWork, setLumoWork] = useState<LumoWork[]>([]);
+  const [lumoWorkError, setLumoWorkError] = useState("");
+  useEffect(() => {
+    if (!knownComputer) setLumoWork([]);
+    if (!online || !hasLumoWork || !lumoSupported || !target.sessionId) return;
+    let disposed = false;
+    let refreshing = false;
+    const refresh = async () => {
+      if (refreshing) return;
+      refreshing = true;
+      try {
+        const page = await computerRequest<{ items: LumoWork[] }>(deviceId, "lumo_work_list", {
+          parentId: target.sessionId,
+        });
+        if (!disposed) {
+          setLumoWork(page.items);
+          setLumoWorkError("");
+        }
+      } catch (error) {
+        if (!disposed) setLumoWorkError(errorText(error));
+      } finally {
+        refreshing = false;
+      }
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), 2000);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
+  }, [deviceId, hasLumoWork, knownComputer, lumoSupported, online, target.sessionId]);
+  const openLumoWork = (item: LumoWork) => {
+    const sessionId = computerObjectId(deviceId, target.sessionId);
+    const dock = useToolDock.getState();
+    dock.activateContext(sessionId);
+    if (item.sessionId) {
+      const sideSessionId = computerObjectId(deviceId, item.sessionId);
+      restoreToolTab(
+        dock.open(
+          "side-chat",
+          { sessionId, sideSessionId, title: item.title },
+          dock.tabs.find(
+            (tab) => tab.sessionId === sessionId && tab.sideSessionId === sideSessionId,
+          )?.id,
+        ),
+      );
+    } else if (item.kind === "task") {
+      const taskId = computerObjectId(deviceId, item.id);
+      restoreToolTab(
+        dock.open(
+          "task",
+          { sessionId, taskId, title: item.title },
+          dock.tabs.find((tab) => tab.sessionId === sessionId && tab.taskId === taskId)?.id,
+        ),
+      );
+    }
+  };
+  const lumoList = (runId?: string) =>
+    knownComputer &&
+    hasLumoWork &&
+    (!runId || lumoWork.some((item) => item.sourceRunId === runId)) && (
+      <LumoWorkList
+        variant={runId ? "message" : "compact"}
+        runId={runId}
+        work={lumoWork}
+        agentName={(id) => sourceSnapshot?.agents.find((item) => item.id === id)?.name}
+        roleName={(id) => sourceSnapshot?.roles?.find((item) => item.id === id)?.name}
+        onOpen={openLumoWork}
+      />
+    );
   const picker = useRef(pickFiles);
   picker.current = pickFiles;
   const fileAdder = useRef(addFiles);
@@ -182,8 +269,9 @@ export function ComputerConversation({
     }
   }, [deviceId, draftSessionId, files, draft.files]);
   const update = useCallback(async () => {
-    if (target.sessionId) return refreshComputerConversation(deviceId, target.sessionId);
-  }, [deviceId, target.sessionId]);
+    if (target.sessionId)
+      return refreshComputerConversation(deviceId, target.sessionId, keepParentSelected);
+  }, [deviceId, keepParentSelected, target.sessionId]);
   useEffect(() => {
     let active = true;
     if (!online || !target.sessionId) {
@@ -241,6 +329,8 @@ export function ComputerConversation({
   ]);
   const busy = !!session?.busy || ["thinking", "approval"].includes(session?.status || "");
   const capable = !!sourceSnapshot?.capabilities?.includes("desktop_workspace_v1");
+  const queueActions = sourceSnapshot?.capabilities?.includes("desktop_queue_tray_v1");
+  const queued = session?.queuedMessages || [];
   const perform = async (label: string, action: () => Promise<void>) => {
     if (operating.current) return;
     operating.current = true;
@@ -384,6 +474,15 @@ export function ComputerConversation({
       );
       devices.updateSnapshotFor(deviceId, snapshot);
     });
+  const queueCommand = (action: string, args: Record<string, unknown> = {}) =>
+    void perform(`queue-${action}`, async () => {
+      await computerRequest(deviceId, "manage_queue", {
+        sessionId: target.sessionId,
+        action,
+        ...args,
+      });
+      await update();
+    });
   const loadHistory = async () => {
     if (!messages[0] || historyLoading) return;
     setHistoryLoading(true);
@@ -511,67 +610,6 @@ export function ComputerConversation({
           {error && <MessageFeedback>{error}</MessageFeedback>}
           <div className="computer-remote-layout">
             <div className="computer-remote-main">
-              {!!session?.queueCount && (
-                <div className="computer-remote-queue">
-                  <details>
-                    <summary>
-                      队列 {session.queueCount} 项{session.queuePaused ? " · 后续任务已暂停" : ""}
-                    </summary>
-                    {(session.queuedMessages || []).map((message) => (
-                      <article key={message.id}>
-                        <p>{message.text}</p>
-                        <div className="computer-remote-actions">
-                          <Button
-                            className="secondary"
-                            disabled={!online || !!pending}
-                            onClick={() =>
-                              void perform("queue-read", async () => {
-                                const result = await computerRequest<{ text: string }>(
-                                  deviceId,
-                                  "manage_queue",
-                                  {
-                                    sessionId: target.sessionId,
-                                    messageId: message.id,
-                                    revision: message.revision,
-                                    action: "read",
-                                  },
-                                );
-                                setQueueEdit({
-                                  id: message.id,
-                                  revision: message.revision,
-                                  text: result.text,
-                                });
-                              })
-                            }
-                          >
-                            编辑
-                          </Button>
-                          {(["send", "remove"] as const).map((action) => (
-                            <Button
-                              key={action}
-                              className="secondary"
-                              disabled={!online || !!pending}
-                              onClick={() =>
-                                void perform(`queue-${action}`, async () => {
-                                  await computerRequest(deviceId, "manage_queue", {
-                                    sessionId: target.sessionId,
-                                    messageId: message.id,
-                                    revision: message.revision,
-                                    action,
-                                  });
-                                  await update();
-                                })
-                              }
-                            >
-                              {action === "send" ? "立即发送" : "移除"}
-                            </Button>
-                          ))}
-                        </div>
-                      </article>
-                    ))}
-                  </details>
-                </div>
-              )}
               {team && (
                 <div className="computer-remote-queue">
                   <span>
@@ -687,6 +725,11 @@ export function ComputerConversation({
                               : message
                           }
                           sessionId={source?.session.id}
+                          delegatedWork={
+                            message.role === "assistant" && message.runId
+                              ? lumoList(message.runId)
+                              : undefined
+                          }
                         />
                       ))}
                     {[...approvals]
@@ -712,6 +755,55 @@ export function ComputerConversation({
               <div className="composer-area">
                 <div className={`composer-wrap${fileDrop ? " is-file-drop" : ""}`}>
                   {fileDrop && <div className="composer-drop-hint">松开即可添加到当前会话</div>}
+                  {lumoList()}
+                  {hasLumoWork && knownComputer && lumoWorkError && (
+                    <MessageFeedback>{lumoWorkError}</MessageFeedback>
+                  )}
+                  <QueueTray
+                    queued={queued.map((item) => ({
+                      ...item,
+                      text:
+                        item.text || item.attachments?.map((file) => file.name).join("、") || "",
+                    }))}
+                    count={session?.queueCount}
+                    paused={session?.queuePaused}
+                    detail={session?.queueDetail}
+                    disabled={!online || !!pending}
+                    editTitle="编辑队列任务"
+                    onEdit={(item) =>
+                      void perform("queue-read", async () => {
+                        const result = await computerRequest<{ text: string }>(
+                          deviceId,
+                          "manage_queue",
+                          {
+                            sessionId: target.sessionId,
+                            messageId: item.id,
+                            revision: item.revision,
+                            action: "read",
+                          },
+                        );
+                        setQueueEdit({ id: item.id, revision: item.revision, text: result.text });
+                      })
+                    }
+                    onSend={(item) =>
+                      queueCommand("send", { messageId: item.id, revision: item.revision })
+                    }
+                    onRemove={(item) =>
+                      queueCommand("remove", { messageId: item.id, revision: item.revision })
+                    }
+                    onResume={queueActions ? () => queueCommand("resume") : undefined}
+                    onReorder={
+                      queueActions && queued.length === session?.queueCount
+                        ? (ordered) =>
+                            queueCommand("reorder", {
+                              order: ordered.map(({ id, revision }) => ({
+                                messageId: id,
+                                revision,
+                              })),
+                            })
+                        : undefined
+                    }
+                  />
                   <div className="context-bar">
                     <ComputerSessionInfo target={target} name={name} />
                     <Select
@@ -719,7 +811,12 @@ export function ComputerConversation({
                       label="会话模式"
                       value={session?.mode || summary?.mode || "single"}
                       disabled={
-                        !online || !!pending || busy || !!session?.modeLocked || !target.sessionId
+                        !online ||
+                        !!pending ||
+                        busy ||
+                        isLumo ||
+                        !!session?.modeLocked ||
+                        !target.sessionId
                       }
                       options={[
                         { value: "single", label: "对话模式" },
@@ -761,17 +858,26 @@ export function ComputerConversation({
                       attachments={files}
                       importing={importing}
                       uploadProgress={draft.upload?.files}
-                      onRemove={
-                        sending || draft.pending
-                          ? undefined
-                          : (id) => setFiles((files) => files.filter((file) => file.id !== id))
-                      }
+                      removeDisabled={sending || !!draft.pending}
+                      onRemove={(id) => setFiles((files) => files.filter((file) => file.id !== id))}
+                      renderImage={(attachment) => (
+                        <ImagePreviewDialog
+                          name={attachment.name}
+                          sessionId={target.sessionId || undefined}
+                          trigger={
+                            <button
+                              type="button"
+                              className="composer-image-trigger"
+                              aria-label={`预览 ${attachment.name}`}
+                            >
+                              <img src={attachment.preview} alt="" />
+                            </button>
+                          }
+                        >
+                          <img src={attachment.preview} alt={attachment.name} />
+                        </ImagePreviewDialog>
+                      )}
                     />
-                    {draft.upload?.message && (
-                      <p className="composer-upload-status" role="status">
-                        {draft.upload.message}
-                      </p>
-                    )}
                     <RichEditor
                       ref={editorRef}
                       value={draft.text}
@@ -784,7 +890,9 @@ export function ComputerConversation({
                           ? "可以先写下内容，连接后由你发送…"
                           : busy
                             ? "追加任务或补充要求…"
-                            : "描述任务，或继续这项工作…"
+                            : isLumo
+                              ? "告诉 Lumo 你的目标…"
+                              : "描述任务，或继续这项工作…"
                       }
                       members={members}
                       commands={knownComputer ? catalog?.commands : undefined}
@@ -889,7 +997,7 @@ export function ComputerConversation({
                           loading={sending}
                           title={
                             sending
-                              ? draft.upload?.message || "正在发送…"
+                              ? "正在发送…"
                               : importing
                                 ? "正在读取附件…"
                                 : busy

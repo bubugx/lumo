@@ -2,6 +2,22 @@
   background: var(--border);
   color: var(--text);
 }
+.sidebar-actions .lumo-entry-name {
+  min-width: 0;
+}
+.sidebar-actions .lumo-entry-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  &[data-state="approval"] {
+    color: var(--warning);
+  }
+}
 .lumo-welcome-description {
   max-width: 400px;
   margin: 12px auto 24px;

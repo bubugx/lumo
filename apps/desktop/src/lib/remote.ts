@@ -34,6 +34,7 @@ import { RemoteUploads } from "./remoteUploads";
 import { RemoteMedia } from "./remoteMedia";
 import { manageRemoteQueue } from "./remote-queue";
 import { manageTaskCenter } from "./task-center";
+import { manageRemoteLumo } from "./remote-lumo";
 import { remoteContentVersion, remoteSessionVersion } from "./remote-session-version";
 import { useTaskInbox } from "./task-inbox";
 import { syncPluginState } from "./plugin-state-sync";
@@ -100,6 +101,7 @@ export function createRemote(channel: string) {
   const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
   const seen = new Set<string>();
   let selectedSession = "";
+  let sideSession = "";
   const broadcast = coalesceBroadcast(async (receiptId) => {
     if (useRemote.getState().approved)
       await send({ type: "snapshot", result: snapshot(), ...(receiptId ? { receiptId } : {}) });
@@ -296,12 +298,11 @@ export function createRemote(channel: string) {
       hub = useHub.getState();
     }
     const index = computerSessionIndex(hub.sessions, 0, 1);
+    const detailed = (id: string) => id === selectedSession || id === sideSession;
     const sessions = hub.sessions
       .filter(
         (session) =>
-          !session.scheduleId ||
-          session.id === selectedSession ||
-          session.id === history?.sessionId,
+          !session.scheduleId || detailed(session.id) || session.id === history?.sessionId,
       )
       .slice()
       .sort(
@@ -315,8 +316,11 @@ export function createRemote(channel: string) {
       .filter((session) => !history || session.id === history.sessionId)
       .map((session) => ({
         id: session.id,
+        kind: session.kind,
+        inboxId: session.inboxId,
+        lumoDelegation: session.lumoDelegation,
         detailVersion: remoteSessionVersion(session, hub.roles, hub.workspaces),
-        messageView: session.id === selectedSession || history ? "full" : "preview",
+        messageView: detailed(session.id) || history ? "full" : "preview",
         executionToken: computerExecutionToken(session),
         scheduleId: session.scheduleId,
         deviceTask: session.deviceTask
@@ -342,7 +346,7 @@ export function createRemote(channel: string) {
         mode: session.mode,
         permissionMode: session.permissionMode || hub.defaultPermissionMode || "ask",
         pendingApprovals:
-          session.id === selectedSession && !history
+          detailed(session.id) && !history
             ? session.messages
                 .filter((m) => m.approval && m.runId && m.status === "approval")
                 .slice(-16)
@@ -363,7 +367,7 @@ export function createRemote(channel: string) {
         queuePaused: session.queuePaused,
         queueDetail: session.queueDetail?.slice(0, 500),
         queueCount: session.queuedMessages?.length || 0,
-        queuedMessages: (session.id === selectedSession ? session.queuedMessages || [] : [])
+        queuedMessages: (detailed(session.id) ? session.queuedMessages || [] : [])
           .slice(0, 50)
           .map((m) => ({
             id: m.id,
@@ -466,7 +470,7 @@ export function createRemote(channel: string) {
                 )
               : undefined,
           )
-          .slice(session.id === selectedSession || history ? -25 : -3)
+          .slice(detailed(session.id) || history ? -25 : -3)
           .map((m) => ({
             id: m.id,
             runId: m.runId,
@@ -521,7 +525,7 @@ export function createRemote(channel: string) {
               size: file.size,
               mime: file.mime,
             })),
-            blocks: (session.id === selectedSession || history
+            blocks: (detailed(session.id) || history
               ? m.blocks
               : m.blocks.filter((b) => b.type === "text")
             ).map((b) => ({
@@ -546,7 +550,7 @@ export function createRemote(channel: string) {
               .join("\n")
               .slice(0, 4000),
             approval:
-              m.approval && m.status === "approval" && session.id === selectedSession && !history
+              m.approval && m.status === "approval" && detailed(session.id) && !history
                 ? remoteApproval(m.approval)
                 : undefined,
           })),
@@ -601,7 +605,10 @@ export function createRemote(channel: string) {
           .slice(0, 100)
           .map((w) => ({ id: w.id, name: w.name.slice(0, 200), pinnedAt: w.pinnedAt })),
         roles: hub.roles
-          .filter((role) => hub.detections.some((d) => d.id === role.agentId && d.installed))
+          .filter(
+            (role) =>
+              !role.archivedAt && hub.detections.some((d) => d.id === role.agentId && d.installed),
+          )
           .slice(0, 100)
           .map((role) => ({
             id: role.id,
@@ -609,6 +616,8 @@ export function createRemote(channel: string) {
             agentId: role.agentId,
           })),
         capabilities: [
+          "lumo",
+          "desktop_queue_tray_v1",
           "message_history",
           "session_cache",
           "device_tasks",
@@ -1029,6 +1038,19 @@ export function createRemote(channel: string) {
       return pairingDelegation.dispatch(request.method, args);
     }
     if (request.method === "desktop_ping") return { ok: true };
+    if (request.method?.startsWith("lumo_")) {
+      const result = await manageRemoteLumo(request.method, args, async (value) => {
+        const selected = await remoteAgentSelection(hub, value);
+        if (!useRemote.getState().approved) throw Error("电脑授权已失效，请重新连接");
+        return selected;
+      });
+      if (request.method === "lumo_open") {
+        selectedSession = (result as { id: string }).id;
+        sideSession = "";
+        return { ...result, snapshot: snapshot() };
+      }
+      return result;
+    }
     if (request.method === "task_inbox_import_attachment") return uploads.files([args.uploadId])[0];
     if (
       request.method?.startsWith("task_inbox_") ||
@@ -1411,6 +1433,7 @@ export function createRemote(channel: string) {
     if (request.method === "view_session") {
       const session = hub.sessions.find((session) => session.id === args.sessionId);
       if (!session) throw Error("电脑上找不到这段会话。");
+      if (selectedSession !== session.id) sideSession = "";
       selectedSession = session.id;
       const version = remoteSessionVersion(session, hub.roles, hub.workspaces);
       const unchanged = args.version === version;
@@ -1422,7 +1445,15 @@ export function createRemote(channel: string) {
       };
     }
     if (request.method === "snapshot") {
-      if (typeof args.sessionId === "string") selectedSession = args.sessionId;
+      if (typeof args.sessionId === "string" && selectedSession !== args.sessionId) {
+        selectedSession = args.sessionId;
+        sideSession = "";
+      }
+      if (typeof args.sideSessionId === "string") {
+        if (!hub.sessions.some((session) => session.id === args.sideSessionId))
+          throw Error("电脑上找不到这段侧边会话。");
+        sideSession = args.sideSessionId;
+      }
       return snapshot();
     }
     if (request.method === "session_index")
@@ -1920,6 +1951,16 @@ export function createRemote(channel: string) {
             revision: args.revision,
             action: "send",
           });
+        },
+        resume: async () => {
+          await call("host_queue_control", {
+            commandId: uid(),
+            sessionId: session.id,
+            action: "resume",
+          });
+        },
+        reorder: async (order) => {
+          await call("host_queue_reorder", { commandId: uid(), sessionId: session.id, order });
         },
         lease: (id, owner, editing) =>
           call("host_queue_lease", {

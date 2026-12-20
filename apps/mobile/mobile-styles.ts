@@ -1,6 +1,25 @@
 import { StyleSheet, Platform } from "react-native";
 import { colors, navigationColors as nav } from "./mobile-theme";
 export const styles = StyleSheet.create({
+  lumoToolbar: {
+    minHeight: 46,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    marginBottom: 4,
+  },
+  lumoWorkEntry: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  lumoToolbarText: { flex: 1, color: nav.accent, fontSize: 13, fontWeight: "500" },
+  lumoToolbarMeta: { color: nav.secondary, fontSize: 12 },
   navigationViewport: {
     flex: 1,
     overflow: "hidden",

@@ -12,8 +12,12 @@ export async function prepareOnboarding(): Promise<boolean> {
   if (desktop) {
     return call<boolean>("claim_onboarding", { legacyComplete });
   }
-  // Browser preview uses the same once-on-first-open semantics.
+  // Browser preview uses the same once-on-first-open semantics where storage is available.
   if (legacyComplete) return false;
-  localStorage.setItem(marker, "seen");
-  return true;
+  try {
+    localStorage.setItem(marker, "seen");
+    return true;
+  } catch {
+    return false;
+  }
 }

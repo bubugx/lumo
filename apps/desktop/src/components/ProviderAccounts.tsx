@@ -16,6 +16,8 @@ import { Select } from "./Select";
 import { TerminalPane } from "./TerminalPane";
 import { AccountQuota } from "./AccountQuota";
 import { invalidateModelCatalogs } from "../lib/agent-models";
+import { agentSelection, rememberAgentSelection } from "../lib/agent-selection";
+import { providerAccountSelection } from "../lib/provider-account-selection";
 import "../provider-accounts.less";
 
 export function ProviderInstancePicker({
@@ -67,17 +69,20 @@ export function ProviderInstancePicker({
 export function ProviderAccounts({
   agent,
   initialInstanceId,
+  allowAccountSwitch = false,
   onClose,
 }: {
   agent: Agent;
   initialInstanceId?: string;
+  allowAccountSwitch?: boolean;
   onClose: () => void;
 }) {
   const saved = useHub((s) => s.providerInstances);
   const instances = (saved || []).filter((item) => item.agentId === agent.id);
-  const [selected, setSelected] = useState(
-    instances.some((item) => item.id === initialInstanceId) ? initialInstanceId! : "",
+  const [activeAccount, setActiveAccount] = useState(
+    () => agentSelection(agent.id).providerInstanceId || "",
   );
+  const [selected, setSelected] = useState(() => initialInstanceId ?? activeAccount);
   const [name, setName] = useState("");
   const [newName, setNewName] = useState("");
   const [error, setError] = useState("");
@@ -230,6 +235,44 @@ export function ProviderAccounts({
                 setSelected(id);
               }}
             />
+            {allowAccountSwitch && (
+              <>
+                <div className="provider-account-actions">
+                  <UiButton
+                    className="secondary"
+                    disabled={busy || loggingIn}
+                    onClick={() => {
+                      try {
+                        const hub = useHub.getState();
+                        const instanceId = selected || undefined;
+                        const patch = providerAccountSelection(hub, agent.id, instanceId);
+                        hub.update(patch);
+                        rememberAgentSelection({
+                          agentId: agent.id,
+                          ...agentSelection(agent.id),
+                          providerInstanceId: instanceId,
+                          nativeModel: undefined,
+                          reasoningEffort: undefined,
+                        });
+                        setActiveAccount(selected);
+                        setError("");
+                        invalidateModelCatalogs();
+                      } catch (cause) {
+                        setError(errorText(cause));
+                      }
+                    }}
+                  >
+                    使用此账号
+                  </UiButton>
+                  <span className="form-hint" role="status">
+                    当前使用：
+                    {instances.find((item) => item.id === activeAccount)?.name ||
+                      (activeAccount ? "账号已移除，请重新选择" : "本机默认账号")}
+                  </span>
+                </div>
+                <p className="form-hint">切换将应用于此 Agent 的普通会话和新会话。</p>
+              </>
+            )}
             {instance ? (
               <>
                 <form

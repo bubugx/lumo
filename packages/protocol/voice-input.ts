@@ -1,4 +1,4 @@
-/** The draft is the only text surface; each microphone run owns a generation. */
+/** Each microphone run owns a generation. */
 export type VoicePhase =
   "idle" | "starting" | "listening" | "processing" | "review" | "sending" | "error";
 export type VoiceTarget = { sessionId?: string; workspaceId: string; name: string };
@@ -9,6 +9,7 @@ export type VoiceState = {
   level: number;
   startedAt: number;
   background: boolean;
+  autoSubmit?: boolean;
   target?: VoiceTarget;
   error?: string;
   command?: boolean;
@@ -37,6 +38,8 @@ export const emptyVoice: VoiceState = {
   startedAt: 0,
   background: false,
 };
+const shortcutQuietMs = 2_000;
+const shortcutSpeechLevel = 0.12;
 const normalizedCommand = (text: string) =>
   text
     .normalize("NFKC")
@@ -102,6 +105,8 @@ export class VoiceDraftRange {
 export class VoiceController {
   state: VoiceState = { ...emptyVoice };
   private limit?: ReturnType<typeof setTimeout>;
+  private silence?: ReturnType<typeof setTimeout>;
+  private lastSpeechAt = 0;
   private range?: VoiceDraftRange;
   private sendAfterStop = false;
   private commandSeen = false;
@@ -114,11 +119,25 @@ export class VoiceController {
     this.state = { ...this.state, ...patch };
     this.adapter.changed(this.state);
   }
-  private clearLimit() {
+  private clearTimers() {
     clearTimeout(this.limit);
     this.limit = undefined;
+    clearTimeout(this.silence);
+    this.silence = undefined;
   }
-  open(target: VoiceTarget) {
+  private noteSpeech() {
+    this.lastSpeechAt = performance.now();
+    if (this.silence) return;
+    const check = () => {
+      this.silence = undefined;
+      if (this.state.phase !== "listening" || !this.state.text.trim()) return;
+      const remaining = shortcutQuietMs - (performance.now() - this.lastSpeechAt);
+      if (remaining > 0) this.silence = setTimeout(check, remaining);
+      else void this.stop();
+    };
+    this.silence = setTimeout(check, shortcutQuietMs);
+  }
+  open(target: VoiceTarget, autoSubmit = false) {
     if (this.state.phase !== "idle") return;
     try {
       this.patch({
@@ -126,18 +145,19 @@ export class VoiceController {
         phase: "review",
         id: this.createId(),
         target: { ...target },
-        text: this.adapter.read(target),
+        text: autoSubmit ? "" : this.adapter.read(target),
         background: true,
+        autoSubmit,
       });
     } catch (error) {
       this.fail(String(error));
     }
   }
-  async start(target: VoiceTarget, background = false) {
+  async start(target: VoiceTarget, background = false, autoSubmit = false) {
     if (!["idle", "review", "error"].includes(this.state.phase)) return;
     let text: string;
     try {
-      text = this.adapter.read(target);
+      text = autoSubmit ? "" : this.adapter.read(target);
     } catch (error) {
       this.fail(String(error));
       return;
@@ -145,7 +165,7 @@ export class VoiceController {
     this.sendAfterStop = false;
     this.commandSeen = false;
     this.manualSend = false;
-    this.range = new VoiceDraftRange(text);
+    this.range = autoSubmit ? undefined : new VoiceDraftRange(text);
     const id = this.createId();
     this.patch({
       ...emptyVoice,
@@ -153,6 +173,7 @@ export class VoiceController {
       target: { ...target },
       text,
       background,
+      autoSubmit,
       phase: "starting",
       startedAt: Date.now(),
     });
@@ -161,6 +182,7 @@ export class VoiceController {
     }, 90_000);
     try {
       await this.adapter.start(id);
+      if (this.state.id !== id) await this.adapter.stop(id, true).catch(() => {});
     } catch (error) {
       if (this.state.id === id) this.fail(String(error));
     }
@@ -171,10 +193,44 @@ export class VoiceController {
       !["starting", "listening", "processing"].includes(this.state.phase)
     )
       return;
-    if (event.kind === "ready" && this.state.phase === "starting")
+    if (event.kind === "ready" && this.state.phase === "starting") {
       this.patch({ phase: "listening" });
-    if (event.kind === "level" && this.state.phase === "listening")
-      this.patch({ level: Math.max(0, Math.min(1, event.level || 0)) });
+      if (this.state.autoSubmit && this.state.text.trim()) this.noteSpeech();
+    }
+    if (event.kind === "level" && this.state.phase === "listening") {
+      const level = Math.max(0, Math.min(1, event.level || 0));
+      if (this.state.autoSubmit && this.state.text.trim() && level >= shortcutSpeechLevel)
+        this.noteSpeech();
+      this.patch({ level });
+    }
+    if (event.kind === "error") {
+      this.sendAfterStop = false;
+      this.fail(event.text || "语音识别中断，请重试。");
+      return;
+    }
+    if (this.state.autoSubmit) {
+      if (event.kind === "partial" || event.kind === "utterance") {
+        const text = event.text || "";
+        if (text.trim() && text !== this.state.text) {
+          this.patch({ text });
+          if (this.state.phase === "listening") this.noteSpeech();
+        }
+      }
+      if (event.kind === "final") {
+        this.clearTimers();
+        const text = event.text?.trim() || this.state.text.trim();
+        if (!text) {
+          this.patch({ ...emptyVoice });
+        } else if (event.confirmed !== true || !event.text?.trim()) {
+          this.patch({ text });
+          this.fail("未能确认最终识别结果，文字已保留，请检查后发送。");
+        } else {
+          this.patch({ phase: "review", text, level: 0 });
+          void this.commit();
+        }
+      }
+      return;
+    }
     if (
       event.kind === "utterance" &&
       this.state.phase === "listening" &&
@@ -203,7 +259,7 @@ export class VoiceController {
         : event.text || "";
       if (!this.dictate(transcript)) return;
       if (event.kind === "final") {
-        this.clearLimit();
+        this.clearTimers();
         if (this.sendAfterStop && event.confirmed === false) {
           this.sendAfterStop = false;
           this.fail("未能确认最终识别结果，文字已保留，请检查后手动发送。");
@@ -214,10 +270,6 @@ export class VoiceController {
         if (send) void this.commit();
         else if (!this.state.background) this.patch({ ...emptyVoice });
       }
-    }
-    if (event.kind === "error") {
-      this.sendAfterStop = false;
-      this.fail(event.text || "语音识别中断，请重试。");
     }
   }
   private dictate(transcript: string) {
@@ -240,13 +292,13 @@ export class VoiceController {
     }
   }
   private fail(error: string) {
-    this.clearLimit();
+    this.clearTimers();
     this.patch({ phase: "error", level: 0, error });
   }
   async stop() {
     if (!["starting", "listening"].includes(this.state.phase)) return;
     const id = this.state.id;
-    this.clearLimit();
+    this.clearTimers();
     this.patch({ phase: "processing", level: 0 });
     try {
       await this.adapter.stop(id, false);
@@ -268,7 +320,7 @@ export class VoiceController {
   async cancel() {
     if (this.state.phase === "sending") return;
     const id = this.state.id;
-    this.clearLimit();
+    this.clearTimers();
     this.sendAfterStop = false;
     this.commandSeen = false;
     this.manualSend = false;
@@ -278,6 +330,7 @@ export class VoiceController {
   }
   syncDraft(target: VoiceTarget, text: string) {
     if (
+      !this.state.autoSubmit &&
       this.state.target?.workspaceId === target.workspaceId &&
       this.state.target?.sessionId === target.sessionId &&
       ["review", "error"].includes(this.state.phase)
@@ -289,8 +342,8 @@ export class VoiceController {
     if (["starting", "listening", "processing"].includes(this.state.phase)) {
       const id = this.state.id;
       try {
-        this.adapter.write(this.state.target, text);
-        this.clearLimit();
+        if (!this.state.autoSubmit) this.adapter.write(this.state.target, text);
+        this.clearTimers();
         this.range = undefined;
         this.sendAfterStop = false;
         this.commandSeen = false;
@@ -304,7 +357,7 @@ export class VoiceController {
     }
     if (!["review", "error"].includes(this.state.phase)) return;
     try {
-      this.adapter.write(this.state.target, text);
+      if (!this.state.autoSubmit) this.adapter.write(this.state.target, text);
       this.patch({ text });
     } catch (error) {
       this.fail(String(error));
@@ -315,7 +368,7 @@ export class VoiceController {
     const { id, target } = this.state;
     let text: string;
     try {
-      text = this.adapter.read(target).trim();
+      text = (this.state.autoSubmit ? this.state.text : this.adapter.read(target)).trim();
     } catch (error) {
       this.fail(String(error));
       return;

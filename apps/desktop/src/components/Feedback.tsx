@@ -44,6 +44,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
   const start =
     range === "custom" ? new Date(customStart).getTime() : end - Number(range) * 3600000;
   const until = range === "custom" ? new Date(customEnd).getTime() : end;
+  const canSubmit = !busy && !reading && (!include || (!loading && logs !== null));
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -119,9 +120,12 @@ export function Feedback({ onClose }: { onClose: () => void }) {
     }
   }
   async function submit() {
-    if (!logs || description.trim().length < 5 || busy) return;
+    if (!canSubmit) return;
     setBusy(true);
     setError("");
+    const selectedLogs = include ? logs : null;
+    const logStart = selectedLogs?.start ?? 0;
+    const logEnd = selectedLogs?.end ?? 0;
     const images = pictures.map(({ name, mime, data }) => ({
       name,
       mime,
@@ -135,8 +139,8 @@ export function Feedback({ onClose }: { onClose: () => void }) {
           draft: {
             id: id.current,
             description: description.trim(),
-            start: logs.start,
-            end: logs.end,
+            start: logStart,
+            end: logEnd,
             includeLogs: include,
             images,
           },
@@ -154,10 +158,10 @@ export function Feedback({ onClose }: { onClose: () => void }) {
             version: "0.1.0",
             platform: "web",
             logs: {
-              text: include ? logs.text : "",
-              start: logs.start,
-              end: logs.end,
-              truncated: include && logs.truncated,
+              text: selectedLogs?.text ?? "",
+              start: logStart,
+              end: logEnd,
+              truncated: selectedLogs?.truncated ?? false,
             },
             images,
           }),
@@ -268,12 +272,10 @@ export function Feedback({ onClose }: { onClose: () => void }) {
             </div>
           </section>
           <label className="feedback-description">
-            问题描述
+            问题描述（选填）
             <UiTextarea
-              aria-label="问题描述"
-              placeholder="请描述遇到的问题、复现步骤，以及你期望的结果…"
+              placeholder="可填写遇到的问题、复现步骤或期望结果"
               rows={5}
-              maxLength={10000}
               value={description}
               disabled={busy}
               onChange={(e) => setDescription(e.target.value)}
@@ -322,7 +324,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
             <UiButton
               className="primary"
               loading={busy}
-              disabled={busy || reading || loading || !logs || description.trim().length < 5}
+              disabled={!canSubmit}
               onClick={() => void submit()}
             >
               {busy ? "正在提交…" : "提交反馈"}

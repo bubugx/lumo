@@ -1784,7 +1784,7 @@
     min-width: 0;
   }
   .inbox-composer:focus-within {
-    border-color: var(--text-secondary);
+    background: var(--ui-field-hover);
     outline: none;
   }
   .inbox-composer .tiptap {
@@ -2195,7 +2195,7 @@
     background: var(--surface);
     padding: 4px 8px;
     &:focus-within {
-      border-color: var(--text-secondary);
+      background: var(--ui-field-hover);
     }
     .tiptap {
       min-height: 88px;
@@ -2346,7 +2346,6 @@ button.inbox-workflow-add {
   color: var(--text-secondary);
   &:hover:not(:disabled) {
     background: var(--hover);
-    border-color: var(--text-secondary);
   }
   &:focus-visible {
     outline: 2px solid var(--accent);

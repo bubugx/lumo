@@ -21,6 +21,7 @@ pub struct Action {
 
 pub(super) fn schema(store: &HostStore) -> Result<(), String> {
     store.connection()?.execute_batch("CREATE TABLE IF NOT EXISTS task_inbox_receipts(command_id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,result TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS task_inbox_receipts_item ON task_inbox_receipts(json_extract(result,'$.id'));
       CREATE TABLE IF NOT EXISTS task_inbox_deleted(source_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,fingerprint TEXT NOT NULL,deleted_at INTEGER NOT NULL,PRIMARY KEY(source_id,idempotency_key));").map_err(error)
 }
 pub(super) fn reject_deleted(
@@ -339,6 +340,29 @@ fn current(db: &Connection, request: &Action) -> Result<Item, String> {
     }
     Ok(item)
 }
+
+fn delete_and_record(tx: Transaction<'_>, request: &Action, mut item: Item) -> Result<Item, String> {
+    delete_on(&tx, &item)?;
+    item.control_pending = None;
+    receipt(&tx, request, &deleted_receipt(&item))?;
+    tx.commit().map_err(error)?;
+    Ok(item)
+}
+
+pub(super) fn delete_unlinked(store: &HostStore, request: &Action) -> Result<Option<Item>, String> {
+    validate_action(request)?;
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
+    if let Some(prior) = replay(&tx, request)? {
+        return Ok(Some(prior));
+    }
+    let item = current(&tx, request)?;
+    if item.session_id.is_some() || item.management.workspace.is_some() {
+        return Ok(None);
+    }
+    delete_and_record(tx, request, item).map(Some)
+}
+
 #[cfg(test)]
 pub(super) fn apply(store: &HostStore, request: &Action) -> Result<Item, String> {
     apply_with_snapshot(store, request, None).map(|(item, _)| item)
@@ -401,11 +425,7 @@ pub(super) fn apply_with_snapshot(store: &HostStore, request: &Action, snapshot:
                     }
                 }
             }
-            delete_on(&tx, &item)?;
-            item.control_pending = None;
-            receipt(&tx, request, &deleted_receipt(&item))?;
-            tx.commit().map_err(error)?;
-            return Ok((item, events));
+            return Ok((delete_and_record(tx, request, item)?, events));
         }
         _ => return Err("任务状态已改变，此操作不可用".into()),
     }
@@ -579,7 +599,19 @@ pub(super) fn release_failed_control(store: &HostStore, request: &Action) -> Res
 }
 pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, String> {
     let linking = request.action == "link-session";
-    if ["stop", "delete"].contains(&request.action.as_str()) {
+    if request.action == "delete" {
+        let store = app.state::<crate::Hub>().host.clone();
+        let copy = request.clone();
+        if let Some(deleted) =
+            tauri::async_runtime::spawn_blocking(move || delete_unlinked(&store, &copy))
+                .await
+                .map_err(error)??
+        {
+            changed(&app);
+            return Ok(deleted);
+        }
+    }
+    if request.action == "stop" {
         // Replays must not pause a newer run that followed the original command.
         let store = app.state::<crate::Hub>().host.clone();
         let copy = request.clone();
@@ -590,6 +622,8 @@ pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, 
         {
             return Ok(prior);
         }
+    }
+    if ["stop", "delete"].contains(&request.action.as_str()) {
         let prepared = async {
             stop_before_action(&app, &request).await?;
             if request.action == "delete" {

@@ -43,6 +43,7 @@ fn main() {
         .expect("compress Lumo model");
     encoder.finish().expect("finish model compression");
     println!("cargo:rerun-if-changed=src/voice/recognizer.swift");
+    println!("cargo:rerun-if-changed=src/voice/transcript.swift");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let speech = path.join("lumo-speech");
         let target = std::env::var("TARGET").expect("target");
@@ -55,9 +56,11 @@ fn main() {
             .args([
                 "swiftc",
                 "-O",
+                "-parse-as-library",
                 "-target",
                 &format!("{arch}-apple-macosx12.0"),
                 "src/voice/recognizer.swift",
+                "src/voice/transcript.swift",
                 "-Xlinker",
                 "-sectcreate",
                 "-Xlinker",

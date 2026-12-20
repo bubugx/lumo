@@ -7,9 +7,37 @@ export async function manageRemoteQueue(
     edit: (id: string, text: string) => boolean | Promise<boolean>;
     remove: (id: string) => void | Promise<void>;
     send: (id: string) => Promise<void>;
+    resume?: () => Promise<void>;
+    reorder?: (order: { messageId: string; revision: number }[]) => Promise<void>;
     lease: (id: string, owner: string, editing: boolean) => Promise<unknown>;
   },
 ) {
+  if (args.action === "resume" && actions.resume) {
+    await actions.resume();
+    return { ok: true };
+  }
+  if (args.action === "reorder" && actions.reorder) {
+    const queued = session.queuedMessages || [];
+    const order: { messageId: string; revision: number }[] = Array.isArray(args.order)
+      ? args.order
+      : [];
+    if (
+      !order.length ||
+      order.length !== queued.length ||
+      new Set(order.map((entry) => entry?.messageId)).size !== queued.length ||
+      order.some(
+        (entry) =>
+          !entry ||
+          !Number.isSafeInteger(entry.revision) ||
+          !queued.some(
+            (m) => m.hostQueued && m.id === entry.messageId && m.queueRevision === entry.revision,
+          ),
+      )
+    )
+      throw Error("队列已变化，请刷新后重新排序");
+    await actions.reorder(order);
+    return { ok: true };
+  }
   const id = args.messageId;
   if (typeof id !== "string") throw new Error("请选择队列任务");
   const message = session.queuedMessages?.find((m) => m.id === id);

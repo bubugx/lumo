@@ -82,6 +82,59 @@ try {
   await oldPage.locator(".app-shell").waitFor();
   assert.equal(await oldPage.locator(".onboarding").count(), 0);
   console.log("PASS legacy completed installations do not repeat onboarding");
+
+  const embedded = await browser.newContext();
+  await embedded.addInitScript(() => {
+    window.isTauri = true;
+    window.__nativeCalls = [];
+    window.__TAURI_INTERNALS__ = {
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "browser-startup-qa" },
+      },
+      invoke(command) {
+        window.__nativeCalls.push(command);
+        return Promise.reject(`Command ${command} not allowed by ACL`);
+      },
+    };
+  });
+  const embeddedPage = await embedded.newPage();
+  await embeddedPage.goto(url);
+  await embeddedPage.getByRole("button", { name: "跳过引导", exact: true }).click();
+  await embeddedPage.locator(".app-shell").waitFor();
+  assert.deepEqual(await embeddedPage.evaluate(() => window.__nativeCalls), []);
+  console.log("PASS a browser WebView with Tauri metadata starts as a browser preview");
+
+  const native = await browser.newContext();
+  await native.addInitScript(() => {
+    window.isTauri = true;
+    window.__nativeCalls = [];
+    window.__TAURI_INTERNALS__ = {
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main" },
+      },
+      transformCallback: () => 1,
+      async invoke(command, args) {
+        window.__nativeCalls.push(command);
+        if (command === "claim_onboarding") throw "Command claim_onboarding not allowed by ACL";
+        if (command === "load_state_fast") return new TextEncoder().encode("null").buffer;
+        if (command === "host_event_replay")
+          return { events: [], nextCursor: args.cursor, hasMore: false };
+        if (command === "detect_agents") return [];
+        if (command === "library_directory") return "";
+        return null;
+      },
+    };
+  });
+  const nativePage = await native.newPage();
+  await nativePage.goto(url);
+  await nativePage.waitForFunction(() => performance.getEntriesByName("lumo:load_state").length);
+  const nativeCalls = await nativePage.evaluate(() => window.__nativeCalls);
+  assert(nativeCalls.includes("claim_onboarding"));
+  assert(nativeCalls.includes("load_state_fast"));
+  assert.equal(await nativePage.getByText("暂时无法启动 Lumo").count(), 0);
+  console.log("PASS the native workbench loads its snapshot after an onboarding failure");
 } finally {
   await browser.close();
   await new Promise((done) => server.close(done));

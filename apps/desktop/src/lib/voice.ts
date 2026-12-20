@@ -4,6 +4,7 @@ import { VOICE_HIDE_DELAY_MS } from "./voice-motion";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { call, desktop } from "./bridge";
 import { useHub } from "./store";
+import { openLumo, sendLumoMessage } from "./lumo";
 import { projectVoiceOutput, type VoiceOutput } from "./voice-output";
 import { composerDraftKey, readVoiceDraft, writeVoiceDraft } from "./composer-draft";
 import {
@@ -17,18 +18,52 @@ import {
 export const voiceShortcut = /Mac/.test(navigator.platform) ? "⌘ ⇧ Space" : "Ctrl + Shift + Space";
 export const useVoice = create<{ state: VoiceState }>(() => ({ state: { ...emptyVoice } }));
 export const useVoiceOutput = create<{ output: VoiceOutput | null }>(() => ({ output: null }));
+const lumoVoiceTarget: VoiceTarget = { workspaceId: "", name: "Lumo 管家" };
+// Dismissing the window must also work while an accepted submission is in flight.
+// Keep that submission locked in the controller, but fence its late UI updates.
+let overlayDismissed = false;
+function overlayShouldHide() {
+  return overlayDismissed || (voice.state.phase === "idle" && !useVoiceOutput.getState().output);
+}
+function scheduleOverlayHide() {
+  clearTimeout(overlayHideTimer);
+  if (desktop && overlayShouldHide())
+    overlayHideTimer = setTimeout(
+      () => {
+        if (overlayShouldHide()) void call("voice_overlay", { visible: false }).catch(() => {});
+      },
+      isReducedMotion() ? 0 : VOICE_HIDE_DELAY_MS,
+    );
+}
+function revealOverlay() {
+  overlayDismissed = false;
+  clearTimeout(overlayHideTimer);
+  if (desktop) {
+    void emitTo("voice", "voice-state", voice.state).catch(() => {});
+    void emitTo("voice", "voice-output", useVoiceOutput.getState().output).catch(() => {});
+  }
+  return call("voice_overlay", { visible: true });
+}
 let outputRun:
-  | { target: VoiceTarget; baseline: Set<string>; sessions: Set<string>; request: string }
+  | {
+      target: VoiceTarget;
+      baseline: Set<string>;
+      sessions: Set<string>;
+      request: string;
+      messageId?: string;
+    }
   | undefined;
 function publishOutput(output: VoiceOutput | null) {
-  clearTimeout(overlayHideTimer);
   useVoiceOutput.setState({ output });
-  if (desktop) void emitTo("voice", "voice-output", output).catch(() => {});
+  if (desktop)
+    void emitTo("voice", "voice-output", overlayDismissed ? null : output).catch(() => {});
+  scheduleOverlayHide();
 }
 function refreshOutput() {
   if (!outputRun) return;
   const hub = useHub.getState();
   const run = outputRun;
+  if (run.messageId && !run.target.sessionId) return;
   const session = run.target.sessionId
     ? hub.sessions.find((session) => session.id === run.target.sessionId)
     : hub.sessions.find(
@@ -38,13 +73,19 @@ function refreshOutput() {
   if (!run.target.sessionId && session)
     run.target = { ...run.target, sessionId: session.id, name: session.name || "新会话" };
   if (!session && !run.target.sessionId) return;
-  const output = { target: run.target, ...projectVoiceOutput(session, run.baseline, run.request) };
+  const output = {
+    target: run.target,
+    ...projectVoiceOutput(session, run.baseline, run.request, run.messageId),
+    ...(run.messageId ? { autoSubmit: true } : {}),
+  };
   const previous = useVoiceOutput.getState().output;
   if (JSON.stringify(output) !== JSON.stringify(previous)) publishOutput(output);
 }
 export async function closeVoice() {
+  overlayDismissed = true;
   outputRun = undefined;
   publishOutput(null);
+  if (desktop) void emitTo("voice", "voice-state", emptyVoice).catch(() => {});
   await voice.cancel();
 }
 export type VoiceSettings = { background: boolean; language: "zh-CN" | "en-US" };
@@ -107,6 +148,37 @@ export function matchesVoiceTarget(target: VoiceTarget) {
   return current?.sessionId === target.sessionId && current?.workspaceId === target.workspaceId;
 }
 let overlayHideTimer: ReturnType<typeof setTimeout> | undefined;
+async function submitToLumo(text: string) {
+  const messageId = voice.state.id;
+  const run = {
+    target: lumoVoiceTarget,
+    baseline: new Set<string>(),
+    sessions: new Set<string>(),
+    request: text,
+    messageId,
+  };
+  outputRun = run;
+  publishOutput({
+    target: run.target,
+    status: "正在交给 Lumo 管家…",
+    text: "",
+    pending: true,
+    autoSubmit: true,
+  });
+  try {
+    const receipt = await sendLumoMessage(text, messageId);
+    if (outputRun === run) {
+      outputRun.target = { ...lumoVoiceTarget, sessionId: receipt.sessionId };
+      refreshOutput();
+    }
+  } catch (error) {
+    if (outputRun === run) {
+      outputRun = undefined;
+      publishOutput(null);
+    }
+    throw error;
+  }
+}
 export const voice = new VoiceController({
   start: async (id) => {
     if (!desktop) throw new Error("语音输入需要 Lumo 桌面应用及系统麦克风权限。");
@@ -124,6 +196,7 @@ export const voice = new VoiceController({
     writeVoiceDraft(target.workspaceId, target.sessionId, text);
   },
   send: async (target, text) => {
+    if (voice.state.autoSubmit) return submitToLumo(text);
     validTarget(target);
     const key = composerDraftKey(target.workspaceId, target.sessionId);
     if (!composers.has(key)) {
@@ -166,18 +239,10 @@ export const voice = new VoiceController({
   },
   changed: (state) => {
     if (disposed) return;
-    clearTimeout(overlayHideTimer);
     useVoice.setState({ state });
     if (desktop) {
-      void emitTo("voice", "voice-state", state).catch(() => {});
-      if (state.phase === "idle" && !useVoiceOutput.getState().output)
-        overlayHideTimer = setTimeout(
-          () => {
-            if (voice.state.phase === "idle")
-              void call("voice_overlay", { visible: false }).catch(() => {});
-          },
-          isReducedMotion() ? 0 : VOICE_HIDE_DELAY_MS,
-        );
+      void emitTo("voice", "voice-state", overlayDismissed ? emptyVoice : state).catch(() => {});
+      scheduleOverlayHide();
     }
   },
 });
@@ -234,8 +299,12 @@ export function initVoice() {
         if (disposed) return;
         const action = event.payload;
         if (action === "sync") {
-          void emitTo("voice", "voice-state", voice.state);
-          void emitTo("voice", "voice-output", useVoiceOutput.getState().output);
+          void emitTo("voice", "voice-state", overlayDismissed ? emptyVoice : voice.state);
+          void emitTo(
+            "voice",
+            "voice-output",
+            overlayDismissed ? null : useVoiceOutput.getState().output,
+          );
           return;
         }
         if (action === "toggle") {
@@ -243,29 +312,28 @@ export function initVoice() {
             void voice.stop();
             return;
           }
-          if (voice.state.phase !== "idle") {
-            if (["review", "error"].includes(voice.state.phase) && voice.state.target)
-              void openVoice(voice.state.target);
-            else void call("voice_overlay", { visible: true });
-            return;
-          }
-          const hub = useHub.getState();
-          const session = hub.sessions.find((s) => s.id === hub.activeSession && !s.archivedAt);
-          void openVoice({
-            sessionId: session?.id,
-            workspaceId: session?.workspaceId || hub.activeWorkspace || "",
-            name: session?.name || "新会话",
-          });
+          if (voice.state.phase === "idle") void openVoice(lumoVoiceTarget, true);
+          else if (!voice.state.autoSubmit && ["review", "error"].includes(voice.state.phase))
+            void voice.cancel().then(() => openVoice(lumoVoiceTarget, true));
+          else void revealOverlay().catch((error) => useHub.getState().notify(String(error)));
+          return;
         }
         if (action === "stop") void voice.stop();
         if (action === "cancel") void closeVoice();
         if (action === "record") {
           const target = voice.state.target || useVoiceOutput.getState().output?.target;
-          if (target) void voice.start(target, true);
+          if (target)
+            void voice.start(
+              target,
+              true,
+              voice.state.autoSubmit || useVoiceOutput.getState().output?.autoSubmit,
+            );
         }
         if (action === "open-session") {
-          const target = useVoiceOutput.getState().output?.target || voice.state.target;
-          if (target)
+          const output = useVoiceOutput.getState().output;
+          const target = output?.target || voice.state.target;
+          if (output?.autoSubmit || voice.state.autoSubmit) openLumo();
+          else if (target)
             useHub.getState().update({
               activeSession: target.sessionId || "",
               activeWorkspace: target.workspaceId,
@@ -300,7 +368,7 @@ export async function startVoice(target: VoiceTarget, background = false) {
   if (voice.state.phase !== "idle") await voice.cancel();
   if (background && desktop) {
     try {
-      await call("voice_overlay", { visible: true });
+      await revealOverlay();
     } catch (error) {
       useHub.getState().notify(String(error));
       return;
@@ -309,15 +377,20 @@ export async function startVoice(target: VoiceTarget, background = false) {
   await voice.start(target, background);
 }
 
-export async function openVoice(target: VoiceTarget) {
+export async function openVoice(target: VoiceTarget, autoSubmit = false) {
   await initVoice();
   if (!["idle", "review", "error"].includes(voice.state.phase)) return;
-  if (voice.state.phase === "idle") voice.open(target);
-  else target = voice.state.target || target;
+  if (voice.state.phase === "idle") {
+    if (autoSubmit) {
+      outputRun = undefined;
+      publishOutput(null);
+    }
+    voice.open(target, autoSubmit);
+  } else target = voice.state.target || target;
   const id = voice.state.id;
   if (desktop) {
     try {
-      await call("voice_overlay", { visible: true });
+      await revealOverlay();
     } catch (error) {
       if (voice.state.id === id) await voice.cancel();
       useHub.getState().notify(String(error));
@@ -326,5 +399,5 @@ export async function openVoice(target: VoiceTarget) {
   }
   // Escape or a newer invocation may have taken ownership while the window opened.
   if (voice.state.id === id && ["review", "error"].includes(voice.state.phase))
-    await voice.start(target, true);
+    await voice.start(target, true, voice.state.autoSubmit);
 }

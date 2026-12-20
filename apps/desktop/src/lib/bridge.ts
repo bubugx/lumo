@@ -1,11 +1,12 @@
-import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { isLumoDesktop } from "./desktop-surface";
 import { diagnostic } from "./diagnostics";
 import { encodeSnapshot } from "./snapshot-encoding";
 import { decodeWorkspaceSnapshot } from "./snapshot-decoding";
 import { createSnapshotTransfer, type SnapshotReceipt } from "./snapshot-delta";
 import type { StartupPreview } from "./types";
-export const desktop = isTauri();
+export const desktop = isLumoDesktop();
 const quietCommands = new Set([
   "client_log",
   "collect_client_logs",
@@ -80,10 +81,17 @@ function loadWorkspaceSnapshot<T>(args?: Record<string, unknown>): Promise<T> {
 
 const workspaceTransfer = createSnapshotTransfer(async (snapshot) => {
   const started = performance.now();
-  const bytes = await encodeSnapshot(snapshot, true);
-  const elapsed = performance.now() - started;
-  if (elapsed >= 1000) diagnostic("native_ok", "snapshot_save_encode", elapsed);
-  return invoke<SnapshotReceipt>("save_state_fast", bytes);
+  const bytes = await encodeSnapshot(snapshot, true, ({ queueMs, copyMs, workerMs }) => {
+    if (queueMs >= 250) diagnostic("native_ok", "snapshot_encode_queue", queueMs);
+    if (copyMs >= 50) diagnostic("native_ok", "snapshot_encode_copy", copyMs);
+    if (workerMs >= 250) diagnostic("native_ok", "snapshot_encode_worker", workerMs);
+  });
+  const encoded = performance.now();
+  if (encoded - started >= 250) diagnostic("native_ok", "snapshot_save_encode", encoded - started);
+  const receipt = await invoke<SnapshotReceipt>("save_state_fast", bytes);
+  const elapsed = performance.now() - encoded;
+  if (elapsed >= 250) diagnostic("native_ok", "snapshot_save_ipc", elapsed);
+  return receipt;
 });
 
 export async function chooseDirectory(title = "选择工作区"): Promise<string | null> {

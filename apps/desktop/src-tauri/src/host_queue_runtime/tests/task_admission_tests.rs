@@ -17,6 +17,10 @@ fn task(store: &HostStore, id: &str, session: &str, path: &std::path::Path) {
         "UPDATE task_inbox SET state='started',document=json_set(document,'$.state','started','$.sessionId',?2,'$.management.workspace',json(?3)) WHERE id=?1",
         params![item.id,session,json!({"path":path,"source":path,"kind":"project","status":"ready","outputRoot":path}).to_string()],
     ).unwrap();
+    enqueue(store, id, session, path);
+}
+
+fn enqueue(store: &HostStore, id: &str, session: &str, path: &std::path::Path) {
     let mut turn = spec(id);
     turn.request.session_id = session.into();
     turn.request.cwd = path.to_string_lossy().into();
@@ -33,54 +37,50 @@ fn task(store: &HostStore, id: &str, session: &str, path: &std::path::Path) {
 }
 
 #[test]
-fn shared_directory_waits_for_the_real_terminal_receipt_then_claims_immediately() {
+fn shared_projects_launch_while_a_run_with_a_legacy_directory_lease_is_active() {
     let f = Fixture::new();
-    task(&f.store, "first", "first-session", &f.root);
-    task(&f.store, "second", "second-session", &f.root);
+    let project = f.root.join("project");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    enqueue(&f.store, "scheduled", "scheduled-session", &project);
+    task(&f.store, "managed", "managed-session", &project.join("sub"));
+    enqueue(&f.store, "same-session", "direct-session", &project);
+    f.store
+        .claim("direct-run", "direct-session", "agent.run", &json!({}))
+        .unwrap();
+    f.store
+        .transition("direct-run", "running", &Value::Null)
+        .unwrap();
+    let db = f.store.connection().unwrap();
+    db.execute_batch(
+        "CREATE TABLE task_directory_leases(
+            run_id TEXT NOT NULL,session_id TEXT NOT NULL,path TEXT NOT NULL,
+            created_at INTEGER NOT NULL,PRIMARY KEY(run_id,path)
+        );",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO task_directory_leases VALUES('direct-run','direct-session',?1,?2)",
+        params![project.to_string_lossy(), now() as i64],
+    )
+    .unwrap();
     assert!(matches!(
-        claim_next(&f.store, "first-session").unwrap(),
+        claim_next(&f.store, "scheduled-session").unwrap(),
         Step::Launch(..)
     ));
     assert!(matches!(
-        claim_next(&f.store, "second-session").unwrap(),
+        claim_next(&f.store, "managed-session").unwrap(),
+        Step::Launch(..)
+    ));
+    assert!(matches!(
+        claim_next(&f.store, "direct-session").unwrap(),
         Step::Wait
-    ));
-    f.store
-        .claim("run-first", "first-session", "agent.run", &json!({}))
-        .unwrap();
-    f.store
-        .transition("run-first", "running", &Value::Null)
-        .unwrap();
-    f.store
-        .transition("run-first", "succeeded", &json!({"status":"completed"}))
-        .unwrap();
-    // An unrelated admission must not release the directory while the worker finalizes.
-    let other = Fixture::new();
-    task(&f.store, "third", "third-session", &other.root);
-    assert!(matches!(
-        claim_next(&f.store, "third-session").unwrap(),
-        Step::Launch(..)
-    ));
-    let mut direct = spec("direct").request;
-    direct.cwd = f.root.to_string_lossy().into_owned();
-    assert!(crate::task_inbox::admission::reserve(&f.store, &direct).is_err());
-    finish(&f.store, "third", outcome("succeeded", "done")).unwrap();
-    finish(&f.store, "first", outcome("succeeded", "done")).unwrap();
-    assert!(matches!(
-        claim_next(&f.store, "second-session").unwrap(),
-        Step::Launch(..)
-    ));
-    finish(&f.store, "second", outcome("succeeded", "done")).unwrap();
-    assert!(matches!(
-        claim_next(&f.store, "second-session").unwrap(),
-        Step::Idle
     ));
 }
 
 #[test]
-fn concurrent_claims_respect_directory_reservations_and_the_computer_capacity() {
+fn concurrent_claims_respect_computer_capacity_for_shared_and_separate_directories() {
     for (shared_directory, concurrency, expected) in
-        [(true, 2, 1), (true, 1, 1), (false, 1, 1), (false, 2, 2)]
+        [(true, 2, 2), (true, 1, 1), (false, 1, 1), (false, 2, 2)]
     {
         let f = Fixture::new();
         task(&f.store, "first", "first-session", &f.root.join("first"));
@@ -101,7 +101,7 @@ fn concurrent_claims_respect_directory_reservations_and_the_computer_capacity() 
                 match claim_next(&store, session).unwrap() {
                     Step::Launch(..) => true,
                     Step::Wait => false,
-                    _ => panic!("expected one launch and one waiter"),
+                    _ => panic!("expected a launch or a capacity wait"),
                 }
             })
         });
@@ -126,7 +126,7 @@ fn concurrent_claims_respect_directory_reservations_and_the_computer_capacity() 
 }
 
 #[test]
-fn launch_rejection_without_an_agent_receipt_releases_the_reservation_and_preserves_work() {
+fn launch_rejection_without_an_agent_receipt_releases_the_slot_and_preserves_work() {
     let f = Fixture::new();
     task(&f.store, "first", "s", &f.root);
     task(&f.store, "second", "other", &f.root);
@@ -135,20 +135,6 @@ fn launch_rejection_without_an_agent_receipt_releases_the_reservation_and_preser
     let records =
         fail_worker(&f.store, "s", "launch|rejected PRIVATE_TOKEN /private/path").unwrap();
     assert!(running(&f.store, Some("s")).unwrap().is_empty());
-    let leases: i64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM task_directory_leases WHERE run_id='run-first'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        leases, 0,
-        "an unlaunched run must not retain a 60-second directory hold"
-    );
     assert_eq!(
         records.last().unwrap().data["diagnostic"]["stage"],
         "launch"
@@ -172,10 +158,14 @@ fn launch_rejection_without_an_agent_receipt_releases_the_reservation_and_preser
 }
 
 #[test]
-fn failed_worker_keeps_a_directory_lease_until_the_actual_agent_receipt_is_terminal() {
+fn failed_worker_keeps_a_capacity_slot_until_the_actual_agent_receipt_is_terminal() {
     let f = Fixture::new();
     task(&f.store, "first", "s", &f.root);
     task(&f.store, "second", "other", &f.root);
+    f.store.connection().unwrap().execute(
+        "INSERT INTO task_automation_settings VALUES(1,0,?1)",
+        [json!({"revision":0,"enabled":true,"concurrency":1,"rules":"","notificationChannelIds":[],"columns":[],"retentionDays":null}).to_string()],
+    ).unwrap();
     claimed(&f.store);
     f.store
         .claim("run-first", "s", "agent.run", &json!({}))
@@ -184,17 +174,6 @@ fn failed_worker_keeps_a_directory_lease_until_the_actual_agent_receipt_is_termi
         .transition("run-first", "running", &Value::Null)
         .unwrap();
     fail_worker(&f.store, "s", "launch|stop has not been confirmed").unwrap();
-    let leases: i64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM task_directory_leases WHERE run_id='run-first'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(leases, 1);
     assert!(matches!(claim_next(&f.store, "other").unwrap(), Step::Wait));
     f.store
         .transition("run-first", "failed", &json!({"status":"error"}))
@@ -206,19 +185,12 @@ fn failed_worker_keeps_a_directory_lease_until_the_actual_agent_receipt_is_termi
 }
 
 #[test]
-fn retrying_failure_cleanup_releases_an_already_interrupted_unlaunched_lease() {
+fn an_already_interrupted_unlaunched_job_leaves_other_sessions_available() {
     let f = Fixture::new();
     task(&f.store, "first", "s", &f.root);
     task(&f.store, "second", "other", &f.root);
     claimed(&f.store);
     finish(&f.store, "first", outcome("interrupted", "")).unwrap();
-    assert!(matches!(claim_next(&f.store, "other").unwrap(), Step::Wait));
-    fail_worker(
-        &f.store,
-        "s",
-        "launch|retry after interrupted intent committed",
-    )
-    .unwrap();
     assert!(matches!(
         claim_next(&f.store, "other").unwrap(),
         Step::Launch(..)

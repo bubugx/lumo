@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { chromium } from "playwright";
 import { createServer } from "vite";
 import { PNG } from "pngjs";
 
-const scratch =
-  "/var/folders/q9/r2x69szj1hdd0rq2yzy4g1h40000gn/T/lumo/52853/2e09a49e-ce78-432f-a958-ceee4200924e/remote-conversation-ui";
+const scratch = join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "remote-conversation-ui");
 await mkdir(scratch, { recursive: true });
 const output = resolve(
-  process.env.LUMO_REMOTE_CONVERSATION_QA_OUTPUT ||
-    ".lumo/sessions/2e09a49e-ce78-432f-a958-ceee4200924e/artifacts/60138b8d-2159-4b16-a51a-3075bbd89c56",
+  process.env.LUMO_REMOTE_CONVERSATION_QA_OUTPUT || "work/qa/remote-conversation",
 );
 await mkdir(output, { recursive: true });
 const picture = new PNG({ width: 640, height: 360 });
@@ -39,7 +38,9 @@ const reply={id:'assistant',role:'assistant',name:'Codex',agentId:'codex',time:n
 const remoteSession={id:'same-session',name:'远程桌面会话',status:'idle',mode:'single',agentId:'codex',workspaceId:'project',profileId:'',roleIds:[],nativeIds:{},created:now-60000,messageView:'full',messageTotal:2,messages:[{...user,text:user.blocks[0].text},{...reply,text:md}],permissionMode:'ask'};
 const files={a:{'report.md':md,'notes.txt':'device a current\\nsecond line','preview.html':'<style>body{font:22px system-ui;background:#e5eee7;padding:30px;color:#254d39}h1{font-size:32px}</style><h1>远程 HTML 预览正常</h1><p>样式与脚本随产物取回，在右侧查看器显示。</p><script>document.body.dataset.ready="yes"</script>'},b:{'report.md':'# 设备 B 的报告\\n\\n设备 B 独立文件内容。','notes.txt':'device b current','preview.html':'<h1>设备 B HTML</h1>'},local:{'report.md':'# 本机会话报告\\n\\n本机 Markdown 首次显示正常。','notes.txt':'local content'}};
 const binary={'overview.png':${JSON.stringify(image)},'slides.pptx':${JSON.stringify(pptx)}};
-const snapshot=(id)=>({selectedSessionId:'same-session',capabilities:['desktop_workspace_v1','artifact_pages','session_cache'],sessions:[id==='a'?remoteSession:{...remoteSession,name:'设备 B 的会话'}],agents:[{id:'codex',name:'Codex'}],workspaces:[{id:'project',name:'远程项目'}],updated:now});
+const manager=(id)=>({...remoteSession,id:'manager',kind:'lumo',name:'Lumo',queueCount:1,queuedMessages:[{id:'waiting',text:'远程排队消息 '+id,revision:1}],messages:[{...user,attachments:[]},{...reply,id:'manager-reply',name:'Lumo',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'已由电脑 '+id+' 上的管家安排工作。</think:6124c78e>'}]}]});
+const child=(id)=>({...remoteSession,id:'child',name:'核对远程项目 '+id,lumoDelegation:{kind:'task',parentSessionId:'manager',sourceRunId:'run'},messages:[{...reply,name:'Codex',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'执行电脑 '+id+' 的子任务已完成。'}]}]});
+const snapshot=(id)=>({selectedSessionId:'same-session',capabilities:['desktop_workspace_v1','artifact_pages','session_cache','lumo','desktop_queue_tray_v1'],sessions:[id==='a'?remoteSession:{...remoteSession,name:'设备 B 的会话'},manager(id),child(id)],agents:[{id:'codex',name:'Codex'}],workspaces:[{id:'project',name:'远程项目'}],updated:now});
 const connections=Object.fromEntries(['a','b'].map(id=>[id,{status:'connected',authorization:'authorized',snapshot:snapshot(id)}]));
 devices.subscribe=fn=>{listeners.add(fn);return()=>listeners.delete(fn)};
 devices.snapshotFor=id=>connections[id];
@@ -72,6 +73,9 @@ devices.requestToDevice=async(device,method,args={})=>{
  log.push({device,method,args});
  if(connections[device].status!=='connected')throw Error('设备已离线');
  if(method==='snapshot')return connections[device].snapshot;
+ if(method==='lumo_open')return{id:'manager',snapshot:{...connections[device].snapshot,selectedSessionId:'manager'}};
+ if(method==='lumo_work_list')return{items:[{id:'qa-task',kind:'task',sessionId:'child',title:'核对远程项目 '+device,sourceRunId:'run',status:'succeeded',agentId:'codex'}]};
+ if(method==='manage_queue'&&args.action==='read')return{text:'远程排队消息 '+device};
  if(method==='session_environment')return{sessionId:args.sessionId,project:{id:'project',name:'远程项目',directory:'/remote/'+device},executor:{id:'codex',name:'Codex',model:'默认'},run:{status:'idle',busy:false,token:'done'},permissionMode:'ask',authorized:true,checkedAt:now};
  if(method==='composer_catalog')return{mentions:[],commands:[]};
  if(method==='session_index')return{items:[{...remoteSession,messages:undefined}],version:'1',nextCursor:null,total:1};
@@ -104,10 +108,12 @@ const vite = qaUrl
   : await createServer({
       root: resolve("apps/desktop"),
       configFile: resolve("apps/desktop/vite.config.ts"),
+      cacheDir: join(scratch, "vite-cache"),
       server: {
         host: "127.0.0.1",
         port: Number(process.env.LUMO_REMOTE_CONVERSATION_QA_PORT || 1498),
         strictPort: true,
+        watch: null,
       },
       plugins: [
         {
@@ -117,7 +123,7 @@ const vite = qaUrl
             if (id === resolve("apps/desktop/src/main.tsx")) return source;
             if (id === resolve("apps/desktop/src/lib/bridge.ts"))
               return code
-                .replace("export const desktop = isTauri();", "export const desktop = false;")
+                .replace("export const desktop = isLumoDesktop();", "export const desktop = false;")
                 .replace(
                   "  if (desktop) {",
                   "  if (window.remoteQA) return window.remoteQA.invoke(command,args);\n  if (desktop) {",
@@ -265,6 +271,49 @@ else {
       0,
     );
     checks.push("offline remote file reads show an error and never fall back to local files");
+    await page.evaluate(() => {
+      window.remoteQA.restore("a");
+      window.remoteQA.switch("a");
+    });
+    const concierge = page.getByRole("button", { name: "Lumo 统一管家", exact: true });
+    await concierge.click();
+    const manager = page.locator(".workbench > .computer-remote-conversation");
+    await manager.getByText("已由电脑 a 上的管家安排工作。", { exact: true }).waitFor();
+    assert.equal(await manager.getByText("</think:6124c78e>", { exact: false }).count(), 0);
+    const queue = manager.locator(".composer-wrap .queue-tray");
+    await queue.getByText("远程排队消息 a", { exact: true }).waitFor();
+    await queue.getByRole("button", { name: "编辑任务", exact: true }).click();
+    assert.equal(
+      await page.getByRole("textbox", { name: "队列任务内容" }).inputValue(),
+      "远程排队消息 a",
+    );
+    await page.keyboard.press("Escape");
+    await manager
+      .locator(".lumo-message-work")
+      .getByRole("button", { name: /核对远程项目 a/ })
+      .click();
+    await page
+      .locator(".side-chat")
+      .getByText("执行电脑 a 的子任务已完成。", { exact: true })
+      .waitFor();
+    await page
+      .locator(".lumo-message-close")
+      .evaluateAll((buttons) => buttons.forEach((button) => button.click()));
+    await page.screenshot({ path: join(output, "remote-concierge.png") });
+    await page.evaluate(() => window.remoteQA.switch("b"));
+    await concierge.click();
+    await manager.getByText("已由电脑 b 上的管家安排工作。", { exact: true }).waitFor();
+    assert.equal(await manager.getByText("远程排队消息 a", { exact: true }).count(), 0);
+    const opened = await page.evaluate(() =>
+      window.remoteQA.log.filter((row) => row.method === "lumo_open"),
+    );
+    assert.deepEqual(
+      opened.map((row) => row.device),
+      ["a", "b"],
+    );
+    checks.push(
+      "remote concierge, delegated side-chat, thought tags, and composer queue stay bound to the selected computer",
+    );
     assert.deepEqual(errors, []);
     passed = true;
   } finally {

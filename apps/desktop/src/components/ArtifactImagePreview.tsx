@@ -7,6 +7,7 @@ import { previewKind } from "../lib/file-preview";
 import { sameArtifactPath, useSessionArtifacts } from "../lib/session-artifacts";
 import { useArtifactMedia } from "../lib/use-artifact-media";
 import { ImagePreviewDialog, type ImagePreviewItem } from "./ImagePreviewDialog";
+import { ImageCopyMenu } from "./ImageCopyMenu";
 import { ToolIconButton } from "./Tooltip";
 
 function GalleryImage({ cwd, path, revision }: { cwd: string; path: string; revision: number }) {
@@ -97,15 +98,18 @@ export function ArtifactImagePreview({
       <div className="artifact-image-stage">
         {thumbnail && !ready && <img src={thumbnail} alt="" />}
         {url && !failed && (
-          <img
-            crossOrigin="anonymous"
-            src={url}
-            alt={name}
-            decoding="async"
-            style={{ visibility: loaded ? "visible" : "hidden" }}
-            onLoad={() => setLoaded(true)}
-            onError={() => setFailed(true)}
-          />
+          <ImageCopyMenu disabled={!ready}>
+            <img
+              tabIndex={0}
+              crossOrigin="anonymous"
+              src={url}
+              alt={name}
+              decoding="async"
+              style={{ visibility: loaded ? "visible" : "hidden" }}
+              onLoad={() => setLoaded(true)}
+              onError={() => setFailed(true)}
+            />
+          </ImageCopyMenu>
         )}
         {!ready && (
           <span className="artifact-image-status" role="status">

@@ -50,12 +50,13 @@ it("rejects cycles and preserves non-cloneable input failures", () => {
   expect(() => roundtrip({ callback: () => {} })).toThrow();
 });
 
-it("groups flat blocks while accounting for their text in the batch limit", () => {
+it("groups nested metadata and small arrays while accounting for text in the batch limit", () => {
   const block = { id: "tool", text: "输出".repeat(8192), status: "done", detail: null };
-  const parts = [...snapshotParts([block])];
-  expect(parts).toHaveLength(2);
-  expect(parts[1].estimatedBytes).toBeGreaterThanOrEqual(block.text.length * 2);
-  expect(roundtrip([block])).toEqual([block]);
+  const value = { changes: [{ path: "src/测试.ts", added: 3 }], blocks: [block] };
+  const parts = [...snapshotParts(value)];
+  expect(parts).toHaveLength(1);
+  expect(parts[0].estimatedBytes).toBeGreaterThanOrEqual(block.text.length * 2);
+  expect(roundtrip(value)).toEqual(value);
   expect([...snapshotParts({ ...block, text: "x".repeat(128 * 1024) })].length).toBeGreaterThan(1);
 });
 

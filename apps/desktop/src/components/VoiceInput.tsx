@@ -7,7 +7,7 @@ import { VoiceActivity } from "./VoiceActivity";
 import { Popover } from "./Popover";
 import type { VoiceOutput } from "../lib/voice-output";
 import { canAnimate, isReducedMotion, subscribeMotion } from "@lumo/ui/motion";
-import { ArrowUp, ArrowUpRight, CircleHelp, Mic, Settings2 } from "lucide-react";
+import { ArrowUp, ArrowUpRight, CircleHelp, Mic, Settings2, X } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { call, desktop } from "../lib/bridge";
 import {
@@ -23,6 +23,14 @@ import { VOICE_ENTER_MS, VOICE_EXIT_MS } from "../lib/voice-motion";
 import { emptyVoice, type VoiceState, type VoiceTarget } from "../lib/voice-controller";
 import { useHub } from "../lib/store";
 import "../voice.less";
+
+const automaticVoiceStatus: Partial<Record<VoiceState["phase"], string>> = {
+  starting: "正在启动麦克风 · Esc 取消",
+  listening: "停顿约 2 秒后自动发送 · Esc 取消",
+  processing: "正在完成转写 · Esc 取消",
+  review: "检查内容后可手动发送",
+  sending: "正在发送…",
+};
 
 function VoiceMeter({ level, starting = false }: { level: number; starting?: boolean }) {
   return (
@@ -100,7 +108,9 @@ export function VoicePanel({
   const shapeAnimation = useRef<Animation | null>(null);
   const contentAnimation = useRef<Animation | null>(null);
   const entered = useRef(false);
+  const cancelRequested = useRef(false);
   const [animate, setAnimate] = useState(() => canAnimate());
+  const receiptOnly = !!output && state.autoSubmit && state.phase === "review" && !state.text;
   useEffect(() => subscribeMotion(() => setAnimate(canAnimate())), []);
   useEffect(() => {
     const element = input.current;
@@ -112,6 +122,8 @@ export function VoicePanel({
   const help =
     state.phase === "error" ? voiceHelp(state.error || "", platform === "mac") : undefined;
   const busy = exiting || ["processing", "sending", "starting"].includes(state.phase);
+  const micLabel = recording ? (state.autoSubmit ? "结束录音并发送" : "结束语音输入") : "语音输入";
+  const sendLabel = state.autoSubmit ? "发送给 Lumo 管家" : "发送消息";
   useLayoutEffect(() => {
     const panel = surface.current;
     if (!overlay || !desktop || !panel) return;
@@ -188,23 +200,35 @@ export function VoicePanel({
     [],
   );
   useEffect(() => {
-    if (!exiting) input.current?.focus();
-  }, [exiting]);
+    if (exiting) return;
+    cancelRequested.current = false;
+    const focus = () =>
+      (receiptOnly ? surface.current : input.current)?.focus({ preventScroll: true });
+    focus();
+    window.addEventListener("focus", focus);
+    return () => window.removeEventListener("focus", focus);
+  }, [exiting, receiptOnly, state.id]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (exiting || event.repeat || event.isComposing) return;
-      if (event.key === "Escape" && state.phase !== "sending") {
+      if (exiting) return;
+      if (event.key === "Escape") {
         event.preventDefault();
-        action("cancel");
+        event.stopImmediatePropagation();
+        if (!cancelRequested.current) {
+          cancelRequested.current = true;
+          action("cancel");
+        }
+        return;
       }
+      if (event.repeat || event.isComposing) return;
       if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && state.text.trim()) {
         event.preventDefault();
         action("send");
       }
     };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [action, state.phase, state.text, exiting]);
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, [action, state.text, exiting]);
   return (
     <section
       ref={surface}
@@ -215,54 +239,76 @@ export function VoicePanel({
       data-phase={state.phase}
       data-animate={animate && !exiting}
       data-exiting={exiting}
-      aria-label="快捷输入"
+      aria-label={state.autoSubmit ? "Lumo 管家语音输入" : "快捷输入"}
       aria-busy={busy}
+      tabIndex={receiptOnly ? -1 : undefined}
     >
       {platform === "mac" && safeTop > 0 && (
         <div className="voice-hardware-clearance" aria-hidden="true" />
       )}
       <span className="voice-neon" aria-hidden="true" />
       <div className="voice-content" ref={content}>
-        <Textarea
-          ref={input}
-          rows={1}
-          className="voice-input"
-          aria-label="快捷输入内容"
-          placeholder="想让 Agent 做什么？"
-          value={state.text}
-          readOnly={exiting || ["processing", "sending"].includes(state.phase)}
-          onChange={(event) => action("edit:" + event.target.value)}
-        />
-        <footer className="voice-footer">
-          <div className="voice-caption">
-            <span title={state.target?.name}>{state.target?.name || "当前会话"}</span>
-          </div>
-          <Button
-            type="button"
-            className={`voice-mic${recording ? " is-listening" : ""}`}
-            aria-label={recording ? "结束语音输入" : "语音输入"}
-            aria-pressed={recording}
-            disabled={busy}
-            title={recording ? "结束语音输入" : "语音输入"}
-            onClick={() => action(recording ? "stop" : "record")}
-          >
-            {recording ? (
-              <VoiceMeter level={state.level} starting={state.phase === "starting"} />
-            ) : (
-              <Mic size={18} />
-            )}
-          </Button>
-          <Button
-            type="button"
-            className="voice-send"
-            aria-label="发送消息"
-            title="发送 · ⌘ / Ctrl + Enter"
-            disabled={busy || !state.text.trim()}
-            onClick={() => action("send")}
-          >
-            <ArrowUp size={19} />
-          </Button>
-        </footer>
+        {!receiptOnly && (
+          <>
+            <Textarea
+              ref={input}
+              rows={1}
+              className="voice-input"
+              aria-label="快捷输入内容"
+              placeholder={state.autoSubmit ? "想让 Lumo 管家做什么？" : "想让 Agent 做什么？"}
+              value={state.text}
+              readOnly={exiting || ["processing", "sending"].includes(state.phase)}
+              onChange={(event) => action("edit:" + event.target.value)}
+            />
+            <footer className="voice-footer">
+              <div className="voice-caption">
+                <span title={state.target?.name}>{state.target?.name || "当前会话"}</span>
+                {state.autoSubmit && automaticVoiceStatus[state.phase] && (
+                  <span role="status" className="voice-status">
+                    {automaticVoiceStatus[state.phase]}
+                  </span>
+                )}
+              </div>
+              <Button
+                type="button"
+                className={`voice-mic${recording ? " is-listening" : ""}`}
+                aria-label={micLabel}
+                aria-pressed={recording}
+                disabled={busy}
+                title={micLabel}
+                onClick={() => action(recording ? "stop" : "record")}
+              >
+                {recording ? (
+                  <VoiceMeter level={state.level} starting={state.phase === "starting"} />
+                ) : (
+                  <Mic size={18} />
+                )}
+              </Button>
+              <Button
+                type="button"
+                className="voice-send"
+                aria-label={sendLabel}
+                title={`${sendLabel} · ⌘ / Ctrl + Enter`}
+                disabled={busy || !state.text.trim()}
+                onClick={() => action("send")}
+              >
+                <ArrowUp size={19} />
+              </Button>
+              {state.autoSubmit && !output && (
+                <Button
+                  type="button"
+                  className="voice-cancel"
+                  aria-label="取消快捷语音"
+                  title="取消 · Esc"
+                  disabled={exiting}
+                  onClick={() => action("cancel")}
+                >
+                  <X size={16} />
+                </Button>
+              )}
+            </footer>
+          </>
+        )}
         {help && (
           <aside className="voice-help" role="alert">
             <strong>{help.title}</strong>
@@ -272,6 +318,11 @@ export function VoicePanel({
               <ArrowUpRight size={13} />
             </Button>
           </aside>
+        )}
+        {state.autoSubmit && state.phase === "error" && !help && (
+          <p className="voice-error" role="alert">
+            {state.error?.replace(/^Error:\s*/, "") || "语音识别中断，请重试。"}
+          </p>
         )}
         {output && <VoiceActivity output={output} action={action} />}
       </div>
@@ -286,7 +337,13 @@ export function VoiceSurface({
   const visible = state.phase !== "idle" || !!output;
   const displayState =
     state.phase === "idle" && output
-      ? { ...emptyVoice, phase: "review" as const, target: output.target, background: true }
+      ? {
+          ...emptyVoice,
+          phase: "review" as const,
+          target: output.target,
+          background: true,
+          autoSubmit: output.autoSubmit,
+        }
       : state;
   const retained = useRef<VoiceState | undefined>(visible ? state : undefined);
   const retainedOutput = useRef(output);
@@ -350,10 +407,10 @@ export function VoiceHost() {
               ),
           },
         });
-      } else if (!help) useHub.getState().notify(error);
+      } else if (!help && !state.autoSubmit) useHub.getState().notify(error);
       if (!state.background) void voice.cancel();
     }
-  }, [state.phase, state.background, state.error]);
+  }, [state.phase, state.background, state.autoSubmit, state.error]);
   useEffect(() => {
     if (state.background || state.phase === "idle") return;
     const key = (event: KeyboardEvent) => {
@@ -446,16 +503,19 @@ export function VoiceSettingsPanel() {
             }
           >
             <strong>语音输入使用说明</strong>
-            <p>识别文字直接进入输入框。停顿后单独说“确认发送”可发送。</p>
+            <p>
+              会话内的麦克风会把识别文字填入输入框。可编辑后发送，也可停顿后单独说「确认发送」。
+            </p>
+            <p>全局快捷键会立即开始录音，停顿约 2 秒后发给 Lumo 管家。发送前可按 Esc 取消。</p>
             <p>macOS 可能由 Apple 联网识别；Windows 需安装对应语言的语音功能。</p>
           </Popover>
         </div>
       </div>
       <div className="setting-row">
         <div>
-          <strong>后台快捷键</strong>
+          <strong>全局语音快捷键</strong>
           <p>
-            <kbd>{voiceShortcut}</kbd> 唤起 · 再按结束录音 · Esc 收起
+            <kbd>{voiceShortcut}</kbd> 开始录音，停顿后自动发给 Lumo 管家
           </p>
         </div>
         <Checkbox

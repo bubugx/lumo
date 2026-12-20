@@ -126,7 +126,7 @@ export const open = async () => { globalThis.__attachmentQA.picker++; return glo
               .replaceAll('"../../packages/', '"../../../packages/');
           if (path === resolve("apps/desktop/src/lib/bridge.ts"))
             return code
-              .replace("export const desktop = isTauri();", "export const desktop = false;")
+              .replace("export const desktop = isLumoDesktop();", "export const desktop = false;")
               .replace(
                 "  if (desktop) {",
                 "  if (globalThis.__computerNative) return globalThis.__computerNative(command, args);\n  if (desktop) {",
@@ -271,6 +271,21 @@ export const open = async () => { globalThis.__attachmentQA.picker++; return glo
   const meter = page.getByRole("progressbar").first();
   const percent = Number(await meter.getAttribute("value"));
   assert(percent > 0 && percent < 100);
+  assert.equal(
+    await meter.evaluate((meter) => {
+      const overlay = meter.closest(".attachment-upload-overlay");
+      const card = overlay?.closest(".attachment-card");
+      if (!overlay || !card) return false;
+      const layer = overlay.getBoundingClientRect();
+      const item = card.getBoundingClientRect();
+      return layer.width >= item.width - 2 && layer.height >= item.height - 2;
+    }),
+    true,
+  );
+  assert.equal(
+    await page.locator(".composer-upload-status, .attachment-upload-progress").count(),
+    0,
+  );
   await page
     .locator(".computer-remote-conversation .composer-area")
     .screenshot({ path: join(output, "remote-upload-progress.png") });
@@ -279,7 +294,7 @@ export const open = async () => { globalThis.__attachmentQA.picker++; return glo
   await page.locator('.attachment-card[data-upload-state="uploading"]').waitFor();
   assert.equal(Number(await page.getByRole("progressbar").first().getAttribute("value")), percent);
   checks.push(
-    "Visible acknowledged byte progress survives leaving and reopening the remote conversation",
+    "Acknowledged upload progress stays on the attachment and survives leaving and reopening the remote conversation",
   );
   await host.evaluate(() => {
     window.__computerQA.pauseUploads = false;

@@ -48,7 +48,10 @@ const vite = await createServer({
       transform(code, id) {
         if (id === resolve("apps/desktop/src/main.tsx")) return source;
         if (id === resolve("apps/desktop/src/lib/bridge.ts"))
-          return code.replace("export const desktop = isTauri();", "export const desktop = false;");
+          return code.replace(
+            "export const desktop = isLumoDesktop();",
+            "export const desktop = false;",
+          );
         if (id === resolve("apps/desktop/src/App.tsx"))
           return code.replace(
             "const nativeMac = desktop && /Mac/.test(navigator.platform);",

@@ -89,7 +89,46 @@ async function run(params) {
         .split(/(?:^|\n)(?:你|Lumo): /)
         .at(-1) || prompt;
     let output;
-    if (current.startsWith("DIRECT_LUMO_SETUP")) {
+    if (prompt.includes("LARGE_CATALOG_LUMO")) {
+      const projectMention = prompt.includes("LARGE_CATALOG_LUMO_PROJECT");
+      if (prompt.includes("Lumo 子任务回执")) {
+        const work = await read("lumo_task");
+        assert.equal(work.total, projectMention ? 1 : 2);
+        for (const item of work.items) {
+          const result = await read("lumo_task", { id: item.id });
+          assert.equal(result.status, "succeeded", JSON.stringify(result));
+          assert.ok(
+            result.result.includes(
+              item.agentId === "merlin-a2a" ? "QA_A2A_REPLY" : "WORKER_SUCCESS",
+            ),
+          );
+        }
+        const state = await read("lumo_state");
+        await call("lumo_goal", { action: "complete", revision: state.revision });
+        output = "LARGE_CATALOG_DONE";
+      } else {
+        const a2a = {
+          requestId: "large-library-a2a",
+          title: "验证指定 A2A 执行器",
+          agentId: "merlin-a2a",
+          instruction: "QA_LARGE_CATALOG_A2A",
+          ...(projectMention ? {} : { kind: "session", workspaceIds: ["qa-project"] }),
+        };
+        const selected = await call("lumo_dispatch", a2a);
+        assert.equal((await call("lumo_dispatch", a2a)).id, selected.id);
+        assert.equal(selected.agentId, "merlin-a2a");
+        if (!projectMention) {
+          const local = await call("lumo_dispatch", {
+            requestId: "large-library-default",
+            title: "验证默认执行器",
+            instruction: "WORKER_LUMO_SUCCESS large library",
+            workspaceIds: ["qa-project"],
+          });
+          assert.equal(local.agentId, "codex");
+        }
+        output = "LARGE_CATALOG_WAITING";
+      }
+    } else if (current.startsWith("DIRECT_LUMO_SETUP")) {
       const before = await read("lumo_task");
       assert.equal(before.total, 0);
       await tool("tools_load", { module: "roles", tools: ["role_create", "role_get"] });
@@ -104,6 +143,64 @@ async function run(params) {
       assert.ok(JSON.stringify(created).includes("日常助手"));
       assert.equal((await read("lumo_task")).total, 0);
       output = "DIRECT_LUMO_OK: created a real role directly without a task or child conversation";
+    } else if (prompt.includes("CONFIRM_LUMO_")) {
+      if (prompt.includes("Lumo 子任务回执")) {
+        const work = await read("lumo_task");
+        assert.equal(work.total, 1);
+        assert.equal((await read("lumo_task", { id: work.items[0].id })).status, "succeeded");
+        const state = await read("lumo_state");
+        await call("lumo_goal", { action: "complete", revision: state.revision });
+        output = "CONFIRM_LUMO_APPROVED";
+      } else {
+        const result = await raw("tools_call", {
+          module: "concierge",
+          tool: "lumo_dispatch",
+          arguments: {
+            requestId: "confirm-step",
+            title: "确认后执行",
+            instruction: "WORKER_LUMO_SUCCESS confirmed",
+          },
+        });
+        if (prompt.includes("CONFIRM_LUMO_DENY")) {
+          assert.equal(result.isError, true, "declined dispatch was accepted");
+          assert.equal((await read("lumo_task")).total, 0);
+          output = "CONFIRM_LUMO_DECLINED";
+        } else {
+          assert.ok(!result.isError, result.content?.[0]?.text);
+          output = "CONFIRM_LUMO_QUEUED";
+        }
+      }
+    } else if (prompt.includes("FAILED_DEP_LUMO")) {
+      if (prompt.includes("Lumo 子任务回执")) {
+        const work = await read("lumo_task");
+        assert.equal(work.total, 2);
+        const results = await Promise.all(
+          work.items.map((item) => read("lumo_task", { id: item.id })),
+        );
+        if (results.every((item) => item.status === "failed")) {
+          const downstream = results.find((item) => item.title === "不应启动的下游");
+          assert.ok(downstream.error?.includes("前置任务"));
+          assert.equal(downstream.runId, null);
+          const state = await read("lumo_state");
+          await call("lumo_goal", { action: "complete", revision: state.revision });
+          output = "FAILED_DEP_LUMO_OK";
+        } else output = "FAILED_DEP_LUMO_WAITING";
+      } else {
+        const first = await call("lumo_dispatch", {
+          requestId: "expected-failure",
+          stepId: "expected-failure",
+          title: "预期失败的前置",
+          instruction: "WORKER_LUMO_FAIL",
+        });
+        await call("lumo_dispatch", {
+          requestId: "blocked-downstream",
+          stepId: "blocked-downstream",
+          title: "不应启动的下游",
+          instruction: "WORKER_LUMO_SUCCESS must-not-start",
+          dependencies: [first.id],
+        });
+        output = "FAILED_DEP_LUMO_WAITING";
+      }
     } else if (current.startsWith("ONEOFF_LUMO")) {
       await tool("tools_load", { module: "concierge", tools: ["lumo_roles"] });
       const roles = await read("lumo_roles");

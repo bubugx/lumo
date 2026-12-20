@@ -10,9 +10,9 @@ import "./motion.less";
 import { initDiagnostics } from "./lib/diagnostics";
 import { initializeTheme } from "./lib/theme";
 import { prepareOnboarding } from "./lib/onboarding";
-if (new URLSearchParams(location.search).has("voice"))
-  document.documentElement.classList.add("voice-root");
-if (new URLSearchParams(location.search).has("pet")) {
+const view = new URLSearchParams(location.search);
+if (view.has("voice")) document.documentElement.classList.add("voice-root");
+if (view.has("pet")) {
   document.documentElement.classList.add("pet-root");
 }
 initializeTheme();
@@ -21,9 +21,14 @@ startupPhase("entry");
 const root = createRoot(document.getElementById("root")!);
 async function start() {
   try {
-    if (new URLSearchParams(location.search).has("voice")) {
+    if (view.has("voice")) {
       const { VoiceOverlay } = await import("./components/VoiceInput");
       root.render(<VoiceOverlay />);
+      return;
+    }
+    if (view.has("pet")) {
+      const { Pet } = await import("./components/Pet");
+      root.render(<Pet />);
       return;
     }
     const startMs = performance.now();
@@ -32,13 +37,12 @@ async function start() {
         startupPhase("app_import", startMs);
         return module;
       }),
-      (new URLSearchParams(location.search).has("pet")
-        ? Promise.resolve(false)
-        : prepareOnboarding()
-      ).then((value) => {
-        startupPhase("onboarding", startMs);
-        return value;
-      }),
+      prepareOnboarding()
+        .catch(() => false)
+        .then((value) => {
+          startupPhase("onboarding", startMs);
+          return value;
+        }),
     ]);
     const App = module.App;
     startupPhase("render_requested");

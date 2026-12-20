@@ -1,6 +1,6 @@
 import { ProjectEditor } from "./components/ProjectEditor";
 import { VoiceHost } from "./components/VoiceInput";
-import { openLumo } from "./lib/lumo";
+import { LumoEntry } from "./components/LumoEntry";
 import { useComputerTaskPage } from "./lib/computer-tasks";
 import { WorkspaceCode } from "./components/WorkspaceCode";
 import { createNavigationSelector } from "./lib/navigation-sessions";
@@ -28,7 +28,6 @@ import {
   Settings,
   SlidersHorizontal,
   SquarePen,
-  Sparkles,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -219,7 +218,11 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const remoteTitle = remoteTarget
     ? computers.indexes[remoteTarget.deviceId]?.items.find(
         (session) => session.id === remoteTarget.sessionId,
-      )?.name || (remoteTarget.sessionId ? "远程会话" : "新会话")
+      )?.name ||
+      devices
+        .snapshotFor(remoteTarget.deviceId)
+        ?.snapshot.sessions.find((session) => session.id === remoteTarget.sessionId)?.name ||
+      (remoteTarget.sessionId ? "远程会话" : "新会话")
     : "";
   const floatState = useExecutionFloat();
   const hasTaskDraft = useTaskSummaries((state) =>
@@ -792,19 +795,18 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   </UiButton>
                 </div>
                 <div className="sidebar-actions">
-                  <UiButton
-                    className={
+                  <LumoEntry
+                    deviceId={
+                      remoteTarget?.deviceId ||
+                      (["local", "all"].includes(computers.scopes.sessions)
+                        ? undefined
+                        : computers.scopes.sessions)
+                    }
+                    active={
                       !remoteTarget &&
                       s.sessions.find((item) => item.id === s.activeSession)?.kind === "lumo"
-                        ? "lumo-entry active"
-                        : "lumo-entry"
                     }
-                    aria-label="Lumo 统一管家"
-                    onClick={openLumo}
-                  >
-                    <Sparkles size={16} />
-                    <span>Lumo</span>
-                  </UiButton>
+                  />
                   <UiButton onClick={() => newComputerSession()}>
                     <SquarePen size={16} />
                     <span>新聊天</span>

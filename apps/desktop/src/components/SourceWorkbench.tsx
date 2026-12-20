@@ -45,7 +45,9 @@ export function SourcePreview({
     return openChatImagePreview(sessionId, attachmentId);
   }, [attachmentId, sessionId]);
   const fileReference =
-    selected && sessionId ? { cwd: "", path: selected.name, sessionId, readAsset } : undefined;
+    selected && sessionId
+      ? { cwd: "", path: selected.name, sessionId, attachmentId: selected.id, readAsset }
+      : undefined;
   useEffect(() => {
     const update = () => setDark(document.documentElement.dataset.theme === "dark");
     window.addEventListener("lumo:theme-change", update);

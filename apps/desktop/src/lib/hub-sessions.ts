@@ -127,15 +127,17 @@ export function sessionActions(
         return;
       }
       const removed = new Set(messageIds);
+      const matches = source.messages.filter((message) => removed.has(message.id));
+      if (!matches.length) return;
       patchSession(id, (t) => ({
         ...t,
         messages: t.messages.filter((m) => !removed.has(m.id)),
         removedDeviceTaskIds: [
           ...new Set([
             ...(t.removedDeviceTaskIds || []),
-            ...t.messages
-              .filter((m) => removed.has(m.id) && m.deviceExecution)
-              .map((m) => m.deviceExecution!.taskId),
+            ...matches.flatMap((message) =>
+              message.deviceExecution ? [message.deviceExecution.taskId] : [],
+            ),
           ]),
         ],
         nativeIds: {},

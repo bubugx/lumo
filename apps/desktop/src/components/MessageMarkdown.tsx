@@ -18,7 +18,7 @@ import { MermaidDiagram, isMermaid } from "@lumo/ui/mermaid";
 import { markdownCache } from "../lib/markdown-cache";
 import { artifactUrlTransform } from "../lib/file-preview";
 import { ArtifactLink } from "./ArtifactPreview";
-import { MarkdownImage } from "./MarkdownImage";
+import { MarkdownImage, MarkdownImageSession } from "./MarkdownImage";
 import { Button } from "@lumo/ui";
 import { Check, Copy } from "lucide-react";
 import { useHub } from "../lib/store";
@@ -134,11 +134,13 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   remote = false,
   streaming = false,
   mentionNames,
+  sessionId,
 }: {
   text: string;
   remote?: boolean;
   streaming?: boolean;
   mentionNames?: readonly string[];
+  sessionId?: string;
 }) {
   const container = useRef<HTMLDivElement>(null);
   // Completed history must be formatted on its first paint, including device switches.
@@ -180,7 +182,9 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   // per token. The first unparsed text remains readable if workers are absent.
   return (
     <div ref={container} className={`markdown${streaming ? " is-streaming" : ""}`}>
-      <Fragment key="formatted">{content}</Fragment>
+      <MarkdownImageSession.Provider key="formatted" value={sessionId}>
+        {content}
+      </MarkdownImageSession.Provider>
       <span key="pending" className="markdown-pending">
         {content ? "" : text}
       </span>

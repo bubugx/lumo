@@ -1,7 +1,6 @@
 //! Proposals are durable before a conversation exists. Acceptance publishes the
 //! conversation and native queue job in the same transaction.
 pub(crate) mod automation;
-pub(crate) mod admission;
 mod board;
 mod cleanup;
 pub(crate) mod connections;
@@ -185,7 +184,6 @@ pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
       CREATE INDEX IF NOT EXISTS task_inbox_session ON task_inbox(json_extract(document,'$.sessionId'));").map_err(error)
       .and_then(|_| board::schema(store))
       .and_then(|_| automation::schema(store))
-      .and_then(|_| admission::schema(&store.connection()?))
       .and_then(|_| concierge::runtime::schema(&store.connection()?))
 }
 fn validate(draft: &Draft) -> Result<(), String> {

@@ -1,45 +1,94 @@
-import { useEffect, useState, type ComponentProps } from "react";
+import { createContext, useCallback, useContext, type ComponentProps } from "react";
 import { useConversationSource } from "../lib/conversation-source";
-import { artifactPath } from "../lib/file-preview";
-import { errorText } from "../lib/bridge";
+import { artifactPath, previewKind } from "../lib/file-preview";
+import { call, desktop } from "../lib/bridge";
+import { useHub } from "../lib/store";
+import { useArtifactMedia } from "../lib/use-artifact-media";
+import { externalImageLink } from "../lib/image-clipboard";
+import { ImageCopyMenu } from "./ImageCopyMenu";
 
-export function MarkdownImage({ src, alt, ...props }: ComponentProps<"img">) {
+export const MarkdownImageSession = createContext<string | undefined>(undefined);
+
+type ImageProps = ComponentProps<"img">;
+
+export function MarkdownImage({ src, alt, cwd, ...props }: ImageProps & { cwd?: string }) {
+  const sessionId = useContext(MarkdownImageSession);
   const source = useConversationSource();
-  const path = typeof src === "string" ? artifactPath(src) : null;
-  const [url, setUrl] = useState("");
-  const [error, setError] = useState("");
-  useEffect(() => {
-    if (!source || !path) return;
-    let active = true,
-      objectUrl = "";
-    setUrl("");
-    setError("");
-    void source.call<{ data: string }>("read_preview_asset", { path }).then(
-      (file) => {
-        if (!active) return;
-        const data = Uint8Array.from(atob(file.data), (character) => character.charCodeAt(0));
-        const extension = path.split(".").pop()?.toLowerCase();
-        objectUrl = URL.createObjectURL(
-          new Blob([data], {
-            type:
-              extension === "svg"
-                ? "image/svg+xml"
-                : extension === "jpg"
-                  ? "image/jpeg"
-                  : `image/${extension || "png"}`,
-          }),
-        );
-        setUrl(objectUrl);
-      },
-      (error) => {
-        if (active) setError(errorText(error));
-      },
+  const path = src && !src.startsWith("//") ? artifactPath(src) : null;
+  if (path && (source || desktop)) {
+    if (previewKind(path) !== "image" || (!source && !cwd && !sessionId))
+      return <UnavailableImage alt={alt} />;
+    return (
+      <FileMarkdownImage
+        {...props}
+        key={JSON.stringify([source?.deviceId, source?.session.id, sessionId, cwd, path])}
+        alt={alt}
+        cwd={cwd || ""}
+        path={path}
+        sessionId={sessionId}
+        readRemote={source?.call}
+      />
     );
-    return () => {
-      active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [source?.call, path]);
-  if (source && path && !url) return <span role="status">{error || "正在加载图片…"}</span>;
-  return <img {...props} src={source && path ? url : src} alt={alt || ""} />;
+  }
+  if (!src) return <UnavailableImage alt={alt} />;
+  return (
+    <ImageCopyMenu link={externalImageLink(src)}>
+      <img tabIndex={0} {...props} src={src} alt={alt || ""} />
+    </ImageCopyMenu>
+  );
+}
+
+function FileMarkdownImage({
+  cwd,
+  path,
+  sessionId,
+  readRemote,
+  alt,
+  onError,
+  ...props
+}: ImageProps & {
+  cwd: string;
+  path: string;
+  sessionId?: string;
+  readRemote?: typeof call;
+}) {
+  const readAsset = useCallback(async () => {
+    if (readRemote) return readRemote<{ data: string }>("read_preview_asset", { path });
+    let base = cwd;
+    if (!base && sessionId) {
+      const { sessions, workspaces } = useHub.getState();
+      const session = sessions.find((item) => item.id === sessionId);
+      base =
+        session?.directory ||
+        workspaces.find((item) => item.id === session?.workspaceId)?.path ||
+        (await call<string>("session_directory", { id: sessionId }));
+    }
+    return call<{ data: string }>("read_workspace_asset", { cwd: base, path });
+  }, [cwd, path, readRemote, sessionId]);
+  const { url, error, setError } = useArtifactMedia({ cwd, path, readAsset });
+  if (error) return <UnavailableImage alt={alt} error={error} />;
+  if (!url) return <span role="status">正在加载图片…</span>;
+  return (
+    <ImageCopyMenu>
+      <img
+        tabIndex={0}
+        {...props}
+        src={url}
+        alt={alt || ""}
+        decoding="async"
+        onError={(event) => {
+          setError("图片格式无效或文件已损坏");
+          onError?.(event);
+        }}
+      />
+    </ImageCopyMenu>
+  );
+}
+
+function UnavailableImage({ alt, error }: { alt?: string; error?: string }) {
+  return (
+    <span role="status" title={error}>
+      {alt ? `无法显示图片（${alt}）` : "无法显示图片"}
+    </span>
+  );
 }

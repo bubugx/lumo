@@ -5,13 +5,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LogicalSize } from "@tauri-apps/api/dpi";
 import { X, ArrowUpRight, Minus, Plus } from "lucide-react";
 import { desktop, call } from "../lib/bridge";
-import type { Status } from "../lib/types";
 import type { CompanionState } from "../lib/companion-motion";
 import { Companion } from "./Companion";
-type Task = { id: string; title: string; status: Status };
+type Task = { id: string; title: string; status: CompanionState };
 type PetState = {
-  status: Status;
+  status: CompanionState;
   animationStatus?: CompanionState;
+  animationUntil?: number;
   count: number;
   title: string;
   sessionId?: string;
@@ -48,7 +48,7 @@ export function Pet() {
     desired: [0, 0],
     running: false,
   });
-  const tasks = state.tasks.filter((t) => ["thinking", "approval"].includes(t.status));
+  const tasks = state.tasks;
   const count = tasks.length;
   // Reserve space once per gesture. The WebGL surface stays at a fixed size;
   // only its CSS transform changes until the pointer is released.
@@ -75,13 +75,18 @@ export function Pet() {
     };
   }, []);
   useEffect(() => {
-    if (state.status !== "completed") return;
+    if (!state.animationUntil) return;
     const timer = setTimeout(
-      () => setState((s) => (s.status === "completed" ? { ...s, status: "idle" } : s)),
-      6500,
+      () =>
+        setState((s) =>
+          s.animationUntil === state.animationUntil
+            ? { ...s, status: "idle", animationStatus: "idle", animationUntil: undefined }
+            : s,
+        ),
+      Math.max(0, state.animationUntil - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [state.status]);
+  }, [state.animationUntil]);
   useEffect(() => {
     if (!count) setExpanded(false);
   }, [count]);
@@ -190,6 +195,10 @@ export function Pet() {
     error: "执行失败",
     cancelled: "已停止",
     idle: "待执行",
+    queued: "排队中",
+    paused: "已暂停",
+    stopping: "停止中",
+    running: "执行中",
   };
   return (
     <div
@@ -342,7 +351,7 @@ export function Pet() {
           }}
           onDoubleClick={() => open()}
         >
-          <div className="pet-render-surface">
+          <div className="pet-render-surface" data-state={state.animationStatus || state.status}>
             <Companion status={state.animationStatus || state.status} dragging={dragging} />
           </div>
         </div>

@@ -6,6 +6,18 @@ import {
   stoppedPendingRecord,
 } from "@lumo/protocol/message-text";
 
+test("hides provider thinking tags in live and stopped replies while preserving code examples", () => {
+  expect(visibleAssistantText("parallel.</think:6124c78e>")).toBe("parallel.");
+  expect(visibleAssistantText("<think:6124c78e>内部内容</think:6124c78e>核对完成。")).toBe(
+    "核对完成。",
+  );
+  expect(visibleAssistantText("<think>内部内容</think>结果")).toBe("结果");
+  expect(visibleAssistantText("开始。<think:6124c78e>尚在输出")).toBe("开始。");
+  expect(visibleAssistantText("保留正文</think:6124")).toBe("保留正文");
+  const code = "`</think:6124c78e>`\n~~~xml\n<think>示例</think>\n~~~";
+  expect(visibleAssistantText(code)).toBe(code);
+});
+
 test("host controls are absent from assistant prose without discarding surrounding results", () => {
   expect(
     visibleAssistantText(

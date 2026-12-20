@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, writeFile, copyFile, readFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import assert from "node:assert/strict";
+const escapeOnly = process.argv.includes("--escape-only");
 const output = resolve(
   process.env.LUMO_VOICE_QA_OUTPUT ||
     ".lumo/sessions/bf922cb9-1e9a-45e6-93f0-5d6b56bb91be/artifacts/b53351da-c18c-48e8-b2cf-509aceadad18",
@@ -18,6 +19,8 @@ const broker = createServer(async (req, res) => {
   for await (const chunk of req) body += chunk;
   res.setHeader("Access-Control-Allow-Origin", "*");
   if (req.url === "/key-press") execFileSync(join(scratch, "key-press"), [], { timeout: 5000 });
+  if (req.url === "/escape")
+    execFileSync(join(scratch, "key-press"), ["escape"], { timeout: 5000 });
   if (req.url === "/result") done(JSON.parse(body));
   if (req.url === "/progress") {
     console.log(body);
@@ -79,19 +82,25 @@ await writeFile(
   keySource,
   `import AppKit
 import CoreGraphics
-let application = NSApplication.shared
 let source = CGEventSource(stateID: .hidSystemState)
-let down = CGEvent(keyboardEventSource: source, virtualKey: 49, keyDown: true)!
-down.flags = [.maskCommand, .maskShift]; down.post(tap: .cghidEventTap)
+let escape = CommandLine.arguments.dropFirst().first == "escape"
+let down = CGEvent(keyboardEventSource: source, virtualKey: escape ? 53 : 49, keyDown: true)!
+down.flags = escape ? [] : [.maskCommand, .maskShift]; down.post(tap: .cghidEventTap)
 usleep(100000)
-let up = CGEvent(keyboardEventSource: source, virtualKey: 49, keyDown: false)!
-up.flags = [.maskCommand, .maskShift]; up.post(tap: .cghidEventTap)
+let up = CGEvent(keyboardEventSource: source, virtualKey: escape ? 53 : 49, keyDown: false)!
+up.flags = escape ? [] : [.maskCommand, .maskShift]; up.post(tap: .cghidEventTap)
 `,
 );
 execFileSync("swiftc", [keySource, "-o", join(scratch, "key-press")], { timeout: 60000 });
 const source = `
 import React from 'react';import{createRoot}from'react-dom/client';import{VoiceOverlay,VoiceHost,VoiceSettingsPanel}from'./components/VoiceInput';import{voice,initVoice,useVoice}from'./lib/voice';import{call}from'./lib/bridge';import{useHub}from'./lib/store';import{listen}from'@tauri-apps/api/event';import{getCurrentWindow}from'@tauri-apps/api/window';import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
 const post=(path,data)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(data)});const pause=ms=>new Promise(r=>setTimeout(r,ms));const check=(v,m)=>{if(!v)throw Error(m)};
+if (${escapeOnly} && new URLSearchParams(location.search).has('voice')) {
+  window.addEventListener('keydown',async event=>{
+    const {emitTo}=await import('@tauri-apps/api/event');
+    await emitTo('main','voice-qa-key',{key:event.key,composing:event.isComposing,focused:document.hasFocus(),active:document.activeElement?.tagName});
+  },true);
+}
 if(new URLSearchParams(location.search).has('voice')){void listen('voice-qa-access',async()=>{const {emitTo}=await import('@tauri-apps/api/event');const denied=[];try{for(const [command,args] of [['voice_start',{id:crypto.randomUUID(),language:'zh-CN'}],['voice_stop',{id:'qa',cancel:true}],['voice_shortcut',{enabled:false}],['voice_overlay',{visible:false}],['voice_open_settings',{section:'invalid'}]]){let error='';try{await call(command,args)}catch(failure){error=String(failure)}if(!error.includes('语音操作来源无效'))throw Error(command+': '+error);denied.push(command)}await call('voice_geometry',{height:220});await emitTo('main','voice-qa-access-result',{passed:true,denied})}catch(error){await emitTo('main','voice-qa-access-result',{passed:false,error:String(error),denied})}});document.documentElement.classList.add('voice-root');createRoot(document.getElementById('root')).render(<VoiceOverlay/>);void listen('voice-state',()=>{setTimeout(async()=>{const panel=document.querySelector('.voice-panel');if(panel){const box=panel.getBoundingClientRect();const {emitTo}=await import('@tauri-apps/api/event');await emitTo('main','voice-qa-rendered',{phase:panel.dataset.phase,background:getComputedStyle(document.body).backgroundColor,width:box.width,height:box.height,windowWidth:innerWidth,windowHeight:innerHeight,controls:panel.querySelectorAll('button').length,inputs:panel.querySelectorAll('textarea').length,output:!!panel.querySelector('.voice-activity')})}},150)})}
 else{useHub.setState({ready:true,workspaces:[{id:'qa',name:'QA',path:'/qa'}],sessions:[{id:'chat',name:'原生语音验收',workspaceId:'qa',messages:[],agentId:'codex',status:'idle',mode:'single',nativeIds:{},roleIds:[],created:1}],activeSession:'chat',activeWorkspace:'qa'});createRoot(document.getElementById('root')).render(<main style={{padding:40}}><h1>语音输入 · 原生窗口验收</h1><p>合成转写，仅验证窗口与原生进程生命周期，不代表真实语音识别通过。</p><VoiceSettingsPanel/><VoiceHost/></main>);
 (async()=>{const checks=[];try{
@@ -100,6 +109,43 @@ else{useHub.setState({ready:true,workspaces:[{id:'qa',name:'QA',path:'/qa'}],ses
 await call('browser_open',{url:${JSON.stringify(endpoint)},bounds:{x:0,y:0,width:100,height:100},tabId:'voice-qa',visible:false});
 checks.push('real browser child added to main window before voice initialization');
 await initVoice();await call('voice_shortcut',{enabled:true});await call('voice_shortcut',{enabled:false});await call('voice_shortcut',{enabled:true});checks.push('real OS global shortcut register/unregister/register');
+if (${escapeOnly}) {
+  await call('voice_shortcut',{enabled:false});
+  await getCurrentWindow().hide();
+  const { emitTo } = await import('@tauri-apps/api/event');
+  const { openVoice } = await import('./lib/voice');
+  const keyEvents=[];
+  await listen('voice-qa-key',event=>{keyEvents.push(event.payload);void post('/progress',{stage:'escape-dom-key',...event.payload})});
+  // Exercise the real reveal/dismiss lifecycle without requesting the microphone.
+  voice.start = async () => {};
+  const samples = [];
+  const overlayModule = await import('@tauri-apps/api/webviewWindow');
+  for (const phase of ['review','starting','processing','sending','review']) {
+    voice.state = {...voice.state,phase:'idle'};
+    const target = {sessionId:'chat',workspaceId:'qa',name:'快捷输入验收'};
+    await openVoice(target);
+    voice.state = {phase,id:crypto.randomUUID(),text:'Esc 收起验收，不提交任务',level:0,startedAt:Date.now(),background:true,target};
+    await pause(550);
+    await emitTo('voice','voice-state',voice.state);
+    await pause(100);
+    const overlay = await overlayModule.WebviewWindow.getByLabel('voice');
+    const focused = await overlay.isFocused();
+    const visible = await overlay.isVisible();
+    await post('/progress',{stage:'escape-before-key',phase,focused,visible,controllerPhase:voice.state.phase});
+    check(visible,'native overlay stays visible until Escape: '+phase);
+    const started = performance.now();
+    await post('/escape',{});
+    for (let tick=0;tick<100 && await overlay.isVisible();tick++) await pause(10);
+    const elapsedMs = Math.round(performance.now()-started);
+    check(!(await overlay.isVisible()),'single native Escape hides overlay: '+phase);
+    check(voice.state.phase === (phase==='sending'?'sending':'idle'),'dismiss preserves in-flight submission: '+phase);
+    samples.push({phase,elapsedMs,hidden:true,focused});
+  }
+  checks.push('five single OS Escape presses hide first/reused native overlays including starting, processing and sending');
+  await call('browser_close',{tabId:'voice-qa'});
+  await post('/result',{passed:true,checks,escapeOnly:true,samples,keyEvents,realMicrophoneTranscriptionVerified:false,physicalKeyPressVerified:false,systemInjectedEscapeVerified:true});
+  return;
+}
 let autoStarted=false;const stateOff=useVoice.subscribe(({state})=>{if(state.background&&state.phase==='starting')autoStarted=true});let shortcutEvent=false;const shortcutOff=await listen('voice-action',event=>{if(event.payload==='toggle')shortcutEvent=true});await getCurrentWindow().hide();await post('/key-press',{});await pause(1500);if(shortcutEvent){check(autoStarted,'shortcut automatically requested microphone');checks.push('OS shortcut opens overlay and automatically starts microphone while main is hidden');await voice.cancel()}shortcutOff();await voice.cancel();autoStarted=false;const{emitTo:qaEmit}=await import('@tauri-apps/api/event');await qaEmit('main','voice-action','toggle');await pause(500);check(autoStarted,'event transport auto-starts recording');checks.push('native shortcut action transport automatically requests microphone');await voice.cancel();stateOff();await call('focus_main');
 let denied=false;try{await call('voice_start',{id:'invalid',language:'zh-CN'})}catch{denied=true}check(denied,'invalid recording rejected');checks.push('native start validates id');
 let validation='';try{await call('voice_open_settings',{section:'invalid'})}catch(error){validation=String(error)}check(validation.includes('无效的语音设置页面'),'settings reaches its validation in multi-webview main');checks.push('system settings command accepts multi-webview main and validates section');
@@ -206,7 +252,7 @@ try {
     ),
   ]);
   clearTimeout(timeout);
-  if (report.passed) {
+  if (report.passed && !escapeOnly) {
     const geometry = JSON.parse(await readFile(join(output, "macos-window-geometry.json"), "utf8"));
     assert.equal(geometry.topGap, 0, "native overlay must touch the physical screen top");
     report.geometry = geometry;
