@@ -14,9 +14,9 @@ up from another computer or your phone.
 
 </div>
 
-![Current Lumo native desktop: project conversations and a deliverable preview](docs/assets/readme-20261216/workbench.png)
+![Lumo native desktop: project conversations and a deliverable preview](docs/assets/readme-20261216/workbench.png)
 
-The current native desktop, using an isolated demonstration workspace.
+Example workspace in the native desktop app.
 
 ## What Lumo focuses on
 
@@ -41,13 +41,19 @@ If you are comparing Orca, T3 Code, and Lumo, these are Lumo's design choices:
    or Windows x64. Android is available as a preview; iPhone and iPad can use
    the [mobile web app](https://lumo.org.cn/mobile/). Follow the download page
    for current platform availability and installation instructions.
-2. Detect an existing CLI in agent settings, or use the installation manager,
-   then sign in to that agent. Lumo includes 17 agent integrations, including
-   Codex, Claude Code, Gemini CLI, OpenCode, Cursor, Kimi, Qwen Code, Kiro CLI,
-   and Pi. Available capabilities depend on the CLI version and protocol.
-3. Create a conversation, select an agent, model, and permission mode, and
-   optionally attach a project or files. Inspect execution and deliverables
-   in the workbench. [User guide](docs/user-guide.md)
+2. Open **Settings → Agents → 本地 Agent** to detect a CLI or use the
+   installation manager, then sign in. Built-in integrations include Codex,
+   Claude Code, Gemini CLI, OpenCode, Cursor, Kimi, Qwen Code, Kiro CLI, and Pi.
+   Switch to **A2A Agent** to import an Agent Card or enter a remote endpoint.
+3. Create a conversation and choose an agent, model, and permission mode.
+   To group work by project, use **添加项目** in the sidebar. Choose one or
+   more directories, drop local files or folders into the project form,
+   or enter a name for a project that uses Lumo-managed storage.
+4. Inspect execution, questions, approvals, and deliverables in the workbench.
+   Open **Lumo 管家** (Lumo concierge) in the sidebar or select `@lumo` from
+   the mention menu in a single-agent chat to assign project work and track
+   the resulting tasks. Name an existing task to continue it with new instructions.
+   [Illustrated user guide](docs/user-guide.md)
 
 > Review this project's main user flows. Suggest improvements in priority
 > order and define acceptance criteria. Complete the analysis first and wait
@@ -57,13 +63,19 @@ If you are comparing Orca, T3 Code, and Lumo, these are Lumo's design choices:
 <summary>Run from source</summary>
 
 Install Node.js 22.13+, pnpm 10.33.0, stable Rust, and the Tauri 2 dependencies
-for your platform, then run:
+for your platform. From the repository root, install dependencies and create
+the local configuration on first setup.
 
 ```sh
 pnpm install --frozen-lockfile
-cp .env.example .env
+cp .env.example .env # First setup only
+```
+
+In PowerShell, use `Copy-Item .env.example .env` for the first setup. Start
+the API and native desktop app in separate terminals at the repository root.
+
+```sh
 pnpm run dev:server
-# In another terminal
 pnpm run desktop
 ```
 
@@ -83,6 +95,9 @@ clients. [Self-hosting](docs/self-hosting.md)
   Original records remain intact; updated imports create separate copies.
 - **Connect conversations and tasks.** Keep the source conversation, related
   resources, execution, and delivery review together on the task board.
+- **Connect remote agents and tools.** Use `@` in a single-agent conversation
+  to select an A2A agent. With permission, agents that support Lumo tools
+  can list, add, or update A2A connections and configure static MCP servers.
 - **Hand off between agents and roles.** Choose the agent, model, or role for
   the next step. Native continuation and context restoration depend on the CLI.
 - **Keep memory with sources.** Review preferences, project conventions, and
@@ -121,10 +136,14 @@ Reply in the original remote conversation, send attachments, answer questions
 and approvals, and inspect deliverables. Projects, tools, and execution stay
 on the owning computer; project files are not automatically synchronized.
 
-A phone can scan the desktop connection code and follow work after confirmation.
-Device channels use end-to-end encryption; the relay forwards ciphertext.
-The execution computer must remain online with Lumo running.
-[Device guide](docs/user-guide.md#设备连接与多电脑协作)
+In desktop Settings, open **设备与协作 → 移动端连接** (Devices and collaboration → Mobile connection)
+and generate the QR code. Scan it with your phone, then confirm the connection on the computer.
+The **管家** tab on mobile opens that computer's concierge. Assign work, check
+dispatch progress, and open tasks that need answers, approval, or review.
+You can also send attachments, follow up in a conversation, and stop a task.
+Device channels use end-to-end encryption. The execution computer must be
+online with Lumo running.
+[Device guide](docs/user-guide.md#设备连接与多电脑协作) · [Mobile guide](docs/mobile.md#lumo-管家)
 
 ## Plugins and recurring work
 
@@ -140,12 +159,16 @@ channels such as WeChat, Feishu/Lark, WeCom, DingTalk, Slack, Telegram, and QQ.
 Supported chat channels can also submit and follow tasks after you configure
 the agent, project, and authorized senders. The desktop must be running;
 execution and notification outcomes are tracked separately.
+Use queues to organize tasks on the board and set when manual confirmation
+is required. A delivered task stays in review until you accept it.
 [Notifications](docs/notifications.md) · [Task inbox](docs/task-inbox.md)
 
 ## Local first
 
 Conversations, roles, indexes, and configuration are stored locally. Files stay
-in project or session directories. Core desktop use, mobile connections, and
+in project or session directories. In **Settings → 存储空间**, inspect
+local disk usage, find the associated conversations and tasks, and clean up
+expired logs and rebuildable caches. Core desktop use, mobile connections, and
 the public plugin catalog require no Lumo account. Agent authentication and
 model costs follow your provider; external services receive the context you
 send to them. [Data storage](docs/data-storage.md)

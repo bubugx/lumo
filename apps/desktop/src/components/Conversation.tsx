@@ -2,6 +2,7 @@ import { a2aAgentId, a2aMentions } from "../lib/a2a";
 import { projectRoots } from "../lib/projects";
 import { VoiceButton } from "./VoiceInput";
 import { LumoTasks } from "./LumoTasks";
+import { watchLumoWork } from "../lib/lumo-work-host";
 import { useComposerDropZone } from "../lib/use-composer-drop-zone";
 import { browserReferenceFile } from "../lib/composer-browser-reference";
 import { voice, matchesVoiceTarget, registerVoiceComposer } from "../lib/voice";
@@ -112,6 +113,10 @@ export const Conversation = memo(function Conversation({
   const session = useHub((state) =>
     state.sessions.find((t) => t.id === (sessionId ?? state.activeSession)),
   );
+  const projectConcierge = session?.kind !== "lumo" && session?.messages.some((m) => m.lumoContext);
+  useEffect(() => {
+    if (!hidden && projectConcierge && session?.id) return watchLumoWork(session.id);
+  }, [hidden, projectConcierge, session?.id]);
   const workspaceId = session?.workspaceId || (sessionId ? "" : s.activeWorkspace);
   const collaborationTarget = useCollaborationNavigation((state) =>
     session ? state.targets[session.id] : undefined,
@@ -267,6 +272,14 @@ export const Conversation = memo(function Conversation({
   };
   const hasInput = !!text.trim() || hasAttachments || references.length > 0;
   const canSubmit = hasInput && !submitting && !importing && !pendingDesignReferences.length;
+  const showStop = busy && !canSubmit && !submitting;
+  const actionLabel = showStop
+    ? "停止任务"
+    : busy
+      ? canSteer
+        ? "发送补充要求"
+        : "加入等待队列"
+      : "发送任务";
   useEffect(() => {
     setEditing(null);
     setExecutionForm(null);
@@ -1043,15 +1056,13 @@ export const Conversation = memo(function Conversation({
                     }}
                     disabled={hidden || !!session?.archivedAt}
                   />
-                  {busy && <ComposerSendButton busy onClick={() => void s.stop(session?.id)} />}
-                  {(!busy || hasInput) && (
-                    <ComposerSendButton
-                      title={busy ? (canSteer ? "发送补充要求" : "加入等待队列") : "发送任务"}
-                      aria-label={busy ? (canSteer ? "发送补充要求" : "加入等待队列") : "发送任务"}
-                      disabled={!canSubmit}
-                      onClick={() => void submit()}
-                    />
-                  )}
+                  <ComposerSendButton
+                    busy={showStop}
+                    title={actionLabel}
+                    aria-label={actionLabel}
+                    disabled={!showStop && !canSubmit}
+                    onClick={showStop ? () => void s.stop(session?.id) : () => void submit()}
+                  />
                 </ConversationComposerToolbar>
               </ComposerSurface>
             </>

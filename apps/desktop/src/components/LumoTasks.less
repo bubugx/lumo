@@ -2,6 +2,16 @@
   background: var(--border);
   color: var(--text);
 }
+.lumo-entry > .lumo-button-spinner {
+  padding: 3px;
+}
+.lumo-entry-icon {
+  background: url("../../assets/lumo-concierge-icon.png") center / 18px no-repeat;
+  transition: filter var(--motion-fast) var(--motion-ease-out);
+}
+.lumo-entry:not(:disabled):is(:hover, :focus-visible) > .lumo-entry-icon {
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--lumo-brand) 50%, transparent));
+}
 .sidebar-actions .lumo-entry-name {
   min-width: 0;
 }
@@ -135,6 +145,7 @@
 }
 .lumo-work-counts {
   display: flex;
+  flex-wrap: wrap;
   gap: 14px;
   color: var(--muted);
   font-size: 11px;
@@ -186,14 +197,24 @@
     white-space: nowrap;
     color: var(--muted);
   }
+  em[data-attention="true"] {
+    color: var(--warning);
+  }
   &:hover {
     background: var(--hover);
   }
 }
-.lumo-work-note {
-  color: var(--muted);
-  font-size: 10px;
-  margin: 12px 0 0;
+.lumo-work-attention {
+  color: var(--warning);
+}
+.lumo-work-row.lumo-work-deleted {
+  cursor: default;
+  small {
+    white-space: normal;
+  }
+  &:hover {
+    background: transparent;
+  }
 }
 .lumo-message-work {
   margin-top: 12px;

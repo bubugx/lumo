@@ -14,14 +14,29 @@ import "./ProjectEditor.less";
 
 export function ProjectEditor() {
   const request = useProjectEditor((state) => state.request);
-  return request ? <Editor key={request.id || "new"} projectId={request.id} /> : null;
+  return request ? (
+    <Editor
+      key={request.id || "new"}
+      projectId={request.id}
+      suggestedName={request.suggestedName}
+      requireDirectory={request.requireDirectory}
+    />
+  ) : null;
 }
 
-function Editor({ projectId }: { projectId?: string }) {
+function Editor({
+  projectId,
+  suggestedName,
+  requireDirectory,
+}: {
+  projectId?: string;
+  suggestedName?: string;
+  requireDirectory?: boolean;
+}) {
   const original = useRef(
     useHub.getState().workspaces.find((project) => project.id === projectId),
   ).current;
-  const [name, setName] = useState(original?.name || "");
+  const [name, setName] = useState(original?.name || suggestedName || "");
   const [roots, setRoots] = useState<ProjectRoot[]>(original ? projectRoots(original) : []);
   const [pending, setPending] = useState(false);
   const [choosing, setChoosing] = useState(false);
@@ -29,6 +44,8 @@ function Editor({ projectId }: { projectId?: string }) {
   const dropArea = useRef<HTMLDivElement>(null);
   const importing = useRef(false);
   const busy = pending || choosing;
+  const canSave =
+    roots.length <= 10 && (requireDirectory ? roots.length > 0 : !!name.trim() || roots.length > 0);
   const addDirectories = async (files?: (File | string)[]) => {
     if (busy || importing.current) return;
     importing.current = true;
@@ -86,7 +103,7 @@ function Editor({ projectId }: { projectId?: string }) {
       <form
         onSubmit={async (event) => {
           event.preventDefault();
-          if (busy || importing.current || (!name.trim() && !roots.length)) return;
+          if (busy || importing.current || !canSave) return;
           setPending(true);
           setError("");
           try {
@@ -121,7 +138,10 @@ function Editor({ projectId }: { projectId?: string }) {
         </label>
         <div className="project-editor-heading">
           <span>
-            关联目录 <small>可选 · {roots.length} / 10</small>
+            关联目录{" "}
+            <small>
+              {requireDirectory ? "必填" : "可选"} · {roots.length} / 10
+            </small>
           </span>
           <Button
             type="button"
@@ -198,12 +218,7 @@ function Editor({ projectId }: { projectId?: string }) {
           >
             取消
           </Button>
-          <Button
-            type="submit"
-            className="primary"
-            disabled={busy || (!name.trim() && !roots.length) || roots.length > 10}
-            loading={pending}
-          >
+          <Button type="submit" className="primary" disabled={busy || !canSave} loading={pending}>
             {original ? "保存修改" : "创建项目"}
           </Button>
         </div>

@@ -16,9 +16,12 @@ import type { Message, Session } from "../lib/types";
 import { ExecutionBar } from "./ExecutionBar";
 import { errorText } from "../lib/bridge";
 import { messageBody, messageReferences } from "../lib/text-references";
+import { isLumoReceiptMessage } from "@lumo/protocol/message-text";
 export function TaskTray({ session, embedded = false }: { session?: Session; embedded?: boolean }) {
   const [busy, setBusy] = useState("");
-  const queued = session?.queuedMessages || [];
+  const queued = (session?.queuedMessages || []).filter(
+    (message) => !isLumoReceiptMessage(message),
+  );
   if (!session || (!session.execution && !queued.length)) return null;
   const edit = async (message: Message) => {
     setBusy(message.id);

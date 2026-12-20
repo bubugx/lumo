@@ -14,7 +14,10 @@ import {
 import { Popover } from "./Popover";
 import { Select } from "./Select";
 import { shouldShowSelectSearch } from "@lumo/ui/select";
-import { modelReasoningEfforts } from "@lumo/protocol/reasoning-effort";
+import {
+  modelReasoningEfforts,
+  visibleModelReasoningEfforts,
+} from "@lumo/protocol/reasoning-effort";
 import "../model-picker.less";
 import { desktop, errorText } from "../lib/bridge";
 import { cachedModels, discoverModels, modelCacheKey, restoreModels } from "../lib/agent-models";
@@ -154,7 +157,8 @@ function LocalModelPicker({
     : session?.nativeModel
       ? models.find((m) => m.id === session.nativeModel)
       : defaultModel;
-  const efforts = modelReasoningEfforts(agent?.protocol, selectedModel);
+  const supportedEfforts = modelReasoningEfforts(agent?.protocol, selectedModel);
+  const efforts = visibleModelReasoningEfforts(selectedModel?.id, supportedEfforts);
   const effortLabels: Record<string, string> = {
     none: "不使用",
     minimal: "最低",
@@ -163,7 +167,7 @@ function LocalModelPicker({
     high: "高",
     xhigh: "极高",
     max: "最高",
-    ultra: "超高",
+    ultra: "Ultra",
   };
   // CLI descriptions may be English; keep presentation local while sending
   // the original advertised identifiers back to the CLI.
@@ -171,11 +175,13 @@ function LocalModelPicker({
   const hasEffort = efforts.length > 0;
   const compactEffort = variant === "compact" && hasEffort;
   const currentEffort = session?.reasoningEffort || selectedModel?.defaultReasoningEffort;
+  const hiddenMax = currentEffort === "max" && efforts.length < supportedEfforts.length;
   const effortIndex = Math.max(
     0,
-    efforts.findIndex((e) => e.reasoningEffort === currentEffort),
+    efforts.findIndex((e) => e.reasoningEffort === (hiddenMax ? "xhigh" : currentEffort)),
   );
   const depthName = session?.reasoningEffort ? effortLabel(session.reasoningEffort) : "自动";
+  const isUltra = efforts[effortIndex]?.reasoningEffort === "ultra" && currentEffort === "ultra";
   const modelName = session?.profileId
     ? profiles.find((p) => p.id === session.profileId)?.name || "自定义模型"
     : selectedModel?.name || session?.nativeModel || "跟随 CLI 默认";
@@ -245,11 +251,20 @@ function LocalModelPicker({
               title={session?.nativeModel || session?.profileId ? modelName : `自动 · ${modelName}`}
             >
               <span>
-                {compactEffort
-                  ? `思考 · ${depthName}`
-                  : session?.nativeModel || session?.profileId
-                    ? modelName
-                    : `自动 · ${modelName}`}
+                {compactEffort ? (
+                  <>
+                    思考 ·{" "}
+                    {session?.reasoningEffort === "ultra" ? (
+                      <span className="model-effort-ultra">{depthName}</span>
+                    ) : (
+                      depthName
+                    )}
+                  </>
+                ) : session?.nativeModel || session?.profileId ? (
+                  modelName
+                ) : (
+                  `自动 · ${modelName}`
+                )}
               </span>
               {loading && !models.length && !session?.profileId ? (
                 <Loader2 size={13} className="spin" aria-label="正在读取模型" />
@@ -260,7 +275,7 @@ function LocalModelPicker({
           }
         >
           {compactEffort && !choosingModel ? (
-            <div className="model-effort-panel">
+            <div className="model-effort-panel" data-ultra={isUltra || undefined}>
               <UiButton
                 type="button"
                 className="model-effort-reset"
@@ -427,7 +442,8 @@ function LocalModelPicker({
                 ? [
                     {
                       value: session.reasoningEffort,
-                      label: `自定义 · ${session.reasoningEffort}`,
+                      label: hiddenMax ? "最高（已保存）" : `自定义 · ${session.reasoningEffort}`,
+                      disabled: hiddenMax,
                     },
                   ]
                 : []),

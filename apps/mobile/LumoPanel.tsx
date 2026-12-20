@@ -9,7 +9,12 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { lumoWorkStatus, type LumoWork } from "@lumo/protocol/lumo";
+import {
+  lumoWorkNeedsAttention,
+  lumoWorkState,
+  lumoWorkStatus,
+  type LumoWork,
+} from "@lumo/protocol/lumo";
 import type { ConnectionState } from "./connection";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
@@ -139,9 +144,15 @@ export function LumoPanel({
                 {shown.map((item) => (
                   <View key={item.id} style={s.card}>
                     <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`${item.sessionId ? "查看执行" : "查看任务"}：${item.title}`}
-                      disabled={!connected || (!item.sessionId && !item.taskId)}
+                      accessibilityRole={item.status === "deleted" ? undefined : "button"}
+                      accessibilityLabel={
+                        item.status === "deleted"
+                          ? item.title
+                          : `${item.sessionId ? "查看执行" : "查看任务"}：${item.title}`
+                      }
+                      disabled={
+                        !connected || item.status === "deleted" || (!item.sessionId && !item.taskId)
+                      }
                       onPress={() =>
                         item.sessionId
                           ? onOpenSession(item.sessionId)
@@ -151,16 +162,24 @@ export function LumoPanel({
                     >
                       <View style={s.workHeading}>
                         <Ionicons
-                          name={item.kind === "task" ? "checkbox-outline" : "chatbubble-outline"}
+                          name={
+                            item.kind === "task"
+                              ? "checkbox-outline"
+                              : item.teamId
+                                ? "people-outline"
+                                : "chatbubble-outline"
+                          }
                           size={18}
                           color={nav.accent}
                         />
                         <Text style={s.workTitle}>{item.title}</Text>
-                        <Ionicons name="chevron-forward" size={16} color={nav.secondary} />
+                        {item.status !== "deleted" && (
+                          <Ionicons name="chevron-forward" size={16} color={nav.secondary} />
+                        )}
                       </View>
                       <Text style={s.meta}>
                         {[
-                          item.kind === "task" ? "任务" : "会话",
+                          item.kind === "task" ? "任务" : item.teamId ? "团队会话" : "会话",
                           state.snapshot.workspaces.find((w) => w.id === item.workspaceId)?.name,
                           state.snapshot.roles?.find((r) => r.id === item.roleId)?.name ||
                             state.snapshot.agents.find((a) => a.id === item.agentId)?.name ||
@@ -169,17 +188,20 @@ export function LumoPanel({
                           .filter(Boolean)
                           .join(" · ")}
                       </Text>
-                      {!!item.reason && (
+                      {!!(item.notice || item.reason) && (
                         <Text numberOfLines={3} style={s.hint}>
-                          {item.reason}
+                          {item.notice || item.reason}
                         </Text>
                       )}
                     </Pressable>
                     <View style={s.workFooter}>
                       <Text
-                        style={[s.status, item.status === "approval" && { color: colors.warning }]}
+                        style={[
+                          s.status,
+                          lumoWorkNeedsAttention(lumoWorkState(item)) && { color: colors.warning },
+                        ]}
                       >
-                        {lumoWorkStatus(item.status)}
+                        {lumoWorkStatus(lumoWorkState(item))}
                       </Text>
                       {item.taskId ? (
                         <Pressable

@@ -8,6 +8,66 @@ const text = (value: unknown): string =>
       ? value.filter((item) => typeof item === "string").join(" ")
       : "";
 
+export type LumoApproval =
+  | { lumoAction: "projectSetup"; name: string; workspaceId?: string }
+  | {
+      lumoAction: "teamPlan";
+      title: string;
+      objective: string;
+      projectName: string;
+      roles: { id: string; name: string }[];
+      coordinatorId: string;
+      tasks: {
+        id: string;
+        title: string;
+        roleId: string;
+        instruction: string;
+        deliverable: string;
+        dependsOn: string[];
+      }[];
+    };
+
+export function lumoApproval(input: unknown): LumoApproval | undefined {
+  const params = record(record(input).lumo ?? input);
+  if (params.lumoAction === "projectSetup") {
+    return {
+      lumoAction: "projectSetup",
+      name: text(params.name),
+      workspaceId: text(params.workspaceId) || undefined,
+    };
+  }
+  if (
+    params.lumoAction !== "teamPlan" ||
+    !Array.isArray(params.tasks) ||
+    !Array.isArray(params.roles)
+  )
+    return;
+  return {
+    lumoAction: "teamPlan",
+    title: text(params.title),
+    objective: text(params.objective),
+    projectName: text(params.projectName),
+    coordinatorId: text(params.coordinatorId),
+    roles: params.roles.map((role) => ({
+      id: text(record(role).id),
+      name: text(record(role).name),
+    })),
+    tasks: params.tasks.map((entry) => {
+      const task = record(entry);
+      return {
+        id: text(task.id),
+        title: text(task.title),
+        roleId: text(task.roleId),
+        instruction: text(task.instruction),
+        deliverable: text(task.deliverable),
+        dependsOn: Array.isArray(task.dependsOn)
+          ? task.dependsOn.filter((id): id is string => typeof id === "string")
+          : [],
+      };
+    }),
+  };
+}
+
 export function approvalDetails(title: string, input: unknown) {
   const params = record(input);
   const tool = record(params.toolCall);

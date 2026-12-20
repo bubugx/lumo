@@ -5,12 +5,12 @@ import { useHub } from "./store";
 import { useTaskInbox } from "./task-inbox";
 import { useToolDock } from "./tool-dock";
 import { restoreToolTab } from "./tool-resources";
+import { computerObjectId, computerReference } from "./computer-identity";
 
 import { lumoActivity as activity } from "@lumo/protocol/lumo";
 import type { LumoWork } from "@lumo/protocol/lumo";
 export type { LumoWork } from "@lumo/protocol/lumo";
 export { lumoWork } from "./lumo-work-host";
-export { lumoWorkStatus } from "@lumo/protocol/lumo";
 
 export function lumoActivity(parent: Session | undefined, work: LumoWork[]) {
   return activity(
@@ -34,29 +34,34 @@ export function useLumoWork(parentId: string) {
   );
 }
 export function openLumoWork(parentId: string, item: LumoWork) {
-  const hub = useHub.getState();
+  if (item.status === "deleted") return;
+  const deviceId = computerReference(parentId)?.deviceId;
+  const relatedId = (id: string) => (deviceId ? computerObjectId(deviceId, id) : id);
   const dock = useToolDock.getState();
-  dock.activateContext(parentId);
-  if (!item.sessionId || !hub.sessions.some((s) => s.id === item.sessionId)) {
-    if (item.taskId) {
-      const tab = dock.open(
+  const contextTabs = dock.tabs.filter((tab) => tab.sessionId === parentId);
+  if (item.kind === "task") {
+    const taskId = relatedId(item.taskId || item.id);
+    dock.activateContext(parentId);
+    restoreToolTab(
+      dock.open(
         "task",
-        { sessionId: parentId, taskId: item.taskId, title: item.title },
-        dock.tabs.find(
-          (t) => t.kind === "task" && t.sessionId === parentId && t.taskId === item.taskId,
-        )?.id,
-      );
-      restoreToolTab(tab);
-    }
+        { sessionId: parentId, taskId, title: item.title },
+        contextTabs.find((tab) => tab.kind === "task" && tab.taskId === taskId)?.id,
+      ),
+    );
     return;
   }
-  const tab = dock.open(
-    "side-chat",
-    { sessionId: parentId, sideSessionId: item.sessionId, title: item.title },
-    dock.tabs.find(
-      (t) =>
-        t.kind === "side-chat" && t.sessionId === parentId && t.sideSessionId === item.sessionId,
-    )?.id,
+  if (!item.sessionId) return;
+  if (!deviceId && !useHub.getState().sessions.some((session) => session.id === item.sessionId))
+    return;
+  const sideSessionId = relatedId(item.sessionId);
+  dock.activateContext(parentId);
+  restoreToolTab(
+    dock.open(
+      "side-chat",
+      { sessionId: parentId, sideSessionId, title: item.title },
+      contextTabs.find((tab) => tab.kind === "side-chat" && tab.sideSessionId === sideSessionId)
+        ?.id,
+    ),
   );
-  restoreToolTab(tab);
 }

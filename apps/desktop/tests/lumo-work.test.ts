@@ -1,12 +1,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Session } from "../src/lib/types";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
+import { lumoWorkState, lumoWorkStatus } from "@lumo/protocol/lumo";
 import { lumoSelection, normalizeLumoSettings } from "../src/lib/lumo-settings";
+import { computerObjectId } from "../src/lib/computer-identity";
 const mock = vi.hoisted(() => ({ update: vi.fn(), sessions: [] as Session[] }));
 vi.mock("../src/lib/store", () => ({ useHub: { getState: () => mock } }));
 vi.mock("../src/lib/task-inbox", () => ({ useTaskInbox: vi.fn() }));
 import { useToolDock } from "../src/lib/tool-dock";
-import { lumoActivity, lumoWork, lumoWorkStatus, openLumoWork } from "../src/lib/lumo-work";
+import { lumoActivity, lumoWork, openLumoWork } from "../src/lib/lumo-work";
 const session = (id: string, patch: Partial<Session> = {}): Session => ({
   id,
   name: id,
@@ -25,7 +27,10 @@ const task = (patch: Partial<TaskInboxItem> = {}): TaskInboxItem =>
   ({
     id: "task",
     title: "项目验收",
+    instruction: "完成后提交验收",
     state: "started",
+    revision: 1,
+    requiredParameters: [],
     agentId: "codex",
     sessionId: "child",
     executionStatus: "running",
@@ -44,6 +49,25 @@ it("keeps a running child active when a follow-up is queued behind its current r
     queuedMessages: [{ id: "follow-up" } as Session["messages"][number]],
   });
   expect(lumoWork("manager", [child], [])[0].status).toBe("thinking");
+});
+
+it("uses a permanent deletion receipt even while the previous task and execution are cached", () => {
+  const old = task({ revision: 9 });
+  const deleted = {
+    id: old.id,
+    kind: "task" as const,
+    title: "已删除任务",
+    status: "deleted",
+    agentId: "",
+    sourceRunId: "original-dispatch",
+    notice: "任务已被手动永久删除，原任务入口已关闭。",
+  };
+  const [shown] = lumoWork("manager", [session("child", { inboxId: old.id })], [old], [deleted]);
+  expect(shown).toEqual(deleted);
+  expect(lumoWorkStatus(lumoWorkState(shown))).toBe("已删除");
+  expect(lumoActivity(session("manager"), [shown])).toBeUndefined();
+  openLumoWork("manager", shown);
+  expect(useToolDock.getState().tabs).toEqual([]);
 });
 
 it("keeps the manager active while delegated work runs after its own reply has finished", () => {
@@ -70,8 +94,12 @@ it("distinguishes queued and paused work from approval and execution", () => {
   expect(lumoActivity({ ...manager, messages: [pending], queuePaused: true }, [])?.state).toBe(
     "paused",
   );
-  for (const status of ["completed", "succeeded", "cancelled", "failed", "error", "idle"])
+  for (const status of ["cancelled", "failed", "error", "idle"])
     expect(lumoActivity(manager, [{ ...work, status }])).toBeUndefined();
+  expect(lumoActivity(manager, [{ ...work, status: "succeeded", stage: "review" }])?.state).toBe(
+    "approval",
+  );
+  expect(lumoActivity(manager, [{ ...work, status: "succeeded", stage: "done" }])).toBeUndefined();
 });
 
 it("keeps executor selection separate from routing preferences", () => {
@@ -192,8 +220,8 @@ it("keeps approvals, paused conversations and failed work visible with accurate 
       }),
     ],
   );
-  expect(work.map((w) => lumoWorkStatus(w.status))).toEqual([
-    "待你处理",
+  expect(work.map((w) => lumoWorkStatus(lumoWorkState(w)))).toEqual([
+    "等待授权",
     "待你处理",
     "已暂停",
     "执行失败",
@@ -201,15 +229,15 @@ it("keeps approvals, paused conversations and failed work visible with accurate 
   expect(lumoWorkStatus("succeeded")).toBe("已完成");
   expect(lumoWorkStatus("cancelled")).toBe("已停止");
 });
-it("opens the real child in the parent's right pane and uses task details until a child exists", () => {
-  mock.sessions = [session("child")];
-  const [work] = lumoWork("manager", mock.sessions, [task()]);
+it("opens task details even with a running child and ordinary work directly as a side conversation", () => {
+  mock.sessions = [session("child"), session("query")];
+  const [work, query] = lumoWork("manager", mock.sessions, [task()]);
   openLumoWork("manager", work);
   const first = useToolDock.getState().tabs[0];
   expect(first).toMatchObject({
-    kind: "side-chat",
+    kind: "task",
     sessionId: "manager",
-    sideSessionId: "child",
+    taskId: "task",
     title: "项目验收",
   });
   expect(useToolDock.getState().activeId).toBe(first.id);
@@ -223,12 +251,41 @@ it("opens the real child in the parent's right pane and uses task details until 
   expect(useToolDock.getState().tabs).toHaveLength(1);
   expect(useToolDock.getState().activeId).toBe(first.id);
   openLumoWork("manager", { ...work, sessionId: undefined });
+  expect(useToolDock.getState().tabs).toHaveLength(1);
+  openLumoWork("manager", query);
   expect(useToolDock.getState().tabs[1]).toMatchObject({
-    kind: "task",
+    kind: "side-chat",
     sessionId: "manager",
-    taskId: "task",
-    title: "项目验收",
+    sideSessionId: "query",
   });
+});
+
+it("keeps a task on its source computer when opening its details from a remote concierge", () => {
+  const [work] = lumoWork("manager", [], [task()]);
+  const parent = computerObjectId("peer", "manager");
+  openLumoWork(parent, work);
+  expect(useToolDock.getState().tabs[0]).toMatchObject({
+    kind: "task",
+    sessionId: parent,
+    taskId: computerObjectId("peer", "task"),
+  });
+});
+
+it("follows review, rework and acceptance as the inbox changes between receipt polls", () => {
+  const receipt = lumoWork("manager", [], [task()])[0];
+  const checked = (changes: Partial<TaskInboxItem>) =>
+    lumoWork("manager", [], [task(changes)], [receipt]).map((work) =>
+      lumoWorkStatus(lumoWorkState(work)),
+    );
+  expect(checked({ executionWaiting: "question" })).toEqual(["等待回答"]);
+  expect(checked({ stage: "review", executionStatus: "completed" })).toEqual(["待审核"]);
+  expect(checked({ stage: "running", revision: 2, executionStatus: "queued" })).toEqual(["排队中"]);
+  expect(checked({ stage: "done", revision: 3, executionStatus: "completed" })).toEqual(["已完成"]);
+  expect(
+    lumoWorkState(
+      lumoWork("manager", [], [task()], [{ ...receipt, stage: "done", revision: 3 }])[0],
+    ),
+  ).toBe("completed");
 });
 
 it("prefers durable delegation receipts after reconnect over a stale session projection", () => {

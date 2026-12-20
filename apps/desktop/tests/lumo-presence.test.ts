@@ -11,6 +11,7 @@ const job = (status: string, id = "work"): LumoWork => ({
   title: id,
   agentId: "codex",
   status,
+  stage: status === "completed" ? "done" : undefined,
 });
 test("the mascot distinguishes arranging, project execution, queueing and user approval", () => {
   expect(lumoMotionState({ status: "thinking" }, [])).toBe("thinking");
@@ -26,7 +27,15 @@ test("successful completion celebrates once, settles and does not replay on a hi
   const initial = advanceLumoMotion(undefined, "computer/manager", parent, [job("completed")], 0);
   expect(initial.state).toBe("idle");
   const running = advanceLumoMotion(initial, initial.scope, parent, [job("running")], 10);
-  const done = advanceLumoMotion(running, initial.scope, parent, [job("completed")], 20);
+  const review = advanceLumoMotion(
+    running,
+    initial.scope,
+    parent,
+    [{ ...job("completed"), stage: "review" }],
+    15,
+  );
+  expect(review.state).toBe("approval");
+  const done = advanceLumoMotion(review, initial.scope, parent, [job("completed")], 20);
   expect(done.state).toBe("completed");
   expect(advanceLumoMotion(done, initial.scope, parent, [job("completed")], 100).until).toBe(
     done.until,

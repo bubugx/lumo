@@ -19,10 +19,10 @@ await build({
     contents: `
 import React,{useState} from 'react';import{createRoot}from'react-dom/client';
 import{ModelPicker}from'./apps/desktop/src/components/ModelPicker';import './apps/desktop/src/styles.less';import './apps/desktop/src/theme.less';
-window.__models=[{id:'sol',name:'6.1 Sol',isDefault:true,defaultReasoningEffort:'medium',supportedReasoningEfforts:['low','medium','high','max'].map(reasoningEffort=>({reasoningEffort}))},{id:'plain',name:'普通模型'}];
+window.__models=[{id:'gpt-6.2-sol',name:'GPT-6.2-Sol',isDefault:true,defaultReasoningEffort:'medium',supportedReasoningEfforts:['low','medium','high','xhigh','max','ultra'].map(reasoningEffort=>({reasoningEffort}))},{id:'plain',name:'普通模型'}];
 window.__state={agents:[],detections:[],workspaces:[],profiles:[{id:'deepseek',name:'Deepseek(1214)'}],providerInstances:[]};
 const params=new URLSearchParams(location.search);if(params.has('empty'))window.__models=[];
-function App(){const[session,setSession]=useState(params.has('custom')?{profileId:'deepseek'}:{});window.__session=session;const protocol=params.get('agent')||'codex';return <div style={{padding:80,display:'flex',gap:40}}><ModelPicker agent={{id:protocol,name:protocol,protocol}} variant={params.has('form')?'form':'compact'} session={session} disabled={false} patch={data=>setSession(s=>({...s,...data}))}/></div>};createRoot(document.getElementById('root')).render(<App/>);
+function App(){const[session,setSession]=useState(params.has('custom')?{profileId:'deepseek'}:params.has('legacy')?{reasoningEffort:'max'}:{});window.__session=session;const protocol=params.get('agent')||'codex';return <div style={{padding:80,display:'flex',gap:40}}><ModelPicker agent={{id:protocol,name:protocol,protocol}} variant={params.has('form')?'form':'compact'} session={session} disabled={false} patch={data=>setSession(s=>({...s,...data}))}/></div>};createRoot(document.getElementById('root')).render(<App/>);
 `,
   },
   alias: {
@@ -89,15 +89,50 @@ try {
   assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "high");
   const slider = page.getByRole("slider", { name: "思考深度" });
   const box = await slider.boundingBox();
-  for (const [index, effort] of ["low", "medium", "high", "max"].entries()) {
-    await page.mouse.click(box.x + 20 + ((box.width - 40) * index) / 3, box.y + box.height / 2);
+  const solEfforts = ["low", "medium", "high", "xhigh", "ultra"];
+  assert.equal(await slider.getAttribute("max"), "4");
+  assert.equal(await page.locator(".model-effort-dot").count(), solEfforts.length);
+  for (const [index, effort] of solEfforts.entries()) {
+    await page.mouse.click(
+      box.x + 20 + ((box.width - 40) * index) / (solEfforts.length - 1),
+      box.y + box.height / 2,
+    );
     assert.equal(await page.evaluate(() => window.__session.reasoningEffort), effort);
   }
+  const ultraPanel = page.getByRole("dialog", { name: "思考深度与模型" });
+  const ultraTrigger = page.getByRole("button", { name: "选择思考深度", exact: true });
+  assert.equal(await slider.getAttribute("aria-valuetext"), "Ultra");
+  assert.equal(await ultraPanel.locator(".model-effort-value").innerText(), "Ultra");
+  assert.equal(await ultraTrigger.locator(".model-effort-ultra").innerText(), "Ultra");
+  assert.match(
+    await ultraPanel
+      .locator(".model-effort-fill")
+      .evaluate((el) => getComputedStyle(el).backgroundImage),
+    /radial-gradient.*linear-gradient/,
+  );
+  await slider.blur();
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((theme) => (document.documentElement.dataset.theme = theme), theme);
+    const [popup, trigger] = await Promise.all([
+      ultraPanel.boundingBox(),
+      ultraTrigger.boundingBox(),
+    ]);
+    const x = Math.max(0, Math.min(popup.x, trigger.x) - 16);
+    const y = Math.max(0, Math.min(popup.y, trigger.y) - 16);
+    const width = Math.max(popup.x + popup.width, trigger.x + trigger.width) + 16 - x;
+    const height = Math.max(popup.y + popup.height, trigger.y + trigger.height) + 16 - y;
+    await page.screenshot({
+      path: resolve(screenshots, `ultra-${theme}.png`),
+      clip: { x, y, width, height },
+    });
+  }
+  await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
   await page.mouse.move(box.x + box.width - 20, box.y + box.height / 2);
   await page.mouse.down();
   await page.mouse.move(box.x + 20 + (box.width - 40) * 0.4, box.y + box.height / 2, { steps: 8 });
   await page.mouse.up();
-  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "medium");
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "high");
+  assert.equal(await page.locator(".model-effort-panel[data-ultra]").count(), 0);
   await page.locator(".model-effort-value").click();
   await page.screenshot({ path: resolve(screenshots, "effort.png") });
   await page.getByRole("button", { name: "恢复默认思考深度" }).click();
@@ -121,9 +156,22 @@ try {
   await page.getByRole("button", { name: "恢复默认思考深度" }).click();
   assert.equal(await page.evaluate(() => window.__session.reasoningEffort), undefined);
   await page.getByRole("button", { name: "切换模型", exact: true }).click();
-  await page.getByRole("option", { name: "6.1 Sol", exact: true }).click();
+  await page.getByRole("option", { name: "GPT-6.2-Sol", exact: true }).click();
   await page.getByRole("button", { name: "选择思考深度", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.__session.reasoningEffort), undefined);
+  await page.goto("http://127.0.0.1:" + server.address().port + "/?legacy");
+  await page.getByRole("button", { name: "选择思考深度", exact: true }).click();
+  assert.equal(await slider.getAttribute("aria-valuetext"), "最高");
+  assert.equal(await slider.inputValue(), "3");
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "max");
+  await slider.focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "ultra");
+  await page.goto("http://127.0.0.1:" + server.address().port + "/?form&legacy");
+  await page.getByRole("combobox", { name: "选择思考深度" }).click();
+  assert.equal(await page.getByRole("option", { name: "最高（已保存）" }).isDisabled(), true);
+  await page.getByRole("option", { name: "Ultra", exact: true }).click();
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "ultra");
   await page.goto("http://127.0.0.1:" + server.address().port + "/?form&custom");
   await page.getByRole("combobox", { name: "选择思考深度" }).click();
   await page.getByRole("option", { name: "高", exact: true }).click();

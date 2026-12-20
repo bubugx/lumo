@@ -1,6 +1,7 @@
 import { remoteComposer, remoteMentionIds } from "./remote-composer";
 import { computerSessionIndex, computerExecutionToken } from "./computer-session-index";
-import { approvalDetails } from "@lumo/protocol/approval-details";
+import { approvalDetails, lumoApproval } from "@lumo/protocol/approval-details";
+import { isLumoReceiptMessage } from "@lumo/protocol/message-text";
 import { agentReasoningEfforts, modelReasoningEfforts } from "@lumo/protocol/reasoning-effort";
 import { readTranscriptBlock } from "./transcript-text";
 import { RemoteArtifacts } from "./remote-artifacts";
@@ -261,6 +262,7 @@ export function createRemote(channel: string) {
   }
   function remoteApproval(approval: NonNullable<import("./types").Message["approval"]>) {
     const details = approvalDetails(approval.title, approval.input);
+    const lumo = lumoApproval(approval.input);
     const input = approval.input as { questions?: Record<string, unknown>[] } | undefined;
     return {
       id: approval.id,
@@ -268,8 +270,9 @@ export function createRemote(channel: string) {
       description: details.description.slice(0, 3000),
       command: details.command.slice(0, 3000),
       question: approval.question,
-      input:
-        approval.question && Array.isArray(input?.questions)
+      input: lumo
+        ? { lumo }
+        : approval.question && Array.isArray(input?.questions)
           ? {
               questions: input.questions
                 .filter((q) => q && typeof q === "object")
@@ -368,6 +371,7 @@ export function createRemote(channel: string) {
         queueDetail: session.queueDetail?.slice(0, 500),
         queueCount: session.queuedMessages?.length || 0,
         queuedMessages: (detailed(session.id) ? session.queuedMessages || [] : [])
+          .filter((message) => !isLumoReceiptMessage(message))
           .slice(0, 50)
           .map((m) => ({
             id: m.id,
@@ -459,7 +463,7 @@ export function createRemote(channel: string) {
           status: session.execution.status,
           objective: session.execution.objective.slice(0, 1000),
         },
-        messageTotal: session.messages.length,
+        messageTotal: session.messages.filter((message) => !isLumoReceiptMessage(message)).length,
         messages: session.messages
           .slice(
             0,
@@ -470,9 +474,11 @@ export function createRemote(channel: string) {
                 )
               : undefined,
           )
+          .filter((message) => !isLumoReceiptMessage(message))
           .slice(detailed(session.id) || history ? -25 : -3)
           .map((m) => ({
             id: m.id,
+            lumoWorkIds: m.lumoWorkIds,
             runId: m.runId,
             agentId: m.agentId,
             roleId: m.roleId,

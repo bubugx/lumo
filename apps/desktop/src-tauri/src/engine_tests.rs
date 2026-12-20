@@ -2101,6 +2101,8 @@ async fn explicit_dispatch_confirmation_is_required_even_in_full_mode_and_denial
     let requested=process.clone();
     let waiting=tokio::spawn(async move {requested.authorize_host_confirmation("派发确认",json!({"kind":"session"})).await});
     let approval=timeout(Duration::from_secs(3),async {loop {let event=events.recv().await.unwrap();if event.kind=="approval"{break event;}}}).await.unwrap();
+    process.set_permission(PermissionMode::Full).await.unwrap();
+    assert!(process.approvals.lock().await.contains_key(approval.data["id"].as_str().unwrap()));
     assert!(!waiting.is_finished());
     process.approve(approval.data["id"].as_str().unwrap(),false,None).await.unwrap();
     assert!(waiting.await.unwrap().is_err());

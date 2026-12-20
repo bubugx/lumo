@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { call, desktop } from "./bridge";
 import type { LumoWork } from "@lumo/protocol/lumo";
-import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
+import { taskInboxStage, type TaskInboxItem } from "@lumo/protocol/task-inbox";
 import type { Session } from "./types";
 
 export const useLumoReceipts = create<{ byParent: Record<string, LumoWork[]> }>(() => ({
@@ -24,14 +24,11 @@ export function watchLumoWork(parentId: string) {
     if (disposed || busy) return;
     busy = true;
     try {
-      const page = await call<{ items: (Omit<LumoWork, "taskId"> & { revision: number })[] }>(
-        "lumo_work_list",
-        { parentId },
-      );
+      const page = await call<{ items: LumoWork[] }>("lumo_work_list", { parentId });
       if (!disposed) {
         const rows = page.items.map((item) => ({
           ...item,
-          taskId: item.kind === "task" ? item.id : undefined,
+          taskId: item.kind === "task" && item.status !== "deleted" ? item.id : undefined,
         }));
         if (JSON.stringify(useLumoReceipts.getState().byParent[parentId]) !== JSON.stringify(rows))
           useLumoReceipts.setState((state) => ({
@@ -75,8 +72,13 @@ export function lumoWork(
   receipts: LumoWork[] = [],
 ): LumoWork[] {
   const children = sessions.filter((s) => s.lumoDelegation?.parentSessionId === parentId);
+  const linked = new Map(
+    receipts.filter((work) => work.kind === "task").map((work) => [work.id, work]),
+  );
   const result: LumoWork[] = tasks
-    .filter((t) => t.source.id === `lumo:${parentId}` && t.state !== "dismissed")
+    .filter(
+      (t) => t.state !== "dismissed" && (t.source.id === `lumo:${parentId}` || linked.has(t.id)),
+    )
     .map((t) => {
       const child = sessions.find((s) => s.id === t.sessionId);
       let evidence: { runId?: string; reason?: string } = {};
@@ -91,10 +93,18 @@ export function lumoWork(
         title: t.title,
         sessionId: t.sessionId,
         taskId: t.id,
-        sourceRunId: child?.lumoDelegation?.sourceRunId || evidence?.runId,
-        status: t.executionWaiting
-          ? "approval"
-          : t.executionStatus || (t.state === "pending" ? "queued" : "idle"),
+        sourceRunId:
+          child?.lumoDelegation?.sourceRunId || evidence?.runId || linked.get(t.id)?.sourceRunId,
+        stage: taskInboxStage(t),
+        revision: t.revision,
+        archived: !!t.management?.archivedAt,
+        waiting: t.executionWaiting,
+        status: t.controlPending
+          ? "stopping"
+          : t.executionWaiting
+            ? "approval"
+            : t.executionStatus ||
+              (t.management?.error ? "failed" : t.state === "pending" ? "queued" : "idle"),
         agentId: child?.agentId || t.agentId,
         roleId: child?.lumoDelegation?.roleId || t.management?.role?.id,
         reason: child?.lumoDelegation?.reason || evidence?.reason,
@@ -105,6 +115,7 @@ export function lumoWork(
     result.push({
       id: child.inboxId || child.id,
       kind: child.lumoDelegation!.kind,
+      teamId: child.lumoDelegation?.teamId,
       title: child.name,
       sessionId: child.id,
       taskId: child.inboxId,
@@ -124,10 +135,23 @@ export function lumoWork(
   for (const receipt of receipts) {
     const index = result.findIndex(
       (item) =>
-        item.id === receipt.id || (receipt.sessionId && item.sessionId === receipt.sessionId),
+        item.id === receipt.id ||
+        (item.kind === receipt.kind && receipt.sessionId && item.sessionId === receipt.sessionId),
     );
     if (index < 0) result.push(receipt);
-    else result[index] = { ...result[index], ...receipt };
+    else if (receipt.status === "deleted") result[index] = receipt;
+    else {
+      const current = result[index];
+      // The inbox updates from host events. A cached poll at the same revision
+      // can predate a new execution receipt, even though no task edit occurred.
+      if (current.revision !== undefined && current.revision >= (receipt.revision ?? 0)) continue;
+      result[index] = {
+        ...current,
+        ...receipt,
+        sourceRunId: receipt.sourceRunId || current.sourceRunId,
+        reason: receipt.reason || current.reason,
+      };
+    }
   }
   return result;
 }

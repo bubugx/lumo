@@ -541,9 +541,18 @@ export const MessageView = memo(function MessageView({
           </span>
         )}
         {delegatedWork}
-        {!source && m.role === "assistant" && m.runId && session && (
-          <LumoTasks sessionId={session.id} runId={m.runId} variant="message" />
-        )}
+        {!source &&
+          m.role === "assistant" &&
+          m.runId &&
+          session &&
+          (session.kind === "lumo" || m.lumoContext || m.lumoWorkIds?.length) && (
+            <LumoTasks
+              sessionId={session.id}
+              runId={m.runId}
+              workIds={m.lumoWorkIds}
+              variant="message"
+            />
+          )}
         {m.role === "user" && (
           <div className="user-message-actions">
             {taskLink}

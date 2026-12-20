@@ -258,6 +258,8 @@ export interface ScheduledTask {
   }[];
 }
 export interface Message {
+  lumoContext?: boolean;
+  lumoWorkIds?: string[];
   roleExecution?: {
     configurationVersion: number;
     allowedDeviceIds?: string[];
@@ -339,6 +341,7 @@ export interface Session {
     kind: "task" | "session";
     roleId?: string;
     reason?: string;
+    teamId?: string;
   };
   kind?: "lumo";
   remoteCreationId?: string;

@@ -9,6 +9,7 @@ import { canFocusTool } from "./tool-navigation";
 import { call, errorText } from "./bridge";
 import { previewTaskArtifact } from "./task-artifact-preview";
 import { messageArtifacts } from "./message-artifacts";
+import type { FileTab } from "./tool-dock";
 
 export async function openConversationImageInSystem(
   sessionId: string,
@@ -175,7 +176,13 @@ export function artifactUrlTransform(url: string) {
   return artifactPath(url) ? url : defaultUrlTransform(url);
 }
 
-export function initialFileView(path: string, diff = false): "code" | "diff" | "preview" {
+export function initialFileView(
+  path: string,
+  diff = false,
+  preferred?: FileTab["view"],
+): NonNullable<FileTab["view"]> {
+  const kind = previewKind(path);
+  if (preferred) return preferred === "preview" && kind === "code" ? "code" : preferred;
   if (diff) return "diff";
-  return ["code", "markdown", "html"].includes(previewKind(path)) ? "code" : "preview";
+  return ["code", "markdown", "html"].includes(kind) ? "code" : "preview";
 }

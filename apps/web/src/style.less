@@ -633,6 +633,18 @@
   font-size: 16px;
   font-weight: 500;
 }
+.docs-page article a:has(> img) {
+  display: inline-block;
+  max-inline-size: 100%;
+  vertical-align: middle;
+}
+.docs-page article img {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
 .docs-page table {
   font-size: 11px;
   display: block;

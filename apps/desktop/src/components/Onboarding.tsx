@@ -5,11 +5,11 @@ import {
   ArrowLeft,
   ArrowRight,
   Bell,
-  BookOpen,
   Check,
   Clock3,
   Code2,
   FileText,
+  FolderOpen,
   Globe2,
   Laptop,
   Layers3,
@@ -37,19 +37,18 @@ const steps = [
         到可检查的成果。
       </>
     ),
-    description: "从一个想法、一份资料或一个项目开始。选择熟悉的 Agent，让工作从讨论走到交付。",
+    description: "新建会话，选择 Agent、模型和权限。已有本地 CLI 可去「设置 → Agents」重新检测。",
     state: "idle",
     icon: Sparkles,
     caption: "会话 · 任务 · 工具 · 交付",
     chips: [
       { icon: MessageSquare, label: "Agent 与模型" },
       { icon: ListChecks, label: "任务与成果" },
-      { icon: Sparkles, label: "@lumo 能力指南" },
+      { icon: Sparkles, label: "Lumo 管家" },
     ],
     features: [
-      { icon: Code2, text: "选择 Agent 和模型，按需关联项目" },
-      { icon: BookOpen, text: "知识库提供资料，记忆延续项目约定" },
-      { icon: Sparkles, text: "输入 @lumo，咨询适合这项工作的能力组合" },
+      { icon: FolderOpen, text: "侧栏「添加项目」可拖入文件或目录，也可只填名称" },
+      { icon: Sparkles, text: "打开 Lumo 管家，或在单人会话选择 @lumo 交办工作" },
     ],
   },
   {
@@ -63,13 +62,13 @@ const steps = [
       </>
     ),
     description:
-      "把需求、资料和交付放在同一个工作台。插件按需启用，Agent 使用已授权的工具完成工作，你在右侧查看和验证。",
+      "在「工具配置」管理 MCP、Skills 和项目资源。按需启用插件，在右侧查看工具结果和交付文件。",
     state: "running",
     icon: Layers3,
     caption: "需求 · 设计稿 · 办公文件 · 网页与代码",
     chips: [],
     features: [
-      { icon: Palette, text: "启用需求空间、Design，编辑需求和可编辑设计稿" },
+      { icon: Palette, text: "启用需求空间、Design，编辑需求和设计稿" },
       { icon: FileText, text: "生成 Word、PPT、Excel，直接预览交付文件" },
       { icon: Globe2, text: "结合终端、浏览器和代码托管，开发并验证结果" },
     ],
@@ -85,14 +84,14 @@ const steps = [
       </>
     ),
     description:
-      "将当前会话跟进为任务，或从消息整理独立事项。给任务绑定角色，也可以在角色模式中让团队按职责分工、交接与复核。",
+      "可把会话关联到任务，或让管家为项目工作安排独立执行。打开「已安排的工作」跟进进度和待处理事项。",
     state: "thinking",
     icon: Users,
     caption: "任务看板 · 角色分工 · 交接与验收",
     chips: [],
     features: [
-      { icon: ListChecks, text: "在任务看板中补充资料、跟进进度和审查交付" },
-      { icon: Users, text: "用 @角色 指派工作，为角色分别选择 Agent 和模型" },
+      { icon: ListChecks, text: "在任务看板按队列跟进，验收通过后标为完成" },
+      { icon: Users, text: "用 @角色 指派工作，或开启角色模式协作与交接" },
     ],
   },
   {
@@ -133,7 +132,7 @@ const steps = [
       </>
     ),
     description:
-      "在「设置 → 设备与协作」配对并确认连接。从手机或另一台电脑继续跟进，执行电脑需要在线并运行 Lumo。",
+      "从「设置 → 设备与协作」打开「手机扫码连接」或配对另一台电脑，并在执行电脑确认连接。",
     state: "idle",
     icon: Laptop,
     caption: "手机扫码 · 电脑配对 · 原会话继续",
@@ -143,10 +142,11 @@ const steps = [
       { icon: MessageSquare, label: "继续原会话" },
     ],
     features: [
-      { icon: Smartphone, text: "手机查看进展、补充要求和处理审批" },
+      { icon: Smartphone, text: "手机底部「管家」可交办工作、跟进进度和处理待办" },
       { icon: Laptop, text: "连接其他电脑，继续原会话或分派独立任务" },
       { icon: FileText, text: "项目与执行留在所属电脑，文件不会自动同步" },
     ],
+    note: "远程操作需要执行电脑在线并运行 Lumo。",
   },
   {
     id: "import",
@@ -159,7 +159,7 @@ const steps = [
       </>
     ),
     description:
-      "在「设置 → Agents」检测或安装并登录 Agent，按需配置模型。已有的 MCP、Skills、规则和历史会话，可以在这里选择导入，也可稍后继续。",
+      "在「设置 → Agents」检测、安装并登录本地 Agent，或在「A2A Agent」导入 Agent Card、填写服务地址。也可以在下方导入已有资源与历史会话。",
     state: "completed",
     icon: Check,
     caption: "配置与历史按需导入，已有工作接着做",

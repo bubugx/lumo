@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import { canAnimate, subscribeMotion } from "@lumo/ui/motion";
 
-type Position = { x: number; y: number; width: number; height: number; state: string };
+type Position = { x: number; y: number; state: string };
 
 /** Animate committed status/order changes without delaying task state or controls. */
 export function useTaskBoardMotion(
@@ -49,7 +49,9 @@ export function useTaskBoardMotion(
       });
     }
     cancel();
-    const stamp = `${scope}:${innerWidth}:${innerHeight}:${element.scrollLeft}:${element.scrollTop}`;
+    const boardRect = element.getBoundingClientRect();
+    // A changing board width can resize the columns without reordering any tasks.
+    const stamp = `${scope}:${innerWidth}:${innerHeight}:${boardRect.width}:${element.scrollLeft}:${element.scrollTop}`;
     const enabled =
       context.current === stamp &&
       canAnimate() &&
@@ -61,11 +63,11 @@ export function useTaskBoardMotion(
         const rect = node.getBoundingClientRect();
         return {
           node,
+          rect,
           position: {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
+            // The page entrance and sidebar transition also move the board in the viewport.
+            x: rect.x - boardRect.x,
+            y: rect.y - boardRect.y,
             state: node.dataset.executionState || "",
           },
         };
@@ -80,15 +82,15 @@ export function useTaskBoardMotion(
     // Production CSS can shorten 180ms to .18s; Web Animations uses milliseconds.
     const duration = parseFloat(time) * (time.endsWith("ms") ? 1 : 1000) || 180;
     const easing = style.getPropertyValue("--motion-ease-out").trim() || "ease-out";
-    for (const { node, position } of positions) {
+    for (const { node, rect, position } of positions) {
       const id = node.dataset.inboxCard!;
       const before = last.get(id);
       if (
         !before ||
-        position.x >= innerWidth ||
-        position.x + position.width <= 0 ||
-        position.y >= innerHeight ||
-        position.y + position.height <= 0
+        rect.left >= innerWidth ||
+        rect.right <= 0 ||
+        rect.top >= innerHeight ||
+        rect.bottom <= 0
       )
         continue;
       const dx = before.x - position.x,

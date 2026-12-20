@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { View, Text, TextInput, Pressable } from "react-native";
 import type { RemoteApproval } from "@lumo/protocol/remote-types";
+import { lumoApproval } from "@lumo/protocol/approval-details";
 import { connection } from "./connection";
 import { Glass, Action } from "./MobileControls";
 import { colors } from "./mobile-theme";
@@ -81,6 +82,7 @@ export function ApprovalRemote({
     }
   };
   const command = approval.command || approval.input?.command;
+  const lumo = lumoApproval(approval.input);
   return (
     <Glass style={styles.approval}>
       <Text style={styles.approvalTitle}>
@@ -90,7 +92,32 @@ export function ApprovalRemote({
             ? "授权 Agent 操作"
             : approval.title || "需要你的确认"}
       </Text>
-      {approval.question ? (
+      {lumo?.lumoAction === "projectSetup" ? (
+        <Text style={styles.approvalBody}>
+          请在任务所在电脑为「{lumo.name}」关联工作目录。保存后，管家会接着处理本次请求。
+        </Text>
+      ) : lumo?.lumoAction === "teamPlan" ? (
+        <View style={{ gap: 8 }}>
+          <Text style={styles.approvalTitle}>{lumo.title}</Text>
+          <Text style={styles.approvalBody}>
+            {lumo.projectName} · {lumo.roles.find((role) => role.id === lumo.coordinatorId)?.name}
+            负责协调
+          </Text>
+          <Text style={styles.approvalBody}>{lumo.objective}</Text>
+          {lumo.tasks.map((task) => (
+            <View key={task.id} style={{ gap: 4 }}>
+              <Text style={styles.approvalTitle}>{task.title}</Text>
+              <Text style={styles.approvalBody}>
+                {lumo.roles.find((role) => role.id === task.roleId)?.name}
+                {task.dependsOn.length > 0 &&
+                  ` · 等待 ${task.dependsOn.map((id) => lumo.tasks.find((step) => step.id === id)?.title || id).join("、")}`}
+              </Text>
+              <Text style={styles.approvalBody}>{task.instruction}</Text>
+              <Text style={styles.approvalBody}>交付 {task.deliverable}</Text>
+            </View>
+          ))}
+        </View>
+      ) : approval.question ? (
         questions.map((q) => (
           <View key={q.id} style={{ marginVertical: 10 }}>
             <Text style={styles.approvalBody}>{q.title}</Text>
@@ -139,19 +166,35 @@ export function ApprovalRemote({
       <View style={styles.inlineActions}>
         <Action
           secondary
-          title={approval.question ? "取消" : "拒绝"}
+          title={
+            lumo?.lumoAction === "projectSetup"
+              ? "取消本次配置"
+              : lumo
+                ? "拒绝方案"
+                : approval.question
+                  ? "取消"
+                  : "拒绝"
+          }
           disabled={busy || !connected}
           onPress={() => void respond(false)}
         />
-        <Action
-          title={approval.question ? "提交回答" : "允许"}
-          disabled={
-            busy ||
-            !connected ||
-            (approval.question && questions.some((q) => !answers[q.id]?.trim()))
-          }
-          onPress={() => void respond(true)}
-        />
+        {lumo?.lumoAction !== "projectSetup" && (
+          <Action
+            title={
+              lumo?.lumoAction === "teamPlan"
+                ? "确认并启动团队"
+                : approval.question
+                  ? "提交回答"
+                  : "允许"
+            }
+            disabled={
+              busy ||
+              !connected ||
+              (approval.question && questions.some((q) => !answers[q.id]?.trim()))
+            }
+            onPress={() => void respond(true)}
+          />
+        )}
       </View>
     </Glass>
   );

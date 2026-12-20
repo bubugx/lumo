@@ -42,7 +42,7 @@ const TaskInboxPanel = lazyView(() =>
 import { mirrorTabs, restoreToolTab, useTerminals } from "../lib/tool-resources";
 import { ToolHistory } from "./ToolHistory";
 import { useToolRequest } from "../lib/tool-navigation";
-import { useFileRequest } from "../lib/file-preview";
+import { initialFileView, useFileRequest } from "../lib/file-preview";
 
 export function ToolPanel({
   activeTab,
@@ -250,7 +250,10 @@ export function ToolPanel({
         diff: files.diff,
         diffRunId: files.diffRunId,
         artifactMessageId: files.artifactMessageId,
-        view: !files.diff && files.artifactMessageId ? "preview" : undefined,
+        view:
+          !files.diff && files.artifactMessageId
+            ? initialFileView(files.path, false, "preview")
+            : undefined,
       },
       files.foreground && page === "workbench",
     );
@@ -521,6 +524,8 @@ export function ToolPanel({
                   ) : tab.kind === "task" && tab.taskId ? (
                     <TaskInboxPanel
                       taskId={tab.taskId}
+                      sessionId={tab.sessionId}
+                      openRevision={tab.revision}
                       visible={visible}
                       onClose={() => close(tab)}
                     />

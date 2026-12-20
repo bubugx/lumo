@@ -54,7 +54,10 @@ export async function manageRemoteLumo(
       parent.id,
       latest.sessions,
       useTaskInbox.getState().page.items,
-      page.items.map((item) => ({ ...item, taskId: item.kind === "task" ? item.id : undefined })),
+      page.items.map((item) => ({
+        ...item,
+        taskId: item.kind === "task" && item.status !== "deleted" ? item.id : undefined,
+      })),
     ).map((item) => ({
       ...item,
       workspaceId:

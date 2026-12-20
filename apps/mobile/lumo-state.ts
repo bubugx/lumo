@@ -1,4 +1,9 @@
-import { lumoActivity, type LumoWork } from "@lumo/protocol/lumo";
+import {
+  lumoActivity,
+  lumoWorkNeedsAttention,
+  lumoWorkState,
+  type LumoWork,
+} from "@lumo/protocol/lumo";
 import type { MobileSession } from "./connection-types";
 
 export function mobileLumoWork(parentId: string, sessions: MobileSession[], receipts: LumoWork[]) {
@@ -9,6 +14,7 @@ export function mobileLumoWork(parentId: string, sessions: MobileSession[], rece
       id: s.inboxId || s.id,
       taskId: s.inboxId,
       kind: s.lumoDelegation.kind,
+      teamId: s.lumoDelegation.teamId,
       title: s.name,
       sessionId: s.id,
       sourceRunId: s.lumoDelegation.sourceRunId,
@@ -34,20 +40,21 @@ export function mobileLumoWork(parentId: string, sessions: MobileSession[], rece
       (item) => item.sessionId && item.sessionId === receipt.sessionId,
     );
     if (existing && existing.id !== receipt.id) items.delete(existing.id);
-    items.set(receipt.id, { ...existing, ...receipt });
+    items.set(
+      receipt.id,
+      receipt.status === "deleted"
+        ? { ...receipt, taskId: undefined, sessionId: undefined }
+        : { ...existing, ...receipt },
+    );
   }
   return [...items.values()];
 }
 
 export { lumoActivity };
-export const lumoWorkActive = (item: LumoWork) =>
-  [
-    "thinking",
-    "running",
-    "accepted",
-    "pending",
-    "queued",
-    "approval",
-    "paused",
-    "stopping",
-  ].includes(item.status);
+export const lumoWorkActive = (item: LumoWork) => {
+  const state = lumoWorkState(item);
+  return (
+    lumoWorkNeedsAttention(state) ||
+    ["thinking", "running", "accepted", "pending", "queued", "paused", "stopping"].includes(state)
+  );
+};

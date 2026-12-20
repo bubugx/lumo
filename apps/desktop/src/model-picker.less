@@ -77,6 +77,22 @@
   border-radius: 999px 0 0 999px;
   background: var(--effort-blue);
 }
+.model-effort-panel[data-ultra] .model-effort-fill {
+  background:
+    radial-gradient(circle at 8% 36%, #fffd 0 0.7px, transparent 1.3px),
+    radial-gradient(circle at 10% 68%, #fff9 0 0.8px, transparent 1.4px),
+    radial-gradient(circle at 15% 42%, #fffa 0 1.2px, transparent 1.8px),
+    radial-gradient(circle at 21% 30%, #fff8 0 0.7px, transparent 1.3px),
+    radial-gradient(circle at 30% 65%, #fffc 0 0.8px, transparent 1.4px),
+    radial-gradient(circle at 44% 57%, #fff9 0 1.3px, transparent 1.9px),
+    radial-gradient(circle at 49% 29%, #fffb 0 0.7px, transparent 1.3px),
+    radial-gradient(circle at 51% 42%, #fffb 0 0.9px, transparent 1.5px),
+    radial-gradient(circle at 57% 64%, #fff8 0 0.7px, transparent 1.3px),
+    radial-gradient(circle at 63% 57%, #fffb 0 0.8px, transparent 1.4px),
+    radial-gradient(circle at 73% 43%, #fff9 0 1.5px, transparent 2.1px),
+    radial-gradient(circle at 92% 61%, #fff9 0 0.9px, transparent 1.5px),
+    linear-gradient(110deg, #1847d5, #8f4cf5 58%, #9172ff);
+}
 .model-effort-dot {
   position: absolute;
   top: 50%;
@@ -90,6 +106,9 @@
 .model-effort-dot.is-selected {
   background: white;
   opacity: 0.45;
+}
+.model-effort-panel[data-ultra] .model-effort-dot {
+  opacity: 0;
 }
 .model-effort-thumb {
   position: absolute;
@@ -136,6 +155,14 @@
 }
 .model-effort-value {
   color: #3296ff;
+}
+.model-effort-panel[data-ultra] .model-effort-value,
+.model-effort-ultra {
+  color: #7538ce;
+}
+:root[data-theme="dark"] .model-effort-panel[data-ultra] .model-effort-value,
+:root[data-theme="dark"] .model-effort-ultra {
+  color: #c5a2ff;
 }
 .model-effort-panel :focus-visible {
   outline: 2px solid var(--accent);

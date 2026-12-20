@@ -13,7 +13,7 @@ import {
   verificationBrowserOptions,
 } from "./deployment-environment.mjs";
 import { pluginPackages, preparedPluginPackages } from "./plugin-packages.mjs";
-import { verifyMobileIcons } from "./lib/verify-mobile-icons.mjs";
+import { verifyMobileIcons, verifyMobileLumoAvatar } from "./lib/verify-mobile-icons.mjs";
 const environment = deploymentEnvironment();
 const admin = deploymentAdmin(environment);
 const { values } = parseArgs({
@@ -299,6 +299,8 @@ try {
   );
   report.mobileIcons = await verifyMobileIcons(page);
   check(true, "Mobile icon font and private-use glyph load through Nginx");
+  report.mobileLumoAvatar = await verifyMobileLumoAvatar(page);
+  check(true, "Mobile Lumo tab avatar loads through Nginx");
   check(errors.length === 0, "No browser runtime errors");
   report.artifacts = manifest.artifacts.map((a) => a.platform);
   report.checkedAt = new Date().toISOString();

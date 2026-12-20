@@ -1149,18 +1149,10 @@ try {
       const inset = Number.parseFloat(
         getComputedStyle(node).getPropertyValue("--execution-float-inset"),
       );
+      const overviewSpace = Math.max(240, Math.min(292, width - 720)) + 32;
       return (
         node.hasAttribute("data-overview-room") === width >= 840 &&
-        Math.abs(
-          inset -
-            Math.max(
-              0,
-              Math.min(
-                Math.max(200, Math.min(292, width - 720)) + 32,
-                850 + 2 * (Math.max(200, Math.min(292, width - 720)) + 32) - width,
-              ),
-            ),
-        ) < 1
+        Math.abs(inset - Math.max(0, Math.min(overviewSpace, 850 + 2 * overviewSpace - width))) < 1
       );
     }, width);
   };
@@ -1190,6 +1182,7 @@ try {
   await overview.waitFor({ state: "hidden" });
   await toggle.click();
   await overview.waitFor();
+  assert.equal((await overview.boundingBox()).width, 240, "compact overview minimum width");
   await toggle.click();
   await overview.waitFor({ state: "hidden" });
   await resizeChat(1200);

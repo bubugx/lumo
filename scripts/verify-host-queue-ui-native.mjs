@@ -84,9 +84,10 @@ const completed=task=>chat().messages.some(m=>m.role==='assistant'&&m.status==='
   await until(()=>!input.textContent&&chat().status==='thinking','首条消息清空草稿，任务仍在执行');
   check(localStorage.getItem('lumo.composer.draft.v1:chat:ui-chat')===null,'已提交草稿仍在持久缓存');
   await until(()=>chat().messages.some(m=>m.role==='assistant'&&text(m).includes('NATIVE_QUEUE_RESULT_TASK_A')),'普通任务启动');
+  const action=await until(()=>document.querySelector('.composer [aria-label="停止任务"]'),'运行中空草稿显示停止');
   await type('TASK_B');
-  check(!!document.querySelector('.composer [aria-label="停止任务"]'),'入队按钮替换了停止操作');
-  document.querySelector('.composer [aria-label="加入等待队列"]').click();
+  check(document.querySelectorAll('.composer .send-button').length===1&&action.getAttribute('aria-label')==='加入等待队列','输入后原按钮切换为入队操作');
+  action.click();
   await until(()=>!input.textContent&&chat().queuedMessages?.[0]?.hostQueued,'点击入队后清空草稿');
   await type('TASK_C');
   input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,cancelable:true}));

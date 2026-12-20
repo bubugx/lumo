@@ -78,7 +78,7 @@ export function ActivityFloat() {
         Number.parseFloat(getComputedStyle(host.querySelector(".messages") || host).maxWidth) ||
         850;
       const gutter = (width - messageWidth) / 2;
-      const overviewWidth = Math.max(200, Math.min(292, width - 720));
+      const overviewWidth = Math.max(240, Math.min(292, width - 720));
       const overviewSpace = overviewWidth + 32;
       const compact = width < 840;
       const state = useExecutionFloat.getState();

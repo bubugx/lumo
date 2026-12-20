@@ -266,7 +266,32 @@ test("mobile work merges only the chosen parent's work and follows authoritative
     )?.label,
   ).toBe("待你处理");
   expect(
-    lumoActivity({ status: "completed" }, mobileLumoWork("manager", [child], [])),
+    lumoActivity(
+      { status: "completed" },
+      work.map((item) => ({ ...item, stage: "review" })),
+    ),
+  ).toMatchObject({ state: "approval" });
+  expect(
+    lumoActivity(
+      { status: "completed" },
+      work.map((item) => ({ ...item, stage: "done" })),
+    ),
   ).toBeUndefined();
   expect(mobileLumoWork("", [child], [])).toEqual([]);
+  const [deleted] = mobileLumoWork(
+    "manager",
+    [child],
+    [
+      {
+        id: "task",
+        title: "已删除任务",
+        kind: "task",
+        status: "deleted",
+        agentId: "",
+        notice: "任务已被手动永久删除，原任务入口已关闭。",
+      },
+    ],
+  );
+  expect(deleted).toMatchObject({ status: "deleted", sessionId: undefined, taskId: undefined });
+  expect(lumoActivity({ status: "completed" }, [deleted])).toBeUndefined();
 });

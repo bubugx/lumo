@@ -83,19 +83,23 @@ try {
   );
 
   for (const [index, text] of [
+    [0, "添加项目"],
     [0, "@lumo"],
     [1, "Design"],
     [1, "Word、PPT、Excel"],
     [2, "任务看板"],
+    [2, "已安排的工作"],
     [3, "退出或休眠后不会继续执行"],
     [4, "文件不会自动同步"],
+    [4, "手机扫码连接"],
+    [5, "A2A Agent"],
     [5, "历史会话"],
   ]) {
     await dots().nth(index).click();
     assert((await page.locator(".onboarding-content").innerText()).includes(text));
   }
   checks.push(
-    "Current tools, task handoff, import history, and device/schedule conditions are explained",
+    "Project setup, concierge dispatch, A2A, import, and device/schedule conditions are explained",
   );
 
   await page.emulateMedia({ reducedMotion: "reduce" });

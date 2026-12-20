@@ -154,6 +154,7 @@ enum Step {
     Idle,
     Wait,
     Paused(Vec<StoredEvent>),
+    Removed(Vec<StoredEvent>),
     Launch(Job, Vec<StoredEvent>),
 }
 fn claim_candidate(db: &rusqlite::Connection, session: &str) -> Result<Result<String, Step>, String> {
@@ -212,7 +213,16 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
     };
     if !crate::task_inbox::automation::can_claim_on(&tx, session)? { return Ok(Step::Wait); }
     let mut next = job(&tx, &id)?;
-    crate::task_inbox::concierge::runtime::guard(&tx, &next.spec.request)?;
+    if crate::task_inbox::concierge::runtime::closed_run(&tx, &next.spec.request.run_id)?.is_some() {
+        let (_, records) = crate::host_queue::mutate_on(
+            &tx,
+            &format!("queue:lumo-closed:{}", fingerprint(&json!([session, id]))),
+            session,
+            crate::host_queue::Mutation::Remove { message_id: id, revision: next.entry.revision },
+        )?;
+        tx.commit().map_err(database)?;
+        return Ok(Step::Removed(records));
+    }
     let team_table: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='host_teams')",
@@ -863,6 +873,10 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                 host_execution::publish(app, records);
                 return Ok(false);
             }
+            Step::Removed(records) => {
+                host_execution::publish(app, records);
+                continue;
+            }
             Step::Wait => {}
             Step::Launch(mut value, records) => {
                 host_execution::publish(app, records);
@@ -1290,6 +1304,25 @@ mod tests {
             text: text.into(),
             thread: Some("new-thread".into()),
             goal: None,
+        }
+    }
+    #[test]
+    fn a_closed_concierge_receipt_does_not_pause_subsequent_user_work() {
+        for state in ["completed", "stopped"] {
+            let f = Fixture::new();
+            let db = f.store.connection().unwrap();
+            crate::task_inbox::concierge::runtime::schema(&db).unwrap();
+            db.execute("INSERT INTO lumo_goals VALUES('old-goal','s',?1,1,'{}',0)", [state]).unwrap();
+            db.execute("INSERT INTO lumo_runs(run_id,goal_id) VALUES('run-receipt','old-goal')", []).unwrap();
+            add(&f.store, "receipt", spec("receipt"));
+            add(&f.store, "user-request", spec("user-request"));
+
+            let Step::Removed(events) = claim_next(&f.store, "s").unwrap() else {
+                panic!("expected the closed goal's receipt to be removed");
+            };
+            assert!(events.iter().any(|event| event.kind == "queue.removed"));
+            assert!(events.iter().all(|event| event.kind != "queue.paused"));
+            assert_eq!(claimed(&f.store).spec.request.run_id, "run-user-request");
         }
     }
     #[test]

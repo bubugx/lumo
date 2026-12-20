@@ -6,6 +6,13 @@ import {
   stoppedPendingRecord,
 } from "@lumo/protocol/message-text";
 
+test("keeps the assistant update and hides the internal task receipt from chat history", () => {
+  const user = { id: "real-user", role: "user", text: "继续原任务" };
+  const internal = { id: "lumo-result-stamp", role: "user", text: "[Lumo 子任务回执] {}" };
+  const update = { id: "lumo-answer-stamp", role: "assistant", text: "交付已准备好，等待审核" };
+  expect(visibleConversationMessages([user, internal, update])).toEqual([user, update]);
+});
+
 test("hides provider thinking tags in live and stopped replies while preserving code examples", () => {
   expect(visibleAssistantText("parallel.</think:6124c78e>")).toBe("parallel.");
   expect(visibleAssistantText("<think:6124c78e>内部内容</think:6124c78e>核对完成。")).toBe(

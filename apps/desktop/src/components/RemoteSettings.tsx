@@ -78,6 +78,20 @@ export function RemoteSettings({ kind = "desktop" }: { kind?: "desktop" | "mobil
       setBusy(false);
     }
   };
+  const pairingStatus = state.approved
+    ? "控制设备已连接"
+    : state.status === "connected"
+      ? "等待控制设备连接"
+      : "远程连接已断开";
+  const unpairButton = (
+    <UiButton
+      className="secondary"
+      onClick={() => void remoteClose().catch((e) => notify(errorText(e)))}
+    >
+      <Unplug size={13} />
+      解除配对
+    </UiButton>
+  );
   return (
     <section className="remote-settings">
       <div className="settings-heading">
@@ -123,13 +137,14 @@ export function RemoteSettings({ kind = "desktop" }: { kind?: "desktop" | "mobil
       {state.config && (
         <div className="remote-pair-card">
           <div className="computer-pairing-content">
-            <strong>
-              {state.approved
-                ? "控制设备已连接"
-                : state.status === "connected"
-                  ? "等待控制设备连接"
-                  : "远程连接已断开"}
-            </strong>
+            {showQr ? (
+              <div className="mobile-pairing-header">
+                <strong>{pairingStatus}</strong>
+                {unpairButton}
+              </div>
+            ) : (
+              <strong>{pairingStatus}</strong>
+            )}
             {kind === "desktop" && (
               <>
                 <label className="computer-pairing-label" htmlFor="computer-pairing-code">
@@ -156,38 +171,36 @@ export function RemoteSettings({ kind = "desktop" }: { kind?: "desktop" | "mobil
                 )}
               </div>
             )}
-            <div className="row-actions">
-              {kind === "desktop" && (
-                <UiButton
-                  className="secondary"
-                  onClick={() =>
-                    void navigator.clipboard
-                      .writeText(code)
-                      .then(() => setCopied(true))
-                      .catch((e) => notify(errorText(e)))
-                  }
-                >
-                  <Copy size={13} />
-                  {copied ? "已复制配对串" : "复制配对串"}
-                </UiButton>
-              )}
-              {state.status === "disconnected" && (
-                <UiButton
-                  className="secondary"
-                  onClick={() => void remoteStart(state.config!).catch((e) => notify(errorText(e)))}
-                >
-                  <RefreshCw size={13} />
-                  重新连接
-                </UiButton>
-              )}
-              <UiButton
-                className="secondary"
-                onClick={() => void remoteClose().catch((e) => notify(errorText(e)))}
-              >
-                <Unplug size={13} />
-                解除配对
-              </UiButton>
-            </div>
+            {(kind === "desktop" || state.status === "disconnected") && (
+              <div className="row-actions">
+                {kind === "desktop" && (
+                  <UiButton
+                    className="secondary"
+                    onClick={() =>
+                      void navigator.clipboard
+                        .writeText(code)
+                        .then(() => setCopied(true))
+                        .catch((e) => notify(errorText(e)))
+                    }
+                  >
+                    <Copy size={13} />
+                    {copied ? "已复制配对串" : "复制配对串"}
+                  </UiButton>
+                )}
+                {state.status === "disconnected" && (
+                  <UiButton
+                    className="secondary"
+                    onClick={() =>
+                      void remoteStart(state.config!).catch((e) => notify(errorText(e)))
+                    }
+                  >
+                    <RefreshCw size={13} />
+                    重新连接
+                  </UiButton>
+                )}
+                {kind === "desktop" && unpairButton}
+              </div>
+            )}
           </div>
         </div>
       )}

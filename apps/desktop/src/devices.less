@@ -232,10 +232,25 @@
   overflow-wrap: anywhere;
   user-select: text;
 }
+.mobile-pairing-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.mobile-pairing-header > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mobile-pairing-header > button {
+  flex: none;
+  white-space: nowrap;
+}
 .mobile-pairing-entry {
   margin-top: 16px;
   padding-top: 16px;
   border-top: 1px solid var(--border);
+  text-align: center;
 }
 .mobile-pairing-entry summary {
   display: flex;
@@ -246,7 +261,10 @@
   font-size: 12px;
 }
 .mobile-pairing-entry img {
-  margin-top: 16px;
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 16px auto 0;
 }
 
 .device-connection-tabs {

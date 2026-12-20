@@ -37,6 +37,7 @@ import {
   taskInboxMissing,
   taskInboxNoteText,
   taskInboxStage,
+  taskInboxStatus,
   taskSourceLabel,
   type TaskInboxDraft,
   type TaskInboxAction,
@@ -143,7 +144,13 @@ const viewNames: Record<View, string> = {
   done: "已完成",
 };
 
-type TaskPanel = { taskId: string; visible: boolean; onClose: () => void };
+type TaskPanel = {
+  taskId: string;
+  sessionId?: string;
+  openRevision?: number;
+  visible: boolean;
+  onClose: () => void;
+};
 
 export function TaskInboxPage() {
   const scope = useComputerWorkspace((state) => state.scopes.tasks);
@@ -272,7 +279,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             summary.management?.notificationError !== opened.management?.notificationError)
         ) {
           const full = await taskInbox.get(opened.id);
-          if (request.current === token && itemRef.current?.id === full.id) setItem(full);
+          if (request.current === token && !pending.current)
+            setItem((latest) =>
+              latest?.id === full.id && latest.revision <= full.revision ? full : latest,
+            );
         }
       }
     } catch (error) {
@@ -326,7 +336,13 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         if (active.current !== token) return;
         setItem(full);
         setDraft(inboxDraft(full));
-        setTab(["review", "done"].includes(taskInboxStage(full)) ? "review" : "task");
+        setTab(
+          full.executionWaiting
+            ? "session"
+            : ["review", "done"].includes(taskInboxStage(full))
+              ? "review"
+              : "task",
+        );
         setPanelLoading(false);
       },
       (error) => {
@@ -338,7 +354,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     return () => {
       active.current++;
     };
-  }, [panel?.taskId, panelRetry]);
+  }, [panel?.taskId, panel?.openRevision, panelRetry]);
   useEffect(() => {
     if (!item || (panel && (!panel.visible || busy))) return;
     const close = (event: KeyboardEvent) => {
@@ -458,6 +474,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       setChecked((previous) => previous.filter((id) => !removed.includes(id)));
       if (removed.length === entries.length)
         message(`已永久删除 ${removed.length} 项任务。`, "success");
+      else if (panel) message(results[0].result, "error");
       else setBatchResults(results);
     });
   };
@@ -692,6 +709,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const session = item?.sessionId
     ? hub.sessions.find((entry) => entry.id === item.sessionId)
     : undefined;
+  const executionAvailable = item?.executionLinked && (session || remoteSession);
+  const executionIsMainSession = !!panel && !!item?.sessionId && panel.sessionId === item.sessionId;
   const editable =
     !!item && item.state === "pending" && !item.recordedStage && !item.management?.archivedAt;
   const canLinkSession = editable && !item.sessionId && !item.runId;
@@ -743,7 +762,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         <div className="inbox-detail-topline">
           <span>
             {taskInboxWorkspaceIds(item).map(projectName).join("、") || projectName("")} ·{" "}
-            {inboxStageName(item)}
+            {panel ? taskInboxStatus(item) : inboxStageName(item)}
           </span>
           <div>
             {panel ? (
@@ -1071,75 +1090,64 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             )}
           </div>
         )}
-        {panel && tab === "session" && item.sessionId && (
-          <Empty
-            size="compact"
-            image={<ListTodo />}
-            title={
-              item.sessionId === localHub.activeSession
-                ? "执行会话已在左侧打开"
-                : "查看任务执行会话"
-            }
-            description="回到会话即可查看输出、补充要求并跟进执行。"
-          >
-            <Button
-              className="secondary"
-              onClick={() => {
-                if (item.sessionId && item.sessionId !== localHub.activeSession)
-                  taskInbox.openSession(item);
-                panel.onClose();
-              }}
-            >
+        {panel && tab === "session" && executionIsMainSession && (
+          <Empty size="compact" image={<ListTodo />} title="执行会话已在左侧打开">
+            <Button className="secondary" onClick={panel.onClose}>
               返回执行会话
             </Button>
           </Empty>
         )}
-        {!panel && item.sessionId && item.executionLinked && (session || remoteSession) && (
-          <div
-            className="inbox-task-conversation"
-            hidden={tab !== "session"}
-            inert={tab !== "session"}
-          >
-            {remoteSession ? (
-              <ComputerConversation
-                key={item.sessionId}
-                target={{ deviceId: remoteSession.deviceId, sessionId: remoteSession.id }}
-                embedded
-              />
-            ) : (
-              <Conversation key={item.sessionId} sessionId={item.sessionId} embedded />
-            )}
-          </div>
-        )}
-        {(!panel || !item.sessionId) &&
-          tab === "session" &&
-          !(item.sessionId && item.executionLinked && (session || remoteSession)) && (
-            <Empty
-              size="compact"
-              image={<Inbox />}
-              title={item.sessionId ? "关联会话暂不可用" : "任务尚无执行会话"}
-              description={
-                item.sessionId
-                  ? "任务记录仍然保留，可刷新后重试。"
-                  : item.recordedStage
-                    ? "此任务为手动登记的交付，可在交付与审核中查看依据。"
-                    : "可关联已有会话直接跟进，也可确认任务说明后开始执行。"
-              }
+        {executionAvailable &&
+          !executionIsMainSession &&
+          (!panel || (panel.visible && tab === "session")) && (
+            <div
+              className="inbox-task-conversation"
+              hidden={tab !== "session"}
+              inert={tab !== "session"}
             >
-              {canLinkSession && (
-                <TaskSessionLink
-                  key={item.id}
-                  item={item}
-                  tasks={items}
-                  disabled={!!busy || importingResources}
-                  onLink={linkSession}
+              {remoteSession ? (
+                <ComputerConversation
+                  key={item.sessionId}
+                  target={{ deviceId: remoteSession.deviceId, sessionId: remoteSession.id }}
+                  embedded
+                />
+              ) : (
+                <Conversation
+                  key={item.sessionId}
+                  sessionId={item.sessionId}
+                  hidden={tab !== "session"}
+                  embedded
                 />
               )}
-              <Button className="secondary" onClick={() => void load()}>
-                刷新任务
-              </Button>
-            </Empty>
+            </div>
           )}
+        {tab === "session" && !executionAvailable && !executionIsMainSession && (
+          <Empty
+            size="compact"
+            image={<Inbox />}
+            title={item.sessionId ? "关联会话暂不可用" : "任务尚无执行会话"}
+            description={
+              item.sessionId
+                ? "任务记录仍然保留，可刷新后重试。"
+                : item.recordedStage
+                  ? "此任务为手动登记的交付，可在交付与审核中查看依据。"
+                  : "可关联已有会话直接跟进，也可确认任务说明后开始执行。"
+            }
+          >
+            {canLinkSession && (
+              <TaskSessionLink
+                key={item.id}
+                item={item}
+                tasks={items}
+                disabled={!!busy || importingResources}
+                onLink={linkSession}
+              />
+            )}
+            <Button className="secondary" onClick={() => void load()}>
+              刷新任务
+            </Button>
+          </Empty>
+        )}
         {tab === "review" && (
           <TaskInboxReview
             item={item}

@@ -364,7 +364,7 @@ fn validate_task(task: &Task, members: &[Member]) -> Result<(), String> {
     }
     Ok(())
 }
-fn validate_graph(tasks: &[Task]) -> Result<(), String> {
+pub(crate) fn validate_graph(tasks: &[Task]) -> Result<(), String> {
     let all: HashMap<&str, &Task> = tasks.iter().map(|t| (t.id.as_str(), t)).collect();
     if all.len() != tasks.len() || tasks.len() > 512 {
         return Err("协作任务编号重复或任务过多".into());
@@ -396,6 +396,14 @@ fn validate_graph(tasks: &[Task]) -> Result<(), String> {
     Ok(())
 }
 pub fn submit(store: &HostStore, spec: Spec) -> Result<(Workflow, Vec<StoredEvent>), String> {
+    let mut db = store.connection()?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database)?;
+    let result = submit_on(&tx, spec)?;
+    tx.commit().map_err(database)?;
+    Ok(result)
+}
+
+pub(crate) fn validate_spec(spec: &Spec) -> Result<(), String> {
     if spec.workcopy_policy.as_deref().is_some_and(|p| p != collaboration::POLICY) {
         return Err("不支持的任务工作副本隔离策略".into());
     }
@@ -465,17 +473,18 @@ pub fn submit(store: &HostStore, spec: Spec) -> Result<(Workflow, Vec<StoredEven
     {
         return Err("协作补充消息无效".into());
     }
+    Ok(())
+}
+
+pub(crate) fn submit_on(tx: &Transaction<'_>, spec: Spec) -> Result<(Workflow, Vec<StoredEvent>), String> {
+    validate_spec(&spec)?;
     let payload = serde_json::to_value(&spec).map_err(database)?;
     if payload.to_string().len() > 16 * 1024 * 1024 {
         return Err("协作上下文过大".into());
     }
-    let mut db = store.connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(database)?;
-    crate::host_store::ensure_dispatch_open(&tx, &spec.session_id)?;
-    if !command(&tx, &spec.team.id, &spec.session_id, "team.start", &payload)? {
-        return Ok((read(&tx, &spec.team.id)?, vec![]));
+    crate::host_store::ensure_dispatch_open(tx, &spec.session_id)?;
+    if !command(tx, &spec.team.id, &spec.session_id, "team.start", &payload)? {
+        return Ok((read(tx, &spec.team.id)?, vec![]));
     }
     let busy:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_teams WHERE session_id=?1 AND (json_array_length(document,'$.active')>0 OR (json_extract(document,'$.spec.team.status')='active' AND json_extract(document,'$.cleared')=0)))",[&spec.session_id],|r|r.get(0)).map_err(database)?;
     if busy {
@@ -516,8 +525,7 @@ pub fn submit(store: &HostStore, spec: Spec) -> Result<(Workflow, Vec<StoredEven
     if let Some(e) = &mut value.spec.execution {
         e.host_managed = true;
     }
-    let events = save(&tx, &mut value, None)?;
-    tx.commit().map_err(database)?;
+    let events = save(tx, &mut value, None)?;
     Ok((value, events))
 }
 pub fn conflict(a: &Task, b: &Task) -> bool {

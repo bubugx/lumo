@@ -663,12 +663,21 @@ try {
     await page.getByRole("button", { name: "发送任务", exact: true }).click();
     await page.waitForFunction(() => !!window.__request);
     await inject("text", { id: "same", text: "引导前输出", delta: true });
+    const composerAction = page.locator(".composer .send-button");
+    const originalAction = await composerAction.elementHandle();
+    assert.equal(await composerAction.getAttribute("aria-label"), "停止任务");
+    await editor().fill("   ");
+    assert.equal(await composerAction.getAttribute("aria-label"), "停止任务");
     await editor().fill("任务二");
-    assert.equal(await page.locator(".composer .send-button").count(), 1);
-    assert.equal(await page.getByRole("button", { name: "停止任务", exact: true }).count(), 1);
-    assert.equal(await page.getByRole("button", { name: "发送任务", exact: true }).count(), 0);
-    await editor().press("Enter");
+    assert.equal(await composerAction.count(), 1);
+    assert.equal(await composerAction.getAttribute("aria-label"), "加入等待队列");
+    assert.ok(await composerAction.evaluate((node, original) => node === original, originalAction));
+    await editor().fill("");
+    assert.equal(await composerAction.getAttribute("aria-label"), "停止任务");
+    await editor().fill("任务二");
+    await composerAction.click();
     await page.getByLabel("待执行消息").waitFor();
+    await page.getByRole("button", { name: "停止任务", exact: true }).waitFor();
     await page.getByRole("button", { name: "立即发送", exact: true }).click();
     await page.waitForFunction(() =>
       window.__qa.hub

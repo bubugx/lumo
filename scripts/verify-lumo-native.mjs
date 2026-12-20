@@ -14,10 +14,29 @@ const temp = await mkdtemp(
 );
 const project = join(temp, "project");
 await mkdir(project);
+const continuationOnly = process.argv.includes("--continuation-only");
+const continuationDirs = [join(temp, "created-project"), join(temp, "existing-project")];
+const captures = [];
+const captureErrors = {};
+if (continuationOnly) {
+  await Promise.all(continuationDirs.map((directory) => mkdir(directory)));
+  await writeFile(
+    join(temp, "window-id.swift"),
+    `import CoreGraphics
+import Foundation
+let pid = Int(CommandLine.arguments[1])!
+let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+if let window = windows.first(where: { ($0[kCGWindowOwnerPID as String] as? Int) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }) {
+  print(window[kCGWindowNumber as String]!)
+}
+`,
+  );
+}
 const identifier = "studio.lumo.qa.concierge." + Date.now();
 const stateRoot = join(homedir(), ".lumo/instances", identifier);
 let finish;
 const largeCatalog = process.env.LUMO_CONCIERGE_LARGE_CATALOG_QA === "1";
+const closureOnly = process.argv.includes("--closure-only");
 const a2aRequests = [];
 const result = new Promise((done) => {
   finish = done;
@@ -28,6 +47,23 @@ const server = createServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   if (req.url === "/result") {
     finish(JSON.parse(body));
+    res.end("{}");
+  } else if (continuationOnly && req.url === "/capture") {
+    const { name } = JSON.parse(body);
+    assert(["project-setup", "team-plan", "deleted-task"].includes(name));
+    try {
+      const id = execFileSync("swift", [join(temp, "window-id.swift"), String(native.pid)], {
+        encoding: "utf8",
+        timeout: 20000,
+      }).trim();
+      assert.match(id, /^\d+$/);
+      execFileSync("screencapture", ["-x", `-l${id}`, join(output, `${name}.png`)], {
+        timeout: 10000,
+      });
+      captures.push(`${name}.png`);
+    } catch (error) {
+      captureErrors[name] = String(error);
+    }
     res.end("{}");
   } else if (largeCatalog && req.url === "/a2a") {
     const { id, method, params } = JSON.parse(body);
@@ -54,6 +90,7 @@ const server = createServer(async (req, res) => {
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const endpoint = `http://127.0.0.1:${server.address().port}/result`;
 const realModel = process.env.LUMO_CONCIERGE_REAL_MODEL === "1";
+const reuseOnly = realModel && process.env.LUMO_CONCIERGE_REUSE_EVAL === "1";
 const routingOnly = realModel && process.env.LUMO_CONCIERGE_ROUTING_EVAL === "1";
 const implementationOnly = realModel && process.env.LUMO_CONCIERGE_IMPLEMENTATION_EVAL === "1";
 const dependencyOnly = realModel && process.env.LUMO_CONCIERGE_DEPENDENCY_EVAL === "1";
@@ -68,19 +105,27 @@ const agent = {
   color: "#777",
 };
 let source = `
-import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent}from'./lib/store';import{call}from'./lib/bridge';import{listen}from'@tauri-apps/api/event';import{createHostStream}from'./lib/host-stream';import{initializeTheme}from'./lib/theme';import{openLumo}from'./lib/lumo';import{refreshTaskInbox}from'./lib/task-inbox';import{projectQueue}from'./lib/host-queue';import{projectHostSessions}from'./lib/host-sessions';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';import'./motion.less';import'@lumo/ui/style.less';
+import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent}from'./lib/store';import{call}from'./lib/bridge';import{listen}from'@tauri-apps/api/event';import{createHostStream}from'./lib/host-stream';import{initializeTheme}from'./lib/theme';import{openLumo}from'./lib/lumo';import{refreshTaskInbox}from'./lib/task-inbox';import{projectQueue}from'./lib/host-queue';import{projectTeam}from'./lib/host-team';import{projectHostSessions}from'./lib/host-sessions';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';import'./motion.less';import'@lumo/ui/style.less';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
 const state=()=>useHub.getState(),wait=ms=>new Promise(r=>setTimeout(r,ms)),check=(v,m)=>{if(!v)throw Error(m)};
 const until=async(fn,label)=>{const started=Date.now();while(Date.now()-started<180000){if(await fn())return;const s=state().sessions.find(s=>s.id===state().activeSession);const last=s?.messages.filter(m=>m.role==='assistant').at(-1);if(last?.status==='error')throw Error(label+': '+JSON.stringify(last));await wait(80)}throw Error('等待超时：'+label)};
 const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.stringify(data)});
 (async()=>{try{
- const stream=createHostStream({cursor:()=>state().hostEventCursor||0,replay:cursor=>call('host_event_replay',{cursor,limit:100}),apply:event=>{if(event.kind==='session.changed'){state().update(projectHostSessions(state(),event));return}if(event.kind.startsWith('queue.'))state().update({sessions:projectQueue(state().sessions,event)});else if(event.kind.startsWith('agent.'))handleEvent({runId:event.commandId,sessionId:event.sessionId,kind:event.kind.slice(6),data:event.data});state().update({hostEventCursor:event.sequence})},error:error=>console.error(error)});await listen('host-event',event=>stream.receive(event.payload));
+ const stream=createHostStream({cursor:()=>state().hostEventCursor||0,replay:cursor=>call('host_event_replay',{cursor,limit:100}),apply:event=>{if(event.kind==='session.changed'){state().update(projectHostSessions(state(),event));return}if(event.kind.startsWith('queue.'))state().update({sessions:projectQueue(state().sessions,event)});else if(event.kind.startsWith('team.'))state().update({sessions:projectTeam(state().sessions,event)});else if(event.kind.startsWith('agent.'))handleEvent({runId:event.commandId,sessionId:event.sessionId,kind:event.kind.slice(6),at:event.at,data:event.data});state().update({hostEventCursor:event.sequence})},error:error=>console.error(error)});
+ await listen('host-event', event => stream.receive(event.payload));
+ await listen('host-record', event => stream.receiveRecord(event.payload));
  const workspace={version:1,agents:[${JSON.stringify(agent)},${JSON.stringify({ ...agent, id: "qa-worker", name: "专职项目分析" })}],profiles:[],roles:[{id:'qa-reviewer',name:'项目评审',identity:'擅长一次性项目检查与解释',agentId:'qa-worker',profileId:'',color:'#587963'}],resources:[],plugins:[],workspaces:[{id:'qa-project',name:'验收项目',path:${JSON.stringify(project)}}],sessions:[],activeSession:'',activeWorkspace:'',defaultPermissionMode:'full',petEnabled:false,activityFloatEnabled:false,sidebarCollapsed:false,page:'workbench',tool:null,hostEventCursor:0,hostSessionRevision:0};
+ if (${continuationOnly}) workspace.roles.push({id:'qa-implementer',name:'项目实施',identity:'实现代码与验证交付',agentId:'codex',profileId:'',color:'#5278a0'});
  await call('save_state',{snapshot:workspace});useHub.setState({...workspace,ready:true,init:async()=>{},detections:[{id:'codex',installed:true}]});
  createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
  await until(()=>document.querySelector('[aria-label="Lumo 统一管家"]'),'Lumo 入口');
  document.querySelector('[aria-label="Lumo 统一管家"]').click();await until(()=>state().sessions.some(s=>s.kind==='lumo'),'固定管家会话');
  const id=state().activeSession;openLumo();check(state().sessions.filter(s=>s.kind==='lumo').length===1,'入口重复创建会话');
+ if (${continuationOnly}) {
+   const capture=async(name)=>{await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));return fetch(${JSON.stringify(new URL("/capture", endpoint).href)},{method:'POST',body:JSON.stringify({name})})};
+   await report(await verifyContinuation({ state, until, check, capture, project:${JSON.stringify(project)}, newDirectory:${JSON.stringify(continuationDirs[0])}, editDirectory:${JSON.stringify(continuationDirs[1])} }));return
+ }
+ if (${closureOnly}) {await report({passed:true,closure:await verifyClosure({state,until,check})});return}
  await state().save();await state().send('DIRECT_LUMO_SETUP：直接创建一个日常助手角色，不创建任务或独立会话。');
  await until(()=>state().sessions.find(s=>s.id===id)?.messages.some(m=>m.blocks.some(b=>b.text?.includes('DIRECT_LUMO_OK'))),'直接管理角色');
  check((await call('task_inbox_list',{offset:0,limit:20})).total===0,'直接操作错误地创建了任务');check(!state().sessions.some(s=>s.lumoDelegation),'直接操作错误地创建了子会话');
@@ -101,6 +146,10 @@ const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.st
  }
  check((await call('task_inbox_list',{offset:0,limit:20})).total===2,'一次性会话错误地创建了任务卡片');
  const children=state().sessions.filter(s=>s.lumoDelegation?.parentSessionId===id&&s.lumoDelegation.kind==='session');check(children.length===1,'重试创建重复子会话');check(children[0].agentId==='qa-worker','角色执行器选择无效');
+ const oneOffCard=()=>Array.from(document.querySelectorAll('.message.assistant .lumo-work-row')).find(node=>node.getAttribute('aria-label')?.startsWith('查看会话，'+children[0].name+'，')&&node.getClientRects().length);
+ await until(oneOffCard,'一次性执行会话入口');oneOffCard().click();
+ await until(()=>document.querySelector('.side-chat [data-session-id="'+children[0].id+'"]')?.getClientRects().length,'右侧打开原执行会话');
+ check(state().activeSession===id,'查看一次性会话切换了主管家会话');
 
  const projectSession=state().newSession('single','qa-project');check(projectSession,'项目会话创建失败');await state().save();
  await state().send('PROJECT_LUMO_ORCHESTRATE：在当前项目完成独立工作并汇总。',[],{mentionIds:['lumo:guide']});
@@ -139,8 +188,13 @@ const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.st
  const finalTasks=await call('task_inbox_list',{offset:0,limit:100});check(finalTasks.total===30,'持续派发任务数不符');
  const continuousTasks=finalTasks.items.filter(t=>t.source.id==='lumo:'+continuous.id);check(continuousTasks.length===22&&continuousTasks.every(t=>t.executionStatus==='completed'),'持续派发未全部完成');
  const work=await call('lumo_work_list',{parentId:continuous.id});check(work.items.length===22,'子任务不能独立管理查看');
- await report({passed:true,directRoleWithoutTask:true,oneOffSessionWithoutTask:true,roleExecutorSelection:true,automaticRolesEnabledByDefault:true,oneOffReplaySuppressed:true,realNativeQueue:true,dispatchConfirmationAccepted:true,dispatchConfirmationRejectedWithoutOrphan:true,failedDependencyNeverStarted:true,deferredMcpDispatch:true,projectAssignment:true,duplicateSuppressed:true,failedReplayDoesNotRestart:true,ordinaryTaskDenied:true,realCompletionAndFailure:true,boundedProviderContext:true,originalHistoryReadable:true,taskLedgerRestored:true,persistentEntry:true,projectMentionDispatch:true,projectInherited:true,sessionLedgerIsolated:true,automaticResultContinuation:true,dependencyDispatch:true,workingCheckpointRestored:true,directoryYieldWithoutDeadlock:true,crossTurnStepDedupe:true,parentStopCancelsChild:true,legacyLimitsIgnored:true,continuousDispatches:22,childWorkIndividuallyVisible:true,continuousSessionId:continuous.id,taskCount:finalTasks.total});
+ const closure=await verifyClosure({ state, until, check });
+ await report({passed:true,directRoleWithoutTask:true,oneOffSessionWithoutTask:true,oneOffSideChat:true,roleExecutorSelection:true,automaticRolesEnabledByDefault:true,oneOffReplaySuppressed:true,realNativeQueue:true,dispatchConfirmationAccepted:true,dispatchConfirmationRejectedWithoutOrphan:true,failedDependencyNeverStarted:true,deferredMcpDispatch:true,projectAssignment:true,duplicateSuppressed:true,failedReplayDoesNotRestart:true,ordinaryTaskDenied:true,realCompletionAndFailure:true,boundedProviderContext:true,originalHistoryReadable:true,taskLedgerRestored:true,persistentEntry:true,projectMentionDispatch:true,projectInherited:true,sessionLedgerIsolated:true,automaticResultContinuation:true,dependencyDispatch:true,workingCheckpointRestored:true,directoryYieldWithoutDeadlock:true,crossTurnStepDedupe:true,parentStopCancelsChild:true,legacyLimitsIgnored:true,continuousDispatches:22,childWorkIndividuallyVisible:true,continuousSessionId:continuous.id,taskCount:finalTasks.total,closure});
  }catch(error){await report({passed:false,error:String(error),stack:error.stack,body:document.body.innerText.slice(-2500)})}})();`;
+if (!realModel && !largeCatalog) {
+  const fixture = continuationOnly ? "lumo-continuation-qa.ts" : "lumo-closure-qa.ts";
+  source = `${await readFile(resolve("scripts/fixtures", fixture), "utf8")}\n${source}`;
+}
 if (largeCatalog) {
   const executor = {
     id: "merlin-a2a",
@@ -203,6 +257,7 @@ if (largeCatalog) {
     .replaceAll("__QA_ENDPOINT__", JSON.stringify(endpoint))
     .replaceAll("__QA_AGENT__", JSON.stringify(agent))
     .replaceAll("__QA_PROJECT__", JSON.stringify(project))
+    .replaceAll("__QA_REUSE_ONLY__", JSON.stringify(reuseOnly))
     .replaceAll("__QA_ROUTING_ONLY__", JSON.stringify(routingOnly))
     .replaceAll("__QA_DEPENDENCY_ONLY__", JSON.stringify(dependencyOnly))
     .replaceAll("__QA_IMPLEMENTATION_ONLY__", JSON.stringify(implementationOnly));
@@ -298,34 +353,150 @@ try {
   } else if (report.passed && !realModel) {
     const db = new DatabaseSync(join(stateRoot, "host-runtime/host.sqlite"), { readOnly: true });
     try {
-      const goal = db
-        .prepare(
-          "SELECT id,state,document FROM lumo_goals WHERE session_id=? ORDER BY created_at DESC LIMIT 1",
-        )
-        .get(report.continuousSessionId);
-      assert.equal(goal?.state, "completed");
-      const document = JSON.parse(goal.document);
-      assert.equal(Object.hasOwn(document, "budget"), false);
-      assert.equal(document.continuations, 22);
-      const steps = db
-        .prepare("SELECT COUNT(*) AS total FROM lumo_steps WHERE goal_id=?")
-        .get(goal.id).total;
-      assert.equal(steps, 22);
-      report.checkedFromHostDatabase = true;
-      report.continuousGoal = {
-        state: goal.state,
-        steps,
-        continuations: document.continuations,
-        budgetRemoved: true,
-      };
+      if (continuationOnly) {
+        const teams = db.prepare("SELECT id,document FROM host_teams").all();
+        assert.equal(teams.length, 1);
+        assert.equal(teams[0].id, report.team.id);
+        const workflow = JSON.parse(teams[0].document);
+        assert.equal(workflow.spec.team.status, "complete");
+        assert.deepEqual(
+          workflow.outcomes.map((outcome) => outcome.taskId),
+          ["implementation", "review"],
+        );
+        assert(workflow.spec.members.every((member) => member.request.permissionMode === "full"));
+        assert.equal(
+          await readFile(join(project, "team-review.txt"), "utf8"),
+          "reviewed after implementation",
+        );
+        assert.equal(
+          await readFile(join(project, "reused-session.txt"), "utf8"),
+          "continued in original session",
+        );
+        for (const setup of report.setups) {
+          assert.equal(
+            await readFile(join(setup.directory, "lumo-worker-proof.txt"), "utf8"),
+            "verified native task output",
+          );
+          delete setup.directory;
+        }
+        const removed = db
+          .prepare("SELECT id FROM task_inbox WHERE id IN (?,?)")
+          .all(report.deletion.id, report.deletion.completedTaskDeleted);
+        assert.equal(removed.length, 0);
+        const notice = db
+          .prepare("SELECT source_run_id FROM lumo_deleted_work WHERE parent_id=? AND task_id=?")
+          .get(report.deletion.parentId, report.deletion.id);
+        assert(notice?.source_run_id);
+        const delivered = db
+          .prepare("SELECT state FROM lumo_deliveries WHERE task_id=? AND run_id='deleted'")
+          .all(report.deletion.id);
+        assert.deepEqual(
+          delivered.map((row) => row.state),
+          ["scheduled"],
+        );
+        const blocked = db
+          .prepare("SELECT document FROM task_inbox WHERE id=?")
+          .get(report.deletion.dependentId);
+        assert.match(JSON.parse(blocked.document).management.error, /前置任务已永久删除/);
+        assert.equal(
+          db
+            .prepare(
+              "SELECT COUNT(*) AS n FROM host_commands WHERE session_id=? AND kind='agent.run' AND status='cancelled'",
+            )
+            .get(report.deletion.sessionId).n,
+          1,
+        );
+        await assert.rejects(() => readFile(join(project, "deleted-task-late-write.txt")), {
+          code: "ENOENT",
+        });
+        report.checkedFromHostDatabase = true;
+        report.screenshots = captures;
+        if (Object.keys(captureErrors).length) report.captureErrors = captureErrors;
+      } else {
+        const closure = db
+          .prepare("SELECT document FROM task_inbox WHERE id=?")
+          .get(report.closure.taskId);
+        const task = JSON.parse(closure.document);
+        assert.equal(task.sessionId, report.closure.sessionId);
+        assert.deepEqual(
+          task.reviews.map(({ verdict }) => verdict),
+          ["rework", "accept", "accept"],
+        );
+        assert.notEqual(task.reviews[1].runId, task.reviews[2].runId);
+        const turns = db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM host_commands WHERE session_id=? AND kind='agent.run' AND status='succeeded'",
+          )
+          .get(task.sessionId);
+        assert.equal(turns.n, 4);
+        const goals = db
+          .prepare(
+            "SELECT state FROM lumo_goals WHERE session_id=? AND json_extract(document,'$.rootMessageId')=?",
+          )
+          .all(report.closure.parentSessionId, report.closure.reusedUserMessageId);
+        assert.deepEqual(
+          goals.map(({ state }) => state),
+          ["completed", "completed"],
+        );
+        assert.equal(
+          await readFile(join(project, "closure.txt"), "utf8"),
+          "follow-up after approval",
+        );
+        report.closure.verifiedInHost = true;
+        if (!closureOnly) {
+          const goal = db
+            .prepare(
+              "SELECT id,state,document FROM lumo_goals WHERE session_id=? ORDER BY created_at DESC LIMIT 1",
+            )
+            .get(report.continuousSessionId);
+          assert.equal(goal?.state, "completed");
+          const document = JSON.parse(goal.document);
+          assert.equal(Object.hasOwn(document, "budget"), false);
+          assert.equal(document.continuations, 22);
+          const steps = db
+            .prepare("SELECT COUNT(*) AS total FROM lumo_steps WHERE goal_id=?")
+            .get(goal.id).total;
+          assert.equal(steps, 22);
+          report.checkedFromHostDatabase = true;
+          report.continuousGoal = {
+            state: goal.state,
+            steps,
+            continuations: document.continuations,
+            budgetRemoved: true,
+          };
+        }
+      }
     } finally {
       db.close();
     }
-    await assert.rejects(readFile(join(project, "late-write-stop.txt")), { code: "ENOENT" });
-    assert.equal(
-      await readFile(join(project, "lumo-worker-proof.txt"), "utf8"),
-      "verified native task output",
-    );
+    if (!closureOnly && !continuationOnly) {
+      await assert.rejects(readFile(join(project, "late-write-stop.txt")), { code: "ENOENT" });
+      assert.equal(
+        await readFile(join(project, "lumo-worker-proof.txt"), "utf8"),
+        "verified native task output",
+      );
+    }
+  }
+  if (report.passed && reuseOnly) {
+    const db = new DatabaseSync(join(stateRoot, "host-runtime/host.sqlite"), { readOnly: true });
+    try {
+      const found = db
+        .prepare("SELECT work_id,kind,run_id FROM lumo_followups WHERE parent_id=?")
+        .all(report.reuse.parentId);
+      assert.deepEqual(
+        found.map(({ work_id, kind }) => [work_id, kind]),
+        [[report.reuse.targetId, "session"]],
+      );
+      assert.equal(
+        db.prepare("SELECT status FROM host_commands WHERE command_id=?").get(found[0].run_id)
+          .status,
+        "succeeded",
+      );
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM task_inbox").get().n, 0);
+      report.checkedFromHostDatabase = true;
+    } finally {
+      db.close();
+    }
   }
   if (report.passed && implementationOnly) {
     const db = new DatabaseSync(join(stateRoot, "host-runtime/host.sqlite"), { readOnly: true });
@@ -356,7 +527,7 @@ try {
     report.actualFileVerified = true;
     await writeFile(join(output, "implementation-result.mjs"), actualFile);
   }
-  if (report.passed && realModel && !routingOnly && !implementationOnly) {
+  if (report.passed && realModel && !routingOnly && !implementationOnly && !reuseOnly) {
     const db = new DatabaseSync(join(stateRoot, "host-runtime/host.sqlite"), { readOnly: true });
     try {
       const session = report.cases.at(-1).sessionId;

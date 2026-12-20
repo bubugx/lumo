@@ -158,7 +158,8 @@ fn lumo_routes_project_implementation_before_native_file_tools_for_both_entry_po
             input.session["messages"].as_array_mut().unwrap().last_mut().unwrap()["mentionIds"] = json!(["lumo:guide"]);
         }
         let plan = prepare(input).unwrap();
-        assert!(plan.request.instructions.contains("必须先用 lumo_dispatch kind=task"));
+        assert!(plan.request.instructions.contains("先用 lumo_dispatch kind=task"));
+        assert!(plan.request.instructions.contains("项目文件的检查、修改及命令执行交给执行会话"));
         assert!(plan.request.prompt.ends_with(crate::task_inbox::concierge::ROUTING_REMINDER));
         assert!(!plan.request.instructions.contains("按任务需要在各目录中分析、修改和运行命令"));
         assert!(!plan.request.instructions.contains("一次性的项目问题在当前会话直接完成"));

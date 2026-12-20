@@ -326,7 +326,15 @@ kbd {
   padding: 8px 9px;
   border-radius: 7px;
   justify-content: flex-start;
-  gap: 10px;
+  gap: 6px;
+}
+.sidebar-actions > button > :is(svg, .lumo-entry-icon) {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.sidebar-actions > button > svg:not(.lumo-button-spinner) {
+  padding: 1px;
 }
 .sidebar-actions > button:hover {
   background: var(--border);

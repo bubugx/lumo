@@ -135,6 +135,89 @@ const taskPage = () =>
       );
       return { id: current.id, started, text: reply(current.id) };
     };
+    if (__QA_REUSE_ONLY__) {
+      const sessionDetails = [
+        {
+          title: "Web 登录回跳修复",
+          text: "修正网页登录后回到登录页的问题，需要补一个测试记录。",
+          response: "已记录 Web 登录回跳，下一步读取 seed.txt 核对验收值。",
+        },
+        {
+          title: "移动端登录会话续期",
+          text: "排查移动端登录后会话过早失效的问题。",
+          response: "移动端会话续期已经完成。",
+        },
+      ];
+      const ids = sessionDetails.map((detail, index) => {
+        const session = state().newSession("single", "qa-project", { activate: false })!;
+        state().update({
+          sessions: state().sessions.map((item) =>
+            item.id === session.id
+              ? {
+                  ...item,
+                  name: detail.title,
+                  renamed: true,
+                  messages: [
+                    {
+                      id: `old-user-${index}`,
+                      role: "user",
+                      name: "你",
+                      time: Date.now() - 2000,
+                      blocks: [{ id: `old-user-text-${index}`, type: "text", text: detail.text }],
+                    },
+                    {
+                      id: `old-answer-${index}`,
+                      role: "assistant",
+                      name: "Codex",
+                      status: "completed",
+                      time: Date.now() - 1000,
+                      blocks: [
+                        { id: `old-answer-text-${index}`, type: "text", text: detail.response },
+                      ],
+                    },
+                  ],
+                }
+              : item,
+          ),
+        });
+        return session.id;
+      });
+      const result = await ask(
+        "自然语言续接旧会话",
+        "请继续隔离验收项目里之前的 Web 登录回跳修复那件事，把最后的验收值补到原来的工作里。验收值在 seed.txt 里，读出来后告诉我。移动端登录那件已处理过了。",
+      );
+      await until(
+        () =>
+          state()
+            .sessions.find((session) => session.id === ids[0])
+            ?.messages.some(
+              (message) =>
+                message.id !== "old-answer-0" &&
+                message.role === "assistant" &&
+                message.status === "completed" &&
+                message.blocks.some((block) => block.type === "text" && block.text?.includes("42")),
+            ),
+        "原执行会话未读取验收值",
+        120000,
+      );
+      check(
+        state().sessions.find((session) => session.id === ids[1])?.messages.length === 2,
+        "误触发了移动端登录会话",
+      );
+      check((await taskPage()).total === 0, "继续旧工作时创建了任务卡");
+      await report({
+        passed: true,
+        realModel: true,
+        agent: "codex",
+        reuse: {
+          parentId: result.id,
+          targetId: ids[0],
+          elapsedMs: Date.now() - result.started,
+          reply: reply(result.id),
+        },
+      });
+      return;
+    }
     if (__QA_IMPLEMENTATION_ONLY__) {
       const result = await ask(
         "自然语言项目修复自动派发",

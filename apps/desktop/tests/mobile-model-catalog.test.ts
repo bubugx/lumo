@@ -6,7 +6,11 @@ import {
   type ModelScope,
 } from "../../mobile/model-catalog";
 import type { RemoteModelOptions } from "@lumo/protocol/remote-types";
-import { agentReasoningEfforts, modelReasoningEfforts } from "@lumo/protocol/reasoning-effort";
+import {
+  agentReasoningEfforts,
+  modelReasoningEfforts,
+  visibleModelReasoningEfforts,
+} from "@lumo/protocol/reasoning-effort";
 
 const scope: ModelScope = { deviceId: "device", agentId: "codex", workspaceId: "project" };
 const catalog: RemoteModelOptions = {
@@ -231,4 +235,18 @@ test("reasoning capabilities respect advertised model choices and the selected A
   expect(modelReasoningEfforts("codex")).toEqual(agentReasoningEfforts("codex"));
   for (const protocol of ["claude", "acp", "zcode", undefined])
     expect(modelReasoningEfforts(protocol, catalog.native[0])).toEqual([]);
+});
+
+test("Sol displays five choices and retains max in the model capability catalog", () => {
+  const supportedReasoningEfforts = ["low", "medium", "high", "xhigh", "max", "ultra"].map(
+    (reasoningEffort) => ({ reasoningEffort }),
+  );
+  const efforts = modelReasoningEfforts("codex", { supportedReasoningEfforts });
+  expect(
+    visibleModelReasoningEfforts("gpt-6.2-sol", efforts).map((item) => item.reasoningEffort),
+  ).toEqual(["low", "medium", "high", "xhigh", "ultra"]);
+  expect(efforts).toContainEqual({ reasoningEffort: "max" });
+  expect(visibleModelReasoningEfforts("another-model", efforts)).toBe(efforts);
+  const withoutUltra = efforts.filter((item) => item.reasoningEffort !== "ultra");
+  expect(visibleModelReasoningEfforts("gpt-6.2-sol", withoutUltra)).toBe(withoutUltra);
 });

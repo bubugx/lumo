@@ -2,6 +2,7 @@ const controlTags = ["lumo-team", "lumo-goal", "lumo-title", "lumo-task"];
 const openingTags = controlTags.map((name) => `<${name}>`);
 
 type FailureMessage = {
+  id?: string;
   role: string;
   name?: string;
   status?: string;
@@ -12,6 +13,10 @@ type FailureMessage = {
   fileChanges?: readonly unknown[];
   artifacts?: readonly unknown[];
 };
+
+export function isLumoReceiptMessage(message: { id?: string; role?: string }) {
+  return message.role === "user" && message.id?.startsWith("lumo-result-") === true;
+}
 
 /** The executor has exited while accepted output and its terminal record drain. */
 export function stoppedPendingRecord(message?: {
@@ -48,6 +53,10 @@ export function visibleConversationMessages<T extends FailureMessage>(messages: 
   const diagnostic = (text: string) => text.trim().replace(/^(?:Error:\s*)+/, "");
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
+    if (isLumoReceiptMessage(message)) {
+      visible ??= messages.slice(0, index);
+      continue;
+    }
     if (message.role === "user") failures.clear();
     // Normal streaming output can be large. Only inspect text on rows that
     // could participate in the legacy failure pair.

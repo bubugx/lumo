@@ -24,7 +24,7 @@ export const reasoningEffortLabel = (effort: string) =>
     high: "高",
     xhigh: "极高",
     max: "最高",
-    ultra: "超高",
+    ultra: "Ultra",
   })[effort] || effort;
 export function selectedReasoningModel(catalog: RemoteModelOptions | undefined, value: string) {
   const model = value.startsWith("custom:")

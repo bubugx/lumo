@@ -123,6 +123,13 @@ pub(super) fn project_on(db: &Connection, item: &mut Item) -> Result<(), String>
                         queue.1
                     },
                 )),
+                // A newer queued follow-up must not hide the question or
+                // permission blocking the turn ahead of it.
+                (Some(run), Some(queue))
+                    if queue.1 == "queued" && matches!(run.1.as_str(), "accepted" | "running") =>
+                {
+                    Some((run.0, map_status(&run.1)))
+                }
                 (Some(run), Some(queue)) => {
                     let queue_time:Option<i64>=db.query_row("SELECT created_at FROM host_queue WHERE session_id=?1 AND message_id=(SELECT message_id FROM host_queue_jobs WHERE COALESCE(run_id,json_extract(document,'$.request.runId'))=?2 LIMIT 1)",params![session,queue.0],|r|r.get(0)).optional().map_err(error)?;
                     let run_time: i64 = db
@@ -226,6 +233,7 @@ pub(super) fn delete_on(db: &Connection, item: &Item) -> Result<(), String> {
         return Err("执行尚未停止，任务记录已保留".into());
     }
     db.execute("INSERT OR IGNORE INTO task_inbox_deleted SELECT source_id,idempotency_key,fingerprint,?2 FROM task_inbox WHERE id=?1",params![item.id,host_store::now() as i64]).map_err(error)?;
+    super::concierge::runtime::record_deleted_task(db, item)?;
     db.execute("DELETE FROM task_inbox WHERE id=?1", [&item.id])
         .map_err(error)?;
     db.execute("DELETE FROM task_automation_notices WHERE task_id=?1", [&item.id]).map_err(error)?;

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("../src/lib/bridge", () => ({ desktop: true, call: vi.fn() }));
 vi.mock("../src/lib/store", () => ({ useHub: vi.fn() }));
 import { sameArtifactPath, sessionArtifactTurns } from "../src/lib/session-artifacts";
+import { initialFileView } from "../src/lib/file-preview";
 import type { Message, Session } from "../src/lib/types";
 const row = (id: string, role: Message["role"], text: string, runId?: string): Message => ({
   id,
@@ -64,6 +65,14 @@ describe("conversation delivery ownership", () => {
     );
     expect(sameArtifactPath("out/report.md", "/project/archive/report.md", "/project")).toBe(false);
   });
+});
+
+it("opens linked source in the code viewer and preserves document previews and source diffs", () => {
+  expect(initialFileView("src/LumoTasks.less", false, "preview")).toBe("code");
+  expect(initialFileView("src/LumoTasks.less", true)).toBe("diff");
+  expect(initialFileView("guide.md", false, "preview")).toBe("preview");
+  expect(initialFileView("guide.md")).toBe("code");
+  expect(initialFileView("image.png", false, "preview")).toBe("preview");
 });
 
 import { useToolDock } from "../src/lib/tool-dock";

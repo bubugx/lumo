@@ -1,4 +1,5 @@
 import type { PermissionMode } from "./native-wire";
+import type { TaskInboxStage } from "./task-inbox";
 
 export interface LumoSettings {
   agentId?: string;
@@ -20,6 +21,12 @@ export type LumoWork = {
   sessionId?: string;
   sourceRunId?: string;
   status: string;
+  stage?: TaskInboxStage;
+  waiting?: string;
+  notice?: string;
+  teamId?: string;
+  revision?: number;
+  archived?: boolean;
   agentId: string;
   roleId?: string;
   reason?: string;
@@ -46,13 +53,31 @@ export type LumoMotionState =
   | "error"
   | "cancelled";
 type LumoParent = { status: string; queueCount?: number; queuePaused?: boolean } | undefined;
-export function lumoMotionState(
-  parent: LumoParent,
-  work: Pick<LumoWork, "status">[],
-): LumoMotionState {
+type LumoWorkState = Pick<LumoWork, "status"> &
+  Partial<Pick<LumoWork, "kind" | "stage" | "waiting" | "archived">>;
+
+export function lumoWorkState({ status, kind, stage, waiting, archived }: LumoWorkState) {
+  if (status === "deleted") return status;
+  if (archived) return "archived";
+  if (kind === "task") {
+    if (stage === "done") return "completed";
+    if (stage === "review" || stage === "clarify") return stage;
+    if (["completed", "succeeded"].includes(status))
+      return stage === "running" ? "running" : "review";
+  }
+  if (status === "approval" && (waiting === "question" || waiting === "permission")) return waiting;
+  if (status === "removed") return "cancelled";
+  return status;
+}
+
+export function lumoWorkNeedsAttention(state: string) {
+  return ["approval", "question", "permission", "clarify", "review", "waiting"].includes(state);
+}
+
+export function lumoMotionState(parent: LumoParent, work: LumoWorkState[]): LumoMotionState {
   const active = lumoActivity(parent, work);
   if (active?.state === "running")
-    return work.some((item) => ["thinking", "running", "accepted"].includes(item.status))
+    return work.some((item) => ["thinking", "running", "accepted"].includes(lumoWorkState(item)))
       ? "running"
       : "thinking";
   if (active) return active.state as LumoMotionState;
@@ -76,7 +101,7 @@ const working = (state: string) =>
 const outcome = (state: string) =>
   ["error", "failed", "interrupted"].includes(state)
     ? "error"
-    : state === "cancelled"
+    : state === "cancelled" || state === "deleted"
       ? "cancelled"
       : undefined;
 export type LumoMotionFrame = {
@@ -93,7 +118,7 @@ export function advanceLumoMotion(
   previous: LumoMotionFrame | undefined,
   scope: string,
   parent: LumoParent,
-  work: Pick<LumoWork, "id" | "status">[],
+  work: (LumoWorkState & Pick<LumoWork, "id">)[],
   now: number,
 ): LumoMotionFrame {
   const base = lumoMotionState(parent, work);
@@ -127,14 +152,11 @@ export function advanceLumoMotion(
   return next;
 }
 
-export function lumoActivity(
-  parent: { status: string; queueCount?: number; queuePaused?: boolean } | undefined,
-  work: Pick<LumoWork, "status">[],
-) {
+export function lumoActivity(parent: LumoParent, work: LumoWorkState[]) {
   if (!parent) return;
-  const statuses = [parent.status, ...work.map((item) => item.status)];
-  if (statuses.includes("approval"))
-    return { state: "approval", label: "待你处理", description: "Lumo 管家等待你处理授权" };
+  const statuses = [parent.status, ...work.map(lumoWorkState)];
+  if (statuses.some(lumoWorkNeedsAttention))
+    return { state: "approval", label: "待你处理", description: "Lumo 管家有工作等待你处理" };
   if (statuses.some((status) => ["thinking", "running", "accepted"].includes(status)))
     return { state: "running", label: "执行中", description: "Lumo 管家正在执行" };
   if (statuses.includes("stopping"))
@@ -151,9 +173,15 @@ export function lumoActivity(
 export function lumoWorkStatus(status: string) {
   if (["thinking", "running", "accepted"].includes(status)) return "执行中";
   if (["completed", "succeeded"].includes(status)) return "已完成";
+  if (status === "review") return "待审核";
+  if (status === "clarify") return "待澄清";
+  if (status === "question") return "等待回答";
+  if (status === "permission") return "等待授权";
+  if (status === "archived") return "已归档";
+  if (status === "deleted") return "已删除";
   if (["error", "failed", "interrupted"].includes(status)) return "执行失败";
   if (status === "cancelled") return "已停止";
-  if (status === "approval") return "待你处理";
+  if (status === "approval" || status === "waiting") return "待你处理";
   if (status === "stopping") return "停止中";
   if (status === "paused") return "已暂停";
   if (status === "idle") return "未开始";

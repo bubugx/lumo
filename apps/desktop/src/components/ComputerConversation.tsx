@@ -52,8 +52,7 @@ import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { Modal } from "./Modal";
 import { QueueTray } from "./TaskTray";
 import { LumoWorkList } from "./LumoTasks";
-import { useToolDock } from "../lib/tool-dock";
-import { restoreToolTab } from "../lib/tool-resources";
+import { openLumoWork } from "../lib/lumo-work";
 import "./computer-workspace.less";
 
 export { useComputerConnection } from "../lib/computer-workspace";
@@ -163,11 +162,13 @@ export function ComputerConversation({
       (item) => item.lumoDelegation?.parentSessionId === target.sessionId,
     );
   const lumoSupported = sourceSnapshot?.capabilities?.includes("lumo");
-  const [lumoWork, setLumoWork] = useState<LumoWork[]>([]);
-  const [lumoWorkError, setLumoWorkError] = useState("");
+  const workScope = computerObjectId(deviceId, target.sessionId);
+  const [workReceipt, setWorkReceipt] = useState<{ scope: string; items: LumoWork[] }>();
+  const [workError, setWorkError] = useState<{ scope: string; message: string }>();
+  const lumoWork = workReceipt?.scope === workScope ? workReceipt.items : [];
+  const lumoWorkError = workError?.scope === workScope ? workError.message : "";
   useEffect(() => {
-    if (!knownComputer) setLumoWork([]);
-    if (!online || !hasLumoWork || !lumoSupported || !target.sessionId) return;
+    if (!knownComputer || !online || !hasLumoWork || !lumoSupported || !target.sessionId) return;
     let disposed = false;
     let refreshing = false;
     const refresh = async () => {
@@ -178,11 +179,11 @@ export function ComputerConversation({
           parentId: target.sessionId,
         });
         if (!disposed) {
-          setLumoWork(page.items);
-          setLumoWorkError("");
+          setWorkReceipt({ scope: workScope, items: page.items });
+          setWorkError(undefined);
         }
       } catch (error) {
-        if (!disposed) setLumoWorkError(errorText(error));
+        if (!disposed) setWorkError({ scope: workScope, message: errorText(error) });
       } finally {
         refreshing = false;
       }
@@ -193,44 +194,20 @@ export function ComputerConversation({
       disposed = true;
       clearInterval(timer);
     };
-  }, [deviceId, hasLumoWork, knownComputer, lumoSupported, online, target.sessionId]);
-  const openLumoWork = (item: LumoWork) => {
-    const sessionId = computerObjectId(deviceId, target.sessionId);
-    const dock = useToolDock.getState();
-    dock.activateContext(sessionId);
-    if (item.sessionId) {
-      const sideSessionId = computerObjectId(deviceId, item.sessionId);
-      restoreToolTab(
-        dock.open(
-          "side-chat",
-          { sessionId, sideSessionId, title: item.title },
-          dock.tabs.find(
-            (tab) => tab.sessionId === sessionId && tab.sideSessionId === sideSessionId,
-          )?.id,
-        ),
-      );
-    } else if (item.kind === "task") {
-      const taskId = computerObjectId(deviceId, item.id);
-      restoreToolTab(
-        dock.open(
-          "task",
-          { sessionId, taskId, title: item.title },
-          dock.tabs.find((tab) => tab.sessionId === sessionId && tab.taskId === taskId)?.id,
-        ),
-      );
-    }
-  };
-  const lumoList = (runId?: string) =>
+  }, [deviceId, hasLumoWork, knownComputer, lumoSupported, online, target.sessionId, workScope]);
+  const lumoList = (runId?: string, workIds?: string[]) =>
     knownComputer &&
     hasLumoWork &&
-    (!runId || lumoWork.some((item) => item.sourceRunId === runId)) && (
+    (!runId ||
+      lumoWork.some((item) => item.sourceRunId === runId || workIds?.includes(item.id))) && (
       <LumoWorkList
         variant={runId ? "message" : "compact"}
         runId={runId}
+        workIds={workIds}
         work={lumoWork}
         agentName={(id) => sourceSnapshot?.agents.find((item) => item.id === id)?.name}
         roleName={(id) => sourceSnapshot?.roles?.find((item) => item.id === id)?.name}
-        onOpen={openLumoWork}
+        onOpen={(item) => openLumoWork(workScope, item)}
       />
     );
   const picker = useRef(pickFiles);
@@ -329,6 +306,25 @@ export function ComputerConversation({
   ]);
   const busy = !!session?.busy || ["thinking", "approval"].includes(session?.status || "");
   const capable = !!sourceSnapshot?.capabilities?.includes("desktop_workspace_v1");
+  const hasInput = !!(draft.text.trim() || files.length);
+  const canSend =
+    online &&
+    capable &&
+    !pending &&
+    !sending &&
+    !importing &&
+    !draft.pending &&
+    hasInput &&
+    !!(target.sessionId || agentId);
+  const showStop = pending === "stop" || (busy && !sending && !canSend);
+  const stopLabel = draft.stop ? "停止待确认" : "停止执行";
+  const sendTitle = sending
+    ? "正在发送…"
+    : importing
+      ? "正在读取附件…"
+      : busy
+        ? "追加到执行电脑的队列"
+        : "发送任务";
   const queueActions = sourceSnapshot?.capabilities?.includes("desktop_queue_tray_v1");
   const queued = session?.queuedMessages || [];
   const perform = async (label: string, action: () => Promise<void>) => {
@@ -347,14 +343,7 @@ export function ComputerConversation({
   };
   const send = () =>
     void perform("send", async () => {
-      if (
-        !online ||
-        !capable ||
-        importing ||
-        draft.upload?.active ||
-        draft.pending ||
-        (!draft.text.trim() && !files.length)
-      )
+      if (!online || !capable || importing || draft.upload?.active || draft.pending || !hasInput)
         return;
       let sessionId = target.sessionId;
       if (!sessionId) {
@@ -727,7 +716,7 @@ export function ComputerConversation({
                           sessionId={source?.session.id}
                           delegatedWork={
                             message.role === "assistant" && message.runId
-                              ? lumoList(message.runId)
+                              ? lumoList(message.runId, message.lumoWorkIds)
                               : undefined
                           }
                         />
@@ -972,42 +961,14 @@ export function ComputerConversation({
                         )
                       }
                     >
-                      {busy && (
-                        <ComposerSendButton
-                          busy
-                          title={draft.stop ? "停止待确认" : "停止执行"}
-                          aria-label={draft.stop ? "停止待确认" : "停止执行"}
-                          disabled={!online || !!pending || !!draft.stop}
-                          loading={pending === "stop"}
-                          onClick={stop}
-                        />
-                      )}
-                      {(!busy || draft.text.trim() || files.length > 0) && (
-                        <ComposerSendButton
-                          disabled={
-                            !online ||
-                            !capable ||
-                            !!pending ||
-                            sending ||
-                            importing ||
-                            !!draft.pending ||
-                            (!draft.text.trim() && !files.length) ||
-                            (!target.sessionId && !agentId)
-                          }
-                          loading={sending}
-                          title={
-                            sending
-                              ? "正在发送…"
-                              : importing
-                                ? "正在读取附件…"
-                                : busy
-                                  ? "追加到执行电脑的队列"
-                                  : "发送任务"
-                          }
-                          aria-label={busy ? "追加到队列" : "发送任务"}
-                          onClick={send}
-                        />
-                      )}
+                      <ComposerSendButton
+                        busy={showStop}
+                        title={showStop ? stopLabel : sendTitle}
+                        aria-label={showStop ? stopLabel : busy ? "追加到队列" : "发送任务"}
+                        disabled={showStop ? !online || !!pending || !!draft.stop : !canSend}
+                        loading={showStop ? pending === "stop" : sending}
+                        onClick={showStop ? stop : send}
+                      />
                     </ComposerToolbarLayout>
                   </ComposerSurface>
                 </div>

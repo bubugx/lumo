@@ -1,14 +1,19 @@
 import { create } from "zustand";
 import type { Workspace } from "./types";
 
-type Request = { id?: string; kind?: "file" | "directory"; resolve: (project?: Workspace) => void };
+type EditorOptions = { suggestedName?: string; requireDirectory?: boolean };
+type Request = EditorOptions & {
+  id?: string;
+  kind?: "file" | "directory";
+  resolve: (project?: Workspace) => void;
+};
 export const useProjectEditor = create<{ request?: Request }>(() => ({}));
 
-export function openProjectEditor(id?: string, kind?: Request["kind"]) {
+export function openProjectEditor(id?: string, kind?: Request["kind"], options?: EditorOptions) {
   const current = useProjectEditor.getState().request;
   if (current) return Promise.resolve(undefined);
   return new Promise<Workspace | undefined>((resolve) => {
-    useProjectEditor.setState({ request: { id, kind, resolve } });
+    useProjectEditor.setState({ request: { ...options, id, kind, resolve } });
   });
 }
 

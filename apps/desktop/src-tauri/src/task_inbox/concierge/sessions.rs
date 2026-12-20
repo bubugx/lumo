@@ -27,7 +27,7 @@ pub(super) fn run_owner(
     .optional()
     .map_err(error)
 }
-pub(super) fn result(store: &HostStore, parent: &str, id: &str) -> Result<Value, String> {
+pub(super) fn result(store: &HostStore, parent: &str, id: &str, detail: bool) -> Result<Value, String> {
     let db = store.connection()?;
     let (raw, run): (String, String) = db
         .query_row(
@@ -39,46 +39,39 @@ pub(super) fn result(store: &HostStore, parent: &str, id: &str) -> Result<Value,
         .map_err(error)?
         .ok_or("子会话不属于当前管家")?;
     let mut result: Value = serde_json::from_str(&raw).map_err(error)?;
-    let outcome = store.execution_result(&run)?;
-    result["status"] = json!(outcome
-        .as_ref()
-        .map(|r| r.status.as_str())
-        .unwrap_or("queued"));
-    let queued: Option<(String,i64)> = db.query_row("SELECT q.status,q.revision FROM host_queue q JOIN host_queue_jobs j USING(message_id) WHERE q.session_id=?1 AND json_extract(j.document,'$.request.runId')=?2",params![id,run],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(error)?;
-    if let Some((status, revision)) = &queued {
-        result["revision"] = json!(revision + 1);
-        if outcome.is_none() {
-            result["status"] = json!(match status.as_str() {
-                "removed" => "cancelled",
-                "completed" => "succeeded",
-                "error" => "failed",
-                status => status,
-            });
-        }
+    if result["teamId"].is_string() {
+        return super::team::result(&db, result, &run, detail);
     }
-    if outcome.is_none() && queued.is_none() {
-        let status: Option<String> = db
-            .query_row(
-                "SELECT status FROM host_commands WHERE command_id=?1",
-                [&run],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(error)?;
-        if let Some(status) = status {
-            result["status"] = json!(status);
-        }
+    let status: Option<String> = db
+        .query_row("SELECT status FROM host_commands WHERE command_id=?1", [&run], |r| r.get(0))
+        .optional().map_err(error)?;
+    let queued: Option<(String,i64)> = db.query_row("SELECT q.status,q.revision FROM host_queue q JOIN host_queue_jobs j USING(message_id) WHERE q.session_id=?1 AND COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=?2",params![id,run],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(error)?;
+    if let Some((_, revision)) = &queued {
+        result["revision"] = json!(revision + result["revision"].as_i64().unwrap_or(1));
     }
-    if result["status"] == "running" {
-        let waiting:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM host_events a WHERE a.command_id=?1 AND a.kind='agent.approval' AND NOT EXISTS(SELECT 1 FROM host_events r WHERE r.command_id=a.command_id AND r.kind='agent.approval_resolved' AND json_extract(r.data,'$.id')=json_extract(a.data,'$.id') AND r.sequence>a.sequence))",[&run],|r|r.get(0)).map_err(error)?;
-        if waiting {
-            result["status"] = json!("approval");
-        }
+    result["status"] = json!(match status.as_deref().or(queued.as_ref().map(|q| q.0.as_str())) {
+        Some("removed") => "cancelled",
+        Some("completed") => "succeeded",
+        Some("error") => "failed",
+        Some(status) => status,
+        None => "queued",
+    });
+    let waiting = if result["status"] == "running" {
+        db.query_row("SELECT json_extract(a.data,'$.question') IS TRUE FROM host_events a
+            WHERE a.command_id=?1 AND a.kind='agent.approval' AND NOT EXISTS(
+                SELECT 1 FROM host_events r WHERE r.command_id=a.command_id AND r.kind='agent.approval_resolved'
+                AND json_extract(r.data,'$.id')=json_extract(a.data,'$.id') AND r.sequence>a.sequence)
+            ORDER BY a.sequence DESC LIMIT 1", [&run], |r| r.get::<_, bool>(0)).optional().map_err(error)?
+    } else { None };
+    if waiting.is_some() {
+        result["status"] = json!("approval");
     }
-    result["result"] =
-        json!(outcome
-            .as_ref()
+    if detail {
+        result["result"] = json!(HostStore::execution_result_in(&db, &run)?
             .map(|r| r.text.chars().take(6000).collect::<String>()));
+    } else {
+        result.as_object_mut().ok_or("子会话回执无效")?.remove("instruction");
+    }
     if result["stopRequested"] == true
         && ["queued", "running", "accepted", "approval"]
             .contains(&result["status"].as_str().unwrap_or(""))
@@ -87,10 +80,9 @@ pub(super) fn result(store: &HostStore, parent: &str, id: &str) -> Result<Value,
     }
     result["waiting"] = if result["status"] == "queued" {
         json!("已进入执行队列，宿主会在子会话完成后自动续接")
-    } else if result["status"] == "approval" {
-        json!("等待用户批准或补充信息")
     } else {
-        Value::Null
+        json!(waiting.filter(|_| result["status"] == "approval")
+            .map(|question| if question { "question" } else { "permission" }))
     };
     Ok(result)
 }
@@ -105,7 +97,46 @@ pub(super) fn list(store: &HostStore, parent: &str) -> Result<Vec<Value>, String
         .map_err(error)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(error)?;
-    ids.iter().map(|id| result(store, parent, id)).collect()
+    ids.iter().map(|id| result(store, parent, id, false)).collect()
+}
+
+pub(super) fn track_followup(
+    db: &rusqlite::Connection,
+    session: &Value,
+    parent: &str,
+    source_run: &str,
+    goal: &str,
+    run: &str,
+    instruction: &str,
+) -> Result<(), String> {
+    let id = session["id"].as_str().ok_or("会话标识不可用")?;
+    let existing: Option<(String, i64)> = db.query_row(
+        "SELECT document, COALESCE((SELECT q.revision FROM host_queue q JOIN host_queue_jobs j USING(message_id)
+         WHERE q.session_id=?1 AND COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=lumo_sessions.run_id),0)
+         FROM lumo_sessions WHERE id=?1 AND parent_id=?2",
+        params![id, parent],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(error)?;
+    let mut document = if let Some((raw, revision)) = existing {
+        let mut document: Value = serde_json::from_str(&raw).map_err(error)?;
+        document["revision"] = json!(document["revision"].as_i64().unwrap_or(1) + revision + 1);
+        document
+    } else {
+        json!({"id":id,"kind":"session","revision":1,"title":session["name"],
+            "sessionId":id,"agentId":session["agentId"],"workspaceId":session["workspaceId"],
+            "workspaceIds":session["workspaceIds"],"sourceRunId":source_run})
+    };
+    document["runId"] = json!(run);
+    document["status"] = json!("queued");
+    document["stopRequested"] = json!(false);
+    document["instruction"] = json!(instruction);
+    db.execute(
+        "INSERT INTO lumo_sessions VALUES(?1,?2,?3,?4,?5)
+         ON CONFLICT(id) DO UPDATE SET goal_id=excluded.goal_id,run_id=excluded.run_id,document=excluded.document
+         WHERE lumo_sessions.parent_id=excluded.parent_id",
+        params![id,goal,parent,run,document.to_string()],
+    ).map_err(error)?;
+    Ok(())
 }
 pub(super) fn create(
     store: &HostStore,
@@ -126,7 +157,7 @@ pub(super) fn create(
     let tx = write_transaction(&db)?;
     let registration = runtime::register(&tx, parent, run, args, draft)?;
     if let Some(id) = registration.previous {
-        let result = result(store, parent, &id)?;
+        let result = result(store, parent, &id, true)?;
         tx.commit().map_err(error)?;
         return Ok((result, vec![]));
     }
@@ -261,25 +292,35 @@ pub(super) fn stopped(db: &rusqlite::Connection, run: &str) -> Result<bool, Stri
 pub(super) fn cancel_queued(
     store: &HostStore,
     id: &str,
+    run: &str,
     command: &str,
 ) -> Result<Vec<host_store::StoredEvent>, String> {
     let db = store.connection()?;
     let tx = write_transaction(&db)?;
-    tx.execute("UPDATE lumo_sessions SET document=json_set(document,'$.stopRequested',json('true')) WHERE id=?1",[id]).map_err(error)?;
-    let message = format!("{id}-user");
-    let entry = crate::host_queue::entry_query(&tx, &message)?;
-    let events = if let Some(entry) = entry.filter(|e| e.status == "queued") {
+    let updated = tx.execute(
+        "UPDATE lumo_sessions SET document=json_set(document,'$.stopRequested',json('true')) WHERE id=?1 AND run_id=?2",
+        params![id, run],
+    ).map_err(error)?;
+    if updated == 0 {
+        return Err("子会话已进入新一轮执行，请核对后再停止".into());
+    }
+    let entry: Option<(String, i64)> = tx.query_row(
+        "SELECT q.message_id,q.revision FROM host_queue q JOIN host_queue_jobs j USING(message_id)
+         WHERE q.session_id=?1 AND q.status='queued' AND COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=?2",
+        params![id, run], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(error)?;
+    let events = if let Some((message_id, revision)) = entry {
         let command = format!(
             "lumo-stop-{}",
-            host_store::fingerprint(&json!([command, id]))
+            host_store::fingerprint(&json!([command, id, run]))
         );
         crate::host_queue::mutate_on(
             &tx,
             &command,
             id,
             crate::host_queue::Mutation::Remove {
-                message_id: message,
-                revision: entry.revision,
+                message_id,
+                revision: u64::try_from(revision).map_err(error)?,
             },
         )?
         .1
@@ -301,7 +342,7 @@ pub(super) async fn stop(app: &AppHandle, run: &str, args: &Value) -> Result<Val
     let store = app.state::<crate::Hub>().host.clone();
     let parent = process.request.session_id.clone();
     let id = args["id"].as_str().unwrap();
-    let current = result(&store, &parent, id)?;
+    let current = result(&store, &parent, id, true)?;
     if args["revision"] != current["revision"] {
         return Err("子会话状态版本不匹配".into());
     }
@@ -313,20 +354,21 @@ pub(super) async fn stop(app: &AppHandle, run: &str, args: &Value) -> Result<Val
     process
         .authorize_host_operation("停止子会话", args.clone())
         .await?;
+    if let Some(team_id) = current["teamId"].as_str() {
+        return super::team::stop(app, &parent, id, team_id, args).await;
+    }
     let stop_store = store.clone();
     let stop_id = id.to_owned();
+    let stop_run = current["runId"].as_str().ok_or("子会话缺少执行标识")?.to_owned();
+    let queued_run = stop_run.clone();
     let command = args["commandId"].as_str().unwrap().to_owned();
     let events = tauri::async_runtime::spawn_blocking(move || {
-        cancel_queued(&stop_store, &stop_id, &command)
+        cancel_queued(&stop_store, &stop_id, &queued_run, &command)
     })
     .await
     .map_err(error)??;
     crate::host_execution::publish(app, events);
     // Stop only the delegated run. A later user turn in this conversation is independent.
-    let _ = crate::stop_agent(
-        app.state::<crate::Hub>(),
-        current["runId"].as_str().unwrap().to_owned(),
-    )
-    .await;
-    result(&store, &parent, id)
+    let _ = crate::stop_agent(app.state::<crate::Hub>(), stop_run).await;
+    result(&store, &parent, id, true)
 }

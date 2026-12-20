@@ -1,5 +1,5 @@
 import { PagedFilePreview } from "./PagedFilePreview";
-import { Button, MessageFeedback } from "@lumo/ui";
+import { Button, ErrorState, MessageFeedback } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import { Copy, FileText } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -11,6 +11,7 @@ import { sessionBusy } from "../lib/sessions";
 import { scheduledRunResult, scheduledRunState, scheduledRunMessages } from "../lib/schedules";
 import { artifactPath, artifactUrlTransform, previewKind } from "../lib/file-preview";
 import { ArtifactPreview } from "./ArtifactPreview";
+import { WorkspaceCode } from "./WorkspaceCode";
 import { ApprovalCard } from "./ApprovalCard";
 import { ExecutionTrace } from "./ExecutionTrace";
 import { RevealFileButton } from "./RevealFileButton";
@@ -50,6 +51,7 @@ function LocalScheduleRunDetails({
   const cwd =
     session?.directory || s.workspaces.find((w) => w.id === session?.workspaceId)?.path || "";
   const [preview, setPreview] = useState(initialPath);
+  const kind = previewKind(preview);
   const previewSection = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!preview) return;
@@ -59,6 +61,7 @@ function LocalScheduleRunDetails({
   const [content, setContent] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [previewError, setPreviewError] = useState("");
   const [stopping, setStopping] = useState(false);
   const [discovered, setDiscovered] = useState<string[]>([]);
   const paths = JSON.stringify(delivery?.files.map((f) => f.path) || []);
@@ -86,15 +89,15 @@ function LocalScheduleRunDetails({
     let active = true;
     setPaged(false);
     setContent("");
-    setError("");
-    if (!preview || !["markdown", "code", "html"].includes(previewKind(preview))) {
+    setPreviewError("");
+    if (!preview || !["markdown", "code", "html"].includes(kind)) {
       setLoading(false);
       return;
     }
     setLoading(true);
     const read = async () => {
       const size = await call<number>("read_preview_size", { cwd, path: preview }).catch(() => 0);
-      if (size > (previewKind(preview) === "html" ? 3.5 : 4) * 1024 * 1024) {
+      if (size > (kind === "html" ? 3.5 : 4) * 1024 * 1024) {
         if (active) setPaged(true);
         return "";
       }
@@ -105,7 +108,7 @@ function LocalScheduleRunDetails({
         if (active) setContent(text);
       })
       .catch((e) => {
-        if (active) setError(errorText(e));
+        if (active) setPreviewError(errorText(e));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -113,7 +116,7 @@ function LocalScheduleRunDetails({
     return () => {
       active = false;
     };
-  }, [cwd, preview]);
+  }, [cwd, preview, kind]);
   const files = [...new Set([...(delivery?.files.map((f) => f.path) || []), ...discovered])];
   const trace = messages
     .filter((m) => m.role === "assistant")
@@ -296,8 +299,16 @@ function LocalScheduleRunDetails({
             </div>
             {loading ? (
               <p role="status">正在读取文件…</p>
+            ) : previewError ? (
+              <ErrorState error={previewError} title="无法打开文件" />
             ) : paged ? (
               <PagedFilePreview key={preview} cwd={cwd} path={preview} />
+            ) : kind === "code" ? (
+              <WorkspaceCode
+                path={preview}
+                value={content}
+                dark={document.documentElement.dataset.theme === "dark"}
+              />
             ) : (
               <ArtifactPreview cwd={cwd} path={preview} content={content} />
             )}

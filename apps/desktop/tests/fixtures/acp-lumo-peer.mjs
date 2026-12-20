@@ -1,13 +1,29 @@
 // Deterministic ACP peer exercises the native Lumo orchestration loop.
 // Assertions cover host behavior, not model planning quality.
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const sessions = new Map();
+const clientRequests = new Map();
 let sequence = 0;
+function requestClient(method, params) {
+  return new Promise((resolve, reject) => {
+    const id = `qa-client-${++sequence}`;
+    const timer = setTimeout(() => {
+      clientRequests.delete(id);
+      reject(Error(`Client request timed out: ${method}`));
+    }, 45000);
+    clientRequests.set(id, (message) => {
+      clearTimeout(timer);
+      if (message.error) reject(Error(JSON.stringify(message.error)));
+      else resolve(message.result);
+    });
+    send({ jsonrpc: "2.0", id, method, params });
+  });
+}
 function connect(server) {
   const child = spawn(server.command, server.args, {
     stdio: ["pipe", "pipe", "inherit"],
@@ -89,7 +105,262 @@ async function run(params) {
         .split(/(?:^|\n)(?:你|Lumo): /)
         .at(-1) || prompt;
     let output;
-    if (prompt.includes("LARGE_CATALOG_LUMO")) {
+    if (prompt.includes("QA_CONTINUATION_TEAM_BUILD")) {
+      await writeFile(
+        join(session.cwd, "team-implementation.txt"),
+        "implemented by the first role",
+      );
+      output = "团队实施完成。";
+    } else if (prompt.includes("QA_CONTINUATION_TEAM_REVIEW")) {
+      const content = await readFile(join(session.cwd, "team-implementation.txt"), "utf8");
+      assert.equal(content, "implemented by the first role");
+      await writeFile(join(session.cwd, "team-review.txt"), "reviewed after implementation");
+      output = "团队复核完成。";
+    } else if (current.startsWith("QA_CONTINUATION_REUSE_WORKER")) {
+      await writeFile(join(session.cwd, "reused-session.txt"), "continued in original session");
+      output = "原会话续接完成。";
+    } else if (current.startsWith("QA_CONTINUATION_REMOVABLE")) {
+      await new Promise((resolve) => setTimeout(resolve, 14000));
+      await writeFile(join(session.cwd, "deleted-task-late-write.txt"), "should have been stopped");
+      output = "删除验收的慢任务执行完毕。";
+    } else if (current.includes("[Lumo 子任务回执") && prompt.includes("LUMO_QA_CONTINUATION_")) {
+      const work = await read("lumo_task");
+      assert.ok(
+        work.items.every((item) => ["succeeded", "deleted", "failed"].includes(item.status)),
+        JSON.stringify(work),
+      );
+      if (prompt.includes("LUMO_QA_CONTINUATION_DELETE")) {
+        const deleted = work.items.find((item) => item.status === "deleted");
+        assert.ok(deleted.notice.includes("永久删除"));
+        assert.equal((await read("lumo_task", { id: deleted.id, waitMs: 3000 })).status, "deleted");
+        const dependent = work.items.find((item) => item.title === "删除验收的下游");
+        assert.match(dependent.error, /前置任务已永久删除/);
+        assert.equal(dependent.runId, null);
+        const replay = await raw("tools_call", {
+          module: "concierge",
+          tool: "lumo_dispatch",
+          arguments: {
+            requestId: "deletion-first",
+            title: "删除验收的上游",
+            instruction: "QA_CONTINUATION_REMOVABLE",
+            workspaceIds: ["qa-project"],
+          },
+        });
+        assert.match(replay.content[0].text, /永久删除/);
+        output = "DELETED_NOTICE：你已永久删除原任务，下游工作没有启动。";
+      } else if (prompt.includes("LUMO_QA_CONTINUATION_TEAM")) {
+        const team = work.items.find((item) => item.teamId);
+        const result = await read("lumo_task", { id: team.id });
+        assert.deepEqual(
+          result.tasks.map((step) => step.status),
+          ["completed", "completed"],
+        );
+        output = "TEAM_RESULT：团队实施和复核已完成。";
+      } else {
+        output = "CONTINUATION_RESULT：已经核对工作完成。";
+      }
+      const state = await read("lumo_state");
+      await call("lumo_goal", { action: "complete", revision: state.revision });
+    } else if (current.startsWith("LUMO_QA_CONTINUATION_LOOKUP")) {
+      await tool("tools_load", { module: "concierge", tools: ["lumo_find_work", "lumo_continue"] });
+      const found = await read("lumo_find_work", { workspaceId: "qa-project", query: "验收候选" });
+      assert.deepEqual(
+        found.sessions.items.map((entry) => entry.title).sort(),
+        ["验收候选 · 导出工作", "验收候选 · 登录修复"].sort(),
+      );
+      assert.equal(found.tasks.items.length, 0);
+      const target = found.sessions.items.find((entry) => entry.title.endsWith("登录修复"));
+      assert.ok(target.continuable);
+      const continued = await call("lumo_continue", {
+        id: target.id,
+        kind: "session",
+        workspaceId: "qa-project",
+        commandId: "continue-found",
+        instruction: "QA_CONTINUATION_REUSE_WORKER",
+      });
+      assert.equal(continued.work.sessionId, target.id);
+      output = "REUSED_EXISTING：已沿用登录修复的原会话。";
+    } else if (current.startsWith("LUMO_QA_CONTINUATION_SETUP")) {
+      await tool("tools_load", {
+        module: "concierge",
+        tools: ["lumo_project_setup", "lumo_find_work"],
+      });
+      const editing = current.startsWith("LUMO_QA_CONTINUATION_SETUP_EDIT");
+      const cancelling = current.startsWith("LUMO_QA_CONTINUATION_SETUP_CANCEL");
+      const projects = await read("lumo_projects");
+      if (editing)
+        assert.equal(
+          projects.items.find((p) => p.id === "qa-no-directory").hasWorkingDirectory,
+          false,
+        );
+      const result = await raw("tools_call", {
+        module: "concierge",
+        tool: "lumo_project_setup",
+        arguments: editing
+          ? { workspaceId: "qa-no-directory" }
+          : { name: cancelling ? "取消的项目" : "对话创建的项目" },
+      });
+      if (cancelling) {
+        assert.equal(result.isError, true);
+        assert.equal((await read("lumo_task")).total, 0);
+        output = "SETUP_CANCELLED";
+      } else {
+        assert.ok(!result.isError, result.content[0].text);
+        const selected = JSON.parse(result.content[0].text);
+        if (editing) assert.equal(selected.workspaceId, "qa-no-directory");
+        assert.equal(selected.hasWorkingDirectory, true);
+        const existing = await read("lumo_find_work", { workspaceId: selected.workspaceId });
+        assert.equal(existing.tasks.items.length, 0);
+        const task = await call("lumo_dispatch", {
+          requestId: "after-project-setup",
+          workspaceIds: [selected.workspaceId],
+          title: editing ? "补齐项目后的工作" : "新项目的原请求",
+          instruction: "WORKER_LUMO_SUCCESS project setup",
+        });
+        assert.equal(task.workspaceIds[0], selected.workspaceId);
+        output = "SETUP_CONTINUED：已接续保存前的原请求。";
+      }
+    } else if (current.startsWith("LUMO_QA_CONTINUATION_TEAM")) {
+      await tool("tools_load", { module: "concierge", tools: ["lumo_team_dispatch"] });
+      const args = {
+        requestId: "team-plan",
+        workspaceId: "qa-project",
+        title: "协作实施与复核",
+        objective: "从实施到检查交付形成同一团队记录。",
+        coordinatorId: "qa-implementer",
+        tasks: [
+          {
+            id: "implementation",
+            roleId: "qa-implementer",
+            title: "完成实施",
+            instruction: "QA_CONTINUATION_TEAM_BUILD",
+            deliverable: "实施验证文件",
+          },
+          {
+            id: "review",
+            roleId: "qa-reviewer",
+            title: "独立复核",
+            instruction: "QA_CONTINUATION_TEAM_REVIEW",
+            deliverable: "复核记录",
+            dependsOn: ["implementation"],
+          },
+        ],
+      };
+      if (current.startsWith("LUMO_QA_CONTINUATION_TEAM_DENY")) {
+        const rejected = await raw("tools_call", {
+          module: "concierge",
+          tool: "lumo_team_dispatch",
+          arguments: args,
+        });
+        assert.equal(rejected.isError, true);
+        assert.equal((await read("lumo_task")).total, 0);
+        output = "TEAM_DENIED";
+      } else {
+        const accepted = await call("lumo_team_dispatch", args);
+        assert.ok(accepted.teamId);
+        const replay = await call("lumo_team_dispatch", args);
+        assert.equal(replay.id, accepted.id);
+        const conflict = await raw("tools_call", {
+          module: "concierge",
+          tool: "lumo_team_dispatch",
+          arguments: { ...args, title: "冲突方案" },
+        });
+        assert.equal(conflict.isError, true);
+        output = "TEAM_STARTED";
+      }
+    } else if (current.startsWith("LUMO_QA_CONTINUATION_DELETE")) {
+      const first = await call("lumo_dispatch", {
+        requestId: "deletion-first",
+        title: "删除验收的上游",
+        instruction: "QA_CONTINUATION_REMOVABLE",
+        workspaceIds: ["qa-project"],
+      });
+      await call("lumo_dispatch", {
+        requestId: "deletion-downstream",
+        title: "删除验收的下游",
+        instruction: "WORKER_LUMO_SUCCESS should stay blocked",
+        workspaceIds: ["qa-project"],
+        dependencies: [first.id],
+      });
+      output = "DELETION_WAITING";
+    } else if (current.startsWith("LUMO_QA_CONTINUATION_QUERY_DELETED")) {
+      await tool("tools_load", { module: "concierge", tools: ["lumo_continue"] });
+      const work = await read("lumo_task");
+      const deleted = work.items.find((item) => item.status === "deleted");
+      assert.ok(deleted && !deleted.sessionId && !deleted.instruction);
+      const response = await raw("tools_call", {
+        module: "concierge",
+        tool: "lumo_continue",
+        arguments: {
+          id: deleted.id,
+          kind: "task",
+          commandId: "should-not-resume-deleted",
+          instruction: "不应恢复",
+          workspaceId: "qa-project",
+        },
+      });
+      assert.equal(response.isError, true);
+      assert.match(response.content[0].text, /永久删除/);
+      output = "DELETED_QUERY：这项任务已被你永久删除，原入口已关闭。";
+    } else if (current.includes("QA_CLOSURE_AFTER_ACCEPT")) {
+      await writeFile(join(session.cwd, "closure.txt"), "follow-up after approval");
+      output = "验收后的补充修改已完成。";
+    } else if (current.includes("QA_CLOSURE_REWORK")) {
+      await writeFile(join(session.cwd, "closure.txt"), "revised delivery");
+      output = "修改已完成。交付文件 closure.txt 已更新。";
+    } else if (current.startsWith("WORKER_LUMO_CLOSURE")) {
+      const answer = await requestClient("item/tool/requestUserInput", {
+        sessionId: params.sessionId,
+        questions: [
+          { id: "scope", question: "这次需要验收哪一项？", options: [{ label: "交付文件" }] },
+        ],
+      });
+      assert.deepEqual(answer.answers.scope.answers, ["交付文件"]);
+      const approval = await requestClient("session/request_permission", {
+        sessionId: params.sessionId,
+        toolCall: { toolCallId: "closure-write", title: "写入验收交付文件" },
+        options: [
+          { optionId: "allow", name: "允许", kind: "allow_once" },
+          { optionId: "deny", name: "拒绝", kind: "reject_once" },
+        ],
+      });
+      assert.deepEqual(approval.outcome, { outcome: "selected", optionId: "allow" });
+      await writeFile(join(session.cwd, "closure.txt"), "first delivery");
+      output = "交付文件 closure.txt 已就绪，请审核。";
+    } else if (current.startsWith("CLOSURE_LUMO_TASK")) {
+      await call("lumo_dispatch", {
+        requestId: "closure-task",
+        title: "交付闭环验收",
+        instruction: "WORKER_LUMO_CLOSURE",
+      });
+      output = "已安排交付闭环验收。";
+    } else if (
+      current.startsWith("CLOSURE_LUMO_CONTINUE") ||
+      current.startsWith("CLOSURE_LUMO_REOPEN")
+    ) {
+      await tool("tools_load", { module: "concierge", tools: ["lumo_continue"] });
+      const before = (await read("lumo_task")).items.find((item) => item.title === "交付闭环验收");
+      const reopening = current.startsWith("CLOSURE_LUMO_REOPEN");
+      assert.equal(before.stage, reopening ? "done" : "review");
+      const args = {
+        id: before.id,
+        kind: "task",
+        commandId: reopening ? "closure-after-accept" : "closure-followup",
+        instruction: reopening ? "QA_CLOSURE_AFTER_ACCEPT" : "QA_CLOSURE_REWORK",
+      };
+      const queued = await call("lumo_continue", args);
+      assert.equal(queued.work.sessionId, before.sessionId);
+      assert.equal((await call("lumo_continue", args)).queuedRunId, queued.queuedRunId);
+      output = reopening ? "已继续已验收的原任务。" : "已把补充验证交给原执行会话。";
+    } else if (current.includes("[Lumo 子任务回执") && prompt.includes("交付闭环验收")) {
+      const { items } = await read("lumo_task");
+      const review = await read("lumo_task", { id: items[0].id });
+      assert.equal(review.status, "succeeded");
+      assert.equal(review.stage, "review");
+      const state = await read("lumo_state");
+      await call("lumo_goal", { action: "complete", revision: state.revision });
+      output = "交付已准备好，可以在当前对话审核。";
+    } else if (prompt.includes("LARGE_CATALOG_LUMO")) {
       const projectMention = prompt.includes("LARGE_CATALOG_LUMO_PROJECT");
       if (prompt.includes("Lumo 子任务回执")) {
         const work = await read("lumo_task");
@@ -336,9 +607,12 @@ async function run(params) {
           dependencies: [first.id],
         });
         assert.notEqual(first.id, second.id);
-        const queued = await read("lumo_task", { id: first.id });
-        assert.equal(queued.status, "queued");
-        assert.ok(queued.waiting);
+        const progress = await read("lumo_task", { id: first.id });
+        assert.ok(
+          ["queued", "running", "succeeded"].includes(progress.status),
+          JSON.stringify(progress),
+        );
+        if (progress.status === "queued") assert.ok(progress.waiting);
         const state = await read("lumo_state");
         const history = await read("lumo_history", { query: "PROJECT_LUMO_ORCHESTRATE", limit: 1 });
         await call("lumo_checkpoint", {
@@ -351,7 +625,7 @@ async function run(params) {
             nextActions: ["子任务完成后检查产物"],
           },
         });
-        output = "PROJECT_LUMO_WAITING: yielded directory to the child tasks";
+        output = "PROJECT_LUMO_WAITING: checkpoint saved before collecting child results";
       }
     } else {
       assert.ok(prompt.includes("LUMO_ORCHESTRATE"));
@@ -410,9 +684,7 @@ async function run(params) {
     connection.close();
   }
 }
-for await (const line of createInterface({ input: process.stdin })) {
-  const message = JSON.parse(line);
-  if (message.id == null) continue;
+async function handle(message) {
   try {
     let result = {};
     if (message.method === "initialize")
@@ -431,5 +703,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       id: message.id,
       error: { code: -32603, message: String(error) },
     });
+  }
+}
+for await (const line of createInterface({ input: process.stdin })) {
+  const message = JSON.parse(line);
+  if (message.id == null) continue;
+  if (message.method) void handle(message);
+  else {
+    const respond = clientRequests.get(message.id);
+    clientRequests.delete(message.id);
+    respond?.(message);
   }
 }

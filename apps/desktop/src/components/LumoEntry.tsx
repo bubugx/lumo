@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Clock3, ListTodo, Loader2, Pause, ShieldAlert } from "lucide-react";
+import { Clock3, Loader2, Pause, ShieldAlert } from "lucide-react";
 import { Button } from "@lumo/ui";
 import { lumoActivity } from "@lumo/protocol/lumo";
 import type { Snapshot } from "@lumo/protocol/remote-types";
@@ -39,9 +39,11 @@ function RemoteLumoEntry({ deviceId }: { deviceId: string }) {
   const parent = snapshot?.sessions.find((item) => item.kind === "lumo" && !item.archivedAt);
   const activity = lumoActivity(
     parent,
-    (snapshot?.sessions || []).filter(
-      (item) => parent && item.lumoDelegation?.parentSessionId === parent.id && !item.archivedAt,
-    ),
+    (snapshot?.sessions || [])
+      .filter(
+        (item) => parent && item.lumoDelegation?.parentSessionId === parent.id && !item.archivedAt,
+      )
+      .map(({ status }) => ({ status })),
   );
   const open = async () => {
     if (opening) return;
@@ -113,7 +115,7 @@ function Entry({
       loading={busy}
       onClick={onOpen}
     >
-      <ListTodo size={16} aria-hidden="true" />
+      {!busy && <span className="lumo-entry-icon" aria-hidden="true" />}
       <span className="lumo-entry-name">Lumo</span>
       {activity && (
         <span

@@ -1,11 +1,13 @@
-import { approvalDetails } from "@lumo/protocol/approval-details";
+import { approvalDetails, lumoApproval } from "@lumo/protocol/approval-details";
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
 import { useState } from "react";
-import { Check, Hand, MessageCircleQuestion } from "lucide-react";
+import { Check, FolderPlus, Hand, MessageCircleQuestion, Users } from "lucide-react";
 import type { Message } from "../lib/types";
 import { useHub } from "../lib/store";
 import { errorText } from "../lib/bridge";
+import { openProjectEditor } from "../lib/project-editor";
 import { QuestionAnswerFields, composeQuestionAnswer } from "./QuestionAnswerFields";
+import "./ConciergeApproval.less";
 type Question = {
   id: string;
   title: string;
@@ -33,6 +35,7 @@ export function ApprovalCard({
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const input = (approval.input || {}) as Record<string, unknown>;
+  const lumo = lumoApproval(input);
   const raw = Array.isArray(input.questions) ? (input.questions as Record<string, unknown>[]) : [];
   const questions: Question[] = raw.length
     ? raw.map((q, i) => ({
@@ -70,6 +73,101 @@ export function ApprovalCard({
     }
   };
   const details = approvalDetails(approval.title, input);
+  if (lumo) {
+    const project = lumo.lumoAction === "projectSetup";
+    const heading = project ? "关联项目工作目录" : "确认团队执行方案";
+    const action = project
+      ? lumo.workspaceId
+        ? "关联目录"
+        : "创建项目并关联目录"
+      : "确认并启动团队";
+    const roleName = (id: string) =>
+      !project && (lumo.roles.find((role) => role.id === id)?.name || id);
+    const configure = async () => {
+      if (!project || sending || disabled || onRespond) return;
+      setSending(true);
+      setError("");
+      try {
+        const saved = await openProjectEditor(lumo.workspaceId, "directory", {
+          suggestedName: lumo.name,
+          requireDirectory: true,
+        });
+        if (saved) await approve(message, true, saved.id);
+      } catch (reason) {
+        setError(errorText(reason));
+      } finally {
+        setSending(false);
+      }
+    };
+    return (
+      <section className="approval-card concierge-approval" aria-label={heading}>
+        <header>
+          {project ? (
+            <FolderPlus size={18} aria-hidden="true" />
+          ) : (
+            <Users size={18} aria-hidden="true" />
+          )}
+          <strong>{heading}</strong>
+          <span>等待你</span>
+        </header>
+        {project ? (
+          <div className="concierge-approval-body">
+            <strong>{lumo.name}</strong>
+            <p>
+              {onRespond
+                ? "请在任务所在电脑关联工作目录。保存后，管家会接着处理本次请求。"
+                : "为项目选择工作目录。保存后，管家会接着处理本次请求。"}
+            </p>
+          </div>
+        ) : (
+          <div className="concierge-approval-body">
+            <strong>{lumo.title}</strong>
+            <div className="concierge-approval-meta">
+              {lumo.projectName} · {roleName(lumo.coordinatorId)}负责协调
+            </div>
+            <p>{lumo.objective}</p>
+            <ol className="concierge-plan-steps">
+              {lumo.tasks.map((task) => (
+                <li key={task.id}>
+                  <strong>{task.title}</strong>
+                  <small>
+                    {roleName(task.roleId)}
+                    {task.dependsOn.length > 0 &&
+                      ` · 等待 ${task.dependsOn.map((id) => lumo.tasks.find((step) => step.id === id)?.title || id).join("、")}`}
+                  </small>
+                  <p>{task.instruction}</p>
+                  <p>
+                    <b>交付</b> {task.deliverable}
+                  </p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+        {error && <MessageFeedback>{error}</MessageFeedback>}
+        <footer className="approval-actions">
+          <UiButton
+            className="secondary"
+            disabled={sending || disabled}
+            onClick={() => void respond(false)}
+          >
+            {project ? "取消本次配置" : "拒绝方案"}
+          </UiButton>
+          {(!project || !onRespond) && (
+            <UiButton
+              className="primary"
+              loading={sending}
+              disabled={sending || disabled}
+              onClick={() => void (project ? configure() : respond(true))}
+            >
+              <Check size={14} />
+              {action}
+            </UiButton>
+          )}
+        </footer>
+      </section>
+    );
+  }
   return (
     <section
       className={`approval-card ${approval.question ? "question-card" : ""}`}

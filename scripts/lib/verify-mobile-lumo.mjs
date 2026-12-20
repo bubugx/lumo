@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { taskInboxStage } from "@lumo/protocol/task-inbox";
 import { createMobileTaskStateFixture } from "./verify-mobile-task-states.mjs";
 
 // Production mobile export, desktop store/dispatcher and encrypted local relay.
@@ -91,6 +92,7 @@ export function createMobileLumoFixture({ useHub, useTaskInbox }) {
         counts: { pending: 1, started: 2, dismissed: 0 },
       },
     });
+  fixture.publish = publish;
   useHub.setState({
     sessions: [
       parent,
@@ -130,6 +132,8 @@ export function createMobileLumoFixture({ useHub, useTaskInbox }) {
               title: i.title,
               sessionId: i.sessionId,
               workspaceIds: [i.workspaceId],
+              stage: taskInboxStage(i),
+              waiting: i.executionWaiting,
               status: i.executionWaiting ? "approval" : i.executionStatus || "queued",
               agentId: i.agentId,
               roleId: "reviewer",
@@ -359,10 +363,12 @@ export async function verifyMobileLumo({
       item.stage = "done";
       item.state = "started";
     }
+    fixture.publish();
     useHub.setState({
       sessions: useHub.getState().sessions.map((s) => ({
         ...s,
         status: "completed",
+        queuedMessages: [],
         messages: s.messages.map((m) => ({ ...m, status: "completed", approval: undefined })),
       })),
     });
@@ -375,6 +381,8 @@ export async function verifyMobileLumo({
     pass("全部工作结束后清除执行状态提示");
     await page.emulateMedia({ reducedMotion: "reduce" });
     fixture.items[0].executionStatus = "running";
+    fixture.items[0].stage = "running";
+    fixture.publish();
     useHub.setState({
       sessions: useHub
         .getState()

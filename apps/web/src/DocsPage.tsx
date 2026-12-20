@@ -1,9 +1,16 @@
 import { Button as UiButton } from "@lumo/ui";
 import { useState } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import pluginGuide from "../../../docs/plugin-api.md?raw";
 import userGuide from "../../../docs/user-guide.md?raw";
+
+const guideImages = import.meta.glob<string>("../../../docs/assets/user-guide/*.webp", {
+  eager: true,
+  import: "default",
+  query: "?url",
+});
+
 export default function Docs({ developer = true }) {
   const guide = developer ? pluginGuide : userGuide;
   const title = developer ? "插件开发指南" : "使用指南";
@@ -27,10 +34,12 @@ export default function Docs({ developer = true }) {
       <article>
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
+          urlTransform={(url) => guideImages[`../../../docs/${url}`] ?? defaultUrlTransform(url)}
           components={{
             h2: ({ children }) => (
               <h2 id={sections.find((s) => s.title === String(children))?.id}>{children}</h2>
             ),
+            img: ({ src, alt }) => <img src={src} alt={alt} loading="lazy" decoding="async" />,
             pre: ({ children }) => (
               <div className="doc-code">
                 <UiButton

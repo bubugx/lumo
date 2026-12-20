@@ -39,3 +39,21 @@ export async function verifyMobileIcons(page) {
   );
   return result;
 }
+
+export async function verifyMobileLumoAvatar(page, testId = "mobile-lumo-tab-avatar") {
+  const image = page.getByTestId(testId).locator("img");
+  await image.waitFor({ state: "attached", timeout: 15000 });
+  const result = await image.evaluate(async (element) => {
+    await element.decode().catch(() => {});
+    return {
+      path: new URL(element.currentSrc || element.src).pathname,
+      width: element.naturalWidth,
+      height: element.naturalHeight,
+    };
+  });
+  assert(
+    result.width > 0 && result.height > 0,
+    `Mobile Lumo avatar failed to load: ${result.path}`,
+  );
+  return result;
+}

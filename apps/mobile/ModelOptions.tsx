@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Text, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { RemoteModelOptions } from "@lumo/protocol/remote-types";
+import { visibleModelReasoningEfforts } from "@lumo/protocol/reasoning-effort";
 import { connection } from "./connection";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
@@ -104,7 +105,7 @@ export function ModelOptions({
   customModels?: boolean;
 }) {
   const model = selectedReasoningModel(catalog, value);
-  const efforts = model?.supportedReasoningEfforts || [];
+  const efforts = visibleModelReasoningEfforts(model?.id, model?.supportedReasoningEfforts || []);
   const options =
     kind === "model"
       ? [

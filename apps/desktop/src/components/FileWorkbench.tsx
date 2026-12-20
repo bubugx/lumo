@@ -350,13 +350,14 @@ export function FileWorkbench({
   const [fileActivation, setFileActivation] = useState(0);
   const documentKey = JSON.stringify([active?.id, active?.diff, active?.view, fileActivation]);
   const selected = active?.path ?? "";
+  const activeWantsPreview = active?.view === "preview" && previewKind(selected) !== "code";
   const extensionWanted =
     extensionEnabled &&
     !sourceMode &&
     (!!toolsPanel ||
       !!panelLayout.panel ||
       panelLayout.pending ||
-      (!!active && active.view !== "preview" && extensionEditorFile(active.path, active.diff)));
+      (!!active && !activeWantsPreview && extensionEditorFile(active.path, active.diff)));
   const extensionActive =
     extensionWanted &&
     connectedHost?.id === extensionState?.id &&
@@ -866,7 +867,7 @@ export function FileWorkbench({
               {(!extensionActive ||
                 (retainPreview &&
                   !!active &&
-                  (active.view === "preview" || !extensionEditorFile(active.path, active.diff)))) &&
+                  (activeWantsPreview || !extensionEditorFile(active.path, active.diff)))) &&
                 files.map((file) => (
                   <FileEditor
                     key={file.id}
@@ -1211,7 +1212,7 @@ export function FileWorkbench({
                                     cwd,
                                     sessionId,
                                     path: file.path,
-                                    view: "preview",
+                                    view: initialFileView(file.path, false, "preview"),
                                     artifactMessageId: file.messageId,
                                   });
                                 }}
@@ -1352,9 +1353,8 @@ function FileEditor({
   const [original, setOriginal] = useState("");
   const [diffError, setDiffError] = useState("");
   const [checkpointDiff, setCheckpointDiff] = useState<CheckpointFilePreview>();
-  const [view, setView] = useState<"code" | "diff" | "preview">(
-    () => file.view || initialFileView(selected, file.diff),
-  );
+  const requestedView = initialFileView(selected, file.diff, file.view);
+  const [view, setView] = useState(requestedView);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -1513,8 +1513,8 @@ function FileEditor({
     void reloadFile(true).catch(() => {});
   }, [refreshVersion, visible, loading, saving, dirty]);
   useEffect(() => {
-    if (text) setView(file.view || initialFileView(selected, file.diff));
-  }, [file.diff, file.view, selected, text]);
+    if (text) setView(requestedView);
+  }, [file.diff, file.view, selected, text, requestedView]);
   useEffect(() => {
     if (text && !loading && !error && !paged && !diffError && !hasChanges && view === "diff")
       changeView("code");

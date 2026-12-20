@@ -126,7 +126,7 @@ export function LumoSettingsPanel() {
             每次派发前确认
           </label>
           <SettingsHelp label="派发确认说明">
-            默认按明确交办直接安排；目标、项目或范围不清楚时先澄清。执行过程继续遵守所选权限。
+            开启后，创建并启动任务或独立执行会话前会请你确认。执行权限为「逐次询问」时，派发和继续工作也会按权限弹出审批。
           </SettingsHelp>
         </div>
         <label>
@@ -136,7 +136,7 @@ export function LumoSettingsPanel() {
             rows={3}
             maxLength={4000}
             value={form.instructions || ""}
-            placeholder="例如：先给我简短计划，完成后说明验证和待办。"
+            placeholder="例如：补充要求沿用原任务，多角色分工先确认角色，交付时附上验证结果。"
             onChange={(event) => patch({ instructions: event.target.value })}
           />
         </label>

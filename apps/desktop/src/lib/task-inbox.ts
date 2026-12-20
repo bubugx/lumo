@@ -335,13 +335,15 @@ export function createTaskInboxClient(backend: {
           commandId: input.commandId || uid(),
         },
       });
-      if (input.action === "delete" && backend.applyMutation) {
-        backend.applyMutation(updated, item, true);
-        if (updated.sessionId && backend.synchronizeEvents)
+      if (["rework", "stop", "link-session"].includes(input.action)) await synchronize();
+      if (["accept", "rework", "delete"].includes(input.action) && backend.applyMutation) {
+        const deleted = input.action === "delete";
+        backend.applyMutation(updated, item, deleted);
+        if (deleted && updated.sessionId && backend.synchronizeEvents)
           void backend.synchronizeEvents().catch(() => {});
         return updated;
       }
-      if (["rework", "stop", "delete", "link-session"].includes(input.action)) await synchronize();
+      if (input.action === "delete") await synchronize();
       await refresh();
       return updated;
     },

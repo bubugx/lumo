@@ -79,6 +79,7 @@ export type MobileSession = {
     kind: "task" | "session";
     roleId?: string;
     reason?: string;
+    teamId?: string;
   };
   /** Source revision and fidelity of the last received transcript window. */
   detailVersion?: string;
@@ -166,6 +167,7 @@ export type MobileSession = {
   created: number;
   messageTotal?: number;
   messages: {
+    lumoWorkIds?: string[];
     runId?: string;
     agentId?: string;
     roleId?: string;
@@ -203,7 +205,11 @@ export type RemoteApproval = {
   description?: string;
   command?: string;
   question?: boolean;
-  input?: { command?: string | string[]; questions?: unknown[] };
+  input?: {
+    command?: string | string[];
+    questions?: unknown[];
+    lumo?: import("./approval-details").LumoApproval;
+  };
 };
 export type Snapshot = {
   selectedSessionId?: string;

@@ -99,12 +99,16 @@ pub struct Process {
     claude_message: Mutex<String>,
     pub done: watch::Sender<bool>,
     pub approvals: Mutex<HashMap<String, Value>>,
-    host_approvals: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    host_approvals: Mutex<HashMap<String, oneshot::Sender<HostApprovalResponse>>>,
     #[cfg(target_os = "macos")]
     screen_capture_approval: Mutex<()>,
     screen_capture_allowed: AtomicBool,
     pub thread: Mutex<String>,
     pub turn: Mutex<String>,
+}
+struct HostApprovalResponse {
+    allow: bool,
+    answer: Option<String>,
 }
 impl Process {
     pub(crate) fn a2a_endpoint(&self) -> Result<&crate::a2a::Endpoint, String> {
@@ -336,7 +340,7 @@ impl Process {
                 .filter(|(_, record)| {
                     !matches!(
                         record["method"].as_str(),
-                        Some("item/tool/requestUserInput" | "interaction/requestUserInput")
+                        Some("item/tool/requestUserInput" | "interaction/requestUserInput" | "lumo/confirmation")
                     ) && record["request"]["tool_name"] != "AskUserQuestion"
                 })
                 .map(|(id, _)| id.clone())
@@ -365,9 +369,15 @@ impl Process {
         if *self.permission_mode.lock().await == PermissionMode::Full {
             return Ok(());
         }
-        self.authorize_host_confirmation(title,input).await
+        self.request_host_approval(title, input, false).await.map(|_| ())
     }
-    pub async fn authorize_host_confirmation(&self,title:&str,input:Value)->Result<(),String> {
+    pub async fn authorize_host_confirmation(&self, title: &str, input: Value) -> Result<(), String> {
+        self.request_host_confirmation(title, input).await.map(|_| ())
+    }
+    pub(crate) async fn request_host_confirmation(&self, title: &str, input: Value) -> Result<Option<String>, String> {
+        self.request_host_approval(title, input, true).await
+    }
+    async fn request_host_approval(&self, title: &str, input: Value, explicit: bool) -> Result<Option<String>, String> {
         if *self.done.borrow() || *self.cancel.borrow() {return Err("任务已停止".into());}
         let id = format!("host-{}", uuid::Uuid::new_v4());
         let (tx, rx) = oneshot::channel();
@@ -375,21 +385,18 @@ impl Process {
         self.approvals
             .lock()
             .await
-            .insert(id.clone(), json!({"method":"lumo/terminal","params":input}));
+            .insert(id.clone(), json!({"method":if explicit { "lumo/confirmation" } else { "lumo/terminal" },"params":input}));
         self.emit(
             "approval",
             json!({"id":id,"title":title,"input":input,"question":false}),
         );
         let mut cancel = self.cancel.subscribe();
         let mut done = self.done.subscribe();
-        let allow = tokio::select! {result=rx=>result.unwrap_or(false), _=cancel.wait_for(|v|*v)=>false, _=done.wait_for(|v|*v)=>false};
+        let response = tokio::select! {result=rx=>result.ok(), _=cancel.wait_for(|v|*v)=>None, _=done.wait_for(|v|*v)=>None};
         self.host_approvals.lock().await.remove(&id);
         self.approvals.lock().await.remove(&id);
-        if allow && !*self.done.borrow() && !*self.cancel.borrow() {
-            Ok(())
-        } else {
-            Err("工具操作未获授权或任务已结束".into())
-        }
+        response.filter(|response| response.allow && !*self.done.borrow() && !*self.cancel.borrow())
+            .map(|response| response.answer).ok_or_else(|| "工具操作未获授权或任务已结束".into())
     }
     pub async fn approve(
         &self,
@@ -420,7 +427,7 @@ impl Process {
         };
         if let Some(sender) = host_sender {
             self.approvals.lock().await.remove(id);
-            let _ = sender.send(allow);
+            let _ = sender.send(HostApprovalResponse { allow, answer });
             self.emit("approval_resolved", json!({"id":id}));
             self.emit("status", json!({"status":"thinking"}));
             return Ok(());

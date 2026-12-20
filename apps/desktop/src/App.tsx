@@ -444,7 +444,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               );
             if (payload === "help")
               hub.notify(
-                "选择 Agent 后发送任务；@ 引用成员或文件，/ 使用命令。工具配置管理 MCP、Skill 和资源，设置管理模型、角色与外观。",
+                "从「设置 → 通用 → 查看引导」重看入门步骤。在「设置 → Agents」连接本地 CLI 或 A2A Agent，也可通过侧栏的 Lumo 管家交办工作。",
               );
           },
           { target: "main" },
