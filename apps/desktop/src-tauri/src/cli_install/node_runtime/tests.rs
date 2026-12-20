@@ -460,7 +460,9 @@ async fn official_distribution_runs_npm_and_relocated_cli_without_system_node() 
     .unwrap();
     launchers(&stage, &["gemini".into()], &[], system()).unwrap();
     let active = root.join("active generation");
-    std::fs::rename(&stage, &active).unwrap();
+    // Exercise the production activation path, including its bounded retry
+    // for Windows sharing locks after the real Node/npm processes exit.
+    activate_directory(&stage, &active).await.unwrap();
     let suffix = if cfg!(windows) {
         "gemini.cmd"
     } else {
