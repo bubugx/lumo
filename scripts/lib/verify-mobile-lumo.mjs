@@ -233,6 +233,11 @@ export async function verifyMobileLumo({
     await tab().click();
     await page.getByRole("heading", { name: "Lumo 管家", exact: true }).waitFor();
     await button("已安排的工作").waitFor();
+    await tab().filter({ hasText: "待你处理" }).waitFor();
+    const review = fixture.items.find((item) => item.id === "lumo-review");
+    assert.equal(review.stage, "review");
+    review.stage = "done";
+    fixture.publish();
     await page
       .getByRole("textbox", { name: "任务消息", exact: true })
       .fill("继续跟进 Lumo 项目的移动端修复");
@@ -244,6 +249,7 @@ export async function verifyMobileLumo({
     assert.equal(globalThis.__mobileSmoke.sent.sessionId, fixture.parentId);
     assert.equal(useHub.getState().sessions.filter((s) => s.kind === "lumo").length, 1);
     await tab().filter({ hasText: "执行中" }).waitFor();
+    pass("待审核任务优先显示待你处理；审核结束后恢复执行状态");
     const avatar = page.getByTestId("mobile-lumo-tab-avatar");
     const transform = () =>
       avatar.evaluate((node) => getComputedStyle(node.firstElementChild).transform);
@@ -320,6 +326,8 @@ export async function verifyMobileLumo({
     );
     await close();
     pass("手机保存 Agent 模型、思考深度、派发确认、工作偏好和角色范围，电脑状态同步且再次打开保持");
+    review.stage = "review";
+    fixture.publish();
     await button("已安排的工作").click();
     await button("管理任务：验收管家任务归属").click();
     await page.getByText("验收管家任务归属", { exact: true }).waitFor();
