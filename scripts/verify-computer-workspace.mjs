@@ -212,33 +212,66 @@ acceptance: try {
     await page.evaluate((id) => window.__computerQA.open(id, "parity-session"), ids.B);
     const remote = page.locator(".workbench .computer-remote-conversation");
     await scrollToBottom(remote);
-    const history = remote.getByRole("button", { name: "加载更早的消息", exact: true });
-    for (let pageIndex = 0; pageIndex < 3; pageIndex++) {
-      const timeline = remote.locator(".conversation-scroll");
+    const timeline = remote.locator(".conversation-scroll");
+    const historyLoading = remote.getByRole("status", { name: "正在加载历史消息" });
+    assert.equal(await remote.getByRole("button", { name: "加载更早的消息" }).count(), 0);
+    await hostPages.B.evaluate(() => {
+      window.__computerQA.holdHistory = true;
+    });
+    const historyRequests = () =>
+      hostPages.B.evaluate(() =>
+        window.__computerQA.calls
+          .filter((call) => call.method === "message_history")
+          .map((call) => call.args.before),
+      );
+    const anchorOffset = (id) =>
+      timeline.evaluate(
+        (viewport, id) =>
+          viewport.querySelector(`[data-message-id="${id}"]`)?.getBoundingClientRect().top -
+          viewport.getBoundingClientRect().top,
+        id,
+      );
+    const cursors = [];
+    for (const oldest of [72, 47, 22]) {
+      const cursor = `parity-message-${oldest}`;
+      cursors.push(cursor);
       await timeline.hover();
       await page.mouse.wheel(0, -12000);
-      await history.click();
-      await hostPages.B.waitForFunction(
-        (count) =>
-          window.__computerQA.calls.filter((call) => call.method === "message_history").length ===
-          count,
-        pageIndex + 1,
+      await historyLoading.waitFor();
+      const loadingBox = await historyLoading.locator("svg").boundingBox();
+      const viewportBox = await timeline.boundingBox();
+      assert.ok(
+        Math.abs(loadingBox.x + loadingBox.width / 2 - viewportBox.x - viewportBox.width / 2) < 2,
+        "the history indicator is centered",
       );
-      await history
-        .or(remote.getByText("会话历史第 1 条", { exact: true }))
-        .first()
-        .waitFor();
+      assert.ok(loadingBox.y >= viewportBox.y && loadingBox.y - viewportBox.y < 12);
+      await remote.locator(`[data-message-id="${cursor}"]`).waitFor();
+      const before = await anchorOffset(cursor);
+      await page.mouse.wheel(0, -600);
+      assert.deepEqual(await historyRequests(), cursors);
+      await hostPages.B.evaluate(() => window.__computerQA.releaseHistory());
+      await historyLoading.waitFor({ state: "hidden" });
+      await timeline.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      );
+      const after = await anchorOffset(cursor);
+      assert.ok(Math.abs(after - before) <= 2, `anchor moved: ${cursor}, ${before} → ${after}`);
+      assert.ok((await timeline.evaluate((node) => node.scrollTop)) > 0);
     }
-    await history.waitFor({ state: "hidden" });
-    assert.equal(
-      (await remote.locator('[data-message-id="parity-message-96"]').count()) <= 1,
-      true,
+    await timeline.hover();
+    await page.mouse.wheel(0, -12000);
+    await remote.getByText("会话历史第 1 条", { exact: true }).waitFor();
+    await timeline.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
     );
+    assert.deepEqual(await historyRequests(), cursors);
+    assert.equal(await historyLoading.count(), 0);
     const backToLatest = remote.getByRole("button", { name: "滚动到最新消息", exact: true });
     await backToLatest.click();
     await remote.getByText(latest, { exact: true }).waitFor();
     assert((await remote.locator("article.message").count()) < 96);
     checks.push(
+      "remote history loads at the top, shows a centered indicator, preserves the visible row across three pages, and stops at the first message",
       "local and remote use the virtual history and scroll-to-latest after relay pagination",
     );
     const changes = remote.getByRole("region", { name: "本次文件变更" });

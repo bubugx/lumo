@@ -841,82 +841,76 @@ export const Conversation = memo(function Conversation({
             {taskReview && (
               <ConversationTaskReview item={taskReview} disabled={busy || submitting} />
             )}
-            <div className="context-bar">
-              {session?.kind === "lumo" ? (
-                <UiButton
-                  className="lumo-mode-label"
-                  aria-label="打开管家设置"
-                  onClick={() => s.update({ page: "settings", settingsTarget: { tab: "lumo" } })}
-                >
-                  Lumo 管家 · 设置
-                </UiButton>
-              ) : (
-                <ConversationModePicker
-                  mode={session?.mode}
-                  disabled={busy}
-                  onChange={(mode) => {
-                    if (!session) {
-                      patch({ mode });
-                      return;
-                    }
-                    try {
-                      setSessionMode(session.id, mode);
-                    } catch (error) {
-                      s.notify(errorText(error));
-                    }
-                  }}
-                />
-              )}
+            {(session?.kind !== "lumo" || project) && (
+              <div className="context-bar">
+                {session?.kind !== "lumo" && (
+                  <ConversationModePicker
+                    mode={session?.mode}
+                    disabled={busy}
+                    onChange={(mode) => {
+                      if (!session) {
+                        patch({ mode });
+                        return;
+                      }
+                      try {
+                        setSessionMode(session.id, mode);
+                      } catch (error) {
+                        s.notify(errorText(error));
+                      }
+                    }}
+                  />
+                )}
 
-              {session?.kind === "lumo" ? null : project ? (
-                <ProjectOpenMenu
-                  project={session?.directory ? { ...project, path: session.directory } : project}
-                  onChange={() =>
-                    void s.addWorkspace(project.filePath ? "file" : "directory", true)
-                  }
-                  disabled={busy || embedded}
-                />
-              ) : (
-                <UiButton
-                  className="project-button"
-                  disabled={busy || embedded}
-                  onClick={() => void s.addWorkspace("file", true)}
-                >
-                  选择或创建项目
-                </UiButton>
-              )}
-              {project && projectRoots(project).length > 0 && (
-                <ProjectGitBranch
-                  key={JSON.stringify([
-                    project.id,
-                    session?.directory || project.path,
-                    session?.id,
-                  ])}
-                  projectId={project.id}
-                  projectPath={session?.directory || project.path}
-                  sessionId={session?.id}
-                  busy={busy}
-                />
-              )}
-              {project && (
-                <ToolIconButton
-                  className="icon-button"
-                  disabled={busy || embedded}
-                  tooltip="移除项目关联"
-                  onClick={() => {
-                    patch({
-                      workspaceId: "",
-                      directory: undefined,
-                      nativeIds: {},
-                    });
-                    if (!embedded) s.update({ activeWorkspace: "" });
-                    void s.scan();
-                  }}
-                >
-                  <X size={13} />
-                </ToolIconButton>
-              )}
-            </div>
+                {session?.kind === "lumo" ? null : project ? (
+                  <ProjectOpenMenu
+                    project={session?.directory ? { ...project, path: session.directory } : project}
+                    onChange={() =>
+                      void s.addWorkspace(project.filePath ? "file" : "directory", true)
+                    }
+                    disabled={busy || embedded}
+                  />
+                ) : (
+                  <UiButton
+                    className="project-button"
+                    disabled={busy || embedded}
+                    onClick={() => void s.addWorkspace("file", true)}
+                  >
+                    选择或创建项目
+                  </UiButton>
+                )}
+                {project && projectRoots(project).length > 0 && (
+                  <ProjectGitBranch
+                    key={JSON.stringify([
+                      project.id,
+                      session?.directory || project.path,
+                      session?.id,
+                    ])}
+                    projectId={project.id}
+                    projectPath={session?.directory || project.path}
+                    sessionId={session?.id}
+                    busy={busy}
+                  />
+                )}
+                {project && (
+                  <ToolIconButton
+                    className="icon-button"
+                    disabled={busy || embedded}
+                    tooltip="移除项目关联"
+                    onClick={() => {
+                      patch({
+                        workspaceId: "",
+                        directory: undefined,
+                        nativeIds: {},
+                      });
+                      if (!embedded) s.update({ activeWorkspace: "" });
+                      void s.scan();
+                    }}
+                  >
+                    <X size={13} />
+                  </ToolIconButton>
+                )}
+              </div>
+            )}
             <ComposerSurface>
               <TextReferences
                 key={referenceSession}

@@ -19,6 +19,16 @@ const capture = async (name) => {
   await page.waitForTimeout(250);
   await page.screenshot({ path: join(output, `${name}.png`) });
 };
+const openSettings = async () => {
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "设置", exact: true })
+    .click();
+  await page
+    .getByRole("navigation", { name: "设置分类" })
+    .getByRole("button", { name: "Lumo 管家", exact: true })
+    .click();
+};
 let passed = false;
 try {
   await page.addInitScript(() => localStorage.setItem("lumo.onboarding.v1", "seen"));
@@ -82,7 +92,10 @@ try {
     });
     await useHub.getState().save();
   });
-  await page.getByRole("button", { name: "打开管家设置", exact: true }).click();
+  const mainComposer = page.locator(".workbench > .conversation .composer-wrap");
+  await mainComposer.locator(".composer").waitFor();
+  assert.equal(await mainComposer.locator(".context-bar").count(), 0);
+  await openSettings();
   const settings = page.locator(".lumo-settings-panel");
   await settings.getByRole("heading", { name: "Lumo 管家", exact: true }).waitFor();
   assert.equal(await settings.getByText("高级执行限制", { exact: true }).count(), 0);
@@ -131,7 +144,7 @@ try {
   const back = page.getByRole("button", { name: "返回聊天", exact: true });
   if (await back.isVisible()) await back.click();
   await page.getByRole("button", { name: "Lumo 统一管家", exact: true }).click();
-  await page.getByRole("button", { name: "打开管家设置", exact: true }).click();
+  await openSettings();
   await settings.getByRole("heading", { name: "Lumo 管家", exact: true }).waitFor();
   assert.equal(await settings.getByLabel("每次派发前确认", { exact: true }).isChecked(), true);
   assert.equal(
@@ -172,7 +185,7 @@ try {
     "Production settings persist model, confirmation, instructions and existing role pool across reload; paused roles disabled; automatic roles enabled by default; legacy limits removed",
   );
   await back.click();
-  await page.getByRole("button", { name: "打开管家设置", exact: true }).click();
+  await openSettings();
   await settings.getByRole("heading", { name: "Lumo 管家", exact: true }).waitFor();
   assert.equal(await settings.getByLabel("每次派发前确认", { exact: true }).isChecked(), true);
   await settings.getByRole("button", { name: "选择模型", exact: true }).waitFor();
@@ -315,7 +328,7 @@ try {
       child = document.querySelector(".side-chat .composer");
     const styles = (node) => {
       const s = getComputedStyle(node);
-      return [s.borderRadius, s.padding, s.backgroundColor, s.borderColor, s.boxShadow];
+      return [s.borderBottomLeftRadius, s.padding, s.backgroundColor, s.borderColor, s.boxShadow];
     };
     return { main: styles(main), child: styles(child) };
   });
@@ -328,7 +341,7 @@ try {
   await capture("lumo-child-conversation-light");
   checks.push(
     "Dispatched task/session counts and executor names are visible in float and originating response; clicking opens actual child while retaining parent",
-    "Main and child reuse the complete conversation composer, project and branch controls, voice input and identical surface styles; preview note removed",
+    "The concierge composer has no extra header; the child composer retains project and branch controls, voice input and shared surface styling",
   );
   await page.setViewportSize({ width: 1000, height: 760 });
   await page.waitForTimeout(250);

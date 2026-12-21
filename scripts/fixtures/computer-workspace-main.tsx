@@ -412,6 +412,11 @@ if (role === "A") {
     if (request.type === "request") {
       calls.push({ role, method: request.method, args: request.args });
       try {
+        if (request.method === "message_history" && qa.holdHistory) {
+          await new Promise<void>((resolve) => {
+            qa.releaseHistory = resolve;
+          });
+        }
         let result = await remote.dispatchRemote(request as any);
         if (request.method === "snapshot")
           result = { ...result, device: { id: `qa-computer-${role}`, name: `工作电脑 ${role}` } };

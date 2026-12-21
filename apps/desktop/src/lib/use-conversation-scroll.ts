@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createConversationScroll } from "@lumo/ui/conversation-scroll";
 import { useMessageFocus } from "./message-focus";
 
@@ -38,5 +38,6 @@ export function useConversationScroll(
     controller.current?.focus(element);
     useMessageFocus.setState({ sessionId: "", messageId: "" });
   }, [sessionId, focus.revision, messages]);
-  return { scroll, content, atBottom, bottom: () => controller.current?.bottom() };
+  const pause = useCallback(() => controller.current?.pause(), []);
+  return { scroll, content, atBottom, pause, bottom: () => controller.current?.bottom() };
 }

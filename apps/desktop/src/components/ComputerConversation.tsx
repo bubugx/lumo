@@ -161,6 +161,8 @@ export function ComputerConversation({
     profileId: "",
   });
   const [historyLoading, setHistoryLoading] = useState(false);
+  const historyTop = useRef<HTMLDivElement>(null);
+  const historyRequest = useRef(false);
   const [loading, setLoading] = useState(!!target.sessionId);
   const [queueEdit, setQueueEdit] = useState<{ id: string; revision: number; text: string }>();
   const operating = useRef(false);
@@ -575,40 +577,53 @@ export function ComputerConversation({
       });
       await update();
     });
-  const loadHistory = async () => {
-    const before = messages[0]?.id;
-    if (!before || historyLoading) return;
-    setHistoryLoading(true);
-    try {
-      const previous = await computerRequest<MobileSession>(deviceId, "message_history", {
-        sessionId: target.sessionId,
-        before,
-      });
-      const snapshot = devices.snapshotFor(deviceId)?.snapshot;
-      if (snapshot) {
+  const before =
+    !loading && (session?.messageTotal ?? 0) > messages.length ? messages[0]?.id : undefined;
+  const { pause, scroll } = layout;
+  const sessionId = target.sessionId;
+  useEffect(() => {
+    const top = historyTop.current;
+    const viewport = scroll.current;
+    if (!online || !before || !top || !viewport) return;
+    const load = async () => {
+      if (historyRequest.current) return;
+      historyRequest.current = true;
+      // A short initial page can be at both ends of the viewport.
+      pause();
+      setHistoryLoading(true);
+      try {
+        const previous = await computerRequest<MobileSession>(deviceId, "message_history", {
+          sessionId,
+          before,
+        });
+        const snapshot = devices.snapshotFor(deviceId)?.snapshot;
+        const current = snapshot?.sessions.find((item) => item.id === sessionId);
+        if (!snapshot || !current || current.messages[0]?.id !== before) return;
+        const ids = new Set(current.messages.map(({ id }) => id));
+        const older = previous.messages.filter(({ id }) => !ids.has(id));
+        if (!older.length) return;
         devices.updateSnapshotFor(deviceId, {
           ...snapshot,
           sessions: snapshot.sessions.map((item) =>
-            item.id === target.sessionId && item.messages.some((message) => message.id === before)
-              ? {
-                  ...item,
-                  messages: [
-                    ...previous.messages.filter(
-                      (message) => !item.messages.some((current) => current.id === message.id),
-                    ),
-                    ...item.messages,
-                  ],
-                }
-              : item,
+            item === current ? { ...item, messages: [...older, ...item.messages] } : item,
           ),
         });
+      } catch (error) {
+        message(errorText(error), "error");
+      } finally {
+        historyRequest.current = false;
+        setHistoryLoading(false);
       }
-    } catch (error) {
-      setError(errorText(error));
-    } finally {
-      setHistoryLoading(false);
-    }
-  };
+    };
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) void load();
+      },
+      { root: viewport },
+    );
+    observer.observe(top);
+    return () => observer.disconnect();
+  }, [before, deviceId, online, pause, scroll, sessionId]);
   const team = session?.teamRun;
   const welcome =
     online &&
@@ -734,18 +749,15 @@ export function ComputerConversation({
                 </div>
               )}
               <ConversationTimeline layout={layout} loading={loading}>
-                {session &&
-                  !!messages.length &&
-                  (session.messageTotal || messages.length) > messages.length && (
-                    <Button
-                      className="plain computer-history-action"
-                      disabled={!online || historyLoading}
-                      loading={historyLoading}
-                      onClick={() => void loadHistory()}
-                    >
-                      加载更早的消息
-                    </Button>
-                  )}
+                {before && (
+                  <div ref={historyTop} className="computer-history-top">
+                    {historyLoading && (
+                      <span role="status" aria-label="正在加载历史消息">
+                        <Loader2 size={18} className="spin" aria-hidden="true" />
+                      </span>
+                    )}
+                  </div>
+                )}
                 {loading && (
                   <div
                     className="computer-remote-loading"
