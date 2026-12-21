@@ -15,7 +15,7 @@ import {
   lumoWorkStatus,
   type LumoWork,
 } from "@lumo/protocol/lumo";
-import { useLumoWork, openLumoWork } from "../lib/lumo-work";
+import { useLumoWork, openLumoWork, visibleLumoWork } from "../lib/lumo-work";
 import { useHub } from "../lib/store";
 import "./LumoTasks.less";
 
@@ -69,10 +69,11 @@ export function LumoWorkList({
   onSettings?: () => void;
 }) {
   const receipt = !!workIds?.length;
-  const shown =
+  const scoped =
     runId || receipt
       ? work.filter((item) => (runId && item.sourceRunId === runId) || workIds?.includes(item.id))
       : work;
+  const shown = visibleLumoWork(scoped, variant);
   if (!shown.length && variant !== "panel") return null;
   const states = shown.map(lumoWorkState);
   const running = states.filter((state) =>
@@ -80,7 +81,6 @@ export function LumoWorkList({
   ).length;
   const attention = states.filter(lumoWorkNeedsAttention).length;
   const completed = states.filter((state) => ["completed", "succeeded"].includes(state)).length;
-  const deleted = states.filter((state) => state === "deleted").length;
   const rows = (
     <div className="lumo-work-list">
       {shown.map((item, index) => {
@@ -156,11 +156,7 @@ export function LumoWorkList({
   if (variant === "compact")
     return (
       <details className="lumo-tasks" open={attention > 0 || undefined}>
-        <summary>
-          Lumo 已安排 {shown.length} 项工作 · {running} 进行中
-          {attention > 0 && ` · ${attention} 待处理`} · {completed} 已完成
-          {deleted > 0 && ` · ${deleted} 已删除`}
-        </summary>
+        <summary>Lumo 当前有 {shown.length} 项工作进行中</summary>
         {rows}
       </details>
     );
@@ -189,7 +185,6 @@ export function LumoWorkList({
           <CircleCheck size={13} />
           {completed} 已完成
         </span>
-        {deleted > 0 && <span>{deleted} 已删除</span>}
       </div>
       {shown.length ? (
         rows

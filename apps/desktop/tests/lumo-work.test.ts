@@ -1,14 +1,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Session } from "../src/lib/types";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
-import { lumoWorkState, lumoWorkStatus } from "@lumo/protocol/lumo";
+import { lumoWorkState, lumoWorkStatus, type LumoWork } from "@lumo/protocol/lumo";
 import { lumoSelection, normalizeLumoSettings } from "../src/lib/lumo-settings";
 import { computerObjectId } from "../src/lib/computer-identity";
 const mock = vi.hoisted(() => ({ update: vi.fn(), sessions: [] as Session[] }));
 vi.mock("../src/lib/store", () => ({ useHub: { getState: () => mock } }));
 vi.mock("../src/lib/task-inbox", () => ({ useTaskInbox: vi.fn() }));
 import { useToolDock } from "../src/lib/tool-dock";
-import { lumoActivity, lumoWork, openLumoWork } from "../src/lib/lumo-work";
+import { lumoActivity, lumoWork, openLumoWork, visibleLumoWork } from "../src/lib/lumo-work";
 const session = (id: string, patch: Partial<Session> = {}): Session => ({
   id,
   name: id,
@@ -37,6 +37,15 @@ const task = (patch: Partial<TaskInboxItem> = {}): TaskInboxItem =>
     source: { id: "lumo:manager" },
     ...patch,
   }) as TaskInboxItem;
+const workItem = (patch: Partial<LumoWork> = {}): LumoWork =>
+  ({
+    id: "work",
+    kind: "session",
+    title: "工作会话",
+    agentId: "codex",
+    status: "completed",
+    ...patch,
+  }) as LumoWork;
 beforeEach(() => {
   vi.clearAllMocks();
   mock.sessions = [];
@@ -49,6 +58,43 @@ it("keeps a running child active when a follow-up is queued behind its current r
     queuedMessages: [{ id: "follow-up" } as Session["messages"][number]],
   });
   expect(lumoWork("manager", [child], [])[0].status).toBe("thinking");
+});
+
+it("keeps management surfaces focused on current work and recent conversation replies", () => {
+  const work = [
+    workItem({ id: "old-reply", hasReply: true, updatedAt: 1 }),
+    workItem({ id: "running", status: "running" }),
+    workItem({ id: "approval", status: "approval" }),
+    workItem({ id: "new-reply", hasReply: true, updatedAt: 3 }),
+    workItem({ id: "middle-reply", hasReply: true, updatedAt: 2 }),
+    workItem({ id: "expired-reply", hasReply: true, updatedAt: 0 }),
+    workItem({ id: "stale", updatedAt: 5 }),
+    workItem({ id: "task-done", kind: "task", stage: "done", hasReply: true, updatedAt: 4 }),
+  ];
+  expect(visibleLumoWork(work, "compact").map((item) => item.id)).toEqual(["running"]);
+  expect(visibleLumoWork(work, "panel").map((item) => item.id)).toEqual([
+    "running",
+    "approval",
+    "new-reply",
+    "middle-reply",
+    "old-reply",
+  ]);
+  expect(visibleLumoWork(work, "message")).toEqual(work);
+});
+
+it("marks delegated sessions with assistant output as reply-ready work", () => {
+  const child = session("child", {
+    messages: [
+      {
+        id: "reply",
+        role: "assistant",
+        name: "Lumo",
+        time: 4,
+        blocks: [{ id: "text", type: "text", text: "已完成检查" }],
+      },
+    ],
+  });
+  expect(lumoWork("manager", [child], [])[0]).toMatchObject({ hasReply: true, updatedAt: 4 });
 });
 
 it("uses a permanent deletion receipt even while the previous task and execution are cached", () => {

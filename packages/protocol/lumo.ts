@@ -33,6 +33,10 @@ export type LumoWork = {
   taskId?: string;
   workspaceId?: string;
   workspaceIds?: string[];
+  /** A delegated conversation has produced an assistant reply that can be reopened. */
+  hasReply?: boolean;
+  /** Last activity time used to keep recent replies ahead of old history. */
+  updatedAt?: number;
 };
 
 export type LumoSettingsView = {

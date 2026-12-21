@@ -98,6 +98,7 @@ export function lumoWork(
         stage: taskInboxStage(t),
         revision: t.revision,
         archived: !!t.management?.archivedAt,
+        updatedAt: t.updatedAt,
         waiting: t.executionWaiting,
         status: t.controlPending
           ? "stopping"
@@ -130,6 +131,13 @@ export function lumoWork(
       agentId: child.agentId,
       roleId: child.lumoDelegation?.roleId,
       reason: child.lumoDelegation?.reason,
+      hasReply: child.messages.some(
+        (message) => message.role === "assistant" && message.blocks.length > 0,
+      ),
+      updatedAt: child.messages.reduce(
+        (latest, message) => Math.max(latest, message.time),
+        child.created,
+      ),
     });
   }
   for (const receipt of receipts) {
@@ -150,6 +158,8 @@ export function lumoWork(
         ...receipt,
         sourceRunId: receipt.sourceRunId || current.sourceRunId,
         reason: receipt.reason || current.reason,
+        hasReply: receipt.hasReply ?? current.hasReply,
+        updatedAt: receipt.updatedAt ?? current.updatedAt,
       };
     }
   }

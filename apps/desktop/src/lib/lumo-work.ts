@@ -8,9 +8,39 @@ import { restoreToolTab } from "./tool-resources";
 import { computerObjectId, computerReference } from "./computer-identity";
 
 import { lumoActivity as activity } from "@lumo/protocol/lumo";
-import type { LumoWork } from "@lumo/protocol/lumo";
+import {
+  lumoWorkNeedsAttention,
+  lumoWorkState,
+  type LumoWork,
+} from "@lumo/protocol/lumo";
 export type { LumoWork } from "@lumo/protocol/lumo";
 export { lumoWork } from "./lumo-work-host";
+
+const ongoingStates = new Set(["thinking", "running", "accepted", "queued", "pending", "stopping"]);
+const recentReplyLimit = 3;
+const compactWorkLimit = 3;
+
+const isOngoingWork = (item: LumoWork) => ongoingStates.has(lumoWorkState(item));
+
+/** Select the small set of work that belongs in each desktop Lumo surface. */
+export function visibleLumoWork(work: LumoWork[], variant: "compact" | "panel" | "message") {
+  if (variant === "message") return work;
+
+  const ongoing = work.filter(isOngoingWork);
+  if (variant === "compact") return ongoing.slice(0, compactWorkLimit);
+
+  const attention = work.filter((item) => lumoWorkNeedsAttention(lumoWorkState(item)));
+  const recentReplies = work
+    .filter((item) => item.kind === "session" && item.hasReply && !isOngoingWork(item))
+    .toSorted((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0))
+    .slice(0, recentReplyLimit);
+  const seen = new Set<string>();
+  return [...ongoing, ...attention, ...recentReplies].filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+}
 
 export function lumoActivity(parent: Session | undefined, work: LumoWork[]) {
   return activity(
