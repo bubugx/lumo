@@ -163,7 +163,7 @@ fn error(e: impl std::fmt::Display) -> String {
 }
 // Wait only for admission to a fresh write transaction. Never retry a write
 // body, commit, or dispatch: a lost reply must not repeat a task execution.
-fn write_transaction(db: &rusqlite::Connection) -> Result<Transaction<'_>, String> {
+pub(crate) fn write_transaction(db: &rusqlite::Connection) -> Result<Transaction<'_>, String> {
     use std::time::{Duration, Instant};
     db.busy_timeout(Duration::from_millis(100)).map_err(error)?;
     let deadline = Instant::now() + Duration::from_secs(15);

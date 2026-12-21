@@ -105,7 +105,71 @@ async function run(params) {
         .split(/(?:^|\n)(?:你|Lumo): /)
         .at(-1) || prompt;
     let output;
-    if (prompt.includes("QA_CONTINUATION_TEAM_BUILD")) {
+    if (prompt.includes("[Lumo 子任务回执") && prompt.includes("ORGANIZE_LUMO")) {
+      const work = await read("lumo_task");
+      assert.equal(work.total, 1, JSON.stringify(work));
+      const result = await read("lumo_task", { id: work.items[0].id, waitMs: 1000 });
+      assert.equal(result.status, "succeeded", JSON.stringify(result));
+      assert.ok(result.result.includes("WORKER_SUCCESS"));
+      const state = await read("lumo_state");
+      await call("lumo_goal", { action: "complete", revision: state.revision });
+      output = "ORGANIZE_LUMO_OK: 散落会话已整理并创建正式任务";
+    } else if (current.startsWith("ORGANIZE_LUMO")) {
+      await tool("tools_load", {
+        module: "concierge",
+        tools: ["lumo_organize_work", "lumo_organize_apply", "lumo_dispatch", "lumo_task"],
+      });
+      const preview = await read("lumo_organize_work", { sinceDays: 30, limit: 20 });
+      assert.equal(preview.items.length, 2, JSON.stringify(preview));
+      const unique = preview.items.find((item) => item.title === "散落 · 登录修复");
+      const ambiguous = preview.items.find((item) => item.title === "散落 · 待确认");
+      assert.equal(unique.suggestedWorkspaceId, "qa-project");
+      assert.equal(unique.assignable, true);
+      assert.equal(ambiguous.suggestedWorkspaceId, null);
+      assert.equal(ambiguous.matchReason, "没有唯一的项目目录匹配");
+      const refused = await raw("tools_call", {
+        module: "concierge",
+        tool: "lumo_organize_apply",
+        arguments: {
+          requestId: "organize-ambiguous",
+          fingerprint: preview.fingerprint,
+          sinceDays: 30,
+          items: [{ sessionId: ambiguous.sessionId, name: "不应自动关联" }],
+        },
+      });
+      assert.equal(refused.isError, true, refused.content?.[0]?.text);
+      assert.match(refused.content?.[0]?.text || "", /唯一.*匹配/);
+      const applyArgs = {
+        requestId: "organize-sessions",
+        fingerprint: preview.fingerprint,
+        sinceDays: 30,
+        items: [{ sessionId: unique.sessionId, name: "整理 · 登录修复" }],
+      };
+      const applied = await call("lumo_organize_apply", applyArgs);
+      assert.equal(applied.applied, true, JSON.stringify(applied));
+      assert.equal(applied.changed.length, 1);
+      const replay = await call("lumo_organize_apply", applyArgs);
+      assert.equal(replay.applied, true, JSON.stringify(replay));
+      assert.equal(replay.changed.length, 1, JSON.stringify(replay));
+      const after = await read("lumo_organize_work", { sinceDays: 30, limit: 20 });
+      const organized = after.items.find((item) => item.sessionId === unique.sessionId);
+      assert.equal(organized.currentWorkspaceId, "qa-project");
+      assert.equal(organized.title, "整理 · 登录修复");
+      const stillAmbiguous = after.items.find((item) => item.sessionId === ambiguous.sessionId);
+      assert.equal(stillAmbiguous.currentWorkspaceId, null);
+      const task = await call("lumo_dispatch", {
+        requestId: "organized-task",
+        title: "整理后的登录修复任务",
+        instruction: "WORKER_LUMO_SUCCESS ORGANIZED_TASK",
+        workspaceIds: ["qa-project"],
+      });
+      const result = await read("lumo_task", { id: task.id, waitMs: 25000 });
+      assert.equal(result.status, "succeeded", JSON.stringify(result));
+      assert.equal(result.workspaceIds[0], "qa-project");
+      const state = await read("lumo_state");
+      await call("lumo_goal", { action: "complete", revision: state.revision });
+      output = "ORGANIZE_LUMO_OK: 散落会话已整理并创建正式任务";
+    } else if (prompt.includes("QA_CONTINUATION_TEAM_BUILD")) {
       await writeFile(
         join(session.cwd, "team-implementation.txt"),
         "implemented by the first role",

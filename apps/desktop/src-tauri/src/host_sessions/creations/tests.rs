@@ -75,6 +75,9 @@ fn relocation_replays_without_advancing_unread_output_or_replacing_history() {
         Location {
             directory: s.root.to_string_lossy().into(),
             project_directories: vec![json!({"id":"project","name":"Project","path":s.root})],
+            workspace_id: None,
+            workspace_ids: vec![],
+            name: None,
         },
     )
     .unwrap();

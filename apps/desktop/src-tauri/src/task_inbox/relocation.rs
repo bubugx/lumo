@@ -88,6 +88,9 @@ pub(crate) fn reconcile(
     let location = host_sessions::Location {
         directory: work.path.clone(),
         project_directories: projects::directories(&projects, &work),
+        workspace_id: None,
+        workspace_ids: vec![],
+        name: None,
     };
     let revision = item.revision;
     item.management.workspace = Some(work.clone());

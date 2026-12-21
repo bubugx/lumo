@@ -14,7 +14,10 @@ const temp = await mkdtemp(
 );
 const project = join(temp, "project");
 await mkdir(project);
+const organizeAmbiguous = join(project, "ambiguous");
+await mkdir(organizeAmbiguous);
 const continuationOnly = process.argv.includes("--continuation-only");
+const organizeOnly = process.argv.includes("--organize-only");
 const continuationDirs = [join(temp, "created-project"), join(temp, "existing-project")];
 const captures = [];
 const captureErrors = {};
@@ -121,6 +124,7 @@ const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.st
  await until(()=>document.querySelector('[aria-label="Lumo 统一管家"]'),'Lumo 入口');
  document.querySelector('[aria-label="Lumo 统一管家"]').click();await until(()=>state().sessions.some(s=>s.kind==='lumo'),'固定管家会话');
  const id=state().activeSession;openLumo();check(state().sessions.filter(s=>s.kind==='lumo').length===1,'入口重复创建会话');
+ if (${organizeOnly}) {await report(await verifyOrganize({state,until,check,project:${JSON.stringify(project)},ambiguousDirectory:${JSON.stringify(organizeAmbiguous)},managerId:id}));return}
  if (${continuationOnly}) {
    const capture=async(name)=>{await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));return fetch(${JSON.stringify(new URL("/capture", endpoint).href)},{method:'POST',body:JSON.stringify({name})})};
    await report(await verifyContinuation({ state, until, check, capture, project:${JSON.stringify(project)}, newDirectory:${JSON.stringify(continuationDirs[0])}, editDirectory:${JSON.stringify(continuationDirs[1])} }));return
@@ -192,7 +196,11 @@ const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.st
  await report({passed:true,directRoleWithoutTask:true,oneOffSessionWithoutTask:true,oneOffSideChat:true,roleExecutorSelection:true,automaticRolesEnabledByDefault:true,oneOffReplaySuppressed:true,realNativeQueue:true,dispatchConfirmationAccepted:true,dispatchConfirmationRejectedWithoutOrphan:true,failedDependencyNeverStarted:true,deferredMcpDispatch:true,projectAssignment:true,duplicateSuppressed:true,failedReplayDoesNotRestart:true,ordinaryTaskDenied:true,realCompletionAndFailure:true,boundedProviderContext:true,originalHistoryReadable:true,taskLedgerRestored:true,persistentEntry:true,projectMentionDispatch:true,projectInherited:true,sessionLedgerIsolated:true,automaticResultContinuation:true,dependencyDispatch:true,workingCheckpointRestored:true,directoryYieldWithoutDeadlock:true,crossTurnStepDedupe:true,parentStopCancelsChild:true,legacyLimitsIgnored:true,continuousDispatches:22,childWorkIndividuallyVisible:true,continuousSessionId:continuous.id,taskCount:finalTasks.total,closure});
  }catch(error){await report({passed:false,error:String(error),stack:error.stack,body:document.body.innerText.slice(-2500)})}})();`;
 if (!realModel && !largeCatalog) {
-  const fixture = continuationOnly ? "lumo-continuation-qa.ts" : "lumo-closure-qa.ts";
+  const fixture = organizeOnly
+    ? "lumo-organize-qa.ts"
+    : continuationOnly
+      ? "lumo-continuation-qa.ts"
+      : "lumo-closure-qa.ts";
   source = `${await readFile(resolve("scripts/fixtures", fixture), "utf8")}\n${source}`;
 }
 if (largeCatalog) {
@@ -338,7 +346,57 @@ try {
     }),
   ]).finally(() => clearTimeout(timer));
   receivedReport = report;
-  if (report.passed && largeCatalog) {
+  if (report.passed && organizeOnly && !realModel) {
+    const db = new DatabaseSync(join(stateRoot, "host-runtime/host.sqlite"), { readOnly: true });
+    try {
+      const publication = db
+        .prepare(
+          "SELECT mutation FROM host_session_creations WHERE command_id=?",
+        )
+        .get("lumo-organize-organize-sessions");
+      assert(publication, "整理事务没有写入宿主会话结构变更");
+      const mutation = JSON.parse(publication.mutation);
+      const relocation = mutation.relocate[report.uniqueSessionId];
+      assert.equal(relocation.workspaceId, "qa-project");
+      assert.deepEqual(relocation.workspaceIds, ["qa-project"]);
+      assert.equal(relocation.name, "整理 · 登录修复");
+      assert.equal(Object.hasOwn(mutation.relocate, report.ambiguousSessionId), false);
+      assert.equal(
+        db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM host_commands WHERE kind='inbox.session.relocate' AND command_id=?",
+          )
+          .get("lumo-organize-organize-sessions").n,
+        1,
+      );
+      assert.equal(
+        db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM host_events WHERE command_id=? AND kind='session.changed'",
+          )
+          .get("lumo-organize-organize-sessions").n,
+        1,
+      );
+      assert.equal(
+        db
+          .prepare("SELECT COUNT(*) AS n FROM lumo_organize_receipts WHERE parent_id=?")
+          .get(report.managerId).n,
+        1,
+      );
+      const task = db
+        .prepare("SELECT document FROM task_inbox WHERE source_id=?")
+        .get("lumo:" + report.managerId);
+      assert(task, "整理后没有创建正式任务");
+      const taskDocument = JSON.parse(task.document);
+      assert.equal(taskDocument.workspaceId, "qa-project");
+      assert.equal(taskDocument.state, "started");
+      report.taskId = taskDocument.id;
+      report.checkedFromHostDatabase = true;
+      report.organizeMutationVerified = true;
+    } finally {
+      db.close();
+    }
+  } else if (report.passed && largeCatalog) {
     assert(report.catalogBytes > 16 * 1024 * 1024);
     assert.deepEqual(a2aRequests, [
       { method: "message/send", text: "QA_LARGE_CATALOG_A2A" },
@@ -571,7 +629,7 @@ try {
     report.projectFilePreserved = true;
   }
   await writeFile(
-    join(output, realModel ? "real-model-result.json" : "native-result.json"),
+    join(output, organizeOnly ? "organize-native-result.json" : realModel ? "real-model-result.json" : "native-result.json"),
     JSON.stringify({ ...report, checkedAt: new Date().toISOString() }, null, 2),
   );
   assert.equal(report.passed, true, JSON.stringify(report));
@@ -591,7 +649,7 @@ try {
     db.close();
   } catch {}
   await writeFile(
-    join(output, realModel ? "real-model-result.json" : "native-result.json"),
+    join(output, organizeOnly ? "organize-native-result.json" : realModel ? "real-model-result.json" : "native-result.json"),
     JSON.stringify(
       {
         ...receivedReport,

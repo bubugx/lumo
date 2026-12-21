@@ -26,6 +26,12 @@ pub(crate) struct Mutation {
 pub(crate) struct Location {
     pub directory: String,
     pub project_directories: Vec<Value>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub workspace_ids: Vec<String>,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -77,6 +83,23 @@ fn validate_mutation(snapshot: &Value, mutation: &Mutation) -> Result<(), String
     }
     for (id, location) in &mutation.relocate {
         host_store::valid_id(id)?;
+        if let Some(workspace_id) = &location.workspace_id {
+            host_store::valid_id(workspace_id)?;
+        }
+        if location
+            .workspace_ids
+            .iter()
+            .any(|workspace_id| host_store::valid_id(workspace_id).is_err())
+        {
+            return Err("会话关联项目标识无效".into());
+        }
+        if location.name.as_ref().is_some_and(|name| {
+            name.trim().is_empty()
+                || name.chars().count() > 120
+                || name.chars().any(char::is_control)
+        }) {
+            return Err("会话名称无效".into());
+        }
         let valid_path = |path: &str| {
             std::path::Path::new(path).is_absolute() && !path.chars().any(char::is_control)
         };
@@ -115,6 +138,18 @@ fn project(snapshot: &Value, mutation: &Mutation, command: &str) -> Result<Value
         if let Some(location) = mutation.relocate.get(session["id"].as_str().unwrap()) {
             session["directory"] = json!(location.directory);
             session["projectDirectories"] = json!(location.project_directories);
+            if let Some(workspace_id) = &location.workspace_id {
+                session["workspaceId"] = json!(workspace_id);
+                session["workspaceIds"] = json!(if location.workspace_ids.is_empty() {
+                    vec![workspace_id.clone()]
+                } else {
+                    location.workspace_ids.clone()
+                });
+            }
+            if let Some(name) = &location.name {
+                session["name"] = json!(name.trim());
+                session["renamed"] = json!(true);
+            }
             session["nativeIds"] = json!({});
             session["nativeContextInvalidated"] = json!({"commandId": command});
         }
@@ -191,6 +226,22 @@ pub(crate) fn commit_relocation(
     tx: &Transaction<'_>, command: &str, session: &str, snapshot: &Value,
     location: Location,
 ) -> Result<Committed, String> {
+    commit_relocations(
+        tx,
+        command,
+        session,
+        snapshot,
+        [(session.to_owned(), location)].into_iter().collect(),
+    )
+}
+
+pub(crate) fn commit_relocations(
+    tx: &Transaction<'_>,
+    command: &str,
+    session: &str,
+    snapshot: &Value,
+    relocate: std::collections::BTreeMap<String, Location>,
+) -> Result<Committed, String> {
     commit_inner(
         tx,
         command,
@@ -201,7 +252,7 @@ pub(crate) fn commit_relocation(
             create: vec![],
             invalidate_native: vec![],
             archive: Default::default(),
-            relocate: [(session.to_owned(), location)].into_iter().collect(),
+            relocate,
         },
         false,
     )
