@@ -286,6 +286,20 @@ try {
     });
   });
   assert.equal(await page.locator(".composer-wrap .lumo-tasks").count(), 0);
+  const sessionDropStyle = await page.evaluate(() => {
+    const composer = document.querySelector(".composer-wrap");
+    composer?.setAttribute("data-session-drag-over", "");
+    const style = composer && getComputedStyle(composer);
+    const overlay = composer && getComputedStyle(composer, "::after");
+    const result = {
+      outline: style?.outlineStyle || "",
+      overlayContent: overlay?.content || "",
+    };
+    composer?.removeAttribute("data-session-drag-over");
+    return result;
+  });
+  assert.equal(sessionDropStyle.outline, "none");
+  assert.equal(sessionDropStyle.overlayContent, '"松开即可引用该会话"');
   const activityButton = page.getByRole("button", { name: "打开管家活动", exact: true });
   const activityButtonBox = await activityButton.boundingBox();
   await page.mouse.move(
