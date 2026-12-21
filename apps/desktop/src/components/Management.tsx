@@ -2,6 +2,7 @@ import { A2aAgents } from "./A2aAgents";
 import { LumoSettingsPanel } from "./LumoSettings";
 import { saveRole } from "../lib/role-persistence";
 import { VoiceSettingsPanel } from "./VoiceInput";
+import { ShortcutSettings } from "./ShortcutSettings";
 import { useShallow } from "zustand/react/shallow";
 import { Empty } from "@lumo/ui";
 import {
@@ -37,6 +38,7 @@ import {
   Bell,
   BrainCircuit,
   HardDrive,
+  Keyboard,
   Download,
   FileText,
   Layers3,
@@ -96,6 +98,7 @@ const AgentMark = SharedAgentMark;
 const settingsIcons = {
   lumo: Settings2,
   general: Settings2,
+  shortcuts: Keyboard,
   notifications: Bell,
   updates: RefreshCw,
   storage: HardDrive,
@@ -173,7 +176,7 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
         </UiButton>
       </nav>
       <main
-        className={`settings-content ${["roles", "skill", "mcp", "rule", "knowledge", "plugins", "agents", "models", "import"].includes(tab) ? "management-catalog" : ""}`}
+        className={`settings-content ${["roles", "skill", "mcp", "rule", "knowledge", "plugins", "agents", "models", "import", "shortcuts"].includes(tab) ? "management-catalog" : ""}`}
       >
         <div className="settings-page-body" key={tab}>
           {tab === "import" ? (
@@ -195,6 +198,11 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
             <LumoSettingsPanel />
           ) : tab === "general" ? (
             <General />
+          ) : tab === "shortcuts" ? (
+            <>
+              <Heading title="键盘快捷键" description="查看命令或自定义常用操作的按键组合。" />
+              <ShortcutSettings />
+            </>
           ) : tab === "notifications" ? (
             <Suspense fallback={<p role="status">正在加载通知设置…</p>}>
               <NotificationSettings />

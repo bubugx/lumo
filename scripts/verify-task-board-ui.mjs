@@ -659,6 +659,20 @@ try {
             { timeout: 30000 },
           );
           pass("列头排序后原有任务卡片拖拽仍可用", await rpc("checkColumnCardDrag", cardDrag));
+          const collapsedDrop = await rpc("prepareCollapsedTaskDrop");
+          await execute(
+            "swift",
+            [
+              resolve("scripts/fixtures/task-board-input.swift"),
+              String(native.pid),
+              ...collapsedDrop.coordinates.map(String),
+            ],
+            { timeout: 30000 },
+          );
+          pass(
+            "任务卡片可放入折叠列且保持折叠",
+            await rpc("checkCollapsedTaskDrop", collapsedDrop),
+          );
         } finally {
           await fetch(endpoint + "/record/stop", { method: "POST" });
         }

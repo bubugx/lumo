@@ -258,6 +258,51 @@ export async function verifyMobileSessionSwitch({
         assert(Math.abs((await measure()).end) < 3, "bottom must survive mobile reflow");
       }
       pass("移动端会话停在底部时改变宽度和可视高度，继续保持底部");
+
+      const latest = button("回到最新消息");
+      await history.evaluate((node) => {
+        node.scrollTop -= 24;
+      });
+      await latest.waitFor();
+      const nearBottom = await measure();
+      assert(Math.abs(nearBottom.end - 24) < 3, JSON.stringify(nearBottom));
+      const appendOutput = async (text) => {
+        update("switch-a", (session) => ({
+          ...session,
+          messages: session.messages.map((message) =>
+            message.id === "a-reply"
+              ? {
+                  ...message,
+                  blocks: [
+                    ...message.blocks,
+                    { id: text, type: "text", text: (text + "\n\n").repeat(8) },
+                  ],
+                }
+              : message,
+          ),
+        }));
+        await push();
+        await page.getByText(text, { exact: true }).first().waitFor();
+      };
+      await appendOutput("加载期间的新输出");
+      const readingNewOutput = await measure();
+      assert.equal(readingNewOutput.id, nearBottom.id);
+      assert(Math.abs(readingNewOutput.offset - nearBottom.offset) < 3);
+      await latest.evaluate((control) => {
+        // The new offset is visible to layout before the browser dispatches scroll.
+        document.querySelector('[data-testid="conversation-message-history"]').scrollTop -= 120;
+        control.click();
+      });
+      await latest.waitFor({ state: "hidden" });
+      assert(Math.abs((await measure()).end) < 3, "one press must reach the latest message");
+      await appendOutput("回底后的后续输出");
+      const following = await measure();
+      assert(Math.abs(following.end) < 3, JSON.stringify(following));
+      pass("轻微上滑后保持阅读位置，加载期间单击回底并继续跟随后续输出", {
+        nearBottomGap: nearBottom.end,
+        followingGap: following.end,
+      });
+
       await history.evaluate((node) => {
         const row = node.querySelector("#conversation-message-a-history-28");
         node.scrollTop += row.getBoundingClientRect().top - node.getBoundingClientRect().top - 40;

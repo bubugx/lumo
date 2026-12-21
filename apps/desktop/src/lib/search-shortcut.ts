@@ -1,5 +1,5 @@
 /** Two clean Shift taps; shortcuts, typing, repeats, composition and focus loss reset the gesture. */
-export function listenForSearchShortcut(target: Window, open: () => void) {
+export function listenForSearchShortcut(target: Window, open: () => void, includeChord = true) {
   let pressed = false,
     clean = false,
     previous = -Infinity,
@@ -14,7 +14,12 @@ export function listenForSearchShortcut(target: Window, open: () => void) {
       reset();
       return;
     }
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && !event.repeat) {
+    if (
+      includeChord &&
+      (event.metaKey || event.ctrlKey) &&
+      event.key.toLowerCase() === "k" &&
+      !event.repeat
+    ) {
       event.preventDefault();
       reset();
       open();

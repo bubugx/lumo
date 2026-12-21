@@ -275,13 +275,9 @@ pub(crate) fn tool_result(mut value: Value) -> Value {
     }
     json!({"content":[{"type":"text","text":value.to_string()}]})
 }
-pub fn serve_cli() -> bool {
-    let args = std::env::args().collect::<Vec<_>>();
-    if args.get(1).map(String::as_str) != Some("--browser-mcp") {
-        return false;
-    }
-    let Some(endpoint) = args.get(2) else {
-        return true;
+pub(crate) fn serve_stdio(args: &[String]) {
+    let Some(endpoint) = args.first() else {
+        return;
     };
     let token = std::env::var("LUMO_BROWSER_CAPABILITY").unwrap_or_default();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -343,7 +339,6 @@ pub fn serve_cli() -> bool {
             break;
         }
     }
-    true
 }
 
 #[cfg(test)]

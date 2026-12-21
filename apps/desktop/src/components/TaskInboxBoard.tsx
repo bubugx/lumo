@@ -240,6 +240,10 @@ export function TaskInboxBoard(props: BoardProps) {
     const hit = document.elementFromPoint(x, y);
     if (recycle.current && hit?.closest("[data-board-delete]") === recycle.current)
       return { stage: "delete" };
+    const collapsed = hit?.closest<HTMLElement>("[data-collapsed-column]");
+    const collapsedStage = collapsed?.dataset.collapsedColumn as InboxBoardStage | undefined;
+    if (collapsedStage)
+      return canMove(item, collapsedStage) ? { stage: collapsedStage } : undefined;
     const column = hit?.closest<HTMLElement>("[data-board-column]");
     const stage = column?.dataset.boardColumn as InboxBoardStage | undefined;
     if (!stage || props.busy || !canMove(item, stage)) return;
@@ -275,8 +279,10 @@ export function TaskInboxBoard(props: BoardProps) {
       const scroller = active.element.closest<HTMLElement>(".inbox-board-scroll");
       if (scroller) {
         const bounds = scroller.getBoundingClientRect();
-        if (x < bounds.left + 36) scroller.scrollLeft -= 20;
-        else if (x > bounds.right - 36) scroller.scrollLeft += 20;
+        if (y >= bounds.top && y <= bounds.bottom && x >= bounds.left && x <= bounds.right) {
+          if (x < bounds.left + 36) scroller.scrollLeft -= 20;
+          else if (x > bounds.right - 36) scroller.scrollLeft += 20;
+        }
       }
     };
     const move = (event: PointerEvent) => {
@@ -288,6 +294,7 @@ export function TaskInboxBoard(props: BoardProps) {
         active.element.setPointerCapture(event.pointerId);
         suppressClick.current = true;
         setDragged(active.item);
+        setPreviewStage(undefined);
       }
       event.preventDefault();
       pointer = { x: event.clientX, y: event.clientY };
@@ -713,10 +720,11 @@ export function TaskInboxBoard(props: BoardProps) {
               {collapsedStages.map((stage) => (
                 <div
                   key={stage.id}
-                  className="inbox-collapsed-column"
+                  className={`inbox-collapsed-column${dragged && !draggingValid(stage.id) ? " drop-disabled" : ""}${drop?.stage === stage.id ? " drop-active" : ""}`}
                   data-stage={stage.id}
                   data-collapsed-column={stage.id}
                   role="listitem"
+                  aria-disabled={dragged && !draggingValid(stage.id) ? true : undefined}
                 >
                   <Popover
                     label={`${stage.label}任务预览`}

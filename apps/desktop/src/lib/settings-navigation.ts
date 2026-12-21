@@ -1,6 +1,7 @@
 export type SettingsTab =
   | "lumo"
   | "general"
+  | "shortcuts"
   | "notifications"
   | "updates"
   | "storage"
@@ -67,6 +68,12 @@ export const settingsGroups: {
         label: "Lumo 管家",
         description: "管家模型、协作角色与派发方式",
         keywords: "lumo 管家 调度 执行 设置",
+      },
+      {
+        id: "shortcuts",
+        label: "键盘快捷键",
+        description: "查看命令并自定义快捷键",
+        keywords: "快捷键 键位 按键 keyboard shortcut keybinding",
       },
     ],
   },

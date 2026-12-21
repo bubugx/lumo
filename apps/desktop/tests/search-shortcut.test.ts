@@ -1,10 +1,10 @@
 import { expect, it, vi } from "vitest";
 import { listenForSearchShortcut } from "../src/lib/search-shortcut";
 
-function harness() {
+function harness(includeChord = true) {
   const target = new EventTarget(),
     open = vi.fn();
-  const off = listenForSearchShortcut(target as Window, open);
+  const off = listenForSearchShortcut(target as Window, open, includeChord);
   let time = 0;
   const key = (type: string, key = "Shift", data: object = {}, delay = 30) => {
     time += delay;
@@ -33,6 +33,16 @@ it("opens after two quick clean taps and supports Cmd/Ctrl+K", () => {
   h.tap();
   h.tap();
   expect(h.open).toHaveBeenCalledTimes(3);
+});
+it("keeps double Shift available when the app manages the search chord", () => {
+  const h = harness(false);
+  expect(h.key("keydown", "k", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(h.key("keydown", "k", { ctrlKey: true }).defaultPrevented).toBe(false);
+  expect(h.open).not.toHaveBeenCalled();
+  h.tap();
+  h.tap();
+  expect(h.open).toHaveBeenCalledOnce();
+  h.off();
 });
 it("never treats typing, modifiers, composition, long holds, slow taps, repeat or focus loss as double Shift", () => {
   for (const interruption of [

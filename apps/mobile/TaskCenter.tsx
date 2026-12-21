@@ -77,6 +77,7 @@ const scheduleText = (task: RemoteSchedule) =>
 function Action({
   title,
   icon,
+  iconOnly,
   primary,
   disabled,
   onPress,
@@ -84,6 +85,7 @@ function Action({
 }: {
   title: string;
   icon?: string;
+  iconOnly?: boolean;
   primary?: boolean;
   disabled?: boolean;
   danger?: boolean;
@@ -105,15 +107,17 @@ function Action({
             color={primary ? colors.surface : danger ? colors.danger : colors.secondary}
           />
         )}
-        <Text
-          style={[
-            s.actionText,
-            primary && { color: colors.surface },
-            danger && { color: colors.danger },
-          ]}
-        >
-          {title}
-        </Text>
+        {!iconOnly && (
+          <Text
+            style={[
+              s.actionText,
+              primary && { color: colors.surface },
+              danger && { color: colors.danger },
+            ]}
+          >
+            {title}
+          </Text>
+        )}
       </View>
     </Pressable>
   );
@@ -1325,6 +1329,7 @@ export function TaskCenter({
                             <Action
                               title="更多"
                               icon="ellipsis-horizontal"
+                              iconOnly
                               disabled={disabled}
                               onPress={() => setManagedTask(entry)}
                             />
@@ -1357,6 +1362,7 @@ export function TaskCenter({
                             <Action
                               title="更多"
                               icon="ellipsis-horizontal"
+                              iconOnly
                               disabled={disabled}
                               onPress={() => setManagedTask(entry)}
                             />

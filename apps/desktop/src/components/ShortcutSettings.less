@@ -1,0 +1,152 @@
+.shortcut-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 24px;
+
+  > .management-search {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+  }
+}
+
+.shortcut-group {
+  margin-bottom: 20px;
+
+  > h2 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--text-secondary);
+  }
+
+  > ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  min-height: 48px;
+  padding: 6px 12px 6px 14px;
+  font-size: 13px;
+
+  + .shortcut-row {
+    border-top: 1px solid var(--border);
+  }
+
+  &.shortcut-fixed {
+    padding-right: 17px;
+  }
+}
+
+.shortcut-default {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted);
+}
+
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+
+  kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 23px;
+    min-height: 23px;
+    padding: 1px 5px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    color: var(--text-secondary);
+    background: var(--soft);
+    font: inherit;
+    line-height: 1;
+  }
+}
+
+.shortcut-edit {
+  margin-left: auto;
+  min-height: 32px;
+  padding: 4px 5px;
+  gap: 9px;
+  border-radius: 6px;
+  color: var(--muted);
+
+  &:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+
+.shortcut-empty {
+  padding: 20px 0;
+  text-align: center;
+  color: var(--muted);
+}
+
+.shortcut-editor.modal {
+  width: min(420px, calc(100vw - 32px));
+}
+
+.shortcut-instruction {
+  margin-bottom: 12px;
+  color: var(--text-secondary);
+}
+
+.shortcut-recording {
+  display: grid;
+  place-items: center;
+  min-height: 68px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--soft);
+
+  kbd {
+    min-width: 29px;
+    min-height: 29px;
+    background: var(--surface);
+    font-size: 13px;
+  }
+}
+
+.shortcut-editor-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  margin-top: 8px;
+  font-size: 12px;
+
+  > span {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+  }
+
+  > [role="alert"] {
+    margin: 0;
+  }
+}
+
+.shortcut-error,
+.shortcut-editor-feedback > [role="alert"] {
+  color: var(--danger);
+}

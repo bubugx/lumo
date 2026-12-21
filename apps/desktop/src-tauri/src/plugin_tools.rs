@@ -701,13 +701,9 @@ async fn rpc_context(root: &Path, session: &str, request: &Value,lineage:Option<
     };
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
-pub fn serve_cli() -> bool {
-    let args = std::env::args().collect::<Vec<_>>();
-    if args.get(1).map(String::as_str) != Some("--plugin-mcp") {
-        return false;
-    }
-    let (Some(root), Some(session)) = (args.get(2), args.get(3)) else {
-        return true;
+pub(crate) fn serve_stdio(args: &[String]) {
+    let (Some(root), Some(session)) = (args.first(), args.get(1)) else {
+        return;
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -738,7 +734,6 @@ pub fn serve_cli() -> bool {
             }
         }
     }
-    true
 }
 
 #[cfg(test)]

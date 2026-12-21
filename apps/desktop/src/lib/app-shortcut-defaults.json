@@ -1,0 +1,8 @@
+{
+  "new": "CmdOrCtrl+N",
+  "search": "CmdOrCtrl+K",
+  "project": "CmdOrCtrl+O",
+  "settings": "CmdOrCtrl+Comma",
+  "sidebar": "CmdOrCtrl+B",
+  "tools": "CmdOrCtrl+Shift+B"
+}

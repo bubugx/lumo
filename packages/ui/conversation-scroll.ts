@@ -37,10 +37,11 @@ export function createConversationScroll(
   let width = viewport.clientWidth;
   let viewportHeight = viewport.clientHeight;
   let hidden = !width || !viewportHeight;
-  let touchY = 0;
-  let scrollIntent = false;
+  let touch: Touch | undefined;
   const rows = () => content.querySelectorAll<HTMLElement>(options.rowSelector || ".message");
-  const nearBottom = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop < 40;
+  const endOffset = () => Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+  // Safari reports offsets outside the scroll range during rubber-band scrolling.
+  const readOffset = (end: number) => Math.max(0, Math.min(viewport.scrollTop, end));
   const publish = () =>
     options.onChange?.({ y, height, follow, anchorId: anchor?.id, anchorOffset: anchor?.offset });
   const remember = () => {
@@ -63,6 +64,14 @@ export function createConversationScroll(
     viewport.scrollTop = Math.max(0, next);
     y = viewport.scrollTop;
   };
+  const readScroll = (end: number) => {
+    const next = readOffset(end);
+    const movement = next - y;
+    if (Math.abs(movement) <= 0.5) return 0;
+    follow = movement > 0 && end - next <= 2;
+    y = next;
+    return movement;
+  };
   const reconcile = () => {
     if (!viewport.clientWidth || !viewport.clientHeight) {
       hidden = true;
@@ -72,18 +81,14 @@ export function createConversationScroll(
     hidden = false;
     // WebKit can change scrollTop while a tab has no layout. Its first visible
     // layout restores the saved reading position instead of adopting that move.
-    // A stream commit can precede the browser's scroll event. Adopt that
-    // movement before restoring layout, so reading never snaps backwards.
-    const end = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+    const end = endOffset();
     const clamped = y > end && Math.abs(viewport.scrollTop - end) < 1;
-    if (!restoring && Math.abs(viewport.scrollTop - y) > 1 && (scrollIntent || !clamped)) {
-      follow = nearBottom();
-      y = viewport.scrollTop;
-      remember();
-      scrollIntent = false;
-    }
-    if (follow) write(viewport.scrollHeight - viewport.clientHeight);
-    else {
+    // A history update can precede the scroll event. Apply the reader's
+    // movement to the old anchor before choosing a row in the new layout.
+    const movement = !restoring && !clamped ? readScroll(end) : 0;
+    if (follow) {
+      if (Math.abs(viewport.scrollTop - end) > 0.5) write(end);
+    } else {
       const element = anchor?.element?.isConnected
         ? anchor.element
         : anchor?.id
@@ -96,14 +101,15 @@ export function createConversationScroll(
         // of restoring an offset beyond its end into a virtual spacer.
         if (anchor.offset < 0 && bounds.height + anchor.offset <= 0)
           anchor.offset = -Math.max(0, bounds.height - viewport.clientHeight);
-        const delta = bounds.top - viewport.getBoundingClientRect().top - anchor.offset;
+        const delta = bounds.top - viewport.getBoundingClientRect().top - anchor.offset + movement;
         if (Math.abs(delta) > 0.5) write(viewport.scrollTop + delta);
-      } else write(y);
+      } else if (Math.abs(viewport.scrollTop - y) > 0.5) write(y);
     }
     height = viewport.scrollHeight;
     width = viewport.clientWidth;
     viewportHeight = viewport.clientHeight;
-    y = viewport.scrollTop;
+    y = readOffset(end);
+    if (movement) remember();
     publish();
   };
   const geometryChanged = () =>
@@ -115,43 +121,44 @@ export function createConversationScroll(
       hidden = true;
       return;
     }
-    if (geometryChanged()) {
+    if (hidden || geometryChanged()) {
       reconcile();
       return;
     }
     // Restoring an anchor emits a scroll event too. Re-selecting the first
     // visible row here can lose the original row when a wider layout makes
     // it shorter than its saved negative offset.
-    if (Math.abs(viewport.scrollTop - y) <= 1 && !scrollIntent) return;
-    if (Math.abs(viewport.scrollTop - y) > 1) follow = nearBottom();
-    y = viewport.scrollTop;
-    remember();
-    scrollIntent = false;
-    publish();
-  };
-  const pause = () => {
-    if (follow) {
-      follow = false;
+    if (readScroll(endOffset())) {
       remember();
+      publish();
     }
   };
+  const pause = () => {
+    if (!follow) return;
+    follow = false;
+    y = readOffset(endOffset());
+    remember();
+    publish();
+  };
   const wheel = (event: WheelEvent) => {
-    if (event.deltaY) scrollIntent = true;
     if (event.deltaY < 0 && viewport.scrollTop > 0) pause();
   };
   const touchStart = (event: TouchEvent) => {
-    touchY = event.touches[0]?.clientY || 0;
+    touch = event.touches[0];
   };
   const touchMove = (event: TouchEvent) => {
-    const next = event.touches[0]?.clientY || touchY;
-    if (next > touchY && viewport.scrollTop > 0) pause();
-    if (next !== touchY) scrollIntent = true;
-    touchY = next;
+    const next = event.touches[0];
+    if (
+      touch &&
+      next &&
+      next.clientY - touch.clientY > Math.abs(next.clientX - touch.clientX) &&
+      viewport.scrollTop > 0
+    )
+      pause();
+    touch = next;
   };
   const keyboard = (event: KeyboardEvent) => {
     if ((event.target as HTMLElement)?.closest("input,textarea,[contenteditable=true]")) return;
-    if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key))
-      scrollIntent = true;
     if (["ArrowUp", "PageUp", "Home"].includes(event.key) && viewport.scrollTop > 0) pause();
   };
   const resize = new ResizeObserver(reconcile);
@@ -167,7 +174,6 @@ export function createConversationScroll(
   controllers.set(viewport, {
     reconcile,
     preserve(next) {
-      scrollIntent = false;
       y = viewport.scrollTop;
       follow = next === "bottom";
       anchor =
@@ -194,16 +200,20 @@ export function createConversationScroll(
   return {
     reconcile,
     capture: remember,
+    pause,
     bottom() {
       follow = true;
       anchor = undefined;
+      // The reader may have moved since the last scroll event. This command
+      // supersedes that movement and keeps following appends during loading.
+      y = readOffset(endOffset());
       reconcile();
     },
     focus(element: HTMLElement) {
       follow = false;
       element.scrollIntoView({ block: "center" });
       y = viewport.scrollTop;
-      follow = nearBottom();
+      follow = endOffset() - y <= 2;
       remember();
       publish();
     },

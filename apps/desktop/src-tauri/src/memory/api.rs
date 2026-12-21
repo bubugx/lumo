@@ -332,14 +332,8 @@ pub(crate) fn rpc(request: &Value, root: &Path, scope: &str, session: &str) -> O
     };
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
-pub fn serve_cli() -> bool {
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) != Some("--memory-mcp") {
-        return false;
-    }
-    if args.len() != 5 {
-        return true;
-    }
+pub(crate) fn serve_stdio(args: &[String]) {
+    let [root, scope, run] = args else { return };
     let input = std::io::stdin();
     let mut output = std::io::stdout().lock();
     for line in input.lock().lines() {
@@ -350,7 +344,7 @@ pub fn serve_cli() -> bool {
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        if let Some(response) = rpc(&value, Path::new(&args[2]), &args[3], &args[4]) {
+        if let Some(response) = rpc(&value, Path::new(root), scope, run) {
             if writeln!(output, "{response}")
                 .and_then(|_| output.flush())
                 .is_err()
@@ -359,7 +353,6 @@ pub fn serve_cli() -> bool {
             }
         }
     }
-    true
 }
 #[cfg(test)]
 pub(super) fn test_rpc(request: &Value, root: &Path, scope: &str, run: &str) -> Value {

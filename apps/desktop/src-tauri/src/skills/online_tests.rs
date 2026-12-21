@@ -155,7 +155,7 @@ async fn online_archive_transport_failure_downloads_all_files_at_the_same_commit
     assert_eq!(files.len(), 4);
     assert!(files
         .iter()
-        .any(|(path, bytes)| path == Path::new("assets/icon.bin") && bytes == &[0, 1, 2, 255]));
+        .any(|file| file.path == Path::new("assets/icon.bin") && file.bytes == [0, 1, 2, 255]));
     let mut wrong_manifest = inspected.clone();
     wrong_manifest["content"] = json!("changed");
     assert!(remote.download(&wrong_manifest).await.is_err());
@@ -192,8 +192,8 @@ async fn online_download_installs_complete_package_without_siblings_and_deduplic
     let files = remote.download(&inspected).await.unwrap();
     assert_eq!(files.len(), 4);
     let root = temp();
-    let resource = install_package(root.to_str().unwrap(), files.clone()).unwrap();
-    let again = install_package(root.to_str().unwrap(), files.clone()).unwrap();
+    let resource = install_package(root.to_str().unwrap(), files.clone(), "sample").unwrap();
+    let again = install_package(root.to_str().unwrap(), files.clone(), "sample").unwrap();
     assert_eq!(resource.path, again.path);
     let package = Path::new(&resource.path).parent().unwrap();
     assert!(package.ends_with(".lumo/skills/sample"));
@@ -209,7 +209,7 @@ async fn online_download_installs_complete_package_without_siblings_and_deduplic
     assert!(!package.join("README.md").exists());
     assert!(!package.join("skills/sibling").exists());
     std::fs::write(package.join("references/guide.md"), "LOCAL EDIT").unwrap();
-    let changed = install_package(root.to_str().unwrap(), files).unwrap();
+    let changed = install_package(root.to_str().unwrap(), files, "sample").unwrap();
     assert_ne!(resource.path, changed.path);
     assert_eq!(
         std::fs::read_to_string(package.join("references/guide.md")).unwrap(),
@@ -297,10 +297,10 @@ async fn live_online_search_inspection_and_complete_install() {
         .await
         .unwrap();
     let files = remote.download(&inspected).await.unwrap();
-    assert!(files.iter().any(|(path, _)| path.starts_with("scripts")));
+    assert!(files.iter().any(|file| file.path.starts_with("scripts")));
     let count = files.len();
     let root = temp();
-    let installed = install_package(root.to_str().unwrap(), files).unwrap();
+    let installed = install_package(root.to_str().unwrap(), files, "pdf").unwrap();
     println!(
         "LIVE_INSTALL {}",
         json!({"source":inspected["source"],"commit":inspected["commit"],"files":count,"path":installed.path,"verified":Path::new(&installed.path).is_file()})

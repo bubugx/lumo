@@ -11,6 +11,7 @@ mod browser_tools;
 mod computer_tools;
 mod office_tools;
 mod checkpoints;
+pub mod cli;
 mod cli_catalog;
 mod cli_install;
 mod cli_process;
@@ -97,13 +98,6 @@ mod remote_tasks;
 mod remote_projects;
 mod relay_io;
 mod resource_files;
-pub fn knowledge_cli() -> bool {
-    tool_catalog::serve_cli()
-        || knowledge::serve_cli()
-        || memory::serve_cli()
-        || plugin_tools::serve_cli()
-        || browser_tools::serve_cli()
-}
 mod control_mcp;
 mod credentials;
 mod plugin_git;
@@ -3158,6 +3152,8 @@ pub fn run() {
             watch_pet_overlay,
             focus_main,
             set_app_theme,
+            menu::set_app_shortcuts,
+            menu::set_app_shortcut_recording,
             open_browser,
             voice::voice_start,
             voice::voice_stop,

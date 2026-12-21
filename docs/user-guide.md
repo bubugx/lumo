@@ -46,6 +46,42 @@ Hermes 在 macOS/Linux 可选择官方稳定版源码安装，所需官方运行
 
 打开「从 Agent 导入」，按来源 Agent 选择「资源配置」或「历史会话」。可单独导入历史、MCP、Skills 和规则。导入历史前可以预览并关联项目，重复导入会去重。历史导入可作为新一轮工作的上下文，原记录仍可在来源工具查看。
 
+### 从命令行安装 Skill
+
+在 Lumo 新开的终端中运行 `lumo --help`。系统终端也可以运行同样的命令。macOS 上可以用 `export PATH="/Applications/Lumo.app/Contents/MacOS:$PATH"` 给当前终端加入 `lumo`。
+
+```sh
+lumo skill search pdf
+lumo skill inspect anthropics/skills@pdf
+lumo skill install --repo anthropics/skills --path skills/pdf
+lumo skill install --url https://github.com/anthropics/skills/tree/main/skills/pdf
+lumo skill install cli-creator --global
+lumo skill install ./my-skill.zip --cwd /path/to/project
+```
+
+短名称从 OpenAI 的精选技能目录查找。还可以直接传入 skills.sh 技能页面、本地 Skill 文件夹、`SKILL.md` 或 `.skill` 包。GitHub 安装可用 `--ref` 指定分支、标签或提交。需要安装刚查看的版本时，将 `inspect` 返回的 Commit 传给 `--ref`。添加 `--json` 可在脚本中读取结果和实际安装路径。
+
+直接安装默认写入当前目录下的 `.lumo/skills`，也可以用 `--cwd` 指向 Lumo 项目关联的目录。使用 `--global` 或 `--scope global` 会装到 `~/.lumo/skills`。安装会保留技能包中的脚本、参考资料和素材。重复安装相同内容会复用目录，同名不同内容会另存。安装后可在「工具配置 → Skills」刷新查看，也可以请会话里的 Agent 用 `skills` 模块搜索、查看和安装。
+
+#### 复用 Codex 和 Claude Code 的安装命令
+
+对于通过本地或 GitHub 插件市场发布的 Skill，把命令开头的 `codex` 或 `claude` 换成 `lumo`。Codex 的 `plugin add` 和 Claude Code 的 `plugin install` 都会导入市场插件提供的 Skill。
+
+```sh
+lumo plugin marketplace add anthropics/skills
+lumo plugin install document-skills@anthropic-agent-skills
+lumo plugin add document-skills --marketplace anthropic-agent-skills
+```
+
+市场登记和插件安装默认使用用户范围。加 `--scope project` 可将市场登记和安装位置分别放在项目的 `.lumo/skill-marketplaces` 和 `.lumo/skills`。`--scope local` 也使用项目目录。市场兼容用于导入 Skill 包，适用于提供 `SKILL.md` 的插件。
+
+对于 README 中的 `npx skills add`，将 `npx` 换成 `lumo`。支持用 `--skill` 选单个或多个技能，用 `--list` 预览，或直接给出一个本地目录或公开 GitHub 仓库安装其中的技能。`-a lumo`、`-a codex` 和 `-a claude-code` 都会使用 Lumo 的共享目录。Codex 的 `skill-installer` 脚本示例可以保留 `--repo`、`--url`、`--ref` 和一个或多个 `--path` 参数，使用 `lumo skill install` 调用。
+
+```sh
+lumo skills add vercel-labs/agent-skills --skill web-design-guidelines -a claude-code -y
+lumo skill install --repo anthropics/skills --path skills/docx skills/pdf
+```
+
 ## 会话、队列与持续任务
 
 创建会话时选择项目、Agent、模型和所需权限。项目有独立名称，用来整理一类会话与任务；可以不关联目录，也可以关联一个或多个代码、资料目录。从文件添加时，其所属目录作为关联目录，文件保留为入口。支持的模型可在模型菜单调整思考深度。

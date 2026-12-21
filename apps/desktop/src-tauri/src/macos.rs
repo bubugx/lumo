@@ -162,48 +162,173 @@ impl ShiftTaps {
     }
 }
 
-/// App-local events cover native plugin/browser views too. Only Shift timing
-/// is retained; no key text is read. Only the recognized search shortcut is consumed.
+fn shortcut_binding(event: &NSEvent) -> Option<String> {
+    let flags = event.modifierFlags();
+    if !flags.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control) {
+        return None;
+    }
+    // Use hardware key codes, like KeyboardEvent.code, so Shift and Option do
+    // not change the recorded key and the monitor never reads typed text.
+    let key = match event.keyCode() {
+        0 => "A",
+        1 => "S",
+        2 => "D",
+        3 => "F",
+        4 => "H",
+        5 => "G",
+        6 => "Z",
+        7 => "X",
+        8 => "C",
+        9 => "V",
+        11 => "B",
+        12 => "Q",
+        13 => "W",
+        14 => "E",
+        15 => "R",
+        16 => "Y",
+        17 => "T",
+        18 => "1",
+        19 => "2",
+        20 => "3",
+        21 => "4",
+        22 => "6",
+        23 => "5",
+        24 => "Equal",
+        25 => "9",
+        26 => "7",
+        27 => "Minus",
+        28 => "8",
+        29 => "0",
+        30 => "BracketRight",
+        31 => "O",
+        32 => "U",
+        33 => "BracketLeft",
+        34 => "I",
+        35 => "P",
+        37 => "L",
+        38 => "J",
+        39 => "Quote",
+        40 => "K",
+        41 => "Semicolon",
+        42 => "Backslash",
+        43 => "Comma",
+        44 => "Slash",
+        45 => "N",
+        46 => "M",
+        47 => "Period",
+        49 => "Space",
+        50 => "Backquote",
+        96 => "F5",
+        97 => "F6",
+        98 => "F7",
+        99 => "F3",
+        100 => "F8",
+        101 => "F9",
+        103 => "F11",
+        109 => "F10",
+        111 => "F12",
+        118 => "F4",
+        120 => "F2",
+        122 => "F1",
+        123 => "ArrowLeft",
+        124 => "ArrowRight",
+        125 => "ArrowDown",
+        126 => "ArrowUp",
+        _ => return None,
+    };
+    let mut binding = String::new();
+    for (flag, label) in [
+        (NSEventModifierFlags::Command, "Cmd+"),
+        (NSEventModifierFlags::Control, "Ctrl+"),
+        (NSEventModifierFlags::Option, "Alt+"),
+        (NSEventModifierFlags::Shift, "Shift+"),
+    ] {
+        if flags.contains(flag) {
+            binding.push_str(label);
+        }
+    }
+    binding.push_str(key);
+    Some(binding)
+}
+
+/// App-local events cover native plugin and browser views too.
 pub fn install_search_shortcut(app: AppHandle) {
     use tauri::Manager;
-    let Some(window) = app.get_window("main") else { return; };
-    let Ok(pointer) = window.ns_window() else { return; };
+    let Some(window) = app.get_window("main") else {
+        return;
+    };
+    let Ok(pointer) = window.ns_window() else {
+        return;
+    };
     let number = unsafe { (&*(pointer as *const objc2_app_kit::NSWindow)).windowNumber() };
     let callback = RcBlock::new(move |event: NonNull<NSEvent>| {
         let event_ref = unsafe { event.as_ref() };
-        if editor_control_paste(event_ref) { return std::ptr::null_mut(); }
         let flags = event_ref.modifierFlags();
-        // Deliver search before AppKit's asynchronous menu dispatch, including
-        // when a child WKWebView owns focus. Keep subsequent input in the main view.
-        if event_ref.windowNumber() == number && event_ref.r#type() == NSEventType::KeyDown &&
-            event_ref.keyCode() == 40 && flags.contains(NSEventModifierFlags::Command) &&
-            !flags.intersects(NSEventModifierFlags::Control | NSEventModifierFlags::Option | NSEventModifierFlags::Shift) {
+        let menu = app.state::<crate::menu::ShortcutMenu>();
+        let recording = menu.recording.load(std::sync::atomic::Ordering::Relaxed);
+        let key_down =
+            event_ref.windowNumber() == number && event_ref.r#type() == NSEventType::KeyDown;
+        let binding = key_down
+            .then(|| shortcut_binding(event_ref))
+            .flatten()
+            .filter(|binding| recording || menu.matches_search(binding));
+        if let Some(binding) = binding {
             SHIFT_TAPS.with(|state| state.borrow_mut().reset());
             if !event_ref.isARepeat() {
-                if let Some(main) = app.get_webview("main") { let _ = main.set_focus(); }
-                let _ = app.emit_to("main", "app-menu", "search");
+                if recording {
+                    let _ = app.emit_to("main", "app-shortcut-recorded", binding);
+                } else {
+                    // Move focus before AppKit dispatches the menu event for a child view.
+                    if let Some(main) = app.get_webview("main") {
+                        let _ = main.set_focus();
+                    }
+                    let _ = app.emit_to("main", "app-menu", "search");
+                }
             }
+            return std::ptr::null_mut();
+        }
+        if editor_control_paste(event_ref) {
             return std::ptr::null_mut();
         }
         let open = SHIFT_TAPS.with(|state| {
             let mut state = state.borrow_mut();
-            if event_ref.windowNumber() != number || event_ref.r#type() != NSEventType::FlagsChanged ||
-                !matches!(event_ref.keyCode(), 56 | 60) ||
-                flags.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control | NSEventModifierFlags::Option | NSEventModifierFlags::Function) {
-                state.reset(); return false;
+            if recording
+                || event_ref.windowNumber() != number
+                || event_ref.r#type() != NSEventType::FlagsChanged
+                || !matches!(event_ref.keyCode(), 56 | 60)
+                || flags.intersects(
+                    NSEventModifierFlags::Command
+                        | NSEventModifierFlags::Control
+                        | NSEventModifierFlags::Option
+                        | NSEventModifierFlags::Function,
+                )
+            {
+                state.reset();
+                return false;
             }
-            state.shift(flags.contains(NSEventModifierFlags::Shift), event_ref.timestamp())
+            state.shift(
+                flags.contains(NSEventModifierFlags::Shift),
+                event_ref.timestamp(),
+            )
         });
         if open {
-            if let Some(main) = app.get_webview("main") { let _ = main.set_focus(); }
-            let _ = app.emit_to("main", "app-menu", "search");
+            if let Some(main) = app.get_webview("main") {
+                let _ = main.set_focus();
+            }
+            let _ = app.emit_to("main", "app-menu", "search-gesture");
         }
         event.as_ptr()
     });
-    let token = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-        NSEventMask::FlagsChanged | NSEventMask::KeyDown | NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown,
-        &callback,
-    ) };
+    let token = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+            NSEventMask::FlagsChanged
+                | NSEventMask::KeyDown
+                | NSEventMask::LeftMouseDown
+                | NSEventMask::RightMouseDown
+                | NSEventMask::OtherMouseDown,
+            &callback,
+        )
+    };
     SEARCH_MONITOR.with(|monitor| *monitor.borrow_mut() = token.map(MouseMonitor));
 }
 

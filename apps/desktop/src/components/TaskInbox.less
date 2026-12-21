@@ -740,6 +740,18 @@
       background: var(--hover);
       border-color: var(--input-border);
     }
+    &.drop-disabled {
+      opacity: 0.48;
+    }
+    &.drop-active {
+      opacity: 1;
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface));
+      box-shadow: 0 5px 14px rgb(0 0 0 / 8%);
+      > .inbox-collapsed-open {
+        background: transparent;
+      }
+    }
     > .icon-button {
       width: 28px;
       height: 28px;

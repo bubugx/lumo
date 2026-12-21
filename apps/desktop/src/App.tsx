@@ -36,6 +36,16 @@ import { CheckpointRecovery } from "./components/CheckpointRecovery";
 import { ClientUpdateDialog, ClientUpdateEntry } from "./components/ClientUpdates";
 import { Conversation } from "./components/Conversation";
 import { GlobalSearch } from "./components/GlobalSearch";
+import {
+  formatShortcut,
+  keyBinding,
+  recordAppShortcut,
+  shortcutCommand,
+  shortcutIds,
+  syncAppShortcuts,
+  useAppShortcuts,
+  type ShortcutId,
+} from "./lib/app-shortcuts";
 import { listenForSearchShortcut } from "./lib/search-shortcut";
 import { openSearchTarget } from "./lib/search-navigation";
 import type { SearchTarget } from "./lib/global-search";
@@ -340,6 +350,39 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   };
   const nativeMac = desktop && /Mac/.test(navigator.platform);
   const isPet = new URLSearchParams(location.search).has("pet");
+  const searchBinding = useAppShortcuts((state) => state.bindings.search);
+  const searchTitle = `全局搜索（${formatShortcut(searchBinding)} / 双击 Shift）`;
+  const runShortcut = useCallback(
+    (id: ShortcutId) => {
+      const hub = useHub.getState();
+      switch (id) {
+        case "new":
+          newComputerSession();
+          break;
+        case "project":
+          addProject();
+          break;
+        case "search":
+          openSearch();
+          break;
+        case "settings":
+          hub.update({ page: "settings" });
+          break;
+        case "sidebar":
+          hub.update({ page: "workbench", sidebarCollapsed: !hub.sidebarCollapsed });
+          break;
+        case "tools":
+          hub.update({
+            page: "workbench",
+            tool: hub.tool ? null : "browser",
+            pluginId: "",
+            pluginSurface: "",
+          });
+          break;
+      }
+    },
+    [openSearch],
+  );
   useEffect(() => {
     if (!desktop || isPet) return;
     let disposed = false;
@@ -417,63 +460,82 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     let off: (() => void) | undefined;
     void import("@tauri-apps/api/event")
       .then(({ listen }) =>
-        listen<string>(
-          "app-menu",
-          ({ payload }) => {
-            const hub = useHub.getState();
-            if (payload === "new") newComputerSession();
-            if (payload === "project") void hub.addWorkspace();
-            if (payload === "search") openSearch();
-            if (payload === "settings") hub.update({ page: "settings" });
-            if (payload === "updates") void useClientUpdates.getState().check(true);
-            if (payload === "sidebar")
-              hub.update({
-                page: "workbench",
-                sidebarCollapsed: !hub.sidebarCollapsed,
-              });
-            if (payload === "tools")
-              hub.update({
-                page: "workbench",
-                tool: hub.tool ? null : "browser",
-                pluginId: "",
-                pluginSurface: "",
-              });
-            if (payload === "shortcuts")
-              hub.notify(
-                "⌘N 新建会话 · ⌘K / 双击 Shift 全局搜索 · ⌘O 添加项目 · ⌘B 会话列表 · ⌘⇧B 工具面板 · ⌘, 设置",
-              );
-            if (payload === "help")
-              hub.notify(
-                "从「设置 → 通用 → 查看引导」重看入门步骤。在「设置 → Agents」连接本地 CLI 或 A2A Agent，也可通过侧栏的 Lumo 管家交办工作。",
-              );
-          },
-          { target: "main" },
-        ),
+        Promise.all([
+          listen<string>(
+            "app-menu",
+            ({ payload }) => {
+              const hub = useHub.getState();
+              const { bindings, recording } = useAppShortcuts.getState();
+              const id = shortcutIds.find((id) => id === payload);
+              if (id) {
+                if (recording) recording(bindings[id]);
+                else runShortcut(id);
+                return;
+              }
+              if (payload === "search-gesture" && !recording) openSearch();
+              if (payload === "updates") void useClientUpdates.getState().check(true);
+              if (payload === "shortcuts")
+                openSearchTarget({ kind: "settings", target: { tab: "shortcuts" } });
+              if (payload === "help")
+                hub.notify(
+                  "从「设置 → 通用 → 查看引导」重看入门步骤。在「设置 → Agents」连接本地 CLI 或 A2A Agent，也可通过侧栏的 Lumo 管家交办工作。",
+                );
+            },
+            { target: "main" },
+          ),
+          listen<string>(
+            "app-shortcut-recorded",
+            ({ payload }) => useAppShortcuts.getState().recording?.(payload),
+            { target: "main" },
+          ),
+        ]),
       )
-      .then((fn) => {
-        if (disposed) fn();
-        else off = fn;
+      .then((listeners) => {
+        const stop = () => listeners.forEach((unlisten) => unlisten());
+        if (disposed) stop();
+        else {
+          off = stop;
+          return Promise.all([
+            syncAppShortcuts(),
+            recordAppShortcut(useAppShortcuts.getState().recording),
+          ]);
+        }
+      })
+      .catch((error) => {
+        if (!disposed) useHub.getState().notify(`同步快捷键失败：${errorText(error)}`);
       });
     return () => {
       disposed = true;
       off?.();
     };
-  }, [isPet, s.ready]);
+  }, [isPet, s.ready, openSearch, runShortcut]);
   useEffect(() => {
-    if (!s.ready) return;
-    const key = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "n") {
-        e.preventDefault();
-        newComputerSession();
-      }
+    if (isPet || !s.ready) return;
+    const key = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const { bindings, recording } = useAppShortcuts.getState();
+      const binding = keyBinding(event);
+      if (recording || !binding) return;
+      const id = shortcutCommand(binding, bindings);
+      if (!id) return;
+      event.preventDefault();
+      if (!event.repeat) runShortcut(id);
     };
-    const offSearch = listenForSearchShortcut(window, openSearch);
+    const offSearch = nativeMac
+      ? undefined
+      : listenForSearchShortcut(
+          window,
+          () => {
+            if (!useAppShortcuts.getState().recording) openSearch();
+          },
+          false,
+        );
     window.addEventListener("keydown", key);
     return () => {
       window.removeEventListener("keydown", key);
-      offSearch();
+      offSearch?.();
     };
-  }, [s.ready, openSearch]);
+  }, [isPet, nativeMac, s.ready, openSearch, runShortcut]);
   useEffect(() => {
     if (!s.notice) return;
     const timer = setTimeout(() => s.notify(""), 7000);
@@ -639,7 +701,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {!sidebarVisible && (
               <UiButton
                 className="icon-button global-search-trigger"
-                title="全局搜索（双击 Shift / ⌘K）"
+                title={searchTitle}
                 aria-label="全局搜索"
                 onClick={openSearch}
               >
@@ -787,7 +849,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   <ComputerScopePicker section="sessions" />
                   <UiButton
                     className="icon-button global-search-trigger"
-                    title="全局搜索（双击 Shift / ⌘K）"
+                    title={searchTitle}
                     aria-label="全局搜索"
                     onClick={openSearch}
                   >

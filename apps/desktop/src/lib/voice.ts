@@ -3,6 +3,7 @@ import { isReducedMotion } from "@lumo/ui/motion";
 import { VOICE_HIDE_DELAY_MS } from "./voice-motion";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { call, desktop } from "./bridge";
+import { formatShortcut, globalVoiceBinding, useAppShortcuts } from "./app-shortcuts";
 import { useHub } from "./store";
 import { openLumo, sendLumoMessage } from "./lumo";
 import { projectVoiceOutput, type VoiceOutput } from "./voice-output";
@@ -15,7 +16,7 @@ import {
   type VoiceTarget,
 } from "./voice-controller";
 
-export const voiceShortcut = /Mac/.test(navigator.platform) ? "⌘ ⇧ Space" : "Ctrl + Shift + Space";
+export const voiceShortcut = formatShortcut(globalVoiceBinding);
 export const useVoice = create<{ state: VoiceState }>(() => ({ state: { ...emptyVoice } }));
 export const useVoiceOutput = create<{ output: VoiceOutput | null }>(() => ({ output: null }));
 const lumoVoiceTarget: VoiceTarget = { workspaceId: "", name: "Lumo 管家" };
@@ -308,6 +309,11 @@ export function initVoice() {
           return;
         }
         if (action === "toggle") {
+          const recordShortcut = useAppShortcuts.getState().recording;
+          if (recordShortcut) {
+            recordShortcut(globalVoiceBinding);
+            return;
+          }
           if (["starting", "listening"].includes(voice.state.phase)) {
             void voice.stop();
             return;

@@ -307,8 +307,7 @@ pub(crate) fn inject(servers:&mut Vec<Value>)->Result<(),String> {
  if !sources.is_empty(){servers.push(json!({"name":"lumo_tools","command":std::env::current_exe().map_err(|e|e.to_string())?,"args":["--tools-mcp"],"env":{"LUMO_TOOL_SOURCES":serde_json::to_string(&sources).map_err(|e|e.to_string())?}}));}
  Ok(())
 }
-pub fn serve_cli()->bool {
- if std::env::args().nth(1).as_deref()!=Some("--tools-mcp"){return false;}
+pub(crate) fn serve_stdio() {
  let sources=std::env::var("LUMO_TOOL_SOURCES").ok().filter(|s|s.len()<256*1024).and_then(|s|serde_json::from_str::<Vec<Value>>(&s).ok()).unwrap_or_default();
  let mut gateway=Gateway{sources,timings:std::env::var("LUMO_MCP_TIMINGS").as_deref()==Ok("1"),..Default::default()};
  let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tool runtime");
@@ -317,7 +316,6 @@ pub fn serve_cli()->bool {
   let Ok(req)=serde_json::from_str::<Value>(&line)else{continue};
   if let Some(reply)=runtime.block_on(gateway.rpc(&req)){if writeln!(output,"{reply}").and_then(|_|output.flush()).is_err(){break;}}
  }
- true
 }
 
 #[cfg(test)]

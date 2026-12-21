@@ -1,14 +1,17 @@
 use crate::{storage, types::Resource};
 use std::{
     fs,
-    io::Read,
-    path::{Path, PathBuf},
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
 };
 
 const MAX_BYTES: usize = 50 * 1024 * 1024;
 const MAX_FILES: usize = 1000;
 
+pub(crate) mod cli;
+pub(crate) mod marketplace_cli;
 pub(crate) mod online;
+mod repository;
 
 pub fn metadata(content: &str) -> Result<(Option<String>, Option<String>), String> {
     let text = content.trim_start_matches('\u{feff}').replace("\r\n", "\n");
@@ -28,21 +31,70 @@ pub fn metadata(content: &str) -> Result<(Option<String>, Option<String>), Strin
 }
 fn safe_name(name: &str) -> Result<&str, String> {
     let name = name.trim();
-    if name.is_empty()
-        || name.len() > 100
-        || name == "."
-        || name == ".."
-        || name
-            .chars()
-            .any(|c| c == '/' || c == '\\' || c.is_control())
-    {
+    if name.is_empty() || name.len() > 100 || name.starts_with('.') || !safe_component(name) {
         return Err("Skill 名称无效".into());
     }
     Ok(name)
 }
+
+fn safe_component(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "/\\<>:\"|?*".contains(c))
+        && !name.ends_with(['.', ' '])
+        && !matches!(
+            name.split('.')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase()
+                .as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        )
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PackageFile {
+    path: PathBuf,
+    bytes: Vec<u8>,
+    executable: bool,
+}
+
+impl PackageFile {
+    fn new(path: impl Into<PathBuf>, bytes: Vec<u8>, executable: bool) -> Self {
+        Self {
+            path: path.into(),
+            bytes,
+            executable: cfg!(unix) && executable,
+        }
+    }
+}
+
 struct DirectoryReader {
     root: PathBuf,
-    files: Vec<(PathBuf, Vec<u8>)>,
+    excluded: Option<PathBuf>,
+    files: Vec<PackageFile>,
     total: usize,
     directories: usize,
     ancestors: Vec<PathBuf>,
@@ -81,6 +133,9 @@ impl DirectoryReader {
                     relative.display()
                 )
             })?;
+            if self.excluded.as_ref() == Some(&resolved) {
+                continue;
+            }
             if !resolved.starts_with(&self.root) {
                 return Err(format!(
                     "Skill 包链接目标超出包目录：{}",
@@ -110,7 +165,15 @@ impl DirectoryReader {
                 self.total += bytes.len();
                 // Store bytes under the logical path, so the shared package
                 // keeps its relative references without retaining symlinks.
-                self.files.push((relative, bytes));
+                #[cfg(unix)]
+                let executable = {
+                    use std::os::unix::fs::PermissionsExt;
+                    metadata.permissions().mode() & 0o111 != 0
+                };
+                #[cfg(not(unix))]
+                let executable = false;
+                self.files
+                    .push(PackageFile::new(relative, bytes, executable));
             } else {
                 return Err(format!(
                     "Skill 包只支持普通文件和文件夹：{}",
@@ -123,11 +186,12 @@ impl DirectoryReader {
     }
 }
 
-fn directory_files(source: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+fn directory_files(source: &Path, excluded: Option<PathBuf>) -> Result<Vec<PackageFile>, String> {
     // The selected package itself may be a CLI's link to its shared library.
     let root = fs::canonicalize(source).map_err(|e| e.to_string())?;
     let mut reader = DirectoryReader {
         root: root.clone(),
+        excluded,
         files: vec![],
         total: 0,
         directories: 0,
@@ -137,7 +201,7 @@ fn directory_files(source: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     Ok(reader.files)
 }
 
-fn zip_files(source: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+fn zip_files(source: &Path) -> Result<Vec<PackageFile>, String> {
     if fs::metadata(source).map_err(|e| e.to_string())?.len() > MAX_BYTES as u64 {
         return Err("Skill ZIP 不能超过 50 MiB".into());
     }
@@ -154,7 +218,11 @@ fn zip_files(source: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
             .enclosed_name()
             .ok_or("ZIP 包含越界路径")?
             .to_path_buf();
-        if entry.name().contains('\\')
+        if entry
+            .name()
+            .split('/')
+            .any(|part| part == "." || part == "..")
+            || entry.name().contains('\\')
             || entry
                 .unix_mode()
                 .is_some_and(|mode| mode & 0o170000 == 0o120000)
@@ -179,17 +247,24 @@ fn zip_files(source: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
         if total > MAX_BYTES {
             return Err("Skill 包展开后不能超过 50 MiB".into());
         }
-        if files.iter().any(|(existing, _)| existing == &path) {
-            return Err("ZIP 包含重复文件路径".into());
-        }
-        files.push((path, bytes));
+        let executable = entry.unix_mode().is_some_and(|mode| mode & 0o111 != 0);
+        files.push(PackageFile::new(path, bytes, executable));
     }
     Ok(files)
 }
 
 pub fn import(root: &str, source: &Path) -> Result<Resource, String> {
     let mut files = if source.is_dir() {
-        directory_files(source)?
+        // A skill can be installed from its own root. Keep the generated
+        // library out of the incoming package when the command is repeated.
+        let library = crate::data_home::resource_path(Path::new(root), "skills");
+        let excluded = storage::within(root, &library.to_string_lossy())
+            .or_else(|_| {
+                storage::within(root, &library.parent().unwrap().to_string_lossy())
+                    .map(|path| path.join("skills"))
+            })
+            .ok();
+        directory_files(source, excluded)?
     } else if source
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("skill"))
@@ -202,23 +277,29 @@ pub fn import(root: &str, source: &Path) -> Result<Resource, String> {
         {
             return Err("请选择 Markdown、ZIP / .skill 包或 Skill 文件夹".into());
         }
-        vec![(
-            PathBuf::from("SKILL.md"),
+        vec![PackageFile::new(
+            "SKILL.md",
             storage::read_text(source)?.into_bytes(),
+            false,
         )]
     };
-    let skills: Vec<_> = files
-        .iter()
-        .enumerate()
-        .filter(|(_, (p, _))| p.file_name().is_some_and(|n| n == "SKILL.md"))
-        .map(|(i, _)| i)
-        .collect();
-    if skills.len() != 1 {
-        return Err("请选择包含一个 SKILL.md 的 Skill 文件夹或 ZIP 包".into());
+    if !files.iter().any(|file| file.path == Path::new("SKILL.md")) {
+        let mut manifests = files
+            .iter()
+            .filter(|file| file.path.file_name().is_some_and(|name| name == "SKILL.md"));
+        let manifest = manifests
+            .next()
+            .filter(|_| manifests.next().is_none())
+            .ok_or("请选择包含一个 SKILL.md 的 Skill 文件夹或 ZIP 包")?;
+        let package_root = manifest.path.parent().unwrap().to_path_buf();
+        files.retain_mut(|file| {
+            let Ok(relative) = file.path.strip_prefix(&package_root) else {
+                return false;
+            };
+            file.path = relative.to_path_buf();
+            true
+        });
     }
-    let (skill_path, data) = &files[skills[0]];
-    let package_root = skill_path.parent().unwrap_or(Path::new("")).to_path_buf();
-    let content = String::from_utf8(data.clone()).map_err(|_| "SKILL.md 需要 UTF-8 文本")?;
     let fallback = if source.is_dir() {
         source.file_name()
     } else {
@@ -226,67 +307,109 @@ pub fn import(root: &str, source: &Path) -> Result<Resource, String> {
     }
     .unwrap_or_default()
     .to_string_lossy();
+    install_package(root, files, &fallback)
+}
+
+fn install_package(
+    root: &str,
+    mut files: Vec<PackageFile>,
+    fallback: &str,
+) -> Result<Resource, String> {
+    let mut paths = std::collections::HashSet::new();
+    for file in &files {
+        let valid = file.path.components().all(|component| {
+            matches!(component, Component::Normal(name) if name.to_str().is_some_and(safe_component))
+        });
+        if !valid || !paths.insert(file.path.to_string_lossy().to_lowercase()) {
+            return Err(format!(
+                "Skill 包含无效或重复文件路径：{}",
+                file.path.display()
+            ));
+        }
+    }
+    let manifest = files
+        .iter()
+        .find(|file| file.path == Path::new("SKILL.md"))
+        .ok_or("技能包缺少 SKILL.md")?;
+    let content =
+        String::from_utf8(manifest.bytes.clone()).map_err(|_| "SKILL.md 需要 UTF-8 文本")?;
     let (name, _) = metadata(&content)?;
-    let name = safe_name(name.as_deref().unwrap_or(&fallback))?.to_string();
-    let base = crate::data_home::resource_path(Path::new(root), "skills");
+    let name = safe_name(name.as_deref().unwrap_or(fallback))?.to_string();
+    let directory = crate::data_home::resource_path(Path::new(root), "skills");
+    // Resolve each directory before creating it so an existing .lumo link
+    // outside the selected workspace cannot cause a write there.
+    let parent = storage::within(root, &directory.parent().unwrap().to_string_lossy())?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let base = storage::within(root, &directory.to_string_lossy())?;
     fs::create_dir_all(&base).map_err(|e| e.to_string())?;
-    let base = storage::within(root, &base.to_string_lossy())?;
-    // Reuse the entire shared package, including its assets, on repeated installs.
-    // A changed package gets a separate directory so local edits are preserved.
-    let candidates = fs::read_dir(&base).map_err(|e| e.to_string())?;
-    for candidate in candidates.flatten() {
-        let candidate_name = candidate.file_name().to_string_lossy().into_owned();
-        if candidate_name != name && !candidate_name.starts_with(&format!("{name}-")) { continue; }
-        if !candidate.file_type().map_err(|e|e.to_string())?.is_dir() { continue; }
-        let target = storage::within(root, &candidate.path().to_string_lossy())?;
-        if let Ok(mut existing) = directory_files(&target) {
-            let mut incoming: Vec<_> = files.iter().filter_map(|(path, bytes)| {
-                path.strip_prefix(&package_root).ok().map(|p| (p.to_path_buf(), bytes.clone()))
-            }).collect();
-            existing.sort_by(|a,b| a.0.cmp(&b.0));
-            incoming.sort_by(|a,b| a.0.cmp(&b.0));
-            if existing == incoming {
-                let path = target.join("SKILL.md").to_string_lossy().to_string();
-                return Ok(Resource { id: path.clone(), name, kind: "skill".into(), path, content, enabled: false });
+
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let lock = options
+        .open(base.join(".install.lock"))
+        .map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+
+    let resource = |target: &Path| {
+        let path = target.join("SKILL.md").to_string_lossy().into_owned();
+        Resource {
+            id: path.clone(),
+            name: name.clone(),
+            kind: "skill".into(),
+            path,
+            content: content.clone(),
+            enabled: false,
+        }
+    };
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let prefix = format!("{name}-");
+    for candidate in fs::read_dir(&base).map_err(|e| e.to_string())?.flatten() {
+        let candidate_name = candidate.file_name();
+        if candidate_name != name.as_str() && !candidate_name.to_string_lossy().starts_with(&prefix)
+        {
+            continue;
+        }
+        if candidate.file_type().map_err(|e| e.to_string())?.is_dir() {
+            let target = storage::within(root, &candidate.path().to_string_lossy())?;
+            if let Ok(mut existing) = directory_files(&target, None) {
+                existing.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+                if existing == files {
+                    return Ok(resource(&target));
+                }
             }
         }
     }
-    let directory_name = if base.join(&name).exists() {
-        format!("{name}-{}", &uuid::Uuid::new_v4().to_string()[..6])
-    } else {
-        name.clone()
-    };
+    let mut target = base.join(&name);
+    while target.symlink_metadata().is_ok() {
+        target = base.join(format!("{name}-{}", &uuid::Uuid::new_v4().to_string()[..6]));
+    }
     let stage = base.join(format!(".import-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&stage).map_err(|e| e.to_string())?;
-    let target = base.join(directory_name);
-    let result = (|| {
-        for (path, bytes) in files.drain(..) {
-            if !path.starts_with(&package_root) {
-                continue;
+    let result = (|| -> std::io::Result<()> {
+        for file in files {
+            let destination = stage.join(file.path);
+            fs::create_dir_all(destination.parent().unwrap())?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            if file.executable {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o755);
             }
-            let relative = path
-                .strip_prefix(&package_root)
-                .map_err(|e| e.to_string())?;
-            let destination = stage.join(relative);
-            fs::create_dir_all(destination.parent().ok_or("无效包路径")?)
-                .map_err(|e| e.to_string())?;
-            fs::write(destination, bytes).map_err(|e| e.to_string())?;
+            options.open(destination)?.write_all(&file.bytes)?;
         }
-        fs::rename(&stage, &target).map_err(|e| e.to_string())
+        fs::rename(&stage, &target)
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(&stage);
     }
-    result?;
-    let path = target.join("SKILL.md").to_string_lossy().to_string();
-    Ok(Resource {
-        id: path.clone(),
-        name,
-        kind: "skill".into(),
-        path,
-        content,
-        enabled: false,
-    })
+    result.map_err(|e| e.to_string())?;
+    Ok(resource(&target))
 }
 
 #[cfg(test)]
@@ -307,10 +430,16 @@ mod tests {
         fs::write(source.join("references/notes.md"), "reference retained").unwrap();
         let r = import(library.to_str().unwrap(), &source).unwrap();
         let again = import(library.to_str().unwrap(), &source).unwrap();
-        assert_eq!(again.path, r.path, "identical packages must share one location");
+        assert_eq!(
+            again.path, r.path,
+            "identical packages must share one location"
+        );
         fs::write(source.join("references/notes.md"), "updated reference").unwrap();
         let changed = import(library.to_str().unwrap(), &source).unwrap();
-        assert_ne!(changed.path, r.path, "different assets must not overwrite a shared package");
+        assert_ne!(
+            changed.path, r.path,
+            "different assets must not overwrite a shared package"
+        );
         assert_eq!(r.name, "sample");
         assert_eq!(
             fs::read_to_string(

@@ -136,6 +136,82 @@ export function taskColumnChecks(qa: QA) {
         completedTasks: 3,
       };
     },
+    async prepareCollapsedTaskDrop() {
+      await fold("待澄清");
+      const entry = await taskInbox.create(
+        {
+          ...inboxDraft(),
+          title: "折叠列拖放验收",
+          instruction: "验证任务可以放入折叠的待澄清列",
+          workspaceId: "project-a",
+          agentId: "codex",
+        },
+        "ready",
+      );
+      const source = await qa.until(
+        () =>
+          document.querySelector<HTMLElement>(
+            `[data-board-column="ready"] [data-task-id="${entry.id}"]`,
+          ),
+        "collapsed drop source card",
+      );
+      const target = collapsed("clarify");
+      check(target, "Collapsed drop target is missing");
+      await new Promise((done) => requestAnimationFrame(done));
+      const sourceBounds = source.getBoundingClientRect();
+      const targetBounds = target.getBoundingClientRect();
+      const scale = await getCurrentWindow().scaleFactor();
+      const origin = await getCurrentWindow().innerPosition();
+      const outer = await getCurrentWindow().outerSize();
+      const x = origin.x / scale;
+      const y = origin.y / scale + outer.height / scale - innerHeight;
+      return {
+        id: entry.id,
+        trustedCards,
+        coordinates: [
+          x + sourceBounds.left + sourceBounds.width / 2,
+          y + sourceBounds.top + sourceBounds.height / 2,
+          x + targetBounds.left + targetBounds.width / 2,
+          y + targetBounds.top + targetBounds.height / 2,
+        ],
+      };
+    },
+    async checkCollapsedTaskDrop({
+      id,
+      trustedCards: before,
+    }: {
+      id: string;
+      trustedCards: number;
+    }) {
+      await qa.until(
+        async () => taskInboxStage(await taskInbox.get(id)) === "clarify",
+        "task moved into folded stage",
+      );
+      check(trustedCards > before, "Collapsed drop must use trusted native card input");
+      check(!column("clarify"), "Dropping into a folded stage must keep it folded");
+      check(
+        collapsed("clarify")?.classList.contains("drop-active") === false,
+        "Collapsed drop state was not cleared after release",
+      );
+      check(count("clarify") === 1, "Folded stage count did not update after drop");
+      check(
+        !document.querySelector(".inbox-task-drag-preview"),
+        "Collapsed drop left a task drag preview",
+      );
+      await qa.capture("collapsed-task-drop");
+      await taskInbox.remove([await taskInbox.get(id)]);
+      await qa.until(() => count("clarify") === 0, "collapsed drop fixture cleanup");
+      await qa.click("查看待澄清列任务");
+      await qa.click("展开待澄清列");
+      await qa.until(() => column("clarify"), "restore expanded stages after folded drop");
+      return {
+        nativeInput: true,
+        targetStage: "clarify",
+        foldedStatePreserved: true,
+        countUpdated: true,
+        previewCleared: true,
+      };
+    },
     async prepareColumnDrag({ from, to }: { from: string; to: string }) {
       await getCurrentWindow().setSize(new LogicalSize(1440, 940));
       useTheme.getState().set({ mode: "light" });

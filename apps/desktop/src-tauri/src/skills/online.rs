@@ -1,5 +1,6 @@
 //! Online discovery for the bundled Vercel find-skills skill. Installation
 //! delegates to the existing shared-package importer, never an agent CLI home.
+use super::{install_package, PackageFile};
 use serde_json::{json, Value};
 use std::{
     io::{Cursor, Read},
@@ -31,8 +32,9 @@ pub(crate) fn install_builtin(root: &str) -> Result<crate::types::Resource, Stri
         root,
         BUILTIN_FILES
             .iter()
-            .map(|(path, bytes)| (PathBuf::from(path), bytes.to_vec()))
+            .map(|(path, bytes)| PackageFile::new(*path, bytes.to_vec(), false))
             .collect(),
+        "find-skills",
     )
 }
 const MAX_JSON: usize = 8 * 1024 * 1024;
@@ -54,14 +56,64 @@ pub(crate) fn tools() -> Vec<Value> {
     ]
 }
 
-struct Remote {
+pub(super) struct Remote {
     client: reqwest::Client,
     api: String,
     registry: String,
     download: String,
 }
 
-fn source_name(source: &str) -> Result<&str, String> {
+pub(super) struct Snapshot {
+    pub(super) source: String,
+    pub(super) commit: String,
+    repository: Value,
+    tree: Value,
+}
+
+impl Snapshot {
+    fn entries(&self) -> &[Value] {
+        self.tree["tree"].as_array().unwrap()
+    }
+
+    pub(super) fn skill_paths(&self, base: &str) -> Vec<&str> {
+        self.entries()
+            .iter()
+            .filter(|entry| matches!(entry["mode"].as_str(), Some("100644" | "100755")))
+            .filter_map(|entry| {
+                let path = entry["path"].as_str()?;
+                let directory = if path == "SKILL.md" {
+                    ""
+                } else {
+                    path.strip_suffix("/SKILL.md")?
+                };
+                (base.is_empty()
+                    || directory == base
+                    || directory
+                        .strip_prefix(base)
+                        .is_some_and(|rest| rest.starts_with('/')))
+                .then_some(directory)
+            })
+            .collect()
+    }
+
+    pub(super) async fn read_first(
+        &self,
+        remote: &Remote,
+        paths: &[String],
+    ) -> Result<Option<Vec<u8>>, String> {
+        for path in paths {
+            if let Some(entry) = self.entries().iter().find(|entry| {
+                entry["path"] == *path
+                    && matches!(entry["mode"].as_str(), Some("100644" | "100755"))
+            }) {
+                return remote.snapshot_content(self, entry, path).await.map(Some);
+            }
+        }
+        Ok(None)
+    }
+}
+
+pub(super) fn source_name(source: &str) -> Result<&str, String> {
     let parts: Vec<_> = source.split('/').collect();
     if parts.len() != 2
         || parts.iter().any(|part| {
@@ -79,13 +131,10 @@ fn source_name(source: &str) -> Result<&str, String> {
     Ok(source)
 }
 
-fn package_path(path: &str) -> Result<&str, String> {
+pub(super) fn package_path(path: &str) -> Result<&str, String> {
     if path.contains('\\')
         || path.starts_with('/')
-        || path
-            .split('/')
-            .any(|part| part == "." || part == ".." || part.is_empty())
-        || path.chars().any(char::is_control)
+        || path.split('/').any(|part| !super::safe_component(part))
     {
         return Err("技能包路径必须是仓库内的相对目录".into());
     }
@@ -102,7 +151,7 @@ fn api_url(base: &str, segments: &[&str]) -> Result<reqwest::Url, String> {
 }
 
 impl Remote {
-    fn new() -> Result<Self, String> {
+    pub(super) fn new() -> Result<Self, String> {
         Ok(Self {
             client: reqwest::Client::builder()
                 .user_agent("Lumo-find-skills")
@@ -124,6 +173,14 @@ impl Remote {
             .await
             .map_err(|_| format!("{label}连接失败或超时"))?;
         if !response.status().is_success() {
+            if label.starts_with("GitHub")
+                && response
+                    .headers()
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|value| value == "0")
+            {
+                return Err("当前网络已达到 GitHub API 请求上限，请等待额度恢复后重试".into());
+            }
             return Err(format!(
                 "{label}请求失败（HTTP {}）",
                 response.status().as_u16()
@@ -185,22 +242,34 @@ impl Remote {
         let mut url = api_url(&self.api, &parts)?;
         url.query_pairs_mut().append_pair("ref", commit);
         let data = self.json(url, "GitHub 技能文件").await?;
-        if data["encoding"] == "none" {
-            return Err("此文件超过 GitHub 内容接口限制，请恢复 ZIP 下载后重试".into());
-        }
-        use base64::Engine;
-        let encoded: String = data["content"]
-            .as_str()
-            .ok_or("GitHub 技能文件正文缺失")?
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .map_err(|_| "GitHub 技能文件正文编码无效".into())
+        decode_content(data)
     }
 
-    async fn search(&self, query: &str, limit: usize) -> Result<Value, String> {
+    async fn snapshot_content(
+        &self,
+        snapshot: &Snapshot,
+        entry: &Value,
+        path: &str,
+    ) -> Result<Vec<u8>, String> {
+        match self.content(&snapshot.source, path, &snapshot.commit).await {
+            Ok(content) => Ok(content),
+            Err(error) => {
+                let Some(blob) = entry["sha"]
+                    .as_str()
+                    .filter(|sha| sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()))
+                else {
+                    return Err(error);
+                };
+                let result = self
+                    .github(&snapshot.source, &["git", "blobs", blob])
+                    .await
+                    .and_then(decode_content);
+                result.map_err(|fallback| format!("{error}，Git blob 下载也失败：{fallback}"))
+            }
+        }
+    }
+
+    pub(super) async fn search(&self, query: &str, limit: usize) -> Result<Value, String> {
         let query = query.trim();
         if query.chars().count() < 2 {
             return Err("请提供至少两个字符的网络技能关键词".into());
@@ -272,15 +341,18 @@ impl Remote {
         }
     }
 
-    async fn inspect(
+    pub(super) async fn inspect(
         &self,
         source: &str,
         skill: &str,
         path: Option<&str>,
         revision: &str,
     ) -> Result<Value, String> {
-        source_name(source)?;
-        super::safe_name(skill)?;
+        let snapshot = self.snapshot(source, revision).await?;
+        self.inspect_snapshot(&snapshot, skill, path).await
+    }
+
+    pub(super) async fn snapshot(&self, source: &str, revision: &str) -> Result<Snapshot, String> {
         let repository = self.github(source, &[]).await?;
         let commit = self.github(source, &["commits", revision]).await?;
         let sha = commit["sha"]
@@ -288,18 +360,26 @@ impl Remote {
             .filter(|sha| sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()))
             .ok_or("无法解析技能来源 commit")?;
         let tree = self.tree(source, sha).await?;
-        let entries = tree["tree"].as_array().unwrap();
-        let manifests: Vec<_> = entries
-            .iter()
-            .filter_map(|item| {
-                let path = item["path"].as_str()?;
-                if path == "SKILL.md" {
-                    Some("")
-                } else {
-                    path.strip_suffix("/SKILL.md")
-                }
-            })
-            .collect();
+        Ok(Snapshot {
+            source: source.to_owned(),
+            commit: sha.to_owned(),
+            repository,
+            tree,
+        })
+    }
+
+    pub(super) async fn inspect_snapshot(
+        &self,
+        snapshot: &Snapshot,
+        skill: &str,
+        path: Option<&str>,
+    ) -> Result<Value, String> {
+        super::safe_name(skill)?;
+        let source = &snapshot.source;
+        let sha = &snapshot.commit;
+        let repository = &snapshot.repository;
+        let entries = snapshot.entries();
+        let manifests = snapshot.skill_paths("");
         let candidates: Vec<_> = manifests
             .iter()
             .copied()
@@ -373,8 +453,11 @@ impl Remote {
         }
         let content = match resolved_content {
             Some(content) => content,
-            None => String::from_utf8(self.content(source, &manifest, sha).await?)
-                .map_err(|_| "SKILL.md 需要 UTF-8 文本")?,
+            None => String::from_utf8(
+                self.snapshot_content(snapshot, manifest_entry, &manifest)
+                    .await?,
+            )
+            .map_err(|_| "SKILL.md 需要 UTF-8 文本")?,
         };
         let (name, description) = super::metadata(&content)?;
         let prefix = if path.is_empty() {
@@ -395,7 +478,7 @@ impl Remote {
         )
     }
 
-    async fn download(&self, inspected: &Value) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+    pub(super) async fn download(&self, inspected: &Value) -> Result<Vec<PackageFile>, String> {
         let source = inspected["source"].as_str().ok_or("缺少来源")?;
         let sha = inspected["commit"].as_str().ok_or("缺少 commit")?;
         let mut parts: Vec<_> = source.split('/').collect();
@@ -426,7 +509,7 @@ impl Remote {
         // Both transports must retain every file that inspection reported.
         let actual: std::collections::BTreeSet<_> = files
             .iter()
-            .map(|(path, _)| path.to_string_lossy().replace('\\', "/"))
+            .map(|file| file.path.to_string_lossy().replace('\\', "/"))
             .collect();
         let expected: std::collections::BTreeSet<_> = inspected["files"]
             .as_array()
@@ -442,10 +525,7 @@ impl Remote {
         Ok(files)
     }
 
-    async fn download_contents(
-        &self,
-        inspected: &Value,
-    ) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+    async fn download_contents(&self, inspected: &Value) -> Result<Vec<PackageFile>, String> {
         let source = inspected["source"].as_str().ok_or("缺少来源")?;
         let commit = inspected["commit"].as_str().ok_or("缺少 commit")?;
         let package = inspected["path"].as_str().ok_or("缺少包路径")?;
@@ -479,32 +559,48 @@ impl Remote {
             if total > super::MAX_BYTES as u64 || selected.len() >= super::MAX_FILES {
                 return Err("技能包超过 50 MiB 或 1000 文件限制".into());
             }
-            selected.push((path, relative, size));
+            selected.push((path, relative, size, entry["mode"] == "100755"));
         }
         let mut files = Vec::new();
         for chunk in selected.chunks(4) {
             let results = futures_util::future::join_all(
                 chunk
                     .iter()
-                    .map(|(path, _, _)| self.content(source, path, commit)),
+                    .map(|(path, ..)| self.content(source, path, commit)),
             )
             .await;
-            for ((_, relative, size), bytes) in chunk.iter().zip(results) {
+            for ((_, relative, size, executable), bytes) in chunk.iter().zip(results) {
                 let bytes = bytes?;
                 if bytes.len() as u64 != *size {
                     return Err("技能文件长度与固定 commit 不一致".into());
                 }
-                files.push((PathBuf::from(relative), bytes));
+                files.push(PackageFile::new(*relative, bytes, *executable));
             }
         }
-        if !files.iter().any(|(path, bytes)| {
-            path == Path::new("SKILL.md")
-                && Some(bytes.as_slice()) == inspected["content"].as_str().map(str::as_bytes)
+        if !files.iter().any(|file| {
+            file.path == Path::new("SKILL.md")
+                && Some(file.bytes.as_slice()) == inspected["content"].as_str().map(str::as_bytes)
         }) {
             return Err("下载包与查看的 SKILL.md 不一致，未安装".into());
         }
         Ok(files)
     }
+}
+
+fn decode_content(data: Value) -> Result<Vec<u8>, String> {
+    if data["encoding"] == "none" {
+        return Err("此文件超过 GitHub 内容接口限制，请恢复 ZIP 下载后重试".into());
+    }
+    use base64::Engine;
+    let encoded: String = data["content"]
+        .as_str()
+        .ok_or("GitHub 技能文件正文缺失")?
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| "GitHub 技能文件正文编码无效".into())
 }
 
 fn ignored_path(path: &Path) -> bool {
@@ -520,10 +616,10 @@ fn archive_package(
     bytes: &[u8],
     package: &str,
     expected: &str,
-) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+) -> Result<Vec<PackageFile>, String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| format!("GitHub 技能包 ZIP 无效：{e}"))?;
-    let mut files = Vec::new();
+    let mut files: Vec<PackageFile> = Vec::new();
     let mut total = 0;
     let mut wrapper = None;
     for i in 0..archive.len() {
@@ -562,7 +658,7 @@ fn archive_package(
         {
             return Err("网络技能包含不支持的链接或特殊文件".into());
         }
-        if files.len() >= super::MAX_FILES || files.iter().any(|(path, _)| path == &relative) {
+        if files.len() >= super::MAX_FILES || files.iter().any(|file| file.path == relative) {
             return Err("技能包文件过多或包含重复路径".into());
         }
         let mut content = Vec::new();
@@ -574,35 +670,16 @@ fn archive_package(
         if total > super::MAX_BYTES {
             return Err("技能包展开后不能超过 50 MiB".into());
         }
-        files.push((relative, content));
+        let executable = entry.unix_mode().is_some_and(|mode| mode & 0o111 != 0);
+        files.push(PackageFile::new(relative, content, executable));
     }
     if !files
         .iter()
-        .any(|(path, bytes)| path == Path::new("SKILL.md") && bytes == expected.as_bytes())
+        .any(|file| file.path == Path::new("SKILL.md") && file.bytes == expected.as_bytes())
     {
         return Err("下载包与查看的 SKILL.md 不一致，未安装".into());
     }
     Ok(files)
-}
-
-fn install_package(
-    root: &str,
-    files: Vec<(PathBuf, Vec<u8>)>,
-) -> Result<crate::types::Resource, String> {
-    // Reuse staging, deduplication and shared-directory handling in one importer.
-    let stage = std::env::temp_dir().join(format!("lumo-online-skill-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&stage).map_err(|e| e.to_string())?;
-    let result = (|| {
-        for (relative, bytes) in files {
-            let destination = stage.join(relative);
-            std::fs::create_dir_all(destination.parent().ok_or("技能路径无效")?)
-                .map_err(|e| e.to_string())?;
-            std::fs::write(destination, bytes).map_err(|e| e.to_string())?;
-        }
-        super::import(root, &stage)
-    })();
-    let _ = std::fs::remove_dir_all(stage);
-    result
 }
 
 pub(crate) async fn dispatch(
@@ -656,7 +733,7 @@ pub(crate) async fn dispatch(
         if *run.cancel.borrow() || *run.done.borrow() {
             return Err("任务已结束，未安装技能".into());
         }
-        let resource = install_package(&root, files)?;
+        let resource = install_package(&root, files, skill)?;
         let _ = app.emit_to("main", "resources-changed", json!({"root":root}));
         Ok(
             json!({"installed":true,"scope":scope,"source":source,"commit":inspected["commit"],"packagePath":Path::new(&resource.path).parent(),"fileCount":count,"resource":resource,"next":"技能已安装；读取 resource.path 的 SKILL.md 和所需依赖后继续任务，后续资源扫描也会发现该包"}),

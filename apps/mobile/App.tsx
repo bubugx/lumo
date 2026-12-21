@@ -80,6 +80,7 @@ import {
   AppState,
   useWindowDimensions,
   PanResponder,
+  type NativeScrollEvent,
   type ViewStyle,
 } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -205,14 +206,12 @@ function Mobile() {
   }, [drawerOpen, drawerProgress]);
   const messageScroll = useRef<ScrollView>(null);
   const followMessages = useRef(true);
-  const scrollPosition = useRef({ y: 0, height: 0 });
-  const historyAnchor = useRef<{ y: number; height: number } | null>(null);
   const scrollScope = useRef("");
   const restorePosition = useRef<ConversationPosition | undefined>(undefined);
   const webMessageScroll = useRef<ReturnType<typeof createConversationScroll> | undefined>(
     undefined,
   );
-  const nativeViewport = useRef({ width: 0, height: 0 });
+  const nativeScrollLayout = useRef({ viewportHeight: 0, contentHeight: 0 });
   const nativeScrollFrame = useRef<number | undefined>(undefined);
   const nativeScrollGesture = useRef(false);
   const [showLatest, setShowLatest] = useState(false);
@@ -225,36 +224,28 @@ function Mobile() {
   const [lumoError, setLumoError] = useState("");
   const [lumoRetry, setLumoRetry] = useState(0);
   const [openTaskId, setOpenTaskId] = useState("");
-  const scrollKey = JSON.stringify([state.activeDeviceId || "", sessionId]);
-  const followNativeBottom = () => {
-    if (nativeScrollFrame.current !== undefined) return;
-    nativeScrollFrame.current = requestAnimationFrame(() => {
-      nativeScrollFrame.current = undefined;
-      if (scrollScope.current === scrollKey && followMessages.current)
-        messageScroll.current?.scrollToEnd({ animated: false });
-    });
-  };
-  useEffect(
-    () => () => {
-      if (nativeScrollFrame.current !== undefined) cancelAnimationFrame(nativeScrollFrame.current);
-      nativeScrollFrame.current = undefined;
-    },
-    [scrollKey],
-  );
-  if (scrollScope.current !== scrollKey) {
-    const saved = conversationCache.view(state.activeDeviceId || "", sessionId).position;
-    scrollScope.current = scrollKey;
-    restorePosition.current = saved;
-    followMessages.current = saved?.follow ?? true;
-    historyAnchor.current = null;
-    nativeScrollGesture.current = false;
-    scrollPosition.current = saved ? { y: saved.y, height: saved.height } : { y: 0, height: 0 };
-  }
   const previousTab = useRef(tab === "search" ? "new" : tab);
   if (tab !== "search") previousTab.current = tab;
   const contentTab = tab === "search" ? previousTab.current : tab;
   const utilityPage =
     contentTab === "device" || contentTab === "settings" || contentTab === "tasks";
+  const scrollKey = JSON.stringify([state.activeDeviceId || "", sessionId]);
+  const scrollViewScope = utilityPage ? "" : scrollKey;
+  if (scrollScope.current !== scrollViewScope) {
+    const saved = conversationCache.view(state.activeDeviceId || "", sessionId).position;
+    scrollScope.current = scrollViewScope;
+    restorePosition.current = saved;
+    followMessages.current = saved?.follow ?? true;
+    nativeScrollGesture.current = false;
+    nativeScrollLayout.current = { viewportHeight: 0, contentHeight: 0 };
+  }
+  useLayoutEffect(
+    () => () => {
+      if (nativeScrollFrame.current !== undefined) cancelAnimationFrame(nativeScrollFrame.current);
+      nativeScrollFrame.current = undefined;
+    },
+    [scrollViewScope],
+  );
   const [searchPresented, setSearchPresented] = useState(tab === "search");
   const searchMounted = useRef(tab === "search");
   if (searchPresented) searchMounted.current = true;
@@ -300,7 +291,7 @@ function Mobile() {
   useLayoutEffect(() => {
     setShowLatest(!followMessages.current);
     setSendError("");
-  }, [sessionId, state.activeDeviceId]);
+  }, [scrollKey]);
   const [scanning, setScanning] = useState(false);
   const incomingLink = useRef<string | null>(null);
   const usage = useUsageMetrics();
@@ -621,29 +612,72 @@ function Mobile() {
       }, currentMessages)
     : currentMessages;
   const scrollReady = current?.messageView !== "preview" && messages.length > 0;
+  const lumoUnavailable = lumoPage && (!lumo.supported || lumoOpening || lumoError);
+  const hasEarlierMessages =
+    !!current?.messages.length && (current.messageTotal || 0) > current.messages.length;
+  const showHistoryControls = !lumoUnavailable && !!current && !!messages.length;
   useLayoutEffect(() => {
-    if (Platform.OS !== "web" || !scrollReady) return;
+    if (Platform.OS !== "web" || utilityPage || !scrollReady) return;
     const viewport = messageScroll.current?.getScrollableNode() as HTMLElement | undefined;
     const body = viewport?.firstElementChild as HTMLElement | undefined;
     if (!viewport || !body) return;
     viewport.style.overflowAnchor = "none";
+    const view = conversationCache.view(deviceId || "", sessionId);
     const controller = createConversationScroll(viewport, body, {
       rowSelector: '[id^="conversation-message-"]',
-      initial: restorePosition.current,
+      initial: view.position,
       onChange: (position) => {
         followMessages.current = position.follow;
-        scrollPosition.current = { y: position.y, height: position.height };
         setShowLatest(!position.follow);
         conversationCache.view(deviceId || "", sessionId).position = position;
       },
     });
-    restorePosition.current = undefined;
     webMessageScroll.current = controller;
     return () => {
       controller.destroy();
       webMessageScroll.current = undefined;
     };
-  }, [scrollKey, scrollReady, contentTab]);
+  }, [scrollViewScope, scrollReady]);
+  const reconcileNativeScroll = () => {
+    const { contentHeight, viewportHeight } = nativeScrollLayout.current;
+    if (
+      !contentHeight ||
+      !viewportHeight ||
+      nativeScrollGesture.current ||
+      (restorePosition.current && !scrollReady) ||
+      (!restorePosition.current && !followMessages.current) ||
+      nativeScrollFrame.current !== undefined
+    )
+      return;
+    nativeScrollFrame.current = requestAnimationFrame(() => {
+      nativeScrollFrame.current = undefined;
+      if (scrollScope.current !== scrollKey || nativeScrollGesture.current) return;
+      const saved = restorePosition.current;
+      restorePosition.current = undefined;
+      if (followMessages.current) messageScroll.current?.scrollToEnd({ animated: false });
+      else if (saved) messageScroll.current?.scrollTo({ y: saved.y, animated: false });
+    });
+  };
+  useLayoutEffect(() => {
+    if (Platform.OS !== "web" && !utilityPage && scrollReady) reconcileNativeScroll();
+  }, [scrollViewScope, scrollReady]);
+  const setMessageFollow = (follow: boolean) => {
+    followMessages.current = follow;
+    setShowLatest(!follow);
+    const view = conversationCache.view(deviceId || "", sessionId);
+    if (view.position) view.position = { ...view.position, follow };
+  };
+  const scrollToLatest = () => {
+    if (Platform.OS === "web") {
+      if (webMessageScroll.current) webMessageScroll.current.bottom();
+      else setMessageFollow(true);
+      return;
+    }
+    nativeScrollGesture.current = false;
+    restorePosition.current = undefined;
+    setMessageFollow(true);
+    reconcileNativeScroll();
+  };
   const canManageSession = (session: MobileSession) =>
     state.snapshot.sessions.some((item) => item.id === session.id);
   const visibleOutgoing = outgoing.filter(
@@ -773,9 +807,12 @@ function Mobile() {
       before = latest.messages[0].id,
       version = latest.detailVersion;
     historyWanted.current = navigationScope;
-    if (source !== "auto") {
-      followMessages.current = false;
-      historyAnchor.current = { ...scrollPosition.current };
+    if (source === "manual") {
+      if (Platform.OS === "web") webMessageScroll.current?.pause();
+      else {
+        restorePosition.current = undefined;
+        setMessageFollow(false);
+      }
     }
     setHistoryIssue(undefined);
     setHistoryRead({ scope: syncScope, busy: true });
@@ -798,7 +835,6 @@ function Mobile() {
           const repair = `${navigationScope}:${version || "legacy"}`;
           if (historyReset.current === repair)
             throw Error("历史消息位置与电脑记录不一致，请重新同步会话。");
-          historyAnchor.current = null;
           const applied = await connection.viewSession(deviceId, id, true);
           if (syncReads.owns(token, liveSyncScope())) {
             if (!applied) {
@@ -838,7 +874,6 @@ function Mobile() {
       })
       .catch((error: Error) => {
         if (!syncReads.owns(token, liveSyncScope())) return;
-        historyAnchor.current = null;
         const recoverable = isRecoverableConnectionError(error);
         if (!recoverable) historyWanted.current = "";
         setHistoryIssue({ scope: syncScope, message: error.message, recoverable });
@@ -847,6 +882,31 @@ function Mobile() {
         if (syncReads.finish(token, liveSyncScope()))
           setHistoryRead({ scope: syncScope, busy: false });
       });
+  };
+  const readNativeScroll = (event: NativeScrollEvent, finished = false) => {
+    if (scrollScope.current !== scrollKey || restorePosition.current) return;
+    const { layoutMeasurement, contentOffset, contentSize, contentInset } = event;
+    const end = Math.max(
+      0,
+      contentSize.height - layoutMeasurement.height + (contentInset?.bottom || 0),
+    );
+    const y = Math.max(0, Math.min(contentOffset.y, end));
+    if (finished) {
+      nativeScrollGesture.current = false;
+      setMessageFollow(end - y <= 2);
+      reconcileNativeScroll();
+    }
+    conversationCache.view(deviceId || "", sessionId).position = {
+      y,
+      height: contentSize.height,
+      follow: followMessages.current,
+    };
+    if (
+      (finished || nativeScrollGesture.current) &&
+      !followMessages.current &&
+      y < Math.max(640, layoutMeasurement.height * 2)
+    )
+      loadHistory();
   };
   useEffect(() => {
     if (
@@ -1373,9 +1433,7 @@ function Mobile() {
           targetSessionId = id;
           setSessionId(id);
         }
-        followMessages.current = true;
-        historyAnchor.current = null;
-        setShowLatest(false);
+        if (id === sessionId) scrollToLatest();
         if (mentions.length) {
           const userMessageId = Crypto.randomUUID();
           await deviceCoordinator.start(
@@ -1834,7 +1892,7 @@ function Mobile() {
             <View style={styles.messageViewport}>
               <ScrollView
                 testID="conversation-message-history"
-                key={`${deviceId}:${sessionId}`}
+                key={scrollKey}
                 ref={messageScroll}
                 style={{ flex: 1 }}
                 contentContainerStyle={[
@@ -1846,137 +1904,142 @@ function Mobile() {
                     styles.emptyChatScroll,
                 ]}
                 keyboardShouldPersistTaps="handled"
+                // The first child holds transient sync and history controls.
                 maintainVisibleContentPosition={
-                  Platform.OS === "web" || followMessages.current
-                    ? undefined
-                    : { minIndexForVisible: 0 }
+                  Platform.OS === "web" ? undefined : { minIndexForVisible: 1 }
                 }
                 onLayout={(event) => {
+                  if (scrollScope.current !== scrollKey) return;
                   if (Platform.OS === "web") {
                     webMessageScroll.current?.reconcile();
                     return;
                   }
-                  nativeViewport.current = event.nativeEvent.layout;
-                  if (restorePosition.current && !restorePosition.current.follow)
-                    messageScroll.current?.scrollTo({
-                      y: restorePosition.current.y,
-                      animated: false,
-                    });
-                  else if (followMessages.current) followNativeBottom();
+                  nativeScrollLayout.current.viewportHeight = event.nativeEvent.layout.height;
+                  reconcileNativeScroll();
                 }}
                 scrollEventThrottle={16}
-                onScrollBeginDrag={() => {
+                onScrollBeginDrag={({ nativeEvent }) => {
+                  if (
+                    Platform.OS === "web" ||
+                    scrollScope.current !== scrollKey ||
+                    nativeEvent.contentSize.height <= nativeEvent.layoutMeasurement.height
+                  )
+                    return;
                   nativeScrollGesture.current = true;
-                  followMessages.current = false;
+                  restorePosition.current = undefined;
+                  setMessageFollow(false);
+                  readNativeScroll(nativeEvent);
                 }}
-                onScrollEndDrag={(event) => {
-                  nativeScrollGesture.current = Math.abs(event.nativeEvent.velocity?.y || 0) > 0;
+                onScrollEndDrag={({ nativeEvent }) => {
+                  if (Platform.OS !== "ios" || !nativeScrollGesture.current) return;
+                  const target = nativeEvent.targetContentOffset?.y;
+                  const settling =
+                    target === undefined
+                      ? !!nativeEvent.velocity?.y
+                      : Math.abs(target - nativeEvent.contentOffset.y) > 1;
+                  if (!settling) readNativeScroll(nativeEvent, true);
                 }}
-                onMomentumScrollBegin={() => {
-                  nativeScrollGesture.current = true;
-                }}
-                onMomentumScrollEnd={() => {
-                  nativeScrollGesture.current = false;
+                onMomentumScrollEnd={({ nativeEvent }) => {
+                  if (Platform.OS !== "web" && nativeScrollGesture.current)
+                    readNativeScroll(nativeEvent, true);
                 }}
                 onScroll={(event) => {
-                  if (scrollScope.current !== scrollKey || restorePosition.current) return;
-                  const { layoutMeasurement, contentOffset, contentSize } = event.nativeEvent;
+                  if (scrollScope.current !== scrollKey) return;
                   if (Platform.OS === "web") {
+                    const { layoutMeasurement, contentOffset } = event.nativeEvent;
                     if (
+                      webMessageScroll.current &&
                       contentOffset.y < Math.max(640, layoutMeasurement.height * 2) &&
                       !followMessages.current
                     )
                       loadHistory();
-                    return;
-                  }
-                  // Native anchoring can emit an intermediate offset while content
-                  // or keyboard geometry is changing. It is not a user scroll.
-                  if (
-                    contentSize.height !== scrollPosition.current.height ||
-                    layoutMeasurement.height !== nativeViewport.current.height
-                  )
-                    return;
-                  const previousY = scrollPosition.current.y;
-                  scrollPosition.current = {
-                    y: contentOffset.y,
-                    height: contentSize.height,
-                  };
-                  const atBottom =
-                    contentSize.height - contentOffset.y - layoutMeasurement.height < 48;
-                  if (nativeScrollGesture.current) {
-                    if (contentOffset.y < previousY - 2) followMessages.current = false;
-                    else if (atBottom && !historyAnchor.current) followMessages.current = true;
-                  }
-                  setShowLatest(!atBottom);
-                  conversationCache.view(state.activeDeviceId || "", sessionId).position = {
-                    ...scrollPosition.current,
-                    follow: followMessages.current,
-                  };
-                  if (
-                    contentOffset.y < Math.max(640, layoutMeasurement.height * 2) &&
-                    !followMessages.current
-                  )
-                    loadHistory();
+                  } else readNativeScroll(event.nativeEvent);
                 }}
                 onContentSizeChange={(_, nextHeight) => {
+                  if (scrollScope.current !== scrollKey) return;
                   if (Platform.OS === "web") {
                     webMessageScroll.current?.reconcile();
                     return;
                   }
-                  const saved = restorePosition.current;
-                  if (saved && current?.messageView !== "preview") {
-                    restorePosition.current = undefined;
-                    scrollPosition.current = { y: saved.y, height: nextHeight };
-                    if (saved.follow) followNativeBottom();
-                    else messageScroll.current?.scrollTo({ y: saved.y, animated: false });
-                    scrollPosition.current.height = nextHeight;
-                    return;
-                  }
-                  const anchor = historyAnchor.current;
-                  if (anchor && nextHeight !== anchor.height) {
-                    historyAnchor.current = null;
-                  } else if (followMessages.current) {
-                    followNativeBottom();
-                  }
-                  scrollPosition.current.height = nextHeight;
+                  nativeScrollLayout.current.contentHeight = nextHeight;
+                  reconcileNativeScroll();
                 }}
               >
-                {!connected && !!messages.length && (
-                  <View
-                    testID="mobile-session-connection-state"
-                    accessibilityLiveRegion="polite"
-                    style={{ paddingVertical: 8, gap: 4 }}
-                  >
-                    <Text style={styles.smallMuted}>
-                      {state.authorization === "revoked"
-                        ? "电脑连接授权已失效，请重新连接设备。"
-                        : state.status === "offline"
-                          ? "连接已断开，当前内容和任务状态为上次同步结果。"
-                          : "连接恢复中，已保留当前内容；最新消息和任务状态会在恢复后自动同步。"}
-                    </Text>
-                  </View>
-                )}
-                {!!sessionLoadError && !!messages.length && (
-                  <View accessibilityRole="alert" style={{ paddingVertical: 8, gap: 4 }}>
-                    <Text style={styles.smallMuted}>
-                      {sessionIssue?.recoverable
-                        ? "消息同步暂时中断，恢复连接后会自动更新。"
-                        : "会话暂时无法更新，已保留上次内容。"}
-                      {sessionLoadError}
-                    </Text>
+                <View
+                  collapsable={false}
+                  style={{
+                    gap: 20,
+                    display:
+                      (!!messages.length && (!connected || !!sessionLoadError)) ||
+                      (showHistoryControls && (!!historyLoadError || hasEarlierMessages))
+                        ? "flex"
+                        : "none",
+                  }}
+                >
+                  {!connected && !!messages.length && (
+                    <View
+                      testID="mobile-session-connection-state"
+                      accessibilityLiveRegion="polite"
+                      style={{ paddingVertical: 8, gap: 4 }}
+                    >
+                      <Text style={styles.smallMuted}>
+                        {state.authorization === "revoked"
+                          ? "电脑连接授权已失效，请重新连接设备。"
+                          : state.status === "offline"
+                            ? "连接已断开，当前内容和任务状态为上次同步结果。"
+                            : "连接恢复中，已保留当前内容；最新消息和任务状态会在恢复后自动同步。"}
+                      </Text>
+                    </View>
+                  )}
+                  {!!sessionLoadError && !!messages.length && (
+                    <View accessibilityRole="alert" style={{ paddingVertical: 8, gap: 4 }}>
+                      <Text style={styles.smallMuted}>
+                        {sessionIssue?.recoverable
+                          ? "消息同步暂时中断，恢复连接后会自动更新。"
+                          : "会话暂时无法更新，已保留上次内容。"}
+                        {sessionLoadError}
+                      </Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="重新同步会话"
+                        style={{ minHeight: 44, justifyContent: "center" }}
+                        onPress={() => {
+                          setSyncRetry((value) => value + 1);
+                        }}
+                      >
+                        <Text style={styles.smallMuted}>重新同步</Text>
+                      </Pressable>
+                    </View>
+                  )}
+                  {showHistoryControls && !!historyLoadError && (
+                    <View accessibilityRole="alert" style={{ paddingVertical: 8 }}>
+                      <Text style={styles.smallMuted}>
+                        {historyIssue?.recoverable
+                          ? "历史消息同步中断，恢复后会自动继续。"
+                          : "历史消息暂时无法读取。"}
+                        {historyLoadError}
+                      </Text>
+                    </View>
+                  )}
+                  {showHistoryControls && hasEarlierMessages && (
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="重新同步会话"
-                      style={{ minHeight: 44, justifyContent: "center" }}
-                      onPress={() => {
-                        setSyncRetry((value) => value + 1);
+                      accessibilityLabel="加载更早的消息"
+                      style={{
+                        minHeight: 44,
+                        justifyContent: "center",
+                        alignItems: "center",
                       }}
+                      disabled={historyBusy || !connected}
+                      onPress={() => loadHistory("manual")}
                     >
-                      <Text style={styles.smallMuted}>重新同步</Text>
+                      <Text style={styles.smallMuted}>
+                        {historyBusy ? "正在加载历史消息…" : "加载更早的消息"}
+                      </Text>
                     </Pressable>
-                  </View>
-                )}
-                {lumoPage && (!lumo.supported || lumoOpening || lumoError) ? (
+                  )}
+                </View>
+                {lumoUnavailable ? (
                   <View style={styles.emptyChat}>
                     {lumoOpening ? (
                       <ActivityIndicator color={nav.accent} accessibilityLabel="正在打开管家" />
@@ -1999,34 +2062,6 @@ function Mobile() {
                   </View>
                 ) : current && messages.length ? (
                   <>
-                    {!!historyLoadError && (
-                      <View accessibilityRole="alert" style={{ paddingVertical: 8 }}>
-                        <Text style={styles.smallMuted}>
-                          {historyIssue?.recoverable
-                            ? "历史消息同步中断，恢复后会自动继续。"
-                            : "历史消息暂时无法读取。"}
-                          {historyLoadError}
-                        </Text>
-                      </View>
-                    )}
-                    {!!current.messages.length &&
-                      (current.messageTotal || 0) > current.messages.length && (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel="加载更早的消息"
-                          style={{
-                            minHeight: 44,
-                            justifyContent: "center",
-                            alignItems: "center",
-                          }}
-                          disabled={historyBusy || !connected}
-                          onPress={() => loadHistory("manual")}
-                        >
-                          <Text style={styles.smallMuted}>
-                            {historyBusy ? "正在加载历史消息…" : "加载更早的消息"}
-                          </Text>
-                        </Pressable>
-                      )}
                     {renderOutgoing(outgoingRows.get(""))}
                     {messages.map((m) => (
                       <React.Fragment key={`${state.activeDeviceId}:${current.id}:${m.id}`}>
@@ -2271,18 +2306,7 @@ function Mobile() {
                   accessibilityRole="button"
                   accessibilityLabel="回到最新消息"
                   style={[styles.scrollLatest, { bottom: composerOverlap + 12 }]}
-                  onPress={() => {
-                    followMessages.current = true;
-                    historyAnchor.current = null;
-                    setShowLatest(false);
-                    if (Platform.OS === "web") {
-                      webMessageScroll.current?.bottom();
-                      return;
-                    }
-                    messageScroll.current?.scrollToEnd({
-                      animated: !reduceMotion,
-                    });
-                  }}
+                  onPress={scrollToLatest}
                 >
                   <Ionicons name="arrow-down" size={20} color={colors.text} />
                 </Pressable>

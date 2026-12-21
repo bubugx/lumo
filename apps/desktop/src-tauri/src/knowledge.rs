@@ -1198,16 +1198,12 @@ pub(crate) fn rpc(request: &Value, db: &Path, ids: &[String]) -> Option<Value> {
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 /// Runs before Tauri initialization; stdout contains JSON-RPC only.
-pub fn serve_cli() -> bool {
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) != Some("--knowledge-mcp") {
-        return false;
-    }
-    let Some(path) = args.get(2) else {
-        return true;
+pub(crate) fn serve_stdio(args: &[String]) {
+    let Some(path) = args.first() else {
+        return;
     };
     let ids: Vec<String> = args
-        .get(3)
+        .get(1)
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_default();
     let input = std::io::stdin();
@@ -1231,7 +1227,6 @@ pub fn serve_cli() -> bool {
             }
         }
     }
-    true
 }
 
 #[cfg(test)]

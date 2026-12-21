@@ -121,6 +121,11 @@ pub fn open(
     let shell = std::env::var("COMSPEC").unwrap_or("cmd.exe".into());
     #[cfg(not(windows))]
     let shell = crate::login_shell(std::env::var("SHELL").ok().as_deref());
+    let path = if options.launch.is_none() {
+        crate::cli::terminal_path(path)
+    } else {
+        path
+    };
     let generations = crate::cli_install::generations::use_search_path(&path)?;
     let generation = options
         .launch
