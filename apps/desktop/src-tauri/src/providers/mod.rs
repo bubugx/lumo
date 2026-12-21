@@ -17,6 +17,7 @@ mod a2a;
 mod acp;
 mod approval;
 mod claude;
+pub(super) use claude::ClaudeStream;
 mod codex;
 mod codex_fork;
 mod codex_head;

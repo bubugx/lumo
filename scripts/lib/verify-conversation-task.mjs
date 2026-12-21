@@ -28,6 +28,10 @@ export async function verifyConversationTask(page, output, baseUrl) {
   const detail = panel.getByRole("region", { name: "任务详情", exact: true });
   const contentTab = (name) =>
     detail.getByRole("group", { name: "任务详情内容" }).getByRole("button", { name, exact: true });
+  const conversation = page.locator(".conversation:visible");
+  const completion = conversation.getByRole("region", { name: "确认任务完成", exact: true });
+  const confirm = completion.getByRole("button", { name: "确认完成", exact: true });
+  const supplement = completion.getByRole("button", { name: "补充说明", exact: true });
   const capture = async (reading) => {
     const latest = page.getByRole("button", { name: "滚动到最新消息", exact: true });
     if (!reading && (await latest.isVisible())) await latest.click();
@@ -96,12 +100,43 @@ export async function verifyConversationTask(page, output, baseUrl) {
     });
 
   let anchor = await capture(false);
+  await completion.waitFor();
+  check(
+    "task completion appears between the execution result and the composer",
+    await completion.evaluate((card) => {
+      const result = document.querySelector('[data-message-id="task-demo-message-40"]');
+      const composer = card.closest(".composer-wrap").querySelector(".context-bar");
+      const bounds = card.getBoundingClientRect();
+      const composerBounds = composer.getBoundingClientRect();
+      return (
+        result.getBoundingClientRect().bottom <= bounds.top &&
+        Math.abs(bounds.bottom - composerBounds.top) <= 1 &&
+        bounds.left >= composerBounds.left &&
+        bounds.right <= composerBounds.right
+      );
+    }),
+  );
+  await completion.getByText("任务待确认", { exact: true }).waitFor();
+  check(
+    "pending confirmation is one compact row beside both task actions",
+    (await completion.boundingBox()).height <= 42 &&
+      (await supplement.isVisible()) &&
+      (await confirm.isVisible()),
+  );
+  await conversation.locator(".composer-wrap").screenshot({
+    path: resolve(output, "conversation-task-compact.png"),
+  });
+  await page.screenshot({ path: resolve(output, "conversation-task-confirmation.png") });
   await startSampling(anchor);
   await entry.click();
   await detail.waitFor();
-  await detail.getByText("本轮执行已结束，等待你审核", { exact: true }).waitFor();
+  await detail.getByRole("heading", { name: "任务目标" }).waitFor();
   await stopSampling("open-task-at-bottom", false, anchor);
   check("opens a task beside the same conversation", await sameConversation());
+  check(
+    "task details no longer contain a delivery tab",
+    (await contentTab("交付与审核").count()) === 0,
+  );
   check(
     "one conversation and composer are mounted",
     (await page.locator(".conversation:visible").count()) === 1,
@@ -127,48 +162,197 @@ export async function verifyConversationTask(page, output, baseUrl) {
   await detail.getByRole("heading", { name: "发现依据" }).waitFor();
   check("source records stay inside the task panel", await sameConversation());
   await contentTab("关联资源").click();
-  await detail.getByRole("button", { name: "挂载资源", exact: true }).waitFor();
   check("resource management stays beside the conversation", await sameConversation());
+  await page.evaluate(() => {
+    const hub = window.__qa.hub.getState();
+    const current = hub.sessions.find((session) => session.id === hub.activeSession);
+    const make = (id, name, extra = {}) => ({
+      ...current,
+      id,
+      name,
+      messages: [],
+      status: "idle",
+      ...extra,
+    });
+    hub.update({
+      sessions: [
+        ...Array.from({ length: 20 }, (_, index) =>
+          make(`resource-schedule-${index}`, "定时同步任务", { scheduleId: "resource-schedule" }),
+        ),
+        make("resource-dispatched", "用户派发 · 对账核验", { inboxId: "resource-inbox" }),
+        make("resource-manual", "手动会话 · 补充资料"),
+        make("resource-notes", "手动会话 · 会议纪要"),
+        make("resource-draft", "手动会话 · 文档草稿"),
+        make("resource-review", "手动会话 · 验收记录"),
+        ...hub.sessions,
+      ],
+    });
+  });
+  await detail.getByRole("button", { name: "挂载资源", exact: true }).click();
+  const source = detail.getByRole("combobox", { name: "资源来源会话", exact: true });
+  check("task execution is the default resource source", (await source.innerText()) === "验收会话");
+  await source.click();
+  const options = page.getByRole("listbox");
+  await options.getByRole("option", { name: "用户派发 · 对账核验", exact: true }).waitFor();
+  check(
+    "resource sources omit scheduled runs and retain dispatched and manual sessions",
+    (await options.getByRole("option", { name: "定时同步任务", exact: true }).count()) === 0 &&
+      (await options.getByRole("option", { name: "手动会话 · 补充资料", exact: true }).count()) ===
+        1,
+  );
+  const search = options.getByRole("searchbox", { name: "搜索资源来源会话" });
+  await search.fill("定时同步任务");
+  check(
+    "search does not include scheduled runs",
+    await options.getByText("没有匹配的选项", { exact: true }).isVisible(),
+  );
+  await search.fill("补充资料");
+  await options.getByRole("option", { name: "手动会话 · 补充资料", exact: true }).click();
+  await detail.getByRole("button", { name: "挂载：补充资料需求", exact: true }).waitFor();
+  check(
+    "selecting a manual session loads only that session's resource",
+    (await source.innerText()) === "手动会话 · 补充资料" &&
+      (await page.evaluate(() =>
+        window.__calls.some(
+          ({ command, args }) =>
+            command === "session_deliveries" && args.sessionId === "resource-manual",
+        ),
+      )),
+  );
   await contentTab("执行会话").click();
   await detail.getByText("执行会话已在左侧打开", { exact: true }).waitFor();
   check(
     "execution tab keeps a single conversation",
     (await page.locator(".conversation:visible").count()) === 1,
   );
-  await contentTab("交付与审核").click();
-  await detail.getByRole("button", { name: "通过审核", exact: true }).click();
-  await detail.getByText("交付已通过审核", { exact: true }).waitFor();
+  await supplement.click();
+  const note = completion.getByRole("textbox", { name: "补充说明", exact: true });
+  const cancel = completion.getByRole("button", { name: "取消", exact: true });
+  const submit = completion.getByRole("button", { name: "提交并继续", exact: true });
   check(
-    "approval updates both the panel and linked task state",
-    (await sameConversation()) &&
-      (await page.evaluate(() => window.__qa.inbox.getState().page.items[0].stage === "done")),
+    "follow-up opens a focused single-line input",
+    await note.evaluate(
+      (field) =>
+        field instanceof HTMLInputElement && field.type === "text" && field.matches(":focus"),
+    ),
   );
-
+  check("follow-up requires a written instruction", await submit.isDisabled());
+  await note.press("Enter");
+  check("Enter leaves empty feedback unsubmitted", await note.isVisible());
+  await cancel.click();
+  await page.waitForFunction(() => document.activeElement?.textContent === "补充说明");
+  await supplement.click();
+  const feedback = "请补充窄面板下的验证结果。";
+  await note.fill(feedback);
+  const alignedFeedback = (maxWidth) =>
+    completion.evaluate((card, maxWidth) => {
+      const composer = card.closest(".composer-wrap").querySelector(".context-bar");
+      const bounds = card.getBoundingClientRect();
+      const input = card.querySelector("input").getBoundingClientRect();
+      const buttons = [...card.querySelectorAll("button")].map((button) =>
+        button.getBoundingClientRect(),
+      );
+      return (
+        bounds.width <= maxWidth &&
+        bounds.height <= 44 &&
+        Math.abs(bounds.bottom - composer.getBoundingClientRect().top) <= 1 &&
+        input.width > 0 &&
+        input.left >= bounds.left &&
+        buttons.length === 2 &&
+        buttons.every(
+          (button) =>
+            button.left >= input.right &&
+            button.right <= bounds.right &&
+            Math.abs(button.top - input.top) <= 1 &&
+            Math.abs(button.height - input.height) <= 1,
+        )
+      );
+    }, maxWidth);
+  check(
+    "single-line feedback aligns with both buttons and touches the composer",
+    await alignedFeedback(760),
+  );
+  await conversation.locator(".composer-wrap").screenshot({
+    path: resolve(output, "conversation-task-compact-feedback.png"),
+  });
+  await page.screenshot({ path: resolve(output, "conversation-task-follow-up.png") });
+  await page.setViewportSize({ width: 1120, height: 860 });
+  check(
+    "feedback and actions remain aligned in a single row in a narrow composer",
+    await alignedFeedback(400),
+  );
+  await conversation.locator(".composer-wrap").screenshot({
+    path: resolve(output, "conversation-task-compact-narrow.png"),
+  });
+  await page.setViewportSize({ width: 1728, height: 980 });
+  check("feedback survives resizing the composer", (await note.inputValue()) === feedback);
+  await note.press("Enter");
+  await completion.waitFor({ state: "hidden" });
+  await conversation.getByText(feedback, { exact: true }).waitFor();
+  check(
+    "Enter submits follow-up to the original task without leaving the conversation",
+    (await sameConversation()) &&
+      (await page.evaluate((note) => {
+        const task = window.__qa.inbox.getState().page.items[0];
+        const request = window.__calls.find(
+          (call) => call.command === "task_inbox_action" && call.args.request.action === "rework",
+        )?.args.request;
+        return (
+          request?.id === task.id &&
+          request.revision === 1 &&
+          request.runId === "task-demo-run" &&
+          request.note === note &&
+          task.stage === "running" &&
+          task.sessionId === "qa" &&
+          task.runId === "task-demo-rework-run"
+        );
+      }, feedback)),
+  );
   await page.evaluate(async () => {
     const task = window.__qaTaskItems[0];
-    task.stage = "review";
-    task.revision++;
+    const hub = window.__qa.hub;
+    const sessions = hub.getState().sessions.map((session) =>
+      session.id === task.sessionId
+        ? {
+            ...session,
+            status: "completed",
+            messages: session.messages.map((message) =>
+              message.runId === task.runId && message.role === "assistant"
+                ? {
+                    ...message,
+                    status: "completed",
+                    blocks: [
+                      { id: "task-demo-rework-result", type: "text", text: "已补充窄面板验证。" },
+                    ],
+                  }
+                : message,
+            ),
+          }
+        : session,
+    );
+    Object.assign(task, { stage: "review", executionStatus: "completed", revision: 3 });
+    hub.getState().update({ sessions });
     await window.__qa.refreshTaskInbox();
   });
-  await detail.getByRole("button", { name: "提出修改", exact: true }).click();
-  const rework = page.getByRole("dialog", { name: "提出修改", exact: true });
-  await rework
-    .getByRole("textbox", { name: "修改意见", exact: true })
-    .fill("请补充窄面板下的验证结果。");
-  await rework.getByRole("button", { name: "提交修改并继续", exact: true }).click();
-  await rework.waitFor({ state: "hidden" });
+  await confirm.click();
+  await conversation.getByText("任务已完成", { exact: true }).waitFor();
   check(
-    "follow-up uses the original task without leaving the conversation",
+    "confirming the new execution updates the original task and keeps a receipt in the conversation",
     (await sameConversation()) &&
-      (await page.evaluate(() =>
-        window.__calls.some(
-          (call) =>
-            call.command === "task_inbox_action" &&
-            call.args.request.action === "rework" &&
-            call.args.request.note === "请补充窄面板下的验证结果。",
-        ),
-      )),
+      (await page.evaluate(() => {
+        const task = window.__qa.inbox.getState().page.items[0];
+        const request = window.__calls.find(
+          (call) => call.command === "task_inbox_action" && call.args.request.action === "accept",
+        )?.args.request;
+        return (
+          request?.id === task.id &&
+          request.revision === 3 &&
+          request.runId === task.runId &&
+          task.stage === "done"
+        );
+      })),
   );
+  await page.screenshot({ path: resolve(output, "conversation-task-complete.png") });
   await contentTab("任务").click();
 
   anchor = await capture(true);
@@ -277,7 +461,7 @@ export async function verifyConversationTask(page, output, baseUrl) {
 
   await page.evaluate(async () => {
     const hub = window.__qa.hub;
-    const base = hub.getState().sessions[0];
+    const base = hub.getState().sessions.find((session) => session.id === "qa");
     const second = {
       ...base,
       id: "qa-two",

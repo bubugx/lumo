@@ -1,5 +1,15 @@
 use super::*;
 pub(super) struct Claude;
+
+pub(in crate::engine) struct ClaudeStream {
+    message_id: String,
+    text_index: Option<u64>,
+}
+
+fn stream_scope(value: &Value) -> &str {
+    value["parent_tool_use_id"].as_str().unwrap_or_default()
+}
+
 impl ProviderAdapter for Claude {
     fn reusable(&self) -> bool {
         true
@@ -255,35 +265,64 @@ impl Process {
                 }
             }
             "stream_event" => {
+                let scope = stream_scope(&v);
                 let e = &v["event"];
-                if e["type"] == "message_start" {
-                    *self.claude_message.lock().await = e["message"]["id"]
-                        .as_str()
-                        .map(str::to_string)
-                        .unwrap_or_else(|| {
-                            format!("message-{}", self.next.fetch_add(1, Ordering::Relaxed))
-                        });
-                } else if e["type"] == "content_block_delta" {
-                    let d = &e["delta"];
-                    if d["type"] == "text_delta" {
-                        self.emit("text",json!({"id":format!("claude:{}:{}",self.claude_message.lock().await,e["index"]),"text":d["text"],"delta":true}));
-                    } else if d["type"] == "thinking_delta" {
-                        self.emit("thought", json!({"text":d["thinking"]}));
+                match e["type"].as_str() {
+                    Some("message_start") => {
+                        let message_id = e["message"]["id"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| self.next_claude_message_id());
+                        self.claude_streams.lock().await.insert(
+                            scope.to_owned(),
+                            ClaudeStream { message_id, text_index: None },
+                        );
                     }
-                } else if e["type"] == "content_block_start"
-                    && e["content_block"]["type"] == "tool_use"
-                {
-                    self.emit("tool", e["content_block"].clone());
+                    Some("content_block_start") => {
+                        let block = &e["content_block"];
+                        if block["type"] == "text" {
+                            self.claude_text(scope, e, &block["text"], false).await;
+                        } else {
+                            if let Some(stream) = self.claude_streams.lock().await.get_mut(scope) {
+                                stream.text_index = None;
+                            }
+                            if block["type"] == "tool_use" {
+                                self.emit("tool", block.clone());
+                            }
+                        }
+                    }
+                    Some("content_block_delta") => {
+                        let delta = &e["delta"];
+                        if delta["type"] == "text_delta" {
+                            self.claude_text(scope, e, &delta["text"], true).await;
+                        } else if delta["type"] == "thinking_delta" {
+                            self.emit("thought", json!({"text":delta["thinking"]}));
+                        }
+                    }
+                    _ => {}
                 }
             }
             "assistant" => {
-                if let Some(content) = v["message"]["content"].as_array() {
+                let message = &v["message"];
+                if let Some(content) = message["content"].as_array() {
+                    let (id, text_index) = {
+                        let streams = self.claude_streams.lock().await;
+                        let stream = streams.get(stream_scope(&v));
+                        let id = message["id"]
+                            .as_str()
+                            .or_else(|| stream.map(|stream| stream.message_id.as_str()))
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| self.next_claude_message_id());
+                        // Claude Code sends the current block in a singleton assistant
+                        // snapshot, even when it has a nonzero index in the stream.
+                        let text_index = stream
+                            .filter(|stream| stream.message_id == id && content.len() == 1)
+                            .and_then(|stream| stream.text_index);
+                        (id, text_index)
+                    };
                     for (index, b) in content.iter().enumerate() {
                         if b["type"] == "text" {
-                            let id = v["message"]["id"]
-                                .as_str()
-                                .map(str::to_string)
-                                .unwrap_or(self.claude_message.lock().await.clone());
+                            let index = text_index.unwrap_or(index as u64);
                             self.emit("text", json!({"id":format!("claude:{id}:{index}"),"text":b["text"],"delta":false}));
                         } else if b["type"] == "tool_use" {
                             self.emit("tool", b.clone());
@@ -332,6 +371,26 @@ impl Process {
                 self.finish(json!({"status":if failed{"error"}else{"completed"},"error":error,"result":v["result"]}));
             }
             _ => {}
+        }
+    }
+
+    fn next_claude_message_id(&self) -> String {
+        format!("message-{}", self.next.fetch_add(1, Ordering::Relaxed))
+    }
+
+    async fn claude_text(&self, scope: &str, event: &Value, text: &Value, delta: bool) {
+        let index = event["index"].as_u64().unwrap_or_default();
+        let id = {
+            let mut streams = self.claude_streams.lock().await;
+            let stream = streams.entry(scope.to_owned()).or_insert_with(|| ClaudeStream {
+                message_id: self.next_claude_message_id(),
+                text_index: None,
+            });
+            stream.text_index = Some(index);
+            format!("claude:{}:{index}", stream.message_id)
+        };
+        if let Some(text) = text.as_str().filter(|text| !text.is_empty()) {
+            self.emit("text", json!({"id":id,"text":text,"delta":delta}));
         }
     }
 }

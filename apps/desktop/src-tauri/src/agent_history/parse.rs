@@ -46,6 +46,7 @@ pub(super) struct Transcript {
     pub native_id: String,
     pub created: u64,
     pub messages: Vec<Value>,
+    pub(super) is_codex_rollout: bool,
     parents: HashMap<String, Option<String>>,
     owners: Vec<String>,
     sizes: Vec<usize>,
@@ -54,6 +55,8 @@ pub(super) struct Transcript {
     context_edits: Vec<Value>,
     edit_bytes: usize,
     codex_turns: Vec<usize>,
+    codex_assistant: Option<usize>,
+    codex_calls: HashMap<String, usize>,
     leaf: Option<String>,
     default_time: u64,
     agent: String,
@@ -68,6 +71,7 @@ impl Transcript {
             native_id: String::new(),
             created: time,
             messages: vec![],
+            is_codex_rollout: false,
             parents: HashMap::new(),
             owners: vec![],
             sizes: vec![],
@@ -76,6 +80,8 @@ impl Transcript {
             context_edits: vec![],
             edit_bytes: 0,
             codex_turns: vec![],
+            codex_assistant: None,
+            codex_calls: HashMap::new(),
             leaf: None,
             default_time: time,
             agent: agent.into(),
@@ -160,6 +166,7 @@ impl Transcript {
         }
         self.metadata(&row);
         if row["type"] == "session_meta" {
+            self.is_codex_rollout = true;
             self.metadata(&row["payload"]);
             self.native_id = string(&row["payload"], &["id", "session_id"]).into();
             if let Some(time) = timestamp(&row["payload"]["timestamp"]) {
@@ -189,6 +196,7 @@ impl Transcript {
                 self.context_edits.clear();
                 self.edit_bytes = 0;
                 self.codex_turns.clear();
+                self.end_codex_assistant();
                 return self.push(row["$set"].take());
             }
         }
@@ -332,7 +340,23 @@ impl Transcript {
             .or_else(|| timestamp(&row["time"]["created"]))
             .unwrap_or(self.default_time);
         if row["type"] == "response_item" {
-            row = row["payload"].clone();
+            self.is_codex_rollout = true;
+            row = row["payload"].take();
+            if row["role"] == "assistant"
+                || matches!(
+                    string(&row, &["type"]),
+                    "function_call"
+                        | "custom_tool_call"
+                        | "function_call_output"
+                        | "custom_tool_call_output"
+                        | "reasoning"
+                )
+            {
+                return self.push_codex_assistant(row, time, &owner);
+            }
+            if row["role"] == "user" {
+                self.end_codex_assistant();
+            }
         } else if row["type"] == "user/message" {
             row = row["data"].clone();
             if !row.is_object() {
@@ -357,6 +381,7 @@ impl Transcript {
             row = row["payload"].clone();
         }
         if row["type"] == "event_msg" && row["payload"]["type"] == "user_message" {
+            self.end_codex_assistant();
             self.set_title(string(&row["payload"], &["message", "text"]));
             if self.codex_turns.len() >= 100_000 {
                 return Err("历史轮次索引超过单次读取范围".into());
@@ -375,6 +400,7 @@ impl Transcript {
                 .checked_sub(count)
                 .ok_or("历史回退缺少轮次边界，请通过 Agent 导出后导入")?;
             if count > 0 {
+                self.end_codex_assistant();
                 let index = self.codex_turns[kept];
                 self.messages.truncate(index);
                 self.owners.truncate(index);
@@ -382,6 +408,9 @@ impl Transcript {
                 self.bytes = self.sizes.iter().sum();
                 self.codex_turns.truncate(kept);
             }
+        }
+        if row["type"] == "event_msg" && row["payload"]["type"] == "task_started" {
+            self.end_codex_assistant();
         }
         if row["type"] == "event_msg" || row["type"] == "turn_context" {
             return Ok(());
@@ -428,6 +457,7 @@ impl Transcript {
             kind.as_str(),
             "compaction" | "branch_summary" | "compacted" | "compact_boundary"
         ) {
+            self.end_codex_assistant();
             let text = string(&row, &["summary", "message"]);
             if !text.is_empty() {
                 self.add(
@@ -499,6 +529,135 @@ impl Transcript {
             }
         }
         Ok(())
+    }
+
+    fn end_codex_assistant(&mut self) {
+        self.codex_assistant = None;
+        self.codex_calls.clear();
+    }
+
+    fn push_codex_assistant(
+        &mut self,
+        mut row: Value,
+        time: u64,
+        owner: &str,
+    ) -> Result<(), String> {
+        if self
+            .codex_assistant
+            .is_some_and(|index| index + 1 != self.messages.len())
+        {
+            self.end_codex_assistant();
+        }
+        match string(&row, &["type"]) {
+            "function_call" | "custom_tool_call" => {
+                let call_id = string(&row, &["call_id", "id"]).to_owned();
+                let title = string(&row, &["name"]).to_owned();
+                let input = if row["type"] == "function_call" {
+                    let arguments = row["arguments"].take();
+                    arguments
+                        .as_str()
+                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                        .unwrap_or(arguments)
+                } else {
+                    row["input"].take()
+                };
+                let data = json!({
+                    "type": row["type"], "call_id": call_id, "name": title,
+                    "namespace": row["namespace"], "input": input, "status": row["status"],
+                });
+                self.append_codex_blocks(vec![tool_block(&data)], time, owner)?;
+                if !call_id.is_empty() {
+                    let blocks = self.messages[self.codex_assistant.unwrap()]["blocks"]
+                        .as_array()
+                        .unwrap();
+                    self.codex_calls.insert(call_id, blocks.len() - 1);
+                }
+                Ok(())
+            }
+            "function_call_output" | "custom_tool_call_output" => {
+                let call_id = string(&row, &["call_id"]);
+                if let Some(&position) = self.codex_calls.get(call_id) {
+                    let index = self.codex_assistant.unwrap();
+                    let call = &self.messages[index]["blocks"][position];
+                    let inline = string(call, &["text"]);
+                    let mut data: Value = if let (Some(root), Some(hash)) =
+                        (&self.root, call["textSource"].as_str())
+                    {
+                        serde_json::from_str(&crate::transcript_payload::read(root, hash)?)
+                    } else {
+                        serde_json::from_str(inline)
+                    }
+                    .map_err(|err| err.to_string())?;
+                    apply_codex_tool_output(&mut data, &mut row);
+                    self.set_codex_block(index, position, tool_block(&data))
+                } else {
+                    let mut data =
+                        json!({"type":"tool_result","call_id":call_id,"title":"工具调用结果"});
+                    apply_codex_tool_output(&mut data, &mut row);
+                    self.append_codex_blocks(vec![tool_block(&data)], time, owner)
+                }
+            }
+            "reasoning" => {
+                let summary = blocks(&row["summary"])
+                    .into_iter()
+                    .filter_map(|mut block| match block["text"].take() {
+                        Value::String(text) => Some(text),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.append_codex_blocks(
+                    vec![json!({"type":"thought","text":summary})],
+                    time,
+                    owner,
+                )
+            }
+            _ => self.append_codex_blocks(blocks(&row["content"]), time, owner),
+        }
+    }
+
+    fn append_codex_blocks(
+        &mut self,
+        mut content: Vec<Value>,
+        time: u64,
+        owner: &str,
+    ) -> Result<(), String> {
+        if let Some(index) = self.codex_assistant {
+            content.retain(|block| !string(block, &["text"]).is_empty());
+            let start = self.messages[index]["blocks"].as_array().unwrap().len();
+            for (offset, block) in content.into_iter().enumerate() {
+                self.set_codex_block(index, start + offset, block)?;
+            }
+        } else {
+            let index = self.messages.len();
+            self.add("assistant", content, time, owner)?;
+            if self.messages.len() > index {
+                self.codex_assistant = Some(index);
+            }
+        }
+        Ok(())
+    }
+
+    fn set_codex_block(
+        &mut self,
+        index: usize,
+        position: usize,
+        mut block: Value,
+    ) -> Result<(), String> {
+        let id = self.messages[index]["id"].as_str().unwrap();
+        block["id"] = json!(format!("{id}-block-{position}"));
+        if let Some(root) = &self.root {
+            crate::transcript_payload::compact_block(root, &mut block)?;
+        }
+        let blocks = self.messages[index]["blocks"].as_array_mut().unwrap();
+        let size = string(&block, &["text"]).len();
+        let replaced = if position == blocks.len() {
+            blocks.push(block);
+            0
+        } else {
+            string(&std::mem::replace(&mut blocks[position], block), &["text"]).len()
+        };
+        self.set_size(index, self.sizes[index] - replaced + size)
     }
 
     fn add(
@@ -589,6 +748,10 @@ impl Transcript {
             .iter()
             .map(|b| b["text"].as_str().unwrap_or("").len())
             .sum::<usize>();
+        self.set_size(index, size)
+    }
+
+    fn set_size(&mut self, index: usize, size: usize) -> Result<(), String> {
         self.bytes = self
             .bytes
             .saturating_sub(self.sizes[index])
@@ -685,6 +848,77 @@ impl Transcript {
         }
         Ok(self)
     }
+}
+
+fn apply_codex_tool_output(data: &mut Value, row: &mut Value) {
+    let mut output = row["output"].take();
+    let batched_exit_code = codex_batched_exit_code(&mut output);
+    let exit_code = row["exit_code"]
+        .as_i64()
+        .or_else(|| row["exitCode"].as_i64())
+        .or_else(|| output["exit_code"].as_i64())
+        .or_else(|| output["exitCode"].as_i64())
+        .or(batched_exit_code)
+        .or_else(|| {
+            let text = output.as_str()?.strip_prefix("Chunk ID:")?;
+            text.lines()
+                .take_while(|line| {
+                    !line.starts_with("Output:") && !line.starts_with("Final output:")
+                })
+                .find_map(|line| {
+                    line.strip_prefix("Process exited with code ")
+                        .or_else(|| line.strip_prefix("Exit code: "))?
+                        .trim()
+                        .parse::<i64>()
+                        .ok()
+                })
+        });
+    let status = string(row, &["status"]);
+    let failed = row["is_error"] == true
+        || output["is_error"] == true
+        || output["success"] == false
+        || matches!(status, "failed" | "error")
+        || exit_code.is_some_and(|code| code != 0);
+    data["status"] = json!(if failed {
+        "failed"
+    } else if status == "cancelled" {
+        "cancelled"
+    } else {
+        "completed"
+    });
+    data["is_error"] = json!(failed);
+    if let Some(code) = exit_code {
+        data["exitCode"] = json!(code);
+    }
+    data["output"] = output;
+}
+
+fn codex_batched_exit_code(output: &mut Value) -> Option<i64> {
+    let mut exit_code = None;
+    for part in output.as_array_mut()? {
+        if part["type"] != "input_text" {
+            continue;
+        }
+        let Some(mut command) = part["text"]
+            .as_str()
+            .filter(|text| text.trim_start().starts_with('{'))
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .filter(|command| {
+                command["chunk_id"].is_string()
+                    && command["wall_time_seconds"].is_number()
+                    && command["output"].is_string()
+            })
+        else {
+            continue;
+        };
+        if let Some(code) = command["exit_code"].as_i64() {
+            part["text"] = command["output"].take();
+            if exit_code.unwrap_or(0) == 0 {
+                exit_code = Some(code);
+            }
+        }
+    }
+    exit_code
 }
 
 fn tool_block(value: &Value) -> Value {

@@ -70,6 +70,23 @@ describe("client update workflow", () => {
     expect(useClientUpdates.getState().status.phase).toBe("ready");
     expect(useClientUpdates.getState().status.error).toContain("active task");
   });
+  it("keeps the verified download available when macOS blocks this install location", async () => {
+    const ready = { ...available, phase: "ready" as const, downloaded: 100, total: 100 };
+    const blocked = { ...ready, installBlocked: { message: "请从「应用程序」打开 Lumo" } };
+    vi.mocked(call).mockResolvedValueOnce(blocked);
+    await useClientUpdates.getState().check();
+    await useClientUpdates.getState().install();
+    expect(call).toHaveBeenCalledExactlyOnceWith("client_update_check");
+    expect(useClientUpdates.getState().status).toEqual(blocked);
+    expect(useClientUpdates.getState().opened).toBe(true);
+
+    vi.mocked(call).mockResolvedValueOnce(ready);
+    await useClientUpdates.getState().check(true);
+    vi.mocked(call).mockResolvedValueOnce(undefined);
+    await useClientUpdates.getState().install();
+    expect(call).toHaveBeenLastCalledWith("client_update_install");
+    expect(useClientUpdates.getState().status.downloaded).toBe(100);
+  });
   it("silent startup failure does not interrupt work; manual checking shows the error", async () => {
     vi.mocked(call).mockRejectedValue(new Error("offline"));
     await useClientUpdates.getState().check();

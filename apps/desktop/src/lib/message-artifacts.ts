@@ -7,47 +7,51 @@ export interface MessageArtifact {
 }
 const deliverable =
   /\.(md|mdx|markdown|pdf|pptx?|docx?|xlsx?|csv|ods|odt|odp|html?|svg|png|jpe?g|webp|gif|avif|fig|sketch|design|mp4|webm|mov|mp3|wav|m4a|zip)$/i;
-const cache = new WeakMap<Message, MessageArtifact[]>();
-/** Use actual changed files and explicitly linked deliverables, never arbitrary prose paths. */
-export function messageArtifacts(message: Message): MessageArtifact[] {
-  if (message.role !== "assistant") return [];
-  const cached = cache.get(message);
-  if (cached) return cached;
+export function artifactFiles(paths: Iterable<string>): MessageArtifact[] {
   const files = new Map<string, MessageArtifact>();
-  const add = (raw: string) => {
-    let path = raw.trim();
-    if (/^(https?:|data:|javascript:|mailto:|#)/i.test(path)) return;
-    try {
-      if (path.startsWith("file:")) path = new URL(path).pathname;
-      path = decodeURIComponent(path);
-    } catch {
-      return;
-    }
-    path = path.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, "").replaceAll("\\", "/");
+  for (const raw of paths) {
+    const path = raw.replaceAll("\\", "/");
     if (
       !deliverable.test(path) ||
+      path.startsWith("#") ||
       /(^|\/)(node_modules|\.git|\.cache|__pycache__)(\/|$)/.test(path)
     )
-      return;
+      continue;
     if (path.split("/").includes("..") || (/^[a-z]+:/i.test(path) && !/^[a-z]:\//i.test(path)))
-      return;
+      continue;
     const normalized = path.replace(/^\.\//, "");
     files.set(normalized, {
       path: normalized,
       name: normalized.split("/").pop()!,
       extension: normalized.split(".").pop()!.toUpperCase(),
     });
-  };
-  for (const file of message.fileChanges || [])
-    if (!["D", "deleted", "removed"].includes(file.status)) add(file.path);
+  }
+  return [...files.values()];
+}
+
+const cache = new WeakMap<Message, MessageArtifact[]>();
+/** A workspace change observed during a run does not establish delivery by that run. */
+export function messageArtifacts(message: Message): MessageArtifact[] {
+  if (message.role !== "assistant") return [];
+  const cached = cache.get(message);
+  if (cached) return cached;
+  const paths: string[] = [];
   for (const block of message.blocks) {
     if (block.type !== "text") continue;
     for (const link of block.text.matchAll(
       /(?<!!)\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)/g,
-    ))
-      add(link[1] || link[2]);
+    )) {
+      const href = (link[1] || link[2]).trim();
+      if (/^(https?:|data:|javascript:|mailto:|#)/i.test(href)) continue;
+      try {
+        const path = decodeURIComponent(href.startsWith("file:") ? new URL(href).pathname : href);
+        paths.push(path.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, ""));
+      } catch {
+        // Malformed links have no local artifact path.
+      }
+    }
   }
-  const result = [...files.values()];
+  const result = artifactFiles(paths);
   cache.set(message, result);
   return result;
 }

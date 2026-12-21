@@ -13,6 +13,9 @@ import type { ConversationSource } from "./conversation-source";
 import type { Message, Session, ToolBlock } from "./types";
 
 export function computerSessionView(deviceId: string, session: MobileSession): Session {
+  const approvals = new Map(
+    (session.pendingApprovals || []).map(({ messageId, approval }) => [messageId, approval]),
+  );
   return {
     ...session,
     id: computerObjectId(deviceId, session.id),
@@ -27,31 +30,34 @@ export function computerSessionView(deviceId: string, session: MobileSession): S
     execution: undefined,
     deviceTask: undefined,
     queuedMessages: undefined,
-    messages: session.messages.map((message): Message => ({
-      ...message,
-      role: message.role === "user" ? "user" : message.role === "system" ? "system" : "assistant",
-      name: message.role === "user" ? "你" : message.name || "执行助手",
-      agentId: message.agentId || session.agentId,
-      status: message.status as Message["status"],
-      blocks: message.blocks?.length
-        ? message.blocks
-        : message.text
-          ? [{ id: `${message.id}:text`, type: "text", text: message.text }]
-          : [],
-      attachments: message.attachments?.map((file) => ({ ...file, path: "" })),
-      approval: message.approval
-        ? {
-            ...message.approval,
-            id: message.approval.id || message.id,
-            title: message.approval.title || "操作审批",
-            question: !!message.approval.question,
-            input: {
-              ...message.approval.input,
-              ...(message.approval.command ? { command: message.approval.command } : {}),
-            },
-          }
-        : undefined,
-    })),
+    messages: session.messages.map((message): Message => {
+      const approval = message.approval || approvals.get(message.id);
+      return {
+        ...message,
+        role: message.role === "user" ? "user" : message.role === "system" ? "system" : "assistant",
+        name: message.role === "user" ? "你" : message.name || "执行助手",
+        agentId: message.agentId || session.agentId,
+        status: message.status as Message["status"],
+        blocks: message.blocks?.length
+          ? message.blocks
+          : message.text
+            ? [{ id: `${message.id}:text`, type: "text", text: message.text }]
+            : [],
+        attachments: message.attachments?.map((file) => ({ ...file, path: "" })),
+        approval: approval
+          ? {
+              ...approval,
+              id: approval.id || message.id,
+              title: approval.title || "操作审批",
+              question: !!approval.question,
+              input: {
+                ...approval.input,
+                ...(approval.command ? { command: approval.command } : {}),
+              },
+            }
+          : undefined,
+      };
+    }),
   };
 }
 
@@ -169,6 +175,7 @@ export function useComputerSessionSource(
         readComputerBlock(deviceId, sessionId, messageId, block),
       readUserMessage: async (messageId: string) =>
         (await request<{ text: string }>("get_message", { messageId })).text,
+      readChanges: (messageId, offset) => request("get_message_changes", { messageId, offset }),
       readImage: async (messageId: string, reference: string, attachment: boolean) => {
         let data = "",
           offset = 0,

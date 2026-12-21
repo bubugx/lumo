@@ -202,7 +202,8 @@ export function computerTaskDraft(deviceId: string, item?: TaskInboxItem): TaskI
       permissionMode: item.permissionMode,
       parameters: { ...item.parameters },
     };
-  const agent = devices.snapshotFor(deviceId)?.snapshot.agents[0];
+  const snapshot = devices.snapshotFor(deviceId)?.snapshot;
+  const agent = snapshot?.agents[0];
   return {
     title: "",
     instruction: "",
@@ -210,7 +211,9 @@ export function computerTaskDraft(deviceId: string, item?: TaskInboxItem): TaskI
     workspaceId: "",
     agentId: agent ? computerObjectId(deviceId, agent.id) : "",
     profileId: "",
-    permissionMode: "ask",
+    permissionMode: snapshot?.capabilities?.includes("task_default_permission_v1")
+      ? "default"
+      : "ask",
     parameters: {},
   };
 }

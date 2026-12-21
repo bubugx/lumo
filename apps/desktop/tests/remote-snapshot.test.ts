@@ -51,6 +51,7 @@ test("execution details stay within encrypted frame budget without losing block 
             blocks: Array.from({ length: 120 }, (_, i) => ({
               id: `call-${i}`,
               text: "工具输出".repeat(8000),
+              truncated: false,
             })),
           },
         ],
@@ -67,6 +68,11 @@ test("execution details stay within encrypted frame budget without losing block 
   expect(result.sessions[0].messages[0].blocks.some((b) => b.text.endsWith("…[内容已截取]"))).toBe(
     true,
   );
+  expect(
+    result.sessions[0].messages[0].blocks
+      .filter((b) => b.text.endsWith("…[内容已截取]"))
+      .every((b) => b.truncated),
+  ).toBe(true);
 });
 
 test("queued task previews fit the encrypted snapshot without dropping identity or revision", () => {

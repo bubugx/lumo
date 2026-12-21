@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 // Exercise the real navigation and record the first frames after the click.
 // A screenshot after navigation settles misses the layout shift this guards.
-export async function verifyConversationTabLayout(page, output) {
+export async function verifyConversationTabLayout(page, output, { overviewOnly = false } = {}) {
   const evidence = { passed: false, checks: [], frames: [] };
   try {
     await page.evaluate(() => {
@@ -38,8 +38,52 @@ export async function verifyConversationTabLayout(page, output) {
     });
     await page.locator("#message-tab-layout-120").waitFor();
 
+    const toggleOverview = async (label) => {
+      const overview = page.getByRole("complementary", { name: "会话执行概览" });
+      const toggle = page.getByRole("button", { name: "执行概览浮窗", exact: true });
+      const readLayout = async () =>
+        page.locator(".workbench").evaluate((workbench) => {
+          const bounds = workbench.getBoundingClientRect();
+          const geometry = (selector) => {
+            const { left, width } = workbench.querySelector(selector).getBoundingClientRect();
+            return { left, width };
+          };
+          const panel = workbench.querySelector(".execution-float").getBoundingClientRect();
+          return {
+            messages: geometry(".messages"),
+            composer: geometry(".composer-wrap"),
+            panelTop: panel.top - bounds.top,
+            panelRight: bounds.right - panel.right,
+          };
+        });
+      const visible = await overview.isVisible();
+      const before = await readLayout();
+      for (const open of [!visible, visible]) {
+        await toggle.click();
+        await overview.waitFor({ state: open ? "visible" : "hidden" });
+        const after = await readLayout();
+        for (const column of ["messages", "composer"]) {
+          assert.deepEqual(after[column], before[column], `${label}: ${column} moved`);
+        }
+        if (open) {
+          assert.equal(after.panelTop, 18, `${label}: overview top gap`);
+          assert.equal(after.panelRight, 16, `${label}: overview right gap`);
+        }
+        evidence.checks.push({ label, open, before, after });
+      }
+      console.log(
+        "PASS",
+        label,
+        JSON.stringify({ messages: before.messages, composer: before.composer }),
+      );
+    };
+
     const cycle = async ({ label, tab = "任务", resize, reading = false, background = false }) => {
-      await page.waitForTimeout(100);
+      await page.evaluate(async () => {
+        const panels = document.querySelectorAll(".session-sidebar-slot,.app-tools-layout");
+        const animations = [...panels].flatMap((panel) => panel.getAnimations());
+        await Promise.allSettled(animations.map((animation) => animation.finished));
+      });
       const bottom = page.getByRole("button", { name: "滚动到最新消息", exact: true });
       if (!reading && (await bottom.isVisible())) {
         await bottom.click();
@@ -164,6 +208,15 @@ export async function verifyConversationTabLayout(page, output) {
       console.log("PASS", label, JSON.stringify({ messageShift, composerShift, verticalShift }));
     };
 
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await toggleOverview("1440px overview keeps conversation geometry");
+    await page.setViewportSize({ width: 1100, height: 850 });
+    await page.locator(".execution-float").waitFor({ state: "hidden" });
+    await toggleOverview("1100px overview keeps conversation geometry");
+    if (overviewOnly) {
+      evidence.passed = true;
+      return;
+    }
     await page.setViewportSize({ width: 1728, height: 980 });
     for (const tab of ["任务", "定时任务", "工具配置", "设置"])
       await cycle({ label: `wide-${tab}`, tab });

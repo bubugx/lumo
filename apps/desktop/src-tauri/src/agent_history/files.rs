@@ -191,6 +191,7 @@ pub(super) fn discover(
             parser.cwd,
             parser.created,
             version,
+            parser.is_codex_rollout,
         ));
     }
     Ok((items, warnings))

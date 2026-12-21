@@ -6,14 +6,14 @@ import { useHub } from "../lib/store";
 import { Button } from "@lumo/ui";
 import { FileText, Image, Table2, Presentation, FileArchive, ArrowUpRight } from "lucide-react";
 import type { Message } from "../lib/types";
-import { messageArtifacts, runMessageArtifacts } from "../lib/message-artifacts";
+import { artifactFiles, runMessageArtifacts, type MessageArtifact } from "../lib/message-artifacts";
 import { openArtifact } from "../lib/file-preview";
 export function MessageArtifacts({ message, sessionId }: { message: Message; sessionId: string }) {
   const source = useConversationSource();
   const session = source?.session || useHub.getState().sessions.find((t) => t.id === sessionId);
   const [loaded, setLoaded] = useState<{
     key: string;
-    files: ReturnType<typeof messageArtifacts>;
+    files: MessageArtifact[];
   }>();
   const [expanded, setExpanded] = useState(false);
   const cwd = useHub((s) => {
@@ -31,15 +31,8 @@ export function MessageArtifacts({ message, sessionId }: { message: Message; ses
   const key = JSON.stringify(query);
   const entries = source ? undefined : cachedArtifactInventory(query);
   const cached = useMemo(
-    () =>
-      entries
-        ? messageArtifacts({
-            ...message,
-            fileChanges: entries.map((e) => ({ path: e.path, status: "A" })),
-            blocks: [],
-          })
-        : undefined,
-    [entries, message],
+    () => (entries ? artifactFiles(entries.map((entry) => entry.path)) : undefined),
+    [entries],
   );
   useEffect(() => {
     let active = true;
@@ -49,15 +42,9 @@ export function MessageArtifacts({ message, sessionId }: { message: Message; ses
       void artifactInventory(query)
         .then((entries) => {
           if (!active) return;
-          // The host only discovers this run’s folder, so parallel roles cannot claim each other’s files.
-          const selected = entries;
           setLoaded({
             key,
-            files: messageArtifacts({
-              ...message,
-              fileChanges: selected.map((e) => ({ path: e.path, status: "A" })),
-              blocks: [],
-            }),
+            files: artifactFiles(entries.map((entry) => entry.path)),
           });
         })
         .catch(() => {

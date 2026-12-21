@@ -51,7 +51,10 @@ describe("conversation delivery ownership", () => {
       messages: [
         row("u", "user", "[用户资料](source.md)"),
         live,
-        row("done", "assistant", "文件已生成", "done-run"),
+        {
+          ...row("done", "assistant", "文件已生成", "done-run"),
+          fileChanges: [{ path: "apps/desktop/public/agent-logos/codex.png", status: "A" }],
+        },
       ],
     } as Session;
     expect(sessionArtifactTurns(session, "/project").map((turn) => turn.query)).toEqual([

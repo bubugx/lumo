@@ -180,7 +180,7 @@ pub(crate) fn execution_configuration(snapshot: &Value) -> Value {
     )
 }
 
-fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Result<SingleTurnPlan, String> {
+pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Result<SingleTurnPlan, String> {
     let config = &input.configuration;
     let session = &input.session;
     if session["mode"] != "single" || session.get("execution").is_some_and(|e| !e.is_null()) {

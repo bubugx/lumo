@@ -1,6 +1,6 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button, SearchInput } from "@lumo/ui";
-import { Check, Link2, MessageSquare } from "lucide-react";
+import { Check, Link2, Lock, MessageSquare } from "lucide-react";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
 import { useHub } from "../lib/store";
 import { computerObjectId, computerReference } from "../lib/computer-identity";
@@ -33,6 +33,7 @@ export function TaskSessionLink({
   const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const optionsId = useId();
   const submitting = useRef(false);
   const owner = computerReference(item.id)?.deviceId;
   const connection = useComputerConnection(owner || "");
@@ -120,42 +121,66 @@ export function TaskSessionLink({
             正在刷新会话…
           </p>
         )}
-        {candidates.map((session) => (
-          <Button
-            type="button"
-            key={session.id}
-            className="inbox-session-option"
-            aria-label={`选择会话：${session.name}`}
-            aria-pressed={selected === session.id}
-            disabled={disabled || loading || !!session.unavailable}
-            onClick={() => {
-              setSelected(session.id);
-              setError("");
-            }}
-          >
-            <MessageSquare size={16} aria-hidden="true" />
-            <span>
-              <strong>{session.name || "未命名会话"}</strong>
-              <small>
-                {name(session.workspaceId, "workspaces")} · {name(session.agentId, "agents")}
-              </small>
-              {session.unavailable && <small>{session.unavailable}</small>}
-            </span>
-            {selected === session.id ? (
-              <Check size={15} aria-hidden="true" />
-            ) : (
-              <small className="inbox-session-state">
-                {session.unavailable
-                  ? "不可选择"
-                  : session.status === "approval"
-                    ? "待处理"
-                    : session.busy || session.status === "thinking"
-                      ? "进行中"
-                      : "可跟进"}
-              </small>
-            )}
-          </Button>
-        ))}
+        {candidates.map((session) => {
+          const title = session.name || "未命名会话";
+          const details = `${name(session.workspaceId, "workspaces")} · ${name(session.agentId, "agents")}`;
+          const descriptionId = `${optionsId}-${session.id}`;
+          const pressed = !session.unavailable && selected === session.id;
+          const status =
+            session.status === "approval"
+              ? "待处理"
+              : session.busy || session.status === "thinking"
+                ? "进行中"
+                : "";
+          return (
+            <Button
+              type="button"
+              key={session.id}
+              className="inbox-session-option"
+              aria-label={`选择会话：${title}`}
+              aria-describedby={
+                session.unavailable || status
+                  ? `${descriptionId} ${descriptionId}-state`
+                  : descriptionId
+              }
+              aria-pressed={pressed}
+              disabled={disabled || loading || !!session.unavailable}
+              onClick={() => {
+                setSelected(session.id);
+                setError("");
+              }}
+            >
+              <MessageSquare size={16} aria-hidden="true" />
+              <span className="inbox-session-copy">
+                <strong className="inbox-session-title" title={title}>
+                  {title}
+                </strong>
+                <small className="inbox-session-meta" id={descriptionId} title={details}>
+                  {details}
+                </small>
+                {session.unavailable && (
+                  <small
+                    className="inbox-session-reason"
+                    id={`${descriptionId}-state`}
+                    title={session.unavailable}
+                  >
+                    {session.unavailable}
+                  </small>
+                )}
+              </span>
+              {session.unavailable ? (
+                <Lock size={16} aria-hidden="true" />
+              ) : (
+                <span className="inbox-session-state">
+                  {status && <small id={`${descriptionId}-state`}>{status}</small>}
+                  <span className="inbox-session-indicator" aria-hidden="true">
+                    {pressed && <Check size={11} strokeWidth={2.5} />}
+                  </span>
+                </span>
+              )}
+            </Button>
+          );
+        })}
         {!candidates.length && !loading && (
           <p className="inbox-session-picker-hint">
             {query ? "没有匹配的会话" : "暂无可关联的独立会话"}

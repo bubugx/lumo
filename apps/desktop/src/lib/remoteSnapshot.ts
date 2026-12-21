@@ -3,7 +3,12 @@ export const SNAPSHOT_BYTES = 384 * 1024;
 type Message = {
   text: string;
   approval?: unknown;
-  blocks?: { id: string; text: string; summary?: { label: string; detail: string } }[];
+  blocks?: {
+    id: string;
+    text: string;
+    truncated?: boolean;
+    summary?: { label: string; detail: string };
+  }[];
 };
 type Session = {
   id: string;
@@ -37,12 +42,19 @@ export function limitSnapshot<T extends { sessions: Session[] }>(
     size += bytes(next) - bytes(item.text);
     item.text = next;
   };
+  const shortenBlock = (block: NonNullable<Message["blocks"]>[number], minimum: number) => {
+    shorten(block, minimum, "…[内容已截取]");
+    if (block.truncated !== true) {
+      size += block.truncated === false ? -1 : ',"truncated":true'.length;
+      block.truncated = true;
+    }
+  };
   while (size > SNAPSHOT_BYTES) {
     // Tool output is expandable detail. Keep conversational turns accessible
     // before sacrificing the selected session's history to verbose tool blocks.
     const verbose = blocks.find((b) => b.text.length > 1000);
     if (verbose) {
-      shorten(verbose, 500, "…[内容已截取]");
+      shortenBlock(verbose, 500);
       truncated = true;
       continue;
     }
@@ -53,7 +65,7 @@ export function limitSnapshot<T extends { sessions: Session[] }>(
     } else {
       const block = blocks.find((b) => b.text.length > 1000);
       if (block) {
-        shorten(block, 500, "…[内容已截取]");
+        shortenBlock(block, 500);
         truncated = true;
         continue;
       }
@@ -68,7 +80,7 @@ export function limitSnapshot<T extends { sessions: Session[] }>(
       }
       const shortBlock = blocks.find((b) => b.text.length > 101);
       if (shortBlock) {
-        shorten(shortBlock, 40, "…[内容已截取]");
+        shortenBlock(shortBlock, 40);
         truncated = true;
         continue;
       }

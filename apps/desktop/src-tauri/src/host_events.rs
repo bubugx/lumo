@@ -1,8 +1,12 @@
 //! Bounded, batched durable publication. Disk I/O stays off protocol readers;
 //! live events are published only after the corresponding outbox commit.
-use crate::{host_store::HostStore, types::AgentEvent};
+use crate::{
+    host_store::{HostStore, StoredEvent},
+    types::AgentEvent,
+};
 use serde_json::json;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Condvar, Mutex,
@@ -15,7 +19,8 @@ const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_EVENT: usize = 8 * 1024 * 1024;
 const MAX_BATCH: usize = 128;
 const BATCH_WINDOW: Duration = Duration::from_millis(12);
-type Publish = Arc<dyn Fn(&AgentEvent, u64) + Send + Sync>;
+pub(crate) type Publish = Arc<dyn Fn(&AgentEvent, u64) + Send + Sync>;
+type Complete = Arc<dyn Fn(Vec<StoredEvent>) + Send + Sync>;
 
 pub struct Publisher {
     queue: Arc<(Mutex<Pending>, Condvar)>,
@@ -183,7 +188,7 @@ impl Publisher {
     }
 }
 
-fn start(store: HostStore, publish: Publish) -> (Publisher, watch::Receiver<u8>) {
+pub(crate) fn start(store: HostStore, publish: Publish) -> (Publisher, watch::Receiver<u8>) {
     let queue = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
     let receive = queue.clone();
     let bytes = Arc::new(AtomicUsize::new(0));
@@ -262,10 +267,14 @@ fn start(store: HostStore, publish: Publish) -> (Publisher, watch::Receiver<u8>)
 /// A failed stream cannot carry its own final event. Keep the durable
 /// reservation until storage recovers and this terminal event is committed.
 /// record_agent_events leaves a completion committed by the writer unchanged.
-pub(crate) async fn persist_terminal(store: HostStore, event: AgentEvent) {
-    persist_terminal_with_retry(store, event, || tokio::time::sleep(Duration::from_secs(5))).await;
+pub(crate) async fn persist_terminal(store: HostStore, event: AgentEvent) -> Vec<StoredEvent> {
+    persist_terminal_with_retry(store, event, || tokio::time::sleep(Duration::from_secs(5))).await
 }
-async fn persist_terminal_with_retry<F, Wait>(store: HostStore, event: AgentEvent, mut retry: F)
+async fn persist_terminal_with_retry<F, Wait>(
+    store: HostStore,
+    event: AgentEvent,
+    mut retry: F,
+) -> Vec<StoredEvent>
 where
     F: FnMut() -> Wait,
     Wait: std::future::Future<Output = ()>,
@@ -273,37 +282,102 @@ where
     loop {
         let writing = store.clone();
         let terminal = event.clone();
-        if matches!(
-            tokio::task::spawn_blocking(move || writing.record_agent_events(&[terminal])).await,
-            Ok(Ok(_))
-        ) {
-            return;
+        if let Ok(Ok(records)) =
+            tokio::task::spawn_blocking(move || writing.record_agent_events(&[terminal])).await
+        {
+            return records;
         }
         retry().await;
     }
 }
 
-pub fn for_app(app: AppHandle, store: HostStore) -> (Publisher, watch::Receiver<u8>) {
-    start(
+/// Runs on the durable publisher's blocking worker, after the terminal receipt
+/// and before waking executors that may prepare the next turn. No protocol
+/// reader or token event waits for workspace I/O.
+pub(crate) fn workspace_publication(
+    store: HostStore,
+    file: PathBuf,
+    save_lock: Arc<tokio::sync::Mutex<()>>,
+    publish: Publish,
+    complete: Complete,
+) -> Publish {
+    Arc::new(move |event, sequence| {
+        publish(event, sequence);
+        if event.kind != "done" {
+            return;
+        }
+        let events = {
+            let _save = save_lock.blocking_lock();
+            match crate::task_inbox::relocation::reconcile(&store, &file, &event.session_id) {
+                Ok(events) => {
+                    if !events.is_empty() {
+                        // Native project/Git tools read the compact file projection.
+                        // Rebase it before clients receive the new directory. This
+                        // does not advance the unread Agent event cursor.
+                        if let Err(reason) = crate::host_snapshot::load_compact(&file, &store) {
+                            eprintln!("工作区目录已同步，更新本地会话投影失败：{reason}");
+                        }
+                    }
+                    events
+                }
+                Err(reason) => {
+                    eprintln!("执行结束后同步任务工作区失败：{reason}");
+                    vec![]
+                }
+            }
+        };
+        // A failed file projection must not suppress an already durable event.
+        complete(events);
+    })
+}
+
+fn app_publication(app: AppHandle, store: HostStore) -> Publish {
+    let hub = app.state::<crate::Hub>();
+    let file = hub.file.clone();
+    let save_lock = hub.save_lock.clone();
+    let completed = app.clone();
+    workspace_publication(
         store,
+        file,
+        save_lock,
         Arc::new(move |event, sequence| {
             // Existing clients continue to consume normalized events. New clients
             // can use the durable sequence to bridge live delivery and replay.
             let _ = app.emit("host-event", json!({"sequence":sequence,"event":event}));
             let _ = app.emit("agent-event", event);
-            if event.kind == "done" {
-                app.state::<Arc<crate::host_team_runtime::Runtime>>()
-                    .changed
-                    .notify_waiters();
-                app.state::<Arc<crate::host_execution::Runtime>>()
-                    .changed
-                    .notify_waiters();
-                app.state::<Arc<crate::host_queue_runtime::Runtime>>()
-                    .changed
-                    .notify_waiters();
+        }),
+        Arc::new(move |events| {
+            let relocated = !events.is_empty();
+            crate::host_execution::publish(&completed, events);
+            if relocated {
+                crate::task_inbox::changed(&completed);
             }
+            completed
+                .state::<Arc<crate::host_team_runtime::Runtime>>()
+                .changed
+                .notify_waiters();
+            completed
+                .state::<Arc<crate::host_queue_runtime::Runtime>>()
+                .changed
+                .notify_waiters();
         }),
     )
+}
+
+pub fn for_app(app: AppHandle, store: HostStore) -> (Publisher, watch::Receiver<u8>) {
+    let publish = app_publication(app, store.clone());
+    start(store, publish)
+}
+
+pub(crate) async fn persist_terminal_for_app(app: AppHandle, store: HostStore, event: AgentEvent) {
+    let publish = app_publication(app, store.clone());
+    let records = persist_terminal(store, event.clone()).await;
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        for record in records {
+            publish(&event, record.sequence);
+        }
+    })
+    .await;
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@ import { verifyHistoryViewport } from "./lib/verify-history-viewport.mjs";
 import { verifyConversationLayout } from "./lib/verify-conversation-layout.mjs";
 import { verifyConversationTabLayout } from "./lib/verify-conversation-tab-layout.mjs";
 import { verifyConversationTask } from "./lib/verify-conversation-task.mjs";
+import { verifySessionAssignment } from "./lib/verify-session-assignment.mjs";
 import { profileConversationRender } from "./lib/profile-conversation-render.mjs";
 import { build } from "vite";
 import { createServer } from "node:http";
@@ -132,8 +133,49 @@ await buildFixture({
         if (id !== "\0qa-bridge") return;
         return `export const desktop=true;export const uid=()=>crypto.randomUUID();export const errorText=e=>e.message||String(e);export const formatTime=v=>new Date(v).toLocaleTimeString('zh-CN');export const chooseDirectory=async()=>window.__pickedDirectory||null;export const chooseFile=async()=>window.__pickedFile||null;
 const snapshot=${JSON.stringify(snapshot)};window.__calls=[];
+const assignmentEvents = [];
+const assignmentReceipts = new Map();
+function recordAssignmentEvent(commandId, sessionId, kind, data, at) {
+  assignmentEvents.push({ sequence: assignmentEvents.length + 1, commandId, sessionId, kind, data, at });
+}
 export async function call(command,args={}){
  window.__calls.push({command,args});
+ if (command === 'session_assignment_send') {
+   if (window.__qaAssignmentError) throw Error(window.__qaAssignmentError);
+   const previous = assignmentReceipts.get(args.commandId);
+   if (previous) return previous;
+   const sessions = window.__qa.hub.getState().sessions;
+   const sourceSessionName = sessions.find(item => item.id === args.sourceSessionId)?.name;
+   const at = Date.now();
+   const message = (id, role, name, sessionIds) => ({
+     id, role, name, time: at,
+     blocks: [{ id: id + '-text', type: 'text', text: args.instruction }],
+     sessionAssignment: { sourceSessionId: args.sourceSessionId, sessionIds },
+   });
+   const assignments = args.sessionIds.map(sessionId => {
+     const suffix = args.commandId + '-' + sessionId;
+     const queuedRunId = 'qa-assignment-run-' + suffix;
+     const messageId = 'qa-assignment-message-' + suffix;
+     recordAssignmentEvent(queuedRunId, sessionId, 'queue.turn', {
+       entry: {
+         messageId, sessionId, revision: 1, ordinal: assignmentEvents.length + 1,
+         status: 'running', createdAt: at, updatedAt: at,
+         message: message(messageId, 'user', sourceSessionName + ' · 用户派发', [sessionId]),
+       },
+     }, at);
+     return {
+       sourceSessionId: args.sourceSessionId, sourceSessionName, sessionId, queuedRunId, messageId,
+       sessionName: sessions.find(item => item.id === sessionId)?.name,
+       status: 'queued',
+     };
+   });
+   recordAssignmentEvent(args.commandId, args.sourceSessionId, 'session.assignment', {
+     message: message(args.commandId, 'system', '已派发到会话', args.sessionIds),
+   }, at);
+   const receipt = { assignments };
+   assignmentReceipts.set(args.commandId, receipt);
+   return receipt;
+ }
  if(command==='task_inbox_list'){const items=window.__qaTaskItems||[];return {items:structuredClone(items),total:items.length,counts:{pending:items.filter(i=>i.state==='pending').length,started:items.filter(i=>i.state==='started').length,dismissed:0}};}
  if(command==='task_inbox_get'){
    if(window.__qaTaskGetError)throw Error(window.__qaTaskGetError);
@@ -142,12 +184,38 @@ export async function call(command,args={}){
    if(!item)throw Error('任务不存在或已移除');return item;
  }
  if(command==='task_inbox_resources')return {resources:[]};
+ if(command==='session_deliveries')return {
+   resources:args.sessionId==='resource-manual'?[{key:'requirements/qa',pluginId:'requirements',pluginName:'需求',kind:'requirement',id:'qa',title:'补充资料需求',association:'session'}]:[],
+   errors:[],
+ };
  if(command==='task_inbox_action'||command==='task_inbox_update'){
    const request=args.request||args;const item=window.__qaTaskItems.find(i=>i.id===request.id);
    if(request.revision!==item.revision)throw Error('任务已更新，请刷新后重试');
+   if (['accept', 'rework'].includes(request.action) && (request.runId !== item.runId || item.stage !== 'review'))
+     throw Error('本轮执行已变更，请重新确认。');
    Object.assign(item,request.draft||{},{revision:item.revision+1,updatedAt:Date.now()});
-   if(request.action==='accept'){item.stage='done';item.reviews.push({id:crypto.randomUUID(),verdict:'accept',note:'交付已确认。',at:Date.now()});}
-   if(request.action==='rework'){item.stage='running';item.executionStatus='running';item.reviews.push({id:crypto.randomUUID(),verdict:'rework',note:request.note,at:Date.now()});}
+   if (request.action === 'accept') {
+     item.stage = 'done';
+     item.reviews.push({id: crypto.randomUUID(), verdict: 'accept', note: '交付已确认。', runId: request.runId, at: Date.now()});
+   }
+   if (request.action === 'rework') {
+     Object.assign(item, {stage: 'running', executionStatus: 'running', runId: 'task-demo-rework-run'});
+     item.reviews.push({id: crypto.randomUUID(), verdict: 'rework', note: request.note, runId: request.runId, at: Date.now()});
+     const hub = window.__qa.hub.getState();
+     const user = {
+       id: 'task-demo-rework-note', role: 'user', name: '你', time: Date.now(),
+       blocks: [{id: 'task-demo-rework-text', type: 'text', text: request.note}],
+     };
+     const assistant = {
+       id: 'task-demo-rework-reply', role: 'assistant', name: 'Codex', time: Date.now(),
+       status: 'running', runId: item.runId, blocks: [],
+     };
+     hub.update({sessions: hub.sessions.map((session) =>
+       session.id === item.sessionId
+         ? {...session, status: 'running', messages: [...session.messages, user, assistant]}
+         : session,
+     )});
+   }
    return structuredClone(item);
  }
  if(command==='save_state'&&window.__qaSaveDelay){window.__qaSaveCount=(window.__qaSaveCount||0)+1;await new Promise(r=>setTimeout(r,window.__qaSaveDelay));return;}
@@ -164,7 +232,7 @@ export async function call(command,args={}){
     if(location.search.includes('conversation-task-demo')){
       window.__qaTaskItems=[${JSON.stringify(conversationTaskDemo)}];
       value.sessions[0].status='completed';
-      value.sessions[0].messages=Array.from({length:41},(_,index)=>({id:'task-demo-message-'+index,role:index%2?'user':'assistant',name:index%2?'你':'Codex',time:1797418800000+index,status:'completed',runId:'task-demo-run',blocks:[{id:'task-demo-text-'+index,type:'text',text:index===40?'已完成任务详情整合，可在右侧核对目标、交付结果和关联资源。':'消息 '+index+'\\n\\n'+('会话与任务共同保留当前工作上下文。').repeat(22)}]}));
+      value.sessions[0].messages=Array.from({length:41},(_,index)=>({id:'task-demo-message-'+index,role:index%2?'user':'assistant',name:index%2?'你':'Codex',time:1797418800000+index,status:'completed',runId:'task-demo-run',blocks:[{id:'task-demo-text-'+index,type:'text',text:index===40?'已完成任务详情整合，可在右侧查看任务目标和关联资源。':'消息 '+index+'\\n\\n'+('会话与任务共同保留当前工作上下文。').repeat(22)}]}));
     }
     if(location.search.includes('artifact-demo')){
       const make=(id,role,text,runId)=>({id,role,name:role==='user'?'你':'Agent',time:Date.now(),status:'completed',runId,blocks:[{id:id+'-text',type:'text',text}]});
@@ -174,8 +242,12 @@ export async function call(command,args={}){
     }
     return value;
    }
- if(command==='host_event_head')return 0;
- if(command==='host_event_replay')return {events:[],nextCursor:args.cursor||0,snapshotRequired:false,hasMore:false};
+ if(command==='host_event_head')return assignmentEvents.length;
+ if(command==='host_event_replay'){
+   const events = assignmentEvents.slice(args.cursor || 0, (args.cursor || 0) + (args.limit || 100));
+   const nextCursor = events.at(-1)?.sequence ?? (args.cursor || 0);
+   return {events,nextCursor,snapshotRequired:false,hasMore:nextCursor<assignmentEvents.length};
+ }
    if(command==='host_team_list'||command==='host_execution_list'||command==='notification_channels'||command==='task_inbox_summary_list')return [];
  if(command==='host_queue_snapshot')return {entries:[],sessions:[]};
  if(command==='claim_onboarding')return false;
@@ -327,6 +399,9 @@ try {
   if (process.env.LUMO_HISTORY_VIEWPORT_QA === "1") {
     await verifyHistoryViewport(page, screenshot);
     assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_SESSION_ASSIGNMENT_QA === "1") {
+    await verifySessionAssignment(page);
+    assert.deepEqual(errors, []);
   } else if (process.env.LUMO_CONVERSATION_TASK_QA === "1") {
     await verifyConversationTask(page, screenshot, `http://127.0.0.1:${server.address().port}`);
     assert.deepEqual(errors, []);
@@ -376,8 +451,10 @@ try {
   } else if (process.env.LUMO_DESIGN_REFERENCE_QA === "1") {
     await verifyDesignReference(page, screenshot);
     assert.deepEqual(errors, []);
-  } else if (process.env.LUMO_TAB_LAYOUT_QA === "1") {
-    await verifyConversationTabLayout(page, screenshot);
+  } else if (["1", "overview"].includes(process.env.LUMO_TAB_LAYOUT_QA)) {
+    await verifyConversationTabLayout(page, screenshot, {
+      overviewOnly: process.env.LUMO_TAB_LAYOUT_QA === "overview",
+    });
     assert.deepEqual(errors, []);
   } else if (process.env.LUMO_CONVERSATION_LAYOUT_QA === "1") {
     await verifyConversationLayout(page, screenshot);

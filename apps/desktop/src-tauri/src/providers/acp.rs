@@ -130,13 +130,21 @@ impl ProviderAdapter for Acp {
             // in its new assistant message (including when switching Agents).
             p.acp_prompt_started.store(true, Ordering::Release);
             let result = p
-        .rpc_wait(
-            "session/prompt",
-            json!({"sessionId":id,"prompt":crate::attachments::content("acp", &prompt, &r.attachments, Some(&init["agentCapabilities"]["promptCapabilities"]))?}),
-            None,
-        )
-        .await?;
-            p.finish(json!({"status":if result["stopReason"]=="end_turn"{"completed"}else if result["stopReason"]=="cancelled"{"cancelled"}else{"error"},"error":if result["stopReason"]=="end_turn"{Value::Null}else{result.clone()}}));
+                .rpc_wait(
+                    "session/prompt",
+                    json!({"sessionId":id,"prompt":crate::attachments::content("acp", &prompt, &r.attachments, Some(&init["agentCapabilities"]["promptCapabilities"]))?}),
+                    None,
+                )
+                .await?;
+            let warning = p.acp_prompt_warning.lock().unwrap().take();
+            let diagnostic = warning.as_deref().and_then(antigravity_bad_request);
+            let outcome = match (result["stopReason"].as_str(), diagnostic) {
+                (Some("cancelled"), _) => json!({"status":"cancelled"}),
+                (_, Some(error)) => json!({"status":"error","error":error}),
+                (Some("end_turn"), None) => json!({"status":"completed","error":null}),
+                _ => json!({"status":"error","error":result}),
+            };
+            p.finish(outcome);
             Ok(())
         })
     }
@@ -176,10 +184,11 @@ impl ProviderAdapter for Acp {
                         if data["sessionId"].as_str() != Some(thread.as_str()) { return; }
                     }
                     match update {
-                        "agent_message_chunk" => p.emit(
-                            "text",
-                            json!({"id":"acp","text":u["content"]["text"],"delta":true}),
-                        ),
+                        "agent_message_chunk" => {
+                            if let Some(text) = u["content"]["text"].as_str() {
+                                emit_message_chunk(&p, text);
+                            }
+                        }
                         "agent_thought_chunk" => {
                             p.emit("thought", json!({"text":u["content"]["text"]}))
                         }
@@ -202,6 +211,37 @@ impl ProviderAdapter for Acp {
             }
         })
     }
+}
+
+fn antigravity_bad_request(text: &str) -> Option<&str> {
+    let diagnostic = text.strip_prefix("\n⚠")?.strip_suffix('\n')?;
+    let diagnostic = diagnostic.trim_start_matches('\u{fe0f}').trim_start();
+    let message = diagnostic.strip_prefix("INVALID_ARGUMENT (code 400): ")?;
+    (!message.is_empty() && !message.contains(['\r', '\n'])).then_some(diagnostic)
+}
+
+fn emit_message_chunk(p: &Process, text: &str) {
+    if p.request.agent.id == "antigravity" {
+        // The CLI can send a standalone model warning and still return end_turn.
+        // Wait for the terminal response, allowing any later reply to proceed.
+        let is_warning = text.len() <= 2048 && antigravity_bad_request(text).is_some();
+        let mut pending = p.acp_prompt_warning.lock().unwrap();
+        if pending.is_some() && text.trim().is_empty() {
+            return;
+        }
+        let previous = pending.take();
+        if is_warning {
+            *pending = Some(text.to_owned());
+        }
+        drop(pending);
+        if let Some(previous) = previous {
+            p.emit("text", json!({"id":"acp","text":previous,"delta":true}));
+        }
+        if is_warning {
+            return;
+        }
+    }
+    p.emit("text", json!({"id":"acp","text":text,"delta":true}));
 }
 
 // Discover model identifiers from the CLI itself, without starting a user turn.

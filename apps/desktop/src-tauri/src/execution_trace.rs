@@ -174,7 +174,9 @@ impl Journal {
 }
 fn error_class(v: &Value) -> &'static str {
     let s = v.to_string().to_lowercase();
-    if s.contains("quota") || s.contains("rate limit") || s.contains("usage limit") {
+    if s.contains("invalid_argument") || s.contains("request contains an invalid argument") {
+        "invalid_argument"
+    } else if s.contains("quota") || s.contains("rate limit") || s.contains("usage limit") {
         "rate_limit"
     } else if s.contains("unauthorized") || s.contains("not logged") || s.contains("api key") {
         "authentication"
@@ -320,6 +322,7 @@ pub(crate) fn metadata(kind: &str, data: &Value) -> Option<Value> {
                 .unwrap_or(json!("completed"));
             if !data["error"].is_null() {
                 out["status"] = json!("failed");
+                out["errorClass"] = json!(error_class(&data["error"]));
             }
         }
         "approval" | "approval_resolved" => {}

@@ -1,0 +1,127 @@
+import type { ReactNode, RefObject } from "react";
+import { ArrowDown } from "lucide-react";
+import { Button } from "@lumo/ui";
+import type { useConversationScroll } from "../lib/use-conversation-scroll";
+import type { Session } from "../lib/types";
+import { Companion } from "./Companion";
+import { QuickStarts } from "./QuickStarts";
+import { Select } from "./Select";
+
+type Scroll = ReturnType<typeof useConversationScroll>;
+
+export function ConversationWelcome({
+  lumo,
+  mode,
+  onChoose,
+}: {
+  lumo?: boolean;
+  mode?: Session["mode"];
+  onChoose: (prompt: string) => void;
+}) {
+  return (
+    <div className="welcome">
+      <div className="welcome-mascot">
+        <Companion interactive />
+      </div>
+      <h1>{lumo ? "交给 Lumo 来安排" : mode === "team" ? "让角色协作完成任务" : "想做些什么？"}</h1>
+      {lumo && (
+        <p className="lumo-welcome-description">
+          告诉我你的目标。我会选择项目、安排任务，跟进执行并汇总结果。
+        </p>
+      )}
+      <QuickStarts onChoose={onChoose} />
+    </div>
+  );
+}
+
+export function ConversationModePicker({
+  mode = "single",
+  disabled,
+  teamDisabled,
+  onChange,
+}: {
+  mode?: Session["mode"];
+  disabled?: boolean;
+  teamDisabled?: boolean;
+  onChange: (mode: Session["mode"]) => void;
+}) {
+  return (
+    <Select
+      className="conversation-mode"
+      label="会话模式"
+      value={mode}
+      disabled={disabled}
+      options={[
+        { value: "single", label: "对话模式" },
+        { value: "team", label: "角色模式", disabled: teamDisabled },
+      ]}
+      onValueChange={(value) => onChange(value === "team" ? "team" : "single")}
+    />
+  );
+}
+
+export function ConversationTimeline({
+  layout,
+  loading,
+  children,
+}: {
+  layout: Scroll;
+  loading?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className={`conversation-scroll${loading ? " is-loading" : ""}`} ref={layout.scroll}>
+      <div className="conversation-content" ref={layout.content}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function ConversationComposerArea({
+  layout,
+  hasMessages,
+  busy,
+  fileDrop,
+  sessionDropTarget,
+  wrapRef,
+  children,
+}: {
+  layout: Scroll;
+  hasMessages: boolean;
+  busy: boolean;
+  fileDrop: boolean;
+  sessionDropTarget?: string;
+  wrapRef?: RefObject<HTMLDivElement | null>;
+  children: ReactNode;
+}) {
+  return (
+    <div className="composer-area">
+      {hasMessages && !layout.atBottom && (
+        <Button
+          className={`conversation-bottom ${busy ? "working" : ""}`}
+          title="滚动到最新消息"
+          aria-label="滚动到最新消息"
+          onClick={layout.bottom}
+        >
+          {busy && (
+            <span className="scroll-working" aria-label="正在执行">
+              <i />
+              <i />
+              <i />
+            </span>
+          )}
+          <ArrowDown size={17} className="scroll-arrow" />
+        </Button>
+      )}
+      <div
+        className={`composer-wrap${fileDrop ? " is-file-drop" : ""}`}
+        data-session-drop-target={sessionDropTarget}
+        ref={wrapRef}
+      >
+        {fileDrop && <div className="composer-drop-hint">松开即可添加到当前会话</div>}
+        {children}
+      </div>
+    </div>
+  );
+}

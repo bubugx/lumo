@@ -1,16 +1,21 @@
-import { Button as UiButton } from "@lumo/ui";
 import {
-  lowestQuotaRemaining,
+  formatQuotaPercent,
+  quotaLevel,
   quotaRemaining,
   quotaResetTime,
   quotaWindows,
+  type AgentQuota,
   type QuotaWindow,
 } from "../lib/agent-usage";
-import { refreshAccountQuota, useQuotaReads, type QuotaAccount } from "../lib/account-quota";
+import {
+  refreshAccountQuota,
+  useQuotaReads,
+  type QuotaAccount,
+  type QuotaRead,
+} from "../lib/account-quota";
 import { accountKey } from "../lib/provider-instances";
 import { useHub } from "../lib/store";
 import { RefreshButton } from "./RefreshButton";
-import { Popover } from "./Popover";
 import "../agent-usage.less";
 
 export function AccountQuota({
@@ -21,10 +26,6 @@ export function AccountQuota({
   const key = accountKey(agentId, instanceId);
   const quota = useHub((state) => state.agentQuotas?.[key]);
   const read = useQuotaReads((state) => state[key]);
-  const windows = quotaWindows(quota);
-  const credits = quota?.limits?.find((limit) => limit.credits)?.credits;
-  const hasBalance = credits?.unlimited || credits?.balance != null;
-  const unavailable = quota?.reason || "此账号未返回订阅额度。API Key 额度请在对应服务商查看。";
   return (
     <section className="account-quota" aria-label="订阅额度">
       <header className="account-quota-header">
@@ -38,86 +39,107 @@ export function AccountQuota({
           刷新额度
         </RefreshButton>
       </header>
-      {quota?.updatedAt ? <p>更新于 {new Date(quota.updatedAt).toLocaleString("zh-CN")}</p> : null}
-      {read?.reading ? <p role="status">正在查询订阅额度…</p> : null}
-      {read?.error ? <p role="status">{read.error}</p> : null}
-      {quota?.ordinaryUsageAllowed === false && <p role="status">订阅额度当前不可用</p>}
-      {!windows.length && !hasBalance && !read?.reading && !read?.error && (
-        <p>{quota ? unavailable : "暂无额度数据"}</p>
-      )}
-      {!!windows.length && (
-        <div className="usage-quota-list">
-          {windows.map(({ key, name, window }) => (
-            <QuotaMeter key={key} name={name} window={window} />
-          ))}
-        </div>
-      )}
-      {hasBalance && <p>额外点数 {credits?.unlimited ? "不限量" : credits?.balance}</p>}
+      <QuotaReadings quota={quota} read={read} />
+      {quota?.updatedAt ? (
+        <p className="account-quota-updated">
+          更新于 {new Date(quota.updatedAt).toLocaleString("zh-CN")}
+        </p>
+      ) : null}
     </section>
   );
 }
 
-export function AccountQuotaPopover({ name, ...account }: QuotaAccount & { name: string }) {
-  const key = accountKey(account.agentId, account.instanceId);
-  const quota = useHub((state) => state.agentQuotas?.[key]);
-  const read = useQuotaReads((state) => state[key]);
-  const remaining = lowestQuotaRemaining(quota);
-  let status = "订阅额度";
-  if (read?.reading) status = "查询中…";
-  else if (read?.error) status = remaining ? `上次可用 ${remaining}` : "查询失败";
-  else if (remaining) status = `最低可用 ${remaining}`;
-  else if (quotaWindows(quota).length) status = "额度待刷新";
-  else if (quota?.available === false || quota?.reason) status = "额度不可用";
+export function QuotaReadings({
+  quota,
+  read,
+  now = Date.now(),
+}: {
+  quota?: AgentQuota;
+  read?: QuotaRead;
+  now?: number;
+}) {
+  const windows = quotaWindows(quota);
+  const credits = quota?.limits?.find(
+    ({ credits }) => credits?.unlimited || credits?.balance != null,
+  )?.credits;
   return (
-    <Popover
-      label={`${name} 订阅额度`}
-      side="bottom"
-      align="end"
-      className="usage-detail-popover"
-      onOpenChange={(opened) => {
-        if (opened && !quota && !read?.error) void refreshAccountQuota(account);
-      }}
-      trigger={
-        <UiButton
-          className="text-button usage-quota-trigger"
-          aria-label={`查询 ${name} 订阅额度`}
-          aria-busy={read?.reading}
-        >
-          {status}
-        </UiButton>
-      }
-    >
-      <AccountQuota {...account} />
-    </Popover>
+    <>
+      {read?.reading && !windows.length && <p role="status">正在查询订阅额度…</p>}
+      {read?.error && <p role="status">{read.error}</p>}
+      {quota?.ordinaryUsageAllowed === false && <p role="status">订阅额度当前不可用</p>}
+      {!windows.length && !credits && !read?.reading && !read?.error && (
+        <p>{quota?.reason || (quota ? "当前账号未返回订阅额度。" : "暂无额度数据")}</p>
+      )}
+      {!!windows.length && (
+        <div className="usage-quota-list">
+          {windows.map(({ key, name, window }) => (
+            <QuotaMeter key={key} name={name} window={window} now={now} previous={!!read?.error} />
+          ))}
+        </div>
+      )}
+      {credits && (
+        <p>
+          {read?.error ? "上次额外点数" : "额外点数"}{" "}
+          {credits.unlimited ? "不限量" : credits.balance}
+        </p>
+      )}
+    </>
   );
 }
 
-function QuotaMeter({ name, window }: { name: string; window: QuotaWindow }) {
+const resetDate = new Intl.DateTimeFormat("zh-CN", {
+  month: "numeric",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+function QuotaMeter({
+  name,
+  window,
+  now,
+  previous,
+}: {
+  name: string;
+  window: QuotaWindow;
+  now: number;
+  previous: boolean;
+}) {
   const reset = quotaResetTime(window);
-  const expired = reset !== undefined && reset <= Date.now();
+  const expired = reset !== undefined && reset <= now;
   const used = window.usedPercent;
+  const remaining = 100 - used;
   return (
-    <div className="usage-quota-window" data-expired={expired || undefined}>
-      <div>
+    <div
+      className="usage-quota-window"
+      data-expired={expired || undefined}
+      data-usage-level={quotaLevel(used)}
+    >
+      <div className="usage-quota-window-label">
         <span>{name}</span>
-        <strong>{expired ? "待刷新" : `可用 ${quotaRemaining(used)}`}</strong>
+        <strong>
+          {expired ? "待刷新" : `${previous ? "上次剩余" : "剩余"} ${quotaRemaining(used)}`}
+        </strong>
       </div>
       <div
         className="usage-quota-meter"
         role="progressbar"
-        aria-label={`${name}${expired ? "上次报告" : "已用比例"}`}
-        aria-valuenow={used}
+        aria-label={`${name}${expired || previous ? "上次剩余比例" : "剩余比例"}`}
+        aria-valuenow={remaining}
         aria-valuemin={0}
         aria-valuemax={100}
       >
-        <i style={{ width: `${used}%` }} />
+        <i style={{ width: `${remaining}%` }} />
       </div>
-      <small>
-        {expired ? "上次已用" : "已用"} {used}%
-        {reset === undefined
-          ? ""
-          : ` · ${expired ? "已过重置时间" : `${new Date(reset).toLocaleString("zh-CN")} 重置`}`}
-      </small>
+      <div className="usage-quota-window-meta">
+        {reset !== undefined && (
+          <span>{expired ? "已过重置时间" : `${resetDate.format(reset)} 重置`}</span>
+        )}
+        <span>
+          {expired ? "上次剩余" : "已用"}{" "}
+          {expired ? quotaRemaining(used) : formatQuotaPercent(used)}
+        </span>
+      </div>
     </div>
   );
 }

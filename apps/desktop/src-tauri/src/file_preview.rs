@@ -624,9 +624,14 @@ pub fn chat_attachment_path(
     attachment_id: &str,
 ) -> Result<std::path::PathBuf, String> {
     crate::data_paths::valid_id(session_id)?;
-    let snapshot: Value =
-        serde_json::from_slice(&std::fs::read(state_file).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(state_file).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            "会话不存在".to_owned()
+        } else {
+            error.to_string()
+        }
+    })?;
+    let snapshot: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     let session = snapshot["sessions"]
         .as_array()
         .and_then(|items| items.iter().find(|s| s["id"] == session_id))
@@ -727,11 +732,15 @@ mod source_tests {
         let attachment = crate::attachments::save(&root, "notes.md", b"source content").unwrap();
         let file = root.join("workspace.json");
         let mut state = json!({"sessions":[{"id":"owner","messages":[{"role":"user","attachments":[attachment]}]},{"id":"other","messages":[]}]});
-        std::fs::write(&file, state.to_string()).unwrap();
         let id = state["sessions"][0]["messages"][0]["attachments"][0]["id"]
             .as_str()
             .unwrap()
             .to_owned();
+        assert_eq!(
+            chat_attachment(&file, "owner", &id).unwrap_err(),
+            "会话不存在"
+        );
+        std::fs::write(&file, state.to_string()).unwrap();
         assert!(
             chat_attachment(&file, "owner", &id).unwrap()["data"]
                 .as_str()

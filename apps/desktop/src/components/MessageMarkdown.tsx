@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
   type ComponentProps,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
@@ -68,6 +69,28 @@ export function MarkdownCodeBlock({ children, className }: ComponentProps<"pre">
   );
 }
 
+function MarkdownTable({ children }: ComponentProps<"table">) {
+  const head = Children.toArray(children)
+    .filter(isValidElement<{ children?: ReactNode }>)
+    .find((child) => child.type === "thead");
+  const row = Children.toArray(head?.props.children)
+    .filter(isValidElement<{ children?: ReactNode }>)
+    .find((child) => child.type === "tr");
+  const columns = Children.toArray(row?.props.children).filter(isValidElement).length;
+
+  return (
+    <div
+      className="markdown-table-scroll"
+      tabIndex={0}
+      role="group"
+      aria-label="消息表格"
+      style={{ "--markdown-table-columns": columns } as CSSProperties}
+    >
+      <table>{children}</table>
+    </div>
+  );
+}
+
 function safeTree(root: Root, remote: boolean): Root {
   const visit = (node: RootContent): RootContent => {
     if (node.type !== "element") return node;
@@ -115,6 +138,7 @@ export function renderParsedMarkdown(
         a: remote ? RemoteLink : ArtifactLink,
         pre: MarkdownCodeBlock,
         img: MarkdownImage,
+        table: MarkdownTable,
       },
       ignoreInvalidStyle: true,
       passKeys: true,

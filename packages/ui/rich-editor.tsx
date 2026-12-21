@@ -18,6 +18,7 @@ import {
   FileImage,
   FileText,
   FolderClosed,
+  MessageSquare,
   Paperclip,
   ScrollText,
   Sparkles,
@@ -41,7 +42,7 @@ import {
 } from "./mention-suggestions";
 export type RichEditorHandle = {
   focus: () => void;
-  insertMention: (id: string, label: string) => void;
+  insertMention: (id: string, label: string, position?: "end") => void;
 };
 type MentionGroup = {
   id: string;
@@ -703,10 +704,10 @@ export const RichEditor = forwardRef<
         focus: () => {
           editor?.commands.focus();
         },
-        insertMention: (id, label) => {
+        insertMention: (id, label, position) => {
           editor
             ?.chain()
-            .focus()
+            .focus(position)
             .insertContent([
               { type: "mention", attrs: { id, label } },
               { type: "text", text: " " },
@@ -763,39 +764,41 @@ export const RichEditor = forwardRef<
                       </div>
                     );
                   const Icon =
-                    r.kind === "workflow"
-                      ? Workflow
-                      : r.kind === "device"
-                        ? Monitor
-                        : r.kind === "requirement" || r.kind === "plugin-reference"
-                          ? FileText
-                          : r.kind === "knowledge" || r.kind === "lumo"
-                            ? BookOpen
-                            : r.kind === "skill"
-                              ? Sparkles
-                              : r.kind === "rule"
-                                ? ScrollText
-                                : r.id === "action:file"
-                                  ? Paperclip
-                                  : r.id === "action:skill"
-                                    ? Sparkles
-                                    : r.id === "action:rule"
-                                      ? ScrollText
-                                      : r.id === "action:knowledge"
-                                        ? BookOpen
-                                        : r.id.startsWith("command:")
-                                          ? Terminal
-                                          : r.id.startsWith("directory:")
-                                            ? FolderClosed
-                                            : r.id.startsWith("file:")
-                                              ? /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(r.name)
-                                                ? FileImage
-                                                : /\.(tsx?|jsx?|html|css|json|rs|py|sh|toml)$/i.test(
-                                                      r.name,
-                                                    )
-                                                  ? FileCode2
-                                                  : FileText
-                                              : UserRound;
+                    r.kind === "session"
+                      ? MessageSquare
+                      : r.kind === "workflow"
+                        ? Workflow
+                        : r.kind === "device"
+                          ? Monitor
+                          : r.kind === "requirement" || r.kind === "plugin-reference"
+                            ? FileText
+                            : r.kind === "knowledge" || r.kind === "lumo"
+                              ? BookOpen
+                              : r.kind === "skill"
+                                ? Sparkles
+                                : r.kind === "rule"
+                                  ? ScrollText
+                                  : r.id === "action:file"
+                                    ? Paperclip
+                                    : r.id === "action:skill"
+                                      ? Sparkles
+                                      : r.id === "action:rule"
+                                        ? ScrollText
+                                        : r.id === "action:knowledge"
+                                          ? BookOpen
+                                          : r.id.startsWith("command:")
+                                            ? Terminal
+                                            : r.id.startsWith("directory:")
+                                              ? FolderClosed
+                                              : r.id.startsWith("file:")
+                                                ? /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(r.name)
+                                                  ? FileImage
+                                                  : /\.(tsx?|jsx?|html|css|json|rs|py|sh|toml)$/i.test(
+                                                        r.name,
+                                                      )
+                                                    ? FileCode2
+                                                    : FileText
+                                                : UserRound;
                   return (
                     <div key={r.id} role="presentation">
                       {heading && <div className="suggestion-group">{group.label}</div>}

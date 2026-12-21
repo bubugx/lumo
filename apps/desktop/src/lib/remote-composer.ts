@@ -17,7 +17,7 @@ export async function remoteComposer(hub: Hub, scope: Scope, refresh = false) {
     (workspace) => workspace.id === scope.workspaceId && !workspace.hidden,
   );
   if (scope.workspaceId && !workspace) throw Error("项目已移除，请重新选择");
-  const cwd = workspace?.path || scope.directory;
+  const cwd = scope.directory || workspace?.path;
   await hub.scan(cwd || "");
   const current = useHub.getState();
   const key = JSON.stringify([cwd, agent.protocol]);
@@ -51,7 +51,7 @@ export async function remoteComposer(hub: Hub, scope: Scope, refresh = false) {
     ...(roles.length
       ? [{ id: "team:auto", name: "team", kind: "team", description: "启动团队协作" }]
       : []),
-    ...resourceMentions(current.resources, cwd, current.libraryRoot),
+    ...resourceMentions(current.resources, cwd, workspace?.path, current.libraryRoot),
   ];
   const catalog: RemoteComposerCatalog = {
     mentions: mentions.map(({ id, name, kind, description }) => ({

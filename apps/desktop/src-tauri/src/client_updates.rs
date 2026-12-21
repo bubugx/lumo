@@ -30,6 +30,9 @@ pub struct Status {
     pub total: Option<u64>,
     pub error: Option<String>,
     pub checked_at: Option<u64>,
+    #[cfg(target_os = "macos")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    install_blocked: Option<macos::InstallBlock>,
 }
 #[derive(Default)]
 pub struct Updates {
@@ -134,15 +137,26 @@ fn status(app: &AppHandle) -> Status {
     if s.phase.is_empty() {
         s.phase = "idle".into();
     }
+    #[cfg(target_os = "macos")]
+    if s.phase == "ready" {
+        s.install_blocked = macos::check_install_location().err();
+    }
     s
 }
 fn change(app: &AppHandle, f: impl FnOnce(&mut Status)) -> Status {
+    #[cfg(target_os = "macos")]
+    let started = Instant::now();
     {
         let state = app.state::<Updates>();
         let mut s = state.status.lock().unwrap();
         f(&mut s);
     }
     let s = status(app);
+    #[cfg(target_os = "macos")]
+    if let Some(block) = s.install_blocked {
+        app.state::<crate::diagnostics::Diagnostics>()
+            .outcome(block.operation, started, false);
+    }
     let _ = app.emit_to("main", "client-update", &s);
     s
 }
@@ -153,15 +167,24 @@ fn failure(app: &AppHandle, message: String) -> String {
     });
     message
 }
-fn assign(app: &AppHandle, update: Update, phase: &str) -> Status {
+fn assign(app: &AppHandle, update: Update, cached_bytes: Option<u64>) -> Status {
     let version = update.version.clone();
     let notes = update.body.clone();
     *app.state::<Updates>().update.lock().unwrap() = Some(update);
     change(app, |s| {
-        s.phase = phase.into();
+        s.phase = if cached_bytes.is_some() {
+            "ready"
+        } else {
+            "available"
+        }
+        .into();
         s.version = Some(version);
         s.notes = notes;
         s.error = None;
+        if let Some(size) = cached_bytes {
+            s.downloaded = size;
+            s.total = Some(size);
+        }
     })
 }
 fn restore(app: &AppHandle) -> Result<bool, String> {
@@ -197,11 +220,7 @@ fn restore(app: &AppHandle) -> Result<bool, String> {
         update
             .verify(&bytes)
             .map_err(|_| "缓存更新包签名校验失败，请重新下载".to_string())?;
-        assign(app, update, "ready");
-        change(app, |s| {
-            s.downloaded = bytes.len() as u64;
-            s.total = Some(bytes.len() as u64);
-        });
+        assign(app, update, Some(bytes.len() as u64));
         Ok(true)
     })();
     match result {
@@ -334,7 +353,7 @@ pub async fn client_update_check(window: Webview, app: AppHandle) -> Result<Stat
             if !allowed_url(&update.download_url) {
                 return Err("更新包必须使用 HTTPS 地址".into());
             }
-            assign(&app, update, "available");
+            assign(&app, update, None);
         } else {
             *state.update.lock().unwrap() = None;
             change(&app, |s| {
@@ -460,8 +479,17 @@ pub async fn client_update_install(window: Webview, app: AppHandle) -> Result<()
     main_only(&window)?;
     let state = app.state::<Updates>();
     let _guard = state.operation.try_lock().map_err(|_| "更新操作正在进行")?;
-    if status(&app).phase != "ready" {
+    let started = Instant::now();
+    let ready = status(&app);
+    if ready.phase != "ready" {
         return Err("请先完成更新下载和校验".into());
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(block) = ready.install_blocked {
+        app.state::<crate::diagnostics::Diagnostics>()
+            .outcome(block.operation, started, false);
+        let _ = app.emit_to("main", "client-update", &ready);
+        return Err(block.message.into());
     }
     let hub = app.state::<crate::Hub>();
     let _lifecycle = hub.lifecycle.lock().await;
@@ -486,6 +514,11 @@ pub async fn client_update_install(window: Webview, app: AppHandle) -> Result<()
         update.install(bytes).map_err(|error| error.to_string())
     })
     .await;
+    app.state::<crate::diagnostics::Diagnostics>().outcome(
+        "client_update_install",
+        started,
+        matches!(&result, Ok(Ok(()))),
+    );
     match result {
         Ok(Ok(())) => {
             // The installer handles rollback and its extraction directories. Delete

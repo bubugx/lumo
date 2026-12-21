@@ -87,7 +87,7 @@ import { TaskInboxFields } from "./TaskInboxFields";
 import { TaskSessionLink } from "./TaskSessionLink";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerAttachmentList } from "@lumo/ui/composer";
-import { TaskInboxReview } from "./TaskInboxReview";
+import { TaskInboxRecordedDelivery } from "./TaskInboxRecordedDelivery";
 import { TaskInboxArtifactPreview } from "./TaskInboxArtifactPreview";
 import { TaskInboxDeliveryPreview } from "./TaskInboxDeliveryPreview";
 import { TaskInboxResources } from "./TaskInboxResources";
@@ -98,7 +98,15 @@ import "./TaskInbox.less";
 import { taskBoardStageOrder, moveTaskBoardStage } from "../lib/task-board-columns";
 
 type View = "all" | "attention" | "running" | "review" | "done" | "archived";
-type DetailTab = "task" | "session" | "review" | "source" | "resources";
+type DetailTab = "task" | "session" | "source" | "resources";
+function taskDetailTab(item: TaskInboxItem, currentSessionId?: string): DetailTab {
+  return item.executionLinked &&
+    item.sessionId &&
+    item.sessionId !== currentSessionId &&
+    (item.executionWaiting || ["running", "review", "done"].includes(taskInboxStage(item)))
+    ? "session"
+    : "task";
+}
 type Preferences = {
   hidden: InboxBoardStage[];
   order: InboxBoardStage[];
@@ -195,8 +203,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     [creating, setCreating] = useState(false);
   const [createStage, setCreateStage] = useState<InboxBoardStage>("ready");
   const [evidence, setEvidence] = useState("");
-  const [rework, setRework] = useState<TaskInboxItem>(),
-    [reviewNote, setReviewNote] = useState("");
   const [view, setView] = useState<View>("all"),
     [project, setProject] = useState("");
   const [query, setQuery] = useState(""),
@@ -338,20 +344,19 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   useEffect(() => {
     if (!panel) return;
     const token = ++active.current;
-    setPanelLoading(true);
+    // Reopening the same task refreshes its details without replacing the conversation.
+    const opened = itemRef.current;
+    const sameTask = opened?.id === panel.taskId;
+    setPanelLoading(!sameTask);
     setPanelError("");
     void taskInbox.get(panel.taskId).then(
       (full) => {
         if (active.current !== token) return;
-        setItem(full);
-        setDraft(inboxDraft(full));
-        setTab(
-          full.executionWaiting
-            ? "session"
-            : ["review", "done"].includes(taskInboxStage(full))
-              ? "review"
-              : "task",
+        setItem((current) =>
+          current?.id === full.id && current.revision > full.revision ? current : full,
         );
+        setDraft(inboxDraft(full));
+        setTab(taskDetailTab(full, panel.sessionId));
         setPanelLoading(false);
       },
       (error) => {
@@ -363,7 +368,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     return () => {
       active.current++;
     };
-  }, [panel?.taskId, panel?.openRevision, panelRetry]);
+  }, [panel?.taskId, panel?.sessionId, panel?.openRevision, panelRetry]);
   useEffect(() => {
     if (!item || (panel && (!panel.visible || busy))) return;
     const close = (event: KeyboardEvent) => {
@@ -407,14 +412,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       setItem(full);
       setDraft(inboxDraft(full));
       setExpanded(false);
-      const stage = taskInboxStage(full);
-      setTab(
-        stage === "running" && !full.recordedStage
-          ? "session"
-          : full.recordedStage || stage === "review" || stage === "done"
-            ? "review"
-            : "task",
-      );
+      setTab(taskDetailTab(full));
     } catch (error) {
       if (active.current === token) message(errorText(error), "error");
     }
@@ -578,11 +576,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const move = (entry: TaskInboxItem, stage: InboxBoardStage, beforeId?: string) => {
     if (isComputerSessionExecution(entry)) return;
     const current = taskInboxStage(entry);
-    if (current === "review" && stage === "running") {
-      setRework(entry);
-      setReviewNote("");
-      return;
-    }
     void perform("move", async () => {
       setMoving({ id: entry.id, stage, beforeId });
       try {
@@ -688,13 +681,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       setCreating(false);
       setItem(created);
       setDraft(inboxDraft(created));
-      setTab(
-        createStage === "running"
-          ? "session"
-          : ["review", "done"].includes(createStage)
-            ? "review"
-            : "task",
-      );
+      setTab(taskDetailTab(created));
       message("任务已创建。", "success");
     });
   const projects = [
@@ -882,7 +869,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
           [
             ["task", "任务"],
             ["session", "执行会话"],
-            ["review", "交付与审核"],
             ["resources", "关联资源"],
             ["source", "来源记录"],
           ] as const
@@ -920,7 +906,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     onLink={linkSession}
                   />
                 ) : (
-                  <Button type="button" className="secondary" onClick={() => setTab("session")}>
+                  <Button
+                    type="button"
+                    className="secondary"
+                    onClick={() => (executionIsMainSession ? panel.onClose() : setTab("session"))}
+                  >
                     查看会话
                   </Button>
                 )}
@@ -933,6 +923,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     key={item.id}
                     draft={draft}
                     computerId={remoteComputer}
+                    remoteDefaultPermissionMode={
+                      remoteComputer === computerPage.scope
+                        ? automationSettings?.defaultPermissionMode
+                        : undefined
+                    }
                     item={item}
                     disabled={!!busy}
                     onChange={change}
@@ -1050,6 +1045,25 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 )}
               </>
             )}
+            {item.recordedStage && !item.executionLinked && (
+              <TaskInboxRecordedDelivery
+                key={item.id}
+                item={item}
+                busy={busy}
+                onRecord={(note) =>
+                  void perform("record-review", async () => {
+                    replace(await taskInbox.action(item, { action: "record-review", note }));
+                    message("交付已登记，等待确认。", "success");
+                  })
+                }
+                onAccept={() =>
+                  void perform("accept", async () => {
+                    replace(await taskInbox.review(item, "approve"));
+                    message("任务已确认完成。", "success");
+                  })
+                }
+              />
+            )}
             {!item.management?.archivedAt && (
               <>
                 {!editable && (
@@ -1152,7 +1166,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               item.sessionId
                 ? "任务记录仍然保留，可刷新后重试。"
                 : item.recordedStage
-                  ? "此任务已有登记记录，可在交付与审核中查看依据。"
+                  ? "可以在任务详情查看登记依据。"
                   : "可关联已有会话直接跟进，也可确认任务说明后开始执行。"
             }
           >
@@ -1169,31 +1183,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               刷新任务
             </Button>
           </Empty>
-        )}
-        {tab === "review" && (
-          <TaskInboxReview
-            key={item.id}
-            item={item}
-            busy={!!busy || !!item.management?.archivedAt}
-            reworkUnavailable={taskInboxExecutionUnavailable(item, hub)}
-            onRecordReview={(note) =>
-              void perform("record-review", async () => {
-                replace(await taskInbox.action(item, { action: "record-review", note }));
-                message("交付已登记，等待审核。", "success");
-              })
-            }
-            onAccept={() =>
-              void perform("accept", async () => {
-                replace(await taskInbox.review(item, "approve"));
-                message("交付已通过审核。", "success");
-              })
-            }
-            onRework={() => {
-              setRework(item);
-              setReviewNote("");
-            }}
-            onSession={() => setTab("session")}
-          />
         )}
         {tab === "source" && (
           <div className="inbox-detail-document">
@@ -1240,52 +1229,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       </div>
     </section>
   );
-  const reworkModal = rework && (
-    <Modal
-      title="提出修改"
-      className="task-inbox-rework-modal"
-      onClose={() => {
-        if (!busy) setRework(undefined);
-      }}
-    >
-      <div>
-        <p className="inbox-muted">
-          修改意见会发送到本任务的原执行会话，上一轮交付与审核记录保留。
-        </p>
-        <label className="inbox-field">
-          <span>修改意见</span>
-          <Textarea
-            value={reviewNote}
-            onChange={(event) => setReviewNote(event.target.value)}
-            aria-label="修改意见"
-            disabled={!!busy}
-            placeholder="具体需要修改哪些内容？"
-          />
-        </label>
-        <div className="modal-actions">
-          <Button className="secondary" disabled={!!busy} onClick={() => setRework(undefined)}>
-            取消
-          </Button>
-          <Button
-            className="primary"
-            disabled={!!busy || !reviewNote.trim() || !!taskInboxExecutionUnavailable(rework, hub)}
-            loading={busy === "rework"}
-            onClick={() =>
-              void perform("rework", async () => {
-                const updated = await taskInbox.review(rework, "changes", reviewNote);
-                replace(updated);
-                setItem(updated);
-                setTab("session");
-                setRework(undefined);
-              })
-            }
-          >
-            提交修改并继续
-          </Button>
-        </div>
-      </div>
-    </Modal>
-  );
 
   if (panel)
     return (
@@ -1316,7 +1259,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               状态刷新失败：{loadError}
             </p>
           )}
-          {panel.visible && reworkModal}
         </div>
       </ConversationSessionScope>
     );
@@ -1821,7 +1763,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 }}
                 agentName={agentName}
                 projectName={projectName}
-                canExecute={(entry) => !taskInboxExecutionUnavailable(entry, hub)}
                 onOpen={(entry) => void open(entry)}
                 onCreate={create}
                 onCheck={(id) =>
@@ -1841,10 +1782,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 }
                 onDelete={(entries) => void remove(entries)}
                 onMove={move}
-                onRework={(entry) => {
-                  setRework(entry);
-                  setReviewNote("");
-                }}
               />
             )}
             {detail}
@@ -1912,6 +1849,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 key={creationKey.current}
                 draft={draft}
                 computerId={creationComputer.current}
+                remoteDefaultPermissionMode={automationSettings?.defaultPermissionMode}
                 disabled={!!busy}
                 onChange={change}
                 onImportingChange={setImportingResources}
@@ -1950,7 +1888,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             </div>
           </Modal>
         )}
-        {reworkModal}
       </div>
     </ConversationSessionScope>
   );

@@ -12,6 +12,16 @@ pub(super) fn load_snapshot(file: &Path, store: &HostStore) -> Result<Value, Str
     Ok(snapshot)
 }
 
+fn execution_permission(store: &HostStore, draft: &Draft) -> Result<Value, String> {
+    if draft.permission_mode == "default" {
+        let mode = super::automation::settings(store)?
+            .default_permission_mode
+            .unwrap_or(crate::types::PermissionMode::Ask);
+        return Ok(json!(mode));
+    }
+    Ok(json!(draft.permission_mode))
+}
+
 fn validate_inputs(file: &Path, snapshot: &Value, draft: &Draft, resource_directories: Option<&Vec<Value>>) -> Result<(), String> {
     let project_ids = super::projects::ids(draft);
     let workspaces: Vec<_> = snapshot["workspaces"].as_array().into_iter().flatten().filter(|w| w["id"].as_str().is_some_and(|id| project_ids.contains(&id))).collect();
@@ -109,6 +119,7 @@ pub(super) fn start_with_mode(
     }
     super::automation::snapshot_rules(store, &mut item, &draft)?;
     let saved_draft = draft.clone();
+    let permission = execution_permission(store, &draft)?;
     for mention in super::automation::rule_mentions(store, &snapshot)? {
         if !draft.mention_ids.contains(&mention) { draft.mention_ids.push(mention); }
     }
@@ -172,7 +183,7 @@ pub(super) fn start_with_mode(
     }
     text.push_str(&super::connections::resource_context(file, &snapshot, &item)?);
     let message = user_message(&message_id, &format!("inbox.body.{id}"), time, text, &draft);
-    let mut session = json!({"id":session_id,"workspaceId":draft.workspace_id,"name":draft.title,"renamed":true,"agentId":draft.agent_id,"profileId":draft.profile_id,"nativeModel":draft.native_model,"reasoningEffort":draft.reasoning_effort,"mode":"single","roleIds":[],"permissionMode":draft.permission_mode,"nativeIds":{},"messages":[],"status":"idle","created":time,"inboxId":id});
+    let mut session = json!({"id":session_id,"workspaceId":draft.workspace_id,"name":draft.title,"renamed":true,"agentId":draft.agent_id,"profileId":draft.profile_id,"nativeModel":draft.native_model,"reasoningEffort":draft.reasoning_effort,"mode":"single","roleIds":[],"permissionMode":permission,"nativeIds":{},"messages":[],"status":"idle","created":time,"inboxId":id});
     if let Some(parent) = snapshot["sessions"].as_array().into_iter().flatten().find(|parent|
         parent["id"].as_str() == item.source.session_id.as_deref()
         && item.source.id == format!("lumo:{}", parent["id"].as_str().unwrap_or(""))) {
@@ -440,7 +451,7 @@ fn continue_turn(
     logical["profileId"] = json!(draft.profile_id);
     logical["nativeModel"] = json!(draft.native_model);
     logical["reasoningEffort"] = json!(draft.reasoning_effort);
-    logical["permissionMode"] = json!(draft.permission_mode);
+    logical["permissionMode"] = execution_permission(store, &draft)?;
     logical["messages"]
         .as_array_mut()
         .ok_or("关联会话消息无效")?

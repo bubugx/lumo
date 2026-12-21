@@ -339,7 +339,11 @@ export function TaskCenter({
     reasoningEffort: entry?.reasoningEffort,
     mentionIds: entry?.mentionIds,
     attachments: entry?.attachments,
-    permissionMode: entry?.permissionMode || "ask",
+    permissionMode: entry
+      ? entry.permissionMode || "ask"
+      : snapshot.capabilities?.includes("task_default_permission_v1")
+        ? "default"
+        : "ask",
     parameters: { ...entry?.parameters },
   });
   const openTask = (entry: TaskInboxItem) =>
@@ -453,6 +457,11 @@ export function TaskCenter({
     { value: "auto", label: "自动审批" },
     { value: "full", label: "完全访问" },
   ];
+  const taskPermissionOptions =
+    snapshot.capabilities?.includes("task_default_permission_v1") ||
+    draft?.permissionMode === "default"
+      ? [{ value: "default", label: "跟随默认权限" }, ...permissionOptions]
+      : permissionOptions;
   const configField = (
     label: string,
     value: string,
@@ -923,7 +932,7 @@ export function TaskCenter({
                     >
                       <Text style={s.description}>执行设置</Text>
                       <Text style={s.description}>
-                        {permissionOptions.find((p) => p.value === draft.permissionMode)?.label}{" "}
+                        {taskPermissionOptions.find((p) => p.value === draft.permissionMode)?.label}{" "}
                         <Ionicons
                           name={settings ? "chevron-up" : "chevron-down"}
                           size={12}
@@ -932,7 +941,7 @@ export function TaskCenter({
                       </Text>
                     </Pressable>
                     {settings &&
-                      configField("操作权限", draft.permissionMode, permissionOptions, (v) =>
+                      configField("操作权限", draft.permissionMode, taskPermissionOptions, (v) =>
                         updateDraft("permissionMode", v),
                       )}
                   </>

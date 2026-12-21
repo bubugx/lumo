@@ -77,7 +77,13 @@ export function DeliveryCard({
 }
 
 /** One reader for the visible conversation, shared with every message card. */
-export function SessionDeliveries({ session }: { session?: Session }) {
+export function SessionDeliveries({
+  session,
+  excludeKeys,
+}: {
+  session?: Session;
+  excludeKeys?: ReadonlySet<string>;
+}) {
   const plugins = useHub((s) => s.plugins);
   const snapshot = useSessionDeliveries((s) => (session ? s.sessions[session.id] : undefined));
   const [failure, setFailure] = useState<{ id: string; text: string }>();
@@ -138,7 +144,9 @@ export function SessionDeliveries({ session }: { session?: Session }) {
   }, [id, status, signature, context, read]);
   const error = failure?.id === id ? failure?.text : "";
   const resources =
-    snapshot?.resources.filter((r) => plugins.some((p) => p.id === r.pluginId && p.enabled)) || [];
+    snapshot?.resources.filter(
+      (r) => !excludeKeys?.has(r.key) && plugins.some((p) => p.id === r.pluginId && p.enabled),
+    ) || [];
   if (!id || !signature || (!resources.length && !error && !snapshot?.errors.length)) return null;
   return (
     <section className="session-deliveries" aria-label="会话成果">

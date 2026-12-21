@@ -54,7 +54,10 @@ async function verify() {
   try {
     await rpc("initialize", { protocolVersion: "2025-06-18" });
     if (gateway) {
-      const catalog = await rpc("tools/call", { name: "tools_search", arguments: {} });
+      const catalog = await rpc("tools/call", {
+        name: "tools_search",
+        arguments: { query: "office" },
+      });
       const modules = JSON.parse(catalog.content[0].text).modules;
       assert.ok(modules.some((m) => m.module === "office"));
       for (const module of [

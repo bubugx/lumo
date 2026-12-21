@@ -100,6 +100,200 @@ fn merged_worktree_follows_its_project_and_invalidates_the_old_agent_thread() {
     );
 }
 
+#[tokio::test]
+async fn terminal_publication_follows_removed_worktrees_without_another_turn() {
+    use crate::{host_events, types::AgentEvent};
+    use std::{sync::Arc, time::Duration};
+
+    for status in ["completed", "cancelled", "error"] {
+        let (dir, store) = store();
+        let (file, started) = started_fixture(&dir, &store, &format!("terminal-{status}"));
+        complete_queue(&store, &started);
+        let original = started.management.workspace.as_ref().unwrap();
+        let session = started.session_id.as_deref().unwrap();
+        let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+        snapshot["sessions"][0]["nativeIds"] = json!({"codex":"removed-thread"});
+        snapshot["sessions"][0]["messages"] = json!([{"id":"history","role":"user","blocks":[{"id":"body","type":"text","text":"keep this conversation"}]}]);
+        crate::host_snapshot::save(&file, &store, &mut snapshot).unwrap();
+        // Prime the same small projection used by the native branch control.
+        assert_eq!(
+            crate::plugin_authorization::read(&file).unwrap()["sessions"][0]["directory"],
+            original.path
+        );
+        let run = format!("remove-worktree-{status}");
+        store.claim(&run, session, "agent.run", &json!({})).unwrap();
+        store.transition(&run, "running", &Value::Null).unwrap();
+        let source_branch = git(
+            Path::new(&original.source),
+            &["symbolic-ref", "--short", "HEAD"],
+        )
+        .unwrap();
+        merge_and_remove(original);
+
+        let (live, mut agent_events) = tokio::sync::mpsc::unbounded_channel();
+        let (changed, mut session_events) = tokio::sync::mpsc::unbounded_channel();
+        let publish = host_events::workspace_publication(
+            store.clone(),
+            file.clone(),
+            Arc::new(tokio::sync::Mutex::new(())),
+            Arc::new(move |event, sequence| {
+                live.send((event.kind.clone(), sequence)).unwrap();
+            }),
+            Arc::new(move |events| {
+                changed.send(events).unwrap();
+            }),
+        );
+        let (publisher, _) = host_events::start(store.clone(), publish);
+        let drain = publisher.drain_handle();
+        let event = |kind: &str, data: Value| AgentEvent {
+            run_id: run.clone(),
+            session_id: session.into(),
+            kind: kind.into(),
+            data,
+        };
+        publisher.submit(event("text", json!({"id":"result","text":"merged"})));
+        let (kind, _) = tokio::time::timeout(Duration::from_secs(5), agent_events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kind, "text");
+        assert!(session_events.try_recv().is_err());
+        assert_eq!(
+            get_on(&store.connection().unwrap(), &started.id)
+                .unwrap()
+                .management
+                .workspace
+                .unwrap()
+                .path,
+            original.path
+        );
+
+        publisher.submit(event("done", json!({"status":status})));
+        let events = tokio::time::timeout(Duration::from_secs(5), session_events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (kind, done_sequence) = agent_events.recv().await.unwrap();
+        assert_eq!(kind, "done");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, "session.changed");
+        assert!(events[0].sequence > done_sequence);
+        drain.wait().await;
+        drop(publisher);
+
+        let fresh = crate::plugin_authorization::read(&file).unwrap();
+        let directory = fresh["sessions"][0]["directory"].as_str().unwrap();
+        assert_eq!(directory, original.source);
+        assert_eq!(
+            git(Path::new(directory), &["symbolic-ref", "--short", "HEAD"]).unwrap(),
+            source_branch
+        );
+        let relocated = crate::host_snapshot::load(&file, &store).unwrap();
+        assert_eq!(
+            relocated["sessions"][0]["projectDirectories"][0]["path"],
+            directory
+        );
+        assert_eq!(relocated["sessions"][0]["nativeIds"], json!({}));
+        assert_eq!(
+            relocated["sessions"][0]["messages"],
+            snapshot["sessions"][0]["messages"]
+        );
+        assert_eq!(relocated["hostEventCursor"], snapshot["hostEventCursor"]);
+        assert_eq!(
+            get_on(&store.connection().unwrap(), &started.id)
+                .unwrap()
+                .management
+                .workspace
+                .unwrap()
+                .path,
+            directory
+        );
+        let mut next = queued_request(&store, &started);
+        next.resume_id = Some("removed-thread".into());
+        automation::guard_request(&store, &mut next).unwrap();
+        assert_eq!(next.cwd, directory);
+        assert!(next.resume_id.is_none());
+        assert!(!Path::new(&original.path).exists());
+        assert_eq!(
+            std::fs::read_to_string(Path::new(directory).join("baseline.txt")).unwrap(),
+            "merged task result"
+        );
+        assert!(store
+            .replay(done_sequence - 1, None, 100)
+            .unwrap()
+            .events
+            .iter()
+            .any(|event| event.kind == "agent.done"));
+    }
+}
+
+#[tokio::test]
+async fn relocation_failure_still_publishes_terminal_receipt_and_wakes_execution() {
+    use crate::{host_events, types::AgentEvent};
+    use std::{sync::Arc, time::Duration};
+
+    let (dir, store) = store();
+    let (file, started) = started_fixture(&dir, &store, "terminal-rebound-source");
+    complete_queue(&store, &started);
+    let original = started.management.workspace.as_ref().unwrap();
+    merge_and_remove(original);
+    let other = custom_directory();
+    launch_fixture(&other);
+    let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+    snapshot["workspaces"][0]["path"] = json!(other.path());
+    crate::host_snapshot::save(&file, &store, &mut snapshot).unwrap();
+    let session = started.session_id.as_deref().unwrap();
+    store
+        .claim("cleanup-rebound", session, "agent.run", &json!({}))
+        .unwrap();
+    let (completed, mut wake) = tokio::sync::mpsc::unbounded_channel();
+    let verifying = store.clone();
+    let publish = host_events::workspace_publication(
+        store.clone(),
+        file.clone(),
+        Arc::new(tokio::sync::Mutex::new(())),
+        Arc::new(move |event, sequence| {
+            assert_eq!(event.kind, "done");
+            assert_eq!(
+                verifying.get(&event.run_id).unwrap().unwrap().status,
+                "succeeded"
+            );
+            assert_eq!(
+                verifying.replay(sequence - 1, None, 1).unwrap().events[0].kind,
+                "agent.done"
+            );
+        }),
+        Arc::new(move |events| {
+            completed.send(events).unwrap();
+        }),
+    );
+    let (publisher, _) = host_events::start(store.clone(), publish);
+    let drain = publisher.drain_handle();
+    publisher.submit(AgentEvent {
+        run_id: "cleanup-rebound".into(),
+        session_id: session.into(),
+        kind: "done".into(),
+        data: json!({"status":"completed"}),
+    });
+    assert!(tokio::time::timeout(Duration::from_secs(5), wake.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .is_empty());
+    drain.wait().await;
+    drop(publisher);
+    assert_eq!(
+        get_on(&store.connection().unwrap(), &started.id)
+            .unwrap()
+            .management
+            .workspace
+            .unwrap()
+            .path,
+        original.path
+    );
+    assert!(!Path::new(&original.path).exists());
+}
+
 #[test]
 fn removed_worktree_can_follow_a_project_with_another_active_task() {
     let (dir, store) = store();

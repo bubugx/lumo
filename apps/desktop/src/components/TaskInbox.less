@@ -59,33 +59,42 @@
   }
   .inbox-session-options {
     max-height: min(320px, 42vh);
+    min-width: 0;
+    overflow-x: hidden;
     overflow-y: auto;
   }
   button.inbox-session-option {
-    display: flex;
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
     align-items: center;
     width: 100%;
-    gap: 10px;
+    min-width: 0;
+    gap: 8px;
     text-align: left;
     padding: 10px;
     border: 1px solid transparent;
     border-radius: var(--ui-radius, 8px);
     background: transparent;
     > svg {
-      flex-shrink: 0;
-      color: var(--text-secondary);
+      color: var(--muted);
     }
-    > span {
-      display: flex;
-      flex: 1;
+    .inbox-session-copy {
+      display: grid;
       min-width: 0;
-      flex-direction: column;
-      gap: 4px;
+      gap: 3px;
     }
-    strong {
+    .inbox-session-title,
+    .inbox-session-meta,
+    .inbox-session-reason {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .inbox-session-title {
       font-size: 12px;
-      font-weight: 500;
-      overflow-wrap: anywhere;
+      font-weight: 600;
+      line-height: 1.5;
     }
     small {
       color: var(--text-secondary);
@@ -94,18 +103,41 @@
       line-height: 1.5;
     }
     .inbox-session-state {
+      display: flex;
+      align-items: center;
+      gap: 6px;
       white-space: nowrap;
     }
-    &:hover:not(:disabled) {
+    .inbox-session-indicator {
+      display: grid;
+      place-items: center;
+      width: 16px;
+      height: 16px;
+      border: 1px solid var(--subtle);
+      border-radius: 50%;
+    }
+    &:enabled:hover {
       background: var(--hover);
+    }
+    &[aria-pressed="true"]:enabled {
+      border-color: var(--selection-border);
+      background: var(--accent-soft);
+      .inbox-session-indicator {
+        border-color: var(--accent);
+        background: var(--accent);
+        color: var(--on-accent);
+      }
     }
     &:disabled {
       opacity: 1;
-      color: var(--text-secondary);
-    }
-    &[aria-pressed="true"] {
-      border-color: var(--input-border);
-      background: var(--hover);
+      background: var(--soft);
+      color: var(--muted);
+      .inbox-session-title {
+        font-weight: 400;
+      }
+      small {
+        color: inherit;
+      }
     }
   }
   .inbox-session-picker-footer {
@@ -1291,61 +1323,6 @@
     font-size: 12px;
     line-height: 1.8;
   }
-  .inbox-review-content {
-    padding: 22px 24px;
-  }
-  .inbox-review-content > section {
-    margin-bottom: 26px;
-  }
-  .inbox-review-content h3 {
-    font-size: 13px;
-    font-weight: 500;
-    margin: 0 0 12px;
-  }
-  .inbox-review-status {
-    display: flex;
-    gap: 7px;
-    align-items: center;
-    font-size: 12px;
-    color: var(--text-secondary);
-    margin-bottom: 24px;
-  }
-  .inbox-review-content .markdown {
-    font-size: 13px;
-    line-height: 1.8;
-  }
-  .inbox-review-history article {
-    border-top: 1px solid var(--border);
-    padding: 12px 0;
-  }
-  .inbox-review-history article > div {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    font-size: 11px;
-  }
-  .inbox-review-history strong {
-    font-weight: 500;
-  }
-  .inbox-review-history time {
-    color: var(--muted);
-    font-size: 10px;
-  }
-  .inbox-review-history p {
-    font-size: 12px;
-    line-height: 1.7;
-    margin: 8px 0 0;
-    white-space: pre-wrap;
-  }
-  .inbox-review-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    padding-top: 16px;
-    border-top: 1px solid var(--border);
-    flex-wrap: wrap;
-  }
   .inbox-board-loading {
     padding: 40px;
     color: var(--muted);
@@ -1421,8 +1398,7 @@
     }
     .inbox-detail-document,
     .inbox-editor-fields,
-    .inbox-editor-footer,
-    .inbox-review-content {
+    .inbox-editor-footer {
       padding-inline: 16px;
     }
   }
@@ -1466,8 +1442,7 @@
   }
   .inbox-detail-document,
   .inbox-editor-fields,
-  .inbox-editor-footer,
-  .inbox-review-content {
+  .inbox-editor-footer {
     padding-inline: 16px;
   }
   .inbox-panel-refresh-error {
@@ -1479,10 +1454,6 @@
   @container (max-width: 560px) {
     .inbox-field-grid {
       grid-template-columns: minmax(0, 1fr);
-    }
-    .inbox-editor-actions,
-    .inbox-review-actions {
-      flex-wrap: wrap;
     }
   }
 }
@@ -1761,8 +1732,14 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 16px;
   }
+  .inbox-field-grid.inbox-executor-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+  }
   .inbox-fields .model-picker--form {
     margin: 0;
+    flex-direction: column;
+    min-width: 0;
   }
   .inbox-fields .model-control-label {
     line-height: 20px;
@@ -1773,19 +1750,21 @@
     padding-top: 12px;
     font-size: 12px;
   }
-  .inbox-execution-settings summary {
+  :is(.inbox-execution-settings, .inbox-automation-fields) summary {
     min-height: 28px;
     padding-block: 4px;
     line-height: 20px;
     color: var(--text-secondary);
     cursor: pointer;
   }
-  .inbox-execution-settings summary > span {
+  :is(.inbox-execution-settings, .inbox-automation-fields) summary > span {
     float: right;
     margin-left: 12px;
     font-size: 11px;
   }
-  .inbox-execution-settings > .inbox-field {
+  .inbox-execution-settings > .inbox-field,
+  .inbox-execution-settings > details,
+  .inbox-automation-fields > .inbox-field {
     margin-top: 12px;
   }
   .inbox-composer {
@@ -1842,23 +1821,15 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
-.modal.task-inbox-rework-modal {
-  width: min(500px, calc(100vw - 32px));
+@media (max-width: 480px) {
+  .modal.task-inbox-create-modal .inbox-field-grid.inbox-executor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
-.modal.task-inbox-rework-modal .inbox-field {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 18px;
-  font-size: 12px;
-}
-.modal.task-inbox-rework-modal textarea {
-  min-height: 120px;
-}
-.modal.task-inbox-rework-modal .inbox-muted {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.8;
+@container (max-width: 440px) {
+  .task-inbox-panel .inbox-field-grid.inbox-executor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .modal.task-inbox-artifact-modal {
   width: min(980px, calc(100vw - 40px));
@@ -1915,6 +1886,9 @@
 }
 .inbox-automation-form {
   padding-top: 14px;
+}
+.inbox-automation-fields {
+  font-size: 12px;
 }
 .inbox-workspace-input {
   display: flex;

@@ -92,16 +92,29 @@ export function quotaResetTime(window: QuotaWindow) {
 }
 
 export function quotaRemaining(usedPercent: number) {
-  const remaining = 100 - usedPercent;
-  if (remaining > 0 && remaining < 0.1) return "<0.1%";
-  return `${Number(remaining.toFixed(1))}%`;
+  return formatQuotaPercent(100 - usedPercent);
 }
 
-export function lowestQuotaRemaining(quota?: AgentQuota, now = Date.now()) {
-  const windows = quotaWindows(quota);
-  if (!windows.length || windows.some(({ window }) => (quotaResetTime(window) ?? Infinity) <= now))
-    return undefined;
-  return quotaRemaining(Math.max(...windows.map(({ window }) => window.usedPercent)));
+export function quotaLevel(usedPercent?: number) {
+  if (usedPercent === undefined) return undefined;
+  return usedPercent >= 95 ? "critical" : usedPercent >= 80 ? "high" : undefined;
+}
+
+export function formatQuotaPercent(value: number) {
+  if (value > 0 && value < 0.1) return "<0.1%";
+  if (value < 100 && value > 99.9) return ">99.9%";
+  return `${Number(value.toFixed(1))}%`;
+}
+
+export function mostUsedQuotaWindow(windows: ReturnType<typeof quotaWindows>, now = Date.now()) {
+  if (windows.some(({ window }) => (quotaResetTime(window) ?? Infinity) <= now)) return undefined;
+  return windows.reduce<(typeof windows)[number] | undefined>(
+    (mostUsed, candidate) =>
+      !mostUsed || candidate.window.usedPercent > mostUsed.window.usedPercent
+        ? candidate
+        : mostUsed,
+    undefined,
+  );
 }
 const numeric = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= Number.MAX_SAFE_INTEGER;

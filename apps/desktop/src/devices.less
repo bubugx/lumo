@@ -1,6 +1,42 @@
 .devices-settings {
   max-width: 1080px;
 }
+.external-task-settings {
+  max-width: 860px;
+}
+.external-task-settings .setting-row > code,
+.external-task-settings .setting-row p,
+.external-task-settings .setting-row strong,
+.external-task-projects {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.external-task-projects {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+}
+.external-task-identifiers > summary {
+  cursor: pointer;
+}
+.external-task-fields {
+  display: grid;
+  gap: 10px;
+}
+.external-task-fields label:not(.device-task-checkbox) {
+  display: grid;
+  gap: 6px;
+}
+.external-task-settings .external-task-fields {
+  grid-template-columns: minmax(100px, 148px) minmax(170px, 1fr);
+  align-items: end;
+  margin-top: 10px;
+}
+@media (max-width: 640px) {
+  .external-task-settings .external-task-fields {
+    grid-template-columns: 1fr;
+  }
+}
 .device-local-pairing {
   border: 1px solid var(--border);
   border-radius: 10px;

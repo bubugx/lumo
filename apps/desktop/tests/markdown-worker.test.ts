@@ -14,6 +14,8 @@ it("formats completed local and remote history on the first render without waiti
     expect(html).toContain("<h1>首次切换</h1>");
     expect(html).toContain("<strong>完成</strong>");
     expect(html).toContain("<table>");
+    expect(html).toContain('class="markdown-table-scroll" tabindex="0"');
+    expect(html).toContain("--markdown-table-columns:2");
     expect(html).toContain('class="language-ts"');
     expect(html).not.toContain("# 首次切换");
   }

@@ -11,6 +11,7 @@ export function Popover({
   onOpenChange,
   className = "",
   side = "top",
+  sideOffset = 9,
   align = "start",
   onOpenAutoFocus,
   tooltip,
@@ -22,6 +23,7 @@ export function Popover({
   onOpenChange?: (open: boolean) => void;
   className?: string;
   side?: "top" | "bottom" | "left" | "right";
+  sideOffset?: number;
   align?: "start" | "center" | "end";
   onOpenAutoFocus?: RPopover.PopoverContentProps["onOpenAutoFocus"];
   tooltip?: string;
@@ -42,7 +44,7 @@ export function Popover({
           className={`popover-content ${className}`}
           side={side}
           align={align}
-          sideOffset={9}
+          sideOffset={sideOffset}
           collisionPadding={14}
         >
           {children}

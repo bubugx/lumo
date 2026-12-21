@@ -6,7 +6,7 @@ import { call, errorText } from "../lib/bridge";
 import { taskInbox } from "../lib/task-inbox";
 import { useHub } from "../lib/store";
 import type { DeliverySnapshot, SessionDelivery } from "../lib/session-deliveries";
-import { DeliveryCard } from "./SessionDeliveries";
+import { DeliveryCard, SessionDeliveries } from "./SessionDeliveries";
 import { RefreshButton } from "./RefreshButton";
 import { Select } from "./Select";
 import "./task-connections.less";
@@ -33,15 +33,24 @@ function LocalTaskInboxResources({
   onChange: (item: TaskInboxItem) => void;
 }) {
   const sessions = useHub((s) => s.sessions);
+  const executionSession = sessions.find((session) => session.id === item.sessionId);
   const [resources, setResources] = useState<Resource[]>();
-  const [available, setAvailable] = useState<DeliverySnapshot>();
+  const [deliveries, setDeliveries] = useState<{ sessionId: string; snapshot: DeliverySnapshot }>();
   const [picker, setPicker] = useState(false);
-  const [source, setSource] = useState(item.sessionId || item.source.sessionId || "");
+  const [selectedSource, setSource] = useState<string>();
   const [error, setError] = useState("");
   const [sourceError, setSourceError] = useState("");
   const [busy, setBusy] = useState("");
   const [refresh, setRefresh] = useState(0);
   const pending = useRef(false);
+  const candidates = sessions.filter((session) => !session.archivedAt && !session.scheduleId);
+  const preferredSource =
+    [item.sessionId, item.source.sessionId].find((id) =>
+      candidates.some((session) => session.id === id),
+    ) || candidates.find((session) => session.workspaceId === item.workspaceId)?.id;
+  const sourceId = selectedSource ?? preferredSource;
+  const source = candidates.find((session) => session.id === sourceId)?.id || "";
+  const available = deliveries?.sessionId === source ? deliveries?.snapshot : undefined;
   useEffect(() => {
     let active = true;
     setError("");
@@ -59,12 +68,12 @@ function LocalTaskInboxResources({
   useEffect(() => {
     if (!picker) return;
     let active = true;
-    setAvailable(undefined);
+    setDeliveries(undefined);
     setSourceError("");
     if (source)
       void call<DeliverySnapshot>("session_deliveries", { sessionId: source })
         .then((value) => {
-          if (active) setAvailable(value);
+          if (active) setDeliveries({ sessionId: source, snapshot: value });
         })
         .catch((e) => {
           if (active) setSourceError(errorText(e));
@@ -112,14 +121,7 @@ function LocalTaskInboxResources({
           <Button
             className="secondary"
             disabled={disabled || !!busy}
-            onClick={() => {
-              if (!source)
-                setSource(
-                  sessions.find((s) => !s.archivedAt && s.workspaceId === item.workspaceId)?.id ||
-                    "",
-                );
-              setPicker(!picker);
-            }}
+            onClick={() => setPicker(!picker)}
           >
             <Plus size={14} />
             挂载资源
@@ -127,7 +129,7 @@ function LocalTaskInboxResources({
         </div>
       </header>
       <p className="task-connection-hint">
-        把需求文档、设计稿和部署记录放在任务旁，打开时查看最新内容。通过任务开始执行或提出修改时，关联资源会提供给执行器。
+        把需求文档、设计稿和部署记录放在任务旁，打开时查看最新内容。开始执行或提交补充说明时，关联资源会提供给执行器。
       </p>
       {error && (
         <ErrorState title="资源操作未完成" error={error} description={error}>
@@ -184,9 +186,7 @@ function LocalTaskInboxResources({
               onValueChange={setSource}
               options={[
                 { value: "", label: "选择来源会话" },
-                ...sessions
-                  .filter((s) => !s.archivedAt)
-                  .map((s) => ({ value: s.id, label: s.name })),
+                ...candidates.map((session) => ({ value: session.id, label: session.name })),
               ]}
             />
           </label>
@@ -241,6 +241,9 @@ function LocalTaskInboxResources({
             </Button>
           </div>
         </div>
+      )}
+      {item.executionLinked && (
+        <SessionDeliveries session={executionSession} excludeKeys={selected} />
       )}
     </section>
   );

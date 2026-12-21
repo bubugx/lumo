@@ -199,7 +199,10 @@ try {
     const hub = window.__qa.hub.getState();
     const [chat] = hub.sessions;
     hub.update({
-      sessions: [chat, { ...chat, id: "qa-sort", name: "排序验收会话", status: "idle" }],
+      sessions: [
+        { ...chat, status: "idle" },
+        { ...chat, id: "qa-sort", name: "排序验收会话", status: "idle" },
+      ],
     });
   });
   const firstChat = page
@@ -256,7 +259,7 @@ try {
   assert.ok((await page.evaluate(() => window.__qaSaved.content)).includes("99"));
   console.log("PASS unified file layout, Monaco highlighting, diff and explicit save");
   const filePanel = page.locator(".tool-pane:not([hidden]) .workspace-file-sidebar");
-  await filePanel.getByRole("button", { name: "文件", exact: true }).click();
+  await filePanel.getByRole("tab", { name: "文件", exact: true }).click();
   const folder = filePanel.getByRole("button", { name: "src", exact: true });
   await folder.click();
   await filePanel.getByRole("button", { name: "nested.ts", exact: true }).waitFor();
@@ -432,7 +435,9 @@ try {
   assert.equal(await reference.getAttribute("title"), null);
   const projectTrigger = page.locator(".context-bar .project-actions");
   await projectTrigger.focus();
-  await page.getByRole("tooltip", { name: "/qa", exact: true }).waitFor({ state: "attached" });
+  await page
+    .getByRole("tooltip", { name: "QA · 1 个关联目录", exact: true })
+    .waitFor({ state: "attached" });
   assert.deepEqual(
     await projectTrigger.evaluate((el) => [
       getComputedStyle(el).paddingLeft,
@@ -491,6 +496,7 @@ try {
   await addSelection();
   await chips.filter({ hasText: "report.pdf · 片段" }).waitFor();
   await openFile("page.html");
+  await toolbar.getByRole("button", { name: "预览", exact: true }).click();
   const pageHeading = page
     .frameLocator(".artifact-html")
     .getByRole("heading", { name: "Local HTML preview" });
@@ -707,7 +713,9 @@ try {
     "PASS shared image viewer with movable colored annotations, text, shapes, comments, crop, resizing and PNG export",
   );
   await image.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "将文件添加到会话", exact: true }).click();
+  await page.getByRole("menuitem", { name: "复制图片", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await reference.click();
   await chips.filter({ hasText: "sample.png" }).waitFor();
   assert.equal(await page.evaluate(() => window.__qaImported.name), "sample.png");
   const referencePositions = await chips.evaluateAll((elements) =>
@@ -955,7 +963,9 @@ try {
   await team.getByRole("status").waitFor();
   assert.match(await team.getByRole("status").innerText(), /团队协作/);
   assert.match(await team.locator(".team-progress-count").innerText(), /1\s*\/\s*1/);
-  assert.equal(await team.getByRole("button").count(), 0);
+  await team.getByRole("button", { name: "查看协作", exact: true }).waitFor();
+  await team.getByRole("button", { name: "协作摘要", exact: true }).waitFor();
+  assert.equal(await team.getByRole("button", { name: "重新执行协作" }).count(), 0);
   await page.screenshot({ path: resolve("work/deploy/screenshots/team-status.png") });
   console.log(
     "PASS completed team status and task count remain available without a visualization plugin",
@@ -985,9 +995,11 @@ try {
     ),
     "project",
   );
-  const composer = await page.locator(".composer").boundingBox(),
-    conversation = await page.locator(".conversation").boundingBox(),
-    bar = await page.locator(".context-bar").boundingBox();
+  const { composer, conversation, bar } = await page.locator(".conversation").evaluate((node) => ({
+    composer: node.querySelector(".composer-area .composer").getBoundingClientRect().toJSON(),
+    conversation: node.getBoundingClientRect().toJSON(),
+    bar: node.querySelector(".composer-area .context-bar").getBoundingClientRect().toJSON(),
+  }));
   assert.ok(
     conversation.y + conversation.height - composer.y - composer.height < 55,
     "empty composer stays near bottom",
@@ -996,7 +1008,7 @@ try {
     Math.abs(bar.x - composer.x) < 1 &&
       Math.abs(bar.width - composer.width) < 1 &&
       Math.abs(bar.y + bar.height - composer.y) < 1,
-    "context/editor share one seam",
+    `context/editor share one seam: ${JSON.stringify({ bar, composer })}`,
   );
   const actions = Array.from({ length: 10 }, (_, i) => ({
     id: `cmd-${i}`,
@@ -1065,7 +1077,7 @@ try {
   await page.waitForFunction(
     () =>
       Math.abs(document.querySelector("#workbench-tools").getBoundingClientRect().width - 320) <
-        2 && document.querySelector(".workbench").hasAttribute("data-overview-room"),
+        2 && document.querySelector(".workbench").getBoundingClientRect().width >= 840,
   );
   const dragChatWidth = await page
     .locator(".workbench")
@@ -1129,13 +1141,8 @@ try {
     "compact explicit closing was lost after real dragging",
   );
   await resizeTools(320);
-  assert.equal(
-    await overview.isVisible(),
-    false,
-    "widening reopened an explicitly closed overview",
-  );
-  await toggle.click();
   await overview.waitFor();
+  assert.equal(await page.evaluate(() => window.__qa.hub.getState().activityFloatEnabled), true);
   console.log(
     "PASS real tool divider drag restores the overview at its previous compact width and preserves explicit closing",
   );
@@ -1146,28 +1153,37 @@ try {
     }, width);
     await page.waitForFunction((width) => {
       const node = document.querySelector(".workbench");
-      const inset = Number.parseFloat(
-        getComputedStyle(node).getPropertyValue("--execution-float-inset"),
+      const overviewWidth = Number.parseFloat(
+        getComputedStyle(node).getPropertyValue("--execution-float-width"),
       );
-      const overviewSpace = Math.max(240, Math.min(292, width - 720)) + 32;
       return (
-        node.hasAttribute("data-overview-room") === width >= 840 &&
-        Math.abs(inset - Math.max(0, Math.min(overviewSpace, 850 + 2 * overviewSpace - width))) < 1
+        Math.abs(node.getBoundingClientRect().width - width) < 1 &&
+        Math.abs(overviewWidth - Math.max(240, Math.min(292, width - 720))) < 1
       );
     }, width);
   };
+  const readChatGeometry = () =>
+    page.locator(".workbench > .conversation").evaluate((conversation) =>
+      [".messages", ".composer-area .composer-wrap"].map((selector) => {
+        const { x, width } = conversation.querySelector(selector).getBoundingClientRect();
+        return { x, width };
+      }),
+    );
   await page.evaluate(() => window.__qa.hub.getState().update({ activityFloatEnabled: true }));
   await resizeChat(1200);
   await overview.waitFor();
   const overviewBox = await overview.boundingBox();
-  const messageBox = await page.locator(".messages").boundingBox();
+  const workbenchBox = await page.locator(".workbench").boundingBox();
+  const openChat = await readChatGeometry();
   assert.ok(
-    messageBox.x + messageBox.width <= overviewBox.x - 12,
-    "automatic overview overlaps messages: " + JSON.stringify({ messageBox, overviewBox }),
+    Math.abs(overviewBox.x + overviewBox.width - (workbenchBox.x + workbenchBox.width - 16)) < 1 &&
+      Math.abs(overviewBox.y - (workbenchBox.y + 18)) < 1,
+    "overview is not anchored to the top-right corner of the workbench",
   );
   await page.screenshot({ path: resolve("work/deploy/screenshots/overview-auto-room.png") });
   await toggle.click();
   await overview.waitFor({ state: "hidden" });
+  assert.deepEqual(await readChatGeometry(), openChat, "overview toggle resized or moved the chat");
   await resizeChat(720);
   await resizeChat(1200);
   assert.equal(await overview.isVisible(), false, "manual closing was lost after resizing");
@@ -1186,9 +1202,8 @@ try {
   await toggle.click();
   await overview.waitFor({ state: "hidden" });
   await resizeChat(1200);
-  assert.equal(await overview.isVisible(), false, "compact manual closing was not retained");
-  await toggle.click();
   await overview.waitFor();
+  assert.equal(await page.evaluate(() => window.__qa.hub.getState().activityFloatEnabled), true);
   await page.locator(".workbench").evaluate((node) => node.style.removeProperty("width"));
   await page.evaluate(() => {
     const h = window.__qa.hub;

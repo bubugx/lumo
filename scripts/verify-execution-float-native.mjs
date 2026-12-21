@@ -20,6 +20,21 @@ const visualDuration = Math.min(
 );
 const temp = await mkdtemp(join(tmpdir(), "lumo-execution-float-"));
 const project = join(temp, "project");
+const pluginFixture = join(temp, "mirror-plugin");
+await mkdir(pluginFixture);
+await writeFile(
+  join(pluginFixture, "lumo.plugin.json"),
+  JSON.stringify({
+    id: "qa.design",
+    name: "设计预览验收",
+    version: "1.0.0",
+    apiVersion: 1,
+    permissions: [],
+    panel: "panel.html",
+    contributes: { tool: { id: "preview", label: "设计预览验收" } },
+  }),
+);
+await writeFile(join(pluginFixture, "panel.html"), "<h1>设计内容镜像</h1>");
 await mkdir(project);
 await writeFile(join(project, "notes.md"), "# original\n");
 for (const args of [
@@ -34,7 +49,7 @@ await writeFile(join(project, "notes.md"), "# revised\n\nupdated\n");
 await mkdir(join(project, "assets"));
 await writeFile(
   join(project, "assets/site.css"),
-  '@import "./theme.less"; #preview-proof{color:rgb(12,34,56);background-image:url(/assets/pixel.svg)}',
+  '@import "./theme.css"; #preview-proof{color:rgb(12,34,56);background-image:url(/assets/pixel.svg)}',
 );
 await writeFile(join(project, "assets/theme.css"), "#preview-proof{padding:27px}");
 await writeFile(
@@ -122,6 +137,14 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));const check=(v,m)=>{if(!v)throw 
 const until=async(fn,label)=>{for(let i=0;i<300;i++){if(await fn())return;await wait(40);}throw Error('等待超时：'+label)};
 const post=(path,data)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(data)});
 const shown=element=>!!element&&element.getBoundingClientRect().width>0&&element.getBoundingClientRect().height>0&&getComputedStyle(element).display!=='none';
+const chatGeometry=()=>['.messages','.composer-area .composer-wrap'].map(selector=>{
+ const {x,width}=document.querySelector('.workbench > .conversation '+selector).getBoundingClientRect();
+ return {x,width};
+});
+const checkChatGeometry=(before,label)=>{
+ const after=chatGeometry();
+ check(before.every(({x,width},index)=>Math.abs(x-after[index].x)<1&&Math.abs(width-after[index].width)<1),label);
+};
 const state=()=>useHub.getState();
 (async()=>{try{
  let connected=true;
@@ -140,10 +163,10 @@ const state=()=>useHub.getState();
  check(!document.querySelector('.message-changes')&&!document.querySelector('.composer-changes-summary'),'执行过程中提前展示变更清单');
  state().update({sessions:state().sessions.map(s=>({...s,status:'idle',messages:s.messages.map(m=>({...m,status:'completed'}))}))});
  state().update({sessions:state().sessions.map(s=>({...s,messages:s.messages.map(m=>({...m,blocks:[],fileChanges:undefined}))}))});await until(()=>!!document.querySelector('.execution-empty-action'),'清空测试变更');
- const contentWidth=document.querySelector('.conversation').getBoundingClientRect().width;
+ const initialChat=chatGeometry();
  document.querySelector('[aria-label="执行概览浮窗"]').click();await wait(120);
  check(!shown(document.querySelector('.execution-float')),'顶部开关未隐藏执行概览');
- check(contentWidth===document.querySelector('.conversation').getBoundingClientRect().width,'浮层改变会话宽度');
+ checkChatGeometry(initialChat,'浮窗收起时改变了消息或输入框的位置与宽度');
  document.querySelector('[aria-label="执行概览浮窗"]').click();
  document.querySelector('.execution-empty-action').click();await until(()=>document.querySelector('.tiptap')?.textContent.includes('创建一个文档'),'创建文档填入会话');
  window.dispatchEvent(new CustomEvent('lumo:compose',{detail:''}));
@@ -167,13 +190,20 @@ const state=()=>useHub.getState();
 
  state().update({sessions:state().sessions.map(s=>({...s,messages:[{id:'user-file',role:'user',name:'你',time:Date.now(),blocks:[{id:'u',type:'text',text:'查看来源'}],attachments:[attachment]},{id:'change',role:'assistant',name:'Agent',time:Date.now(),status:'completed',blocks:[],fileChanges:[{path:'notes.md',status:'M',additions:3,deletions:1}]}]}))});
  await until(()=>document.querySelector('.execution-float')?.textContent.includes('source.png'),'来源列表');
- document.querySelector('.execution-float [title="source.png"]').click();await until(()=>shown(document.querySelector('.source-viewer img')),'真实来源图片预览');
- check(document.querySelector('.source-viewer img').src.startsWith('blob:'),'来源没有读取原图');
+ document.querySelector('.execution-float [title="source.png"]').click();
+ await until(()=>{
+   const image=document.querySelector('.source-viewer .artifact-image-stage img[src^="http://127.0.0.1:"]');
+   return shown(image)&&image.naturalWidth===4&&getComputedStyle(image).visibility==='visible';
+ },'原生预览服务读取来源原图');
  state().update({tool:null});await wait(150);
  document.querySelector('.composer-changes-summary').click();await until(()=>document.querySelector('.monaco-diff-editor .line-delete'),'文件变更定位');
  state().update({tool:null});
  let htmlProof;const htmlListener=e=>{if(e.source===document.querySelector('iframe.artifact-html')?.contentWindow&&e.data?.htmlPreviewProof)htmlProof=e.data.htmlPreviewProof;};window.addEventListener('message',htmlListener);
- openArtifact('preview.html');await until(()=>!!htmlProof,'真实 HTML 样式与模块加载');
+ openArtifact('preview.html');
+ const htmlPreviewButton=()=>[...document.querySelectorAll('.tool-pane:not([hidden]) .workspace-file-header button')].find(button=>button.textContent.trim()==='预览');
+ await until(htmlPreviewButton,'HTML 文件预览入口');
+ if(!document.querySelector('iframe.artifact-html'))htmlPreviewButton().click();
+ await until(()=>!!htmlProof,'真实 HTML 样式与模块加载');
  check(htmlProof.color==='rgb(12, 34, 56)'&&htmlProof.padding==='27px'&&htmlProof.module==='MODULE_OK','本地 HTML CSS/模块未生效：'+JSON.stringify(htmlProof));
  check(htmlProof.background.includes('/assets/pixel.svg'),'CSS 图片路径丢失');
  const previewUrl=document.querySelector('iframe.artifact-html').src;check(previewUrl.startsWith('http://127.0.0.1:'),'预览没有使用隔离资源服务');
@@ -209,9 +239,10 @@ const state=()=>useHub.getState();
  state().update({tool:null,activityFloatEnabled:true});
  await until(()=>shown(document.querySelector('.execution-float [aria-label="创建文件或站点"]')),'恢复执行概览创建入口');
  document.querySelector('.execution-float [aria-label="创建文件或站点"]').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse',ctrlKey:false}));await until(()=>shown(document.querySelector('[role="menu"]')),'展开创建菜单');
+ state().update({sidebarCollapsed:false});
  await getCurrentWindow().setSize(new LogicalSize(1080,760));await until(()=>!shown(document.querySelector('.execution-float')),'小窗口自动隐藏');
  check(!shown(document.querySelector('[role="menu"]')),'概览隐藏后创建菜单仍残留');
- check(shown(document.querySelector('.tool-mirror-card')),'小窗口丢失工具预览');
+ await until(()=>shown(document.querySelector('.tool-mirror-card')),'小窗口保留工具预览');
  await getCurrentWindow().setSize(new LogicalSize(780,580));await wait(250);check(shown(document.querySelector('.tool-mirror-card')),'小窗口错误隐藏工具镜像');
  for(const card of document.querySelectorAll('.tool-mirror-card'))check(card.getBoundingClientRect().bottom<=window.innerHeight-18,'工具镜像越过窗口底部');
  check(document.querySelector('[aria-label="执行概览浮窗"]').getAttribute('aria-pressed')==='false','小窗口按钮错误显示展开态');
@@ -222,29 +253,39 @@ const state=()=>useHub.getState();
  await getCurrentWindow().setSize(new LogicalSize(920,620));await wait(250);
  check(shown(document.querySelector('.execution-float')),'小窗口范围内调整尺寸丢失手动展开状态');
  document.querySelector('[aria-label="执行概览浮窗"]').click();await until(()=>!shown(document.querySelector('.execution-float')),'调整小窗口尺寸后可手动收起');
- const resizedContentWidth=document.querySelector('.conversation').getBoundingClientRect().width;
+ const compactChat=chatGeometry();
  document.querySelector('[aria-label="执行概览浮窗"]').click();await until(()=>shown(document.querySelector('.execution-float')),'调整小窗口尺寸后可重新展开');
- check(document.querySelector('.conversation').getBoundingClientRect().width===resizedContentWidth,'小窗口手动展开挤占会话宽度');
+ checkChatGeometry(compactChat,'小窗口展开浮窗时改变了消息或输入框的位置与宽度');
  state().update({page:'settings'});await wait(150);state().update({page:'workbench'});await wait(150);
  check(!shown(document.querySelector('.execution-float')),'小窗口重新进入页面未默认收起');
  document.querySelector('[aria-label="执行概览浮窗"]').click();await until(()=>shown(document.querySelector('.execution-float')),'小窗口重新进入后可展开');
  document.querySelector('[aria-label="执行概览浮窗"]').click();await until(()=>!shown(document.querySelector('.execution-float')),'小窗口再次点击顶部按钮收起执行概览');
  state().update({activityFloatEnabled:true});
- await getCurrentWindow().setSize(new LogicalSize(1440,940));await until(()=>!shown(document.querySelector('.execution-float')),'正文旁空间不足时隐藏');
- document.querySelector('[aria-label="执行概览浮窗"]').click();await until(()=>shown(document.querySelector('.execution-float')),'宽窗口可用余量不足时仍可手动打开');
+ await getCurrentWindow().setSize(new LogicalSize(1440,940));await until(()=>shown(document.querySelector('.execution-float')),'宽窗口自动展开概览');
+ const wideChat=chatGeometry();
  document.querySelector('[aria-label="执行概览浮窗"]').click();await until(()=>!shown(document.querySelector('.execution-float')),'宽窗口手动收起');
+ checkChatGeometry(wideChat,'宽窗口收起浮窗时改变了消息或输入框的位置与宽度');
+ document.querySelector('[aria-label="执行概览浮窗"]').click();await until(()=>shown(document.querySelector('.execution-float')),'宽窗口可手动打开概览');
+ checkChatGeometry(wideChat,'宽窗口展开浮窗时改变了消息或输入框的位置与宽度');
  await getCurrentWindow().setSize(new LogicalSize(1600,940));await until(()=>shown(document.querySelector('.execution-float')),'恢复大窗口概览');
- check(document.querySelector('.messages').getBoundingClientRect().right+16<document.querySelector('.execution-float').getBoundingClientRect().left,'概览遮挡正文');
+ const overview=document.querySelector('.execution-float').getBoundingClientRect();
+ const workbench=document.querySelector('.workbench').getBoundingClientRect();
+ check(Math.abs(workbench.right-overview.right-16)<1&&Math.abs(overview.top-workbench.top-18)<1,'概览未固定在会话区右上角');
  state().update({page:'settings'});await wait(150);check(!shown(document.querySelector('.execution-float')),'执行浮层跨页面残留');check(!shown(document.querySelector('.tool-mirror-card')),'工具镜像跨页面残留');
  state().update({page:'workbench'});await wait(150);
- const plugin={id:'qa.design',path:'',enabled:true,manifest:{id:'qa.design',name:'设计预览验收',version:'1.0.0',apiVersion:1,permissions:[],panel:'panel.html',contributes:{tool:{id:'preview',label:'设计预览验收'}}},panelHtml:'<div style="padding:20px">设计内容镜像</div>',script:''};
- state().update({plugins:[plugin]});
+ const plugin=await call('install_plugin',{directory:${JSON.stringify(pluginFixture)}});
+ state().update({plugins:[{...plugin,enabled:true}]});
  const pluginTab=useToolDock.getState().open('plugin',{pluginId:plugin.id,title:'设计预览验收',sessionId:'qa'});restoreToolTab(pluginTab);
- await until(()=>shown(document.querySelector('.plugin-frame')),'插件工具');
- const frame=document.querySelector('.plugin-frame');
- state().update({tool:null});await until(()=>shown(document.querySelector('.tool-mirror-card .plugin-frame')),'插件镜像');
- check(frame===document.querySelector('.tool-mirror-card .plugin-frame'),'插件镜像创建了第二个 iframe');
- restoreToolTab(pluginTab);await wait(120);check(frame===document.querySelector('.plugin-frame'),'恢复插件丢失原实例');
+ const pluginPane=()=>document.getElementById('pane-'+pluginTab.id);
+ const pluginHost=()=>pluginPane()?.querySelector('[data-plugin-instance]');
+ await until(()=>shown(pluginHost())&&!pluginPane().querySelector('.plugin-runtime-loading'),'原生插件工具');
+ const instance=pluginHost().dataset.pluginInstance;
+ state().update({tool:null});
+ await until(()=>pluginPane()?.matches('.tool-mirror-card')&&pluginPane().querySelector('.plugin-native-backdrop img')?.naturalWidth>0,'原生插件镜像');
+ check(instance===pluginHost().dataset.pluginInstance,'插件镜像更换了原生实例');
+ restoreToolTab(pluginTab);
+ await until(()=>!pluginPane()?.matches('.tool-mirror-card')&&!pluginPane()?.querySelector('.plugin-native-backdrop img'),'恢复原生插件工具');
+ check(instance===pluginHost().dataset.pluginInstance,'恢复插件丢失原实例');
  state().update({tool:null});
  await post('/progress',{passed:'浮层、来源、真实 PTY、MCP、文件变更、窗口大小和跨页隐藏检查通过'});
  await call('terminal_close',{id:process.id});await until(()=>![...document.querySelectorAll('.tool-mirror-card .xterm')].some(shown),'终端结束后镜像消失');
@@ -258,9 +299,9 @@ const state=()=>useHub.getState();
    const reply=messages.at(-1),text=reply.blocks.filter(b=>b.type==='text').map(b=>b.text).join('');
    check(reply.status==='completed','切换 Agent 后执行失败');
    await wait(120);
-   for(const label of ['选择 Agent','选择模型']){
-     const picker=document.querySelector('[aria-label="'+label+'"]'),style=picker&&getComputedStyle(picker);
-     check(shown(picker)&&style.visibility==='visible'&&Number(style.opacity)===1,'执行结束未悬停时选择器不可见：'+label);
+   for(const selector of ['[aria-label="选择 Agent"]','.model-picker [aria-haspopup="dialog"]']){
+     const picker=document.querySelector('.workbench .composer '+selector),style=picker&&getComputedStyle(picker);
+     check(shown(picker)&&style.visibility==='visible'&&Number(style.opacity)===1,'执行结束未悬停时选择器不可见：'+selector);
    }
    check(!JSON.stringify(reply).includes('OLD_REPLAY')&&!JSON.stringify(reply).includes('WRONG_SESSION'),'历史回放重复追加到新消息');
    if(agentId==='qa-acp')check(text==='CURRENT_REPLYCURRENT_REPLY','合法重复文本被删除或历史回复混入：'+text);

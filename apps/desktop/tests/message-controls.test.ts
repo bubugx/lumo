@@ -1,4 +1,9 @@
 import { expect, test } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ExecutionTrace } from "../src/components/ExecutionTrace";
+import { agentFailureGuidance, agentFailureText } from "../src/lib/agent-health";
+import type { Message, ToolBlock } from "../src/lib/types";
 import {
   messageFailureText,
   visibleAssistantText,
@@ -88,6 +93,80 @@ test("uses the canonical execution diagnostic while preserving legacy explicit e
   expect(
     messageFailureText({ status: "error", blocks: [{ type: "text", text: "阶段成果。" }] }),
   ).toBeUndefined();
+});
+
+test("retains INVALID_ARGUMENT and only safe field paths from a structured provider error", () => {
+  const message = "Request contains an invalid argument.";
+  const error = {
+    error: {
+      code: 400,
+      status: "INVALID_ARGUMENT",
+      message,
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.BadRequest",
+          fieldViolations: [
+            { field: "contents[1].parts[0].inline_data", description: "Do not echo request data" },
+            { field: "tools[0].function_declarations" },
+            { field: "tools[0].function_declarations" },
+            { field: "invalid path with private payload" },
+          ],
+        },
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          fieldViolations: [{ field: "ignored" }],
+        },
+      ],
+    },
+  };
+  const diagnostic = agentFailureText(JSON.stringify(error));
+  expect(diagnostic).toBe(
+    `INVALID_ARGUMENT · ${message}（涉及字段 contents[1].parts[0].inline_data、tools[0].function_declarations）`,
+  );
+  expect(agentFailureGuidance(diagnostic)).toContain("检查模型配置、附件或工具参数");
+  expect(agentFailureText({ status: "INVALID_ARGUMENT", message: "Invalid model setting" })).toBe(
+    "INVALID_ARGUMENT · Invalid model setting",
+  );
+  expect(agentFailureGuidance(message)).toContain("模型服务拒绝了本次请求");
+  expect(
+    agentFailureGuidance(agentFailureText({ code: 400, message: "Bad Request" })),
+  ).toBeUndefined();
+});
+
+test("reads a provider rejection from a stored ACP error and guides review after tool activity", () => {
+  const rejection = "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const sendError = JSON.stringify({
+    code: -32603,
+    message: "Internal error",
+    data: { details: rejection },
+  });
+  const diagnostic = agentFailureText(messageFailureText({ status: "error", sendError }));
+  expect(diagnostic).toBe(rejection);
+  expect(agentFailureGuidance(diagnostic, true)).toContain("先核对执行记录和文件变更");
+  expect(agentFailureText({ code: -32603, message: "Internal error", data: "other detail" })).toBe(
+    "Internal error",
+  );
+});
+
+test("labels terminal run failure separately from failed tools in a completed run", () => {
+  const tool: ToolBlock = { id: "tool", type: "tool", text: "{}", status: "completed" };
+  const message: Message = {
+    id: "reply",
+    role: "assistant",
+    name: "Agent",
+    time: 1_000,
+    finishedAt: 2_000,
+    blocks: [tool],
+    status: "error",
+  };
+  const summary = (entry: Message, block: ToolBlock) =>
+    renderToStaticMarkup(
+      createElement(ExecutionTrace, { message: entry, blocks: [block], sessionId: "s" }),
+    );
+  expect(summary(message, tool)).toContain("执行失败 · 1 项操作 · 1 秒");
+  const completed = { ...message, status: "completed" as const };
+  expect(summary(completed, tool)).toContain("已完成 · 1 项操作 · 1 秒");
+  expect(summary(completed, { ...tool, status: "failed" })).toContain("执行记录 · 1 项操作 · 1 秒");
 });
 
 test("marks a stopped stream as waiting for its durable terminal record", () => {

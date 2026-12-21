@@ -1,0 +1,66 @@
+import { useEffect } from "react";
+import { taskInboxStage, type TaskInboxItem } from "@lumo/protocol/task-inbox";
+import { computerObjectId } from "./computer-identity";
+import { refreshComputerTasks, useComputerTasks } from "./computer-tasks";
+import { useComputerConnection, useComputerWorkspace } from "./computer-workspace";
+import { useTaskInbox } from "./task-inbox-state";
+
+function findReview(items: readonly TaskInboxItem[], sessionId: string) {
+  let accepted: TaskInboxItem | undefined;
+  for (const item of items) {
+    if (
+      item.sessionId !== sessionId ||
+      item.state !== "started" ||
+      !item.runId ||
+      item.executionLinked === false ||
+      item.recordedStage ||
+      item.controlPending ||
+      item.management?.archivedAt
+    )
+      continue;
+
+    const stage = taskInboxStage(item);
+    if (stage === "review") return item;
+    if (
+      stage === "done" &&
+      item.reviews?.some((review) => review.verdict === "accept" && review.runId === item.runId)
+    )
+      accepted ??= item;
+  }
+  return accepted;
+}
+
+export function useConversationTaskReview(
+  sessionId?: string,
+  deviceId?: string,
+  enabled = true,
+): TaskInboxItem | undefined {
+  const local = useTaskInbox((state) =>
+    enabled && sessionId && !deviceId ? findReview(state.page.items, sessionId) : undefined,
+  );
+  const remoteDevice = enabled && sessionId && deviceId ? deviceId : "";
+  const authorized = useComputerWorkspace((state) =>
+    state.computers.some(
+      (computer) => computer.id === remoteDevice && computer.authorized !== false,
+    ),
+  );
+  const connection = useComputerConnection(authorized ? remoteDevice : "");
+  const available =
+    connection?.authorization !== "revoked" &&
+    connection?.snapshot.capabilities?.includes("desktop_workspace_v1");
+  const online = available && connection?.status === "connected";
+  const version = connection?.snapshot.taskCenterVersion;
+  const remoteSession =
+    remoteDevice && sessionId && available ? computerObjectId(remoteDevice, sessionId) : "";
+  const remote = useComputerTasks((state) => {
+    const page = state.pages[remoteDevice]?.page;
+    return remoteSession && page ? findReview(page.items, remoteSession) : undefined;
+  });
+
+  // Direct conversations also need task updates when the task board is closed.
+  useEffect(() => {
+    if (online) void refreshComputerTasks(remoteDevice).catch(() => {});
+  }, [online, remoteDevice, version]);
+
+  return local ?? remote;
+}

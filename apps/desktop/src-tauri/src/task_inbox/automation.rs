@@ -76,6 +76,8 @@ pub struct Column {
 pub struct Settings {
     pub revision: u64,
     pub enabled: bool,
+    #[serde(default)]
+    pub default_permission_mode: Option<crate::types::PermissionMode>,
     pub concurrency: u32,
     // Read legacy settings without retaining or enforcing their waiting quota.
     #[serde(default, rename = "maxWaiting", skip_serializing)]
@@ -92,6 +94,7 @@ impl Default for Settings {
         Self {
             revision: 0,
             enabled: false,
+            default_permission_mode: Some(crate::types::PermissionMode::Ask),
             concurrency: 2,
             _legacy_max_waiting: None,
             rules: String::new(),
@@ -126,9 +129,12 @@ fn settings_on(db: &rusqlite::Connection) -> Result<Settings, String> {
         )
         .optional()
         .map_err(error)?;
-    raw.map(|s| serde_json::from_str(&s).map_err(error))
-        .transpose()
-        .map(|s| s.unwrap_or_default())
+    let mut settings: Settings = raw
+        .map(|s| serde_json::from_str(&s).map_err(error))
+        .transpose()?
+        .unwrap_or_default();
+    settings.default_permission_mode.get_or_insert(crate::types::PermissionMode::Ask);
+    Ok(settings)
 }
 pub(super) fn validate_dependencies(
     db: &rusqlite::Connection,
@@ -262,6 +268,7 @@ pub(super) fn save_settings(store: &HostStore, mut settings: Settings) -> Result
     }
     // A removed queue must be empty; migration is an explicit per-task action.
     let previous = settings_on(&tx)?;
+    settings.default_permission_mode = settings.default_permission_mode.or(previous.default_permission_mode);
     for column in previous
         .columns
         .iter()

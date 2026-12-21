@@ -34,6 +34,7 @@ import { computerReference } from "../lib/computer-identity";
 import { manageComputerSession, newComputerSession } from "../lib/computer-workspace";
 import { ComputerSessionContext } from "./ComputerSessionContext";
 import { errorText } from "../lib/bridge";
+import { canMentionSession, SESSION_DROP_EVENT } from "../lib/session-mentions";
 import {
   manualOrder,
   orderProjectSessions,
@@ -66,7 +67,9 @@ type SortGesture = {
   pointer: number;
   x: number;
   y: number;
+  offsetX: number;
   offsetY: number;
+  sessionId?: string;
   started: boolean;
 };
 
@@ -154,6 +157,14 @@ function dropTarget(list: HTMLElement, gesture: SortGesture): SortTarget | null 
   return distance <= 24 ? closest : null;
 }
 
+function sessionDropTarget(gesture: SortGesture) {
+  if (!gesture.sessionId) return;
+  const composer = document
+    .elementFromPoint(gesture.x, gesture.y)
+    ?.closest<HTMLElement>("[data-session-drop-target]");
+  if (composer?.dataset.sessionDropTarget !== gesture.sessionId) return composer;
+}
+
 export const SessionList = memo(function SessionList({
   sessions,
   workspaces,
@@ -176,10 +187,17 @@ export const SessionList = memo(function SessionList({
   const gesture = useRef<SortGesture | null>(null);
   const dragFrame = useRef(0);
   const ghost = useRef<HTMLDivElement>(null);
+  const composerHover = useRef<HTMLElement>(null);
   const suppressClick = useRef(false);
   const [source, setSource] = useState<HTMLElement | null>(null);
   const [target, setTarget] = useState<SortTarget | null>(null);
-  useEffect(() => () => cancelAnimationFrame(dragFrame.current), []);
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(dragFrame.current);
+      composerHover.current?.removeAttribute("data-session-drag-over");
+    },
+    [],
+  );
   const saveOrder = (scope: string, order: string[]) => {
     const next = { ...orders, [scope]: order };
     setOrders(next);
@@ -333,16 +351,27 @@ export const SessionList = memo(function SessionList({
     const current = gesture.current;
     if (!list || !current?.started) return;
     const { left, right, top, bottom } = list.getBoundingClientRect();
+    const composer = sessionDropTarget(current);
+    if (composerHover.current !== composer) {
+      composerHover.current?.removeAttribute("data-session-drag-over");
+      composer?.setAttribute("data-session-drag-over", "");
+      composerHover.current = composer || null;
+    }
     const preview = ghost.current;
     if (preview) {
+      const x =
+        current.sessionId && (current.x < left || current.x > right)
+          ? current.x - current.offsetX - current.source.getBoundingClientRect().left
+          : 0;
       const y = Math.max(
         4,
         Math.min(current.y - current.offsetY, window.innerHeight - preview.offsetHeight - 4),
       );
-      preview.style.transform = `translate3d(0, ${y}px, 0)`;
+      preview.style.transform = `translate3d(${x}px, ${y}px, 0)`;
       preview.toggleAttribute(
         "data-outside",
-        current.x < left || current.x > right || current.y < top || current.y > bottom,
+        !composer &&
+          (current.x < left || current.x > right || current.y < top || current.y > bottom),
       );
     }
     paintTarget(list, current);
@@ -359,6 +388,8 @@ export const SessionList = memo(function SessionList({
     gesture.current = null;
     cancelAnimationFrame(dragFrame.current);
     dragFrame.current = 0;
+    composerHover.current?.removeAttribute("data-session-drag-over");
+    composerHover.current = null;
     if (!current.started) return;
     setSource(null);
     setTarget(null);
@@ -367,6 +398,10 @@ export const SessionList = memo(function SessionList({
       current.y = event.clientY;
       const destination = dropTarget(event.currentTarget, current);
       if (destination) move(destination.scope, current.id, destination.id, destination.after);
+      else
+        sessionDropTarget(current)?.dispatchEvent(
+          new CustomEvent(SESSION_DROP_EVENT, { detail: current.sessionId }),
+        );
     }
   };
   return (
@@ -388,6 +423,10 @@ export const SessionList = memo(function SessionList({
           if (button && !button.matches(".project-heading,.chat-open")) return;
           const row = hit.closest<HTMLElement>(".sidebar-sort-row");
           if (!row) return;
+          const bounds = row.getBoundingClientRect();
+          const session = button?.matches(".chat-open")
+            ? useHub.getState().sessions.find((session) => session.id === row.dataset.sortId)
+            : undefined;
           gesture.current = {
             source: row,
             scope: row.dataset.sortScope!,
@@ -395,7 +434,9 @@ export const SessionList = memo(function SessionList({
             pointer: event.pointerId,
             x: event.clientX,
             y: event.clientY,
-            offsetY: event.clientY - row.getBoundingClientRect().top,
+            offsetX: event.clientX - bounds.left,
+            offsetY: event.clientY - bounds.top,
+            sessionId: session && canMentionSession(session) ? session.id : undefined,
             started: false,
           };
         }}

@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 
 const output = resolve(process.env.LUMO_COMPUTER_OUTPUT || "work/qa/computer-workspace");
-const captures = resolve(process.env.LUMO_COMPUTER_CAPTURES || ".impeccable/review/multi-computer");
+const captures = resolve(process.env.LUMO_COMPUTER_CAPTURES || output);
 await mkdir(output, { recursive: true });
 await mkdir(captures, { recursive: true });
 const temp = await mkdtemp(join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo-computer-ui-"));
@@ -178,6 +178,124 @@ acceptance: try {
         .computers.map((computer) => [computer.computerId.slice(-1), computer.id]),
     ),
   );
+  if (process.argv.includes("--conversation-parity")) {
+    await page.evaluate(() => window.__computerQA.seedParity());
+    await hostPages.B.evaluate(() => window.__computerQA.seedParity());
+    await hostPages.B.evaluate(() => window.__computerQA.push());
+    const local = page.locator('.workbench .conversation[data-session-id="parity-session"]');
+    const latest = "会话历史第 96 条";
+    const scrollToBottom = async (conversation) => {
+      await conversation.getByText(latest, { exact: true }).waitFor();
+      assert.equal(await conversation.locator(".message-history").count(), 1);
+      await conversation.locator(".conversation-scroll").hover();
+      await page.mouse.wheel(0, -570);
+      const bottom = conversation.getByRole("button", { name: "滚动到最新消息", exact: true });
+      await bottom.waitFor();
+      await bottom.click();
+      await bottom.waitFor({ state: "hidden" });
+      await conversation.getByText(latest, { exact: true }).waitFor();
+    };
+    await scrollToBottom(local);
+    assert((await local.locator("article.message").count()) < 96);
+    const chooseSkill = async (conversation) => {
+      await conversation.getByRole("button", { name: "添加内容", exact: true }).click();
+      await page.getByRole("menuitem", { name: "添加 Skill", exact: true }).click();
+      const choice = page.getByRole("menuitemcheckbox", { name: "项目核对 Skill" });
+      await choice.waitFor();
+      assert.equal(await page.getByText("另一个项目的 Skill", { exact: true }).count(), 0);
+      await choice.click();
+      await page.keyboard.press("Escape");
+      await conversation.locator(".composer-contexts").getByText("项目核对 Skill").waitFor();
+    };
+    await chooseSkill(local);
+    await shot("local-shared-conversation");
+    await page.evaluate((id) => window.__computerQA.open(id, "parity-session"), ids.B);
+    const remote = page.locator(".workbench .computer-remote-conversation");
+    await scrollToBottom(remote);
+    const history = remote.getByRole("button", { name: "加载更早的消息", exact: true });
+    for (let pageIndex = 0; pageIndex < 3; pageIndex++) {
+      const timeline = remote.locator(".conversation-scroll");
+      await timeline.hover();
+      await page.mouse.wheel(0, -12000);
+      await history.click();
+      await hostPages.B.waitForFunction(
+        (count) =>
+          window.__computerQA.calls.filter((call) => call.method === "message_history").length ===
+          count,
+        pageIndex + 1,
+      );
+      await history
+        .or(remote.getByText("会话历史第 1 条", { exact: true }))
+        .first()
+        .waitFor();
+    }
+    await history.waitFor({ state: "hidden" });
+    assert.equal(
+      (await remote.locator('[data-message-id="parity-message-96"]').count()) <= 1,
+      true,
+    );
+    const backToLatest = remote.getByRole("button", { name: "滚动到最新消息", exact: true });
+    await backToLatest.click();
+    await remote.getByText(latest, { exact: true }).waitFor();
+    assert((await remote.locator("article.message").count()) < 96);
+    checks.push(
+      "local and remote use the virtual history and scroll-to-latest after relay pagination",
+    );
+    const changes = remote.getByRole("region", { name: "本次文件变更" });
+    await changes.getByText("已修改 65 个文件", { exact: true }).waitFor();
+    await changes.getByRole("button", { name: "展开其余 55 个文件", exact: true }).click();
+    await changes.getByRole("button", { name: "source-60.txt", exact: true }).waitFor();
+    await changes.getByRole("button", { name: "加载更多变更", exact: true }).click();
+    await changes.getByRole("button", { name: "source-65.txt", exact: true }).waitFor();
+    await changes.getByRole("button", { name: "收起变更", exact: true }).click();
+    assert.equal(await changes.getByRole("button", { name: "source-65.txt" }).count(), 0);
+    checks.push(
+      "the shared change summary expands both source-authorized pages and collapses again",
+    );
+    await chooseSkill(remote);
+    await hostPages.B.waitForFunction(() =>
+      window.__computerQA.hub
+        .getState()
+        .sessions.find((session) => session.id === "parity-session")
+        ?.contextIds?.includes("project-skill"),
+    );
+    await assert.rejects(
+      page.evaluate(
+        (id) =>
+          window.__computerQA.devices.requestToDevice(id, "set_session_context", {
+            sessionId: "parity-session",
+            contextIds: ["outside-skill"],
+          }),
+        ids.B,
+      ),
+      /会话资源已变化/,
+    );
+    await shot("remote-shared-conversation");
+    await remote.getByRole("textbox", { name: "发给 工作电脑 B 的消息" }).fill("远程资源跟进");
+    await remote.getByRole("button", { name: "发送任务", exact: true }).click();
+    await remote.getByText("已在 B 收到：远程资源跟进", { exact: true }).waitFor();
+    assert.deepEqual(
+      await hostPages.B.evaluate(
+        () =>
+          window.__computerQA.calls.findLast((call) => call.command === "send_fixture").contextIds,
+      ),
+      ["project-skill"],
+    );
+    await remote.getByTitle("移除引用 项目核对 Skill").click();
+    await remote.locator(".composer-contexts").waitFor({ state: "hidden" });
+    assert.deepEqual(
+      await hostPages.B.evaluate(
+        () =>
+          window.__computerQA.hub
+            .getState()
+            .sessions.find((session) => session.id === "parity-session").contextIds,
+      ),
+      [],
+    );
+    checks.push("shared resource picker sends source-owned context and rejects out-of-project IDs");
+    await report();
+    break acceptance;
+  }
   if (process.argv.includes("--model-reasoning")) {
     const account = "00000000-0000-4000-8000-000000000001";
     await hostPages.B.evaluate((account) => {
@@ -667,22 +785,15 @@ acceptance: try {
   );
   await page.evaluate((id) => window.__computerQA.open(id, "long-session"), ids.B);
   await page.getByRole("button", { name: "读取完整内容", exact: true }).click();
-  await page.getByRole("button", { name: "重新读取", exact: true }).waitFor();
-  for (
-    let i = 0;
-    i < 4 && !(await page.getByText("记录末尾已取回", { exact: false }).count());
-    i++
-  ) {
-    const previous = await page.locator(".computer-remote-conversation .messages").textContent();
-    await page.getByRole("button", { name: "加载后续内容", exact: true }).click();
-    await page.waitForFunction(
-      (length) =>
-        (document.querySelector(".computer-remote-conversation .messages")?.textContent?.length ||
-          0) > length,
-      previous.length,
-    );
-  }
   await page.getByText("记录末尾已取回", { exact: false }).waitFor();
+  assert.deepEqual(
+    await hostPages.B.evaluate(() =>
+      window.__computerQA.calls
+        .filter((call) => call.method === "get_message" && call.args.sessionId === "long-session")
+        .map((call) => call.args.offset),
+    ),
+    [0, 32000, 64000],
+  );
   checks.push(
     "long source transcript expands in revision-checked pages beyond the live snapshot excerpt",
   );
@@ -699,17 +810,24 @@ acceptance: try {
   await page.waitForFunction(() => !document.querySelector(".approval-card"));
   checks.push("source question answered through shared ApprovalCard and original source approval");
   await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.B);
-  await page.getByRole("button", { name: "result.md", exact: true }).first().click();
-  await page.getByRole("button", { name: "加载后续内容" }).waitFor();
-  const before = await page.locator(".task-inbox-artifact-modal").textContent();
-  await page.getByRole("button", { name: "加载后续内容" }).click();
-  await page.waitForFunction(
-    (length) =>
-      (document.querySelector(".task-inbox-artifact-modal")?.textContent?.length || 0) > length,
-    before.length,
+  await page
+    .locator(".computer-remote-conversation .message-artifact-card")
+    .filter({ hasText: "result.md" })
+    .first()
+    .click();
+  const toolDock = page.locator(".app-tools:not([hidden], .is-floating)");
+  await toolDock.locator(".artifact-markdown").getByRole("heading", { name: "验收说明" }).waitFor();
+  assert(
+    await hostPages.B.evaluate(() =>
+      window.__computerQA.calls.some(
+        (call) =>
+          call.method === "desktop_workspace" &&
+          call.args.command === "read_preview_page" &&
+          call.args.args.offset > 0,
+      ),
+    ),
   );
-  await page.getByRole("button", { name: "关闭", exact: true }).click();
-  checks.push("source-authorized artifact preview loads additional pages");
+  checks.push("source-authorized artifact preview reads multiple pages in the shared file pane");
   await page.evaluate((id) => window.__computerQA.setScope("sessions", id), ids.C);
   await page.getByRole("textbox", { name: "发给 工作电脑 C 的消息", exact: true }).waitFor();
   assert.equal(
@@ -724,6 +842,53 @@ acceptance: try {
   checks.push(
     "changing session computer clears the previous local/remote conversation and routes the blank composer to the selected computer",
   );
+  if (process.argv.includes("--conversation-only")) {
+    await toolDock.getByRole("button", { name: "收起工具面板", exact: true }).click();
+    await toolDock.waitFor({ state: "hidden" });
+    await page.evaluate((id) => {
+      window.__computerQA.setScope("sessions", "local");
+      window.__computerQA.open(id, "same-session");
+    }, ids.B);
+    const remote = page.locator(".workbench .computer-remote-conversation");
+    const notice = remote.locator(".composer-wrap .computer-scope-notice");
+    const showComputer = notice.getByRole("button", { name: "显示所在电脑", exact: true });
+    await remote.getByText("已在 B 收到：在 B 继续核对", { exact: true }).waitFor();
+    await notice.waitFor();
+    assert.equal(await remote.locator(":scope > .context-bar").count(), 0);
+    await remote.locator(".composer-area").screenshot({
+      path: join(captures, "composer-scope-notice-light.png"),
+    });
+    await page.setViewportSize({ width: 680, height: 780 });
+    await page.evaluate(() => window.__computerQA.setTheme("dark"));
+    const noticeBounds = await notice.boundingBox();
+    const composerBounds = await remote.locator(".composer").boundingBox();
+    assert(noticeBounds.width < composerBounds.width);
+    assert(noticeBounds.y + noticeBounds.height <= composerBounds.y);
+    assert(composerBounds.x >= 0 && composerBounds.x + composerBounds.width <= 680);
+    await remote.locator(".composer-area").screenshot({
+      path: join(captures, "composer-scope-notice-dark-narrow.png"),
+    });
+    const draft = remote.getByRole("textbox", { name: "发给 工作电脑 B 的消息" });
+    await draft.fill("筛选切换后保留的草稿");
+    await showComputer.focus();
+    assert(await showComputer.evaluate((button) => button === document.activeElement));
+    await page.keyboard.press("Enter");
+    await notice.waitFor({ state: "detached" });
+    assert.equal(await remote.getAttribute("data-session-id"), "same-session");
+    assert.equal(await draft.textContent(), "筛选切换后保留的草稿");
+    await page.waitForFunction(() =>
+      document.activeElement?.matches(".computer-remote-conversation .tiptap"),
+    );
+    assert.equal(
+      await page.evaluate(() => window.__computerQA.computers.getState().scopes.sessions),
+      ids.B,
+    );
+    checks.push(
+      "compact filter hint stays above the composer and leaves the original draft focused after selecting its computer",
+    );
+    await report();
+    break acceptance;
+  }
   await page.evaluate((id) => {
     window.__computerQA.setScope("tasks", id);
     window.__computerQA.hub.getState().update({ page: "inbox" });
@@ -731,14 +896,11 @@ acceptance: try {
   await page.getByText("B 的待跟进任务", { exact: true }).first().waitFor();
   await page.getByText("会话执行 · 整理检查范围", { exact: true }).first().waitFor();
   await shot("remote-task-board-light");
-  const footerButton = page
-    .locator(".inbox-sidebar-bottom")
-    .getByRole("button", { name: "接入与测试" });
+  const footerBar = page.locator(".inbox-sidebar-bottom");
+  const footerButton = footerBar.getByRole("button", { name: "接入与测试" });
   const footer = await footerButton.boundingBox();
   assert(footer.height >= 44 && footer.width > 180);
-  assert(
-    await footerButton.evaluate((button) => getComputedStyle(button).borderTopWidth === "1px"),
-  );
+  assert.equal(await footerBar.evaluate((bar) => getComputedStyle(bar).borderTopWidth), "1px");
   await page.locator(".inbox-sidebar-scroll").evaluate((scroll) => {
     const spacer = document.createElement("div");
     spacer.id = "qa-sidebar-spacer";

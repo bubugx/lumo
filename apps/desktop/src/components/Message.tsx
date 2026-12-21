@@ -32,12 +32,14 @@ import { formatTime, errorText } from "../lib/bridge";
 import type { Message } from "../lib/types";
 import { AgentMark } from "./AgentMark";
 import { Avatar } from "./Avatar";
-import { activityLabel } from "../lib/activity";
+import { activityLabel, isToolActivity } from "../lib/activity";
+import { agentFailureGuidance, agentFailureText } from "../lib/agent-health";
 import { ExecutionTrace } from "./ExecutionTrace";
 import { AgentRunStatus } from "./AgentRunStatus";
 import { visibleTeamBlocks } from "../lib/team";
 import { messageText } from "../lib/message-text";
 import { openArtifact } from "../lib/file-preview";
+import { openSearchTarget } from "../lib/search-navigation";
 import { MessageAttachment } from "./MessageAttachment";
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useConversationSource } from "../lib/conversation-source";
@@ -49,6 +51,38 @@ import { openWorkflowArtifact } from "../lib/workflow-conversation";
 const RemoteDeviceSession = lazy(() =>
   import("./DevicesSettings").then((module) => ({ default: module.RemoteDeviceSession })),
 );
+
+function SessionAssignmentLinks({
+  assignment,
+  outgoing,
+}: {
+  assignment: NonNullable<Message["sessionAssignment"]>;
+  outgoing: boolean;
+}) {
+  const ids = outgoing ? assignment.sessionIds : [assignment.sourceSessionId];
+  const sessions = useHub(
+    useShallow((state) => state.sessions.filter((session) => ids.includes(session.id))),
+  );
+  if (!sessions.length) return null;
+  return (
+    <div className="message-attachments">
+      {sessions.map((session) => (
+        <UiButton
+          key={session.id}
+          className="attachment-card"
+          onClick={() => openSearchTarget({ kind: "session", id: session.id })}
+        >
+          <ArrowUpRight size={15} />
+          <span>
+            {session.name || "未命名会话"}
+            <small>{outgoing ? "目标会话" : "来源会话"}</small>
+          </span>
+        </UiButton>
+      ))}
+    </div>
+  );
+}
+
 const MessageText = memo(function MessageText({
   text,
   assistant,
@@ -151,6 +185,11 @@ export const MessageView = memo(function MessageView({
     [message],
   );
   const [allChanges, setAllChanges] = useState(false);
+  const [remoteChanges, setRemoteChanges] = useState<{
+    key: string;
+    files: NonNullable<Message["fileChanges"]>;
+  }>();
+  const [readingChanges, setReadingChanges] = useState(false);
   const [editingText, setEditingText] = useState<string | null>(null);
   const [branching, setBranching] = useState(false);
   const [branchStart, setBranchStart] = useState("");
@@ -191,24 +230,26 @@ export const MessageView = memo(function MessageView({
   const send = source?.send || s.send;
   const mentionNames = useMemo(
     () =>
-      m.role === "user"
-        ? [
-            ...s.resources.map((resource) => resource.name),
-            ...s.roles.map((role) => role.name),
-            ...s.plugins.map((plugin) => plugin.manifest.name),
-            ...(m.mentionIds || []).flatMap((id) => {
-              const path = /^(file|directory):(.+)$/.exec(id);
-              if (!path) return [];
-              const name =
-                path[2]
-                  .replace(/[\\/]+$/, "")
-                  .split(/[\\/]/)
-                  .pop() || "";
-              return path[1] === "directory" ? [name + "/", name] : [name];
-            }),
-          ]
-        : undefined,
-    [m.role, m.mentionIds, s.resources, s.roles, s.plugins],
+      source
+        ? m.mentionNames
+        : m.role === "user"
+          ? [
+              ...s.resources.map((resource) => resource.name),
+              ...s.roles.map((role) => role.name),
+              ...s.plugins.map((plugin) => plugin.manifest.name),
+              ...(m.mentionIds || []).flatMap((id) => {
+                const path = /^(file|directory):(.+)$/.exec(id);
+                if (!path) return [];
+                const name =
+                  path[2]
+                    .replace(/[\\/]+$/, "")
+                    .split(/[\\/]/)
+                    .pop() || "";
+                return path[1] === "directory" ? [name + "/", name] : [name];
+              }),
+            ]
+          : undefined,
+    [source, m.role, m.mentionNames, m.mentionIds, s.resources, s.roles, s.plugins],
   );
   const trackedTask = useTaskInbox((state) =>
     state.page.items.find(
@@ -226,6 +267,32 @@ export const MessageView = memo(function MessageView({
     </UiButton>
   );
   const session = getSession(s);
+  const initialChanges = m.fileChanges || [];
+  const changeCount = source ? (m.fileChangeCount ?? initialChanges.length) : initialChanges.length;
+  const changesKey = source
+    ? JSON.stringify([source.session.id, m.id, changeCount, initialChanges])
+    : "";
+  const changes = remoteChanges?.key === changesKey ? remoteChanges.files : initialChanges;
+  const hasMoreChanges = changes.length < changeCount;
+  const readMoreChanges = async () => {
+    if (!source || readingChanges || !source.online) return;
+    setReadingChanges(true);
+    try {
+      const page = await source.readChanges(m.id, changes.length);
+      if (
+        page.total !== changeCount ||
+        !page.changes.length ||
+        (page.nextOffset ?? changeCount) !== changes.length + page.changes.length
+      )
+        throw Error("文件变更已更新，请刷新后重试。");
+      setRemoteChanges({ key: changesKey, files: [...changes, ...page.changes] });
+      setAllChanges(true);
+    } catch (error) {
+      s.notify(errorText(error));
+    } finally {
+      setReadingChanges(false);
+    }
+  };
   const editMessage = async () => {
     if (disabled) return;
     if (!source) {
@@ -292,11 +359,24 @@ export const MessageView = memo(function MessageView({
   // Text stays in the timeline when later tool calls arrive. Only contiguous
   // process blocks are grouped; a response is never moved into a collapsed trace.
   const references = m.role === "user" ? messageReferences(m) : [];
-  const failure = messageFailureText(m);
+  const recordedFailure = messageFailureText(m);
+  const failure = recordedFailure
+    ? agentFailureText(recordedFailure) || recordedFailure
+    : undefined;
+  const failureGuidance =
+    failure &&
+    agentFailureGuidance(
+      failure,
+      (deliverySegments(m, session) || [m]).some(
+        (segment) =>
+          (segment.fileChangeCount ?? segment.fileChanges?.length ?? 0) > 0 ||
+          segment.blocks.some(isToolActivity),
+      ),
+    );
   const stopped = stoppedPendingRecord(m);
   const timeline: { blocks: typeof m.blocks; text: boolean }[] = [];
   for (const block of m.blocks) {
-    if (failure && block.type === "text" && block.text.trim() === failure) continue;
+    if (recordedFailure && block.type === "text" && block.text.trim() === recordedFailure) continue;
     if (m.role === "user" && block.type === "text" && (block.textReference || !block.text.trim()))
       continue;
     const text = block.type === "text";
@@ -371,6 +451,9 @@ export const MessageView = memo(function MessageView({
           {m.status === "completed" && <Check size={12} className="text-sage" />}
           {m.status === "cancelled" && <span className="muted">已停止</span>}
         </div>
+        {!source && m.sessionAssignment && (
+          <SessionAssignmentLinks assignment={m.sessionAssignment} outgoing={m.role === "system"} />
+        )}
         {m.role === "user" && ownerId && m.mentionIds?.some((id) => id.startsWith("design:")) && (
           <DesignReferences sessionId={ownerId} mentions={m.mentionIds} />
         )}
@@ -504,22 +587,52 @@ export const MessageView = memo(function MessageView({
           </section>
         )}
         {showArtifacts && <MessageArtifacts message={m} sessionId={ownerId || sessionId || ""} />}
-        {changesReady && !!m.fileChanges?.length && (
+        {changesReady && !!initialChanges.length && (
           <section className="message-changes" aria-label="本次文件变更">
             <header>
-              <strong>已修改 {m.fileChanges.length} 个文件</strong>
-              <UiButton onClick={() => viewChange(m.fileChanges![0].path)}>查看变更</UiButton>
+              <strong>已修改 {changeCount} 个文件</strong>
+              <UiButton onClick={() => viewChange(initialChanges[0].path)}>查看变更</UiButton>
             </header>
-            {(allChanges ? m.fileChanges : m.fileChanges.slice(0, 10)).map((f) => (
+            {(allChanges ? changes : initialChanges.slice(0, 10)).map((f) => (
               <UiButton key={f.path} title={f.path} onClick={() => viewChange(f.path)}>
                 <span>{f.path}</span>
                 {typeof f.additions === "number" && <ins>+{f.additions}</ins>}
                 {typeof f.deletions === "number" && <del>-{f.deletions}</del>}
               </UiButton>
             ))}
-            {m.fileChanges.length > 10 && (
-              <UiButton className="changes-expand" onClick={() => setAllChanges((v) => !v)}>
-                {allChanges ? "收起变更" : `展开其余 ${m.fileChanges.length - 10} 个文件`}
+            {changeCount > 10 && (
+              <UiButton
+                className="changes-expand"
+                disabled={
+                  !!source &&
+                  !source.online &&
+                  hasMoreChanges &&
+                  changes.length === initialChanges.length &&
+                  !allChanges
+                }
+                loading={readingChanges}
+                onClick={() => {
+                  if (
+                    !allChanges &&
+                    source &&
+                    hasMoreChanges &&
+                    changes.length === initialChanges.length
+                  )
+                    void readMoreChanges();
+                  else setAllChanges((v) => !v);
+                }}
+              >
+                {allChanges ? "收起变更" : `展开其余 ${changeCount - 10} 个文件`}
+              </UiButton>
+            )}
+            {source && allChanges && hasMoreChanges && (
+              <UiButton
+                className="changes-expand"
+                disabled={!source.online}
+                loading={readingChanges}
+                onClick={() => void readMoreChanges()}
+              >
+                加载更多变更
               </UiButton>
             )}
           </section>
@@ -533,7 +646,10 @@ export const MessageView = memo(function MessageView({
           />
         )}
         {m.status === "error" && (m.role !== "user" || !!failure) && (
-          <div className="message-error">{failure || "执行遇到问题，请检查上方信息后重试。"}</div>
+          <div className="message-error">
+            {failureGuidance && <div>{failureGuidance}</div>}
+            {failure || "执行遇到问题，请检查上方信息后重试。"}
+          </div>
         )}
         {executionKind && (
           <span className="message-execution-tag">

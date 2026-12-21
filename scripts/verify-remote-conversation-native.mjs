@@ -14,6 +14,7 @@ const output = resolve(
     ".lumo/sessions/2e09a49e-ce78-432f-a958-ceee4200924e/artifacts/60138b8d-2159-4b16-a51a-3075bbd89c56",
 );
 const scratch =
+  process.env.LUMO_QA_TEMP_ROOT ||
   "/var/folders/q9/r2x69szj1hdd0rq2yzy4g1h40000gn/T/lumo/52853/2e09a49e-ce78-432f-a958-ceee4200924e";
 await mkdir(output, { recursive: true });
 await mkdir(scratch, { recursive: true });

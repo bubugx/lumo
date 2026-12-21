@@ -606,6 +606,57 @@ fn complete_queue(store: &HostStore, item: &Item) {
     db.execute("UPDATE host_queue_jobs SET state='completed' WHERE message_id IN (SELECT message_id FROM host_queue WHERE session_id=?1)",[item.session_id.as_ref().unwrap()]).unwrap();
 }
 #[test]
+fn inherited_task_permission_is_resolved_for_each_turn_and_explicit_mode_wins() {
+    use crate::types::PermissionMode;
+
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    let mut inherited = ready_proposal("inherited-permission");
+    inherited.draft.workspace_id = "project".into();
+    inherited.draft.permission_mode = "default".into();
+    let mut explicit = ready_proposal("explicit-permission");
+    explicit.draft.workspace_id = "project".into();
+    let inherited = submit(&store, inherited, source()).unwrap();
+    let explicit = submit(&store, explicit, source()).unwrap();
+
+    let mut settings = automation::settings(&store).unwrap();
+    assert_eq!(settings.default_permission_mode, Some(PermissionMode::Ask));
+    settings.default_permission_mode = Some(PermissionMode::Full);
+    let mut settings = automation::save_settings(&store, settings).unwrap();
+    settings.default_permission_mode = None;
+    let mut settings = automation::save_settings(&store, settings).unwrap();
+    assert_eq!(settings.default_permission_mode, Some(PermissionMode::Full));
+
+    let start = |item: Item| {
+        dispatch::start(&store, &file, &item.id, item.revision, item.draft, |_| unreachable!())
+            .unwrap()
+            .0
+    };
+    let queued_permission = |item: &Item| -> String {
+        store.connection().unwrap().query_row(
+            "SELECT json_extract(document, '$.request.permissionMode') FROM host_queue_jobs WHERE json_extract(document, '$.request.runId')=?1",
+            [item.run_id.as_deref()],
+            |row| row.get(0),
+        ).unwrap()
+    };
+    let inherited = start(inherited);
+    let explicit = start(explicit);
+    assert_eq!(inherited.draft.permission_mode, "default");
+    assert_eq!(queued_permission(&inherited), "full");
+    assert_eq!(queued_permission(&explicit), "ask");
+
+    settings.default_permission_mode = Some(PermissionMode::Auto);
+    automation::save_settings(&store, settings).unwrap();
+    complete_queue(&store, &inherited);
+    let review = get_on(&store.connection().unwrap(), &inherited.id).unwrap();
+    let mut rework = action(&review, "inherited-rework", "rework");
+    rework.note = Some("复核任务执行权限".into());
+    let (reworking, _) = dispatch::rework(&store, &file, &rework).unwrap();
+    assert_eq!(reworking.draft.permission_mode, "default");
+    assert_eq!(queued_permission(&reworking), "auto");
+}
+
+#[test]
 fn review_waits_for_both_queue_and_executor_completion_receipts() {
     let (dir, store) = store();
     let (_file, started) = started_fixture(&dir, &store, "completion-barrier");

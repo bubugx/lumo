@@ -57,7 +57,8 @@ export const ExecutionTrace = memo(
       1,
       Math.round(((message.finishedAt || Date.now()) - message.time) / 1000),
     );
-    const failed = stopped || message.status === "error" || visible.some(activityFailed);
+    const runFailed = message.status === "error";
+    const failed = stopped || runFailed || visible.some(activityFailed);
     const current = visible.filter((b) => b.type !== "text").at(-1);
     const currentLabel = current ? activityLabel(current) : undefined;
     const label = stopped
@@ -68,9 +69,11 @@ export const ExecutionTrace = memo(
           : agentHealthLabel(message) || "正在工作"
         : message.status === "cancelled"
           ? "已停止"
-          : failed
-            ? "执行记录"
-            : "已完成";
+          : runFailed
+            ? "执行失败"
+            : failed
+              ? "执行记录"
+              : "已完成";
     const health = working || stopped ? message.agentHealth : undefined;
     if (!visible.length && !health) return null;
     return (

@@ -24,12 +24,18 @@ export function ProviderInstancePicker({
   agent,
   value,
   disabled,
+  label = "选择账号实例",
+  className,
   onChange,
+  onManage,
 }: {
   agent?: Agent;
   value?: string;
   disabled: boolean;
+  label?: string;
+  className?: string;
   onChange: (id?: string) => void;
+  onManage?: () => void;
 }) {
   const saved = useHub((s) => s.providerInstances);
   const [managing, setManaging] = useState(false);
@@ -38,7 +44,8 @@ export function ProviderInstancePicker({
   return (
     <>
       <Select
-        label="选择账号实例"
+        label={label}
+        className={className}
         value={value || ""}
         disabled={disabled}
         options={[
@@ -50,8 +57,10 @@ export function ProviderInstancePicker({
           ...(supportsInstances(agent) ? [{ value: "manage", label: "管理账号…" }] : []),
         ]}
         onValueChange={(id) => {
-          if (id === "manage") setManaging(true);
-          else onChange(id || undefined);
+          if (id === "manage") {
+            if (onManage) onManage();
+            else setManaging(true);
+          } else onChange(id || undefined);
         }}
       />
       {managing && supportsInstances(agent) && (

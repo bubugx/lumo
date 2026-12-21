@@ -3,7 +3,9 @@ import {
   recordUsage,
   summarizeUsage,
   quotaWindows,
-  lowestQuotaRemaining,
+  mostUsedQuotaWindow,
+  formatQuotaPercent,
+  quotaRemaining,
   formatUsageNumber,
   usageTrend,
   type UsageRecord,
@@ -18,9 +20,12 @@ describe("reported usage ledger", () => {
         { secondary: { usedPercent: 70, windowDurationMins: 10080, resetsAt: 40 } },
       ],
     };
-    expect(quotaWindows(quota)[0].name).toBe("Codex · 五小时额度");
-    expect(lowestQuotaRemaining(quota, 19_999)).toBe("<0.1%");
-    expect(lowestQuotaRemaining(quota, 20_000)).toBeUndefined();
+    const windows = quotaWindows(quota);
+    expect(windows[0].name).toBe("Codex · 五小时额度");
+    expect(mostUsedQuotaWindow(windows, 19_999)).toEqual(windows[0]);
+    expect(quotaRemaining(99.98)).toBe("<0.1%");
+    expect(formatQuotaPercent(99.98)).toBe(">99.9%");
+    expect(mostUsedQuotaWindow(windows, 20_000)).toBeUndefined();
   });
   it("does not turn unavailable, partial or invalid subscription buckets into a remaining balance", () => {
     expect(quotaWindows()).toEqual([]);

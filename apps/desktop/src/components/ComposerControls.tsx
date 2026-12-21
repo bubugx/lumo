@@ -274,10 +274,12 @@ import { knowledgeExtensions } from "./KnowledgeLibrary";
 export function ComposerContexts({
   ids,
   resources,
+  disabled,
   onRemove,
 }: {
   ids: string[];
-  resources: Resource[];
+  resources: (Pick<Resource, "id" | "name"> & { path?: string })[];
+  disabled?: boolean;
   onRemove: (id: string) => void;
 }) {
   if (!ids.length) return null;
@@ -291,6 +293,7 @@ export function ComposerContexts({
             <UiButton
               type="button"
               title={`移除引用 ${resource?.name || id}`}
+              disabled={disabled}
               onClick={() => onRemove(id)}
             >
               <X size={12} />
@@ -310,12 +313,16 @@ export const contextLabels = {
 export function ContextPicker({
   kind,
   workspaceId,
+  catalog,
+  disabled,
   selected,
   onChange,
   onClose,
 }: {
   kind: ContextKind;
   workspaceId?: string;
+  catalog?: Pick<Resource, "id" | "name" | "kind">[];
+  disabled?: boolean;
   selected: string[];
   onChange: (ids: string[]) => void;
   onClose: () => void;
@@ -334,12 +341,14 @@ export function ContextPicker({
   const [busy, setBusy] = useState(false);
   const session = useHub((state) => state.sessions.find((t) => t.id === state.activeSession));
   const root = s.workspaces.find((w) => w.id === (workspaceId ?? session?.workspaceId))?.path;
-  const available = s.resources.filter(
-    (r) =>
-      r.kind === kind &&
-      ((root && r.path.startsWith(root + "/")) ||
-        (s.libraryRoot && r.path.startsWith(s.libraryRoot + "/"))),
-  );
+  const available = catalog
+    ? catalog.filter((resource) => resource.kind === kind)
+    : s.resources.filter(
+        (resource) =>
+          resource.kind === kind &&
+          ((root && resource.path.startsWith(root + "/")) ||
+            (s.libraryRoot && resource.path.startsWith(s.libraryRoot + "/"))),
+      );
   const searchable = shouldShowSelectSearch(available.length);
   const resources = available.filter(
     (r) => !searchable || r.name.toLowerCase().includes(query.toLowerCase()),
@@ -408,6 +417,7 @@ export function ContextPicker({
             key={r.id}
             role="menuitemcheckbox"
             aria-checked={selected.includes(r.id)}
+            disabled={disabled}
             onClick={() =>
               onChange(
                 selected.includes(r.id)
@@ -428,18 +438,23 @@ export function ContextPicker({
           </UiButton>
         ))}
         {!resources.length && (
-          <p className="popover-empty">暂无{contextLabels[kind]}，可从本地文档添加。</p>
+          <p className="popover-empty">
+            暂无{contextLabels[kind]}
+            {catalog ? "，可在执行电脑添加。" : "，可从本地文档添加。"}
+          </p>
         )}
       </div>
-      <UiButton
-        type="button"
-        className="popover-action"
-        disabled={busy}
-        onClick={() => void importResource()}
-      >
-        <FilePlus2 size={15} />
-        从文件添加…
-      </UiButton>
+      {!catalog && (
+        <UiButton
+          type="button"
+          className="popover-action"
+          disabled={busy}
+          onClick={() => void importResource()}
+        >
+          <FilePlus2 size={15} />
+          从文件添加…
+        </UiButton>
+      )}
     </Popover>
   );
 }

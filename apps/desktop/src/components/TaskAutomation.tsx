@@ -7,7 +7,6 @@ import type {
   TaskInboxDraft,
   TaskInboxItem,
 } from "@lumo/protocol/task-inbox";
-import { taskInboxWorkspaceMode } from "@lumo/protocol/task-inbox";
 import { call, errorText, uid } from "../lib/bridge";
 import { computerRequest } from "../lib/computer-workspace";
 import { useComputerTasks } from "../lib/computer-tasks";
@@ -24,6 +23,7 @@ import { Modal } from "./Modal";
 import { DirectoryOpenMenu } from "./ProjectOpenMenu";
 import { ScheduleNotificationPicker } from "./ScheduleNotificationPicker";
 import { TaskRuleEditor } from "./TaskRuleEditor";
+import { permissionModes } from "./ComposerControls";
 
 export const defaultTaskAutomation = (): TaskAutomation => ({
   enabled: false,
@@ -52,47 +52,28 @@ export function TaskAutomationFields({
   const policy = draft.automation || defaultTaskAutomation();
   const patch = (value: Partial<TaskAutomation>) => onChange("automation", { ...policy, ...value });
   const remote = !!computerReference(item?.id || draft.agentId);
+  const roleOptions = [
+    { value: "auto", label: "自动匹配" },
+    { value: "specified", label: "指定角色", disabled: remote },
+    { value: "direct", label: "使用所选执行器" },
+  ];
+  const roleLabel = roleOptions.find((option) => option.value === policy.roleMode)?.label;
   return (
-    <details className="inbox-execution-settings inbox-automation-fields">
-      <summary>
-        自动执行与角色<span>{policy.enabled ? "已允许自动执行" : "手动开始"}</span>
-      </summary>
-      <div className="inbox-automation-form">
-        <label className="inbox-check-label">
-          <Checkbox
-            checked={policy.enabled}
-            disabled={disabled}
-            onChange={(event) => patch({ enabled: event.target.checked })}
-          />
-          允许调度器自动开始与接续
-        </label>
-        <p className="inbox-muted">
-          开启执行电脑的自动调度后生效。交付仍需验收，操作权限沿用任务设置。
-          {taskInboxWorkspaceMode(draft) === "custom"
-            ? "在自定义工作目录中执行。"
-            : draft.workspaceMode === "worktree"
-              ? "独立 worktree 使用已提交的版本，原目录的未提交文件保留在原处。"
-              : draft.workspaceId
-                ? "直接在所选项目目录中执行。"
-                : "未选择项目时使用独立任务目录。"}
-        </p>
-        <div className="inbox-field-grid">
-          <div className="inbox-field">
-            <span>执行角色</span>
-            <Select
-              label="执行角色策略"
+    <>
+      <details className="inbox-automation-fields">
+        <summary>
+          自动执行<span>{policy.enabled ? "已允许" : "手动开始"}</span>
+        </summary>
+        <div className="inbox-automation-form">
+          <label className="inbox-check-label">
+            <Checkbox
+              checked={policy.enabled}
               disabled={disabled}
-              value={policy.roleMode}
-              onValueChange={(roleMode) =>
-                patch({ roleMode: roleMode as TaskAutomation["roleMode"], roleId: undefined })
-              }
-              options={[
-                { value: "auto", label: "自动匹配，无匹配时直接执行" },
-                { value: "specified", label: "指定专业角色", disabled: remote },
-                { value: "direct", label: "直接执行" },
-              ]}
+              onChange={(event) => patch({ enabled: event.target.checked })}
             />
-          </div>
+            允许自动开始和接续任务
+          </label>
+          <p className="inbox-muted">执行电脑开启自动调度后生效，交付仍需验收。</p>
           <label className="inbox-field">
             <span>最多执行轮数</span>
             <Input
@@ -105,6 +86,71 @@ export function TaskAutomationFields({
               onChange={(event) => patch({ maxAttempts: Number(event.target.value) })}
             />
           </label>
+          <details>
+            <summary>
+              前置任务{policy.dependencies.length ? ` · ${policy.dependencies.length} 项` : ""}
+            </summary>
+            <div className="inbox-dependency-list">
+              {dependencies
+                .filter((entry) => entry.id !== item?.id && !entry.management?.archivedAt)
+                .map((entry) => (
+                  <label className="inbox-check-label" key={entry.id}>
+                    <Checkbox
+                      checked={policy.dependencies.includes(entry.id)}
+                      disabled={
+                        disabled ||
+                        (!policy.dependencies.includes(entry.id) &&
+                          policy.dependencies.length >= 40)
+                      }
+                      onChange={(event) =>
+                        patch({
+                          dependencies: event.target.checked
+                            ? [...policy.dependencies, entry.id]
+                            : policy.dependencies.filter((id) => id !== entry.id),
+                        })
+                      }
+                    />
+                    <span>{entry.title}</span>
+                  </label>
+                ))}
+              {!dependencies.filter((entry) => entry.id !== item?.id).length && (
+                <p className="inbox-muted">创建其他任务后，可在这里设置验收依赖。</p>
+              )}
+            </div>
+          </details>
+          <label className="inbox-field">
+            <span>任务规则</span>
+            <Textarea
+              aria-label="任务规则"
+              disabled={disabled}
+              maxLength={16000}
+              value={policy.rules}
+              placeholder="本任务的执行边界与检查要求，每轮开始时保存快照…"
+              onChange={(event) => patch({ rules: event.target.value })}
+            />
+          </label>
+        </div>
+      </details>
+      <details className="inbox-automation-fields">
+        <summary>
+          角色分配<span>{roleLabel}</span>
+        </summary>
+        <div className="inbox-field">
+          <span>选择方式</span>
+          <Select
+            label="执行角色策略"
+            disabled={disabled}
+            value={policy.roleMode}
+            onValueChange={(roleMode) =>
+              patch({ roleMode: roleMode as TaskAutomation["roleMode"], roleId: undefined })
+            }
+            options={roleOptions}
+          />
+          {policy.roleMode === "auto" && (
+            <p className="inbox-muted">
+              系统按任务内容匹配角色。没有合适的角色时，使用所选执行器。
+            </p>
+          )}
         </div>
         {policy.roleMode === "specified" && (
           <div className="inbox-field">
@@ -123,50 +169,8 @@ export function TaskAutomationFields({
             />
           </div>
         )}
-        <details>
-          <summary>
-            前置任务{policy.dependencies.length ? ` · ${policy.dependencies.length} 项` : ""}
-          </summary>
-          <div className="inbox-dependency-list">
-            {dependencies
-              .filter((entry) => entry.id !== item?.id && !entry.management?.archivedAt)
-              .map((entry) => (
-                <label className="inbox-check-label" key={entry.id}>
-                  <Checkbox
-                    checked={policy.dependencies.includes(entry.id)}
-                    disabled={
-                      disabled ||
-                      (!policy.dependencies.includes(entry.id) && policy.dependencies.length >= 40)
-                    }
-                    onChange={(event) =>
-                      patch({
-                        dependencies: event.target.checked
-                          ? [...policy.dependencies, entry.id]
-                          : policy.dependencies.filter((id) => id !== entry.id),
-                      })
-                    }
-                  />
-                  <span>{entry.title}</span>
-                </label>
-              ))}
-            {!dependencies.filter((entry) => entry.id !== item?.id).length && (
-              <p className="inbox-muted">创建其他任务后，可在这里设置验收依赖。</p>
-            )}
-          </div>
-        </details>
-        <label className="inbox-field">
-          <span>任务规则</span>
-          <Textarea
-            aria-label="任务规则"
-            disabled={disabled}
-            maxLength={16000}
-            value={policy.rules}
-            placeholder="本任务的执行边界与检查要求，每轮开始时保存快照…"
-            onChange={(event) => patch({ rules: event.target.value })}
-          />
-        </label>
-      </div>
-    </details>
+      </details>
+    </>
   );
 }
 
@@ -390,6 +394,29 @@ function TaskAutomationSettingsDialog({
       >
         <div className="task-automation-settings-fields">
           <p className="inbox-muted">作用于{deviceId ? "当前执行电脑" : "本机"}</p>
+          {(!deviceId || value.defaultPermissionMode) && (
+            <div className="inbox-settings-field-group">
+              <div className="inbox-field">
+                <span>任务默认权限</span>
+                <Select
+                  label="任务默认权限"
+                  value={draft.defaultPermissionMode ?? "ask"}
+                  disabled={busy}
+                  onValueChange={(mode) =>
+                    setDraft({
+                      ...draft,
+                      defaultPermissionMode:
+                        mode as TaskAutomationSettings["defaultPermissionMode"],
+                    })
+                  }
+                  options={permissionModes.map((mode) => ({ value: mode.id, label: mode.name }))}
+                />
+              </div>
+              <p className="inbox-muted">
+                任务跟随默认权限时，每轮开始使用此设置。单独设置的任务权限优先。
+              </p>
+            </div>
+          )}
           <div>
             <div className="inbox-field">
               <span>同时执行任务数</span>

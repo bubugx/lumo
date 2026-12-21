@@ -5,6 +5,7 @@ import { FolderOpen } from "lucide-react";
 import {
   taskInboxWorkspaceIds,
   taskInboxWorkspaceMode,
+  type TaskAutomationSettings,
   type TaskInboxDraft,
   type TaskInboxItem,
 } from "@lumo/protocol/task-inbox";
@@ -17,6 +18,8 @@ import { useComputerConnection } from "./ComputerConversation";
 import { computerObjectId, computerReference } from "../lib/computer-identity";
 import { TaskAutomationFields } from "./TaskAutomation";
 import { TaskInboxComposer } from "./TaskInboxComposer";
+import { permissionModes } from "./ComposerControls";
+import { useTaskAutomation } from "../lib/task-inbox";
 import { chooseDirectory, desktop, errorText } from "../lib/bridge";
 import { taskInboxAgentOptions } from "../lib/task-inbox-availability";
 
@@ -26,6 +29,7 @@ export function TaskInboxFields({
   disabled,
   onChange,
   computerId,
+  remoteDefaultPermissionMode,
   onImportingChange,
 }: {
   draft: TaskInboxDraft;
@@ -33,9 +37,13 @@ export function TaskInboxFields({
   disabled: boolean;
   onChange: <K extends keyof TaskInboxDraft>(key: K, value: TaskInboxDraft[K]) => void;
   computerId?: string;
+  remoteDefaultPermissionMode?: TaskAutomationSettings["defaultPermissionMode"];
   onImportingChange: (importing: boolean) => void;
 }) {
   const hub = useHub();
+  const localDefaultPermissionMode = useTaskAutomation(
+    (state) => state.settings?.defaultPermissionMode ?? "ask",
+  );
   const workspaceHintId = useId();
   const workspaceMode = taskInboxWorkspaceMode(draft);
   const [choosingDirectory, setChoosingDirectory] = useState(false);
@@ -45,6 +53,24 @@ export function TaskInboxFields({
     void hub.detect().catch((reason) => hub.notify(errorText(reason)));
   }, [computerId, hub.detect, hub.notify]);
   const remote = useComputerConnection(computerId || "")?.snapshot;
+  const agent = hub.agents.find((agent) => agent.id === draft.agentId);
+  const defaultPermissionMode = computerId
+    ? remoteDefaultPermissionMode
+    : localDefaultPermissionMode;
+  const defaultPermissionName = permissionModes.find(
+    (mode) => mode.id === defaultPermissionMode,
+  )?.name;
+  const inheritedPermissionLabel = defaultPermissionName
+    ? `跟随默认权限（${defaultPermissionName}）`
+    : "跟随默认权限";
+  const canInheritPermission =
+    !computerId ||
+    draft.permissionMode === "default" ||
+    remote?.capabilities?.includes("task_default_permission_v1");
+  const permissionLabel =
+    draft.permissionMode === "default"
+      ? inheritedPermissionLabel
+      : permissionModes.find((mode) => mode.id === draft.permissionMode)?.name;
   const workspaces = computerId
     ? (remote?.workspaces || []).map((workspace) => ({
         ...workspace,
@@ -84,7 +110,7 @@ export function TaskInboxFields({
           disabled={disabled}
         />
       </label>
-      <div className="inbox-field-grid">
+      <div className="inbox-field-grid inbox-executor-grid">
         <div className="inbox-field">
           <span>执行项目{item?.projectRequired && <small>必选</small>}</span>
           <TaskProjectPicker
@@ -141,19 +167,70 @@ export function TaskInboxFields({
             options={agentOptions}
           />
         </div>
+        {computerId ? (
+          <ComputerModelPicker
+            deviceId={computerId}
+            agentId={computerReference(draft.agentId)?.id || ""}
+            workspaceId={computerReference(draft.workspaceId)?.id}
+            profileId={computerReference(draft.profileId)?.id || ""}
+            nativeModel={draft.nativeModel}
+            disabled={disabled}
+            onChange={(patch) => {
+              onChange(
+                "profileId",
+                patch.profileId ? computerObjectId(computerId, patch.profileId) : "",
+              );
+              onChange("nativeModel", patch.nativeModel);
+            }}
+          />
+        ) : agent?.protocol === "a2a" ? (
+          <div className="inbox-field">
+            <span>模型</span>
+            <div className="form-hint">使用 A2A 服务端模型</div>
+          </div>
+        ) : (
+          <ModelPicker
+            agent={agent}
+            session={draft}
+            disabled={disabled}
+            variant="form"
+            patch={(patch) => {
+              for (const key of ["profileId", "nativeModel", "reasoningEffort"] as const)
+                if (key === "profileId" && key in patch) onChange(key, patch[key] || "");
+                else if (key !== "profileId" && key in patch) onChange(key, patch[key]);
+            }}
+          />
+        )}
       </div>
+      <TaskInboxComposer
+        draft={draft}
+        disabled={disabled}
+        computerId={computerId}
+        onChange={onChange}
+        onImportingChange={onImportingChange}
+      />
+      {[...new Set([...(item?.requiredParameters || []), ...Object.keys(draft.parameters)])].map(
+        (key) => (
+          <label className="inbox-field" key={key}>
+            <span>
+              {key}
+              <small>{item?.requiredParameters.includes(key) ? "必填" : "参数"}</small>
+            </span>
+            <Input
+              value={draft.parameters[key] || ""}
+              maxLength={4000}
+              disabled={disabled}
+              aria-label={key}
+              onChange={(event) =>
+                onChange("parameters", { ...draft.parameters, [key]: event.target.value })
+              }
+            />
+          </label>
+        ),
+      )}
       <details className="inbox-execution-settings inbox-workspace-settings">
         <summary>
-          高级选项
-          <span>
-            {workspaceMode === "worktree"
-              ? "独立 worktree"
-              : workspaceMode === "custom"
-                ? "自定义工作目录"
-                : draft.workspaceId
-                  ? "直接在项目执行"
-                  : "自动创建任务目录"}
-          </span>
+          高级选项<span>{permissionLabel}</span>
         </summary>
         <div className="inbox-field">
           <span>执行位置</span>
@@ -244,74 +321,6 @@ export function TaskInboxFields({
             </div>
           </div>
         )}
-      </details>
-      {computerId ? (
-        <ComputerModelPicker
-          deviceId={computerId}
-          agentId={computerReference(draft.agentId)?.id || ""}
-          workspaceId={computerReference(draft.workspaceId)?.id}
-          profileId={computerReference(draft.profileId)?.id || ""}
-          nativeModel={draft.nativeModel}
-          disabled={disabled}
-          onChange={(patch) => {
-            onChange(
-              "profileId",
-              patch.profileId ? computerObjectId(computerId, patch.profileId) : "",
-            );
-            onChange("nativeModel", patch.nativeModel);
-          }}
-        />
-      ) : (
-        <ModelPicker
-          agent={hub.agents.find((agent) => agent.id === draft.agentId)}
-          session={draft}
-          disabled={disabled}
-          variant="form"
-          patch={(patch) => {
-            for (const key of ["profileId", "nativeModel", "reasoningEffort"] as const)
-              if (key === "profileId" && key in patch) onChange(key, patch[key] || "");
-              else if (key !== "profileId" && key in patch) onChange(key, patch[key]);
-          }}
-        />
-      )}
-      <TaskInboxComposer
-        draft={draft}
-        disabled={disabled}
-        computerId={computerId}
-        onChange={onChange}
-        onImportingChange={onImportingChange}
-      />
-      {[...new Set([...(item?.requiredParameters || []), ...Object.keys(draft.parameters)])].map(
-        (key) => (
-          <label className="inbox-field" key={key}>
-            <span>
-              {key}
-              <small>{item?.requiredParameters.includes(key) ? "必填" : "参数"}</small>
-            </span>
-            <Input
-              value={draft.parameters[key] || ""}
-              maxLength={4000}
-              disabled={disabled}
-              aria-label={key}
-              onChange={(event) =>
-                onChange("parameters", { ...draft.parameters, [key]: event.target.value })
-              }
-            />
-          </label>
-        ),
-      )}
-      <TaskAutomationFields draft={draft} item={item} disabled={disabled} onChange={onChange} />
-      <details className="inbox-execution-settings">
-        <summary>
-          执行设置
-          <span>
-            {draft.permissionMode === "ask"
-              ? "请求批准"
-              : draft.permissionMode === "auto"
-                ? "自动审批"
-                : "完全访问"}
-          </span>
-        </summary>
         <div className="inbox-field">
           <span>操作权限</span>
           <Select
@@ -322,12 +331,14 @@ export function TaskInboxFields({
               onChange("permissionMode", value as TaskInboxDraft["permissionMode"])
             }
             options={[
-              { value: "ask", label: "请求批准" },
-              { value: "auto", label: "自动审批" },
-              { value: "full", label: "完全访问" },
+              ...(canInheritPermission
+                ? [{ value: "default", label: inheritedPermissionLabel }]
+                : []),
+              ...permissionModes.map((mode) => ({ value: mode.id, label: mode.name })),
             ]}
           />
         </div>
+        <TaskAutomationFields draft={draft} item={item} disabled={disabled} onChange={onChange} />
       </details>
     </div>
   );

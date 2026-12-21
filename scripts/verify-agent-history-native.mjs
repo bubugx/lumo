@@ -33,6 +33,7 @@ const directories = {};
 const originals = new Map();
 const user = { role: "user", content: "历史问题" };
 const assistant = { role: "assistant", content: "历史回答" };
+const codexResponse = (payload) => ({ type: "response_item", payload });
 for (const { id } of sourceAgents) {
   const dir = join(temp, id, "sessions");
   await mkdir(dir, { recursive: true });
@@ -41,10 +42,84 @@ for (const { id } of sourceAgents) {
   if (id === "codex")
     rows = [
       { type: "session_meta", payload: { id: "old-codex", cwd: project } },
-      ...[user, assistant].map((message) => ({
-        type: "response_item",
-        payload: { type: "message", ...message },
-      })),
+      { type: "event_msg", payload: { type: "task_started", turn_id: "turn-1" } },
+      codexResponse({
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: user.content }],
+      }),
+      { type: "event_msg", payload: { type: "user_message", message: user.content } },
+      codexResponse({
+        type: "message",
+        role: "assistant",
+        phase: "commentary",
+        content: [{ type: "output_text", text: "我会先检查文件。" }],
+      }),
+      codexResponse({
+        type: "reasoning",
+        summary: [{ type: "summary_text", text: "检查文件状态。" }],
+        encrypted_content: "fixture-encrypted-content",
+      }),
+      codexResponse({
+        type: "function_call",
+        name: "exec_command",
+        call_id: "command-1",
+        arguments: JSON.stringify({ cmd: "cat fixture.txt" }),
+      }),
+      codexResponse({
+        type: "custom_tool_call",
+        name: "apply_patch",
+        call_id: "patch-1",
+        input: "*** Begin Patch\n*** Add File: fixture.txt\n+history fixture\n*** End Patch",
+      }),
+      codexResponse({
+        type: "custom_tool_call",
+        name: "exec",
+        call_id: "batch-1",
+        input: "run a command batch",
+      }),
+      codexResponse({
+        type: "custom_tool_call_output",
+        call_id: "patch-1",
+        output: [{ type: "input_text", text: "已写入样本文件。" }],
+      }),
+      codexResponse({
+        type: "custom_tool_call_output",
+        call_id: "batch-1",
+        output: [
+          { type: "input_text", text: "批量执行结果" },
+          {
+            type: "input_text",
+            text: JSON.stringify({
+              chunk_id: "fixture-batch",
+              wall_time_seconds: 0.1,
+              exit_code: 1,
+              output: "批量命令失败。",
+            }),
+          },
+        ],
+      }),
+      codexResponse({
+        type: "function_call_output",
+        call_id: "command-1",
+        output:
+          "Chunk ID: fixture\nWall time: 0.0001 seconds\nProcess exited with code 2\nFinal output:\n无法读取样本文件。",
+      }),
+      codexResponse({
+        type: "message",
+        role: "assistant",
+        phase: "final_answer",
+        content: [{ type: "output_text", text: assistant.content }],
+      }),
+      { type: "event_msg", payload: { type: "agent_message", message: assistant.content } },
+      {
+        type: "event_msg",
+        payload: {
+          type: "task_complete",
+          turn_id: "turn-1",
+          last_agent_message: assistant.content,
+        },
+      },
     ];
   else if (["pi", "omp"].includes(id))
     rows = [
@@ -140,7 +215,7 @@ const server = createServer(async (request, response) => {
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const endpoint = `http://127.0.0.1:${server.address().port}`;
 const source = `
-import React from 'react';import{createRoot}from'react-dom/client';import{AgentImport}from'./components/AgentImport';import{useHub,syncHostProjection}from'./lib/store';import{AGENTS,initial}from'./lib/hub-defaults';import{call}from'./lib/bridge';import{initializeTheme}from'./lib/theme';import'./styles.less';import'./theme.less';import'./onboarding.less';import'./management-catalog.less';
+import React from 'react';import{createRoot}from'react-dom/client';import{AgentImport}from'./components/AgentImport';import{MessageHistory}from'./components/MessageHistory';import{useHub,syncHostProjection}from'./lib/store';import{AGENTS,initial}from'./lib/hub-defaults';import{call}from'./lib/bridge';import{initializeTheme}from'./lib/theme';import'./styles.less';import'./theme.less';import'./onboarding.less';import'./management-catalog.less';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
 const post=(path,value)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(value)});
 const wait=ms=>new Promise(r=>setTimeout(r,ms));const check=(v,label)=>{if(!v)throw Error(label)};
@@ -173,7 +248,41 @@ const agents=AGENTS.map(a=>({...a,command:${JSON.stringify(process.execPath)},ar
  [...document.querySelectorAll('button')].find(e=>e.textContent.includes('导入 1 个会话')).click();
  await until(()=>document.querySelector('.import-result')?.textContent.includes('已导入 1 个会话'),'原生界面导入');
  check(useHub.getState().sessions.length===1,'UI 导入未进入会话列表');
- const codexSession=useHub.getState().sessions[0].id;
+ const codexConversation = useHub.getState().sessions[0];
+ const codexSession = codexConversation.id;
+ const historyHost = document.createElement('div');
+ document.body.append(historyHost);
+ const historyRoot = createRoot(historyHost);
+ historyRoot.render(
+   <main className="conversation-scroll"><MessageHistory session={codexConversation} onReference={() => {}} /></main>,
+ );
+ await until(() => historyHost.querySelector('article.message.assistant .process-toggle'), 'Codex 历史会话执行过程');
+ const replies = historyHost.querySelectorAll('article.message.assistant');
+ check(replies.length === 1, 'Codex 同轮工具操作被显示为多条回复');
+ const reply = replies[0];
+ const traces = reply.querySelectorAll('.process-toggle');
+ check(traces.length === 1 && traces[0].textContent.includes('3 项操作'), 'Codex 工具调用与结果被重复计数');
+ check(reply.textContent.includes('我会先检查文件。'), 'Codex 阶段性说明未显示');
+ check((reply.textContent.match(/历史回答/g) || []).length === 1, 'Codex 最终回答缺失或重复');
+ traces[0].click();
+ await until(() => reply.querySelectorAll('details.execution-item').length === 4, 'Codex 执行过程展开');
+ const items = Array.from(reply.querySelectorAll('details.execution-item'));
+ const [reasoning, command, patch, batch] = items;
+ check(
+   items.map(item => item.querySelector('.execution-item-label').textContent).join(',') === '思考摘要,运行命令,修改文件,exec',
+   'Codex 工具名称或执行顺序错误',
+ );
+ check(command.querySelector('.execution-item-state')?.textContent === '失败', 'Codex 命令失败状态缺失');
+ check(!patch.querySelector('.execution-item-state'), 'Codex 自定义工具错误标记为失败');
+ for (const item of items) item.querySelector('summary').click();
+ await until(() => items.every(item => item.querySelector('.execution-output')), 'Codex 工具详情展开');
+ check(reasoning.textContent.includes('检查文件状态。'), 'Codex 公开推理摘要未显示');
+ check(!reasoning.textContent.includes('fixture-encrypted-content'), 'Codex 渲染了加密推理记录');
+ check(command.textContent.includes('cat fixture.txt') && command.textContent.includes('无法读取样本文件。'), 'Codex 命令与结果未配对');
+ check(patch.textContent.includes('*** Add File: fixture.txt') && patch.textContent.includes('已写入样本文件。'), 'Codex 自定义工具与结果未配对');
+ check(batch.querySelector('.execution-item-state')?.textContent === '失败' && batch.textContent.includes('批量命令失败。'), 'Codex 批量命令结果或状态缺失');
+ historyRoot.unmount();
+ historyHost.remove();
  const rows=[];
  for(const agent of agents){
    const preview=await call('preview_agent_history',{agent,directory:directories[agent.id]});
@@ -205,8 +314,13 @@ const agents=AGENTS.map(a=>({...a,command:${JSON.stringify(process.execPath)},ar
  check(continued.messages.some(m=>m.role==='assistant'&&m.blocks.some(b=>b.text.includes('已读取导入的上下文，并继续任务。'))),'导入后继续任务未成功：'+JSON.stringify(continued.messages));
  await syncHostProjection();const saved=await call('load_state');
  check(saved.sessions.length===agents.length+3,'保存的导入会话数量错误：'+saved.sessions.length);
- check(saved.sessions.find(s=>s.id===codexSession).messages.length>=4,'继续后的任务未保存');
- await post('/result',{passed:true,engine:'actual macOS WebKit/native IPC/SQLite',agents:rows,protocols:['acp','codex','zcode'],installedAgentPickerOnly:true,emptyInstalledStateClearsHistory:true,projectLabelsExplainDestination:true,continuedWithImportedContext:true,persisted:true,noNativeBinding:true,fixtureOnly:true});
+ const savedCodex = saved.sessions.find(s => s.id === codexSession);
+ check(savedCodex.messages.length >= 4, '继续后的任务未保存');
+ const importedReply = savedCodex.messages[1];
+ const savedTools = importedReply.blocks.filter(block => block.type === 'tool');
+ check(importedReply.role === 'assistant' && savedTools.length === 3, 'Codex 工具操作未按轮次保存');
+ check(savedTools.map(block => block.status).join(',') === 'failed,completed,failed', 'Codex 工具结果状态未保存');
+ await post('/result',{passed:true,engine:'actual macOS WebKit/native IPC/SQLite',agents:rows,protocols:['acp','codex','zcode'],installedAgentPickerOnly:true,emptyInstalledStateClearsHistory:true,projectLabelsExplainDestination:true,codexHistoryTurnRendered:true,continuedWithImportedContext:true,persisted:true,noNativeBinding:true,fixtureOnly:true});
 }catch(error){await post('/result',{passed:false,error:String(error),stack:String(error.stack),body:document.body.innerText.slice(-5000)});}})();`;
 
 let native;

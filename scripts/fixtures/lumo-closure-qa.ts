@@ -17,6 +17,7 @@ async function verifyClosure({ state, until, check }) {
       (item) => item.source.id === `lumo:${parent.id}`,
     );
   const panel = () => document.querySelector(".task-inbox-panel");
+  const review = () => panel()?.querySelector(".conversation-task-review");
   const button = (root, label) =>
     Array.from(root?.querySelectorAll("button") || []).find(
       (node) => node.textContent.trim() === label && !node.disabled && node.getClientRects().length,
@@ -55,20 +56,17 @@ async function verifyClosure({ state, until, check }) {
   );
   check(!document.querySelector('[id^="message-lumo-result-"]'), "宿主回执出现在用户消息中");
 
-  await click(card("审核交付", "待审核"), "打开右侧任务审核");
+  await click(card("查看执行结果", "待审核"), "打开右侧执行会话");
   await until(() => panel()?.innerText.includes("交付文件 closure.txt 已就绪"), "查看交付正文");
-  await click(() => button(panel(), "提出修改"), "提出修改");
-  await until(() => document.querySelector(".task-inbox-rework-modal textarea"), "修改意见表单");
-  const textarea = document.querySelector(".task-inbox-rework-modal textarea");
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(
-    textarea,
+  await click(() => button(review(), "补充说明"), "补充说明");
+  await until(() => review()?.querySelector('input[aria-label="补充说明"]'), "会话内补充说明");
+  const input = review().querySelector('input[aria-label="补充说明"]');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(
+    input,
     "QA_CLOSURE_REWORK 更新原交付。",
   );
-  textarea.dispatchEvent(new Event("input", { bubbles: true }));
-  await click(
-    () => button(document.querySelector(".task-inbox-rework-modal"), "提交修改并继续"),
-    "提交审核意见",
-  );
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await click(() => button(review(), "提交并继续"), "提交补充说明");
   await until(async () => {
     const revised = await task();
     return revised.stage === "review" && revised.runId !== first.runId;
@@ -90,9 +88,9 @@ async function verifyClosure({ state, until, check }) {
       newReceipt?.status === "completed"
     );
   }, "补充要求执行完毕，同一任务再次待审核");
-  await click(card("审核交付", "待审核"), "在管家内打开更新后的交付");
+  await click(card("查看执行结果", "待审核"), "在管家内打开更新后的交付");
   await until(() => panel()?.innerText.includes("修改已完成"), "显示最新一轮交付正文");
-  await click(() => button(panel(), "通过审核"), "通过审核");
+  await click(() => button(review(), "确认完成"), "确认完成");
   await until(card("查看任务详情", "已完成"), "通过审核后原卡片更新为已完成");
   const approved = await task();
   const previousReceipt = parentReply("交付已准备好");
@@ -117,9 +115,9 @@ async function verifyClosure({ state, until, check }) {
       latest.lumoWorkIds?.includes(first.id)
     );
   }, "已验收的任务继续执行并回到待审核");
-  await click(card("审核交付", "待审核"), "打开验收后的新一轮交付");
+  await click(card("查看执行结果", "待审核"), "打开验收后的新一轮交付");
   await until(() => panel()?.innerText.includes("验收后的补充修改已完成"), "查看新一轮交付正文");
-  await click(() => button(panel(), "通过审核"), "再次通过审核");
+  await click(() => button(review(), "确认完成"), "再次确认完成");
   await until(card("查看任务详情", "已完成"), "重复验收后原任务卡片更新");
   const final = await task();
   check(

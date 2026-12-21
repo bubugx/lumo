@@ -106,8 +106,9 @@ const field = (name: string) =>
   document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
     `[aria-label=${JSON.stringify(name)}]`,
   );
-const fill = async (name: string, text: string) => {
-  const element = await until(() => field(name), "field " + name);
+const fill = async (target: string | HTMLInputElement | HTMLTextAreaElement, text: string) => {
+  const element =
+    typeof target === "string" ? await until(() => field(target), "field " + target) : target;
   if (element.isContentEditable) {
     const editor = (
       element as unknown as {
@@ -177,6 +178,20 @@ const tab = async (name: string) => {
   await sleep(100);
 };
 const sessionCount = () => useHub.getState().sessions.length;
+const conversationReview = () =>
+  document.querySelector(".inbox-task-conversation:not([hidden]) .conversation-task-review");
+const supplementReview = async (note: string) => {
+  const review = await until(conversationReview, "conversation completion card");
+  await click("补充说明", review);
+  await fill(
+    await until(
+      () => review.querySelector<HTMLInputElement>('input[aria-label="补充说明"]'),
+      "conversation supplement field",
+    ),
+    note,
+  );
+  await click("提交并继续", review);
+};
 const stillInTaskPage = () =>
   check(
     useHub.getState().page === "inbox" && !!document.querySelector(".task-inbox-page"),
@@ -439,6 +454,18 @@ async function creation() {
           "Manual review/done requires explicit evidence",
         );
         check(entry.recordedStage === target, "Manual recorded stage was not persisted");
+        await until(
+          () =>
+            document
+              .querySelector(".inbox-detail-document")
+              ?.textContent?.includes(entry.recordedEvidence!),
+          "offline delivery evidence in task details",
+        );
+        if (target === "review") {
+          await click("确认完成", document.querySelector(".inbox-detail-document")!);
+          const completed = await stage(entry.id, "done");
+          check(!completed.sessionId, "Confirming a recorded result created an execution session");
+        }
       }
     }
     created.push({ id: entry.id, stage: target });
@@ -643,13 +670,14 @@ async function review() {
   await stage(entry.id, "review");
   await refreshTaskInbox();
   await open(await item(entry.id));
-  await tab("交付与审核");
+  await until(conversationReview, "completed task opens its existing execution conversation");
+  check(!named("交付与审核"), "Task details still show the redundant delivery tab");
   const link = await until(
     () =>
-      [...document.querySelectorAll<HTMLAnchorElement>(".inbox-review-content a")].find(
+      [...document.querySelectorAll<HTMLAnchorElement>(".inbox-task-conversation a")].find(
         (node) => node.textContent === "查看隔离交付文档",
       ),
-    "review artifact markdown link",
+    "conversation artifact markdown link",
   );
   const globalSession = useHub.getState().activeSession;
   link.click();
@@ -666,9 +694,7 @@ async function review() {
   await capture("task-review-artifact");
   await click("返回任务", preview);
   await capture("task-review");
-  await click("提出修改");
-  await fill("修改意见", "BOARD_QUICK：补充隔离项目的验收结果。");
-  await click("提交修改并继续");
+  await supplementReview("BOARD_QUICK：补充隔离项目的验收结果。");
   const next = await until(async () => {
     const result = await item(entry.id);
     return result.runId !== entry.runId ? result : undefined;
@@ -684,8 +710,7 @@ async function review() {
     "Rework note not retained against original run",
   );
   await stage(entry.id, "review");
-  await tab("交付与审核");
-  await click("通过审核");
+  await click("确认完成", await until(conversationReview, "new round completion card"));
   const approved = await stage(entry.id, "done");
   check(
     approved.reviews?.some((review) => review.verdict === "accept" && review.runId === next.runId),
@@ -789,7 +814,7 @@ async function regressions() {
   );
   const detail = document.querySelector<HTMLElement>(".inbox-task-detail")!;
   const width = detail.getBoundingClientRect().width;
-  for (const label of ["任务", "来源记录", "交付与审核", "执行会话"]) {
+  for (const label of ["任务", "来源记录", "关联资源", "执行会话"]) {
     const started = performance.now();
     await tab(label);
     check(Math.abs(detail.getBoundingClientRect().width - width) < 1, "Tab changed detail width");
@@ -1067,7 +1092,7 @@ async function pluginDelivery() {
     call("session_deliveries", { sessionId: target.sessionId }),
   );
   await open(target);
-  await tab("交付与审核");
+  await tab("关联资源");
   const button = await until(
     () =>
       [...document.querySelectorAll<HTMLButtonElement>(".session-delivery-card")].find((node) =>
@@ -1153,12 +1178,36 @@ async function persistence(before: Awaited<ReturnType<typeof snapshot>>) {
   return { taskCount: tasks.length, reviewLoop: complete.id, errors };
 }
 
+const sessionLinkTitle =
+  "开发者工具 · 已有跟进会话 · 排查并修复运行环境中安装依赖后打包失败、控制台输出不完整和多次切换窗口时的状态恢复问题";
+const sessionLinkTaskTitle =
+  "开发者工具问题 · 保留编辑后的任务名称 · 跟进运行环境的依赖安装、打包验证、控制台输出与多次窗口切换下的状态恢复";
+const sessionLinkAlternative = "开发者工具 · 可关联的独立会话";
+
+function checkSessionPickerWidth(picker: HTMLElement) {
+  const list = picker.querySelector<HTMLElement>(".inbox-session-options")!;
+  check(picker.scrollWidth <= picker.clientWidth + 1, "Session picker overflows horizontally");
+  check(list.scrollWidth <= list.clientWidth + 1, "Session list overflows horizontally");
+}
+
+function checkSessionPickerTruncation(text: HTMLElement | null, fullText: string) {
+  check(text?.title === fullText, "Truncated session text did not retain its full tooltip");
+  const style = getComputedStyle(text);
+  check(
+    style.whiteSpace === "nowrap" &&
+      style.textOverflow === "ellipsis" &&
+      style.overflowX === "hidden" &&
+      text.scrollWidth > text.clientWidth,
+    "Long session text did not truncate on a single line",
+  );
+}
+
 async function sessionLinksPrepare() {
   await getCurrentWindow().setSize(new LogicalSize(1440, 940));
   useTheme.getState().set({ mode: "light" });
   const source = useHub.getState().newSession("single", "project-a")!;
   check(source, "Original conversation was not created");
-  useHub.getState().renameSession(source.id, "开发者工具 · 已有跟进会话");
+  useHub.getState().renameSession(source.id, sessionLinkTitle);
   void useHub
     .getState()
     .send("BOARD_HOLD：原会话正在跟进开发者工具问题", [], { sessionId: source.id });
@@ -1176,10 +1225,20 @@ async function sessionLinksPrepare() {
   await open(pending);
   const count = sessionCount();
   await post("/record/start", { name: "existing-session-followup" });
-  await fill("任务名称", "开发者工具问题 · 保留编辑后的任务名称");
+  await fill("任务名称", sessionLinkTaskTitle);
   await click("关联已有会话");
   await fill("搜索可关联会话", "开发者工具");
-  await click("选择会话：开发者工具 · 已有跟进会话");
+  const picker = document.querySelector<HTMLElement>(".inbox-session-picker")!;
+  const optionLabel = `选择会话：${sessionLinkTitle}`;
+  const available = await until(() => named(optionLabel, picker), "available session");
+  check(
+    !available.disabled && available.getAttribute("aria-pressed") === "false",
+    "Initial option state",
+  );
+  checkSessionPickerWidth(picker);
+  checkSessionPickerTruncation(available.querySelector(".inbox-session-title"), sessionLinkTitle);
+  await click(optionLabel, picker);
+  check(available.getAttribute("aria-pressed") === "true", "Selected session was not marked");
   await capture("session-link-picker-light");
   const confirm = named("关联并跟进")!;
   check(confirm && !confirm.disabled, "Session link confirmation is unavailable");
@@ -1198,10 +1257,7 @@ async function sessionLinksVerify(before: {
       const entry = await item(before.id);
       return entry.sessionId === before.sessionId && entry;
     }, "native keyboard linked the existing task");
-    check(
-      linked.title === "开发者工具问题 · 保留编辑后的任务名称",
-      "Unsaved task edits were lost when linking",
-    );
+    check(linked.title === sessionLinkTaskTitle, "Unsaved task edits were lost when linking");
     check(
       JSON.stringify(linked.source) === JSON.stringify(before.source),
       "Session linking overwrote the original task source",
@@ -1227,7 +1283,7 @@ async function sessionLinksVerify(before: {
     });
     const review = await stage(before.id, "review");
     check(review.sessionId === before.sessionId, "Follow-up changed the execution conversation");
-    await tab("交付与审核");
+    await until(conversationReview, "linked session completion card");
     await capture("session-link-review");
     const reworking = await taskInbox.review(
       review,
@@ -1246,20 +1302,46 @@ async function sessionLinksVerify(before: {
       "Task continuation duplicated its existing conversation",
     );
     await close();
+    const alternative = useHub.getState().newSession("single", "project-a")!;
+    useHub.getState().renameSession(alternative.id, sessionLinkAlternative);
+    useHub.getState().update({ page: "inbox" });
     const duplicate = await create("避免同一会话重复关联任务", "选择已有会话时明确重复关联原因");
     await refreshTaskInbox();
     await open(duplicate);
     useTheme.getState().set({ mode: "dark" });
     await click("关联已有会话");
     await fill("搜索可关联会话", "开发者工具");
-    const occupied = named("选择会话：开发者工具 · 已有跟进会话")!;
+    const picker = document.querySelector<HTMLElement>(".inbox-session-picker")!;
+    const occupied = await until(
+      () => named(`选择会话：${sessionLinkTitle}`, picker),
+      "occupied session",
+    );
     check(
-      occupied?.disabled && occupied.textContent?.includes("已关联任务"),
+      occupied.disabled && occupied.matches(":disabled"),
       "Occupied conversation was not explained and disabled",
     );
+    const reason = `已关联任务「${sessionLinkTaskTitle}」`;
+    checkSessionPickerTruncation(occupied.querySelector(".inbox-session-reason"), reason);
+    const alternativeLabel = `选择会话：${sessionLinkAlternative}`;
+    const confirm = named("关联并跟进", picker)!;
+    occupied.click();
+    check(confirm.disabled, "Clicking the disabled session enabled confirmation");
+    await click(alternativeLabel, picker);
+    occupied.focus();
+    occupied.click();
+    check(
+      occupied.getAttribute("aria-pressed") === "false" &&
+        document.activeElement !== occupied &&
+        named(alternativeLabel, picker)?.getAttribute("aria-pressed") === "true",
+      "Disabled session received focus or replaced the selected session",
+    );
+    checkSessionPickerWidth(picker);
     await capture("session-link-occupied-dark");
     await getCurrentWindow().setSize(new LogicalSize(1050, 700));
     await capture("session-link-narrow");
+    checkSessionPickerWidth(picker);
+    checkSessionPickerTruncation(occupied.querySelector(".inbox-session-title"), sessionLinkTitle);
+    checkSessionPickerTruncation(occupied.querySelector(".inbox-session-reason"), reason);
     check(
       document.documentElement.scrollWidth <= innerWidth,
       "Session picker escaped the native window",
@@ -1277,6 +1359,8 @@ async function sessionLinksVerify(before: {
       noNewConversation: true,
       preservedSource: true,
       savedEdits: true,
+      disabledSessionRejected: true,
+      sessionTextTruncatedWithoutHorizontalScroll: true,
       actualStages: ["running", "review", "done"],
       errors,
     };
@@ -1532,11 +1616,13 @@ async function connections() {
   await close();
   await refreshTaskInbox();
   await open(linked);
-  await tab("交付与审核");
-  await click("提出修改");
-  await fill("修改意见", "BOARD_QUICK 请继续原会话核对");
-  await click("提交修改并继续");
-  const rerun = await stage(linked.id, "review");
+  await supplementReview("BOARD_QUICK 请继续原会话核对");
+  const rerun = await until(async () => {
+    const result = await item(linked.id);
+    return result.runId !== linked.runId && taskInboxStage(result) === "review"
+      ? result
+      : undefined;
+  }, "linked session finishes a new run");
   check(
     rerun.sessionId === source.id && rerun.runId !== linked.runId,
     "Following task could not continue in original conversation",

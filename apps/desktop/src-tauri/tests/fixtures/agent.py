@@ -8,6 +8,7 @@ for stream in (sys.stdin, sys.stdout, sys.stderr):
     stream.reconfigure(encoding='utf-8')
 protocol,mode=sys.argv[1:3]
 authenticated=False
+antigravity_prompt_count=0
 if mode=='isolation':
     from pathlib import Path
     variable='CODEX_HOME' if protocol=='codex' else 'CLAUDE_CONFIG_DIR'
@@ -22,6 +23,48 @@ if mode=='isolation':
 def send(value):print(json.dumps(value),flush=True)
 def notify(method,params):send({'jsonrpc':'2.0','method':method,'params':params})
 def reply(v,result):send({'jsonrpc':'2.0','id':v['id'],'result':result})
+def claude_indexed_snapshots():
+    def stream(event_type, **fields):
+        send({'type': 'stream_event', 'parent_tool_use_id': None,
+              'event': {'type': event_type, **fields}})
+
+    def snapshot(message_id, *blocks):
+        send({'type': 'assistant', 'parent_tool_use_id': None,
+              'message': {'id': message_id, 'content': blocks}})
+
+    # Claude Code emits one assistant snapshot per completed block, with the
+    # same message ID and with no native block index in that snapshot.
+    message_id = 'indexed-message'
+    stream('message_start', message={'id': message_id})
+    stream('content_block_start', index=0, content_block={'type': 'thinking', 'thinking': ''})
+    stream('content_block_delta', index=0, delta={'type': 'thinking_delta', 'thinking': 'Plan'})
+    snapshot(message_id, {'type': 'thinking', 'thinking': 'Plan'})
+    stream('content_block_stop', index=0)
+
+    for index, initial, parts in [(1, '', ['Repeated', ' paragraph.']),
+                                  (2, 'Repeated', [' provisional wording.'])]:
+        stream('content_block_start', index=index, content_block={'type': 'text', 'text': initial})
+        for part in parts:
+            stream('content_block_delta', index=index, delta={'type': 'text_delta', 'text': part})
+        snapshot(message_id, {'type': 'text', 'text': 'Repeated paragraph.'})
+        stream('content_block_stop', index=index)
+
+    tool = {'type': 'tool_use', 'id': 'fixture-tool', 'name': 'Read'}
+    stream('content_block_start', index=3, content_block={**tool, 'input': {}})
+    snapshot(message_id, {**tool, 'input': {'file_path': 'fixture.txt'}})
+    stream('content_block_stop', index=3)
+    stream('message_stop')
+    send({'type': 'user', 'message': {'content': [
+        {'type': 'tool_result', 'tool_use_id': 'fixture-tool', 'content': 'fixture result'}]}})
+
+    stream('message_start', message={'id': 'after-tool'})
+    stream('content_block_start', index=0, content_block={'type': 'text', 'text': 'Stream only.'})
+    stream('content_block_stop', index=0)
+    stream('message_stop')
+    snapshot('full-only', {'type': 'text', 'text': 'Snapshot only.'},
+             {'type': 'text', 'text': 'Snapshot only.'})
+    send({'type': 'result', 'is_error': False, 'result': 'Snapshot only.'})
+
 def output():
     text='allowed' if mode!='deny' else 'denied'
     if mode=='title':text='<lumo-title>客户端架构评审</lumo-title>\n\n正常任务回复'
@@ -123,6 +166,23 @@ for line in sys.stdin:
         else:prompt_id=v['id']
         if mode=='crash':sys.exit(9)
         if mode=='cancel':continue
+        if mode.startswith('antigravity-'):
+            antigravity_prompt_count+=1
+            assert method=='session/prompt' and antigravity_prompt_count==1
+            update=lambda event:notify('session/update',{'sessionId':acp_session_id,'update':event})
+            text=lambda chunk:update({'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':chunk}})
+            update({'sessionUpdate':'tool_call','toolCallId':'file-edit','title':'Edit fixture','status':'in_progress'})
+            update({'sessionUpdate':'tool_call_update','toolCallId':'file-edit','status':'completed'})
+            message='Request contains an invalid argument.'
+            if mode=='antigravity-rpc-error':
+                send({'jsonrpc':'2.0','id':v['id'],'error':{'code':-32603,'message':'Internal error','data':{'error':{'code':400,'status':'INVALID_ARGUMENT','message':message}}}})
+            else:
+                warning=f'⚠ INVALID_ARGUMENT (code 400): {message}'
+                if mode=='antigravity-quoted-warning':text(warning)
+                else:text(f'\n{warning}\n')
+                if mode=='antigravity-recovered':text('Recovered and completed the work.')
+                reply(v,{'stopReason':'cancelled' if mode=='antigravity-cancelled' else 'end_turn'})
+            continue
         if mode=='questions':
             questions=[{'id':'first','question':'first','header':'first','options':[{'label':'方案 A'}]},{'id':'second','question':'second','header':'second','options':[{'label':'明天'}]}]
             send({'jsonrpc':'2.0','id':'questions','method':'item/tool/requestUserInput' if protocol=='codex' else 'interaction/requestUserInput','params':{'questions':questions}})
@@ -155,6 +215,9 @@ for line in sys.stdin:
         send({'type':'system','session_id':'claude1'})
         if mode=='crash':sys.exit(9)
         if mode=='cancel':continue
+        if mode == 'claude-indexed-snapshots':
+            claude_indexed_snapshots()
+            sys.exit(0)
         # Two assistant messages reuse the same block index, as real tool loops do.
         send({'type':'stream_event','event':{'type':'message_start','message':{'id':'msg1'}}})
         send({'type':'stream_event','event':{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'before tool'}}})

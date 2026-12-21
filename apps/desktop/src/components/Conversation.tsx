@@ -10,6 +10,13 @@ import { resourceMentions } from "../lib/mention-suggestions";
 import { lumoMention } from "../lib/lumo-guide";
 import type { MentionCandidate } from "../lib/mention-suggestions";
 import { composerReferenceSources } from "../lib/composer-references";
+import {
+  canMentionSession,
+  SESSION_DROP_EVENT,
+  SESSION_MENTION_PREFIX,
+  sessionMentionName,
+  sessionMentionSource,
+} from "../lib/session-mentions";
 import { callableRoles } from "../lib/role-mode";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
 import {
@@ -27,7 +34,7 @@ import { rememberAgentSelection } from "../lib/agent-selection";
 import { DesignReferences } from "./DesignReferences";
 import { lazyView } from "./lazy-view";
 import { Button as UiButton } from "@lumo/ui";
-import { ArrowDown, X } from "lucide-react";
+import { X } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -43,20 +50,25 @@ import { builtinCommands, type AgentCommand } from "../lib/commands";
 import { patchSession, setSessionMode, setSessionPermission, useHub } from "../lib/store";
 import type { Attachment, Role } from "../lib/types";
 import { useConversationScroll } from "../lib/use-conversation-scroll";
+import { useConversationTaskReview } from "../lib/conversation-task-review";
 import { useComposerDraft } from "../lib/composer-draft";
 import { ChangesSummary } from "./ActivityFloat";
-import { Companion } from "./Companion";
 import { ComposerContexts, RoleDirectory, type ContextKind } from "./ComposerControls";
 import { ExecutionForm } from "./ExecutionBar";
 import { MessageHistory } from "./MessageHistory";
+import {
+  ConversationComposerArea,
+  ConversationModePicker,
+  ConversationTimeline,
+  ConversationWelcome,
+} from "./ConversationLayout";
+import { ConversationTaskReview } from "./ConversationTaskReview";
 import { TextReferences } from "./TextReferences";
 import type { DraftReference } from "../lib/text-references";
 import { ProjectGitBranch } from "./ProjectGitBranch";
 import { ProjectOpenMenu } from "./ProjectOpenMenu";
 import { ToolIconButton } from "./Tooltip";
-import { QuickStarts } from "./QuickStarts";
 import { RichEditor, type RichEditorHandle } from "./RichEditor";
-import { Select } from "./Select";
 import { WorkflowQuestion } from "./WorkflowQuestion";
 import { TaskTray } from "./TaskTray";
 import { TeamInteraction } from "./TeamInteraction";
@@ -113,6 +125,7 @@ export const Conversation = memo(function Conversation({
   const session = useHub((state) =>
     state.sessions.find((t) => t.id === (sessionId ?? state.activeSession)),
   );
+  const taskReview = useConversationTaskReview(session?.id, undefined, !hidden);
   const projectConcierge = session?.kind !== "lumo" && session?.messages.some((m) => m.lumoContext);
   useEffect(() => {
     if (!hidden && projectConcierge && session?.id) return watchLumoWork(session.id);
@@ -167,6 +180,8 @@ export const Conversation = memo(function Conversation({
         (session.teamRun?.hostManaged && session.teamRun.status === "waiting")));
   const { draft, updateDraft } = useComposerDraft(workspaceId, session?.id);
   const { text, mentionIds } = draft;
+  const hasSessionTarget = mentionIds.some((id) => id.startsWith(SESSION_MENTION_PREFIX));
+  const assignmentAttempt = useRef<{ input: string; id: string }>(undefined);
   const setText = useCallback(
     (value: SetStateAction<string>) => {
       updateDraft((draft) => ({
@@ -247,6 +262,27 @@ export const Conversation = memo(function Conversation({
   const [importingMentions, setImportingMentions] = useState(false);
   const importing = importingAttachments || importingMentions;
   const composerRef = useRef<HTMLDivElement>(null);
+  const delegateFrom =
+    !hidden && !workflowQuestion && !collaborationTarget && session && canMentionSession(session)
+      ? session.id
+      : undefined;
+  useEffect(() => {
+    const composer = composerRef.current;
+    if (!composer || !delegateFrom) return;
+    const addSession = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      const target = useHub.getState().sessions.find((candidate) => candidate.id === id);
+      if (target && canMentionSession(target, delegateFrom)) {
+        editorRef.current?.insertMention(
+          SESSION_MENTION_PREFIX + target.id,
+          sessionMentionName(target),
+          "end",
+        );
+      }
+    };
+    composer.addEventListener(SESSION_DROP_EVENT, addSession);
+    return () => composer.removeEventListener(SESSION_DROP_EVENT, addSession);
+  }, [delegateFrom]);
   const [referenceDrafts, setReferenceDrafts] = useState<Record<string, DraftReference[]>>({});
   const referenceSession = session?.id || "";
   const references = [...textReferences, ...(referenceDrafts[referenceSession] || [])];
@@ -310,11 +346,7 @@ export const Conversation = memo(function Conversation({
     window.addEventListener("lumo:add-source", add);
     return () => window.removeEventListener("lumo:add-source", add);
   }, [embedded, hidden]);
-  const { scroll, content, atBottom, bottom } = useConversationScroll(
-    session?.id,
-    session?.messages,
-    hidden,
-  );
+  const layout = useConversationScroll(session?.id, session?.messages, hidden);
   const installed = useMemo(
     () => s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed)),
     [s.agents, s.detections],
@@ -334,6 +366,7 @@ export const Conversation = memo(function Conversation({
   const searchDirectory = project && desktop ? session?.directory || project.path : undefined;
   const mentionSources = useMemo(
     () => [
+      ...(delegateFrom ? [sessionMentionSource(delegateFrom, useHub.getState)] : []),
       ...composerReferenceSources(s.plugins),
       ...(searchDirectory
         ? [
@@ -351,7 +384,7 @@ export const Conversation = memo(function Conversation({
           ]
         : []),
     ],
-    [s.plugins, searchDirectory],
+    [delegateFrom, s.plugins, searchDirectory],
   );
   useEffect(() => {
     let disposed = false;
@@ -464,11 +497,11 @@ export const Conversation = memo(function Conversation({
     )
       return;
     const command = input.trim().split(/\s/)[0];
-    if (/^\/(goal|loop)$/.test(input.trim())) {
+    if (!hasSessionTarget && /^\/(goal|loop)$/.test(input.trim())) {
       setExecutionForm(command === "/goal" ? "goal" : "loop");
       return;
     }
-    if (command === "/new") {
+    if (!hasSessionTarget && command === "/new") {
       if (embedded) {
         s.notify("请使用任务导航中的“新建任务”创建另一项任务，当前输入会保留。");
         return;
@@ -478,14 +511,19 @@ export const Conversation = memo(function Conversation({
       s.newSession(session?.mode);
       return;
     }
-    if (command === "/status") {
+    if (!hasSessionTarget && command === "/status") {
       s.notify(
         `${agent?.name || "未选择 Agent"} · ${session?.profileId ? s.profiles.find((p) => p.id === session.profileId)?.name : "原生模型"} · ${session?.status || "idle"}`,
       );
       setText("");
       return;
     }
-    if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE)) {
+    if (
+      !agent &&
+      !hasSessionTarget &&
+      !a2aAgentId(mentionIds) &&
+      !mentionIds.includes(WORKFLOW_CAPTURE)
+    ) {
       s.notify("未检测到可用 Agent，请到设置中配置 CLI");
       return;
     }
@@ -499,6 +537,8 @@ export const Conversation = memo(function Conversation({
       setSendingDrafts((revision) => revision + 1);
     };
     try {
+      if (hasSessionTarget && collaborationTarget)
+        throw Error("请退出协作补充后再向其他会话指派工作");
       const loaded = [
         ...attachments,
         ...references.flatMap((reference) => (reference.attachment ? [reference.attachment] : [])),
@@ -531,7 +571,12 @@ export const Conversation = memo(function Conversation({
       if (sessionId && !session) throw Error("关联会话不可用，请重新载入任务。");
       const target = session || s.newSession("single", workspaceId);
       if (!target) return;
-      if (agent && !mentionIds.includes(WORKFLOW_CAPTURE) && target.agentId !== agent.id)
+      if (
+        agent &&
+        !hasSessionTarget &&
+        !mentionIds.includes(WORKFLOW_CAPTURE) &&
+        target.agentId !== agent.id
+      )
         patchSession(target.id, (current) => ({ ...current, agentId: agent.id, profileId: "" }));
       const sentAttachmentIds = new Set(attachments.map((attachment) => attachment.id));
       const selectedTarget = collaborationTarget
@@ -612,13 +657,22 @@ export const Conversation = memo(function Conversation({
         return true;
       }
       let accepted = false;
+      let clientMessageId: string;
+      if (hasSessionTarget) {
+        const identity = JSON.stringify([target.id, input, mentionIds]);
+        if (assignmentAttempt.current?.input !== identity)
+          assignmentAttempt.current = { input: identity, id: uid() };
+        clientMessageId = assignmentAttempt.current.id;
+      } else {
+        clientMessageId = uid();
+      }
       await useHub
         .getState()
         .send(
           selectedTarget ? `针对任务「${selectedTarget.task.title}」的补充要求：\n${input}` : input,
           loaded,
           {
-            clientMessageId: uid(),
+            clientMessageId,
             mentionIds: selectedTarget
               ? [selectedTarget.task.roleId]
               : mentionIds.filter((id) => !id.startsWith("file:")),
@@ -627,6 +681,7 @@ export const Conversation = memo(function Conversation({
             textReferences: references,
             onAccepted: () => {
               accepted = true;
+              if (hasSessionTarget) assignmentAttempt.current = undefined;
               if (collaborationTarget) clearCollaborationTarget(target.id);
               updateDraft((current) =>
                 current === draft ? { text: "", mentionIds: [] } : current,
@@ -656,7 +711,12 @@ export const Conversation = memo(function Conversation({
   voiceSubmitRef.current = async (value) => {
     if (sendingDrafts.current.has(draftOwner) || importing || pendingDesignReferences.length)
       throw new Error("输入内容仍在处理中，请稍后发送。");
-    if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE))
+    if (
+      !agent &&
+      !hasSessionTarget &&
+      !a2aAgentId(mentionIds) &&
+      !mentionIds.includes(WORKFLOW_CAPTURE)
+    )
       throw new Error("请先配置可用的 Agent。文字已保留。");
     if (/^\/(?:new|status|goal|loop)(?:\s|$)/.test(value.trim()))
       throw new Error("这条输入需要在会话中确认后执行。");
@@ -697,376 +757,338 @@ export const Conversation = memo(function Conversation({
           的协作任务，结果会回传到来源会话。
         </div>
       )}
-      <div className="conversation-scroll" ref={scroll}>
-        <div className="conversation-content" ref={content}>
-          {session?.messages.length ? (
-            session.collaborationView === "summary" && session.teamRun ? (
-              <CollaborationSummary session={session} />
-            ) : (
-              <MessageHistory key={session.id} session={session} onReference={addReference} />
-            )
+      <ConversationTimeline layout={layout}>
+        {session?.messages.length ? (
+          session.collaborationView === "summary" && session.teamRun ? (
+            <CollaborationSummary session={session} />
           ) : (
-            <div className="welcome">
-              <div className="welcome-mascot">
-                <Companion interactive />
-              </div>
-              <h1>
-                {session?.kind === "lumo"
-                  ? "交给 Lumo 来安排"
-                  : session?.mode === "team"
-                    ? "让角色协作完成任务"
-                    : "想做些什么？"}
-              </h1>
-              {session?.kind === "lumo" && (
-                <p className="lumo-welcome-description">
-                  告诉我你的目标。我会选择项目、安排任务，跟进执行并汇总结果。
-                </p>
-              )}
-              <QuickStarts
-                onChoose={(prompt) => {
-                  setText((draft) => (draft.trim() ? `${draft}\n\n${prompt}` : prompt));
-                  requestAnimationFrame(() => editorRef.current?.focus());
-                }}
-              />
-            </div>
-          )}
-        </div>
-      </div>
-      <div className="composer-area">
-        {!!session?.messages.length && !atBottom && (
-          <UiButton
-            className={`conversation-bottom ${busy ? "working" : ""}`}
-            title="滚动到最新消息"
-            aria-label="滚动到最新消息"
-            onClick={bottom}
-          >
-            {busy && (
-              <span className="scroll-working" aria-label="正在执行">
-                <i />
-                <i />
-                <i />
-              </span>
-            )}
-            <ArrowDown size={17} className="scroll-arrow" />
-          </UiButton>
+            <MessageHistory key={session.id} session={session} onReference={addReference} />
+          )
+        ) : (
+          <ConversationWelcome
+            lumo={session?.kind === "lumo"}
+            mode={session?.mode}
+            onChoose={(prompt) => {
+              setText((draft) => (draft.trim() ? `${draft}\n\n${prompt}` : prompt));
+              requestAnimationFrame(() => editorRef.current?.focus());
+            }}
+          />
         )}
-        <div className={`composer-wrap${fileDrop ? " is-file-drop" : ""}`} ref={composerRef}>
-          {fileDrop && <div className="composer-drop-hint">松开即可添加到当前会话</div>}
-          {busy &&
-            !workflowQuestion &&
-            !session?.messages.some(
-              (m) =>
-                m.role === "assistant" &&
-                !m.segmentClosed &&
-                ["thinking", "approval"].includes(m.status || ""),
-            ) && (
-              <p className="execution-current" role="status">
-                正在准备执行上下文并连接 Agent…
-              </p>
-            )}
-          <ChangesSummary sessionId={session?.id} />
-          {session && <LumoTasks sessionId={session.id} />}
-          <TaskTray session={session} embedded={embedded} />
-          <TeamProgress session={session} />
-          {session && <CollaborationDelivery session={session} />}
-          <TeamInteraction session={session} />
-          {!!session?.roleContext?.fromMessage && (
-            <p className="collaboration-context-note">
-              本轮已在新上下文继续，完整历史仍可查看；只读取当前任务相关的已采纳资料。
+      </ConversationTimeline>
+      <ConversationComposerArea
+        layout={layout}
+        hasMessages={!!session?.messages.length}
+        busy={busy}
+        fileDrop={fileDrop}
+        sessionDropTarget={delegateFrom}
+        wrapRef={composerRef}
+      >
+        {busy &&
+          !workflowQuestion &&
+          !session?.messages.some(
+            (m) =>
+              m.role === "assistant" &&
+              !m.segmentClosed &&
+              ["thinking", "approval"].includes(m.status || ""),
+          ) && (
+            <p className="execution-current" role="status">
+              正在准备执行上下文并连接 Agent…
             </p>
           )}
-          {recovery && (
-            <CollaborationRecovery
-              {...recovery}
-              onClose={() => useCollaborationNavigation.setState({ recovery: undefined })}
-            />
-          )}
-          {inspection && (
-            <CollaborationInspection
-              target={inspection}
-              onClose={() => useCollaborationNavigation.setState({ inspection: undefined })}
-            />
-          )}
-          {collaborationTarget && (
-            <div className="collaboration-target" role="status">
-              <span>补充给：{collaborationTarget.label}</span>
-              <UiButton
-                className="plain"
-                aria-label="移除协作补充目标"
-                onClick={() => clearCollaborationTarget(collaborationTarget.sessionId)}
-              >
-                <X size={13} />
-              </UiButton>
-            </div>
-          )}
-          {session && workflowQuestion ? (
-            <WorkflowQuestion
-              key={workflowQuestion.id}
-              sessionId={session.id}
-              question={workflowQuestion}
-            />
-          ) : (
-            <>
-              <div className="context-bar">
-                {session?.kind === "lumo" ? (
-                  <UiButton
-                    className="lumo-mode-label"
-                    aria-label="打开管家设置"
-                    onClick={() => s.update({ page: "settings", settingsTarget: { tab: "lumo" } })}
-                  >
-                    Lumo 管家 · 设置
-                  </UiButton>
-                ) : (
-                  <Select
-                    className="conversation-mode"
-                    label="会话模式"
-                    value={session?.mode || "single"}
-                    disabled={busy}
-                    options={[
-                      { value: "single", label: "对话模式" },
-                      { value: "team", label: "角色模式" },
-                    ]}
-                    onValueChange={(value) => {
-                      const mode = value === "team" ? "team" : "single";
-                      if (!session) {
-                        patch({ mode });
-                        return;
-                      }
-                      try {
-                        setSessionMode(session.id, mode);
-                      } catch (error) {
-                        s.notify(errorText(error));
-                      }
-                    }}
-                  />
-                )}
-
-                {session?.kind === "lumo" ? null : project ? (
-                  <ProjectOpenMenu
-                    project={session?.directory ? { ...project, path: session.directory } : project}
-                    onChange={() =>
-                      void s.addWorkspace(project.filePath ? "file" : "directory", true)
-                    }
-                    disabled={busy || embedded}
-                  />
-                ) : (
-                  <UiButton
-                    className="project-button"
-                    disabled={busy || embedded}
-                    onClick={() => void s.addWorkspace("file", true)}
-                  >
-                    选择或创建项目
-                  </UiButton>
-                )}
-                {project && projectRoots(project).length > 0 && (
-                  <ProjectGitBranch
-                    key={JSON.stringify([
-                      project.id,
-                      session?.directory || project.path,
-                      session?.id,
-                    ])}
-                    projectId={project.id}
-                    projectPath={session?.directory || project.path}
-                    sessionId={session?.id}
-                    busy={busy}
-                  />
-                )}
-                {project && (
-                  <ToolIconButton
-                    className="icon-button"
-                    disabled={busy || embedded}
-                    tooltip="移除项目关联"
-                    onClick={() => {
-                      patch({
-                        workspaceId: "",
-                        directory: undefined,
-                        nativeIds: {},
-                      });
-                      if (!embedded) s.update({ activeWorkspace: "" });
-                      void s.scan();
-                    }}
-                  >
-                    <X size={13} />
-                  </ToolIconButton>
-                )}
-              </div>
-              <ComposerSurface>
-                <TextReferences
-                  key={referenceSession}
-                  references={references}
-                  onRemove={(ids) => {
-                    removeReferences(referenceSession, ids);
-                    editorRef.current?.focus();
-                  }}
-                />
-                <ComposerContexts
-                  ids={session?.contextIds || []}
-                  resources={s.resources}
-                  onRemove={(id) =>
-                    patch({
-                      contextIds: session?.contextIds?.filter((item) => item !== id),
-                      nativeIds: {},
-                    })
-                  }
-                />
-                <ComposerAttachments
-                  attachments={attachments}
-                  importing={importing}
-                  sessionId={session?.id}
-                  onRemove={(id) =>
-                    setAttachments((current) => current.filter((item) => item.id !== id))
-                  }
-                />
-                {session && (
-                  <DesignReferences
-                    sessionId={session.id}
-                    mentions={mentionIds}
-                    pending={pendingDesignReferences}
-                    onRemove={(id) => setMentionIds((ids) => ids.filter((value) => value !== id))}
-                  />
-                )}
-                <RichEditor
-                  key={session?.id || "new"}
-                  ref={editorRef}
-                  value={text}
-                  onChange={(v, ids) => {
-                    updateDraft((previous) => ({
-                      text: v,
-                      mentionIds: [
-                        ...new Set([
-                          ...previous.mentionIds.filter((id) => id.startsWith("design:")),
-                          ...ids.filter((id) => !id.startsWith("design:")),
-                        ]),
-                      ],
-                    }));
-                  }}
-                  resources={[
-                    lumoMention,
-                    ...a2aSuggestions.map((item) =>
-                      session?.kind === "lumo"
-                        ? { ...item, description: "由 Lumo 管家派发" }
-                        : item,
-                    ),
-                    ...(desktop && session && workflowAssistantEnabled(s)
-                      ? [
-                          {
-                            id: WORKFLOW_CAPTURE,
-                            name: "需求整理",
-                            kind: "workflow",
-                            description: "把当前会话中已完成的任务整理成可复用的工作流",
-                          },
-                        ]
-                      : []),
-                    ...(workflowsEnabled
-                      ? workflows.map((workflow) => ({
-                          id: WORKFLOW_MENTION + workflow.id,
-                          name: workflow.name,
-                          kind: "workflow",
-                          description: workflow.description || "按已配置的步骤执行",
-                        }))
-                      : []),
-                    {
-                      id: "team:auto",
-                      name: "team",
-                      kind: "team",
-                      description: "启动团队协作，自动分配已有角色",
-                    },
-                    ...computers
-                      .filter((t) => !session?.deviceTask && t.online && t.supported)
-                      .map((t) => ({
-                        id: "device:" + t.deviceId,
-                        name: t.deviceName,
-                        kind: "device",
-                        description:
-                          "派发到电脑 · " +
-                          (t.state?.snapshot.workspaces.find((w) => w.id === t.workspaceId)?.name ||
-                            "请先配置执行项目"),
-                      })),
-                    ...resourceSuggestions,
-                  ]}
-                  mentionSources={mentionSources}
-                  onAdd={(kind) => (kind === "file" ? void pickFiles() : setContextKind(kind))}
-                  commands={[
-                    ...commands,
-                    ...(s.reportedCommands[agent?.id || ""] || []).filter(
-                      (c) => !commands.some((x) => x.name === c.name),
-                    ),
-                  ]}
-                  members={memberSuggestions}
-                  onSubmit={submit}
-                  onFiles={addAttachments}
-                  placeholder={
-                    session?.kind === "lumo"
-                      ? "告诉 Lumo 你的目标…"
-                      : session?.mode === "team"
-                        ? canSteer
-                          ? "补充要求，团队会自动调整下一步…"
-                          : "描述任务，Agent 会自动分工协作…"
-                        : "随心输入，开始一个任务…"
-                  }
-                />
-                <ConversationComposerToolbar
-                  session={session}
-                  agent={agent}
-                  installed={installed}
-                  permission={session?.permissionMode || s.defaultPermissionMode || "auto"}
-                  onPermissionChange={(mode) => {
-                    void setSessionPermission(session?.id || "", mode).catch((e) =>
-                      s.notify(errorText(e)),
-                    );
-                  }}
-                  onPickFiles={() => void pickFiles()}
-                  contextKind={contextKind}
-                  onContextKindChange={setContextKind}
-                  patch={patch}
-                  onLeaveAgent={() => {
-                    if (session) rememberAgentSelection(session);
-                  }}
-                  device={
-                    session && <DevicePicker session={session} patch={patch} disabled={busy} />
-                  }
-                  team={
-                    session?.mode === "team" ? (
-                      <RoleDirectory
-                        session={session}
-                        disabled={busy}
-                        onEdit={(r) =>
-                          setEditing(
-                            r || {
-                              id: uid(),
-                              name: "",
-                              agentId: agent?.id || "",
-                              profileId: "",
-                              identity: "",
-                              color: "#7b7b7b",
-                            },
-                          )
-                        }
-                      />
-                    ) : undefined
-                  }
+        <ChangesSummary sessionId={session?.id} />
+        {session && <LumoTasks sessionId={session.id} />}
+        <TaskTray session={session} embedded={embedded} />
+        <TeamProgress session={session} />
+        {session && <CollaborationDelivery session={session} />}
+        <TeamInteraction session={session} />
+        {!!session?.roleContext?.fromMessage && (
+          <p className="collaboration-context-note">
+            本轮已在新上下文继续，完整历史仍可查看；只读取当前任务相关的已采纳资料。
+          </p>
+        )}
+        {recovery && (
+          <CollaborationRecovery
+            {...recovery}
+            onClose={() => useCollaborationNavigation.setState({ recovery: undefined })}
+          />
+        )}
+        {inspection && (
+          <CollaborationInspection
+            target={inspection}
+            onClose={() => useCollaborationNavigation.setState({ inspection: undefined })}
+          />
+        )}
+        {collaborationTarget && (
+          <div className="collaboration-target" role="status">
+            <span>补充给：{collaborationTarget.label}</span>
+            <UiButton
+              className="plain"
+              aria-label="移除协作补充目标"
+              onClick={() => clearCollaborationTarget(collaborationTarget.sessionId)}
+            >
+              <X size={13} />
+            </UiButton>
+          </div>
+        )}
+        {session && workflowQuestion ? (
+          <WorkflowQuestion
+            key={workflowQuestion.id}
+            sessionId={session.id}
+            question={workflowQuestion}
+          />
+        ) : (
+          <>
+            {taskReview && (
+              <ConversationTaskReview item={taskReview} disabled={busy || submitting} />
+            )}
+            <div className="context-bar">
+              {session?.kind === "lumo" ? (
+                <UiButton
+                  className="lumo-mode-label"
+                  aria-label="打开管家设置"
+                  onClick={() => s.update({ page: "settings", settingsTarget: { tab: "lumo" } })}
                 >
-                  <VoiceButton
-                    target={{
-                      sessionId: session?.id,
-                      workspaceId,
-                      name: session?.name || "新会话",
-                    }}
-                    disabled={hidden || !!session?.archivedAt}
-                  />
-                  <ComposerSendButton
-                    busy={showStop}
-                    title={actionLabel}
-                    aria-label={actionLabel}
-                    disabled={!showStop && !canSubmit}
-                    onClick={showStop ? () => void s.stop(session?.id) : () => void submit()}
-                  />
-                </ConversationComposerToolbar>
-              </ComposerSurface>
-            </>
-          )}
-        </div>
-      </div>
+                  Lumo 管家 · 设置
+                </UiButton>
+              ) : (
+                <ConversationModePicker
+                  mode={session?.mode}
+                  disabled={busy}
+                  onChange={(mode) => {
+                    if (!session) {
+                      patch({ mode });
+                      return;
+                    }
+                    try {
+                      setSessionMode(session.id, mode);
+                    } catch (error) {
+                      s.notify(errorText(error));
+                    }
+                  }}
+                />
+              )}
+
+              {session?.kind === "lumo" ? null : project ? (
+                <ProjectOpenMenu
+                  project={session?.directory ? { ...project, path: session.directory } : project}
+                  onChange={() =>
+                    void s.addWorkspace(project.filePath ? "file" : "directory", true)
+                  }
+                  disabled={busy || embedded}
+                />
+              ) : (
+                <UiButton
+                  className="project-button"
+                  disabled={busy || embedded}
+                  onClick={() => void s.addWorkspace("file", true)}
+                >
+                  选择或创建项目
+                </UiButton>
+              )}
+              {project && projectRoots(project).length > 0 && (
+                <ProjectGitBranch
+                  key={JSON.stringify([
+                    project.id,
+                    session?.directory || project.path,
+                    session?.id,
+                  ])}
+                  projectId={project.id}
+                  projectPath={session?.directory || project.path}
+                  sessionId={session?.id}
+                  busy={busy}
+                />
+              )}
+              {project && (
+                <ToolIconButton
+                  className="icon-button"
+                  disabled={busy || embedded}
+                  tooltip="移除项目关联"
+                  onClick={() => {
+                    patch({
+                      workspaceId: "",
+                      directory: undefined,
+                      nativeIds: {},
+                    });
+                    if (!embedded) s.update({ activeWorkspace: "" });
+                    void s.scan();
+                  }}
+                >
+                  <X size={13} />
+                </ToolIconButton>
+              )}
+            </div>
+            <ComposerSurface>
+              <TextReferences
+                key={referenceSession}
+                references={references}
+                onRemove={(ids) => {
+                  removeReferences(referenceSession, ids);
+                  editorRef.current?.focus();
+                }}
+              />
+              <ComposerContexts
+                ids={session?.contextIds || []}
+                resources={s.resources}
+                onRemove={(id) =>
+                  patch({
+                    contextIds: session?.contextIds?.filter((item) => item !== id),
+                    nativeIds: {},
+                  })
+                }
+              />
+              <ComposerAttachments
+                attachments={attachments}
+                importing={importing}
+                sessionId={session?.id}
+                onRemove={(id) =>
+                  setAttachments((current) => current.filter((item) => item.id !== id))
+                }
+              />
+              {session && (
+                <DesignReferences
+                  sessionId={session.id}
+                  mentions={mentionIds}
+                  pending={pendingDesignReferences}
+                  onRemove={(id) => setMentionIds((ids) => ids.filter((value) => value !== id))}
+                />
+              )}
+              <RichEditor
+                key={session?.id || "new"}
+                ref={editorRef}
+                value={text}
+                onChange={(v, ids) => {
+                  updateDraft((previous) => ({
+                    text: v,
+                    mentionIds: [
+                      ...new Set([
+                        ...previous.mentionIds.filter((id) => id.startsWith("design:")),
+                        ...ids.filter((id) => !id.startsWith("design:")),
+                      ]),
+                    ],
+                  }));
+                }}
+                resources={[
+                  lumoMention,
+                  ...a2aSuggestions.map((item) =>
+                    session?.kind === "lumo" ? { ...item, description: "由 Lumo 管家派发" } : item,
+                  ),
+                  ...(desktop && session && workflowAssistantEnabled(s)
+                    ? [
+                        {
+                          id: WORKFLOW_CAPTURE,
+                          name: "需求整理",
+                          kind: "workflow",
+                          description: "把当前会话中已完成的任务整理成可复用的工作流",
+                        },
+                      ]
+                    : []),
+                  ...(workflowsEnabled
+                    ? workflows.map((workflow) => ({
+                        id: WORKFLOW_MENTION + workflow.id,
+                        name: workflow.name,
+                        kind: "workflow",
+                        description: workflow.description || "按已配置的步骤执行",
+                      }))
+                    : []),
+                  {
+                    id: "team:auto",
+                    name: "team",
+                    kind: "team",
+                    description: "启动团队协作，自动分配已有角色",
+                  },
+                  ...computers
+                    .filter((t) => !session?.deviceTask && t.online && t.supported)
+                    .map((t) => ({
+                      id: "device:" + t.deviceId,
+                      name: t.deviceName,
+                      kind: "device",
+                      description:
+                        "派发到电脑 · " +
+                        (t.state?.snapshot.workspaces.find((w) => w.id === t.workspaceId)?.name ||
+                          "请先配置执行项目"),
+                    })),
+                  ...resourceSuggestions,
+                ]}
+                mentionSources={mentionSources}
+                onAdd={(kind) => (kind === "file" ? void pickFiles() : setContextKind(kind))}
+                commands={[
+                  ...commands,
+                  ...(s.reportedCommands[agent?.id || ""] || []).filter(
+                    (c) => !commands.some((x) => x.name === c.name),
+                  ),
+                ]}
+                members={memberSuggestions}
+                onSubmit={submit}
+                onFiles={addAttachments}
+                placeholder={
+                  session?.kind === "lumo"
+                    ? "告诉 Lumo 你的目标…"
+                    : session?.mode === "team"
+                      ? canSteer
+                        ? "补充要求，团队会自动调整下一步…"
+                        : "描述任务，Agent 会自动分工协作…"
+                      : "随心输入，开始一个任务…"
+                }
+              />
+              <ConversationComposerToolbar
+                session={session}
+                agent={agent}
+                installed={installed}
+                permission={session?.permissionMode || s.defaultPermissionMode || "auto"}
+                onPermissionChange={(mode) => {
+                  void setSessionPermission(session?.id || "", mode).catch((e) =>
+                    s.notify(errorText(e)),
+                  );
+                }}
+                onPickFiles={() => void pickFiles()}
+                contextKind={contextKind}
+                onContextKindChange={setContextKind}
+                patch={patch}
+                onLeaveAgent={() => {
+                  if (session) rememberAgentSelection(session);
+                }}
+                device={session && <DevicePicker session={session} patch={patch} disabled={busy} />}
+                team={
+                  session?.mode === "team" ? (
+                    <RoleDirectory
+                      session={session}
+                      disabled={busy}
+                      onEdit={(r) =>
+                        setEditing(
+                          r || {
+                            id: uid(),
+                            name: "",
+                            agentId: agent?.id || "",
+                            profileId: "",
+                            identity: "",
+                            color: "#7b7b7b",
+                          },
+                        )
+                      }
+                    />
+                  ) : undefined
+                }
+              >
+                <VoiceButton
+                  target={{
+                    sessionId: session?.id,
+                    workspaceId,
+                    name: session?.name || "新会话",
+                  }}
+                  disabled={hidden || !!session?.archivedAt}
+                />
+                <ComposerSendButton
+                  busy={showStop}
+                  title={actionLabel}
+                  aria-label={actionLabel}
+                  disabled={!showStop && !canSubmit}
+                  onClick={showStop ? () => void s.stop(session?.id) : () => void submit()}
+                />
+              </ConversationComposerToolbar>
+            </ComposerSurface>
+          </>
+        )}
+      </ConversationComposerArea>
       {executionForm && (
         <ExecutionForm
           kind={executionForm}

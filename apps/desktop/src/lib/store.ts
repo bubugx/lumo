@@ -2,6 +2,7 @@ import { A2A_MENTION, a2aAgentId } from "./a2a";
 import { openProjectEditor } from "./project-editor";
 import { projectResourcePaths } from "./projects";
 import { messageBody, messageReferences, referenceBlock } from "./text-references";
+import { canMentionSession, SESSION_MENTION_PREFIX } from "./session-mentions";
 import { LUMO_MENTION } from "./lumo-guide";
 import { normalizeLumoSettings } from "./lumo-settings";
 import { useLumoReceipts } from "./lumo-work-host";
@@ -36,7 +37,8 @@ import {
 import { AGENTS, initial } from "./hub-defaults";
 import { permissionPreference } from "./permission-preferences";
 import { preservePluginSettings } from "./plugin-settings";
-import { validInstances } from "./provider-instances";
+import { instanceAgent, supportsInstances, validInstances } from "./provider-instances";
+import { rememberAgentSelection } from "./agent-selection";
 import {
   createHostStream,
   type HostCheckpoint,
@@ -268,6 +270,35 @@ const {
   teamJobs,
   retryTurns,
 } = runtime;
+export function setSessionProviderAccount(id: string, agentId: string, instanceId?: string) {
+  const state = useHub.getState();
+  const session = state.sessions.find((item) => item.id === id);
+  const agent = state.agents.find((item) => item.id === agentId);
+  if (
+    state.activeSession !== id ||
+    !session ||
+    session.agentId !== agentId ||
+    session.mode === "team" ||
+    session.kind === "lumo" ||
+    session.profileId ||
+    !agent ||
+    !supportsInstances(agent)
+  )
+    throw Error("当前会话无法切换此 Agent 的账号。");
+  if (session.providerInstanceId === instanceId) return;
+  if (sessionModeBlockReason(session) || sendJobs.has(id))
+    throw Error("请先结束当前会话的任务和待发送消息，再切换账号。");
+  instanceAgent(agent, state.providerInstances, instanceId);
+  const next = {
+    ...session,
+    providerInstanceId: instanceId,
+    nativeModel: undefined,
+    reasoningEffort: undefined,
+    nativeIds: {},
+  };
+  patchSession(id, () => next);
+  rememberAgentSelection(next);
+}
 export function setSessionMode(id: string, mode: Session["mode"], roleIds?: string[]) {
   const state = useHub.getState();
   const session = state.sessions.find((item) => item.id === id);
@@ -567,7 +598,19 @@ export const useHub = create<Hub>((set, get) => ({
               });
               return;
             }
-            if (event.kind.startsWith("queue."))
+            if (event.kind === "session.assignment") {
+              const message = event.data.message as Message | undefined;
+              if (message?.role === "system" && message.id) {
+                get().update({
+                  sessions: get().sessions.map((session) =>
+                    session.id === event.sessionId &&
+                    !session.messages.some((current) => current.id === message.id)
+                      ? { ...session, messages: [...session.messages, message] }
+                      : session,
+                  ),
+                });
+              }
+            } else if (event.kind.startsWith("queue."))
               get().update({ sessions: projectQueue(get().sessions, event) });
             else if (event.kind.startsWith("team.")) {
               const sessions = projectTeam(get().sessions, event);
@@ -878,6 +921,48 @@ export const useHub = create<Hub>((set, get) => ({
   async send(text, attachments = [], options = {}) {
     let s = get();
     const rawText = text;
+    const destinations = [...new Set(options.mentionIds || [])].filter((id) =>
+      id.startsWith(SESSION_MENTION_PREFIX),
+    );
+    if (destinations.length) {
+      const sourceSession = s.sessions.find(
+        (session) => session.id === (options.sessionId || s.activeSession),
+      );
+      if (!sourceSession || !canMentionSession(sourceSession))
+        throw Error("请打开本机单人会话后再指派工作");
+      if (attachments.length || options.textReferences?.length)
+        throw Error("跨会话指派请使用文字，附件和引用已保留");
+      if (
+        options.editMessageId ||
+        options.retryMessageId ||
+        options.mentionIds?.some((id) => !id.startsWith(SESSION_MENTION_PREFIX)) ||
+        requestsTeam(text, options.mentionIds)
+      )
+        throw Error("请单独选择目标会话并填写指派内容");
+      const instruction = rawText
+        .replace(/\[@ [^\]]+\]/g, (token) => {
+          const id = token.match(/\bid="([^"]+)"/)?.[1];
+          return id && destinations.includes(id) ? "" : token;
+        })
+        .trim();
+      if (!instruction) throw Error("请填写要指派的工作");
+      await s.save();
+      const receipt = await call<{ assignments: { sessionName: string }[] }>(
+        "session_assignment_send",
+        {
+          sourceSessionId: sourceSession.id,
+          sessionIds: destinations.map((id) => id.slice(SESSION_MENTION_PREFIX.length)),
+          commandId: options.clientMessageId || uid(),
+          instruction,
+        },
+      );
+      options.onAccepted?.();
+      void syncHostStream?.().catch(() => {});
+      s.notify(
+        `已指派给 ${receipt.assignments.map((assignment) => assignment.sessionName).join("、")}`,
+      );
+      return;
+    }
     text = text.replace(/\[@ [^\]]+\]/g, (token) => {
       const id = token.match(/\bid="([^"]+)"/)?.[1];
       if (id === TEAM_MENTION) return "@team";

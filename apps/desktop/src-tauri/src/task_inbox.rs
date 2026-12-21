@@ -219,7 +219,7 @@ fn validate(draft: &Draft) -> Result<(), String> {
         || draft.mention_ids.iter().any(|id| id.is_empty() || id.len() > 4000 || id.chars().any(char::is_control))
         || [&draft.native_model, &draft.reasoning_effort].into_iter().flatten()
             .any(|value| value.len() > 200 || value.chars().any(char::is_control))
-        || !["ask", "auto", "full"].contains(&draft.permission_mode.as_str())
+        || !["default", "ask", "auto", "full"].contains(&draft.permission_mode.as_str())
         || draft.parameters.len() > 20
         || draft.parameters.iter().any(|(k, v)| {
             k.is_empty()

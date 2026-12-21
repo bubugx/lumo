@@ -2,7 +2,7 @@ import type { ConversationSource } from "./conversation-source";
 import { useEffect, useMemo, useState } from "react";
 import { artifactInventory, cachedArtifactInventory } from "./artifact-inventory";
 import { desktop } from "./bridge";
-import { messageArtifacts, runMessageArtifacts, type MessageArtifact } from "./message-artifacts";
+import { artifactFiles, runMessageArtifacts, type MessageArtifact } from "./message-artifacts";
 import { useHub } from "./store";
 import type { Session } from "./types";
 
@@ -10,14 +10,7 @@ function inventoryFiles(entries: { path: string; modified?: number }[]) {
   const ordered = entries
     .map((entry, index) => ({ ...entry, index }))
     .sort((a, b) => (b.modified || 0) - (a.modified || 0) || b.index - a.index);
-  return messageArtifacts({
-    id: "inventory",
-    role: "assistant",
-    name: "",
-    time: 0,
-    blocks: [],
-    fileChanges: ordered.map((entry) => ({ path: entry.path, status: "A" })),
-  });
+  return artifactFiles(ordered.map((entry) => entry.path));
 }
 
 export function sessionArtifactTurns(session: Session | undefined, cwd: string) {

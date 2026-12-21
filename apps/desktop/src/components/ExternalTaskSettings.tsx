@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, confirmAction, Input, Textarea } from "@lumo/ui";
 import { errorText } from "../lib/bridge";
+import { useHub } from "../lib/store";
 import {
   controlMcp,
   scopeLabel,
@@ -15,6 +16,7 @@ const toggle = (selected: string[], value: string) =>
   selected.includes(value) ? selected.filter((item) => item !== value) : [...selected, value];
 
 export function ExternalTaskSettings() {
+  const agents = useHub((hub) => hub.agents);
   const [status, setStatus] = useState<ControlStatus>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -209,10 +211,14 @@ export function ExternalTaskSettings() {
           <div className="setting-row" key={grant.id}>
             <div>
               <strong>{grant.clientName}</strong>
-              <p className="form-hint">
-                {grant.projects.map((project) => project.name).join("、")} ·{" "}
-                {grant.scopes.map(scopeLabel).join("、")}
-              </p>
+              <p className="form-hint">{grant.scopes.map(scopeLabel).join("、")}</p>
+              <ul className="external-task-projects">
+                {grant.projects.map((project) => (
+                  <li key={project.id}>
+                    {project.name} <code>{project.id}</code>
+                  </li>
+                ))}
+              </ul>
             </div>
             <Button
               className="secondary"
@@ -232,6 +238,20 @@ export function ExternalTaskSettings() {
           </div>
         ))}
       </section>
+      <details className="setting-section external-task-identifiers">
+        <summary>执行器 ID</summary>
+        {agents.length ? (
+          <ul className="external-task-projects">
+            {agents.map((agent) => (
+              <li key={agent.id}>
+                {agent.name} <code>{agent.id}</code>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="form-hint">暂无执行器配置。</p>
+        )}
+      </details>
       {error && !register && !consent && <p role="alert">{error}</p>}
       {register && (
         <Modal
@@ -303,7 +323,9 @@ export function ExternalTaskSettings() {
                   checked={selectedProjects.includes(project.id)}
                   onChange={() => setSelectedProjects((items) => toggle(items, project.id))}
                 />
-                {project.name}
+                <span>
+                  {project.name} <code>{project.id}</code>
+                </span>
               </label>
             ))}
             {!projects.length && <p className="form-hint">请先添加可用项目。</p>}

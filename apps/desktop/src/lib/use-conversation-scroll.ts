@@ -31,10 +31,12 @@ export function useConversationScroll(
   }, [hidden, messages]);
   useLayoutEffect(() => {
     if (focus.sessionId !== sessionId || !focus.messageId) return;
-    const element = document.getElementById(`message-${focus.messageId}`);
-    if (!element || !scroll.current?.contains(element)) return;
+    const element = scroll.current?.querySelector<HTMLElement>(
+      `article.message[data-message-id="${CSS.escape(focus.messageId)}"]`,
+    );
+    if (!element) return;
     controller.current?.focus(element);
     useMessageFocus.setState({ sessionId: "", messageId: "" });
-  }, [sessionId, focus.revision]);
+  }, [sessionId, focus.revision, messages]);
   return { scroll, content, atBottom, bottom: () => controller.current?.bottom() };
 }

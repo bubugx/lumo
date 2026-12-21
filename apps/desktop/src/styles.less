@@ -1717,6 +1717,11 @@ kbd {
 .markdown p {
   margin: 0 0 12px;
 }
+.markdown hr {
+  border: 0;
+  border-block-start: 1px solid var(--border);
+  margin: 16px 0;
+}
 .markdown h1,
 .markdown h2,
 .markdown h3 {
@@ -1786,6 +1791,30 @@ kbd {
   padding: 8px;
   text-align: left;
 }
+.markdown-table-scroll {
+  max-inline-size: 100%;
+  margin-block: 12px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--input-border) transparent;
+}
+.markdown-table-scroll:focus-visible {
+  outline: 1px solid var(--muted);
+  outline-offset: -1px;
+}
+.markdown-table-scroll > table {
+  margin: 0;
+}
+.markdown-table-scroll th {
+  white-space: nowrap;
+}
+.markdown-table-scroll :is(th, td) code {
+  display: inline-block;
+  inline-size: max-content;
+  max-inline-size: 32ch;
+  vertical-align: baseline;
+}
 .markdown ul,
 .markdown ol {
   padding-left: 22px;
@@ -1793,6 +1822,7 @@ kbd {
 .message.user .markdown {
   background: var(--hover);
   display: inline-block;
+  max-inline-size: 100%;
   padding: 10px 16px;
   border-radius: 2px 13px 13px 13px;
 }
@@ -4729,9 +4759,11 @@ html.is-dragging-float iframe {
   color: var(--muted);
 }
 
-/* Goal and pending work stay with the composer instead of scrolling away. */
+/* Task controls sit against the top of the composer. */
 .task-tray,
-.composer-wrap > .queue-tray {
+.composer-wrap > .queue-tray,
+.composer-wrap > .conversation-task-review,
+.composer-wrap > .conversation-task-receipt {
   position: relative;
   flex-shrink: 0;
   margin: 0 12px;
@@ -4740,6 +4772,53 @@ html.is-dragging-float iframe {
   border-radius: 16px 16px 0 0;
   background: var(--workbench-toolbar);
   overflow: hidden;
+}
+.conversation-task-review-row {
+  --control-height: 32px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  padding: 4px 8px;
+}
+.conversation-task-review-status {
+  padding-inline-start: 4px;
+}
+.conversation-task-review-status,
+.conversation-task-receipt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.conversation-task-receipt {
+  min-height: 30px;
+  padding-inline: 12px;
+}
+.conversation-task-review-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  margin-left: auto;
+}
+.conversation-task-review-actions > .lumo-button {
+  white-space: nowrap;
+}
+.conversation-task-review-row > .lumo-input {
+  --ui-field-background: var(--surface);
+  --ui-field-border: var(--border);
+  --ui-field-hover: var(--surface);
+  flex: 1 1 80px;
+  min-width: 0;
+}
+.conversation-task-review-error {
+  margin: 0;
+  padding: 0 12px 5px;
+  color: var(--danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 .task-tray .execution-mode-bar {
   border: 0;
@@ -4915,7 +4994,9 @@ html.is-dragging-float iframe {
 }
 @media (max-width: 700px) {
   .task-tray,
-  .composer-wrap > .queue-tray {
+  .composer-wrap > .queue-tray,
+  .composer-wrap > .conversation-task-review,
+  .composer-wrap > .conversation-task-receipt {
     margin: 0 6px;
   }
   .task-tray .execution-mode-summary strong {
@@ -5177,9 +5258,6 @@ html.is-dragging-float iframe {
 }
 
 /* Session summaries and existing tool instances float without taking a chat column. */
-.workbench[data-overview-room]:has(> .execution-float:not([hidden])) > .conversation {
-  padding-inline-end: var(--execution-float-inset, 0px);
-}
 .execution-float {
   position: absolute;
   top: 18px;
@@ -6512,7 +6590,7 @@ html.is-dragging-float iframe {
   max-height: none;
   overflow: visible;
 }
-.composer-wrap.is-file-drop {
+.composer-wrap:is(.is-file-drop, [data-session-drag-over]) {
   outline: 2px solid var(--link);
   outline-offset: 3px;
 }
@@ -6689,8 +6767,15 @@ html.is-dragging-float iframe {
   overflow-wrap: anywhere;
 }
 /* A growing row must not redistribute every previously visible column. */
-.markdown.is-streaming table {
+.markdown.is-streaming .markdown-table-scroll > table {
   table-layout: fixed;
+  min-inline-size: calc(var(--markdown-table-columns) * 7rem);
+}
+.markdown.is-streaming .markdown-table-scroll th {
+  white-space: normal;
+}
+.markdown.is-streaming .markdown-table-scroll :is(th, td) code {
+  max-inline-size: min(100%, 32ch);
 }
 
 .sidebar-sort-row {

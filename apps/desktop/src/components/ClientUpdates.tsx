@@ -62,7 +62,8 @@ export function ClientUpdateSettings() {
           <strong>{status.version ? `发现新版本 v${status.version}` : labels[status.phase]}</strong>
           <p>
             {desktop
-              ? status.error ||
+              ? status.installBlocked?.message ||
+                status.error ||
                 (status.checkedAt
                   ? `上次检查：${new Date(status.checkedAt).toLocaleString("zh-CN")}`
                   : "启动时自动检查更新")
@@ -88,6 +89,7 @@ export function ClientUpdateDialog() {
     ? Math.min(100, Math.round((status.downloaded / status.total) * 100))
     : undefined;
   const downloading = ["downloading", "verifying"].includes(status.phase);
+  const installBlocked = status.phase === "ready" && status.installBlocked;
   return (
     <Modal title={status.version ? `Lumo v${status.version}` : "检查应用更新"} onClose={close}>
       <div className="client-update-dialog">
@@ -100,7 +102,9 @@ export function ClientUpdateDialog() {
             <Download size={25} />
           )}
           <div>
-            <strong>{labels[status.phase]}</strong>
+            <strong>
+              {installBlocked ? "更新包已下载并校验，等待安装。" : labels[status.phase]}
+            </strong>
             <p>
               当前版本 v{status.currentVersion}
               {status.version && ` → v${status.version}`}
@@ -126,14 +130,16 @@ export function ClientUpdateDialog() {
             </span>
           </div>
         )}
-        {(status.error || saveError) && (
+        {!installBlocked && (status.error || saveError) && (
           <MessageFeedback>{saveError || status.error}</MessageFeedback>
         )}
         {status.phase === "ready" && (
-          <p className="client-update-hint">
-            {busyTasks
-              ? `还有 ${busyTasks} 个任务进行中，请等任务结束后安装。`
-              : "安装将保存会话并关闭应用及终端，然后自动重启。"}
+          <p className="client-update-hint" role={installBlocked ? "status" : undefined}>
+            {installBlocked
+              ? installBlocked.message
+              : busyTasks
+                ? `还有 ${busyTasks} 个任务进行中，请等任务结束后安装。`
+                : "安装将保存会话并关闭应用及终端，然后自动重启。"}
           </p>
         )}
         <div className="client-update-actions">
@@ -152,7 +158,7 @@ export function ClientUpdateDialog() {
           {status.phase === "ready" ? (
             <UiButton
               className="primary"
-              disabled={Boolean(busyTasks) || saving}
+              disabled={Boolean(busyTasks) || saving || !!installBlocked}
               loading={saving}
               onClick={async () => {
                 setSaving(true);

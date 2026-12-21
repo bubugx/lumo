@@ -1,10 +1,83 @@
 //! Keep the existing TCC identity when replacing a macOS application.
 use flate2::read::GzDecoder;
 use std::{
+    ffi::CString,
     fs,
+    mem::MaybeUninit,
+    os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
     process::Command,
 };
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub(super) struct InstallBlock {
+    pub message: &'static str,
+    #[serde(skip)]
+    pub operation: &'static str,
+}
+
+const TRANSLOCATED: InstallBlock = InstallBlock {
+    message: "macOS 正在从临时位置运行 Lumo。请退出应用，在 Finder 中将 Lumo 拖到「应用程序」，再从那里打开并继续更新。",
+    operation: "client_update_app_translocation",
+};
+const READ_ONLY: InstallBlock = InstallBlock {
+    message:
+        "Lumo 所在的磁盘为只读。请退出应用，将 Lumo 拖到「应用程序」，再从那里打开并继续更新。",
+    operation: "client_update_read_only_volume",
+};
+const NOT_BUNDLED: InstallBlock = InstallBlock {
+    message: "请从已安装的 Lumo.app 中执行更新，开发进程不能替换正式应用。",
+    operation: "client_update_not_bundled",
+};
+const LOCATION_UNAVAILABLE: InstallBlock = InstallBlock {
+    message: "无法读取 Lumo 的安装位置。请退出应用，然后从 Finder 的「应用程序」重新打开 Lumo。",
+    operation: "client_update_location_unavailable",
+};
+
+fn install_bundle(executable: &Path) -> Result<&Path, InstallBlock> {
+    let binary_dir = executable.parent().ok_or(NOT_BUNDLED)?;
+    if !binary_dir.ends_with("Contents/MacOS") {
+        return Err(NOT_BUNDLED);
+    }
+    binary_dir
+        .parent()
+        .and_then(Path::parent)
+        .filter(|path| path.extension().is_some_and(|extension| extension == "app"))
+        .ok_or(NOT_BUNDLED)
+}
+
+fn install_location(executable: &Path) -> Result<&Path, InstallBlock> {
+    let bundle = install_bundle(executable)?;
+    if bundle.ancestors().any(|ancestor| {
+        ancestor.ends_with("d")
+            && ancestor
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|path| path.ends_with("T/AppTranslocation"))
+    }) {
+        return Err(TRANSLOCATED);
+    }
+
+    let path = CString::new(bundle.as_os_str().as_bytes()).map_err(|_| LOCATION_UNAVAILABLE)?;
+    let mut volume = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: path is NUL terminated and statfs initializes volume on success.
+    let flags = unsafe {
+        if libc::statfs(path.as_ptr(), volume.as_mut_ptr()) != 0 {
+            return Err(LOCATION_UNAVAILABLE);
+        }
+        volume.assume_init().f_flags
+    };
+    if flags & libc::MNT_RDONLY as u32 != 0 {
+        return Err(READ_ONLY);
+    }
+    Ok(bundle)
+}
+
+pub(super) fn check_install_location() -> Result<(), InstallBlock> {
+    // Use the same starting executable as Tauri's updater.
+    let executable = tauri::utils::platform::current_exe().map_err(|_| LOCATION_UNAVAILABLE)?;
+    install_location(&executable).map(|_| ())
+}
 
 fn codesign(arguments: &[&str], app: &Path) -> Result<String, String> {
     let output = Command::new("/usr/bin/codesign")
@@ -106,11 +179,9 @@ fn plist(app: &Path, key: &str) -> Result<String, String> {
 
 pub(super) fn verify_update(bytes: &[u8], cache: &Path, version: &str) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let current = executable
-        .ancestors()
-        .find(|path| path.extension().is_some_and(|extension| extension == "app"))
-        .ok_or("请从已安装的 Lumo.app 中执行更新，开发进程不能替换正式应用")?;
+    let executable =
+        tauri::utils::platform::current_exe().map_err(|_| LOCATION_UNAVAILABLE.message)?;
+    let current = install_bundle(&executable).map_err(|block| block.message)?;
     codesign(
         &["--verify", "--deep", "--strict", "--all-architectures"],
         current,
@@ -149,6 +220,33 @@ pub(super) fn verify_update(bytes: &[u8], cache: &Path, version: &str) -> Result
 mod tests {
     use super::*;
     use flate2::{write::GzEncoder, Compression};
+
+    #[test]
+    fn rejects_the_translocated_bundle_before_trying_to_write() {
+        let executable = Path::new(
+            "/private/var/folders/qa/T/AppTranslocation/123/d/Lumo.app/Contents/MacOS/lumo",
+        );
+        let block = install_location(executable).unwrap_err();
+        assert_eq!(block.operation, TRANSLOCATED.operation);
+        assert!(block.message.contains("应用程序"));
+    }
+
+    #[test]
+    fn allows_writable_bundles_and_rejects_bare_binaries() {
+        let directory =
+            std::env::temp_dir().join(format!("lumo-update-location-{}", uuid::Uuid::new_v4()));
+        let extraction = Extraction(directory);
+        let bundle = extraction.0.join("AppTranslocation").join("Lumo.app");
+        let binaries = bundle.join("Contents/MacOS");
+        fs::create_dir_all(&binaries).unwrap();
+        assert_eq!(install_location(&binaries.join("lumo")).unwrap(), bundle);
+        assert_eq!(
+            install_location(&extraction.0.join("lumo"))
+                .unwrap_err()
+                .operation,
+            NOT_BUNDLED.operation
+        );
+    }
 
     #[test]
     fn rejects_hash_bound_or_missing_permission_identities() {

@@ -715,7 +715,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 <Search size={17} />
               </UiButton>
             )}
-            <UsageViewer />
+            <UsageViewer showCurrentAgent={chatPage} remoteTarget={remoteTarget} />
             {chatPage && (
               <UiButton
                 className={`icon-button ${floatVisible ? "selected" : ""}`}
@@ -723,10 +723,11 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 aria-label="执行概览浮窗"
                 aria-pressed={floatVisible}
                 onClick={() => {
-                  s.update({ activityFloatEnabled: !floatVisible });
-                  useExecutionFloat.setState({
-                    manualOpen: floatState.compact && !floatVisible,
-                  });
+                  if (floatState.compact) {
+                    useExecutionFloat.setState({ manualOpen: !floatVisible });
+                  } else {
+                    s.update({ activityFloatEnabled: !floatVisible });
+                  }
                 }}
               >
                 <ListTree size={16} />
@@ -845,6 +846,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           </nav>
           <div
             className="session-sidebar-slot"
+            hidden={!chatPage}
             style={{ width: sidebarVisible ? s.sidebarWidth || 260 : 0 }}
           >
             <div className="session-sidebar-content" inert={!sidebarVisible}>
@@ -934,7 +936,11 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           </div>
         </div>
       </div>
-      <div className="app-tools-layout" style={{ width: toolsPage && s.tool ? toolWidth : 0 }}>
+      <div
+        className="app-tools-layout"
+        hidden={!toolsPage}
+        style={{ width: toolsPage && s.tool ? toolWidth : 0 }}
+      >
         <div
           className={`app-tools ${!dockVisible ? "is-floating" : ""}`}
           hidden={!toolsPage}

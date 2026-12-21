@@ -17,6 +17,7 @@ use tauri::{AppHandle, State};
 
 // Conversion fixes must permit a new copy without overwriting an earlier import.
 const IMPORT_FORMAT_VERSION: u32 = 2;
+const CODEX_ROLLOUT_FORMAT_VERSION: u32 = 3;
 
 fn hash(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
@@ -41,6 +42,8 @@ pub(crate) struct Candidate {
     already_imported: bool,
     has_update: bool,
     #[serde(skip)]
+    format_version: u32,
+    #[serde(skip)]
     location: Location,
 }
 impl Candidate {
@@ -52,8 +55,9 @@ impl Candidate {
         cwd: String,
         created: u64,
         revision: String,
+        is_codex_rollout: bool,
     ) -> Self {
-        Self::new(
+        let mut candidate = Self::new(
             agent,
             path.to_string_lossy().into_owned(),
             native,
@@ -62,7 +66,11 @@ impl Candidate {
             created,
             revision,
             Location::File(path.into()),
-        )
+        );
+        if is_codex_rollout {
+            candidate.format_version = CODEX_ROLLOUT_FORMAT_VERSION;
+        }
+        candidate
     }
     fn database(
         agent: &Agent,
@@ -126,26 +134,21 @@ impl Candidate {
             source,
             already_imported: false,
             has_update: false,
+            format_version: IMPORT_FORMAT_VERSION,
             location,
         }
     }
+    fn import_fingerprint(&self) -> String {
+        hash(&format!(
+            "{}\0{}\0{}",
+            self.format_version, self.id, self.revision
+        ))
+    }
     fn command(&self) -> String {
-        format!(
-            "history-import-{}",
-            hash(&format!(
-                "{IMPORT_FORMAT_VERSION}\0{}\0{}",
-                self.id, self.revision
-            ))
-        )
+        format!("history-import-{}", self.import_fingerprint())
     }
     fn session_id(&self) -> String {
-        format!(
-            "imported-{}",
-            hash(&format!(
-                "{IMPORT_FORMAT_VERSION}\0{}\0{}",
-                self.id, self.revision
-            ))
-        )
+        format!("imported-{}", self.import_fingerprint())
     }
 }
 

@@ -2,9 +2,38 @@ import type { ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { agentSelection } from "../lib/agent-selection";
 import type { Agent, PermissionMode, Session } from "../lib/types";
-import { ContextPicker, PermissionPicker, type ContextKind } from "./ComposerControls";
+import {
+  ContextPicker,
+  PermissionPicker,
+  contextLabels,
+  type ContextKind,
+} from "./ComposerControls";
 import { ModelPicker } from "./ModelPicker";
 import { Menu, Select } from "./Select";
+
+export function ComposerAddMenu({
+  onPickFiles,
+  onPickContext,
+}: {
+  onPickFiles: () => void;
+  onPickContext?: (kind: ContextKind) => void;
+}) {
+  return (
+    <Menu
+      label="添加内容"
+      trigger={<Plus size={19} />}
+      items={[
+        { label: "添加文件或图片", onSelect: onPickFiles },
+        ...(onPickContext
+          ? (Object.keys(contextLabels) as ContextKind[]).map((kind) => ({
+              label: kind === "skill" ? "添加 Skill" : `添加${contextLabels[kind]}`,
+              onSelect: () => onPickContext(kind),
+            }))
+          : []),
+      ]}
+    />
+  );
+}
 
 export function ComposerToolbarLayout({
   add,
@@ -78,16 +107,7 @@ export function ConversationComposerToolbar({
     <ComposerToolbarLayout
       add={
         <>
-          <Menu
-            label="添加内容"
-            trigger={<Plus size={19} />}
-            items={[
-              { label: "添加文件或图片", onSelect: onPickFiles },
-              { label: "添加 Skill", onSelect: () => onContextKindChange("skill") },
-              { label: "添加文件引导", onSelect: () => onContextKindChange("rule") },
-              { label: "添加知识库", onSelect: () => onContextKindChange("knowledge") },
-            ]}
-          />
+          <ComposerAddMenu onPickFiles={onPickFiles} onPickContext={onContextKindChange} />
           {contextKind && (
             <ContextPicker
               kind={contextKind}

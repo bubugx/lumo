@@ -269,40 +269,45 @@ pub fn compact_message(root: &Path, message: &mut Value) -> Result<bool, String>
         .into_iter()
         .flatten()
     {
-        if !["tool", "thought", "log"]
-            .iter()
-            .any(|kind| b["type"] == *kind)
-            || b.get("textSource").is_some()
-        {
-            continue;
-        }
-        let text = b["text"].as_str().unwrap_or("");
-        if text.len() <= INLINE {
-            continue;
-        }
-        let hash = archive(root, text)?;
-        changed = true;
-        let bytes = text.len();
-        let display = if b["type"] == "tool" {
-            serde_json::from_str::<Value>(text)
-                .ok()
-                .map(|v| preview(&v, 0).to_string())
-                .unwrap_or_else(|| short(text, 1200))
-        } else {
-            short(text, 1200)
-        };
-        b["text"] = json!(display);
-        b["textSource"] = json!(hash);
-        b["textBytes"] = json!(bytes);
-        if let Some(title) = b["title"].as_str().filter(|s| s.len() > 800) {
-            let hash = archive(root, title)?;
-            let display = short(title, 240);
-            b["title"] = json!(display);
-            b["titleSource"] = json!(hash);
-        }
+        changed |= compact_block(root, b)?;
     }
     Ok(changed)
 }
+
+pub(crate) fn compact_block(root: &Path, b: &mut Value) -> Result<bool, String> {
+    if !["tool", "thought", "log"]
+        .iter()
+        .any(|kind| b["type"] == *kind)
+        || b.get("textSource").is_some()
+    {
+        return Ok(false);
+    }
+    let text = b["text"].as_str().unwrap_or("");
+    if text.len() <= INLINE {
+        return Ok(false);
+    }
+    let hash = archive(root, text)?;
+    let bytes = text.len();
+    let display = if b["type"] == "tool" {
+        serde_json::from_str::<Value>(text)
+            .ok()
+            .map(|v| preview(&v, 0).to_string())
+            .unwrap_or_else(|| short(text, 1200))
+    } else {
+        short(text, 1200)
+    };
+    b["text"] = json!(display);
+    b["textSource"] = json!(hash);
+    b["textBytes"] = json!(bytes);
+    if let Some(title) = b["title"].as_str().filter(|s| s.len() > 800) {
+        let hash = archive(root, title)?;
+        let display = short(title, 240);
+        b["title"] = json!(display);
+        b["titleSource"] = json!(hash);
+    }
+    Ok(true)
+}
+
 pub fn compact(root: &Path, snapshot: &mut Value) -> Result<bool, String> {
     let mut changed = false;
     for s in snapshot

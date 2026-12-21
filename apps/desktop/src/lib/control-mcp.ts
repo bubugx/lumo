@@ -90,6 +90,7 @@ export const auditLabel = (action: string) =>
     "thread.created": "创建会话",
     "task.queued": "任务已入队",
     "task.proposed": "提交任务提案",
+    "task.recorded": "登记外部任务进度或交付",
     "task.stop_requested": "请求停止任务",
     "token.issued": "发放令牌",
     "token.refreshed": "轮换令牌",

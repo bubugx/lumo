@@ -105,7 +105,7 @@ export function LumoWorkList({
             : state === "permission" || state === "approval"
               ? "处理授权"
               : state === "review"
-                ? "审核交付"
+                ? "查看执行结果"
                 : task
                   ? "查看任务详情"
                   : item.teamId

@@ -1,21 +1,48 @@
 import { Button as UiButton } from "@lumo/ui";
-import { useMemo, useState, type ReactNode } from "react";
+import { ChevronRight, Gauge, Info, X } from "lucide-react";
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
-import * as Dialog from "@radix-ui/react-dialog";
-import { ArrowDownWideNarrow, ChevronDown, Gauge, Info, X } from "lucide-react";
-import { useHub } from "../lib/store";
+import {
+  refreshAccountQuota,
+  refreshAccountQuotas,
+  refreshStaleAccountQuota,
+  supportsQuota,
+  useQuotaReads,
+  type QuotaAccount,
+} from "../lib/account-quota";
 import {
   formatUsageNumber,
+  mostUsedQuotaWindow,
+  quotaLevel,
+  quotaRemaining,
+  quotaWindows,
   summarizeUsage,
   usageTrend,
+  type UsageRecord,
   type UsageTrendPoint,
 } from "../lib/agent-usage";
-import { refreshAccountQuotas } from "../lib/account-quota";
+import { agentSelection, rememberAgentSelection } from "../lib/agent-selection";
+import {
+  useComputerConnection,
+  useComputerWorkspace,
+  type ComputerSessionTarget,
+} from "../lib/computer-workspace";
 import { accountKey, supportsInstances } from "../lib/provider-instances";
-import { AccountQuotaPopover } from "./AccountQuota";
-import { RefreshButton } from "./RefreshButton";
+import { errorText } from "../lib/bridge";
+import { setSessionProviderAccount, useHub } from "../lib/store";
+import type { Agent } from "../lib/types";
+import { AgentMark } from "./AgentMark";
+import { QuotaReadings } from "./AccountQuota";
 import { Popover } from "./Popover";
-import { Tooltip } from "./Tooltip";
+import { ProviderAccounts, ProviderInstancePicker } from "./ProviderAccounts";
+import { RefreshButton } from "./RefreshButton";
+import { ToolIconButton } from "./Tooltip";
 import "../agent-usage.less";
 
 const cachePercent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
@@ -26,254 +53,554 @@ const trendDate = new Intl.DateTimeFormat("zh-CN", {
   minute: "2-digit",
 });
 
-// Only present measurements that a CLI actually reported. Unsupported account
-// balance endpoints must not turn the UI into a list of unavailable values.
-export function UsageViewer() {
-  const s = useHub(
-    useShallow(({ agents, detections, profiles, providerInstances, usageRecords }) => ({
+export function UsageViewer({
+  showCurrentAgent = true,
+  remoteTarget,
+}: {
+  showCurrentAgent?: boolean;
+  remoteTarget?: ComputerSessionTarget;
+}) {
+  const [open, setOpen] = useState(false);
+  const [managedAccount, setManagedAccount] = useState<{ agent: Agent; instanceId?: string }>();
+  const [now, setNow] = useState(Date.now);
+  const remote = showCurrentAgent ? remoteTarget : undefined;
+  const connection = useComputerConnection(remote?.deviceId || "");
+  const snapshot = connection?.authorization === "revoked" ? undefined : connection?.snapshot;
+  const remoteSummary = useComputerWorkspace((state) =>
+    remote?.sessionId
+      ? state.indexes[remote.deviceId]?.items.find((session) => session.id === remote.sessionId)
+      : undefined,
+  );
+  const remoteSession =
+    snapshot?.sessions.find((session) => session.id === remote?.sessionId) ||
+    (connection?.authorization === "revoked" ? undefined : remoteSummary);
+  const { agents, detections, instances, selectedAgentId, selectedInstanceId, profileId } = useHub(
+    useShallow((state) => {
+      const selected =
+        showCurrentAgent && !remote
+          ? state.sessions.find((item) => item.id === state.activeSession)
+          : undefined;
+      return {
+        agents: state.agents,
+        detections: state.detections,
+        instances: state.providerInstances,
+        selectedAgentId: selected?.agentId,
+        selectedInstanceId: selected?.providerInstanceId,
+        profileId: selected?.profileId,
+      };
+    }),
+  );
+  const switchableSessionId = useHub((state) => {
+    if (!showCurrentAgent || remote) return undefined;
+    const session = state.sessions.find((item) => item.id === state.activeSession);
+    if (session && !session.profileId && session.mode !== "team" && session.kind !== "lumo")
+      return session.id;
+  });
+  const defaultAgentId =
+    showCurrentAgent && !remote && !selectedAgentId
+      ? agents.find((agent) => detections.some((d) => d.id === agent.id && d.installed))?.id
+      : undefined;
+  const agentId = remote ? remoteSession?.agentId : selectedAgentId || defaultAgentId;
+  const instanceId = remote ? remoteSession?.providerInstanceId : selectedInstanceId;
+  const agent = agents.find((item) => item.id === agentId);
+  const remoteAgent = snapshot?.agents.find((item) => item.id === agentId);
+  const activeAgent = remoteAgent
+    ? { ...agent, ...remoteAgent }
+    : agent || (agentId ? { id: agentId, name: agentId } : undefined);
+  const instance = (remote ? snapshot?.providerInstances : instances)?.find(
+    (item) => item.id === instanceId && item.agentId === agentId,
+  );
+  const installed = detections.some((d) => d.id === agentId && d.installed);
+  const activeKey = agentId && !remote ? accountKey(agentId, instanceId) : undefined;
+  const canReadActive = !!(
+    !remote &&
+    agent &&
+    installed &&
+    supportsQuota(agent, instanceId) &&
+    (!instanceId || instance) &&
+    !profileId
+  );
+  const quota = useHub((state) => (activeKey ? state.agentQuotas?.[activeKey] : undefined));
+  const read = useQuotaReads((state) => (activeKey ? state[activeKey] : undefined));
+  const windows = canReadActive ? quotaWindows(quota) : [];
+  const summary =
+    quota?.ordinaryUsageAllowed === false ? undefined : mostUsedQuotaWindow(windows, now);
+  const used = summary?.window.usedPercent;
+  const hasCredits = quota?.limits?.some(
+    ({ credits }) => credits?.unlimited || credits?.balance != null,
+  );
+
+  useEffect(() => {
+    if (!canReadActive && !open) return;
+    const refreshCurrent = () => {
+      if (document.visibilityState === "hidden") return;
+      setNow(Date.now());
+      if (canReadActive && agentId) void refreshStaleAccountQuota({ agentId, instanceId });
+    };
+    refreshCurrent();
+    const timer = window.setInterval(refreshCurrent, 60_000);
+    window.addEventListener("focus", refreshCurrent);
+    document.addEventListener("visibilitychange", refreshCurrent);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshCurrent);
+      document.removeEventListener("visibilitychange", refreshCurrent);
+    };
+  }, [agentId, canReadActive, instanceId, open, quota?.updatedAt]);
+
+  let status = "暂无额度数据";
+  if (remote) status = "远程会话额度暂不可查看";
+  else if (profileId) status = "自定义模型配置的额度由服务商提供";
+  else if (instanceId && !instance) status = "账号已移除";
+  else if (!agent || !supportsQuota(agent, instanceId)) status = "暂不支持查询订阅额度";
+  else if (!installed) status = "未检测到 CLI，暂无法查询额度";
+  else if (summary)
+    status = `${summary.name} ${read?.error ? "上次剩余" : "剩余"} ${quotaRemaining(summary.window.usedPercent)}`;
+  else if (read?.error) status = read.error;
+  else if (read?.reading) status = "正在查询额度…";
+  else if (quota?.ordinaryUsageAllowed === false) status = "订阅额度当前不可用";
+  else if (windows.length) status = "额度待刷新";
+  else if (hasCredits) status = "查看账号点数";
+  else if (quota) status = quota.reason || "当前账号未返回订阅额度";
+  const hint = activeAgent
+    ? [
+        activeAgent.name,
+        instance?.name || (!instanceId && !profileId ? "默认账号" : undefined),
+        status,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : remote
+      ? status
+      : "用量统计";
+
+  const refreshAccounts = (refresh?: typeof refreshStaleAccountQuota) => {
+    const accounts = agents.flatMap((item) => {
+      if (!detections.some((d) => d.id === item.id && d.installed) || !supportsQuota(item))
+        return [];
+      return [
+        { agentId: item.id },
+        ...(instances || [])
+          .filter((entry) => entry.agentId === item.id && supportsQuota(item, entry.id))
+          .map((entry) => ({ agentId: item.id, instanceId: entry.id })),
+      ];
+    });
+    return refreshAccountQuotas(accounts, refresh);
+  };
+
+  return (
+    <>
+      <Popover
+        label="用量统计"
+        side="bottom"
+        align="end"
+        className="usage-overview-popover"
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (next) {
+            setNow(Date.now());
+            void refreshAccounts(refreshStaleAccountQuota);
+          }
+        }}
+        trigger={
+          <UiButton
+            type="button"
+            className="icon-button usage-overview-trigger"
+            title={hint}
+            aria-label="用量统计"
+            aria-description={hint === "用量统计" ? undefined : hint}
+          >
+            {activeAgent ? (
+              <span
+                className="usage-agent-ring"
+                aria-hidden="true"
+                data-state={
+                  used !== undefined
+                    ? "measured"
+                    : canReadActive && read?.reading
+                      ? "loading"
+                      : "unavailable"
+                }
+                data-stale={!!read?.error || undefined}
+                data-usage-level={quotaLevel(used)}
+                style={
+                  used === undefined
+                    ? undefined
+                    : ({ "--quota-percent": `${100 - used}%` } as CSSProperties)
+                }
+              >
+                <AgentMark agent={activeAgent} size={15} />
+              </span>
+            ) : (
+              <Gauge size={16} aria-hidden="true" />
+            )}
+          </UiButton>
+        }
+      >
+        {open && (
+          <UsageOverview
+            activeAccount={!remote && agentId ? { agentId, instanceId } : undefined}
+            usingProfile={!!profileId}
+            remote={!!remote}
+            now={now}
+            switchableSessionId={switchableSessionId}
+            onManage={(agent, instanceId) => {
+              setOpen(false);
+              setManagedAccount({ agent, instanceId });
+            }}
+            onClose={() => setOpen(false)}
+            refreshAccounts={refreshAccounts}
+          />
+        )}
+      </Popover>
+      {managedAccount && (
+        <ProviderAccounts
+          key={managedAccount.agent.id}
+          agent={managedAccount.agent}
+          initialInstanceId={managedAccount.instanceId || ""}
+          onClose={() => setManagedAccount(undefined)}
+        />
+      )}
+    </>
+  );
+}
+
+function UsageOverview({
+  activeAccount,
+  usingProfile,
+  remote,
+  now,
+  switchableSessionId,
+  onManage,
+  onClose,
+  refreshAccounts,
+}: {
+  activeAccount?: QuotaAccount;
+  usingProfile: boolean;
+  remote: boolean;
+  now: number;
+  switchableSessionId?: string;
+  onManage: (agent: Agent, instanceId?: string) => void;
+  onClose: () => void;
+  refreshAccounts: () => Promise<void>;
+}) {
+  const state = useHub(
+    useShallow(({ agents, detections, providerInstances, usageRecords }) => ({
       agents,
       detections,
-      profiles,
       providerInstances,
       usageRecords,
     })),
   );
-  const [open, setOpen] = useState(false);
-  const supported = s.agents.filter(
-    (a) => supportsInstances(a) && s.detections.some((d) => d.id === a.id && d.installed),
-  );
-  // Without an installed CLI, one historical measurement still enables the trigger.
-  const visible = useMemo(() => {
-    if (supported.length) return true;
-    for (const key in s.usageRecords) {
-      const record = s.usageRecords[key];
-      if (record.scope !== "context" && record.totalTokens !== undefined) return true;
+  const quotas = useHub((hub) => hub.agentQuotas);
+  const reads = useQuotaReads();
+  const rows = new Map<string, QuotaAccount & { records: UsageRecord[] }>();
+  const include = (identity: QuotaAccount) => {
+    const key = accountKey(identity.agentId, identity.instanceId);
+    const existing = rows.get(key);
+    if (existing) return existing;
+    const row = { ...identity, records: [] as UsageRecord[] };
+    rows.set(key, row);
+    return row;
+  };
+  for (const record of Object.values(state.usageRecords || {})) {
+    if (record.scope !== "context" && record.totalTokens !== undefined) {
+      include({ agentId: record.agentId, instanceId: record.providerInstanceId }).records.push(
+        record,
+      );
     }
-    return false;
-  }, [supported.length, s.usageRecords]);
-  if (!visible) return null;
-  const records = open ? Object.values(s.usageRecords || {}) : [];
-  const identities = new Map<string, { agentId: string; instanceId?: string }>();
-  for (const record of records)
-    if (record.scope !== "context" && record.totalTokens !== undefined)
-      identities.set(accountKey(record.agentId, record.providerInstanceId), {
-        agentId: record.agentId,
-        instanceId: record.providerInstanceId,
-      });
-  for (const agent of supported) identities.set(agent.id, { agentId: agent.id });
-  for (const instance of s.providerInstances || [])
-    if (supported.some((a) => a.id === instance.agentId))
-      identities.set(accountKey(instance.agentId, instance.id), {
-        agentId: instance.agentId,
-        instanceId: instance.id,
-      });
-  const agents = (open ? [...identities] : [])
-    .map(([id, identity]) => {
-      const instance = (s.providerInstances || []).find(
-        (item) => item.id === identity.instanceId && item.agentId === identity.agentId,
+  }
+  for (const detection of state.detections) {
+    if (detection.installed && state.agents.some((agent) => agent.id === detection.id))
+      include({ agentId: detection.id });
+  }
+  for (const instance of state.providerInstances || [])
+    include({ agentId: instance.agentId, instanceId: instance.id });
+  if (activeAccount) include(activeAccount);
+  const activeKey = activeAccount && accountKey(activeAccount.agentId, activeAccount.instanceId);
+
+  const accounts = [...rows]
+    .map(([key, row]) => {
+      const agent = state.agents.find((item) => item.id === row.agentId);
+      const instance = state.providerInstances?.find(
+        (item) => item.id === row.instanceId && item.agentId === row.agentId,
       );
-      const agentName =
-        s.agents.find((item) => item.id === identity.agentId)?.name || identity.agentId;
-      const accountName = identity.instanceId ? instance?.name || "已移除账号" : "默认账号";
-      const agentRecords = records.filter(
-        (record) =>
-          record.agentId === identity.agentId &&
-          (record.providerInstanceId || "") === (identity.instanceId || ""),
-      );
+      const detection = state.detections.find((item) => item.id === row.agentId);
+      const supported = agent && supportsQuota(agent, row.instanceId);
+      const canQuery = !!(supported && detection?.installed && (!row.instanceId || instance));
+      const unavailable =
+        row.instanceId && !instance
+          ? "账号已移除"
+          : !supported
+            ? "暂不支持查询订阅额度"
+            : "未检测到 CLI";
       return {
-        id,
-        agentName,
-        accountName,
-        name: `${agentName} · ${accountName}`,
-        canQuery:
-          supported.some((a) => a.id === identity.agentId) && (!identity.instanceId || !!instance),
-        identity,
-        total: summarizeUsage(agentRecords),
-        trend: usageTrend(agentRecords),
+        ...row,
+        key,
+        agent,
+        canQuery,
+        unavailable,
+        agentName: agent?.name || row.agentId,
+        accountName: row.instanceId ? instance?.name || "已移除账号" : "默认账号",
       };
     })
     .sort(
       (a, b) =>
-        Number(b.total.known) - Number(a.total.known) ||
-        b.total.total - a.total.total ||
-        a.name.localeCompare(b.name, "zh-CN"),
+        Number(b.key === activeKey) - Number(a.key === activeKey) ||
+        Number(b.canQuery) - Number(a.canQuery) ||
+        a.agentName.localeCompare(b.agentName, "zh-CN") ||
+        Number(!!a.instanceId) - Number(!!b.instanceId) ||
+        a.accountName.localeCompare(b.accountName, "zh-CN"),
     );
+  const accountsByAgent = new Map<string, typeof accounts>();
+  for (const account of accounts) {
+    const group = accountsByAgent.get(account.agentId);
+    if (group) group.push(account);
+    else accountsByAgent.set(account.agentId, [account]);
+  }
+  const someQueryable = accounts.some((account) => account.canQuery);
+
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
-      <Dialog.Trigger asChild>
-        <UiButton type="button" className="icon-button" title="用量统计" aria-label="用量统计">
-          <Gauge size={16} />
-        </UiButton>
-      </Dialog.Trigger>
-      <Dialog.Portal>
-        <Dialog.Overlay className="modal-shade" />
-        <Dialog.Content className="modal agent-usage-modal">
-          <div className="modal-header">
-            <Dialog.Title>用量统计</Dialog.Title>
-            <Dialog.Close asChild>
-              <UiButton className="icon-button" aria-label="关闭用量查看器">
-                <X size={17} />
-              </UiButton>
-            </Dialog.Close>
-          </div>
-          <Dialog.Description className="usage-description">
-            用量来自任务实际返回的数据。订阅额度来自原生账号，不包含自定义 API Key 的余额。
-          </Dialog.Description>
-          <div className="usage-list-caption">
-            <span>
-              Token 用量 <span className="usage-caption-separator">·</span> 悬停数值查看完整数据
-            </span>
-            <div className="usage-caption-actions">
-              <span className="usage-sort-label">
-                <ArrowDownWideNarrow size={13} />
-                按累计用量排序
-              </span>
-              {supported.length > 0 && (
-                <RefreshButton
-                  className="secondary"
-                  onRefresh={() =>
-                    refreshAccountQuotas(
-                      agents.filter((agent) => agent.canQuery).map((agent) => agent.identity),
-                    )
-                  }
-                >
-                  刷新全部额度
-                </RefreshButton>
-              )}
-            </div>
-          </div>
-          <div
-            className="usage-agent-list"
-            role="region"
-            aria-label="各 Agent 用量，可横向滚动"
-            tabIndex={0}
+    <>
+      <header className="usage-overview-header">
+        <div>
+          <h2>订阅额度</h2>
+          {remote && <p>以下为本机 Agent 账号的额度</p>}
+        </div>
+        <div className="usage-overview-actions">
+          {someQueryable && (
+            <RefreshButton className="text-button" onRefresh={refreshAccounts}>
+              刷新全部
+            </RefreshButton>
+          )}
+          <UiButton
+            type="button"
+            className="icon-button"
+            aria-label="关闭用量统计"
+            onClick={onClose}
           >
-            <div className="usage-agent-rows">
-              {agents.map(
-                ({ id, agentName, accountName, name, total, trend, canQuery, identity }) => (
-                  <article key={id} className="usage-agent-row" aria-label={`${name} 用量`}>
-                    <div className="usage-agent-identity">
-                      <h3 title={agentName}>{agentName}</h3>
+            <X size={16} />
+          </UiButton>
+        </div>
+      </header>
+      <div
+        className="usage-overview-scroll"
+        role="region"
+        aria-label="各 Agent 订阅额度"
+        tabIndex={0}
+      >
+        {accounts.length === 0 && <p className="usage-empty">暂无 Agent 额度或用量记录</p>}
+        {[...accountsByAgent].map(([agentId, group]) => {
+          const [{ agent, agentName }] = group;
+          const canSwitch =
+            agent &&
+            supportsInstances(agent) &&
+            state.providerInstances?.some((item) => item.agentId === agentId);
+          const sessionId = activeAccount?.agentId === agentId ? switchableSessionId : undefined;
+          return (
+            <section key={agentId} className="usage-agent-group" aria-label={agentName}>
+              <header className="usage-agent-heading">
+                <AgentMark agent={agent || { id: agentId, name: agentName }} size={22} />
+                <h3>{agentName}</h3>
+                {canSwitch && (
+                  <UsageAccountPicker
+                    agent={agent}
+                    sessionId={sessionId}
+                    sessionInstanceId={activeAccount?.instanceId}
+                    onManage={onManage}
+                  />
+                )}
+              </header>
+              {group.map(({ key, accountName, canQuery, unavailable, records, instanceId }) => {
+                const read = reads[key];
+                const name = `${agentName} · ${accountName}`;
+                return (
+                  <article key={key} className="usage-overview-row" aria-label={name}>
+                    <div className="usage-overview-row-heading">
                       <span title={accountName}>{accountName}</span>
+                      {key === activeKey && !usingProfile && (
+                        <b className="usage-current-account">当前</b>
+                      )}
+                      {canQuery && (
+                        <RefreshButton
+                          title={`刷新 ${name} 额度`}
+                          loading={read?.reading}
+                          onRefresh={() => refreshAccountQuota({ agentId, instanceId })}
+                        />
+                      )}
                     </div>
-                    <UsageMetric
-                      label="累计用量"
-                      value={total.known ? total.total : undefined}
-                      detail={
-                        total.cost !== undefined
-                          ? `已报告费用 $${total.cost.toFixed(4)}`
-                          : undefined
-                      }
-                      trend={<UsageSparkline points={trend} kind="tokens" />}
-                    />
-                    <UsageMetric
-                      label="输入（含缓存）"
-                      value={total.known ? total.input : undefined}
-                    />
-                    <UsageMetric
-                      label="输出（含推理）"
-                      value={total.known ? total.output : undefined}
-                    />
-                    <div className="usage-metric usage-cache-metric">
-                      <small>缓存命中率</small>
-                      <div className="usage-metric-main">
-                        <Popover
-                          label={`${name} 缓存明细`}
-                          side="bottom"
-                          align="end"
-                          className="usage-detail-popover"
-                          trigger={
-                            <UiButton
-                              className="usage-cache-trigger"
-                              aria-label={`查看 ${name} 缓存明细`}
-                            >
-                              <strong>
-                                {total.cache ? cachePercent.format(total.cache.ratio) : "—"}
-                              </strong>
-                              <ChevronDown size={11} />
-                            </UiButton>
-                          }
-                        >
-                          <h3>缓存读取明细</h3>
-                          {total.cache ? (
-                            <>
-                              <p className="usage-cache-summary">
-                                缓存读取占比{" "}
-                                <strong>{cachePercent.format(total.cache.ratio)}</strong>
-                              </p>
-                              <p data-selectable="true">
-                                读取 {total.cache.read.toLocaleString("zh-CN")} / 输入{" "}
-                                {total.cache.input.toLocaleString("zh-CN")} Token
-                              </p>
-                              {total.cache.input < total.input && <p>仅含已报告缓存的输入</p>}
-                            </>
-                          ) : (
-                            <p>暂无任务返回的缓存读取数据</p>
-                          )}
-                          {total.cache && total.cacheByProfile.length > 1 && (
-                            <div className="usage-cache-profiles">
-                              <h4>按模型配置查看</h4>
-                              {total.cacheByProfile.map(
-                                ({ profileId, read, input, total: all }) => (
-                                  <div key={profileId} className="usage-cache-profile">
-                                    <strong>
-                                      {profileId
-                                        ? s.profiles.find((p) => p.id === profileId)?.name ||
-                                          "已移除的配置"
-                                        : "CLI 默认配置"}
-                                    </strong>
-                                    <span
-                                      title={
-                                        input
-                                          ? `${read.toLocaleString("zh-CN")} / ${input.toLocaleString("zh-CN")} Token`
-                                          : undefined
-                                      }
-                                    >
-                                      {input
-                                        ? `${cachePercent.format(read / input)} · ${formatUsageNumber(read)} / ${formatUsageNumber(input)}${input < all ? "（部分输入）" : ""}`
-                                        : "未报告缓存读取量"}
-                                    </span>
-                                  </div>
-                                ),
-                              )}
-                            </div>
-                          )}
-                        </Popover>
-                        <UsageSparkline points={trend} kind="cacheRatio" />
-                      </div>
-                      <span
-                        className="usage-metric-detail"
-                        title={
-                          total.cache
-                            ? `缓存读取 / 已报告缓存的输入${total.cache.input < total.input ? "（部分输入）" : ""}`
-                            : undefined
-                        }
-                      >
-                        {total.cache
-                          ? `${formatUsageNumber(total.cache.read)} / ${formatUsageNumber(total.cache.input)}${total.cache.input < total.input ? " *" : ""}`
-                          : "未报告缓存"}
-                      </span>
-                    </div>
-                    <div className="usage-agent-action">
-                      {canQuery && <AccountQuotaPopover name={name} {...identity} />}
-                    </div>
+                    {canQuery ? (
+                      <QuotaReadings quota={quotas?.[key]} read={read} now={now} />
+                    ) : (
+                      <p>{unavailable}</p>
+                    )}
+                    {records.length > 0 && <UsageDetails name={name} records={records} />}
                   </article>
-                ),
-              )}
+                );
+              })}
+            </section>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+function UsageAccountPicker({
+  agent,
+  sessionId,
+  sessionInstanceId,
+  onManage,
+}: {
+  agent: Agent;
+  sessionId?: string;
+  sessionInstanceId?: string;
+  onManage: (agent: Agent, instanceId?: string) => void;
+}) {
+  const [preferredInstanceId, setPreferredInstanceId] = useState(
+    () => agentSelection(agent.id).providerInstanceId,
+  );
+  const instanceId = sessionId ? sessionInstanceId : preferredInstanceId;
+  return (
+    <ProviderInstancePicker
+      agent={agent}
+      value={instanceId}
+      label={`切换 ${agent.name} 账号`}
+      className="usage-account-picker"
+      disabled={false}
+      onManage={() => onManage(agent, instanceId)}
+      onChange={(next) => {
+        try {
+          if (sessionId) setSessionProviderAccount(sessionId, agent.id, next);
+          else {
+            if (next === preferredInstanceId) return;
+            rememberAgentSelection({
+              ...agentSelection(agent.id),
+              agentId: agent.id,
+              providerInstanceId: next,
+              nativeModel: undefined,
+              reasoningEffort: undefined,
+            });
+            useHub.getState().notify(`已更新 ${agent.name} 新会话使用的账号`);
+          }
+          setPreferredInstanceId(next);
+        } catch (cause) {
+          useHub.getState().notify(errorText(cause));
+        }
+      }}
+    />
+  );
+}
+
+const wideUsageViewport = "(min-width: 820px)";
+const usageDetailsOnSide = () => window.matchMedia(wideUsageViewport).matches;
+function subscribeToUsageViewport(update: () => void) {
+  const viewport = window.matchMedia(wideUsageViewport);
+  viewport.addEventListener("change", update);
+  return () => viewport.removeEventListener("change", update);
+}
+
+function UsageDetails({ name, records }: { name: string; records: UsageRecord[] }) {
+  const [open, setOpen] = useState(false);
+  const beside = useSyncExternalStore(subscribeToUsageViewport, usageDetailsOnSide, () => false);
+  return (
+    <Popover
+      label={`${name} 用量明细`}
+      className="usage-metrics-popover"
+      side={beside ? "left" : "bottom"}
+      sideOffset={beside ? 26 : 9}
+      align="center"
+      open={open}
+      onOpenChange={setOpen}
+      trigger={
+        <UiButton className="text-button usage-details-trigger">
+          用量明细 <ChevronRight size={12} aria-hidden="true" />
+        </UiButton>
+      }
+    >
+      {open && (
+        <>
+          <header className="usage-overview-header">
+            <div>
+              <h2>用量明细</h2>
+              <p>{name}</p>
             </div>
-          </div>
-          <div className="usage-footer">
-            <Tooltip label="曲线展示最近 14 个会话或任务的最新用量，按更新时间从左至右排列；缓存命中率仅使用已报告的缓存读取量与对应输入，缺少数据时留空。">
-              <span className="usage-trend-note" tabIndex={0}>
-                <Info size={12} />
-                近期用量与缓存趋势
+            <UiButton
+              className="icon-button"
+              aria-label="关闭用量明细"
+              onClick={() => setOpen(false)}
+            >
+              <X size={16} />
+            </UiButton>
+          </header>
+          <UsageMetrics records={records} />
+        </>
+      )}
+    </Popover>
+  );
+}
+
+function UsageMetrics({ records }: { records: UsageRecord[] }) {
+  const profiles = useHub((state) => state.profiles);
+  const total = summarizeUsage(records);
+  const trend = usageTrend(records);
+  const cache = total.cache;
+  return (
+    <div className="usage-metrics">
+      <UsageMetric
+        label="累计 Token"
+        value={total.known ? total.total : undefined}
+        detail={total.cost === undefined ? undefined : `已报告费用 $${total.cost.toFixed(4)}`}
+        trend={<UsageSparkline points={trend} kind="tokens" />}
+      />
+      <UsageMetric label="输入（含缓存）" value={total.known ? total.input : undefined} />
+      <UsageMetric label="输出（含推理）" value={total.known ? total.output : undefined} />
+      <div className="usage-metric">
+        <div className="usage-metric-label">
+          <small>缓存命中率</small>
+          <ToolIconButton
+            className="icon-button usage-cache-info"
+            tooltip="缓存命中率说明"
+            tooltipSide="top"
+            tooltipOpenOnClick
+            tooltipContent={
+              <>
+                {cache
+                  ? `读取 ${cache.read.toLocaleString("zh-CN")} / ${cache.input.toLocaleString("zh-CN")} Token`
+                  : "未报告缓存"}
+                {cache && cache.input < total.input && <div>仅含已报告缓存的输入</div>}
+              </>
+            }
+          >
+            <Info size={13} aria-hidden="true" />
+          </ToolIconButton>
+        </div>
+        <div className="usage-metric-main">
+          <strong>{cache ? cachePercent.format(cache.ratio) : "—"}</strong>
+          <UsageSparkline points={trend} kind="cacheRatio" />
+        </div>
+      </div>
+      {cache && total.cacheByProfile.length > 1 && (
+        <div className="usage-cache-profiles">
+          <h4>各模型配置的缓存命中率</h4>
+          {total.cacheByProfile.map(({ profileId, read, input, total: all }) => (
+            <div key={profileId}>
+              <span>
+                {profileId
+                  ? profiles.find((profile) => profile.id === profileId)?.name || "已移除的配置"
+                  : "CLI 默认配置"}
               </span>
-            </Tooltip>
-            <span className="usage-scroll-hint">左右滚动查看完整统计</span>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+              <span>
+                {input
+                  ? `${cachePercent.format(read / input)} · ${formatUsageNumber(read)} / ${formatUsageNumber(input)}${input < all ? "（部分输入）" : ""}`
+                  : "未报告缓存读取量"}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -289,19 +616,17 @@ function UsageMetric({
   trend?: ReactNode;
 }) {
   const full =
-    value !== undefined ? `${value.toLocaleString("zh-CN")} Token` : "暂无任务返回的 Token 用量";
+    value === undefined ? "暂无任务返回的 Token 用量" : `${value.toLocaleString("zh-CN")} Token`;
   return (
     <div className="usage-metric">
       <small>{label}</small>
       <div className="usage-metric-main">
         <strong title={full} aria-label={`${label} ${full}`} data-selectable="true">
-          {value !== undefined ? formatUsageNumber(value) : "—"}
+          {value === undefined ? "—" : formatUsageNumber(value)}
         </strong>
         {trend}
       </div>
-      <span className="usage-metric-detail" title={detail}>
-        {detail || "\u00a0"}
-      </span>
+      {detail && <span className="usage-metric-detail">{detail}</span>}
     </div>
   );
 }

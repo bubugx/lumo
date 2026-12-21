@@ -79,7 +79,6 @@ export function ActivityFloat() {
         850;
       const gutter = (width - messageWidth) / 2;
       const overviewWidth = Math.max(240, Math.min(292, width - 720));
-      const overviewSpace = overviewWidth + 32;
       const compact = width < 840;
       const state = useExecutionFloat.getState();
       const enabled = useHub.getState().activityFloatEnabled !== false;
@@ -94,22 +93,15 @@ export function ActivityFloat() {
         reopenWidth.current = undefined;
         if (compact) useExecutionFloat.setState({ manualOpen: true });
       }
-      host.toggleAttribute("data-overview-room", !compact);
       host.style.setProperty("--execution-float-width", `${overviewWidth}px`);
-      host.style.setProperty(
-        "--execution-float-inset",
-        `${Math.max(0, Math.min(overviewSpace, messageWidth + 2 * overviewSpace - width))}px`,
-      );
       document.documentElement.style.setProperty(
         "--tool-mirror-width",
         `${Math.max(200, Math.min(292, gutter - 32))}px`,
       );
     };
-    // Restore the overview's reserved space before the returning tab paints,
-    // including when the window was resized while another page was active.
+    // Recompute the float size before the returning tab paints.
     update(previousWidth);
-    // Changing overlay visibility and CSS variables during observer delivery
-    // can resize the chat again in the same layout pass in WebKit.
+    // Defer updates from observer delivery to the next frame in WebKit.
     const observer = new ResizeObserver(([entry]) => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => update(entry.contentRect.width));
@@ -118,9 +110,7 @@ export function ActivityFloat() {
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
-      host.removeAttribute("data-overview-room");
       host.style.removeProperty("--execution-float-width");
-      host.style.removeProperty("--execution-float-inset");
     };
   }, [page]);
   useEffect(() => {

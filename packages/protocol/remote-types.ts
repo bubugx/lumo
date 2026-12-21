@@ -102,6 +102,7 @@ export type MobileSession = {
   nativeModel?: string;
   reasoningEffort?: string;
   profileId?: string;
+  contextIds?: string[];
   pinnedAt?: number;
   archivedAt?: number;
   roleIds?: string[];
@@ -174,6 +175,10 @@ export type MobileSession = {
     avatar?: string;
     finishedAt?: number;
     agentReadyAt?: number;
+    segmentClosed?: boolean;
+    teamRunId?: string;
+    teamTaskId?: string;
+    teamTaskTitle?: string;
     agentHealth?: { state: string; detail: string; at: number; idleMs: number };
     agentConfiguration?: { model?: string; provider?: string; reasoningEffort?: string };
     id: string;

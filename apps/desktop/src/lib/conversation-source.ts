@@ -12,6 +12,14 @@ export interface ConversationSource {
   call: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
   readBlock: (messageId: string, block: ToolBlock) => Promise<ToolBlock>;
   readUserMessage: (messageId: string) => Promise<string>;
+  readChanges: (
+    messageId: string,
+    offset: number,
+  ) => Promise<{
+    changes: NonNullable<Message["fileChanges"]>;
+    nextOffset: number | null;
+    total: number;
+  }>;
   readImage: (
     messageId: string,
     reference: string,

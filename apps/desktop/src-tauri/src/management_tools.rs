@@ -112,6 +112,9 @@ pub(crate) async fn dispatch(
     if *run.done.borrow() || *run.cancel.borrow() {
         return Err("任务已结束".into());
     }
+    if matches!(name, "session_send" | "session_assignment_get") {
+        return crate::session_tools::assignment::dispatch(app, &run, name, args).await;
+    }
     if spec["annotations"]["readOnlyHint"] != true {
         let mut review = args.clone();
         if name.starts_with("a2a_") {

@@ -1,4 +1,5 @@
 import { remoteComposer, remoteMentionIds } from "./remote-composer";
+import { resourceInScope } from "./mention-suggestions";
 import { computerSessionIndex, computerExecutionToken } from "./computer-session-index";
 import { approvalDetails, lumoApproval } from "@lumo/protocol/approval-details";
 import { isLumoReceiptMessage } from "@lumo/protocol/message-text";
@@ -391,6 +392,7 @@ export function createRemote(channel: string) {
         providerInstanceId: session.providerInstanceId,
         nativeModel: session.nativeModel,
         reasoningEffort: session.reasoningEffort,
+        contextIds: session.contextIds?.slice(0, 100),
         profileId: session.profileId,
         workspaceId: session.workspaceId,
         created: session.created,
@@ -516,6 +518,10 @@ export function createRemote(channel: string) {
             avatar: m.avatar,
             finishedAt: m.finishedAt,
             agentReadyAt: m.agentReadyAt,
+            segmentClosed: m.segmentClosed,
+            teamRunId: m.teamRunId,
+            teamTaskId: m.teamTaskId,
+            teamTaskTitle: m.teamTaskTitle?.slice(0, 200),
             agentHealth: m.agentHealth,
             agentConfiguration: m.agentConfiguration,
             name: m.name?.slice(0, 200),
@@ -672,6 +678,7 @@ export function createRemote(channel: string) {
           "session_agent",
           "session_reasoning",
           "composer_catalog",
+          "session_context",
           "session_permission",
           "project_git",
           "file_diff",
@@ -684,6 +691,7 @@ export function createRemote(channel: string) {
           "task_center",
           "host_team",
           "desktop_workspace_v1",
+          "task_default_permission_v1",
           ...(channel === "mobile" ? ["pairing-delegation"] : []),
         ],
         updated: Date.now(),
@@ -706,6 +714,31 @@ export function createRemote(channel: string) {
     if (allow) broadcast.schedule();
     else await remoteClose();
   }
+  function validateContextIds(
+    hub: ReturnType<typeof useHub.getState>,
+    value: unknown,
+    workspaceId: unknown,
+    directory?: string,
+    selected: string[] = [],
+  ) {
+    if (!Array.isArray(value) || value.length > 100) throw Error("会话资源无效，请重新选择");
+    const project = hub.workspaces.find((item) => item.id === workspaceId && !item.hidden);
+    const available = new Set(
+      hub.resources
+        .filter(
+          (resource) =>
+            ["skill", "rule", "knowledge"].includes(resource.kind) &&
+            resourceInScope(resource, project?.path, directory, hub.libraryRoot),
+        )
+        .map(({ id }) => id),
+    );
+    if (
+      value.some((id) => typeof id !== "string" || (!available.has(id) && !selected.includes(id)))
+    )
+      throw Error("会话资源已变化，请重新选择");
+    return [...new Set<string>(value)];
+  }
+
   function validateRoles(value: unknown, fallback: string[]) {
     const hub = useHub.getState();
     if (value === undefined) return fallback;
@@ -1654,6 +1687,10 @@ export function createRemote(channel: string) {
         throw Error("找不到侧边聊天所引用的会话");
       if (args.workspaceId && !hub.workspaces.some((w) => w.id === args.workspaceId))
         throw new Error("项目不存在");
+      const contextIds =
+        args.contextIds === undefined
+          ? undefined
+          : validateContextIds(hub, args.contextIds, args.workspaceId);
       const roleIds = validateRoles(
         args.roleIds,
         hub.roles
@@ -1669,6 +1706,7 @@ export function createRemote(channel: string) {
         ...s,
         ...(typeof requestedId === "string" ? { remoteCreationId: requestedId } : {}),
         ...selection,
+        ...(contextIds && { contextIds }),
         ...(sideSource && {
           name: `侧边聊天 · ${sideSource.name}`.slice(0, 120),
           renamed: true,
@@ -1828,6 +1866,20 @@ export function createRemote(channel: string) {
         else hub.archiveSession(session.id, args.action === "archive");
       } else throw new Error("会话操作无效");
       await hub.save();
+      return snapshot();
+    }
+    if (request.method === "set_session_context") {
+      if (session.archivedAt) throw Error("请先恢复归档会话");
+      if (sessionBusy(session)) throw Error("任务仍在执行，请等本轮完成后再调整会话资源");
+      const contextIds = validateContextIds(
+        hub,
+        args.contextIds,
+        session.workspaceId,
+        session.directory,
+        session.contextIds,
+      );
+      patchSession(session.id, (current) => ({ ...current, contextIds, nativeIds: {} }));
+      await useHub.getState().save();
       return snapshot();
     }
     if (request.method === "configure_session") {

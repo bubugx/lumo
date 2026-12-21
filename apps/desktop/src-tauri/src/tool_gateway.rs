@@ -319,6 +319,11 @@ pub(crate) fn execute<'a>(
             let value = crate::task_inbox::propose_from_context(&next, args).await?;
             return Ok(crate::browser_tools::tool_result(value));
         }
+        if matches!(name, "session_send" | "session_assignment_get") {
+            let run = context.run().await?;
+            let value = crate::session_tools::assignment::dispatch(&next.app, &run, name, args).await?;
+            return Ok(crate::browser_tools::tool_result(value));
+        }
         if context.lineage.run_id.is_none() {
             let value=if name=="schedule_create" {
                 crate::schedule_tools::create_from_context(&next,args).await?

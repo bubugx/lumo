@@ -5,6 +5,7 @@ mod agent_import;
 mod agent_history;
 mod agent_storage;
 mod agent_usage;
+mod antigravity_quota;
 mod attachments;
 mod browser;
 mod browser_tools;
@@ -2744,6 +2745,7 @@ pub fn run() {
             host.execution_schema().map_err(std::io::Error::other)?;
             host.execution_recover().map_err(std::io::Error::other)?;
             host_queue::schema(&host).map_err(std::io::Error::other)?;
+            session_tools::assignment::schema(&host).map_err(std::io::Error::other)?;
             task_inbox::schema(&host).map_err(std::io::Error::other)?;
             host_queue_runtime::recover(&host).map_err(std::io::Error::other)?;
             host_team::schema(&host).map_err(std::io::Error::other)?;
@@ -2945,6 +2947,7 @@ pub fn run() {
             mcp_inspect,
             mcp_authorization_status,
             session_directory,
+            session_tools::assignment::session_assignment_send,
             library_directory,
             preview_agent_import,
             import_agent_resources,

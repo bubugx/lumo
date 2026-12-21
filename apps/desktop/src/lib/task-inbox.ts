@@ -163,7 +163,7 @@ export const inboxDraft = (item?: TaskInboxItem): TaskInboxDraft => ({
   profileId: item?.profileId || "",
   nativeModel: item?.nativeModel,
   reasoningEffort: item?.reasoningEffort,
-  permissionMode: item?.permissionMode || "ask",
+  permissionMode: item ? item.permissionMode || "ask" : "default",
   parameters: { ...item?.parameters },
 });
 export type TaskInboxClient = {

@@ -42,6 +42,25 @@ const manager=(id)=>({...remoteSession,id:'manager',kind:'lumo',name:'Lumo',queu
 const child=(id)=>({...remoteSession,id:'child',name:'核对远程项目 '+id,lumoDelegation:{kind:'task',parentSessionId:'manager',sourceRunId:'run'},messages:[{...reply,name:'Codex',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'执行电脑 '+id+' 的子任务已完成。'}]}]});
 const snapshot=(id)=>({selectedSessionId:'same-session',capabilities:['desktop_workspace_v1','artifact_pages','session_cache','lumo','desktop_queue_tray_v1'],sessions:[id==='a'?remoteSession:{...remoteSession,name:'设备 B 的会话'},manager(id),child(id)],agents:[{id:'codex',name:'Codex'}],workspaces:[{id:'project',name:'远程项目'}],updated:now});
 const connections=Object.fromEntries(['a','b'].map(id=>[id,{status:'connected',authorization:'authorized',snapshot:snapshot(id)}]));
+const reviews = {};
+function prepareReview(device) {
+ const source = connections[device].snapshot;
+ reviews[device] = {
+  id: 'same-task', title: '确认远程任务 ' + device, sessionId: 'same-session', runId: 'run', revision: 1,
+  state: 'started', stage: 'review', executionLinked: true, executionStatus: 'completed',
+  source: {kind: 'manual', id: 'fixture', name: '手动', eventId: ''},
+  instruction: '在源电脑确认执行结果。', note: '', workspaceId: 'project', agentId: 'codex', profileId: '',
+  permissionMode: 'ask', parameters: {}, projectRequired: false, requiredParameters: [],
+  createdAt: now, updatedAt: now, reviews: [],
+ };
+ devices.updateSnapshotFor(device, {
+  ...source,
+  taskCenterVersion: 'review',
+  sessions: source.sessions.map((session) =>
+   session.id === 'same-session' ? {...session, status: 'completed'} : session,
+  ),
+ });
+}
 devices.subscribe=fn=>{listeners.add(fn);return()=>listeners.delete(fn)};
 devices.snapshotFor=id=>connections[id];
 devices.updateSnapshotFor=(id,snapshot)=>{connections[id]={...connections[id],snapshot};for(const fn of listeners)fn()};
@@ -74,7 +93,7 @@ devices.requestToDevice=async(device,method,args={})=>{
  if(connections[device].status!=='connected')throw Error('设备已离线');
  if(method==='snapshot')return connections[device].snapshot;
  if(method==='lumo_open')return{id:'manager',snapshot:{...connections[device].snapshot,selectedSessionId:'manager'}};
- if(method==='lumo_work_list')return{items:[{id:'qa-task',kind:'task',sessionId:'child',title:'核对远程项目 '+device,sourceRunId:'run',status:'succeeded',agentId:'codex'}]};
+ if(method==='lumo_work_list')return{items:[{id:'qa-task',kind:'session',sessionId:'child',title:'核对远程项目 '+device,sourceRunId:'run',status:'succeeded',agentId:'codex'}]};
  if(method==='manage_queue'&&args.action==='read')return{text:'远程排队消息 '+device};
  if(method==='session_environment')return{sessionId:args.sessionId,project:{id:'project',name:'远程项目',directory:'/remote/'+device},executor:{id:'codex',name:'Codex',model:'默认'},run:{status:'idle',busy:false,token:'done'},permissionMode:'ask',authorized:true,checkedAt:now};
  if(method==='composer_catalog')return{mentions:[],commands:[]};
@@ -86,10 +105,26 @@ devices.requestToDevice=async(device,method,args={})=>{
  if(method==='fork_session')return{id:'same-session',snapshot:connections[device].snapshot};
  if(method==='remove_message')return{ok:true};
  if(method==='model_options')return{native:[],profiles:[]};
- if(method==='task_inbox_list')return{items:[],total:0,hasMore:false,offset:0,limit:100,counts:{pending:0,started:0,dismissed:0}};
+ if (method === 'task_inbox_list') {
+  const task = reviews[device];
+  const items = task ? [structuredClone(task)] : [];
+  return {items, total: items.length, hasMore: false, counts: {pending: 0, started: items.length, dismissed: 0}};
+ }
+ if (method === 'task_inbox_get' && reviews[device]?.id === args.id) return structuredClone(reviews[device]);
+ if (method === 'task_inbox_action') {
+  const task = reviews[device];
+  const request = args.request;
+  if (request.action !== 'accept' || request.id !== task?.id || request.runId !== task.runId ||
+      request.revision !== task.revision || task.stage !== 'review')
+    throw Error('远程任务或执行轮次已变更。');
+  task.stage = 'done';
+  task.revision++;
+  task.reviews.push({id: 'receipt', verdict: 'accept', note: '', runId: task.runId, at: Date.now()});
+  return structuredClone(task);
+ }
  throw Error('Unexpected remote method '+method);
 };
-window.remoteQA={log,files,connections,failPath:'',useComputerDrafts,invoke:async(command,args)=>{
+window.remoteQA={log,files,connections,failPath:'',useComputerDrafts,prepareReview,invoke:async(command,args)=>{
  if(command==='session_directory')return'/local';
  if(command==='agent_commands'||command==='list_workflows'||command==='agent_history_status')return[];
  if(command==='task_inbox_list')return{items:[],total:0,hasMore:false,counts:{pending:0,started:0,dismissed:0}};
@@ -313,6 +348,31 @@ else {
     );
     checks.push(
       "remote concierge, delegated side-chat, thought tags, and composer queue stay bound to the selected computer",
+    );
+
+    await page.evaluate(() => {
+      window.remoteQA.prepareReview("a");
+      window.remoteQA.prepareReview("b");
+      window.remoteQA.switch("a");
+    });
+    const completion = conversation.getByRole("region", { name: "确认任务完成", exact: true });
+    const confirm = completion.getByRole("button", { name: "确认完成", exact: true });
+    await confirm.click();
+    await conversation.getByText("任务已完成", { exact: true }).waitFor();
+    await page.evaluate(() => window.remoteQA.switch("b"));
+    await confirm.waitFor();
+    assert.equal(await conversation.getByText("任务已完成", { exact: true }).count(), 0);
+    const reviewActions = await page.evaluate(() =>
+      window.remoteQA.log.filter((row) => row.method === "task_inbox_action"),
+    );
+    assert.equal(reviewActions.length, 1);
+    assert.equal(reviewActions[0].device, "a");
+    assert.equal(reviewActions[0].args.request.id, "same-task");
+    assert.equal(reviewActions[0].args.request.runId, "run");
+    assert.equal(reviewActions[0].args.request.revision, 1);
+    await page.screenshot({ path: join(output, "remote-task-confirmation.png") });
+    checks.push(
+      "confirmation updates only the source computer even when task and session IDs match",
     );
     assert.deepEqual(errors, []);
     passed = true;

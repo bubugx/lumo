@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { messageArtifacts, runMessageArtifacts } from "../src/lib/message-artifacts";
+import { artifactFiles, messageArtifacts, runMessageArtifacts } from "../src/lib/message-artifacts";
 import type { Message, Session } from "../src/lib/types";
 const reply = (patch: Partial<Message> = {}): Message => ({
   id: "m",
@@ -11,20 +11,26 @@ const reply = (patch: Partial<Message> = {}): Message => ({
   ...patch,
 });
 describe("deliverables at the end of a response", () => {
-  it("includes documents and design outputs but excludes source code and removals", () => {
+  it("selects previewable files from the host's run inventory", () => {
     expect(
-      messageArtifacts(
-        reply({
-          fileChanges: [
-            { path: "docs/需求.md", status: "A" },
-            { path: "成果.pptx", status: "M" },
-            { path: "design.fig", status: "A" },
-            { path: "index.ts", status: "M" },
-            { path: "gone.pdf", status: "D" },
-          ],
-        }),
-      ).map((f) => f.name),
-    ).toEqual(["需求.md", "成果.pptx", "design.fig"]);
+      artifactFiles([
+        ".lumo/sessions/chat/artifacts/run/需求.md",
+        ".lumo/sessions/chat/artifacts/run/完成 100%.pptx",
+        "design.fig",
+        "index.ts",
+      ]).map((f) => f.name),
+    ).toEqual(["需求.md", "完成 100%.pptx", "design.fig"]);
+  });
+  it("excludes unlinked Git changes from a parallel task in the same project", () => {
+    const message = reply({
+      blocks: [{ id: "t", type: "text", text: "已优化任务管理表单。[实现](TaskInboxFields.tsx)" }],
+      fileChanges: [
+        { path: "apps/desktop/public/agent-logos/codex.png", status: "A" },
+        { path: "docs/task-inbox.md", status: "M" },
+        { path: "TaskInboxFields.tsx", status: "M" },
+      ],
+    });
+    expect(messageArtifacts(message)).toEqual([]);
   });
   it("deduplicates explicitly linked paths and rejects URLs, images embedded in prose, traversal and unknown files", () => {
     const m = reply({
@@ -40,11 +46,16 @@ describe("deliverables at the end of a response", () => {
   });
   it("does not mislabel user attachments as outputs; supports team replies and Windows paths", () => {
     expect(
-      messageArtifacts(reply({ role: "user", fileChanges: [{ path: "a.pdf", status: "A" }] })),
+      messageArtifacts(
+        reply({ role: "user", blocks: [{ id: "t", type: "text", text: "[上传](a.pdf)" }] }),
+      ),
     ).toEqual([]);
     expect(
       messageArtifacts(
-        reply({ teamRunId: "team", fileChanges: [{ path: "C:\\work\\brief.pdf", status: "A" }] }),
+        reply({
+          teamRunId: "team",
+          blocks: [{ id: "t", type: "text", text: "[交付](C:\\work\\brief.pdf)" }],
+        }),
       )[0].path,
     ).toBe("C:/work/brief.pdf");
   });
@@ -66,15 +77,15 @@ it("delivers each run's files on its final reply, retaining earlier links and di
   const other = reply({
     id: "other",
     runId: "run-b",
-    fileChanges: [{ path: "out/report.md", status: "M" }],
+    blocks: [{ id: "delivered", type: "text", text: "[本轮报告](out/report.md)" }],
   });
   const last = reply({
     id: "last",
     runId: "run-a",
-    fileChanges: [
-      { path: "out/report.md", status: "M" },
-      { path: "archive/report.md", status: "M" },
+    blocks: [
+      { id: "final-text", type: "text", text: "[报告](out/report.md) [归档](archive/report.md)" },
     ],
+    fileChanges: [{ path: "another-run.png", status: "A" }],
   });
   const session = { messages: [first, other, last] } as Session;
 

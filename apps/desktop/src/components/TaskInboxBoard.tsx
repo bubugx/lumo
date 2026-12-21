@@ -48,6 +48,7 @@ export function inboxStageName(item: TaskInboxItem) {
   return taskInboxStatus(item);
 }
 export function canMoveInboxTask(item: TaskInboxItem, target: InboxBoardStage) {
+  if (!item.recordedStage && taskInboxStage(item) === "review" && target !== "review") return false;
   return taskInboxCanMove(item, target);
 }
 
@@ -72,7 +73,6 @@ type BoardProps = {
   onResetFilters: () => void;
   agentName: (id: string) => string;
   projectName: (id: string) => string;
-  canExecute: (item: TaskInboxItem) => boolean;
   onOpen: (item: TaskInboxItem) => void;
   onCreate: (stage: InboxBoardStage) => void;
   onCheck: (id: string) => void;
@@ -81,7 +81,6 @@ type BoardProps = {
   onShow: (stage: InboxBoardStage) => void;
   onDelete: (items: TaskInboxItem[]) => void;
   onMove: (item: TaskInboxItem, stage: InboxBoardStage, beforeId?: string) => void;
-  onRework: (item: TaskInboxItem) => void;
 };
 
 function StageIcon({ stage }: { stage: InboxBoardStage }) {
@@ -576,7 +575,10 @@ export function TaskInboxBoard(props: BoardProps) {
                                           ]
                                         : [
                                             {
-                                              label: "查看任务",
+                                              label:
+                                                stage.id === "review" && item.executionLinked
+                                                  ? "查看执行会话"
+                                                  : "查看任务",
                                               onSelect: () => props.onOpen(item),
                                             },
                                             {
@@ -640,15 +642,6 @@ export function TaskInboxBoard(props: BoardProps) {
                                                 disabled: props.busy || !canMove(item, target.id),
                                                 onSelect: () => props.onMove(item, target.id),
                                               })),
-                                            ...(stage.id === "review" && item.executionLinked
-                                              ? [
-                                                  {
-                                                    label: "提出修改并继续",
-                                                    disabled: props.busy || !props.canExecute(item),
-                                                    onSelect: () => props.onRework(item),
-                                                  },
-                                                ]
-                                              : []),
                                             {
                                               label: "永久删除",
                                               danger: true,

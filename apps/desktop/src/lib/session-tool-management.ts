@@ -1,5 +1,6 @@
 import { useHub } from "./store";
 import { sessionBusy } from "./sessions";
+import { canMentionSession } from "./session-mentions";
 import type { Session } from "./types";
 
 function metadata(s: Session) {
@@ -36,6 +37,7 @@ export async function manageSessionTool(
       (s) =>
         (!args.workspaceId || s.workspaceId === args.workspaceId) &&
         (args.archived === undefined || !!s.archivedAt === args.archived) &&
+        (args.assignable !== true || canMentionSession(s, source.id)) &&
         s.name.toLowerCase().includes(String(args.query || "").toLowerCase()),
     );
     const offset = Number(args.offset || 0);

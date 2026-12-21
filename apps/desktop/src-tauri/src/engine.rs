@@ -92,11 +92,12 @@ pub struct Process {
     finalizer: Mutex<Option<tokio::task::JoinHandle<()>>>,
     driver_started: AtomicBool,
     acp_prompt_started: AtomicBool,
+    acp_prompt_warning: std::sync::Mutex<Option<String>>,
     driver_done: watch::Sender<bool>,
     lease_returned: watch::Sender<bool>,
     previous: Mutex<std::collections::HashSet<String>>,
     event_ids: Mutex<std::collections::HashSet<String>>,
-    claude_message: Mutex<String>,
+    claude_streams: Mutex<HashMap<String, providers::ClaudeStream>>,
     pub done: watch::Sender<bool>,
     pub approvals: Mutex<HashMap<String, Value>>,
     host_approvals: Mutex<HashMap<String, oneshot::Sender<HostApprovalResponse>>>,
@@ -532,6 +533,10 @@ pub async fn read_quota(
     path: String,
     state_root: Option<String>,
 ) -> Result<Value, String> {
+    crate::agent_storage::validate_instance(&agent)?;
+    if agent.id == "antigravity" && agent.protocol == "acp" {
+        return crate::antigravity_quota::read(&agent, &cwd, &path).await;
+    }
     if !providers::adapter(&agent.protocol)?
         .capabilities()
         .account_limits
@@ -605,7 +610,7 @@ pub async fn launch(
             // Report the storage failure without closing the message early;
             // only the ordered durable done event may seal its output.
             let _=app.emit("host-stream-failure",AgentEvent{run_id:running.request.run_id.clone(),session_id:running.request.session_id.clone(),kind:"health".into(),data:json!({"state":"stopped_pending_record","detail":reason})});
-            crate::host_events::persist_terminal(store, AgentEvent {
+            crate::host_events::persist_terminal_for_app(app.clone(), store, AgentEvent {
                 run_id: running.request.run_id.clone(),
                 session_id: running.request.session_id.clone(),
                 kind: "done".into(),
@@ -1106,11 +1111,12 @@ fn make_process(
         finalizer: Mutex::new(None),
         driver_started: AtomicBool::new(false),
         acp_prompt_started: AtomicBool::new(false),
+        acp_prompt_warning: Default::default(),
         driver_done: watch::channel(false).0,
         lease_returned: watch::channel(false).0,
         previous: Mutex::new(Default::default()),
         event_ids: Mutex::new(Default::default()),
-        claude_message: Mutex::new(String::new()),
+        claude_streams: Mutex::new(HashMap::new()),
         approvals: Mutex::new(HashMap::new()),
         host_approvals: Mutex::new(HashMap::new()),
         #[cfg(target_os = "macos")]

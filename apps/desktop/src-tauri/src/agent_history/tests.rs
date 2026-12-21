@@ -324,6 +324,49 @@ fn archiving_codex_history_does_not_change_import_identity() {
 }
 
 #[test]
+fn only_native_codex_rollout_conversion_allows_a_new_copy() {
+    let tmp = Sandbox::new();
+    tmp.file(
+        "renamed.jsonl",
+        concat!(
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"native\"}}\n",
+            "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":\"question\"}}\n",
+        ),
+    );
+    tmp.file(
+        "rollout-export.jsonl",
+        "{\"role\":\"user\",\"content\":\"ordinary transcript\"}\n",
+    );
+    let a = agent("custom-codex", "codex");
+    let (items, warnings) = files::discover(&a, tmp.0.to_str()).unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(items.len(), 2);
+
+    let rollout = items
+        .iter()
+        .find(|item| item.source.ends_with("renamed.jsonl"))
+        .unwrap();
+    let mut previous = rollout.clone();
+    previous.format_version = IMPORT_FORMAT_VERSION;
+    assert_ne!(rollout.command(), previous.command());
+    assert_ne!(rollout.session_id(), previous.session_id());
+
+    let ordinary = items
+        .iter()
+        .find(|item| item.source.ends_with("rollout-export.jsonl"))
+        .unwrap();
+    let previous_fingerprint = hash(&format!("2\0{}\0{}", ordinary.id, ordinary.revision));
+    assert_eq!(
+        ordinary.command(),
+        format!("history-import-{previous_fingerprint}")
+    );
+    assert_eq!(
+        ordinary.session_id(),
+        format!("imported-{previous_fingerprint}")
+    );
+}
+
+#[test]
 fn dsh_reads_concatenated_zstd_frames_and_selects_highest_generation() {
     let tmp = Sandbox::new();
     let dir = tmp.0.join("sessions/project/native");
@@ -419,6 +462,69 @@ fn legacy_opencode_rejects_paths_outside_its_store() {
         let mut p = parse::Transcript::new("OpenCode", 1, None);
         assert!(files::read(&path, &mut p, false).is_err());
     }
+}
+
+#[test]
+fn codex_pairs_compacted_tool_calls_without_crossing_turns() {
+    let tmp = Sandbox::new();
+    let mut p = parse::Transcript::new("Codex", 1, Some(&tmp.0));
+    let input = "large patch ".repeat(1800);
+    let output = "large output ".repeat(1800);
+    for row in [
+        json!({"type":"response_item","payload":{"type":"custom_tool_call","id":"item-one","call_id":"call","name":"apply_patch","input":input}}),
+        json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call","output":output}}),
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"next"}}),
+        json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call","output":"unmatched result"}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":"next answer"}}),
+    ] {
+        p.push(row).unwrap();
+    }
+    let messages = p.finish().unwrap().messages;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["blocks"].as_array().unwrap().len(), 1);
+    let tool = &messages[0]["blocks"][0];
+    let full =
+        crate::transcript_payload::read(&tmp.0, tool["textSource"].as_str().unwrap()).unwrap();
+    let payload: Value = serde_json::from_str(&full).unwrap();
+    assert_eq!(payload["input"], input);
+    assert_eq!(payload["output"], output);
+    assert_eq!(tool["status"], "completed");
+    assert_eq!(messages[1]["blocks"][0]["title"], "工具调用结果");
+    assert!(messages[1]["blocks"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("unmatched result"));
+    assert_eq!(messages[1]["blocks"][1]["text"], "next answer");
+}
+
+#[test]
+fn codex_reports_failure_in_batched_command_outputs() {
+    let mut p = parse::Transcript::new("Codex", 1, None);
+    let command_output = |code, output| {
+        json!({"type":"input_text","text":json!({
+            "chunk_id":"fixture","wall_time_seconds":0.1,"exit_code":code,"output":output
+        }).to_string()})
+    };
+    p.push(json!({"type":"response_item","payload":{
+        "type":"custom_tool_call","name":"exec","call_id":"batch","input":"run two commands"
+    }}))
+    .unwrap();
+    p.push(json!({"type":"response_item","payload":{
+        "type":"custom_tool_call_output","call_id":"batch","output":[
+            {"type":"input_text","text":"batched output"},
+            command_output(2, "first command failed"),
+            command_output(0, "second command succeeded")
+        ]
+    }}))
+    .unwrap();
+    let messages = p.finish().unwrap().messages;
+    let tool = &messages[0]["blocks"][0];
+    let data: Value = serde_json::from_str(tool["text"].as_str().unwrap()).unwrap();
+    assert_eq!(tool["status"], "failed");
+    assert_eq!(data["exitCode"], 2);
+    assert_eq!(data["output"][0]["text"], "batched output");
+    assert_eq!(data["output"][1]["text"], "first command failed");
+    assert_eq!(data["output"][2]["text"], "second command succeeded");
 }
 
 #[test]

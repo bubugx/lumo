@@ -20,6 +20,7 @@ export type UpdateStatus = {
   total?: number;
   error?: string;
   checkedAt?: number;
+  installBlocked?: { message: string };
 };
 export const updateBusy = (phase: UpdateStatus["phase"]) =>
   ["checking", "downloading", "verifying", "installing"].includes(phase);
@@ -87,8 +88,9 @@ export const useClientUpdates = create<Updates>((set, get) => ({
     }
   },
   async install() {
-    if (get().status.phase !== "ready") return;
-    set({ status: { ...get().status, phase: "installing", error: undefined } });
+    const { status } = get();
+    if (status.phase !== "ready" || status.installBlocked) return;
+    set({ status: { ...status, phase: "installing", error: undefined } });
     try {
       await call("client_update_install");
     } catch (error) {

@@ -295,6 +295,7 @@ export interface Message {
     additions?: number;
     deletions?: number;
   }[];
+  fileChangeCount?: number;
   id: string;
   sendError?: string;
   role: "user" | "assistant" | "system";
@@ -324,7 +325,9 @@ export interface Message {
   teamRunId?: string;
   teamTaskId?: string;
   teamTaskTitle?: string;
+  mentionNames?: string[];
   mentionIds?: string[];
+  sessionAssignment?: { sourceSessionId: string; sessionIds: string[] };
   contextIds?: string[];
   commands?: import("./commands").AgentCommand[];
 }

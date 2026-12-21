@@ -255,6 +255,7 @@ useHub.setState({
       command: "send_fixture",
       sessionId: options.sessionId,
       reasoningEffort: session?.reasoningEffort,
+      contextIds: session?.contextIds,
     });
     patchSession(options.sessionId, (current) => ({
       ...current,
@@ -310,6 +311,44 @@ const qa: any = {
   computers: useComputerWorkspace,
   calls,
   role,
+  seedParity() {
+    const base = session("parity-session", "会话交互对照");
+    const messages = Array.from({ length: 96 }, (_, index) => ({
+      ...base.messages[1],
+      id: `parity-message-${index + 1}`,
+      runId: undefined,
+      artifacts: undefined,
+      fileChanges:
+        index === 95
+          ? Array.from({ length: 65 }, (_, file) => ({
+              path: `source-${file + 1}.txt`,
+              status: "M",
+            }))
+          : undefined,
+      blocks: [{ id: "t", type: "text", text: `会话历史第 ${index + 1} 条` }],
+    }));
+    useHub.setState({
+      sessions: [...useHub.getState().sessions, { ...base, messages }] as any,
+      activeSession: "parity-session",
+      resources: [
+        {
+          id: "project-skill",
+          name: "项目核对 Skill",
+          path: `/qa/${role}/project/.lumo/skills/qa/SKILL.md`,
+          content: "复核项目范围内的工作。",
+          kind: "skill",
+        },
+        {
+          id: "outside-skill",
+          name: "另一个项目的 Skill",
+          path: `/qa/${role}/other/.lumo/skills/qa/SKILL.md`,
+          content: "",
+          kind: "skill",
+        },
+      ],
+      scan: async () => {},
+    } as any);
+  },
   setScope: setComputerScope,
   open: openComputerSession,
   async connect(host = "B") {

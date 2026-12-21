@@ -1492,7 +1492,12 @@ async fn configured_peer(
         agent: Agent {
             a2a: None,
             instance_id: None,
-            id: "test".into(),
+            id: if mode.starts_with("antigravity-") {
+                "antigravity"
+            } else {
+                "test"
+            }
+            .into(),
             name: "Fixture".into(),
             command: "python3".into(),
             args: vec![
@@ -1603,6 +1608,68 @@ async fn collect_answers(
     .await
     .expect("fixture lifecycle timed out")
 }
+
+#[tokio::test]
+async fn antigravity_rejects_a_terminal_invalid_argument_after_preserving_tools_and_session() {
+    for mode in ["antigravity-terminal-warning", "antigravity-rpc-error"] {
+        let (p, rx) = peer("acp", mode, Some("resume-400")).await;
+        let events = collect(&p, rx, true).await;
+        assert!(events
+            .iter()
+            .any(|e| e.kind == "session" && e.data["id"] == "resume-400"));
+        let tools = events.iter().filter(|e| e.kind == "tool").collect::<Vec<_>>();
+        assert_eq!(tools.len(), 2, "{mode}");
+        assert_eq!(tools[1].data["toolCallId"], "file-edit");
+        assert_eq!(tools[1].data["status"], "completed");
+        assert!(!events.iter().any(|e| e.kind == "text"));
+        let done = events.last().unwrap();
+        assert_eq!(done.kind, "done");
+        assert_eq!(done.data["status"], "error", "{mode}");
+        let error = done.data["error"].as_str().unwrap();
+        assert!(error.contains("INVALID_ARGUMENT"));
+        if mode == "antigravity-rpc-error" {
+            let envelope: Value = serde_json::from_str(error).unwrap();
+            assert_eq!(envelope["data"]["error"]["code"], 400);
+        }
+        let trace = crate::execution_trace::metadata("done", &done.data).unwrap();
+        assert_eq!(
+            trace,
+            json!({"status":"failed","errorClass":"invalid_argument"})
+        );
+        let mut exited = p.connection.exited.subscribe();
+        timeout(Duration::from_secs(5), exited.wait_for(|exited| *exited))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn antigravity_preserves_recovered_replies_and_cancellation() {
+    for (mode, status) in [
+        ("antigravity-recovered", "completed"),
+        ("antigravity-quoted-warning", "completed"),
+        ("antigravity-cancelled", "cancelled"),
+    ] {
+        let (p, rx) = peer("acp", mode, None).await;
+        let events = collect(&p, rx, true).await;
+        assert_eq!(events.last().unwrap().data["status"], status, "{mode}");
+        assert!(events.last().unwrap().data["error"].is_null());
+        if status == "completed" {
+            assert!(
+                events.iter().any(|event| {
+                    event.kind == "text"
+                        && event.data["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("INVALID_ARGUMENT"))
+                }),
+                "{mode}"
+            );
+        }
+        p.stop_probe().await;
+    }
+}
+
 #[tokio::test]
 async fn eof_joins_the_protocol_finalizer_before_claiming_failure() {
     let (p, rx) = peer("zcode", "cancel", Some("resumed-session")).await;
@@ -1715,6 +1782,51 @@ async fn all_protocols_stream_approve_deny_and_drain_before_exit() {
         }
     }
 }
+#[tokio::test]
+async fn claude_reconciles_singleton_snapshots_with_their_streamed_blocks() {
+    let (process, rx) = peer("claude", "claude-indexed-snapshots", None).await;
+    let events = collect(&process, rx, true).await;
+    assert_eq!(events.last().unwrap().data["status"], "completed");
+
+    let mut blocks: Vec<(&str, String)> = Vec::new();
+    for event in events.iter().filter(|event| event.kind == "text") {
+        let id = event.data["id"].as_str().unwrap();
+        let text = event.data["text"].as_str().unwrap();
+        if let Some((_, body)) = blocks.iter_mut().find(|(key, _)| *key == id) {
+            if event.data["delta"] == true {
+                body.push_str(text);
+            } else {
+                *body = text.to_owned();
+            }
+        } else {
+            blocks.push((id, text.to_owned()));
+        }
+    }
+    assert_eq!(
+        blocks.iter().map(|(_, body)| body.as_str()).collect::<Vec<_>>(),
+        [
+            "Repeated paragraph.",
+            "Repeated paragraph.",
+            "Stream only.",
+            "Snapshot only.",
+            "Snapshot only.",
+        ],
+        "{blocks:?}"
+    );
+
+    let corrected = blocks[1].0;
+    assert!(events.iter().any(|event| event.kind == "text"
+        && event.data["id"] == corrected
+        && event.data["delta"] == true
+        && event.data["text"] == " provisional wording."));
+    assert!(events.iter().any(|event| event.kind == "tool"
+        && event.data["id"] == "fixture-tool"
+        && event.data["input"]["file_path"] == "fixture.txt"));
+    assert!(events.iter().any(|event| event.kind == "tool"
+        && event.data["tool_use_id"] == "fixture-tool"
+        && event.data["content"] == "fixture result"));
+}
+
 #[tokio::test]
 async fn cancelled_rpc_failure_cannot_win_the_terminal_outcome_race() {
     for protocol in ["codex", "claude", "acp", "zcode"] {

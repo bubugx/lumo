@@ -15,7 +15,7 @@ fn module_instructions(id:&str)->&'static str {
   "lumo"=>"先用 lumo_guide 查询能力与使用步骤，再按当前用户目标提出方案。指南只读，不授予执行权限；需要实施时遵守用户请求及相关模块 instructions。",
   "skills"=>crate::skills::online::INSTRUCTIONS,
   "gateway"=>"用 gateway_graph 按需读取调用记录和调用链；记录只含元数据，不含工具参数、结果正文或凭据。running 表示尚未收到最终回执。",
-  "sessions"=>"按需 list/get 查询会话摘要；创建不启动执行，修改需要最新 revision；归档或删除前停止任务，当前来源会话不能删除。",
+  "sessions"=>"用 session_list/get 核对目标会话。用户明确要求委派时，用 session_send 向现有单人会话派发，稳定复用 commandId；queued 表示已入队，用 session_assignment_get 和 queuedRunId 核对实际状态。创建空会话不启动执行，修改需要最新 revision；归档或删除前停止任务，当前来源会话不能删除。",
   "resources"=>"共享文件资源管理；先 resource_list，再按需 resource_get，不把正文批量注入上下文。默认当前项目，无项目时全局；scope=global 仅在用户需要全局资源时使用。更新或删除必须使用最新 revision；冲突重读合并。Skill 导入保留整个包；删除进入回收目录。配置 MCP 不代表授权或已启动，生效通常需下一次执行重新扫描。",
   "roles"|"workflows"=>"先 list 查询，再 get 读取最新正文和 revision；只在用户目标范围内创建或修改。更新冲突必须重读合并，不覆盖他人修改。创建定义不启动执行，不扩大资源或设备授权。删除前核对引用，角色通常优先归档。",
   "a2a"=>"通过 a2a_list 和 a2a_get 查询已配置的 A2A Agent，用 a2a_create 新增、a2a_update 修改。手动填写服务地址或导入 Agent Card，更新前读取最新 revision。令牌和请求头值只用于保存，回复中省略凭证值。静态 MCP 配置请使用 resources 模块。",

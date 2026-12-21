@@ -20,6 +20,7 @@ export type TaskWorkflowColumn = {
 export type TaskAutomationSettings = {
   revision: number;
   enabled: boolean;
+  defaultPermissionMode?: PermissionMode;
   concurrency: number;
   /** @deprecated Accepted from older clients; waiting tasks are unlimited. */
   maxWaiting?: number;
@@ -145,7 +146,8 @@ export type TaskInboxDraft = {
   profileId: string;
   nativeModel?: string;
   reasoningEffort?: string;
-  permissionMode: PermissionMode;
+  /** Resolve the execution computer's task default when starting each turn. */
+  permissionMode: PermissionMode | "default";
   parameters: Record<string, string>;
 };
 export function taskInboxWorkspaceIds(draft: Pick<TaskInboxDraft, "workspaceId" | "workspaceIds">) {

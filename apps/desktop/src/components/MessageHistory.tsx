@@ -13,7 +13,9 @@ import {
 import { useMessageFocus } from "../lib/message-focus";
 import { diagnostic } from "../lib/diagnostics";
 import type { TextReference } from "../lib/text-references";
-import type { Session } from "../lib/types";
+import type { Message, Session } from "../lib/types";
+import { computerObjectId } from "../lib/computer-identity";
+import { useConversationSource } from "../lib/conversation-source";
 import { MessageView } from "./Message";
 import { MessageSelection } from "./MessageSelection";
 import { TeamPreparation } from "./TeamProgress";
@@ -22,10 +24,19 @@ import { visibleConversationMessages } from "@lumo/protocol/message-text";
 export const MessageHistory = memo(function MessageHistory({
   session,
   onReference,
+  onSideReference,
+  sideDisabled,
+  delegatedWork,
+  footer,
 }: {
   session: Session;
   onReference: (reference: TextReference) => void;
+  onSideReference?: (reference: TextReference) => void;
+  sideDisabled?: boolean;
+  delegatedWork?: (message: Message) => ReactNode;
+  footer?: ReactNode;
 }) {
+  const source = useConversationSource();
   const messages = useMemo(() => visibleConversationMessages(session.messages), [session.messages]);
   const host = useRef<HTMLDivElement>(null);
   const topSpacer = useRef<HTMLDivElement>(null);
@@ -33,10 +44,12 @@ export const MessageHistory = memo(function MessageHistory({
   const measured = useRef(new Map<string, number>());
   const [geometryRevision, setGeometryRevision] = useState(0);
   const [width, setWidth] = useState(850);
-  const [range, setRange] = useState<{ first: number; end: number; retainedId?: string }>(() => ({
-    first: historyWindowStart(messages),
-    end: Infinity,
-  }));
+  const [range, setRange] = useState<{
+    first: number;
+    end: number;
+    firstId?: string;
+    retainedId?: string;
+  }>(() => ({ first: historyWindowStart(messages), end: Infinity, firstId: messages[0]?.id }));
   const focus = useMessageFocus((state) => (state.sessionId === session.id ? state.messageId : ""));
   const indices = useMemo(
     () => new Map(messages.map((message, index) => [message.id, index])),
@@ -48,8 +61,11 @@ export const MessageHistory = memo(function MessageHistory({
     [messages, width, geometryRevision],
   );
   const last = messages.length;
+  const prepended = indices.get(range.firstId || "") || 0;
   const focused =
-    target === undefined ? range : historyViewportRange(offsets, offsets[target], 800);
+    target === undefined
+      ? { first: range.first + prepended, end: range.end + prepended }
+      : historyViewportRange(offsets, offsets[target], 800);
   const first = Math.min(focused.first, Math.max(0, last - 2));
   const end = Math.min(last, focused.end);
   const retained =
@@ -59,14 +75,19 @@ export const MessageHistory = memo(function MessageHistory({
   const updateRange = useRef<() => void>(() => {});
   const indexOf = (node: Node | null | undefined) => {
     const row = (node instanceof Element ? node : node?.parentElement)?.closest("article.message");
-    return row && row.parentElement === host.current ? indices.get(row.id.slice(8)) : undefined;
+    return row instanceof HTMLElement && row.parentElement === host.current
+      ? indices.get(row.dataset.messageId || "")
+      : undefined;
   };
+  const rowId = (index: number) =>
+    `message-${source ? computerObjectId(source.deviceId, messages[index].id) : messages[index].id}`;
 
   updateRange.current = () => {
     const top = topSpacer.current;
     const bottom = bottomSpacer.current;
     const viewport = host.current?.closest<HTMLElement>(".conversation-scroll");
-    if (!top || !bottom || !viewport || !viewport.clientHeight || !viewport.clientWidth) return;
+    if (!last || !top || !bottom || !viewport || !viewport.clientHeight || !viewport.clientWidth)
+      return;
     const viewportTop = viewport.getBoundingClientRect().top;
     const before = top.getBoundingClientRect();
     const after = bottom.getBoundingClientRect();
@@ -125,7 +146,7 @@ export const MessageHistory = memo(function MessageHistory({
       atEnd
         ? "bottom"
         : {
-            id: `message-${messages[index].id}`,
+            id: rowId(index),
             offset:
               visible === undefined
                 ? currentOffsets[index] - position
@@ -133,7 +154,7 @@ export const MessageHistory = memo(function MessageHistory({
           },
     );
     const started = performance.now();
-    flushSync(() => setRange({ ...next, retainedId: nextRetainedId }));
+    flushSync(() => setRange({ ...next, firstId: messages[0]?.id, retainedId: nextRetainedId }));
     const elapsed = performance.now() - started;
     if (elapsed > 50 && started - lastSlowCommit.current > 30_000) {
       lastSlowCommit.current = started;
@@ -150,7 +171,10 @@ export const MessageHistory = memo(function MessageHistory({
       if (event.button !== 0) return;
       const target = event.target as HTMLElement;
       const row = target.closest(".markdown, .message-changes")?.closest("article.message");
-      pointerRow.current = row?.parentElement === node ? row.id.slice(8) : undefined;
+      pointerRow.current =
+        row instanceof HTMLElement && row.parentElement === node
+          ? row.dataset.messageId
+          : undefined;
     };
     const stopSelection = () => {
       pointerRow.current = undefined;
@@ -173,7 +197,7 @@ export const MessageHistory = memo(function MessageHistory({
   }, []);
 
   useLayoutEffect(() => {
-    if (target !== undefined) setRange(focused);
+    if (target !== undefined) setRange({ ...focused, firstId: messages[0]?.id });
   }, [target]);
 
   useLayoutEffect(() => {
@@ -194,7 +218,8 @@ export const MessageHistory = memo(function MessageHistory({
     };
     const measure = (row: HTMLElement) => {
       const height = row.getBoundingClientRect().height;
-      const id = row.id.slice(8);
+      const id = row.dataset.messageId;
+      if (!id) return;
       if (height > 0 && Math.abs((measured.current.get(id) || 0) - height - 30) > 0.5) {
         measured.current.set(id, height + 30);
         refresh();
@@ -221,7 +246,12 @@ export const MessageHistory = memo(function MessageHistory({
   const rows: ReactNode[] = [];
   const append = (index: number) =>
     rows.push(
-      <MessageView key={messages[index].id} message={messages[index]} sessionId={session.id} />,
+      <MessageView
+        key={messages[index].id}
+        message={messages[index]}
+        sessionId={session.id}
+        delegatedWork={delegatedWork?.(messages[index])}
+      />,
     );
   const retainedBefore = retained !== undefined && retained < first;
   const retainedAfter = retained !== undefined && retained >= end;
@@ -260,9 +290,17 @@ export const MessageHistory = memo(function MessageHistory({
   }
   return (
     <div className="messages message-history" ref={host}>
-      <MessageSelection host={host} sessionId={session.id} onReference={onReference} />
+      <MessageSelection
+        host={host}
+        sessionId={session.id}
+        source={source ? session.name : undefined}
+        onReference={onReference}
+        onSideReference={onSideReference}
+        sideDisabled={sideDisabled}
+      />
       {rows}
-      <TeamPreparation session={session} />
+      {footer}
+      {!source && <TeamPreparation session={session} />}
     </div>
   );
 });
