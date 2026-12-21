@@ -2,12 +2,14 @@
   position: absolute;
   z-index: 12;
   top: 14px;
-  right: 18px;
+  left: 50%;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
-  min-height: 34px;
-  padding: 4px 9px 4px 5px;
+  width: 36px;
+  height: 36px;
+  padding: 4px;
   border: 1px solid color-mix(in srgb, var(--lumo-brand) 28%, var(--border));
   border-radius: 18px;
   background: color-mix(in srgb, var(--surface) 92%, var(--lumo-brand));
@@ -17,13 +19,16 @@
     border-color 160ms ease,
     background 160ms ease,
     transform 160ms ease;
+  transform: translateX(-50%);
+  cursor: grab;
+  touch-action: none;
 }
 .lumo-concierge-trigger:hover,
 .lumo-concierge-trigger.is-open {
   border-color: color-mix(in srgb, var(--lumo-brand) 52%, var(--border));
   background: color-mix(in srgb, var(--surface) 84%, var(--lumo-brand));
   color: var(--text);
-  transform: translateY(-1px);
+  transform: translateX(-50%) translateY(-1px);
 }
 .lumo-concierge-mark {
   position: relative;
@@ -63,11 +68,6 @@
   background: #8c7bd4;
   color: white;
 }
-.lumo-concierge-label {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
 .lumo-activity-scrim {
   position: fixed;
   z-index: 80;
@@ -98,23 +98,17 @@
 }
 .lumo-activity-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  padding: 24px 18px 18px;
+  min-height: 54px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--border);
 }
 .lumo-activity-header h2 {
-  margin: 4px 0 0;
-  font-size: 23px;
-  letter-spacing: -0.04em;
-}
-.lumo-activity-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--lumo-brand);
-  font-size: 11px;
+  margin: 0;
+  font-size: 17px;
   font-weight: 650;
+  letter-spacing: -0.02em;
 }
 .lumo-activity-list {
   flex: 1;
@@ -236,10 +230,7 @@
 @media (max-width: 680px) {
   .lumo-concierge-trigger {
     top: 9px;
-    right: 10px;
-  }
-  .lumo-concierge-label {
-    display: none;
+    left: 50%;
   }
   .lumo-activity-drawer {
     width: min(390px, calc(100vw - 12px));

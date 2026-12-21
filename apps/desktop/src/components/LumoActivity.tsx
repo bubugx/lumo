@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   CalendarClock,
   CheckCircle2,
@@ -28,6 +28,19 @@ type ActivityItem = {
   kind: "task" | "session" | "schedule";
   work?: LumoWork;
 };
+
+type ConciergePosition = { x: number; y: number };
+const conciergePositionKey = "lumo.concierge.position.v1";
+const defaultConciergePosition: ConciergePosition = { x: 50, y: 4.5 };
+
+function readConciergePosition(): ConciergePosition {
+  try {
+    const value = JSON.parse(localStorage.getItem(conciergePositionKey) || "null");
+    if (value && Number.isFinite(value.x) && Number.isFinite(value.y))
+      return { x: Math.min(96, Math.max(4, value.x)), y: Math.min(86, Math.max(4, value.y)) };
+  } catch {}
+  return defaultConciergePosition;
+}
 
 function activityDate(at: number) {
   const date = new Date(at);
@@ -129,12 +142,48 @@ function ActivityRow({
 export function LumoConciergeButton() {
   const open = useLumoActivityPanel((state) => state.open);
   const toggle = useLumoActivityPanel((state) => state.toggle);
+  const [position, setPosition] = useState(readConciergePosition);
+  const dragging = useRef(false);
+  const moved = useRef(false);
+  const updatePosition = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (!dragging.current) return;
+    const conversation = event.currentTarget.closest<HTMLElement>(".conversation");
+    if (!conversation) return;
+    const bounds = conversation.getBoundingClientRect();
+    const next = {
+      x: Math.min(96, Math.max(4, ((event.clientX - bounds.left) / bounds.width) * 100)),
+      y: Math.min(86, Math.max(4, ((event.clientY - bounds.top) / bounds.height) * 100)),
+    };
+    moved.current = true;
+    setPosition(next);
+    localStorage.setItem(conciergePositionKey, JSON.stringify(next));
+  };
   return (
     <Button
       className={`lumo-concierge-trigger${open ? " is-open" : ""}`}
       aria-label={open ? "关闭管家活动" : "打开管家活动"}
       title={open ? "关闭管家活动" : "查看管家活动"}
-      onClick={toggle}
+      style={{ left: `${position.x}%`, top: `${position.y}%` }}
+      onPointerDown={(event) => {
+        dragging.current = true;
+        moved.current = false;
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={updatePosition}
+      onPointerUp={(event) => {
+        dragging.current = false;
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }}
+      onPointerCancel={() => {
+        dragging.current = false;
+      }}
+      onClick={() => {
+        if (moved.current) {
+          moved.current = false;
+          return;
+        }
+        toggle();
+      }}
     >
       <span className="lumo-concierge-mark" aria-hidden="true">
         <img src="/mascot/lumo.png" alt="" draggable={false} />
@@ -142,8 +191,6 @@ export function LumoConciergeButton() {
           <Sparkles size={11} />
         </span>
       </span>
-      <span className="lumo-concierge-label">管家活动</span>
-      <ChevronRight size={14} aria-hidden="true" />
     </Button>
   );
 }
@@ -180,9 +227,6 @@ export function LumoActivityPanel({ sessionId }: { sessionId: string }) {
       >
         <header className="lumo-activity-header">
           <div>
-            <span className="lumo-activity-eyebrow">
-              <Sparkles size={13} /> Lumo 管家
-            </span>
             <h2>活动</h2>
           </div>
           <Button className="icon-button" aria-label="关闭管家活动" onClick={() => setOpen(false)}>

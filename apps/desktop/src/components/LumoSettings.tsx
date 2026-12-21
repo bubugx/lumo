@@ -27,10 +27,8 @@ export function LumoSettingsPanel() {
   const hub = useHub();
   const formId = useId();
   const [form, setForm] = useState<LumoSettings>(() => normalizeLumoSettings(hub.lumoSettings));
-  const [saved, setSaved] = useState(false);
   const patch = (next: Partial<LumoSettings>) => {
     setForm((v) => ({ ...v, ...next }));
-    setSaved(false);
   };
   const installedAgents = hub.agents.filter(
     (a) => a.protocol !== "a2a" && hub.detections.some((d) => d.id === a.id && d.installed),
@@ -50,7 +48,6 @@ export function LumoSettingsPanel() {
           </SettingsHelp>
         </div>
         <div className="heading-actions lumo-settings-save">
-          {saved && <span role="status">已保存，下次执行生效</span>}
           <Button className="primary" type="submit" form={formId} disabled={!agent}>
             保存管家设置
           </Button>
@@ -69,7 +66,7 @@ export function LumoSettingsPanel() {
                 : s,
             ),
           });
-          setSaved(true);
+          useHub.getState().notify("已保存，下次执行生效");
         }}
       >
         <label>

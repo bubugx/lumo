@@ -129,7 +129,7 @@ try {
   await settings.getByRole("button", { name: "选择模型", exact: true }).click();
   await page.getByRole("option").filter({ hasText: "自定义推理模型" }).click();
   await settings.getByRole("button", { name: "保存管家设置", exact: true }).click();
-  await settings.getByRole("status").filter({ hasText: "已保存" }).waitFor();
+  await page.locator(".lumo-message").filter({ hasText: "已保存，下次执行生效" }).waitFor();
   const saved = await page.evaluate(async () => {
     const { useHub } = await import("/src/lib/store.ts");
     await useHub.getState().save();
@@ -287,6 +287,21 @@ try {
   });
   assert.equal(await page.locator(".composer-wrap .lumo-tasks").count(), 0);
   const activityButton = page.getByRole("button", { name: "打开管家活动", exact: true });
+  const activityButtonBox = await activityButton.boundingBox();
+  await page.mouse.move(
+    activityButtonBox.x + activityButtonBox.width / 2,
+    activityButtonBox.y + activityButtonBox.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    activityButtonBox.x + activityButtonBox.width / 2 + 80,
+    activityButtonBox.y + activityButtonBox.height / 2 + 40,
+  );
+  await page.mouse.up();
+  const conciergePosition = await page.evaluate(() =>
+    localStorage.getItem("lumo.concierge.position.v1"),
+  );
+  assert.ok(conciergePosition, "管家形象拖动后没有保存位置");
   await activityButton.click();
   const activityDrawer = page.locator(".lumo-activity-drawer");
   await activityDrawer.getByRole("heading", { name: "活动", exact: true }).waitFor();
