@@ -1,0 +1,213 @@
+import { useMemo } from "react";
+import {
+  CalendarClock,
+  CheckCircle2,
+  ChevronRight,
+  CircleAlert,
+  Clock3,
+  FileCheck2,
+  ListTodo,
+  MessageSquare,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { Button } from "@lumo/ui";
+import { lumoWorkState, lumoWorkStatus, type LumoWork } from "@lumo/protocol/lumo";
+import { useHub } from "../lib/store";
+import { useLumoWork, openLumoWork } from "../lib/lumo-work";
+import { useLumoActivityPanel } from "../lib/lumo-activity-state";
+import { formatTime } from "../lib/bridge";
+import "./LumoActivity.less";
+
+type ActivityItem = {
+  id: string;
+  at: number;
+  title: string;
+  detail: string;
+  status?: string;
+  kind: "task" | "session" | "schedule";
+  work?: LumoWork;
+};
+
+function activityDate(at: number) {
+  const date = new Date(at);
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return "今天";
+  if (date.toDateString() === yesterday.toDateString()) return "昨天";
+  return date.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" });
+}
+
+function activityIcon(item: ActivityItem) {
+  if (item.kind === "schedule") return <CalendarClock size={17} aria-hidden="true" />;
+  if (item.kind === "task") return <ListTodo size={17} aria-hidden="true" />;
+  return <MessageSquare size={17} aria-hidden="true" />;
+}
+
+function activityTone(item: ActivityItem) {
+  if (!item.status) return "neutral";
+  if (["已完成", "已成功"].includes(item.status)) return "success";
+  if (["等待回答", "等待授权", "待审核", "待澄清", "待你处理"].includes(item.status))
+    return "attention";
+  if (["执行失败", "已停止"].includes(item.status)) return "error";
+  return "running";
+}
+
+function sessionActivityTime(session: { created: number; messages: { time: number }[] }) {
+  return session.messages.at(-1)?.time || session.created;
+}
+
+function buildActivities(
+  parentId: string,
+  work: LumoWork[],
+  sessions: ReturnType<typeof useHub.getState>["sessions"],
+  schedules: ReturnType<typeof useHub.getState>["schedules"],
+) {
+  const children = sessions.filter(
+    (session) => session.lumoDelegation?.parentSessionId === parentId,
+  );
+  const childTimes = new Map(children.map((session) => [session.id, sessionActivityTime(session)]));
+  const items: ActivityItem[] = work.map((item) => ({
+    id: `work:${item.id}`,
+    at: item.updatedAt || (item.sessionId ? childTimes.get(item.sessionId) : undefined) || 0,
+    title: item.title,
+    detail: item.kind === "task" ? "已分配任务" : "已创建执行会话",
+    status: lumoWorkStatus(lumoWorkState(item)),
+    kind: item.kind,
+    work: item,
+  }));
+  for (const schedule of schedules || [])
+    items.push({
+      id: `schedule:${schedule.id}`,
+      at: schedule.updatedAt || schedule.lastTriggeredAt || schedule.nextRun || 0,
+      title: schedule.name,
+      detail: schedule.enabled ? "已创建定时任务 · 运行中" : "已创建定时任务 · 已暂停",
+      status: schedule.enabled ? "已启用" : "已暂停",
+      kind: "schedule",
+    });
+  return items
+    .filter((item) => item.at > 0)
+    .sort((left, right) => right.at - left.at)
+    .slice(0, 120);
+}
+
+function ActivityRow({
+  item,
+  onOpen,
+}: {
+  item: ActivityItem;
+  onOpen: (item: ActivityItem) => void;
+}) {
+  const tone = activityTone(item);
+  return (
+    <Button className="lumo-activity-row" onClick={() => onOpen(item)}>
+      <span className={`lumo-activity-icon is-${item.kind}`}>{activityIcon(item)}</span>
+      <span className="lumo-activity-copy">
+        <strong title={item.title}>{item.title}</strong>
+        <small>
+          {item.detail} · {formatTime(item.at)}
+        </small>
+      </span>
+      <span className={`lumo-activity-status is-${tone}`}>
+        {tone === "success" ? (
+          <CheckCircle2 size={13} />
+        ) : tone === "attention" ? (
+          <CircleAlert size={13} />
+        ) : tone === "running" ? (
+          <Clock3 size={13} />
+        ) : (
+          <FileCheck2 size={13} />
+        )}
+        {item.status}
+      </span>
+      <ChevronRight size={14} className="lumo-activity-chevron" aria-hidden="true" />
+    </Button>
+  );
+}
+
+export function LumoConciergeButton() {
+  const open = useLumoActivityPanel((state) => state.open);
+  const toggle = useLumoActivityPanel((state) => state.toggle);
+  return (
+    <Button
+      className={`lumo-concierge-trigger${open ? " is-open" : ""}`}
+      aria-label={open ? "关闭管家活动" : "打开管家活动"}
+      title={open ? "关闭管家活动" : "查看管家活动"}
+      onClick={toggle}
+    >
+      <span className="lumo-concierge-mark" aria-hidden="true">
+        <img src="/mascot/lumo.png" alt="" draggable={false} />
+        <span className="lumo-concierge-spark">
+          <Sparkles size={11} />
+        </span>
+      </span>
+      <span className="lumo-concierge-label">管家活动</span>
+      <ChevronRight size={14} aria-hidden="true" />
+    </Button>
+  );
+}
+
+export function LumoActivityPanel({ sessionId }: { sessionId: string }) {
+  const open = useLumoActivityPanel((state) => state.open);
+  const setOpen = useLumoActivityPanel((state) => state.setOpen);
+  const work = useLumoWork(sessionId);
+  const sessions = useHub((state) => state.sessions);
+  const schedules = useHub((state) => state.schedules);
+  const activities = useMemo(
+    () => buildActivities(sessionId, work, sessions, schedules),
+    [sessionId, work, sessions, schedules],
+  );
+  const groups = useMemo(() => {
+    const grouped = new Map<string, ActivityItem[]>();
+    for (const item of activities)
+      grouped.set(activityDate(item.at), [...(grouped.get(activityDate(item.at)) || []), item]);
+    return [...grouped.entries()];
+  }, [activities]);
+  const openItem = (item: ActivityItem) => {
+    if (item.work) openLumoWork(sessionId, item.work);
+    else useHub.getState().update({ page: "schedules" });
+    setOpen(false);
+  };
+  return (
+    <>
+      <div className="lumo-activity-scrim" hidden={!open} onClick={() => setOpen(false)} />
+      <aside
+        className={`lumo-activity-drawer${open ? " is-open" : ""}`}
+        aria-label="管家活动"
+        aria-hidden={!open}
+        inert={!open || undefined}
+      >
+        <header className="lumo-activity-header">
+          <div>
+            <span className="lumo-activity-eyebrow">
+              <Sparkles size={13} /> Lumo 管家
+            </span>
+            <h2>活动</h2>
+          </div>
+          <Button className="icon-button" aria-label="关闭管家活动" onClick={() => setOpen(false)}>
+            <X size={17} />
+          </Button>
+        </header>
+        <div className="lumo-activity-list">
+          {groups.length ? (
+            groups.map(([date, items]) => (
+              <section className="lumo-activity-day" key={date}>
+                <h3>{date}</h3>
+                {items.map((item) => (
+                  <ActivityRow key={item.id} item={item} onOpen={openItem} />
+                ))}
+              </section>
+            ))
+          ) : (
+            <div className="lumo-activity-empty">
+              <Sparkles size={24} />
+              <strong>还没有管家活动</strong>
+              <span>告诉管家你的目标，任务和执行会话会显示在这里。</span>
+            </div>
+          )}
+        </div>
+      </aside>
+    </>
+  );
+}

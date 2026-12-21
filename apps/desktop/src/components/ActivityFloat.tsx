@@ -147,7 +147,12 @@ export function ActivityFloat() {
   }, [visible]);
   const processes = terminals.filter((t) => t.running && t.sessionId === session?.id);
   return (
-    <aside ref={ref} className="execution-float" hidden={!visible} aria-label="会话执行概览">
+    <aside
+      ref={ref}
+      className="execution-float"
+      hidden={!visible || concierge}
+      aria-label="会话执行概览"
+    >
       {concierge && session ? (
         <LumoTasks sessionId={session.id} variant="panel" />
       ) : (

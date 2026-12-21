@@ -1,7 +1,7 @@
 import { a2aAgentId, a2aMentions } from "../lib/a2a";
 import { projectRoots } from "../lib/projects";
 import { VoiceButton } from "./VoiceInput";
-import { LumoTasks } from "./LumoTasks";
+import { LumoActivityPanel, LumoConciergeButton } from "./LumoActivity";
 import { watchLumoWork } from "../lib/lumo-work-host";
 import { useComposerDropZone } from "../lib/use-composer-drop-zone";
 import { browserReferenceFile } from "../lib/composer-browser-reference";
@@ -751,6 +751,12 @@ export const Conversation = memo(function Conversation({
       ref={conversationRef}
       {...fileDropHandlers}
     >
+      {session?.kind === "lumo" && (
+        <>
+          <LumoConciergeButton />
+          <LumoActivityPanel sessionId={session.id} />
+        </>
+      )}
       {session?.deviceTask?.origin && (
         <div className="device-source-banner">
           来自 {session.deviceTask.origin.deviceName} · {session.deviceTask.origin.sessionName}{" "}
@@ -796,7 +802,6 @@ export const Conversation = memo(function Conversation({
             </p>
           )}
         <ChangesSummary sessionId={session?.id} />
-        {session && <LumoTasks sessionId={session.id} />}
         <TaskTray session={session} embedded={embedded} />
         <TeamProgress session={session} />
         {session && <CollaborationDelivery session={session} />}

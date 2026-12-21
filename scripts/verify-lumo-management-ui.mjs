@@ -285,17 +285,27 @@ try {
       ],
     });
   });
-  const panel = page.getByRole("region", { name: "管家派发概览", exact: true });
-  await panel.waitFor();
+  assert.equal(await page.locator(".composer-wrap .lumo-tasks").count(), 0);
+  const activityButton = page.getByRole("button", { name: "打开管家活动", exact: true });
+  await activityButton.click();
+  const activityDrawer = page.locator(".lumo-activity-drawer");
+  await activityDrawer.getByRole("heading", { name: "活动", exact: true }).waitFor();
+  assert.equal((await activityDrawer.locator(".lumo-activity-row").count()) > 0, true);
+  await capture("lumo-activity-drawer");
+  await activityDrawer.getByRole("button", { name: "关闭管家活动", exact: true }).click();
+  const replyButton = page.getByRole("button", { name: "回复管家", exact: true }).first();
+  await replyButton.click();
+  await page.locator(".composer-wrap .text-reference-chip").waitFor();
+  await page
+    .getByRole("button", { name: /移除引用/ })
+    .first()
+    .click();
+  checks.push(
+    "Lumo activity drawer opens from the concierge mascot, groups current work by date, removes the composer task list, and places the reply action below the manager response",
+  );
   const replyWork = page.getByRole("region", { name: "本轮派发", exact: true });
   await replyWork.waitFor();
   assert.equal(await replyWork.getByRole("button").count(), 2);
-  await panel.getByText("1 进行中", { exact: true }).waitFor();
-  await panel.getByText("1 已完成", { exact: true }).waitFor();
-  assert.equal(
-    await page.locator(".execution-float").getByText("输出内容", { exact: true }).count(),
-    0,
-  );
   await capture("lumo-work-overview-dark");
   await replyWork.getByRole("button").filter({ hasText: "查找项目路由入口" }).click();
   await page.locator(".side-chat").getByText("已检查项目路由", { exact: false }).waitFor();

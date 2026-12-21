@@ -18,7 +18,7 @@ import {
   messageChangesReady,
   deliverySegments,
 } from "../lib/sessions";
-import { ArrowUpRight, ListTodo, Pencil, RotateCcw, Workflow } from "lucide-react";
+import { ArrowUpRight, CornerDownLeft, ListTodo, Pencil, RotateCcw, Workflow } from "lucide-react";
 import { ApprovalCard } from "./ApprovalCard";
 import { ShieldCheck, Loader2, Check, Copy, FileText } from "lucide-react";
 import { MessageMarkdown } from "./MessageMarkdown";
@@ -754,6 +754,39 @@ export const MessageView = memo(function MessageView({
               {!source && m.runId && ownerId && (
                 <TaskCheckpoints sessionId={ownerId} runId={m.runId} />
               )}
+              {!!messageText(visibleAssistantText(replyText)).trim() &&
+                session?.kind === "lumo" &&
+                ownerId && (
+                  <UiButton
+                    className="message-reply-action"
+                    aria-label="回复管家"
+                    title="引用这条回复继续询问管家"
+                    onClick={() => {
+                      const text = messageText(visibleAssistantText(replyText)).trim();
+                      window.dispatchEvent(
+                        new CustomEvent("lumo:compose", {
+                          detail: {
+                            mode: "append",
+                            sessionId: ownerId,
+                            text: "",
+                            attachments: [],
+                            textReferences: [
+                              {
+                                id: `reply:${m.id}`,
+                                sessionId: ownerId,
+                                messageId: m.id,
+                                text,
+                              },
+                            ],
+                          },
+                        }),
+                      );
+                    }}
+                  >
+                    <CornerDownLeft size={13} />
+                    回复
+                  </UiButton>
+                )}
               {!!messageText(visibleAssistantText(replyText)).trim() && (
                 <UiButton
                   className="copy-response"
