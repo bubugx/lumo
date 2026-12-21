@@ -370,6 +370,11 @@ struct Tree {
     files: BTreeMap<String, (String, String)>,
     children: BTreeMap<String, Tree>,
 }
+struct TreeRecord<'a> {
+    name: &'a str,
+    parent: usize,
+    input: Vec<u8>,
+}
 impl Tree {
     fn insert(&mut self, entry: &Entry) -> Result<(), String> {
         let mut tree = self;
@@ -391,17 +396,51 @@ impl Tree {
         Ok(())
     }
     fn write(&self, git: &Git) -> Result<String, String> {
-        let mut records = vec![];
+        let mut levels = Vec::new();
+        self.collect_levels(&mut levels, 0, "", 0);
+        // Each child OID is supplied by Git before writing the parent. A
+        // directory depth needs one process even with many sibling trees.
+        while let Some(level) = levels.pop() {
+            let mut input = Vec::new();
+            for tree in &level {
+                input.extend_from_slice(&tree.input);
+                input.push(0);
+            }
+            let output = String::from_utf8(git.output(&["mktree", "-z", "--batch"], &input)?)
+                .map_err(failure)?;
+            let hashes = output.lines().collect::<Vec<_>>();
+            if hashes.len() != level.len() {
+                return Err("Git 检查点文件树输出不完整".into());
+            }
+            let Some(parents) = levels.last_mut() else {
+                return Ok(hashes[0].to_string());
+            };
+            for (tree, hash) in level.into_iter().zip(hashes) {
+                write!(parents[tree.parent].input, "040000 tree {hash}\t{}\0", tree.name)
+                    .map_err(failure)?;
+            }
+        }
+        Err("Git 检查点文件树缺少根目录".into())
+    }
+    fn collect_levels<'a>(
+        &'a self,
+        levels: &mut Vec<Vec<TreeRecord<'a>>>,
+        depth: usize,
+        name: &'a str,
+        parent: usize,
+    ) {
+        if levels.len() == depth {
+            levels.push(Vec::new());
+        }
+        let index = levels[depth].len();
+        let mut input = Vec::new();
         for (name, (mode, oid)) in &self.files {
-            records.extend(format!("{mode} blob {oid}\t{name}\0").bytes());
+            input.extend(format!("{mode} blob {oid}\t{name}\0").bytes());
         }
+        levels[depth].push(TreeRecord { name, parent, input });
         for (name, child) in &self.children {
-            records.extend(format!("040000 tree {}\t{name}\0", child.write(git)?).bytes());
+            child.collect_levels(levels, depth + 1, name, index);
         }
-        // mktree sorts entries itself and validates every referenced object.
-        String::from_utf8(git.output(&["mktree", "-z"], &records)?)
-            .map(|s| s.trim().into())
-            .map_err(failure)
     }
 }
 pub(super) struct Captured {

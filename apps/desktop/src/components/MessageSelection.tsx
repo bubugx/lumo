@@ -8,14 +8,36 @@ import { uid } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import type { TextReference } from "../lib/text-references";
 
+export function openMessageSideChat(
+  reference: TextReference,
+  sessionId = reference.sessionId,
+  sideSessionId?: string,
+) {
+  const dock = useToolDock.getState();
+  dock.activateContext(sessionId);
+  restoreToolTab(
+    dock.open("side-chat", {
+      sessionId,
+      sideSessionId,
+      textReferences: sideSessionId ? undefined : [reference],
+    }),
+  );
+}
+
 export function MessageSelection({
   host,
   sessionId,
+  source,
   onReference,
+  onSideReference = openMessageSideChat,
+  sideDisabled,
 }: {
   host: RefObject<HTMLDivElement | null>;
   sessionId: string;
+  source?: string;
   onReference: (reference: TextReference) => void;
+  onSideReference?: (reference: TextReference) => void;
+  sideDisabled?: boolean;
 }) {
   const [selection, setSelection] = useState<{
     text: string;
@@ -54,13 +76,15 @@ export function MessageSelection({
           return;
         }
         const articleOf = (node: Node | null) =>
-          (node instanceof Element ? node : node?.parentElement)?.closest("article.message");
+          (node instanceof Element ? node : node?.parentElement)?.closest<HTMLElement>(
+            "article.message",
+          );
         const article = articleOf(range.anchorNode);
         setSelection({
           text,
           messageId:
             article && article === articleOf(range.focusNode)
-              ? article.id.slice("message-".length)
+              ? article.dataset.messageId
               : undefined,
           left: Math.max(8, Math.min(left, window.innerWidth - 245)),
           top:
@@ -111,21 +135,13 @@ export function MessageSelection({
       text: selection.text,
       sessionId,
       messageId: selection.messageId,
-      source: useHub.getState().sessions.find((session) => session.id === sessionId)?.name,
+      source:
+        source ?? useHub.getState().sessions.find((session) => session.id === sessionId)?.name,
     };
     window.getSelection()?.removeAllRanges();
     setSelection(undefined);
-    if (side) {
-      const dock = useToolDock.getState();
-      dock.activateContext(sessionId);
-      const tab = dock.open("side-chat", {
-        sessionId,
-        textReferences: [reference],
-      });
-      restoreToolTab(tab);
-    } else {
-      onReference(reference);
-    }
+    if (side) onSideReference(reference);
+    else onReference(reference);
   };
   return createPortal(
     <div
@@ -137,7 +153,9 @@ export function MessageSelection({
       onMouseDown={(e) => e.preventDefault()}
     >
       <Button onClick={() => act(false)}>添加到对话</Button>
-      <Button onClick={() => act(true)}>在侧边聊天中提问</Button>
+      <Button disabled={sideDisabled} onClick={() => act(true)}>
+        在侧边聊天中提问
+      </Button>
     </div>,
     document.body,
   );

@@ -1,3 +1,10 @@
+import type {
+  TaskInboxDraft,
+  TaskInboxItem,
+  TaskInboxProposal,
+  TaskInboxStage,
+} from "@lumo/protocol/task-inbox";
+
 export type KnowledgeSource = {
   kind: "text" | "files" | "directory" | "website";
   paths?: string[];
@@ -22,6 +29,17 @@ export interface KnowledgeHit {
   retrieval: string[];
   score: number;
 }
+export type TaskProposalRequest = Omit<TaskInboxProposal, "draft"> & {
+  draft: Pick<TaskInboxDraft, "title" | "instruction"> & Partial<TaskInboxDraft>;
+  stage?: TaskInboxStage;
+  evidence?: string;
+};
+export type NotificationRequest = {
+  title: string;
+  text: string;
+};
+export function invoke(method: "notifications.send", args: NotificationRequest): Promise<null>;
+export function invoke(method: "tasks.propose", args: TaskProposalRequest): Promise<TaskInboxItem>;
 export function invoke<T = unknown>(method: string, args?: Record<string, unknown>): Promise<T>;
 export const knowledge: {
   list(): Promise<KnowledgeResource[]>;
@@ -80,6 +98,10 @@ export const composer: {
       files?: { name: string; data: string }[];
     },
   ): Promise<{ ok: boolean }>;
+};
+export const notifications: {
+  /** Submit a desktop system notification. Requires notifications.send permission. */
+  send(args: NotificationRequest): Promise<null>;
 };
 export const figma: {
   status(): Promise<{ connected: boolean; name?: string }>;

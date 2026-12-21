@@ -153,11 +153,19 @@ const page = () => ({
   },
 });
 const writes: unknown[] = [];
+let finishMove: ((success: boolean) => void) | undefined;
 const qa = {
   settings: () => settings,
   items: () => structuredClone(items),
   writes,
   failNextLink: false,
+  failListReads: false,
+  listReadFailures: 0,
+  refreshTasks: refreshTaskInbox,
+  holdNextMove: false,
+  moveRequested: () => !!finishMove,
+  finishMove: (success: boolean) => finishMove?.(success),
+  publishTaskSnapshot: () => useTaskInbox.setState({ page: structuredClone(page()) as any }),
   invoke: async (command: string, args: any = {}) => {
     if (command === "task_automation_settings") return structuredClone(settings);
     if (command === "task_automation_save") {
@@ -165,7 +173,13 @@ const qa = {
       writes.push(settings);
       return settings;
     }
-    if (command === "task_inbox_list") return structuredClone(page());
+    if (command === "task_inbox_list") {
+      if (qa.failListReads) {
+        qa.listReadFailures++;
+        throw Error("此次任务列表读取失败");
+      }
+      return structuredClone(page());
+    }
     if (command === "task_inbox_get")
       return structuredClone(items.find((item) => item.id === args.id));
     if (command === "notification_channels") return [];
@@ -177,9 +191,25 @@ const qa = {
       return structuredClone(entry);
     }
     if (command === "task_inbox_action") {
+      if (["clarify", "ready"].includes(args.request.action) && qa.holdNextMove) {
+        qa.holdNextMove = false;
+        const success = await new Promise<boolean>((resolve) => (finishMove = resolve));
+        finishMove = undefined;
+        if (!success) throw Error("此次移动未保存，请重试");
+      }
       const entry = items.find((item) => item.id === args.request.id)!;
       if (entry.revision !== args.request.revision) throw Error("任务已更新，请刷新后再操作");
       if (args.request.action === "delete") items = items.filter((item) => item !== entry);
+      if (["clarify", "ready"].includes(args.request.action)) {
+        entry.stage = args.request.action;
+        entry.revision++;
+      }
+      if (args.request.action === "reorder") {
+        items = items.filter((item) => item !== entry);
+        const index = items.findIndex((item) => item.id === args.request.beforeId);
+        items.splice(index < 0 ? items.length : index, 0, entry);
+        entry.revision++;
+      }
       if (args.request.action === "queue") {
         (entry as TaskInboxItem).automation = {
           ...defaultTaskAutomation(),

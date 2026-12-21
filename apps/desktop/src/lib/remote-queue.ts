@@ -1,4 +1,5 @@
 import type { Session } from "./types";
+import { messageBody } from "./text-references";
 
 export async function manageRemoteQueue(
   session: Session,
@@ -57,10 +58,7 @@ export async function manageRemoteQueue(
     throw new Error("任务已被更新，请重新打开后编辑");
   switch (args.action) {
     case "read": {
-      const text = message.blocks
-        .filter((b) => b.type === "text")
-        .map((b) => b.text)
-        .join("\n");
+      const text = messageBody(message);
       if (text.length > 100000)
         throw new Error("此任务内容较长，请在客户端编辑；手机仍可发送或移除");
       return { ok: true, text };

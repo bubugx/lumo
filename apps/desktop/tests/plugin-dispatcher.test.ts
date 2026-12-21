@@ -236,6 +236,116 @@ describe("plugin application service", () => {
     readOnly.state().plugins[0].manifest.permissions.push("tasks.propose");
     await expect(readOnly.dispatcher.invoke("tasks.propose", {})).rejects.toThrow("写入授权");
   });
+
+  test.each(["running", "review", "done"])(
+    "passes the requested %s stage and its evidence to the host",
+    async (stage) => {
+      const f = fixture();
+      f.state().plugins[0].manifest.permissions.push("tasks.propose");
+      const proposal = {
+        idempotencyKey: "report-1",
+        draft: { title: "检查同步报告", instruction: "核对外部检查的结果" },
+      };
+      const evidence = "同步检查服务已返回执行记录";
+      await f.dispatcher.invoke("tasks.propose", { ...proposal, stage, evidence });
+      expect(f.call).toHaveBeenCalledExactlyOnceWith("task_inbox_plugin_propose", {
+        pluginId: "test.plugin",
+        proposal,
+        stage,
+        evidence,
+      });
+    },
+  );
+
+  describe("system notifications", () => {
+    const notice = { title: "同步完成", text: "已更新 3 条记录" };
+
+    test("uses the host plugin identity and submits only the notification content", async () => {
+      const f = fixture();
+      f.state().plugins[0].manifest.permissions.push("notifications.send");
+      await expect(
+        f.dispatcher.invoke("notifications.send", {
+          ...notice,
+          pluginId: "other.plugin",
+          channelId: "webhook",
+        }),
+      ).resolves.toBeNull();
+      expect(f.call).toHaveBeenCalledExactlyOnceWith("plugin_notification_send", {
+        pluginId: "test.plugin",
+        notice,
+      });
+    });
+
+    test("surfaces a native notification failure to the plugin", async () => {
+      const f = fixture();
+      f.state().plugins[0].manifest.permissions.push("notifications.send");
+      f.call.mockRejectedValueOnce(Error("系统通知发送失败"));
+      await expect(f.dispatcher.invoke("notifications.send", notice)).rejects.toThrow(
+        "系统通知发送失败",
+      );
+    });
+
+    test("requires current plugin permission and enabled status", async () => {
+      const f = fixture();
+      await expect(f.dispatcher.invoke("notifications.send", notice)).rejects.toThrow(
+        "插件缺少 notifications.send 权限",
+      );
+      const plugin = f.state().plugins[0];
+      plugin.manifest.permissions.push("notifications.send");
+      plugin.enabled = false;
+      await expect(f.dispatcher.invoke("notifications.send", notice)).rejects.toThrow("已停用");
+      expect(f.call).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      { title: null, text: notice.text },
+      { title: notice.title, text: 42 },
+    ])(
+      "rejects non-text notification fields before reaching the native command (%j)",
+      async (args) => {
+        const f = fixture();
+        f.state().plugins[0].manifest.permissions.push("notifications.send");
+        await expect(f.dispatcher.invoke("notifications.send", args)).rejects.toThrow(
+          "通知标题和正文必须为字符串",
+        );
+        expect(f.call).not.toHaveBeenCalled();
+      },
+    );
+
+    test.each([undefined, true])(
+      "rejects background tool notifications without a writable job (readOnly: %s)",
+      async (readOnly) => {
+        const f = fixture(true, readOnly);
+        f.state().plugins[0].manifest.permissions.push("notifications.send");
+        await expect(f.dispatcher.invoke("notifications.send", notice)).rejects.toThrow(
+          "没有写入授权",
+        );
+        expect(f.call).not.toHaveBeenCalled();
+      },
+    );
+
+    test("reauthorizes the active background tool job before sending", async () => {
+      const f = fixture(true, false);
+      f.state().plugins[0].manifest.permissions.push("notifications.send");
+      f.call.mockRejectedValueOnce(Error("工具授权已失效"));
+      await expect(f.dispatcher.invoke("notifications.send", notice)).rejects.toThrow("授权已失效");
+      const authorization = {
+        pluginId: "test.plugin",
+        action: "authorize",
+        args: f.dependencies.activeJob(),
+      };
+      expect(f.call).toHaveBeenCalledExactlyOnceWith("plugin_tool_runtime", authorization);
+
+      f.call.mockClear();
+      await expect(f.dispatcher.invoke("notifications.send", notice)).resolves.toBeNull();
+      expect(f.call).toHaveBeenNthCalledWith(1, "plugin_tool_runtime", authorization);
+      expect(f.call).toHaveBeenNthCalledWith(2, "plugin_notification_send", {
+        pluginId: "test.plugin",
+        notice,
+      });
+    });
+  });
+
   test.each([false, true])(
     "workflow generation keeps its source scope when navigation changes (source moved: %s)",
     async (moved) => {

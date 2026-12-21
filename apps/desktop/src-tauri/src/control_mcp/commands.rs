@@ -22,10 +22,22 @@ pub struct Status {
     available_scopes: Vec<&'static str>,
 }
 #[cfg(unix)]
-pub(super) const AVAILABLE_SCOPES: [&str; 5] =
-    ["lumo:read", "lumo:files", "lumo:create", "lumo:execute", "lumo:propose"];
+pub(super) const AVAILABLE_SCOPES: [&str; 6] = [
+    "lumo:read",
+    "lumo:files",
+    "lumo:create",
+    "lumo:execute",
+    "lumo:propose",
+    auth::TASK_RECORD_SCOPE,
+];
 #[cfg(not(unix))]
-pub(super) const AVAILABLE_SCOPES: [&str; 4] = ["lumo:read", "lumo:create", "lumo:execute", "lumo:propose"];
+pub(super) const AVAILABLE_SCOPES: [&str; 5] = [
+    "lumo:read",
+    "lumo:create",
+    "lumo:execute",
+    "lumo:propose",
+    auth::TASK_RECORD_SCOPE,
+];
 pub fn initialize(store: &crate::host_store::HostStore) -> Result<(), String> {
     auth::initialize(store).map_err(|e| e.error_description)?;
     tools::writes::initialize(store)

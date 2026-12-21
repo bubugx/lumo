@@ -150,8 +150,16 @@ online with Lumo running.
 The [plugin catalog](https://lumo.org.cn/plugins) includes requirements, Design,
 Git hosting, knowledge, deployment, workflows, the team console, and execution analysis. Built-in tools generate and preview Word,
 PowerPoint, and Excel files. MCP servers, skills, rules, and knowledge resources
-can be shared globally or attached to a project. Plugins declare permissions
-and run in isolated native WebViews and sandboxes.
+can be shared globally or attached to a project.
+
+Install plugins in **工具配置 → 插件** (Tool settings → Plugins) and review their
+permissions before enabling them. Plugins run in isolated native WebView
+sandboxes to limit the impact of a plugin failure. Enabled logic-only plugins
+start in the background after the desktop app loads. Plugin-provided Agent tools
+start on demand. Background instances run while Lumo is open and stop when you
+quit. Enabled plugins that declare the notification permission can send local
+system notifications under their own name. Open **开发文档** (Developer docs) on the
+same page for details.
 [Plugin development](docs/plugin-api.md)
 
 Schedule recurring work on the desktop and deliver summaries to configured
@@ -170,8 +178,10 @@ in project or session directories. In **Settings → 存储空间**, inspect
 local disk usage, find the associated conversations and tasks, and clean up
 expired logs and rebuildable caches. Core desktop use, mobile connections, and
 the public plugin catalog require no Lumo account. Agent authentication and
-model costs follow your provider; external services receive the context you
-send to them. [Data storage](docs/data-storage.md)
+model costs follow your provider. External services receive the context you
+send to them. Scheduled tasks send result summaries and file names to the
+notification channels you select. Channel credentials are stored separately on
+your computer. [Data storage](docs/data-storage.md)
 
 ## Documentation and license
 

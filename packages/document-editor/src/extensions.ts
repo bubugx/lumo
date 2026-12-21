@@ -11,7 +11,7 @@ import Highlight from "@tiptap/extension-highlight";
 import Superscript from "@tiptap/extension-superscript";
 import Subscript from "@tiptap/extension-subscript";
 import { safeUrl } from "./model.ts";
-const invoke = (method, args) => window.lumo.invoke(method, args);
+const invoke = (method: string, args?: Record<string, unknown>) => window.lumo.invoke(method, args);
 export const RoleMention = Node.create({
   name: "roleMention",
   group: "inline",

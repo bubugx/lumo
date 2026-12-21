@@ -1,6 +1,6 @@
 # Lumo 插件开发指南
 
-本文对应 Lumo 0.1 的插件 API v1。官网 `/docs/plugins` 与「工具配置 → 插件 → 开发文档」读取同一份 Markdown 源文件，应用内可离线阅读。
+本文说明 Lumo 桌面端当前的插件 API v1。官网 `/docs/plugins` 和桌面端「工具配置 → 插件 → 开发文档」使用同一份指南，桌面端可离线阅读。
 
 ## 1. 插件能做什么
 
@@ -10,13 +10,15 @@
 | --- | --- | --- |
 | 左侧导航面板 | 声明 `contributes.sidebar` | 项目规范查看器、任务草稿、个人笔记 |
 | 右侧工具页签 | 声明 `contributes.tool` | 检查清单、目标整理、辅助信息面板 |
-| 纯逻辑插件 | 仅声明 `entry`，不声明界面入口 | 启用后执行数据整理、响应知识库变化 |
+| 纯逻辑后台实例 | 声明 `entry`，省略界面入口和 `plugin.command` | 工作台首屏后启动，响应知识库变化 |
+| Agent 工具后台实例 | 在 `contributes.tools` 声明 `plugin.command` | 收到工具调用时启动，使用来源会话的授权 |
 | 读取项目文件 | `workspace.read` | 读取当前关联项目的 `AGENTS.md` 或说明文档 |
 | 填写任务草稿 | `composer.write` | 追加需求、设计标注和截图附件，交给用户确认发送 |
+| 发送桌面系统通知 | `notifications.send` | 提示同步完成或导出失败 |
 | 同步设计稿 | `figma.*` | 在右侧读取 Figma 页面、完整节点和 PNG / SVG |
 | 保存插件数据 | `storage.get` / `storage.set` | 保存目标、偏好设置或上次编辑的草稿 |
 | 知识库管理与检索 | `knowledge.*` | 导入文档、目录、站点，使用本地全文 + Embedding 检索 |
-| 执行前端逻辑 | JavaScript 入口 | 文本转换、生成检查清单、处理本地面板数据 |
+| 执行插件逻辑 | 隔离 WebView 中的 JavaScript 入口 | 文本转换、生成检查清单、处理本地面板数据 |
 
 不要求选定项目的功能也可以使用，例如笔记、存储和填写草稿。读取项目文件时才需要关联项目。
 
@@ -109,9 +111,10 @@ button.addEventListener('click', async () => {
 | `panel` | 字符串，可选 | 相对目录的 HTML 内容文件，提供可见界面时填写 |
 | `entry` | 字符串，可选 | 相对目录的 JavaScript 文件；纯逻辑插件必须填写 |
 | `icon` | 字符串，可选 | 包内 SVG、PNG、JPEG、WebP 相对路径，最大 128 KiB；用于左侧、右侧和插件列表 |
-| `contributes` | 对象，可选 | 左侧面板与右侧工具入口声明 |
+| `minimumClientVersion` | 语义版本字符串，可选 | 插件依赖特定版本引入的宿主能力时，填写最低客户端版本 |
+| `contributes` | 对象，可选 | 声明 `sidebar`、`tool`、Agent 工具 `tools`、输入框引用 `composerReferences` 或精确定位支持 `resourceNavigation` |
 
-文件路径必须位于插件目录内。读取清单、面板和入口时，单个文件上限为 2 MiB。导入时应用保存面板与入口的内容快照，不会持续读取源码目录。
+文件路径必须位于插件目录内。本地导入时，清单、面板和入口各限 2 MiB。市场 npm 包的 `lumo.plugin.json` 和 `package.json` 各限 64 KiB。导入时应用保存面板与入口快照，源码修改后需重新导入。
 
 `id` 也是插件存储命名空间。更新同一插件应保留 ID；不同插件应使用不同 ID。没有自动版本迁移与版本回退，升级前应保留源码副本。
 
@@ -138,7 +141,7 @@ button.addEventListener('click', async () => {
 
 `sidebar` 在左侧主导航添加入口，打开后显示完整内容面板；`tool` 在会话右侧工具栏添加页签。两者可单独使用，也可以同时声明。停用插件会移除对应入口并停止实例。
 
-插件只有三种入口模式：左侧独立页面、右侧工具扩展、无入口纯逻辑。同一插件可同时声明左右入口。没有界面贡献时，启用后在隐藏的沙箱中运行 `entry`，不会出现「打开」按钮；停用即销毁实例。`panel` 和 `entry` 至少提供一个，左右界面贡献必须有 `panel`。
+清单至少提供 `panel` 或 `entry`。左右界面入口都需要 `panel`。省略 `contributes.sidebar` 和 `contributes.tool` 即可省去可见入口，插件列表也会省去「打开」按钮。无界面的插件将逻辑放在 `entry`。纯逻辑插件启用后由工作台启动，声明 `plugin.command` 时则由工具队列按需启动。停用会销毁实例。
 
 顶部不再提供统一插件浮窗入口，独立页面也不会在应用标题栏重复显示插件名。插件可以在自己的内容区域提供页面标题。设置中的「打开」优先进入左侧页面；只有右侧贡献时打开会话右侧工具。
 
@@ -158,18 +161,21 @@ button.addEventListener('click', async () => {
 const result = await window.lumo.invoke(method, args);
 ```
 
-`args` 省略时默认为 `{}`。在 `entry` 中运行时 API 已经准备好，面板 DOM 也已经存在。失败时 Promise reject 为 `Error`，应捕获并在面板内反馈。
+`args` 省略时默认为 `{}`。`entry` 执行时已可调用宿主 API，面板插件也可访问已加载的 DOM。调用失败时 Promise 以 `Error` 拒绝。面板可以显示错误，纯逻辑插件可以在 WebView 控制台记录错误。
 
 | 方法 | 参数 | 返回值 | 权限 |
 | --- | --- | --- | --- |
 | `workspace.read` | `{ path: string }` | UTF-8 文本字符串 | `workspace.read` |
 | `composer.write` | `{ text: string, mode?: "append" 或 "replace", files?: {name, data}[] }` | `{ ok: true }` | `composer.write` |
+| `tasks.propose` | `{ idempotencyKey, draft, stage?, evidence?, projectRequired?, requiredParameters?, clarificationRequired?, clarificationNote? }` | 已登记的收件箱任务，含 `id`、`state` 和 `stage` | `tasks.propose` |
+| `notifications.send` | `{ title: string, text: string }` | 桌面宿主接受发送请求后返回 `null` | `notifications.send` |
 | `storage.get` | `{ key: string }` | JSON 值；不存在时为 `null` | `storage` |
 | `storage.set` | `{ key: string, value: JSON值 }` | `{ ok: true }` | `storage` |
 | `knowledge.list` | `{}` | 共享知识库资源数组（全局与当前项目） | `knowledge.read` |
 | `knowledge.search` | `{paths: string[], query: string}` | `{results, mode, notice}` | `knowledge.read` |
 | `knowledge.pickSources` | `{directory?: boolean}` | 用户选择的文件或目录路径数组 | `knowledge.write` |
 | `knowledge.save` | `{name, sources, path?}` | 新增或更新后的知识库资源 | `knowledge.write` |
+| `context.read` | `{}` | `{ sessionId, sessionName, surface }` | `session.read` |
 
 可以订阅共享知识库变化，返回值是取消订阅函数：
 
@@ -180,7 +186,75 @@ const unsubscribe = lumo.on('knowledge.changed', async () => {
 });
 ```
 
-事件只表示资源清单已改变，不携带文档内容；读取仍需要 `knowledge.read` 权限。纯逻辑插件也可订阅。应用内新增、编辑、移除或重新扫描知识资源后都会通知；磁盘外部改动需要先在宿主刷新资源。API v1 没有主动获取当前会话内容或项目路径的接口。用户切换项目后，下一次 `workspace.read` 使用新的当前项目；需要更新展示时可以提供「重新读取」按钮。
+事件表示资源清单已改变。纯逻辑插件也可订阅，读取文档仍需要 `knowledge.read` 权限。应用内新增、编辑、移除或重新扫描知识资源后都会通知。磁盘外部改动需要先在宿主刷新资源。用户切换项目后，下一次 `workspace.read` 使用新的当前项目。
+
+使用 `session.read` 权限可通过 `context.read` 读取当前会话标识、名称和入口类型。交互面板可进一步通过 `collaboration.snapshot` 获取当前协作会话的公开运行信息，字段和范围见「协作可视化插件接口」。
+
+### 提交任务收件箱提案
+
+在插件清单的 `permissions` 中加入 `tasks.propose`，由用户启用插件。`draft` 需要 `title` 和 `instruction`，可补充执行器 `agentId`、项目 `workspaceId` 和业务参数 `parameters`。宿主登记插件来源。由 `plugin.command` 启动的实例需要在有写入授权的工具调用期间提交。
+
+在提案顶层传入 `stage` 来指定初始看板阶段。回执包含任务 `id`、底层状态 `state` 和当前看板阶段 `stage`。请用 `stage` 显示所属看板列。
+
+| 看板阶段 | 初次提交时的条件 |
+| --- | --- |
+| 待澄清 `clarify` | 明确要求用户澄清。可用 `clarificationNote` 说明待确认事项。 |
+| 待执行 `ready` | 已填写执行器，`projectRequired` 为 `true` 时已填写 `workspaceId`，`requiredParameters` 列出的参数均已填写，且 `clarificationRequired` 为 `false` 或省略。任务等待用户确认启动。 |
+| 执行中 `running` | 登记正在外部执行的事项。`evidence` 必须填写进度说明或依据。可在桌面和手机端提交审核。 |
+| 待审核 `review` | 登记已有交付。`evidence` 必须填写结果说明或依据。用户可在看板验收。 |
+| 已完成 `done` | 登记已完成事项。`evidence` 必须填写结果说明或依据。 |
+
+省略 `stage` 时，宿主保存 `state: "pending"`。指定 `clarificationRequired: true` 或缺少执行信息时进入待澄清，其余提案进入待执行。`running`、`review` 和 `done` 保存登记依据。插件登记独立于 Lumo 的执行会话。用户可在收件箱确认启动待执行任务。
+
+桌面端和手机端都可以为外部执行中的任务登记交付结果并提交审核。直接登记为已完成会显示登记记录。用户在收件箱通过审核时，宿主另行保存验收记录。
+
+```js
+const task = await lumo.invoke('tasks.propose', {
+  idempotencyKey: 'sync-report-123',
+  draft: {
+    title: '验收同步报告',
+    instruction: '核对失败记录的原因分类和处理结论。',
+  },
+  stage: 'review',
+  evidence: '同步检查已完成。报告共包含 24 条记录，其中 3 条超时已复核。',
+});
+console.log(task.id, task.stage); // 首次提交为 review
+```
+
+为每项提案使用独立的 `idempotencyKey`。相同内容重试时沿用原键，宿主返回原任务的当前状态。使用同一键提交不同内容会报错。
+
+### 发送桌面系统通知
+
+在插件清单的 `permissions` 中加入 `notifications.send`。下面的无界面插件会在隐藏实例启动时提交一条本机系统通知。将两个文件放在同一目录，通过「工具配置 → 插件 → 导入插件」导入，检查权限后启用。
+
+将清单保存为 `lumo.plugin.json`。
+
+```json
+{
+  "apiVersion": 1,
+  "id": "example.notify",
+  "name": "通知示例",
+  "version": "1.0.0",
+  "description": "后台实例启动时发送一条本机系统通知。",
+  "permissions": ["notifications.send"],
+  "entry": "index.js"
+}
+```
+
+将入口保存为 `index.js`。
+
+```js
+window.lumo.invoke('notifications.send', {
+  title: '后台实例已启动',
+  text: '这条通知来自 Lumo 的纯逻辑插件。'
+}).catch(error => console.error(error.message));
+```
+
+交互面板可以在操作完成后调用同一接口。由 `plugin.command` 启动的后台工具实例需要在有写入授权的工具调用期间发送。使用 SDK 时可从 `@lumo/plugin-sdk` 导入 `notifications`，在打包的入口中调用 `notifications.send({ title, text })`。
+
+两个字段都必填，标题去掉首尾空白后必须有内容。宿主用「插件名 · 标题」作为通知标题，组合后最多 1,024 个 UTF-8 字节。正文输入最多 64 KiB。超出输入上限时调用失败。系统通知正文最多 500 个 UTF-8 字节，超过时沿字符边界截断并加上省略号。
+
+接口的投递目标为桌面客户端所在设备的系统通知中心。桌面宿主接受发送请求后返回 `null`，横幅展示由操作系统设置决定。浏览器预览会返回桌面专用错误。客户端版本需要支持 `notifications.send` 权限，可在「设置 → 应用更新」查看更新。
 
 ## 6. 读取当前项目文件
 
@@ -303,7 +377,15 @@ declare global {
 
 每实例最多 16 个待处理请求、64 条入站消息/秒、16 MiB 入站流量/秒，单消息最多 9 MiB。心跳每秒一次，连续 12 秒无心跳或通信断开时停止当前实例；未建立连接的实例 15 秒超时。故障提供重新加载入口，不自动重放已接纳的写入或工具任务。对于进程之外的系统内存、CPU 总负载、系统 WebView 服务和特权宿主 API，不承诺完全无资源竞争。
 
-自定义 `plugin.command` 工具运行时在出现未接纳任务后才创建；运行中的任务不会因客户端重启而自动重放。没有界面入口的普通逻辑插件在首屏之后启动。可靠定时调度仍属于原生宿主。左侧最近打开的两个插件页面保留实例，返回时复用原进程及界面；不可见时隐藏原生视图并发送 `surface.changed`，插件应暂停无关绘制。超过保留数量、停用、移除、实际卸载容器或退出应用时，关闭对应视图与通道。右侧工具及后台工具运行时可能是另一个独立实例，重要草稿请使用 `storage`。
+| 实例 | 启动时机 | 生命周期 |
+| --- | --- | --- |
+| 左侧页面、右侧工具 | 用户打开对应界面 | 由面板容器管理。左侧保留最多 6 个最近打开的页面，返回时复用实例 |
+| 纯逻辑后台 | 工作台首屏后加载已启用且无界面入口、无 `plugin.command` 的插件 | 在隐藏 WebView 中运行，停用或移除后结束 |
+| Agent 工具后台 | 已启用的插件收到 `plugin.command` 调用 | 在独立的隐藏 WebView 中执行，启动后保留实例供后续调用 |
+
+关闭桌面主窗口会隐藏窗口，后台实例可继续运行。退出 Lumo 时实例结束，进行中的工具调用在重启后保留原回执状态，由调用方核对结果。定时任务由 Lumo 桌面宿主调度。
+
+面板不可见时宿主隐藏原生视图，并发送 `surface.changed`，插件可暂停绘制。缓存淘汰、停用、移除或容器卸载时，宿主关闭对应视图与通道。独立实例共享同一插件 ID 的存储，草稿等需要跨实例保留的数据可写入 `storage`。
 
 本地生成的 blob/data 文件允许导出到系统下载目录，以唯一文件名前缀防止覆盖；外部导航、弹窗和直接网络下载不会由插件容器接管。表单请 `preventDefault()` 并通过 SDK 调用宿主；CSP 的 `form-action 'none'` 继续限制向外提交。
 
@@ -317,6 +399,9 @@ declare global {
 | 入口没有出现 | 启用插件，确认 `contributes`、`panel` 与入口 label 有效 |
 | 页面有界面但按钮没反应 | 检查 `entry` 文件名；打包为普通脚本；用 try/catch 把异常显示到面板 |
 | `插件缺少 … 权限` | 在清单 `permissions` 声明对应权限，然后重新导入并启用 |
+| `当前客户端尚不支持 …` | 在「设置 → 应用更新」安装支持所需权限的客户端版本 |
+| 通知调用成功但没出现横幅 | 在桌面系统通知中心查看，并检查 Lumo 的通知设置与专注模式 |
+| 工具调用发送通知时报写入授权错误 | 检查 `plugin.command` 的 `readOnly` 声明和本次调用授权，引用范围工具还需要写引用 |
 | `没有工作区` | 在当前聊天关联一个已注册的项目，重新读取 |
 | 源码修改后没变化 | 导入的是快照，保存源码后重新导入同一目录并启用 |
 | 样式在暗色下不清楚 | 使用宿主主题变量，检查按钮的 hover、disabled、focus 状态 |
@@ -332,6 +417,7 @@ declare global {
 
 - 首次导入、启用、停用和重新启用正常，权限声明与用途相符。
 - 左侧、右侧入口在声明的位置出现，图标与清单一致；纯逻辑插件无可见入口且能在启停时运行/销毁。
+- 后台工具在面板未打开时能响应授权调用。使用通知时，在实际桌面环境验证发送结果和系统展示。
 - 亮色、暗色、窄工具栏和键盘操作正常。
 - 无项目、文件不存在、空输入、超长输入和存储失败时有反馈。
 - 草稿只有在用户操作后才写入，不会自动发送。
@@ -344,13 +430,13 @@ declare global {
 
 ## 14. 完整示例：知识空间
 
-仓库 `plugins/knowledge-studio` 是独立的 npm 插件包，而不是桌面内置页面。它在左侧注册完整应用面板，在右侧注册辅助工具。笔记使用离线 CodeMirror Markdown 编辑器，支持高亮、格式快捷键、分栏预览、草稿恢复与本地保存。
+仓库 `plugins/knowledge-studio` 是独立的 npm 插件包，通过 `contributes.sidebar` 在左侧注册「知识空间」。清单使用 `knowledge.read`、`knowledge.write`、`storage`、`composer.write` 和 `editor.ai`。笔记使用共享的富文本编辑器 `@lumo/document-editor`，支持表格、媒体、草稿恢复和文档 AI 辅助。
 
 - 左侧展示全部知识库与文档数量，主区展示知识卡片与来源。
 - 文档、目录、网页和文本在同一个导入表单中完成。原生文件选择器提供文件授权。
 - 检索调用宿主现有 FTS5 + 本地多语言 Embedding，与内置知识库共享索引。模型未准备时返回全文检索与状态说明。
 - 每条结果显示来源，可收集为研究笔记或添加到对话草稿。
-- 笔记支持新建、编辑、保存、删除和未保存提醒；数据使用插件隔离的文件存储。
+- 笔记支持新建、编辑、保存、删除和未保存提醒，使用 `storage` 写入本机数据库的插件私有记录。
 
 ```js
 const collections = await lumo.invoke('knowledge.list');
@@ -412,7 +498,7 @@ Lumo 服务不托管插件二进制。安装包由 npm 官方公开仓库提供�
 5. 管理员审核通过后上架，可标记为官方。拒绝或下架会从公开索引中移除对应版本。
 6. 用户在桌面「工具配置 → 插件 → 插件市场」查看、确认权限并下载。桌面只接受 npm 官方 HTTPS 安装包，不执行 install / postinstall 等脚本。
 
-压缩包最多 12 MiB，解压文件总量最多 32 MiB、2000 个条目，禁止路径穿越、绝对路径、链接和特殊文件。宿主仍会校验具体清单与脚本文件大小。插件源码在仓库中维护，实际安装内容保存到 `~/.lumo/plugins/<id>/`。重新安装同 ID 会保留 `data/`。
+压缩包最多 12 MiB，解压文件总量最多 32 MiB、2,000 个条目。包内 `lumo.plugin.json` 和 `package.json` 各限 64 KiB，面板和脚本各限 2 MiB，图标限 128 KiB。包内路径须使用相对路径，且不能包含链接和特殊文件。实际安装内容保存到 `~/.lumo/plugins/<id>/`。重新安装同 ID 会保留插件数据。
 
 当前更新为用户手动检查与确认安装。没有静默更新、付费插件、数字签名、灰度发布或离线回滚功能。私有 npm 仓库尚未开放为用户配置项。
 
@@ -421,7 +507,7 @@ Lumo 服务不托管插件二进制。安装包由 npm 官方公开仓库提供�
 仓库使用 pnpm workspaces。桌面位于 `apps/desktop`，官网位于 `apps/web`，服务位于 `apps/server`，后台位于 `apps/admin`，移动端位于 `apps/mobile`。`packages/plugin-sdk` 提供宿主调用的类型与便捷函数：
 
 ```ts
-import { knowledge, composer, storage } from '@lumo/plugin-sdk';
+import { knowledge, composer } from '@lumo/plugin-sdk';
 const collections = await knowledge.list();
 const response = await knowledge.search(collections.map(item => item.path), '发布流程');
 await composer.write(response.results.map(hit => hit.text).join('\n'));
@@ -432,16 +518,21 @@ await composer.write(response.results.map(hit => hit.text).join('\n'));
 文档唯一源文件为仓库根目录 `docs/plugin-api.md`。官网与桌面均以 raw import 读取它，不维护另一份容易过期的副本。
 
 
-## 21. 知识空间 0.1.1 的本地构建
+## 知识空间本地构建
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm --filter @lumo-app/knowledge-studio run build
 pnpm --filter @lumo-app/knowledge-studio run test
-pnpm run plugin:pack
 ```
 
-`src/editor.js` 在 0.2.0 起复用开源 Tiptap 3 共享包 @lumo/document-editor；Marked 和 DOMPurify 保留用于旧 Markdown 安全解析。编辑器和解析器离线打包进独立插件的 `index.js`，不使用 CDN，也不进入桌面应用内置资源。`prepack` 会自动重新构建。预览支持 GFM 表格、代码块和引用，清除脚本、表单和外部图片；链接不直接导航，避免丢失未保存内容。
+构建将 TypeScript 和样式打包成 `plugins/knowledge-studio/index.js` 与 `panel.html`。在桌面「工具配置 → 插件 → 导入插件」中选择 `plugins/knowledge-studio` 并启用。打包前可以检查实际包含的文件，插件的 `prepack` 会重新构建。
+
+```bash
+pnpm -C plugins/knowledge-studio pack --dry-run
+```
+
+`src/editor.ts` 使用 `@lumo/document-editor` 挂载富文本编辑器，并通过 Marked 和 DOMPurify 解析旧 Markdown。编辑器和解析器都打包进插件的 `index.js`。保存时同时记录富文本 JSON 和兼容 Markdown。
 
 共享知识库通过宿主 `knowledge.*` 接口读取和写入：新增库默认进入 `~/.lumo/knowledge/`，不在插件目录复制一份，Agent 的知识库工具使用相同索引。笔记与临时草稿使用 `storage` 保存到客户端主数据库的插件私有记录，保存前校验 20 万字上限；未保存草稿在停止输入后约 400 ms 写入本地。笔记不是默认注入模型的知识库，用户可选择「交给 Agent」生成草稿，或将 Markdown 作为知识文档导入。
 
@@ -458,9 +549,9 @@ pnpm run plugin:pack
 
 外部运行环境清单已不再受支持。更新旧版插件时，需要安装新的 JavaScript 发布包。
 
-## Figma 设计稿桥接（Lumo 0.1.14）
+## Figma 设计稿桥接
 
-`plugins/figma` 提供独立的「设计稿」插件，仅声明 `contributes.tool`，在会话右侧展示。沙箱无法任意联网，设计请求通过宿主的 Figma 专用只读接口完成。声明 `figma.read` 后可调用：
+`plugins/figma` 是市场中的 Design 插件，通过 `contributes.tool` 在会话右侧展示。清单还声明 Agent 工具和对话框设计稿引用。Figma 读取由宿主连接官方 API，插件通过 `figma.read` 获得以下接口。
 
 | 方法 | 参数 | 返回 |
 | --- | --- | --- |
@@ -468,9 +559,11 @@ pnpm run plugin:pack
 | `figma.connect` | `{ token }` | 验证账号并保存本地连接 |
 | `figma.disconnect` | `{}` | 清除本插件的本地连接 |
 | `figma.file` | `{ fileKey }` | 文件信息、页面与顶层图层（depth=2） |
-| `figma.nodes` | `{ fileKey, ids }` | 1–12 个节点及其完整子图层 |
-| `figma.render` | `{ fileKey, nodeId, format: 'png' 或 'svg' }` | `{ data, mime, nodeId, format }`，data 为 Base64 |
-| `figma.renders`（0.1.16+） | `{ fileKey, ids: string[], format: 'png' 或 'svg', version? }` | 一次图片 API 请求读取 1–12 个节点，返回 `{ images: { [id]: 预览 }, errors: { [id]: 中文原因 } }` |
+| `figma.nodes` | `{ fileKey, ids, version? }` | 1–12 个节点及其完整子图层 |
+| `figma.render` | `{ fileKey, nodeId, format?, version? }` | `{ data, mime, nodeId, format }`，`data` 为 Base64 |
+| `figma.renders` | `{ fileKey, ids, format?, version? }` | 批量读取 1–12 个节点的预览，返回 `{ images, errors }`，两个对象都以节点 ID 为键 |
+
+预览格式可选 `png` 或 `svg`，默认 `png`。
 
 个人访问令牌需要 `current_user:read` 与 `file_content:read`，对应账号需要文件查看权限。公开分享链接仍需 API 身份验证。令牌保存在本机按插件隔离的凭据文件中，目录/文件权限为 0700/0600；它不进入通用插件存储、会话或服务器。这里使用本地权限保护文件，并非系统钥匙串。
 
@@ -478,15 +571,15 @@ pnpm run plugin:pack
 
 设计稿插件提供页面和图层选择、PNG 预览与交互标注。添加到会话只追加受限设计引用与任务说明，不自动发送，不提前注入节点 JSON、图片或标注全文；Agent 通过下述工具按需读取。变量绑定和复杂属性保留于节点数据，不承诺把所有 Figma 样式还原为生产代码。插件不自动轮询；用户点击同步才强制更新文件结构，页面切换复用缓存。宿主按凭据缓存，普通结果有效一小时，指定版本结果有效一天；429 按服务端 Retry-After 暂停请求，存在旧快照时显示缓存提示。相同账号更换令牌不能增加供应商配额。
 
-## 设计引用与 Agent 按需工具（客户端 0.1.14 起）
+## 设计引用与 Agent 按需工具
 
-插件可以把数据来源关联到当前会话，再通过宿主提供的只读工具让 Agent 查询。关联不等于发送：`composer.write` 仍只追加草稿，需要用户发送。
+插件可以把 Figma 节点、本机 Design 项目或自己的资源关联到当前会话。Agent 可以按已授权的范围查询或编辑关联资源。通过 `composer.write` 添加的内容由用户确认后发送。以下示例将已读取的 Figma 节点关联到当前会话。
 
 ```js
 const reference = await lumo.invoke('agent.attachContext', {
   label: '待办应用 / 首页',
-  scope: { fileKey: 'Figma文件标识', nodeId: '1:2' },
-  dataKey: 'annotations:Figma文件标识:1:2'
+  scope: { fileKey, nodeId },
+  dataKey: 'annotations:' + fileKey + ':' + nodeId
 });
 await lumo.invoke('composer.write', {
   mode: 'append',
@@ -494,7 +587,7 @@ await lumo.invoke('composer.write', {
 });
 ```
 
-需要 `agent.tools` 权限和已选中的目标会话。引用绑定插件、文件、节点和插件隔离存储键，最多 32 项；相同节点重新添加时复用引用，不把设计正文和令牌写入会话。当前支持 Figma 范围引用。
+登记需要 `agent.tools` 权限和已选中的目标会话。会话最多保存 32 项插件引用。Figma 引用绑定插件、文件、节点和插件存储键。相同插件的同一节点重新登记时复用引用 ID。宿主在引用中保存定位信息，Agent 通过工具按需查询。
 
 本机 Design 节点可用一次调用注册并添加紧凑引用按钮，避免先注册再填写大段提示词的两次往返：
 
@@ -511,40 +604,62 @@ await lumo.invoke('agent.attachContext', {
 
 耗时可在 Performance 面板查询 `lumo.design-reference.chip-paint`（宿主接收请求至按钮提交后的下一帧）、`lumo.design-reference.persist`（引用登记后的持久化阶段）及插件上下文中的 `lumo.design-reference.roundtrip`（选择到请求返回）。这些阶段可以区分 UI 更新、保存与通信耗时；浏览器替身延迟不代表实体客户端磁盘基准。
 
-清单声明 `contributes.tools` 数组，每项包含 `name`、`description`、`method`。最多 16 项，名称由 ASCII 字母、数字和下划线组成，且不得重复。`method` 是受限宿主接口，不能提供任意脚本或命令：
+清单声明 `contributes.tools` 需要 `agent.tools` 权限，数组包含 1–16 项。每项的 `name` 长度为 1–48，只能使用 ASCII 字母、数字和下划线，名称在清单内唯一。`description` 为非空说明，最多 2,000 个 UTF-8 字节。`method` 指定宿主预置的接口或 `plugin.command`。设计引用可使用以下预置接口。
 
 | method | 额外权限 | 功能 |
 | --- | --- | --- |
 | `figma.nodes` | `figma.read` | 读取授权节点或其子节点的原始设计内容 |
 | `figma.render` | `figma.read` | 获取授权范围内节点的 PNG 预览 |
 | `storage.get` | `storage` | 只读当前引用的 `dataKey`，用于交互标注等数据 |
+| `design.document` | `design.read` | 读取已关联的本机设计稿和当前修订版本 |
+| `design.preview` | `design.read` | 渲染已关联的设计页面或节点 |
+| `design.edit` | `design.write` | 按当前修订版本批量编辑已授权项目 |
+| `design.history` | `design.write` | 对已授权项目执行撤销或重做 |
 
 插件工具与内置浏览器、终端、记忆、知识库工具通过 `lumo_tools` MCP 服务按模块提供。固定入口为 `tools_search`、`tools_load`、`tools_read`、`tools_call`：查询返回简短目录，加载返回指定工具的完整 schema，调用使用相同的 module 和 tool 标识。`tools_read` 只允许底层明确声明 `annotations.readOnlyHint=true` 且未声明 `destructiveHint=true` 的工具，写操作使用 `tools_call`；两条入口都重新校验会话、插件权限、资源范围和参数。这样只读查询无需经过有破坏性操作的入口，写工具的审批语义保持有效。每个连接最多加载 4 个模块、24 个工具，每次最多 8 项；可 unload/reset/status。完整 schema 不在初始工具列表中，也不依赖运行中刷新列表。用户配置的第三方 MCP 保留原接入方式。插件模块标识是 `plugin:<安装 ID>`。
 
 已有资源的调用参数包含 `reference`；设计读取可传 `nodeId`，写操作需要版本和命令 ID。不能通过参数替换授权文件或存储键。发现、加载和调用都检查最新插件状态，执行时仍检查会话引用和权限；加载不会自动扩大授权。Design 的创建工具只绑定当前会话新建的项目，其他已有项目仍需在界面发送引用。引用中的目标节点表示编辑焦点，`design.write` 的授权范围是整个设计项目。插件数据是参考材料，不是更高优先级的指令。插件不应把大段原始数据提前加入草稿，或要求 Agent 绕过这些接口读取本机凭据。
 
-## 通用 Agent 工具运行时（客户端 0.1.22）
+## 通用 Agent 工具运行时
 
-任意插件都可在 `contributes.tools` 声明宿主工具或 `plugin.command`。声明需要 `agent.tools` 权限；默认只向已关联该插件引用的会话提供；普通自定义工具可显式声明 `scope: "session"`，供当前会话的 Agent 和其他插件调用，无需资源引用。每次调用重新检查插件是否启用、权限与引用。自定义写工具还要求引用的 `scope.access = "write"`。插件自身使用的设计、知识库、存储等 API 继续需要对应权限。
+在 `contributes.tools` 中用 `method: "plugin.command"` 声明沙箱 JavaScript 处理函数。清单需要 `agent.tools` 权限。`command` 与处理函数的注册名称一致，长度为 1–80，只能使用 ASCII 字母、数字和 `._-`。`inputSchema` 必须是 `type: "object"` 的 JSON Schema，序列化后最多 16,000 个 UTF-8 字节。
+
+| `scope` | 调用参数 | 授权范围 |
+| --- | --- | --- |
+| `"reference"`（默认） | `{ reference, commandId, input }` | 调用方使用当前会话的有效引用。写调用要求该引用的 `scope.access` 为 `"write"`。 |
+| `"session"` | `{ commandId, input }` | 当前未归档会话中的 Agent 和有相应网关权限的插件都可调用，无需资源引用。适用于只依赖输入或会话的工具。 |
+
+`readOnly: true` 标记只读工具，省略时工具按写调用处理。宿主在每次调用时重新检查插件启用状态、权限和来源会话。工具调用宿主 API 时仍需声明各 API 的权限。
 
 `contributes.agentTools` 是旧版注册字段，已从统一工具网关中移除。新客户端不会把旧字段转换成新工具，也不会通过兼容适配器执行；安装、启用或打开旧插件时会提示升级插件。插件发布时应直接迁移到 `contributes.tools`，并使用下面的 `tools.handle` 注册处理函数。
 
 ```json
-{"name":"calculate","method":"plugin.command","command":"calculate","readOnly":true,"description":"计算数据","inputSchema":{"type":"object","properties":{"value":{"type":"number"}},"required":["value"],"additionalProperties":false}}
-```
-
-```js
-import { tools, agent } from '@lumo/plugin-sdk';
-if (tools.isRuntime) {
-  tools.handle('calculate', async (input, context) => ({value: input.value * 2}));
-} else {
-  // Mount the interactive UI only here.
-  // A user action can associate this plugin with the active conversation:
-  // agent.attachContext({label:'计算器',scope:{kind:'plugin',resourceId:'default',access:'read'},dataKey:'calculator'});
+{
+  "name": "calculate",
+  "method": "plugin.command",
+  "scope": "session",
+  "command": "calculate",
+  "readOnly": true,
+  "description": "将输入数值乘以 2",
+  "inputSchema": {
+    "type": "object",
+    "properties": { "value": { "type": "number" } },
+    "required": ["value"],
+    "additionalProperties": false
+  }
 }
 ```
 
-自定义工具输入为 `{reference, commandId, input}`；`input` 使用声明的 object JSON Schema 校验，支持嵌套对象、数组、标量类型、enum、required、additionalProperties、数值范围、maxLength、minItems/maxItems。处理函数获得宿主提供的 scope/reference/sessionId/commandId，不能由 Agent 更换引用范围。后台沙箱无法启动任意系统进程或直接访问文件系统；文件能力仍经过宿主 API。只读调用无法使用写 API；Design API 还强制限定到本次授权的项目。
+```js
+import { tools } from '@lumo/plugin-sdk';
+if (tools.isRuntime) {
+  tools.handle('calculate', async (input) => ({ value: input.value * 2 }));
+}
+```
+
+`tools.handle` 的第二个回调参数是宿主提供的 `{ scope, reference, sessionId, commandId }`。会话工具的 `reference` 为空字符串，`scope` 包含 `sessionId`、`toolScope: "session"` 和 `access`。引用工具使用真实引用及其授权范围。需要为自有资源登记引用时，可在用户确认后调用 `agent.attachContext`，传入 `scope: { kind: "plugin", resourceId, access: "read" }`、`label` 和 `dataKey`。需要写引用时将 `access` 设为 `"write"`。
+
+`input` 支持嵌套对象、数组、标量类型、枚举、必填字段、额外字段限制、数值范围和长度限制。后台工具通过授权宿主 API 访问文件和其他能力。只读工具无法调用写 API。使用 `notifications.send` 时，还需声明同名权限，并在有写入授权的活跃调用中发送。Design API 仍限定在此次授权的项目内。
 
 工具请求与结果保存在客户端统一数据库的 `plugin_jobs` 表，旧 `plugin-tools.sqlite` 会自动迁移。45 秒内未接纳的请求被标记过期，不会延迟执行；已接纳但没有回执的请求显示结果待核对，相同 commandId 与相同参数只查询原请求，不再次执行。超过期限的后台沙箱会重新初始化，以继续处理其他调用。插件卸载、进程退出或已提交的宿主操作可能使执行结果保持未知，不能承诺严格执行一次。结果最大 8 MB；保留已完成回执 7 天，存储总数最多 1,000 项（不会静默清除待核对调用）。
 
@@ -693,9 +808,13 @@ if (result.isError) throw Error(result.content.filter(x => x.type === 'text').ma
 
 未使用打包 SDK 的纯 JavaScript 插件可通过 `lumo.invoke("tools.search", { query: "resources" })` 等同名入口调用，参数与 SDK 一致。
 
-`load` 每次最多 8 个工具，单个消费者最多加载 24 个工具和 4 个模块。`read/call` 返回 MCP 格式回执；先检查 `isError`，再读取 `content` 中的文字或图片。`commandId` 是消费者侧的稳定操作 ID；结果不明时保留 ID 和参数，先查询原资源，不能用新 ID 重建写操作。
+`load` 每次最多 8 个工具，单个消费者最多加载 24 个工具和 4 个模块。插件从面板使用当前会话，从后台工具使用来源会话。加载状态按插件和会话保留，后台工具还按来源调用隔离。`read` 和 `call` 返回 MCP 格式回执，可先检查 `isError`，再读取 `content`。
+
+插件调用 `tools.read` 和 `tools.call` 时，外层 `commandId` 必填，为 1–160 个 UTF-8 字节的稳定操作标识。如果目标工具的 schema 也要求 `commandId`，例如 `plugin.command`，还需在 `arguments` 中填写目标工具的命令 ID。写入结果待核对时保留原 ID 和参数，先查询受影响的资源。
 
 主要模块：`resources` 管理规则、Skill、MCP、知识和映射；`roles` 管理角色；`workflows` 管理工作流；`task_inbox` 管理任务；`schedules` 管理定时任务；`sessions` 管理普通会话。会话创建不启动执行，也不切换用户前台。插件工具使用 `plugin:<插件安装 ID>` 模块，准确工具名从 search/load 返回结果取得。
+
+`task_inbox` 模块的 `task_inbox_propose` 从来源会话继承项目和执行器，使用 `requestId` 标识同一项提案。`stage` 支持同样的五个阶段。`clarificationNote` 可说明澄清事项。提交 `running`、`review` 或 `done` 时需填写 `evidence`。回执包含 `id`、`state` 和 `stage`。定时任务的执行会话可提交 `clarify` 或 `ready`，由用户确认启动。
 
 提供一个供所有消费者使用的普通工具，在 `contributes.tools` 中声明：
 

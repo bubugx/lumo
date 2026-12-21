@@ -4717,21 +4717,6 @@ html.is-dragging-float iframe {
   text-decoration: none;
   color: var(--diff-removed-text);
 }
-.queued-message {
-  border: 1px dashed var(--border);
-  border-radius: 12px;
-  padding: 12px;
-  margin: 12px 0;
-}
-.queued-message p {
-  white-space: pre-wrap;
-}
-.queued-message footer {
-  display: flex;
-  gap: 12px;
-  font-size: 12px;
-  color: var(--muted);
-}
 .message-changes header strong {
   white-space: nowrap;
 }
@@ -4745,7 +4730,8 @@ html.is-dragging-float iframe {
 }
 
 /* Goal and pending work stay with the composer instead of scrolling away. */
-.task-tray {
+.task-tray,
+.composer-wrap > .queue-tray {
   position: relative;
   flex-shrink: 0;
   margin: 0 12px;
@@ -4840,7 +4826,7 @@ html.is-dragging-float iframe {
   overscroll-behavior: contain;
   padding: 0 8px 5px;
 }
-.task-tray .queued-message {
+.queue-tray .queued-message {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
@@ -4928,7 +4914,8 @@ html.is-dragging-float iframe {
   overflow-wrap: anywhere;
 }
 @media (max-width: 700px) {
-  .task-tray {
+  .task-tray,
+  .composer-wrap > .queue-tray {
     margin: 0 6px;
   }
   .task-tray .execution-mode-summary strong {

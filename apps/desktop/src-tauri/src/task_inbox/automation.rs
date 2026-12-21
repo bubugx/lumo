@@ -971,6 +971,9 @@ pub(super) fn manage_on(
                 .enabled = false;
         }
         "enable-auto" => {
+            if item.recorded_stage.is_some() {
+                return Err("登记任务只能更新进度或审核交付".into());
+            }
             if item.execution_linked && item.management.workspace.is_none() {
                 return Err(
                     "此任务关联历史会话，请创建独立任务后开启自动执行，原会话现场会保留".into(),
@@ -1373,7 +1376,9 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
             || item.execution_status.as_deref() == Some("error")
         {
             "执行异常待处理"
-        } else if item.stage.as_deref() == Some("review") {
+        } else if item.stage.as_deref() == Some("review")
+            && (item.recorded_stage.is_none() || item.source.kind == "manual")
+        {
             "交付等待验收"
         } else {
             continue;

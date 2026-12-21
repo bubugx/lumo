@@ -50,6 +50,16 @@ else {
   const capture = (name) => page.screenshot({ path: join(output, name + ".png") });
   const card = page.locator('[data-task-id="delete-task"]');
   const recycle = page.locator("[data-board-delete]");
+  const dragTo = async (card, target) => {
+    const source = await card.boundingBox();
+    const destination = await target.boundingBox();
+    await page.mouse.move(source.x + 35, source.y + 25);
+    await page.mouse.down();
+    await page.mouse.move(destination.x + destination.width / 2, destination.y + 15, { steps: 12 });
+    await page.locator(".inbox-column.drop-active").waitFor();
+    await page.mouse.up();
+    await page.waitForFunction(() => window.taskManagementQA.moveRequested());
+  };
   const dragToFooter = async (fraction = 0.5) => {
     const source = await card.boundingBox();
     const content = await page.locator(".inbox-workbench-content").boundingBox();
@@ -79,6 +89,56 @@ else {
   try {
     await page.goto(address);
     await card.waitFor();
+    const clarify = page.locator('[data-board-column="clarify"]');
+    const ready = page.locator('[data-board-column="ready"]');
+    const pendingCard = page.locator('[data-task-id="clarify-task"]');
+    const cardOrder = () =>
+      ready.locator("[data-task-id]").evaluateAll((cards) => cards.map((el) => el.dataset.taskId));
+    await page.evaluate(() => (window.taskManagementQA.holdNextMove = true));
+    await dragTo(pendingCard, card);
+    await ready.getByText("正在移动", { exact: true }).waitFor();
+    assert.deepEqual(await cardOrder(), ["clarify-task", "delete-task"]);
+    assert.equal(await clarify.locator("[data-task-id]").count(), 0);
+    assert.equal(
+      await pendingCard.evaluate((element) => getComputedStyle(element).transform),
+      "none",
+    );
+    await page.evaluate(async () => {
+      window.taskManagementQA.publishTaskSnapshot();
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+    assert.deepEqual(await cardOrder(), ["clarify-task", "delete-task"]);
+    await page.evaluate(() => {
+      window.taskManagementQA.failListReads = true;
+      window.taskManagementQA.finishMove(true);
+    });
+    await ready.getByText("正在移动", { exact: true }).waitFor({ state: "detached" });
+    await ready.locator('[data-task-id="clarify-task"]').waitFor();
+    assert.equal(await clarify.locator("[data-task-id]").count(), 0);
+    assert.ok(await page.evaluate(() => window.taskManagementQA.listReadFailures > 0));
+    await page.evaluate(async () => {
+      window.taskManagementQA.failListReads = false;
+      await window.taskManagementQA.refreshTasks();
+    });
+    assert.deepEqual(await cardOrder(), ["clarify-task", "delete-task"]);
+    assert.equal(await clarify.locator("[data-task-id]").count(), 0);
+    assert.equal(
+      await page.evaluate(
+        () => window.taskManagementQA.items().find((item) => item.id === "clarify-task").stage,
+      ),
+      "ready",
+    );
+    await page.evaluate(() => (window.taskManagementQA.holdNextMove = true));
+    await dragTo(pendingCard, clarify.locator(".inbox-column-items"));
+    await clarify.getByText("正在移动", { exact: true }).waitFor();
+    await page.evaluate(() => window.taskManagementQA.finishMove(false));
+    await page.getByText("此次移动未保存，请重试", { exact: true }).waitFor();
+    await ready.locator('[data-task-id="clarify-task"]').waitFor();
+    assert.deepEqual(await cardOrder(), ["clarify-task", "delete-task"]);
+    assert.equal(await clarify.locator("[data-task-id]").count(), 0);
+    checks.push(
+      "Cross-column drop survives a stale snapshot and a failed read after a successful write. A rejected write restores the prior position.",
+    );
     assert.equal(await recycle.count(), 0);
     for (const fraction of [0.02, 0.5, 0.98]) {
       await dragToFooter(fraction);

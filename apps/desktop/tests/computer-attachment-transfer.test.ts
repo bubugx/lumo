@@ -2,17 +2,24 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ComposerFile } from "@lumo/ui/composer-files";
 import { RemoteUploads } from "../src/lib/remoteUploads";
 
-const mock = vi.hoisted(() => ({ request: vi.fn(), storage: new Map<string, string>() }));
+const mock = vi.hoisted(() => ({
+  request: vi.fn(),
+  snapshotFor: vi.fn(),
+  storage: new Map<string, string>(),
+}));
 vi.mock("../src/lib/computer-workspace", () => ({
   computerRequest: mock.request,
   useComputerWorkspace: { getState: () => ({ active: { deviceId: "B", sessionId: "chat" } }) },
 }));
-vi.mock("../src/lib/devices", () => ({ devices: { updateSnapshotFor: vi.fn() } }));
+vi.mock("../src/lib/devices", () => ({
+  devices: { updateSnapshotFor: vi.fn(), snapshotFor: mock.snapshotFor },
+}));
 import {
   computerDraft,
   updateComputerDraft,
   useComputerDrafts,
   sendComputerMessage,
+  retryComputerMessage,
 } from "../src/lib/computer-conversation";
 
 function file(id: string): ComposerFile {
@@ -29,6 +36,7 @@ function file(id: string): ComposerFile {
 beforeEach(() => {
   useComputerDrafts.setState({ drafts: {} });
   mock.request.mockReset();
+  mock.snapshotFor.mockReset();
   mock.storage.clear();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => mock.storage.get(key),
@@ -148,3 +156,43 @@ test("upload failure keeps draft files with visible failure and retry creates on
   expect(mock.request.mock.calls.filter(([, method]) => method === "send_message")).toHaveLength(1);
   expect(computerDraft("B", "chat").files).toEqual([]);
 });
+
+test.each([true, false])(
+  "reference-only sends survive a reload and retry with the same payload (structured: %s)",
+  async (structured) => {
+    mock.snapshotFor.mockReturnValue({
+      snapshot: { capabilities: structured ? ["text_references"] : [] },
+    });
+    let fail = true;
+    transport(async (method) => {
+      if (method === "send_message" && fail) throw Error("连接中断");
+    });
+    const quote = {
+      id: crypto.randomUUID(),
+      sessionId: "computer/B/chat",
+      messageId: "reply",
+      text: "原回复",
+    };
+    updateComputerDraft("B", "chat", { textReferences: [quote] });
+    await expect(sendComputerMessage("B", "chat")).rejects.toThrow("连接中断");
+    useComputerDrafts.setState({ drafts: {} });
+    expect(computerDraft("B", "chat").textReferences).toEqual([quote]);
+    const later = { ...quote, id: crypto.randomUUID(), text: "新引用" };
+    updateComputerDraft("B", "chat", { textReferences: [quote, later] });
+    fail = false;
+    await retryComputerMessage("B", "chat");
+    const sent = mock.request.mock.calls.filter(([, method]) => method === "send_message");
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toEqual(sent[1]);
+    expect(sent[0][2]).toMatchObject(
+      structured
+        ? { text: "", textReferences: [quote] }
+        : { text: "引用的会话片段（仅供理解本次请求）\n> 原回复" },
+    );
+    if (!structured) expect(sent[0][2]).not.toHaveProperty("textReferences");
+    expect(computerDraft("B", "chat")).toMatchObject({
+      textReferences: [later],
+      pending: undefined,
+    });
+  },
+);

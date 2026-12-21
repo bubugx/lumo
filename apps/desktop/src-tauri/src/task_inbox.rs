@@ -142,6 +142,15 @@ pub struct Proposal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clarification_note: Option<String>,
 }
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum InitialStage {
+    Clarify,
+    Ready,
+    Running,
+    Review,
+    Done,
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
@@ -279,16 +288,34 @@ pub(crate) fn submit(
     proposal: Proposal,
     source: Source,
 ) -> Result<Item, String> {
-    let db = store.connection()?;
-    let tx = write_transaction(&db)?;
-    let item = submit_on(&tx, proposal, source)?;
-    tx.commit().map_err(error)?;
-    Ok(item)
+    submit_with_stage(store, proposal, source, None)
 }
 pub(crate) fn submit_on(
     tx: &rusqlite::Transaction<'_>,
     proposal: Proposal,
     source: Source,
+) -> Result<Item, String> {
+    submit_initial_on(tx, proposal, source, None)
+}
+
+pub(crate) fn submit_with_stage(
+    store: &HostStore,
+    proposal: Proposal,
+    source: Source,
+    stage: Option<InitialStage>,
+) -> Result<Item, String> {
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
+    let item = submit_initial_on(&tx, proposal, source, stage)?;
+    tx.commit().map_err(error)?;
+    Ok(item)
+}
+
+pub(crate) fn submit_initial_on(
+    tx: &Transaction<'_>,
+    proposal: Proposal,
+    source: Source,
+    stage: Option<InitialStage>,
 ) -> Result<Item, String> {
     validate(&proposal.draft)?;
     if proposal
@@ -319,7 +346,11 @@ pub(crate) fn submit_on(
         return Err("外部来源只能提案，自动执行需用户在任务中心开启".into());
     }
     automation::validate_dependencies(tx, "", proposal.draft.automation.as_ref())?;
-    let hash = host_store::fingerprint(&json!({"proposal":proposal,"source":source}));
+    let mut identity = json!({"proposal":proposal,"source":source});
+    if let Some(stage) = stage {
+        identity["stage"] = json!(stage);
+    }
+    let hash = host_store::fingerprint(&identity);
     board::reject_deleted(tx, &source.id, &proposal.idempotency_key, &hash)?;
     let previous: Option<(String, String)> = tx
         .query_row(
@@ -336,7 +367,7 @@ pub(crate) fn submit_on(
         return get_on(&tx, &id);
     }
     let now = host_store::now();
-    let item = Item {
+    let mut item = Item {
         management: Default::default(),
         original: Some(proposal.draft.clone()),
         draft: proposal.draft,
@@ -364,6 +395,25 @@ pub(crate) fn submit_on(
         control_pending: None,
         resources: vec![],
     };
+    match stage {
+        None => {}
+        Some(InitialStage::Clarify) => item.clarification_required = true,
+        Some(InitialStage::Ready) => {
+            if item.clarification_required || board::missing(&item) {
+                return Err("待执行任务请填写执行器、任务说明和所需信息，并取消待澄清标记".into());
+            }
+        }
+        Some(recorded) => {
+            let evidence = board::delivery_evidence(item.source.evidence.as_deref())?.to_owned();
+            let recorded_stage = match recorded {
+                InitialStage::Running => "running",
+                InitialStage::Review => "review",
+                InitialStage::Done => "done",
+                _ => unreachable!(),
+            };
+            board::record_progress(&mut item, recorded_stage, &evidence);
+        }
+    }
     tx.execute(
         "INSERT INTO task_inbox VALUES(?1,?2,?3,?4,'pending',1,?5,?6,?6)",
         params![
@@ -474,6 +524,9 @@ pub(crate) fn update(
             let next = draft.ok_or("缺少执行策略")?;
             if let Some(policy) = &next.automation {
                 automation::validate_policy(policy)?;
+                if policy.enabled && item.recorded_stage.is_some() {
+                    return Err("登记任务只能更新进度或审核交付".into());
+                }
                 if policy.enabled && item.execution_linked && item.management.workspace.is_none() { return Err("历史会话尚无隔离现场，请创建独立任务后开启自动执行".into()); }
             }
             automation::validate_dependencies(&tx, id, next.automation.as_ref())?;
@@ -520,31 +573,41 @@ pub(crate) fn changed(app: &AppHandle) {
     let _ = app.emit("task-inbox-changed", ());
 }
 pub(crate) fn tools() -> Vec<Value> {
-    vec![
-        json!({"name":"task_inbox_propose","description":"把检查发现或后续建议提交到任务收件箱，等待用户确认后执行，不会启动任务。requestId 对同一发现保持稳定，重试不可改变内容。","inputSchema":{"type":"object","properties":{"requestId":{"type":"string","minLength":1,"maxLength":160},"title":{"type":"string","minLength":1,"maxLength":160},"instruction":{"type":"string","minLength":1,"maxLength":64000},"evidence":{"type":"string","maxLength":16000},"projectRequired":{"type":"boolean"},"parameters":{"type":"object","additionalProperties":{"type":"string"}},"requiredParameters":{"type":"array","maxItems":20,"items":{"type":"string","maxLength":120}}},"required":["requestId","title","instruction"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}}),
-    ]
+    vec![json!({
+        "name": "task_inbox_propose",
+        "description": "在任务收件箱创建任务。省略 stage 时按提案信息进入待澄清或待执行。running、review 和 done 登记外部进度或结果，需要 evidence。定时执行会话只能提交待澄清或待执行提案。重试复用 requestId 和原参数。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "requestId": {"type": "string", "minLength": 1, "maxLength": 160},
+                "title": {"type": "string", "minLength": 1, "maxLength": 160},
+                "instruction": {"type": "string", "minLength": 1, "maxLength": 64000},
+                "stage": {"type": "string", "enum": ["clarify", "ready", "running", "review", "done"]},
+                "clarificationNote": {"type": "string", "maxLength": 16000},
+                "evidence": {"type": "string", "maxLength": 16000},
+                "projectRequired": {"type": "boolean"},
+                "parameters": {"type": "object", "additionalProperties": {"type": "string"}},
+                "requiredParameters": {"type": "array", "maxItems": 20, "items": {"type": "string", "maxLength": 120}}
+            },
+            "required": ["requestId", "title", "instruction"],
+            "additionalProperties": false
+        },
+        "annotations": {"readOnlyHint": false, "destructiveHint": false}
+    })]
 }
-pub(crate) async fn propose_from_run(
-    app: &AppHandle,
-    run_id: &str,
+pub(crate) async fn propose_from_context(
+    context: &crate::tool_gateway::Context,
     args: &Value,
 ) -> Result<Value, String> {
-    let hub = app.state::<crate::Hub>();
-    let run = hub
-        .runs
-        .lock()
-        .await
-        .get(run_id)
-        .cloned()
-        .ok_or("任务已经结束")?;
-    let context=crate::tool_gateway::Context{app:app.clone(),caller:format!("agent:{}",run.request.agent.id),lineage:crate::tool_gateway::Lineage{session_id:run.request.session_id.clone(),run_id:Some(run_id.into()),..Default::default()}};
-    propose_from_context(&context,args).await
-}
-pub(crate) async fn propose_from_context(context:&crate::tool_gateway::Context,args:&Value)->Result<Value,String> {
-    let app=&context.app;
-    let source_session=context.lineage.session_id.clone();
-    let plugin_source=context.caller.starts_with("plugin:");
-    let run_id=context.lineage.run_id.clone().unwrap_or_else(||format!("{}:{}",context.caller,context.lineage.session_id));
+    let app = &context.app;
+    let source_session = context.lineage.session_id.clone();
+    let caller = context.caller.clone();
+    let active_run_id = context.lineage.run_id.clone();
+    let stage: Option<InitialStage> = args
+        .get("stage")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(error)?;
     let args = args.clone();
     let next = app.clone();
     let item = tauri::async_runtime::spawn_blocking(move || {
@@ -558,6 +621,14 @@ pub(crate) async fn propose_from_context(context:&crate::tool_gateway::Context,a
             .find(|s| s["id"] == source_session)
             .ok_or("来源会话不存在")?;
         let schedule = session["scheduleId"].as_str();
+        if schedule.is_some()
+            && matches!(
+                stage,
+                Some(InitialStage::Running | InitialStage::Review | InitialStage::Done)
+            )
+        {
+            return Err("定时执行会话仅能向收件箱提交待澄清或待执行提案".into());
+        }
         let request = args["requestId"].as_str().ok_or("缺少请求标识")?;
         let draft = Draft {
             automation: None,
@@ -589,7 +660,18 @@ pub(crate) async fn propose_from_context(context:&crate::tool_gateway::Context,a
             )
             .map_err(error)?,
             clarification_required: false,
-            clarification_note: None,
+            clarification_note: args["clarificationNote"].as_str().map(str::to_owned),
+        };
+        // Calls made during a run previously used that run's identity. Keep
+        // those proposal receipts valid and scope staged calls to their plugin.
+        let plugin_source =
+            caller.starts_with("plugin:") && (stage.is_some() || active_run_id.is_none());
+        let source_id = match active_run_id {
+            Some(run_id) if plugin_source => {
+                format!("plugin-run:{}", host_store::fingerprint(&json!([caller, run_id])))
+            }
+            Some(run_id) => format!("run:{run_id}"),
+            None => format!("run:{caller}:{source_session}"),
         };
         let source = Source {
             kind: if plugin_source { "plugin" } else if schedule.is_some() {
@@ -598,7 +680,7 @@ pub(crate) async fn propose_from_context(context:&crate::tool_gateway::Context,a
                 "agent"
             }
             .into(),
-            id: format!("run:{run_id}"),
+            id: source_id,
             name: session["name"]
                 .as_str()
                 .unwrap_or("会话检查")
@@ -609,12 +691,16 @@ pub(crate) async fn propose_from_context(context:&crate::tool_gateway::Context,a
             session_id: Some(source_session),
             evidence: args["evidence"].as_str().map(String::from),
         };
-        submit(&hub.host, proposal, source)
+        submit_with_stage(&hub.host, proposal, source, stage)
     })
     .await
     .map_err(error)??;
     changed(app);
-    Ok(json!({"id":item.id,"state":item.state,"message":"已加入任务收件箱，等待用户确认"}))
+    let message = match item.stage.as_deref() {
+        Some("running" | "review" | "done") => "已加入任务收件箱",
+        _ => "已加入任务收件箱，等待用户确认",
+    };
+    Ok(json!({"id": item.id, "state": item.state, "stage": item.stage, "message": message}))
 }
 #[tauri::command]
 pub async fn task_inbox_list(
@@ -660,10 +746,12 @@ pub async fn task_inbox_submit(app: AppHandle, proposal: Proposal) -> Result<Ite
     Ok(item)
 }
 #[tauri::command]
-pub async fn task_inbox_plugin_propose(
+pub(crate) async fn task_inbox_plugin_propose(
     app: AppHandle,
     plugin_id: String,
     proposal: Proposal,
+    stage: Option<InitialStage>,
+    evidence: Option<String>,
 ) -> Result<Item, String> {
     let next = app.clone();
     let item = tauri::async_runtime::spawn_blocking(move || {
@@ -693,9 +781,9 @@ pub async fn task_inbox_plugin_propose(
                 .collect(),
             event_id: proposal.idempotency_key.clone(),
             session_id: None,
-            evidence: None,
+            evidence,
         };
-        submit(&hub.host, proposal, source)
+        submit_with_stage(&hub.host, proposal, source, stage)
     })
     .await
     .map_err(error)??;

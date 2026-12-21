@@ -582,7 +582,11 @@ importers:
         specifier: ^4.9.1
         version: 4.9.1
 
-  packages/plugin-sdk: {}
+  packages/plugin-sdk:
+    dependencies:
+      '@lumo/protocol':
+        specifier: workspace:*
+        version: link:../protocol
 
   packages/protocol:
     dependencies:

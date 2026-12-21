@@ -186,10 +186,24 @@ export class PluginDispatcher {
     this.assertActive();
     if (method === "tasks.propose") {
       if (!permissions.includes("tasks.propose")) throw new Error("插件缺少 tasks.propose 权限");
+      const { stage, evidence, ...proposal } = args;
       return this.dependencies.call("task_inbox_plugin_propose", {
         pluginId: this.pluginId,
-        proposal: args,
+        proposal,
+        stage,
+        evidence,
       });
+    }
+    if (method === "notifications.send") {
+      if (!permissions.includes(method)) throw Error("插件缺少 notifications.send 权限");
+      const { title, text } = args;
+      if (typeof title !== "string" || typeof text !== "string")
+        throw Error("通知标题和正文必须为字符串");
+      await this.dependencies.call("plugin_notification_send", {
+        pluginId: this.pluginId,
+        notice: { title, text },
+      });
+      return null;
     }
     if (method === "tools.respond") {
       const job = this.dependencies.activeJob();

@@ -220,18 +220,36 @@ async fn persistent_cli_leases_reuse_only_completed_matching_turns_and_keep_run_
         request.prompt = "HOLD".into();
         let (holding, _) = launch(request.clone()).await;
         execute(holding.clone()).await.unwrap();
+        request.run_id = "another-in-same-session".into();
+        let (unlaunched, _) = launch(request.clone()).await;
+        assert_ne!(holding.connection.id, unlaunched.connection.id, "active lease was borrowed");
+        unlaunched.cancel.send_replace(true);
+        unlaunched.connection.wait_closed().await.unwrap();
+
+        request.session_id = format!("{}-concurrent", request.session_id);
+        request.resume_id = None;
         request.run_id = "concurrent".into();
         request.prompt = "other".into();
-        let (other, _) = launch(request.clone()).await;
-        assert_ne!(
-            holding.connection.id, other.connection.id,
-            "active lease was borrowed"
+        let (other, rx) = launch(request.clone()).await;
+        assert_ne!(holding.connection.id, other.connection.id);
+        assert!(other.reused_thread.is_none());
+        execute(other.clone()).await.unwrap();
+        let events = collect(&other, rx, true).await;
+        assert_eq!(events.last().unwrap().data["status"], "completed");
+        assert!(events.iter().any(|event| event.kind == "text"));
+        assert!(events.iter().all(|event| event.run_id == "concurrent"));
+        assert!(
+            !*holding.done.borrow(),
+            "the other session ended the active turn"
         );
         let _ = holding.cancel.send(true);
-        let _ = other.cancel.send(true);
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        holding.connection.wait_closed().await.unwrap();
         assert!(!holding.connection.alive());
-        assert!(!other.connection.alive());
+        let mut returned = other.lease_returned.subscribe();
+        timeout(Duration::from_secs(5), returned.wait_for(|value| *value))
+            .await
+            .unwrap()
+            .unwrap();
         crate::provider_connections::invalidate_account(&request.agent);
     }
     let _ = std::fs::remove_dir_all(root);
@@ -243,9 +261,10 @@ async fn idle_cli_pool_bounds_accounts_capacity_and_login_invalidation() {
     crate::provider_connections::close_all();
     let root = std::env::temp_dir().join(format!("lumo-pool-bounds-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(root.join("empty")).unwrap();
+    let log = root.join("peer.jsonl");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../tests/fixtures/connection-peer.mjs");
-    let mut request:RunRequest=serde_json::from_value(json!({"runId":"bounded","sessionId":"bounds","cwd":root,"prompt":"complete","agent":{"id":"pool-bounds","name":"Pool bounds","command":"node","args":[fixture],"protocol":"codex","env":{"CODEX_HOME":root.join("empty")}}})).unwrap();
+    let mut request:RunRequest=serde_json::from_value(json!({"runId":"bounded","sessionId":"bounds","cwd":root,"prompt":"complete","agent":{"id":"pool-bounds","name":"Pool bounds","command":"node","args":[fixture],"protocol":"codex","env":{"CODEX_HOME":root.join("empty"),"LUMO_QA_CONNECTION_LOG":log}}})).unwrap();
     request.state_root = Some(root.join("state").to_string_lossy().into());
     let launch = |request: RunRequest| async move {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -269,8 +288,13 @@ async fn idle_cli_pool_bounds_accounts_capacity_and_login_invalidation() {
         request.session_id = format!("bounds-{index}");
         let (p, rx) = launch(request.clone()).await;
         execute(p.clone()).await.unwrap();
-        collect(&p, rx, true).await;
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        let events = collect(&p, rx, true).await;
+        assert_eq!(events.last().unwrap().data["status"], "completed");
+        let mut returned = p.lease_returned.subscribe();
+        timeout(Duration::from_secs(5), returned.wait_for(|value| *value))
+            .await
+            .unwrap()
+            .unwrap();
         completed.push(p);
     }
     assert!(
@@ -278,9 +302,42 @@ async fn idle_cli_pool_bounds_accounts_capacity_and_login_invalidation() {
         "oldest idle connection exceeded capacity"
     );
     assert!(completed[4].connection.alive());
+    request.session_id = completed[0].request.session_id.clone();
+    request.resume_id = Some(completed[0].thread.lock().await.clone());
+    request.run_id = "resume-evicted".into();
+    let (resumed, rx) = launch(request.clone()).await;
+    assert!(resumed.reused_thread.is_none());
+    assert_ne!(resumed.connection.id, completed[0].connection.id);
+    assert!(*completed[0].connection.exited.borrow());
+    execute(resumed.clone()).await.unwrap();
+    let events = collect(&resumed, rx, true).await;
+    assert_eq!(events.last().unwrap().data["status"], "completed");
+    assert!(events.iter().any(|event| event.kind == "text"));
+    assert_eq!(
+        resumed.thread.lock().await.as_str(),
+        request.resume_id.as_deref().unwrap()
+    );
+    let pid = resumed.connection.pid.unwrap();
+    let calls = std::fs::read_to_string(log).unwrap();
+    assert_eq!(
+        calls
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|entry| entry["pid"] == pid && entry["kind"] == "thread/resume")
+            .count(),
+        1
+    );
+    let mut returned = resumed.lease_returned.subscribe();
+    timeout(Duration::from_secs(5), returned.wait_for(|value| *value))
+        .await
+        .unwrap()
+        .unwrap();
+
     crate::provider_connections::invalidate_account(&request.agent);
     assert!(!completed[4].connection.alive());
     request.session_id = "same-account-session".into();
+    request.run_id = "bounded".into();
+    request.resume_id = None;
     request.agent.instance_id = Some(uuid::Uuid::new_v4().to_string());
     let (first, rx) = launch(request.clone()).await;
     execute(first.clone()).await.unwrap();
@@ -318,6 +375,7 @@ async fn idle_cli_pool_bounds_accounts_capacity_and_login_invalidation() {
 #[ignore = "Requires LUMO_REAL_CODEX and LUMO_REAL_CLAUDE; local model endpoint, no subscription usage"]
 async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
     let _pool = pool_test_lock().lock().await;
+    let startup_report = std::env::var_os("LUMO_AGENT_STARTUP_REPORT");
     use axum::{extract::Json, routing::post, Router};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -339,6 +397,35 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
         .unwrap()
         .status
         .success());
+    if startup_report.is_some() {
+        let workspace = root.join("workspace");
+        for group in 0..24 {
+            for area in 0..10 {
+                let directory = workspace.join(format!("group-{group}/area-{area}"));
+                std::fs::create_dir_all(&directory).unwrap();
+                for file in 0..10 {
+                    std::fs::write(
+                        directory.join(format!("file-{file}.txt")),
+                        format!("startup fixture {group}/{area}/{file}\n"),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        for args in [
+            &["add", "."][..],
+            &["-c", "user.name=Lumo QA", "-c", "user.email=qa@lumo.invalid",
+              "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"][..],
+        ] {
+            assert!(std::process::Command::new("git")
+                .args(args)
+                .current_dir(&workspace)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        }
+    }
     let store = crate::host_store::HostStore::open(&root.join("host")).unwrap();
     crate::checkpoints::schema(&store).unwrap();
     let mut timings = vec![];
@@ -349,7 +436,7 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
         let mut first_id = String::new();
         let mut previous_configuration = String::new();
         let mut previous_body: Option<Value> = None;
-        for round in 0..3 {
+        for round in 0..if startup_report.is_some() { 8 } else { 3 } {
             request.request_title = (round == 0).then_some(true);
             request.run_id = format!("{protocol}-{round}");
             let started = std::time::Instant::now();
@@ -377,6 +464,16 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
                 "real CLI test must exercise the native context guard"
             );
             let admission_ms = started.elapsed().as_millis();
+            let checkpoint = if startup_report.is_some() {
+                let checkpoint_started = std::time::Instant::now();
+                let checkpoint = crate::checkpoints::capture(
+                    &store, &request.cwd, &request.run_id, &request.session_id, "before",
+                ).unwrap();
+                assert!(checkpoint.state == "captured" || checkpoint.reason.as_deref().is_some_and(|reason|reason.contains("检查点保存超时")), "unexpected baseline state: {checkpoint:?}");
+                Some(json!({"durationMs":checkpoint_started.elapsed().as_millis(),"state":checkpoint.state,"files":checkpoint.file_count}))
+            } else {
+                None
+            };
             let prepared = crate::agent_storage::prepare_agent(
                 std::path::Path::new(request.state_root.as_ref().unwrap()),
                 &request.agent,
@@ -462,7 +559,7 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
                 let common = prior.iter().zip(messages).take_while(|(a,b)| a == b).count();
                 json!({"sameTools":prev["tools"] == body["tools"],"previousMessages":prior.len(),"sameLeadingMessages":common})
             });
-            timings.push(json!({"configurationChanged":changed,"nativeContextGuard":true,"worktreeAdmissionMs":admission_ms,"protocol":protocol,"round":round+1,"reused":process.reused_thread.is_some(),"pid":process.connection.pid,"readyMs":ready,"firstOutputMs":first,"totalMs":started.elapsed().as_millis(),"modelSource":"local synthetic OpenAI service","toolBytes":body["tools"].to_string().len(),"prefix":prefix}));
+            timings.push(json!({"checkpoint":checkpoint,"configurationChanged":changed,"nativeContextGuard":true,"worktreeAdmissionMs":admission_ms,"protocol":protocol,"round":round+1,"reused":process.reused_thread.is_some(),"pid":process.connection.pid,"readyMs":ready,"firstOutputMs":first,"totalMs":started.elapsed().as_millis(),"modelSource":"local synthetic OpenAI service","toolBytes":body["tools"].to_string().len(),"prefix":prefix}));
             previous_body = Some(body);
             request.resume_id = Some(process.thread.lock().await.clone());
             lease.unwrap().complete().unwrap();
@@ -476,9 +573,12 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
     let _ = std::fs::remove_dir_all(root);
     let report = json!({"passed":true,"timings":timings});
     println!("REAL_CONNECTION_POOL {report}");
-    std::fs::write(
+    let output = startup_report.map(std::path::PathBuf::from).unwrap_or_else(|| {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../work/agent-install-research/connection-pool-real-timings.json"),
+            .join("../../../work/agent-install-research/connection-pool-real-timings.json")
+    });
+    std::fs::write(
+        output,
         serde_json::to_string_pretty(&report).unwrap(),
     )
     .unwrap();
@@ -1195,6 +1295,7 @@ async fn real_cli_chat_with_mode(protocol: &str, variable: &str, automatic: bool
         std::fs::write(root.join("empty-config/settings.json"), json!({"model":"old-provider-model","env":{
             "ANTHROPIC_BASE_URL":"http://127.0.0.1:9/old-provider",
             "ANTHROPIC_AUTH_TOKEN":"old-provider-fixture",
+            "ANTHROPIC_CUSTOM_HEADERS":"x-api-key: old-provider-fixture",
             "ANTHROPIC_MODEL":"old-provider-model",
             "ANTHROPIC_DEFAULT_SONNET_MODEL":"old-provider-model"
         }}).to_string()).unwrap();

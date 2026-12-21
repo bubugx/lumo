@@ -7,6 +7,7 @@ import { initial } from "../../apps/desktop/src/lib/hub-defaults";
 import { useTaskInbox } from "../../apps/desktop/src/lib/task-inbox";
 import { devices } from "../../apps/desktop/src/lib/devices";
 import { createRemote } from "../../apps/desktop/src/lib/remote";
+import { referenceBlock } from "../../apps/desktop/src/lib/text-references";
 import {
   initComputerWorkspace,
   openComputerSession,
@@ -26,6 +27,7 @@ const config = await fetch(`${origin}/qa-config?host=${role}`).then((response) =
 const storage = new Map<string, string>();
 const calls: any[] = [];
 const now = Date.now();
+const testAccount = "00000000-0000-4000-8000-000000000001";
 const session = (id: string, name: string, approval = false) => ({
   id,
   name,
@@ -181,7 +183,26 @@ const native = async (command: string, args: any = {}) => {
       nextOffset: args.offset + 2000 < text.length ? args.offset + 2000 : null,
     };
   if (command === "read_workspace_diff") return { text: "+ 已在源电脑核对\n", nextOffset: null };
-  if (command === "discover_agent_models") return [{ id: "source-model", name: `${role} 的模型` }];
+  if (command === "discover_agent_models")
+    return [
+      {
+        id: "source-model",
+        name: `${role} 的模型`,
+        isDefault: true,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["medium", "high", "ultra"].map((reasoningEffort) => ({
+          reasoningEffort,
+        })),
+      },
+      {
+        id: "alternate-model",
+        name: `${role} 的备用模型`,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["low", "medium"].map((reasoningEffort) => ({
+          reasoningEffort,
+        })),
+      },
+    ];
   if (command === "agent_commands") return [];
   if (command === "workspace_files" || command === "list_workspace_files") return [];
   if (command === "provider_profiles" || command === "terminal_list") return [];
@@ -204,6 +225,7 @@ useHub.setState({
     ...(role === "A" ? [] : [session("unlinked", "整理检查范围", true)]),
   ] as any,
   detections: [{ id: "codex", installed: true }],
+  providerInstances: [{ id: testAccount, agentId: "codex", name: "验收账号", createdAt: now }],
   profiles: [],
   resources: [],
   plugins: [],
@@ -228,6 +250,12 @@ useHub.setState({
   save: async () => {},
   detect: async () => {},
   send: async (message: string, _files: any[], options: any) => {
+    const session = useHub.getState().sessions.find((session) => session.id === options.sessionId);
+    calls.push({
+      command: "send_fixture",
+      sessionId: options.sessionId,
+      reasoningEffort: session?.reasoningEffort,
+    });
     patchSession(options.sessionId, (current) => ({
       ...current,
       status: "completed",
@@ -236,7 +264,10 @@ useHub.setState({
         {
           id: options.clientMessageId,
           role: "user",
-          blocks: [{ id: "t", type: "text", text: message }],
+          blocks: [
+            { id: "t", type: "text", text: message },
+            ...(options.textReferences || []).map(referenceBlock),
+          ],
           time: Date.now(),
         },
         {

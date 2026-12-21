@@ -17,6 +17,7 @@ import { shouldShowSelectSearch } from "@lumo/ui/select";
 import {
   modelReasoningEfforts,
   visibleModelReasoningEfforts,
+  type ReasoningEffort,
 } from "@lumo/protocol/reasoning-effort";
 import "../model-picker.less";
 import { desktop, errorText } from "../lib/bridge";
@@ -48,6 +49,7 @@ function LocalModelPicker({
   variant?: "compact" | "form";
   catalog?: {
     models: AgentModel[];
+    reasoningEfforts?: ReasoningEffort[];
     profiles: { id: string; name: string }[];
     agentName?: string;
     loading: boolean;
@@ -76,6 +78,8 @@ function LocalModelPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [choosingModel, setChoosingModel] = useState(false);
+  const [draggedEffort, setDraggedEffort] = useState<number>();
+  const draggingEffort = useRef(false);
   const refreshSeen = useRef(0);
   useEffect(() => {
     if (disabled) setOpen(false);
@@ -157,7 +161,12 @@ function LocalModelPicker({
     : session?.nativeModel
       ? models.find((m) => m.id === session.nativeModel)
       : defaultModel;
-  const supportedEfforts = modelReasoningEfforts(agent?.protocol, selectedModel);
+  const remoteEfforts = catalog?.reasoningEfforts || [];
+  const supportedEfforts = catalog
+    ? remoteEfforts.length && selectedModel?.supportedReasoningEfforts?.length
+      ? selectedModel.supportedReasoningEfforts
+      : remoteEfforts
+    : modelReasoningEfforts(agent?.protocol, selectedModel);
   const efforts = visibleModelReasoningEfforts(selectedModel?.id, supportedEfforts);
   const effortLabels: Record<string, string> = {
     none: "不使用",
@@ -176,10 +185,12 @@ function LocalModelPicker({
   const compactEffort = variant === "compact" && hasEffort;
   const currentEffort = session?.reasoningEffort || selectedModel?.defaultReasoningEffort;
   const hiddenMax = currentEffort === "max" && efforts.length < supportedEfforts.length;
-  const effortIndex = Math.max(
-    0,
-    efforts.findIndex((e) => e.reasoningEffort === (hiddenMax ? "xhigh" : currentEffort)),
-  );
+  const effortIndex =
+    draggedEffort ??
+    Math.max(
+      0,
+      efforts.findIndex((e) => e.reasoningEffort === (hiddenMax ? "xhigh" : currentEffort)),
+    );
   const depthName = session?.reasoningEffort ? effortLabel(session.reasoningEffort) : "自动";
   const isUltra = efforts[effortIndex]?.reasoningEffort === "ultra" && currentEffort === "ultra";
   const modelName = session?.profileId
@@ -237,6 +248,8 @@ function LocalModelPicker({
           open={open}
           onOpenChange={(next) => {
             setOpen(next);
+            draggingEffort.current = false;
+            setDraggedEffort(undefined);
             if (next) {
               setQuery("");
               setChoosingModel(false);
@@ -286,7 +299,11 @@ function LocalModelPicker({
               >
                 <RotateCcw size={16} />
               </UiButton>
-              <strong className="model-effort-value">{depthName}</strong>
+              <strong className="model-effort-value">
+                {draggedEffort === undefined
+                  ? depthName
+                  : effortLabel(efforts[draggedEffort]?.reasoningEffort || "")}
+              </strong>
               <UiButton
                 type="button"
                 className="model-effort-model"
@@ -332,11 +349,25 @@ function LocalModelPicker({
                   step={1}
                   value={effortIndex}
                   disabled={disabled || efforts.length < 2}
-                  onChange={(event) =>
-                    patch({
-                      reasoningEffort: efforts[Number(event.target.value)].reasoningEffort,
-                    })
-                  }
+                  onPointerDown={() => {
+                    // A remote drag saves once after the desired step is selected.
+                    draggingEffort.current = suppliedCatalog;
+                  }}
+                  onPointerUp={() => {
+                    draggingEffort.current = false;
+                    setDraggedEffort(undefined);
+                    if (draggedEffort !== undefined && efforts[draggedEffort])
+                      patch({ reasoningEffort: efforts[draggedEffort].reasoningEffort });
+                  }}
+                  onPointerCancel={() => {
+                    draggingEffort.current = false;
+                    setDraggedEffort(undefined);
+                  }}
+                  onChange={(event) => {
+                    const index = Number(event.currentTarget.value);
+                    if (draggingEffort.current) setDraggedEffort(index);
+                    else patch({ reasoningEffort: efforts[index].reasoningEffort });
+                  }}
                 />
               </div>
             </div>

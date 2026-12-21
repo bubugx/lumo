@@ -150,6 +150,9 @@ impl ProviderAdapter for Claude {
         // Router mode uses a bearer token. Explicitly clear an
         // inherited API key instead of supplying competing auth modes.
         .env("ANTHROPIC_API_KEY", "")
+        // Custom headers belong to the original provider and can override
+        // the loopback gateway's Authorization or add a competing x-api-key.
+        .env("ANTHROPIC_CUSTOM_HEADERS", "")
         .env("ANTHROPIC_MODEL", &profile.model)
         .env("ANTHROPIC_DEFAULT_SONNET_MODEL", &profile.model)
         .env("ANTHROPIC_DEFAULT_OPUS_MODEL", &profile.model)
@@ -166,6 +169,7 @@ impl ProviderAdapter for Claude {
         .args(["--settings", &json!({"env":{
             "ANTHROPIC_BASE_URL":profile.base_url.trim_end_matches("/v1"),
             "ANTHROPIC_AUTH_TOKEN":secret,"ANTHROPIC_API_KEY":"",
+            "ANTHROPIC_CUSTOM_HEADERS":"",
             "ANTHROPIC_MODEL":profile.model,
             "ANTHROPIC_DEFAULT_SONNET_MODEL":profile.model,
             "ANTHROPIC_DEFAULT_OPUS_MODEL":profile.model,

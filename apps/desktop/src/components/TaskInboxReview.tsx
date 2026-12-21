@@ -1,6 +1,6 @@
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
 import { taskInboxStage } from "@lumo/protocol/task-inbox";
-import { Button, Empty } from "@lumo/ui";
+import { Button, Empty, Textarea } from "@lumo/ui";
 import { Check, Clock3, FileText, MessageSquare } from "lucide-react";
 import { useHub } from "../lib/store";
 import { MessageMarkdown } from "./MessageMarkdown";
@@ -10,10 +10,10 @@ import { MessageArtifacts } from "./MessageArtifacts";
 import { visibleAssistantText } from "@lumo/protocol/message-text";
 import { computerReference } from "../lib/computer-identity";
 import { ComputerTaskReview } from "./ComputerTaskDetails";
-import type { ComponentProps } from "react";
+import { useState, type ComponentProps } from "react";
 
 export function TaskInboxReview(props: ComponentProps<typeof LocalTaskInboxReview>) {
-  return computerReference(props.item.id) ? (
+  return computerReference(props.item.id) && !props.item.recordedStage ? (
     <ComputerTaskReview {...props} />
   ) : (
     <LocalTaskInboxReview {...props} />
@@ -25,6 +25,7 @@ function LocalTaskInboxReview({
   busy,
   reworkUnavailable = "",
   onAccept,
+  onRecordReview,
   onRework,
   onSession,
 }: {
@@ -32,11 +33,13 @@ function LocalTaskInboxReview({
   busy: boolean;
   reworkUnavailable?: string;
   onAccept: () => void;
+  onRecordReview: (evidence: string) => void;
   onRework: () => void;
   onSession: () => void;
 }) {
   const session = useHub((hub) => hub.sessions.find((entry) => entry.id === item.sessionId));
   const stage = taskInboxStage(item);
+  const [evidence, setEvidence] = useState("");
   const messages =
     session?.messages.filter(
       (message) => message.role === "assistant" && (!item.runId || message.runId === item.runId),
@@ -50,6 +53,42 @@ function LocalTaskInboxReview({
       .map((block) => block.text)
       .join("\n\n") || "";
   const ready = stage === "review" || stage === "done";
+  const toolRecorded = item.recordedStage && item.source.kind !== "manual";
+  const reviewStatus =
+    stage === "done"
+      ? toolRecorded && !item.reviews?.some((review) => review.verdict === "accept")
+        ? "交付已登记为完成"
+        : "交付已通过审核"
+      : toolRecorded
+        ? "交付已登记，等待你审核"
+        : "本轮执行已结束，等待你审核";
+  if (item.recordedStage === "running") {
+    return (
+      <div className="inbox-review-content">
+        <section>
+          <h3>外部执行进度</h3>
+          <p className="inbox-readonly">{item.recordedEvidence}</p>
+        </section>
+        <label className="inbox-field">
+          <span>交付结果与依据</span>
+          <Textarea
+            value={evidence}
+            disabled={busy}
+            onChange={(event) => setEvidence(event.target.value)}
+          />
+        </label>
+        <footer className="inbox-review-actions">
+          <Button
+            className="primary"
+            disabled={busy || !evidence.trim()}
+            onClick={() => onRecordReview(evidence.trim())}
+          >
+            提交审核
+          </Button>
+        </footer>
+      </div>
+    );
+  }
   return (
     <div className="inbox-review-content">
       {!ready ? (
@@ -72,13 +111,15 @@ function LocalTaskInboxReview({
           )}
           <div className="inbox-review-status">
             {stage === "done" ? <Check size={15} /> : <Clock3 size={15} />}
-            <span>{stage === "done" ? "交付已通过审核" : "本轮执行已结束，等待你审核"}</span>
+            <span>{reviewStatus}</span>
           </div>
           {item.recordedStage ? (
             <section>
               <h3>登记的交付</h3>
               <p className="inbox-readonly">{item.recordedEvidence}</p>
-              <small className="inbox-muted">此任务为手动登记的交付。</small>
+              <small className="inbox-muted">
+                {toolRecorded ? "此交付由工具登记。" : "此交付由用户手动登记。"}
+              </small>
             </section>
           ) : (
             <>

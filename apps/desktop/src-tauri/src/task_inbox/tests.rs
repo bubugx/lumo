@@ -1459,6 +1459,91 @@ fn external_proposals_cannot_opt_into_automatic_execution() {
 }
 
 #[test]
+fn tool_proposals_persist_explicit_stages_and_preserve_the_legacy_receipt() {
+    let (_dir, store) = store();
+    let mut plugin = source();
+    plugin.kind = "plugin".into();
+    let create = |key: &str, stage, evidence: Option<&str>| {
+        let mut source = plugin.clone();
+        source.evidence = evidence.map(str::to_owned);
+        submit_with_stage(&store, ready_proposal(key), source, stage)
+    };
+
+    let original = submit(&store, ready_proposal("legacy"), plugin.clone()).unwrap();
+    assert_eq!(create("legacy", None, None).unwrap().id, original.id);
+    assert!(create("legacy", Some(InitialStage::Ready), None).is_err());
+
+    let clarify = create("clarify", Some(InitialStage::Clarify), None).unwrap();
+    assert_eq!(clarify.stage.as_deref(), Some("clarify"));
+    assert!(clarify.clarification_required);
+    let ready = create("ready", Some(InitialStage::Ready), None).unwrap();
+    assert_eq!(ready.stage.as_deref(), Some("ready"));
+    assert_eq!(ready.state, "pending");
+    assert!(ready.run_id.is_none());
+    assert!(submit_with_stage(
+        &store, proposal("missing"), plugin.clone(), Some(InitialStage::Ready),
+    ).is_err());
+    assert!(create("no-evidence", Some(InitialStage::Review), Some(" ")).is_err());
+
+    let evidence = "导入结果已保存在报告中";
+    let review = create("delivery", Some(InitialStage::Review), Some(evidence)).unwrap();
+    assert_eq!(review.stage.as_deref(), Some("review"));
+    assert_eq!(review.source.kind, "plugin");
+    assert!(review.session_id.is_none() && review.run_id.is_none());
+    let accepted = board::apply(&store, &action(&review, "accept-delivery", "accept")).unwrap();
+    let replay = create("delivery", Some(InitialStage::Review), Some(evidence)).unwrap();
+    assert_eq!(accepted.id, replay.id);
+    assert_eq!(replay.stage.as_deref(), Some("done"));
+    assert!(create("delivery", Some(InitialStage::Review), Some("不同的成果")).is_err());
+
+    let imported = create("completed", Some(InitialStage::Done), Some(evidence)).unwrap();
+    assert_eq!(imported.stage.as_deref(), Some("done"));
+    assert_eq!(imported.recorded_evidence.as_deref(), Some(evidence));
+    assert_eq!(imported.reviews.len(), 1);
+    assert_eq!(imported.reviews[0].verdict, "record");
+    assert_eq!(list(&store, None, 0, 10).unwrap().total, 5);
+}
+
+#[test]
+fn externally_running_tasks_can_record_a_delivery_without_starting_a_run() {
+    let (_dir, store) = store();
+    let mut plugin = source();
+    plugin.kind = "plugin".into();
+    let create = |evidence: Option<&str>| {
+        let mut source = plugin.clone();
+        source.evidence = evidence.map(str::to_owned);
+        submit_with_stage(&store, ready_proposal("track"), source, Some(InitialStage::Running))
+    };
+    assert!(create(None).is_err());
+    assert_eq!(list(&store, None, 0, 10).unwrap().total, 0);
+
+    let running = create(Some("外部运行 #17 正在同步")).unwrap();
+    assert_eq!(running.state, "pending");
+    assert_eq!(running.stage.as_deref(), Some("running"));
+    assert!(running.session_id.is_none() && running.run_id.is_none() && !running.execution_linked);
+    assert!(running.reviews.is_empty());
+    assert!(board::apply(&store, &action(&running, "stop", "stop")).is_err());
+    let mut review = action(&running, "delivery", "record-review");
+    assert!(board::apply(&store, &review).is_err());
+    review.note = Some("外部运行 #17 的交付报告".into());
+    let submitted = board::apply(&store, &review).unwrap();
+    assert_eq!(submitted.stage.as_deref(), Some("review"));
+    assert_eq!(submitted.reviews[0].verdict, "record");
+    assert_eq!(board::apply(&store, &review).unwrap().revision, submitted.revision);
+    let replay = create(Some("外部运行 #17 正在同步")).unwrap();
+    assert_eq!(replay.id, running.id);
+    assert_eq!(replay.recorded_evidence, review.note);
+    assert_eq!(replay.stage.as_deref(), Some("review"));
+
+    let db = store.connection().unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM host_queue", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn restart_never_replays_an_unconfirmed_approval_delivery() {
     let (dir, store) = store(); let file = launch_fixture(&dir);
     let mut item = submit(&store, ready_proposal("approval-recover"), source()).unwrap();

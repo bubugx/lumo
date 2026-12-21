@@ -21,6 +21,7 @@ import { Modal } from "./Modal";
 import { Select } from "./Select";
 import { RemoteSettings } from "./RemoteSettings";
 import { AuthorizedComputers } from "./AuthorizedComputers";
+import { ExternalTaskSettings } from "./ExternalTaskSettings";
 import "../devices.less";
 const statuses = {
   connected: "已连接",
@@ -32,14 +33,16 @@ const getDevices = () => devices.state;
 const getRuns = () => deviceCoordinator.runs;
 
 export function DevicesSettings({ target }: { target?: string } = {}) {
-  const [tab, setTab] = useState<"mobile" | "desktop">(target ? "desktop" : "mobile");
+  const [tab, setTab] = useState<"mobile" | "desktop" | "external">(
+    target === "external-tasks" ? "external" : target ? "desktop" : "mobile",
+  );
   const state = useSyncExternalStore(devices.subscribe, getDevices);
   const runs = useSyncExternalStore(deviceCoordinator.subscribe, getRuns);
   const [add, setAdd] = useState(false),
     [link, setLink] = useState("");
   useEffect(() => {
     if (!target) return;
-    setTab("desktop");
+    setTab(target === "external-tasks" ? "external" : "desktop");
     if (target === "connect-computer") setAdd(true);
   }, [target]);
   const [rename, setRename] = useState<SavedDevice>(),
@@ -98,9 +101,14 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
         <UiButton role="tab" aria-selected={tab === "desktop"} onClick={() => setTab("desktop")}>
           多电脑协作
         </UiButton>
+        <UiButton role="tab" aria-selected={tab === "external"} onClick={() => setTab("external")}>
+          外部接口
+        </UiButton>
       </div>
       {tab === "mobile" ? (
         <RemoteSettings kind="mobile" />
+      ) : tab === "external" ? (
+        <ExternalTaskSettings />
       ) : (
         <>
           <details className="device-local-pairing">

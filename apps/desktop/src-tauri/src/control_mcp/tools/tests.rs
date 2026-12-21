@@ -329,11 +329,60 @@ fn proposals_require_their_own_scope_and_never_start_an_execution(){
     crate::host_queue::schema(store).unwrap();crate::task_inbox::schema(store).unwrap();
     let args=json!({"requestId":"proposal-one","projectId":"a","title":"外部检查发现","instruction":"修复并验证","evidence":"检查日志"});
     let first=writes::propose(store,&s.file,&s.sandbox.context,args.clone()).unwrap();
-    assert_eq!(first["state"],"pending");assert_eq!(first,writes::propose(store,&s.file,&s.sandbox.context,args.clone()).unwrap());
+    assert_eq!(first["state"],"pending");assert_eq!(first["stage"],"clarify");assert_eq!(first,writes::propose(store,&s.file,&s.sandbox.context,args.clone()).unwrap());
     let mut outside=args.clone();outside["projectId"]=json!("outside");assert!(writes::propose(store,&s.file,&s.sandbox.context,outside).is_err());
     assert_eq!(store.connection().unwrap().query_row("SELECT COUNT(*) FROM host_queue",[],|r|r.get::<_,i64>(0)).unwrap(),0);
     assert_eq!(store.connection().unwrap().query_row("SELECT COUNT(*) FROM task_inbox",[],|r|r.get::<_,i64>(0)).unwrap(),1);
     let denied=Writing::new("lumo:read");crate::task_inbox::schema(&denied.sandbox.tools.store).unwrap();assert!(writes::propose(&denied.sandbox.tools.store,&denied.file,&denied.sandbox.context,args).is_err());
+}
+
+#[test]
+fn external_task_stage_requires_the_matching_scope_and_evidence() {
+    let s = Writing::new("lumo:propose lumo:task-record");
+    let store = &s.sandbox.tools.store;
+    crate::host_queue::schema(store).unwrap();
+    crate::task_inbox::schema(store).unwrap();
+    let submit = |args| writes::propose(store, &s.file, &s.sandbox.context, args);
+    let payload = json!({
+        "requestId": "external-1",
+        "projectId": "a",
+        "title": "自建流程结果",
+        "instruction": "核对每次导入结果",
+    });
+    for stage in ["clarify", "ready", "running", "review", "done"] {
+        let mut body = payload.clone();
+        body["requestId"] = json!(format!("external-{stage}"));
+        body["stage"] = json!(stage);
+        if stage == "ready" {
+            assert!(submit(body.clone()).is_err());
+            body["agentId"] = json!("missing");
+            assert!(submit(body.clone()).is_err());
+            body["agentId"] = json!("codex");
+        }
+        if matches!(stage, "running" | "review" | "done") {
+            assert!(submit(body.clone()).is_err());
+            body["evidence"] = json!("自建服务报告 #17");
+        }
+        let receipt = submit(body.clone()).unwrap();
+        assert_eq!(receipt["stage"], stage);
+        assert_eq!(submit(body.clone()).unwrap()["id"], receipt["id"]);
+        body["title"] = json!("同一请求更改标题");
+        assert!(submit(body).is_err());
+    }
+
+    for (scope, stage) in [("lumo:propose", "done"), ("lumo:task-record", "clarify")] {
+        let restricted = Writing::new(scope);
+        let store = &restricted.sandbox.tools.store;
+        crate::task_inbox::schema(store).unwrap();
+        let mut body = payload.clone();
+        body["stage"] = json!(stage);
+        body["evidence"] = json!("自建服务报告 #17");
+        assert!(writes::propose(store, &restricted.file, &restricted.sandbox.context, body).is_err());
+    }
+
+    let db = store.connection().unwrap();
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM task_inbox", [], |row| row.get::<_, i64>(0)).unwrap(), 5);
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM host_queue", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
 }
 impl Writing {
     fn new(scopes: &str) -> Self {

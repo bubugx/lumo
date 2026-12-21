@@ -28,6 +28,9 @@ export const storage: typeof Contract.storage = {
 export const composer: typeof Contract.composer = {
   write: (text, options = {}) => request("composer.write", { ...options, text }),
 };
+export const notifications: typeof Contract.notifications = {
+  send: (args) => request("notifications.send", args),
+};
 export const figma: typeof Contract.figma = {
   status: () => request("figma.status"),
   connect: (token) => request("figma.connect", { token }),

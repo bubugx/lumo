@@ -51,8 +51,11 @@ export function canMoveInboxTask(item: TaskInboxItem, target: InboxBoardStage) {
   return taskInboxCanMove(item, target);
 }
 
+export type TaskBoardMove = { id: string; stage: InboxBoardStage; beforeId?: string };
+
 type BoardProps = {
   items: TaskInboxItem[];
+  moving?: TaskBoardMove;
   columns?: TaskWorkflowColumn[];
   workflowOwner?: string;
   onQueue?: (item: TaskInboxItem, columnId?: string) => void;
@@ -98,7 +101,12 @@ function TaskCardContent({
   agentName,
   projectName,
   queueName,
-}: Pick<BoardProps, "agentName" | "projectName"> & { item: TaskInboxItem; queueName?: string }) {
+  moving,
+}: Pick<BoardProps, "agentName" | "projectName"> & {
+  item: TaskInboxItem;
+  queueName?: string;
+  moving?: boolean;
+}) {
   return (
     <>
       <span className="inbox-task-title">{item.title || "未命名任务"}</span>
@@ -114,7 +122,7 @@ function TaskCardContent({
         <span
           className={`inbox-status-badge${item.executionWaiting ? " is-waiting" : ""}${["error", "interrupted"].includes(item.executionStatus || "") ? " is-error" : ""}`}
         >
-          {inboxStageName(item)}
+          {moving ? "正在移动" : inboxStageName(item)}
         </span>
       </span>
       {queueName && (
@@ -347,6 +355,21 @@ export function TaskInboxBoard(props: BoardProps) {
     computerReference(item.id)?.deviceId !== props.workflowOwner
       ? undefined
       : props.columns?.find((column) => column.id === item.automation?.columnId);
+  const itemsForStage = (stage: InboxBoardStage) => {
+    // Keep the drop position across snapshot refreshes while the host applies the move.
+    const moving = props.moving;
+    const items = props.items.filter(
+      (item) => item.id !== moving?.id && inboxStage(item) === stage,
+    );
+    if (moving?.stage === stage) {
+      const item = props.items.find((item) => item.id === moving.id);
+      if (item) {
+        const index = items.findIndex((item) => item.id === moving.beforeId);
+        items.splice(index < 0 ? items.length : index, 0, item);
+      }
+    }
+    return items;
+  };
   return (
     <>
       <div className="inbox-board-layout" ref={layout}>
@@ -359,7 +382,7 @@ export function TaskInboxBoard(props: BoardProps) {
               {orderedStages
                 .filter((stage) => props.visibleStages.includes(stage.id))
                 .map((stage) => {
-                  const items = props.items.filter((item) => inboxStage(item) === stage.id);
+                  const items = itemsForStage(stage.id);
                   const invalid = !!dragged && !draggingValid(stage.id);
                   const EmptyIcon = props.filtered ? Search : Inbox;
                   return (
@@ -527,6 +550,7 @@ export function TaskInboxBoard(props: BoardProps) {
                                   agentName={props.agentName}
                                   projectName={props.projectName}
                                   queueName={queueFor(item)?.name}
+                                  moving={props.moving?.id === item.id}
                                 />
                               </Button>
                               {!props.selecting && (
@@ -744,9 +768,7 @@ export function TaskInboxBoard(props: BoardProps) {
                           <StageIcon stage={stage.id} />
                         </span>
                         <span>{stage.label}</span>
-                        <small aria-label="任务数量">
-                          {props.items.filter((item) => inboxStage(item) === stage.id).length}
-                        </small>
+                        <small aria-label="任务数量">{itemsForStage(stage.id).length}</small>
                       </Button>
                     }
                   >
@@ -755,9 +777,7 @@ export function TaskInboxBoard(props: BoardProps) {
                         <StageIcon stage={stage.id} />
                       </span>
                       <strong>{stage.label}</strong>
-                      <small>
-                        {props.items.filter((item) => inboxStage(item) === stage.id).length}
-                      </small>
+                      <small>{itemsForStage(stage.id).length}</small>
                       <Button
                         type="button"
                         className="secondary inbox-collapsed-expand"
@@ -772,29 +792,28 @@ export function TaskInboxBoard(props: BoardProps) {
                       role="list"
                       aria-label={`${stage.label}任务`}
                     >
-                      {props.items
-                        .filter((item) => inboxStage(item) === stage.id)
-                        .map((item) => (
-                          <div role="listitem" key={item.id}>
-                            <Button
-                              type="button"
-                              className="inbox-collapsed-task"
-                              aria-label={`查看任务：${item.title}`}
-                              onClick={() => {
-                                setPreviewStage(undefined);
-                                props.onOpen(item);
-                              }}
-                            >
-                              <TaskCardContent
-                                item={item}
-                                agentName={props.agentName}
-                                projectName={props.projectName}
-                                queueName={queueFor(item)?.name}
-                              />
-                            </Button>
-                          </div>
-                        ))}
-                      {!props.items.some((item) => inboxStage(item) === stage.id) && (
+                      {itemsForStage(stage.id).map((item) => (
+                        <div role="listitem" key={item.id}>
+                          <Button
+                            type="button"
+                            className="inbox-collapsed-task"
+                            aria-label={`查看任务：${item.title}`}
+                            onClick={() => {
+                              setPreviewStage(undefined);
+                              props.onOpen(item);
+                            }}
+                          >
+                            <TaskCardContent
+                              item={item}
+                              agentName={props.agentName}
+                              projectName={props.projectName}
+                              queueName={queueFor(item)?.name}
+                              moving={props.moving?.id === item.id}
+                            />
+                          </Button>
+                        </div>
+                      ))}
+                      {!itemsForStage(stage.id).length && (
                         <Empty
                           size="compact"
                           image={props.filtered ? <Search size={25} /> : <Inbox size={25} />}

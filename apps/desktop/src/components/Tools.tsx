@@ -47,12 +47,14 @@ import { initialFileView, useFileRequest } from "../lib/file-preview";
 export function ToolPanel({
   activeTab,
   sessionId: requestedSessionId,
+  visible: panelVisible = true,
   floating = false,
   maximized,
   onToggleMaximize,
   onCollapse,
 }: {
   sessionId?: string;
+  visible?: boolean;
   activeTab: "changes" | "terminal" | "browser" | "files" | "activity";
   floating?: boolean;
   maximized: boolean;
@@ -466,7 +468,10 @@ export function ToolPanel({
         {allTabs.map((tab) => {
           const active = activeId === tab.id && tab.sessionId === sessionId;
           const mirrored = floating && mirrors.some((t) => t.id === tab.id);
-          const visible = page === "workbench" && (floating ? mirrored : active);
+          const visible =
+            panelVisible &&
+            (page === "workbench" || page === "inbox") &&
+            (floating ? mirrored : active);
           const plugin = pluginTools.find((p) => p.id === tab.pluginId);
           return (
             <div

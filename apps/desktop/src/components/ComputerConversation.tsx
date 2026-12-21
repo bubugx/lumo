@@ -53,6 +53,9 @@ import { Modal } from "./Modal";
 import { QueueTray } from "./TaskTray";
 import { LumoWorkList } from "./LumoTasks";
 import { openLumoWork } from "../lib/lumo-work";
+import { MessageSelection, openMessageSideChat } from "./MessageSelection";
+import { TextReferences } from "./TextReferences";
+import type { TextReference } from "../lib/text-references";
 import "./computer-workspace.less";
 
 export { useComputerConnection } from "../lib/computer-workspace";
@@ -83,9 +86,11 @@ function approvalMessage(message: MobileSession["messages"][number]): Message {
 export function ComputerConversation({
   target,
   embedded = false,
+  sideChat = false,
 }: {
   target: ComputerSessionTarget;
   embedded?: boolean;
+  sideChat?: boolean;
 }) {
   const { deviceId } = target;
   const draftSessionId = target.sessionId || `new:${target.workspaceId || ""}`;
@@ -110,7 +115,8 @@ export function ComputerConversation({
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
   const [notReceived, setNotReceived] = useState(false);
-  const keepParentSelected = embedded && !!sourceSnapshot?.capabilities?.includes("lumo");
+  const keepParentSelected =
+    sideChat || (embedded && !!sourceSnapshot?.capabilities?.includes("lumo"));
   const source = useComputerSessionSource(deviceId, target.sessionId, keepParentSelected);
   const showFiles = () => {
     if (embedded) openComputerSession(deviceId, target.sessionId);
@@ -120,7 +126,12 @@ export function ComputerConversation({
   const [workspaceId, setWorkspaceId] = useState(target.workspaceId || "");
   const [agentId, setAgentId] = useState("");
   const [permissionMode, setPermissionMode] = useState<PermissionMode>("ask");
-  const [model, setModel] = useState<{ nativeModel?: string; profileId: string }>({
+  const canConfigureReasoning = sourceSnapshot?.capabilities?.includes("session_reasoning");
+  const [model, setModel] = useState<{
+    nativeModel?: string;
+    profileId: string;
+    reasoningEffort?: string;
+  }>({
     profileId: "",
   });
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -134,7 +145,13 @@ export function ComputerConversation({
   const capturedTarget = useRef(target);
   capturedTarget.current = target;
   const conversationRef = useRef<HTMLElement>(null);
+  const messageHost = useRef<HTMLDivElement>(null);
   const editorRef = useRef<RichEditorHandle>(null);
+  useEffect(() => {
+    if (!sideChat) return;
+    const frame = requestAnimationFrame(() => editorRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [sideChat]);
   const { files, setFiles, importing, addFiles, pickFiles, fileInput } = useComposerFiles(
     setError,
     initialDraft.files,
@@ -235,6 +252,12 @@ export function ComputerConversation({
   }, [knownComputer, embedded]);
   const patchDraft = (update: Parameters<typeof updateComputerDraft>[2]) =>
     updateComputerDraft(deviceId, draftSessionId, update);
+  const references = draft.textReferences || [];
+  const addReference = (reference: TextReference) => {
+    const latest = computerDraft(deviceId, draftSessionId);
+    patchDraft({ textReferences: [...(latest.textReferences || []), reference] });
+    editorRef.current?.focus();
+  };
   const synchronizedFiles = useRef(initialDraft.files);
   useEffect(() => {
     if (draft.files !== synchronizedFiles.current) {
@@ -306,7 +329,7 @@ export function ComputerConversation({
   ]);
   const busy = !!session?.busy || ["thinking", "approval"].includes(session?.status || "");
   const capable = !!sourceSnapshot?.capabilities?.includes("desktop_workspace_v1");
-  const hasInput = !!(draft.text.trim() || files.length);
+  const hasInput = !!(draft.text.trim() || files.length || references.length);
   const canSend =
     online &&
     capable &&
@@ -341,6 +364,40 @@ export function ComputerConversation({
       setPending("");
     }
   };
+  const askInSideChat = (reference: TextReference) =>
+    void perform("side-chat", async () => {
+      if (!online || !capable || !session) return;
+      const active = useComputerWorkspace.getState().active;
+      const page = useHub.getState().page;
+      const parentId =
+        page === "workbench" && active?.deviceId === deviceId && active.sessionId
+          ? active.sessionId
+          : session.id;
+      const openParent =
+        active?.deviceId !== deviceId || active.sessionId !== parentId || page !== "workbench";
+      const created = await computerRequest<{ id: string }>(deviceId, "new_session", {
+        clientSessionId: reference.id,
+        workspaceId: session.workspaceId,
+        agentId: session.agentId,
+        providerInstanceId: session.providerInstanceId,
+        nativeModel: session.nativeModel,
+        profileId: session.profileId,
+        reasoningEffort: session.reasoningEffort,
+        permissionMode: session.permissionMode,
+        sideOf: session.id,
+      });
+      updateComputerDraft(deviceId, created.id, { textReferences: [reference] });
+      if (openParent || !sourceSnapshot?.capabilities?.includes("text_references"))
+        await refreshComputerConversation(deviceId, parentId).catch(() => {});
+      if (useComputerWorkspace.getState().active !== active || useHub.getState().page !== page)
+        return;
+      if (openParent) openComputerSession(deviceId, parentId);
+      openMessageSideChat(
+        reference,
+        computerObjectId(deviceId, parentId),
+        computerObjectId(deviceId, created.id),
+      );
+    });
   const send = () =>
     void perform("send", async () => {
       if (!online || !capable || importing || draft.upload?.active || draft.pending || !hasInput)
@@ -367,6 +424,7 @@ export function ComputerConversation({
           text: "",
           mentionIds: [],
           files: [],
+          textReferences: undefined,
           creationId: undefined,
         });
         const active = useComputerWorkspace.getState().active;
@@ -379,11 +437,18 @@ export function ComputerConversation({
         )
           openComputerSession(deviceId, sessionId);
       }
-      await sendComputerMessage(deviceId, sessionId, undefined, {
-        text: draft.text,
-        mentionIds: draft.mentionIds,
-        files,
-      });
+      await sendComputerMessage(
+        deviceId,
+        sessionId,
+        undefined,
+        {
+          text: draft.text,
+          mentionIds: draft.mentionIds,
+          files,
+          textReferences: references,
+        },
+        keepParentSelected,
+      );
       if (capturedTarget.current.sessionId === target.sessionId)
         setFiles(computerDraft(deviceId, sessionId).files);
       void refreshComputerIndex(deviceId, true);
@@ -405,7 +470,11 @@ export function ComputerConversation({
   const reconcile = () =>
     void perform("reconcile", async () => {
       if (draft.pending) {
-        const accepted = await reconcileComputerMessage(deviceId, target.sessionId);
+        const accepted = await reconcileComputerMessage(
+          deviceId,
+          target.sessionId,
+          keepParentSelected,
+        );
         setNotReceived(!accepted);
         setFiles(computerDraft(deviceId, target.sessionId).files);
         message(
@@ -585,7 +654,7 @@ export function ComputerConversation({
                     disabled={!online || !!pending}
                     onClick={() =>
                       void perform("retry", async () => {
-                        await retryComputerMessage(deviceId, target.sessionId);
+                        await retryComputerMessage(deviceId, target.sessionId, keepParentSelected);
                         setFiles(computerDraft(deviceId, target.sessionId).files);
                       })
                     }
@@ -637,7 +706,7 @@ export function ComputerConversation({
               )}
               <div className={`conversation-scroll${loading ? " is-loading" : ""}`} ref={scroll}>
                 <div className="conversation-content" ref={content}>
-                  <div className="messages">
+                  <div className="messages" ref={messageHost}>
                     {session &&
                       !!messages.length &&
                       (session.messageTotal || messages.length) > messages.length && (
@@ -739,6 +808,16 @@ export function ComputerConversation({
                         />
                       ))}
                   </div>
+                  {session && (
+                    <MessageSelection
+                      host={messageHost}
+                      sessionId={workScope}
+                      source={session.name}
+                      onReference={addReference}
+                      onSideReference={askInSideChat}
+                      sideDisabled={!online || !capable || !!pending}
+                    />
+                  )}
                 </div>
               </div>
               <div className="composer-area">
@@ -843,6 +922,18 @@ export function ComputerConversation({
                     )}
                   </div>
                   <ComposerSurface>
+                    <TextReferences
+                      references={references}
+                      onRemove={(ids) => {
+                        const latest = computerDraft(deviceId, draftSessionId);
+                        patchDraft({
+                          textReferences: latest.textReferences?.filter(
+                            (reference) => !ids.includes(reference.id),
+                          ),
+                        });
+                        editorRef.current?.focus();
+                      }}
+                    />
                     <ComposerAttachmentList
                       attachments={files}
                       importing={importing}
@@ -906,7 +997,12 @@ export function ComputerConversation({
                           value={
                             target.sessionId ? session?.permissionMode || "ask" : permissionMode
                           }
-                          disabled={!online || !!pending || busy}
+                          disabled={
+                            !online ||
+                            !!pending ||
+                            (!!target.sessionId && (!session || !!session.archivedAt))
+                          }
+                          running={busy}
                           onChange={(mode) =>
                             target.sessionId
                               ? configure("set_session_permission", { mode })
@@ -942,17 +1038,26 @@ export function ComputerConversation({
                               deviceId={deviceId}
                               sessionId={target.sessionId || undefined}
                               agentId={target.sessionId ? session?.agentId || "" : agentId}
+                              providerInstanceId={session?.providerInstanceId}
                               workspaceId={target.sessionId ? session?.workspaceId : workspaceId}
                               nativeModel={
                                 target.sessionId ? session?.nativeModel : model.nativeModel
                               }
                               profileId={target.sessionId ? session?.profileId : model.profileId}
+                              reasoningEffort={
+                                target.sessionId ? session?.reasoningEffort : model.reasoningEffort
+                              }
+                              allowReasoning={canConfigureReasoning}
                               disabled={!online || !!pending || busy}
                               onChange={(model) =>
                                 target.sessionId
                                   ? configure("set_session_agent", {
                                       agentId: session?.agentId,
+                                      providerInstanceId: session?.providerInstanceId,
                                       ...model,
+                                      reasoningEffort: canConfigureReasoning
+                                        ? model.reasoningEffort || ""
+                                        : undefined,
                                     })
                                   : setModel(model)
                               }

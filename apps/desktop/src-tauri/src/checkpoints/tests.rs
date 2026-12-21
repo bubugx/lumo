@@ -423,7 +423,10 @@ fn file_reads_reject_directory_symlinks_and_special_files() {
 fn batch_capture_reuses_objects_for_a_real_thousand_file_project() {
     let r = Repo::new();
     for i in 0..1000 {
-        r.write(&format!("src/{i:04}.txt"), format!("file {i}\n").as_bytes());
+        r.write(
+            &format!("src/group-{}/part-{}/{i:04}.txt", i / 50, i / 10),
+            format!("file {i}\n").as_bytes(),
+        );
     }
     let start = Instant::now();
     let before = r.capture("batch", "before");
@@ -434,6 +437,8 @@ fn batch_capture_reuses_objects_for_a_real_thousand_file_project() {
     let warm = start.elapsed();
     assert_eq!(after.state, "captured", "{:?}", after.reason);
     assert_eq!(before.file_count, 1000);
+    assert_eq!(r.blob(&before, "src/group-0/part-0/0000.txt"), b"file 0\n");
+    assert_eq!(r.blob(&after, "src/group-19/part-99/0999.txt"), b"file 999\n");
     eprintln!(
         "CHECKPOINT_CAPTURE_1000_FILES cold={}ms warm={}ms",
         cold.as_millis(),

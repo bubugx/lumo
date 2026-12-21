@@ -333,12 +333,41 @@ fn now() -> u64 {
         .as_millis() as u64
 }
 fn system(app: &AppHandle, notice: &Notice) -> Result<(), String> {
+    show_system(app, &notice.title, &providers::truncate(&notice.text, 500))
+}
+fn show_system(app: &AppHandle, title: &str, text: &str) -> Result<(), String> {
     app.notification()
         .builder()
-        .title(&notice.title)
-        .body(providers::truncate(&notice.text, 500))
+        .title(title)
+        .body(text)
         .show()
         .map_err(|_| "系统通知发送失败，请检查系统通知权限".into())
+}
+#[tauri::command]
+pub async fn plugin_notification_send(
+    app: AppHandle,
+    state: State<'_, crate::Hub>,
+    plugin_id: String,
+    mut notice: Notice,
+) -> Result<(), String> {
+    let data = crate::plugin_api::authorize(&state, &plugin_id, "notifications.send")?;
+    let name = data["plugins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|plugin| plugin["id"] == plugin_id && plugin["enabled"] == true)
+        .and_then(|plugin| plugin["manifest"]["name"].as_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&plugin_id);
+    let title = notice.title.trim();
+    if title.is_empty() {
+        return Err("通知标题不能为空".into());
+    }
+    notice.title = format!("{name} · {title}");
+    notice.validate()?;
+    let text = providers::truncate_with_suffix(&notice.text, 500, "…");
+    show_system(&app, &notice.title, &text)
 }
 #[tauri::command]
 pub async fn notification_channels(

@@ -76,7 +76,7 @@ import { SessionList } from "./components/SessionList";
 import { ToolPanel } from "./components/Tools";
 import { UsageViewer } from "./components/UsageViewer";
 import { desktop, errorText } from "./lib/bridge";
-import { openWorkspaceBrowser } from "./lib/browser-navigation";
+import { openWorkspaceBrowser, useTaskBrowser } from "./lib/browser-navigation";
 import { initClientUpdates, useClientUpdates } from "./lib/client-updates";
 import { deviceCoordinator, devices } from "./lib/devices";
 import {
@@ -288,6 +288,13 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       s.update({ page: "workbench", pluginSurface: "tool", tool: "files" });
   }, [s.page, s.pluginSurface, s.pluginId, s.plugins]);
   const chatPage = s.page === "workbench";
+  const taskBrowserSessionId = useTaskBrowser((state) => state.sessionId);
+  const toolsPage = chatPage || (s.page === "inbox" && taskBrowserSessionId !== undefined);
+  const toolSessionId =
+    s.page === "inbox" ? (taskBrowserSessionId ?? activeSessionId) : activeSessionId;
+  useEffect(() => {
+    if (s.page !== "inbox") useTaskBrowser.setState({ sessionId: undefined });
+  }, [s.page]);
   const [chatHistory, setChatHistory] = useState<{
     ids: string[];
     index: number;
@@ -333,7 +340,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const [toolMaximized, setToolMaximized] = useState(false);
   const previousToolWidth = useRef(s.toolWidth || 480);
   const toolWidth = toolMaximized ? maxToolWidth : Math.min(s.toolWidth || 480, maxToolWidth);
-  const toolsExpanded = chatPage && !!s.tool && toolWidth >= maxToolWidth - 1;
+  const toolsExpanded = toolsPage && !!s.tool && toolWidth >= maxToolWidth - 1;
   const toggleToolMaximize = () => {
     if (toolsExpanded) {
       setToolMaximized(false);
@@ -894,7 +901,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             </div>
           </div>
           <div
-            className={`main-shell${sidebarVisible ? " beside-sidebar" : ""}${chatPage && s.tool ? " beside-tools" : ""}`}
+            className={`main-shell${sidebarVisible ? " beside-sidebar" : ""}${toolsPage && s.tool ? " beside-tools" : ""}`}
             inert={toolsExpanded}
           >
             {(s.page === "settings" || s.page === "tools") && (
@@ -927,10 +934,10 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           </div>
         </div>
       </div>
-      <div className="app-tools-layout" style={{ width: chatPage && s.tool ? toolWidth : 0 }}>
+      <div className="app-tools-layout" style={{ width: toolsPage && s.tool ? toolWidth : 0 }}>
         <div
           className={`app-tools ${!dockVisible ? "is-floating" : ""}`}
-          hidden={!chatPage}
+          hidden={!toolsPage}
           inert={dockVisible && !s.tool}
         >
           <div className="tool-resize-slot">
@@ -951,7 +958,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           <div id="workbench-tools" className="tool-slot" style={{ width: toolWidth }}>
             {(s.tool || lastTool.current) && (
               <ToolPanel
-                sessionId={activeSessionId}
+                sessionId={toolSessionId}
+                visible={toolsPage}
                 activeTab={s.tool || lastTool.current}
                 floating={!dockVisible}
                 maximized={toolsExpanded}

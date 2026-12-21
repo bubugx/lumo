@@ -6,18 +6,22 @@ import { computerObjectId } from "./computer-identity";
 import { computerRequest, useComputerWorkspace } from "./computer-workspace";
 import { devices } from "./devices";
 import { uploadAttachment } from "@lumo/protocol/attachment-upload";
+import { referenceBlock, type TextReference } from "./text-references";
 
 export type ComputerDraft = {
   creationId?: string;
   text: string;
   mentionIds: string[];
   files: ComposerFile[];
+  textReferences?: TextReference[];
   pending?: {
     id: string;
     text: string;
     mentionIds: string[];
     attachmentIds: string[];
     fileIds?: string[];
+    textReferences?: TextReference[];
+    compatibilityText?: string;
   };
   stop?: { token: string };
   upload?: { active: boolean; message: string; files: Record<string, ComposerUploadProgress> };
@@ -41,6 +45,7 @@ export function computerDraft(deviceId: string, sessionId: string): ComputerDraf
       draft = {
         text: stored.text,
         mentionIds: stored.mentionIds,
+        textReferences: Array.isArray(stored.textReferences) ? stored.textReferences : undefined,
         files: [],
         creationId: typeof stored.creationId === "string" ? stored.creationId : undefined,
         stop: typeof stored.stop?.token === "string" ? { token: stored.stop.token } : undefined,
@@ -124,7 +129,8 @@ export function sendComputerMessage(
   deviceId: string,
   sessionId: string,
   progress?: (message: string) => void,
-  submission?: Pick<ComputerDraft, "text" | "mentionIds" | "files">,
+  submission?: Pick<ComputerDraft, "text" | "mentionIds" | "files" | "textReferences">,
+  side = false,
 ) {
   const key = computerObjectId(deviceId, sessionId);
   const current = sends.get(key);
@@ -133,6 +139,15 @@ export function sendComputerMessage(
     const current = computerDraft(deviceId, sessionId);
     if (current.pending) throw Error("上一条消息的发送结果待核对，请先核对原消息。");
     const draft = submission || current;
+    const references = draft.textReferences || [];
+    const compatibility =
+      !!references.length &&
+      !devices.snapshotFor(deviceId)?.snapshot?.capabilities?.includes("text_references");
+    const formatted = [draft.text, ...references.map((reference) => referenceBlock(reference).text)]
+      .filter(Boolean)
+      .join("\n\n");
+    if (references.length > 100 || formatted.length > 100000)
+      throw Error("正文与引用合计最多 100000 字，单条消息最多添加 100 个引用。");
     const attachments: MobileAttachment[] = [];
     const states: Record<string, ComposerUploadProgress> = Object.fromEntries(
       draft.files.map((file) => [
@@ -182,42 +197,57 @@ export function sendComputerMessage(
       mentionIds: [...draft.mentionIds],
       attachmentIds: attachments.map((attachment) => attachment.id),
       fileIds: draft.files.map((file) => file.id),
+      textReferences: references,
+      compatibilityText: compatibility ? formatted : undefined,
     };
     updateComputerDraft(deviceId, sessionId, { pending });
     report("正在发送至执行电脑…");
     try {
-      await computerRequest(deviceId, "send_message", {
-        sessionId,
-        clientMessageId: pending.id,
-        text: pending.text,
-        mentionIds: pending.mentionIds,
-        attachmentIds: pending.attachmentIds,
-      });
+      await postComputerMessage(deviceId, sessionId, pending);
     } finally {
       updateUpload(deviceId, sessionId, { active: false, message: "", files: { ...states } });
     }
     acceptComputerMessage(deviceId, sessionId, pending.id);
-    await refreshComputerConversation(deviceId, sessionId).catch(() => {});
+    await refreshComputerConversation(deviceId, sessionId, side).catch(() => {});
   })().finally(() => sends.delete(key));
   sends.set(key, operation);
   return operation;
+}
+
+function postComputerMessage(
+  deviceId: string,
+  sessionId: string,
+  pending: NonNullable<ComputerDraft["pending"]>,
+) {
+  return computerRequest(deviceId, "send_message", {
+    sessionId,
+    clientMessageId: pending.id,
+    text: pending.compatibilityText ?? pending.text,
+    mentionIds: pending.mentionIds,
+    attachmentIds: pending.attachmentIds,
+    ...(pending.compatibilityText === undefined && pending.textReferences?.length
+      ? { textReferences: pending.textReferences }
+      : {}),
+  });
 }
 
 export function acceptComputerMessage(deviceId: string, sessionId: string, id: string) {
   const draft = computerDraft(deviceId, sessionId);
   if (draft.pending?.id !== id) return;
   const sameText = draft.text === draft.pending.text;
+  const sentReferences = new Set(draft.pending.textReferences?.map((reference) => reference.id));
   for (const uploadId of draft.pending.attachmentIds)
     void computerRequest(deviceId, "upload_remove", { uploadId }).catch(() => {});
   updateComputerDraft(deviceId, sessionId, {
     pending: undefined,
     upload: undefined,
     files: draft.files.filter((file) => !draft.pending?.fileIds?.includes(file.id)),
+    textReferences: draft.textReferences?.filter((reference) => !sentReferences.has(reference.id)),
     ...(sameText ? { text: "", mentionIds: [] } : {}),
   });
 }
 
-export async function reconcileComputerMessage(deviceId: string, sessionId: string) {
+export async function reconcileComputerMessage(deviceId: string, sessionId: string, side = false) {
   const pending = computerDraft(deviceId, sessionId).pending;
   if (!pending) return true;
   const receipt = await computerRequest<{ accepted: boolean }>(deviceId, "message_receipt", {
@@ -225,23 +255,17 @@ export async function reconcileComputerMessage(deviceId: string, sessionId: stri
     clientMessageId: pending.id,
   });
   if (receipt.accepted) acceptComputerMessage(deviceId, sessionId, pending.id);
-  await refreshComputerConversation(deviceId, sessionId).catch(() => {});
+  await refreshComputerConversation(deviceId, sessionId, side).catch(() => {});
   return receipt.accepted;
 }
 
 /** Retries keep the original identity and immutable payload; this cannot create a second turn. */
-export async function retryComputerMessage(deviceId: string, sessionId: string) {
+export async function retryComputerMessage(deviceId: string, sessionId: string, side = false) {
   const pending = computerDraft(deviceId, sessionId).pending;
-  if (!pending || (await reconcileComputerMessage(deviceId, sessionId))) return;
-  await computerRequest(deviceId, "send_message", {
-    sessionId,
-    clientMessageId: pending.id,
-    text: pending.text,
-    mentionIds: pending.mentionIds,
-    attachmentIds: pending.attachmentIds,
-  });
+  if (!pending || (await reconcileComputerMessage(deviceId, sessionId, side))) return;
+  await postComputerMessage(deviceId, sessionId, pending);
   acceptComputerMessage(deviceId, sessionId, pending.id);
-  await refreshComputerConversation(deviceId, sessionId).catch(() => {});
+  await refreshComputerConversation(deviceId, sessionId, side).catch(() => {});
 }
 
 export function appendComputerDraft(

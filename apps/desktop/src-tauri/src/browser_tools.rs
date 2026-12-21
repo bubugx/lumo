@@ -124,7 +124,6 @@ pub(crate) async fn dispatch(
         return crate::skills::online::dispatch(app, run, name, args).await;
     }
     if name.starts_with("schedule_") { return crate::schedule_tools::dispatch(app,session_run,name,args).await; }
-    if name == "task_inbox_propose" { return crate::task_inbox::propose_from_run(app,session_run,args).await; }
     if name.starts_with("browser_") {
         let specs = tools();
         let spec = specs.as_array().unwrap().iter().find(|tool| tool["name"] == name)

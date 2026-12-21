@@ -12,6 +12,7 @@ export function useTaskBoardMotion(
   const previous = useRef(new Map<string, Position>());
   const running = useRef(new Map<string, { animation: Animation; from: Position; to: Position }>());
   const context = useRef("");
+  const wasDragging = useRef(false);
   const cancel = () => {
     for (const { animation } of running.current.values()) animation.cancel();
     running.current.clear();
@@ -52,11 +53,14 @@ export function useTaskBoardMotion(
     const boardRect = element.getBoundingClientRect();
     // A changing board width can resize the columns without reordering any tasks.
     const stamp = `${scope}:${innerWidth}:${innerHeight}:${boardRect.width}:${element.scrollLeft}:${element.scrollTop}`;
+    // Positions measured during the drag still belong to the original column.
     const enabled =
       context.current === stamp &&
       canAnimate() &&
       !dragging &&
+      !wasDragging.current &&
       !document.querySelector('.modal[data-state="open"]');
+    wasDragging.current = dragging;
     context.current = stamp;
     const positions = [...element.querySelectorAll<HTMLElement>("[data-inbox-card]")].map(
       (node) => {

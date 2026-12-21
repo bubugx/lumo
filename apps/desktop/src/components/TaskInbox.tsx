@@ -76,6 +76,7 @@ import {
   inboxStages,
   inboxStageName,
   type InboxBoardStage,
+  type TaskBoardMove,
 } from "./TaskInboxBoard";
 import {
   TaskAutomationToolbar,
@@ -208,6 +209,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     [activityOpen, setActivityOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [busy, setBusy] = useState("");
+  const [moving, setMoving] = useState<TaskBoardMove>();
   const [automationSettings, setAutomationSettings] = useState<TaskAutomationSettings>();
   const [queue, setQueue] = useState("");
   const queueList = useRef<HTMLElement>(null);
@@ -252,7 +254,14 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       if (fetch) await computerPage.refresh();
       const next = computerTaskPageSnapshot(computerPage.scope);
       if (request.current !== token) return;
-      setItems(next.items);
+      setItems((previous) => {
+        const byId = new Map(previous.map((entry) => [entry.id, entry]));
+        // A failed refresh can leave an older page behind a successful move receipt.
+        return next.items.map((entry) => {
+          const current = byId.get(entry.id);
+          return current && current.revision > entry.revision ? current : entry;
+        });
+      });
       setLoaded(true);
       setLoadError("");
       setChecked((ids) => ids.filter((id) => next.items.some((entry) => entry.id === id)));
@@ -398,10 +407,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       setItem(full);
       setDraft(inboxDraft(full));
       setExpanded(false);
+      const stage = taskInboxStage(full);
       setTab(
-        taskInboxStage(full) === "running"
+        stage === "running" && !full.recordedStage
           ? "session"
-          : ["review", "done"].includes(taskInboxStage(full))
+          : full.recordedStage || stage === "review" || stage === "done"
             ? "review"
             : "task",
       );
@@ -424,12 +434,16 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     }
   };
   const replace = (updated: TaskInboxItem) => {
-    setItems((previous) =>
-      [...previous.filter((entry) => entry.id !== updated.id), updated].sort(
+    setItems((previous) => {
+      if (previous.some((entry) => entry.id === updated.id && entry.revision > updated.revision))
+        return previous;
+      return [...previous.filter((entry) => entry.id !== updated.id), updated].sort(
         (a, b) => (a.order || 0) - (b.order || 0),
-      ),
+      );
+    });
+    setItem((previous) =>
+      previous?.id === updated.id && previous.revision <= updated.revision ? updated : previous,
     );
-    if (itemRef.current?.id === updated.id) setItem(updated);
   };
   const create = (stage: InboxBoardStage = "ready") => {
     if (pending.current) return;
@@ -500,10 +514,15 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     const preview = entries.map((entry) => {
       let reason = isComputerSessionExecution(entry) ? "请在原会话处理" : "";
       if (entry.controlPending) reason = "等待停止回执";
-      if (["archive", "release"].includes(action) && taskInboxStage(entry) === "running")
+      if (
+        ["archive", "release"].includes(action) &&
+        taskInboxStage(entry) === "running" &&
+        !entry.recordedStage
+      )
         reason = "执行仍在进行，请先停止";
       if (action === "archive" && entry.management?.archivedAt) reason = "已经归档";
       if (action === "unarchive" && !entry.management?.archivedAt) reason = "任务未归档";
+      if (action === "enable-auto" && entry.recordedStage) reason = "登记任务使用已有进度或交付";
       if (action === "release" && !entry.management?.workspace) reason = "没有独立工作区";
       if (action === "release" && entry.management?.workspace?.custom)
         reason = "用户指定目录由用户管理，保留原目录";
@@ -558,33 +577,36 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   };
   const move = (entry: TaskInboxItem, stage: InboxBoardStage, beforeId?: string) => {
     if (isComputerSessionExecution(entry)) return;
-    if (
-      (taskInboxStage(entry) === "clarify" && stage === "ready") ||
-      (["clarify", "ready"].includes(taskInboxStage(entry)) && stage === "running")
-    ) {
-      void perform("move", async () => {
-        const full = await taskInbox.get(entry.id);
-        const missing = taskInboxMissing(full);
-        const unavailable = stage === "running" ? taskInboxExecutionUnavailable(full, hub) : "";
-        if (missing || unavailable) {
-          setItem(full);
-          setDraft(inboxDraft(full));
-          setExpanded(false);
-          setTab("task");
-          message(missing || unavailable, "info");
-          return;
-        }
-        replace(await taskInbox.move(full, stage, beforeId));
-      });
-      return;
-    }
-    if (taskInboxStage(entry) === "review" && stage === "running") {
+    const current = taskInboxStage(entry);
+    if (current === "review" && stage === "running") {
       setRework(entry);
       setReviewNote("");
       return;
     }
     void perform("move", async () => {
-      replace(await taskInbox.move(entry, stage, beforeId));
+      setMoving({ id: entry.id, stage, beforeId });
+      try {
+        let task = entry;
+        if (
+          (current === "clarify" && stage === "ready") ||
+          ((current === "clarify" || current === "ready") && stage === "running")
+        ) {
+          task = await taskInbox.get(entry.id);
+          const missing = taskInboxMissing(task);
+          const unavailable = stage === "running" ? taskInboxExecutionUnavailable(task, hub) : "";
+          if (missing || unavailable) {
+            setItem(task);
+            setDraft(inboxDraft(task));
+            setExpanded(false);
+            setTab("task");
+            message(missing || unavailable, "info");
+            return;
+          }
+        }
+        replace(await taskInbox.move(task, stage, beforeId));
+      } finally {
+        setMoving(undefined);
+      }
     });
   };
   const saveDraft = () =>
@@ -796,13 +818,13 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   : []),
                 {
                   label: item.management?.archivedAt ? "恢复归档任务" : "归档任务",
-                  disabled: !!busy || taskInboxStage(item) === "running",
+                  disabled: !!busy || (taskInboxStage(item) === "running" && !item.recordedStage),
                   onSelect: () =>
                     manage(item, item.management?.archivedAt ? "unarchive" : "archive"),
                 },
                 {
                   label: item.automation?.enabled ? "暂停自动执行" : "允许自动执行",
-                  disabled: !!busy || !!item.management?.archivedAt,
+                  disabled: !!busy || !!item.management?.archivedAt || !!item.recordedStage,
                   onSelect: () =>
                     manage(item, item.automation?.enabled ? "pause-auto" : "enable-auto"),
                 },
@@ -1130,7 +1152,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               item.sessionId
                 ? "任务记录仍然保留，可刷新后重试。"
                 : item.recordedStage
-                  ? "此任务为手动登记的交付，可在交付与审核中查看依据。"
+                  ? "此任务已有登记记录，可在交付与审核中查看依据。"
                   : "可关联已有会话直接跟进，也可确认任务说明后开始执行。"
             }
           >
@@ -1150,9 +1172,16 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         )}
         {tab === "review" && (
           <TaskInboxReview
+            key={item.id}
             item={item}
             busy={!!busy || !!item.management?.archivedAt}
             reworkUnavailable={taskInboxExecutionUnavailable(item, hub)}
+            onRecordReview={(note) =>
+              void perform("record-review", async () => {
+                replace(await taskInbox.action(item, { action: "record-review", note }));
+                message("交付已登记，等待审核。", "success");
+              })
+            }
             onAccept={() =>
               void perform("accept", async () => {
                 replace(await taskInbox.review(item, "approve"));
@@ -1768,6 +1797,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             ) : (
               <TaskInboxBoard
                 items={visible}
+                moving={moving}
                 columns={automationSettings?.columns}
                 workflowOwner={workflowOwner}
                 onQueue={(entry, columnId) => manage(entry, "queue", columnId || "")}

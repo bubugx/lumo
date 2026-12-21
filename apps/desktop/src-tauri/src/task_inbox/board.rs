@@ -317,7 +317,7 @@ fn validate_action(request: &Action) -> Result<(), String> {
         host_store::valid_id(id)?;
     }
     if ![
-        "clarify", "ready", "accept", "rework", "stop", "delete", "reorder",
+        "clarify", "ready", "record-review", "accept", "rework", "stop", "delete", "reorder",
         "archive", "unarchive", "release", "restore-workspace", "enable-auto", "pause-auto", "queue",
         "request-cleanup", "cancel-cleanup", "link-session",
     ]
@@ -400,6 +400,13 @@ pub(super) fn apply_with_snapshot(store: &HostStore, request: &Action, snapshot:
             }
             item.clarification_required = false;
             item.clarification_note = None;
+        }
+        "record-review" if item.state == "pending"
+            && item.recorded_stage.as_deref() == Some("running")
+            && item.management.archived_at.is_none() =>
+        {
+            let evidence = delivery_evidence(request.note.as_deref())?;
+            record_progress(&mut item, "review", evidence);
         }
         "accept" if item.stage.as_deref() == Some("review") && !is_active_on(&tx, &item)? => {
             if item.recorded_stage.is_none() && request.run_id != item.run_id {
@@ -671,19 +678,37 @@ pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, 
     changed(&app);
     Ok(item.0)
 }
+pub(super) fn delivery_evidence(evidence: Option<&str>) -> Result<&str, String> {
+    evidence
+        .filter(|text| !text.trim().is_empty() && text.len() <= 16000 && !text.contains('\0'))
+        .ok_or_else(|| "登记交付需填写有效的结果说明与依据".into())
+}
+
+pub(super) fn record_progress(item: &mut Item, stage: &str, evidence: &str) {
+    item.recorded_stage = Some(stage.into());
+    item.recorded_evidence = Some(evidence.into());
+    item.clarification_required = false;
+    if stage != "running" {
+        item.reviews.push(Review {
+            id: format!("record.{}", item.id),
+            run_id: None,
+            verdict: "record".into(),
+            note: evidence.into(),
+            at: host_store::now(),
+        });
+    }
+}
+
 pub(super) fn record(
     store: &HostStore,
     proposal: Proposal,
     stage: &str,
     evidence: &str,
 ) -> Result<Item, String> {
-    if !["review", "done"].contains(&stage)
-        || evidence.trim().is_empty()
-        || evidence.len() > 16000
-        || evidence.contains('\0')
-    {
+    if !["review", "done"].contains(&stage) {
         return Err("登记交付需填写有效的结果说明与依据".into());
     }
+    let evidence = delivery_evidence(Some(evidence))?;
     let source = Source {
         kind: "manual".into(),
         id: "manual-record".into(),
@@ -705,16 +730,7 @@ pub(super) fn record(
     if item.recorded_stage.is_some() {
         return Ok(item);
     }
-    item.recorded_stage = Some(stage.into());
-    item.recorded_evidence = Some(evidence.into());
-    item.clarification_required = false;
-    item.reviews.push(Review {
-        id: format!("record.{}", item.id),
-        run_id: None,
-        verdict: "record".into(),
-        note: evidence.into(),
-        at: host_store::now(),
-    });
+    record_progress(&mut item, stage, evidence);
     write_on(&tx, &item)?;
     item = get_on(&tx, &item.id)?;
     tx.commit().map_err(error)?;

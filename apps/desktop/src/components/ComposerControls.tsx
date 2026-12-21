@@ -49,10 +49,12 @@ export function PermissionPicker({
   value,
   onChange,
   disabled,
+  running,
 }: {
   value: PermissionMode;
   onChange: (mode: PermissionMode) => void;
   disabled?: boolean;
+  running?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const current = permissionModes.find((m) => m.id === value)!;
@@ -92,7 +94,10 @@ export function PermissionPicker({
           {value === m.id && <Check size={16} />}
         </UiButton>
       ))}
-      <p className="popover-footnote">按当前 Agent 协议生效；人工问答仍会等待你的回复。</p>
+      <p className="popover-footnote">
+        {running ? "运行中的 Agent 沙箱权限从下一轮任务生效。" : "按当前 Agent 协议生效。"}
+        人工问答仍会等待你的回复。
+      </p>
     </Popover>
   );
 }

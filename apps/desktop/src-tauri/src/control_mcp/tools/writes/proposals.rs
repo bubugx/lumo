@@ -1,5 +1,5 @@
 use super::*;
-use crate::task_inbox::{Draft, Proposal, Source};
+use crate::task_inbox::{Draft, InitialStage, Proposal, Source};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
@@ -7,6 +7,10 @@ struct Request {
     project_id: String,
     title: String,
     instruction: String,
+    stage: Option<InitialStage>,
+    clarification_note: Option<String>,
+    #[serde(default)]
+    agent_id: String,
     #[serde(default)]
     evidence: String,
 }
@@ -22,8 +26,17 @@ pub fn propose(
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| "无法提交提案")?;
-    let grant = auth::recheck_on(&tx, context, "lumo:propose").map_err(|e| e.error_description)?;
+    let scope = match input.stage {
+        Some(InitialStage::Running | InitialStage::Review | InitialStage::Done) => auth::TASK_RECORD_SCOPE,
+        _ => "lumo:propose",
+    };
+    let grant = auth::recheck_on(&tx, context, scope).map_err(|e| e.error_description)?;
     project(&snapshot, &grant, &input.project_id)?;
+    if !input.agent_id.is_empty()
+        && !array(&snapshot, "agents").iter().any(|agent| agent["id"] == input.agent_id)
+    {
+        return Err("请选择此电脑上已配置的执行器".into());
+    }
     let proposal = Proposal {
         idempotency_key: input.request_id.clone(),
         draft: Draft {
@@ -37,7 +50,7 @@ pub fn propose(
             workspace_ids: vec![],
             workspace_mode: None,
             workspace_path: String::new(),
-            agent_id: "".into(),
+            agent_id: input.agent_id,
             profile_id: "".into(),
             native_model: None,
             reasoning_effort: None,
@@ -47,7 +60,7 @@ pub fn propose(
         project_required: true,
         required_parameters: vec![],
         clarification_required: false,
-        clarification_note: None,
+        clarification_note: input.clarification_note,
     };
     let source = Source {
         kind: "mcp".into(),
@@ -57,11 +70,16 @@ pub fn propose(
         session_id: None,
         evidence: Some(input.evidence),
     };
-    let item = crate::task_inbox::submit_on(&tx, proposal, source)?;
-    auth::audit_on(&tx, Some(&grant.id), &grant.client_id, "task.proposed")
+    let item = crate::task_inbox::submit_initial_on(&tx, proposal, source, input.stage)?;
+    let (audit, message) = if scope == auth::TASK_RECORD_SCOPE {
+        ("task.recorded", "已在任务收件箱登记")
+    } else {
+        ("task.proposed", "已加入任务收件箱，等待用户确认")
+    };
+    auth::audit_on(&tx, Some(&grant.id), &grant.client_id, audit)
         .map_err(|e| e.error_description)?;
     tx.commit().map_err(|_| "无法保存提案")?;
     Ok(
-        json!({"id":item.id,"state":item.state,"revision":item.revision,"message":"已加入任务收件箱，等待用户确认"}),
+        json!({"id":item.id,"state":item.state,"stage":item.stage,"revision":item.revision,"message":message}),
     )
 }

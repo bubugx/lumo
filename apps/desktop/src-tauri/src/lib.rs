@@ -2899,6 +2899,7 @@ pub fn run() {
             notifications::notification_channel_delete,
             notifications::notification_test,
             notifications::notification_deliver,
+            notifications::plugin_notification_send,
             notifications::notification_qq_recipient,
             notifications::wechat::notification_wechat_login_start,
             notifications::wechat::notification_wechat_login_poll,

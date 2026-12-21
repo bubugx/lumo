@@ -97,6 +97,7 @@ export type TaskInboxAction = {
   action:
     | "clarify"
     | "ready"
+    | "record-review"
     | "accept"
     | "rework"
     | "stop"
@@ -190,7 +191,7 @@ export type TaskInboxItem = TaskInboxDraft & {
   order?: number;
   clarificationRequired?: boolean;
   clarificationNote?: string;
-  recordedStage?: "review" | "done";
+  recordedStage?: "running" | "review" | "done";
   recordedEvidence?: string;
   reviews?: TaskInboxReview[];
   executionWaiting?: "question" | "permission";
@@ -245,6 +246,7 @@ export function taskInboxStatus(item: TaskInboxItem) {
   if (stage === "done") return "已完成";
   if (stage === "review") return "待审核";
   if (stage === "clarify") return "待澄清";
+  if (item.recordedStage === "running") return "外部执行中";
   if (item.controlPending) return "正在停止";
   if (item.executionWaiting === "question") return "等待回答";
   if (item.executionWaiting === "permission") return "等待授权";
@@ -295,7 +297,7 @@ export function taskInboxCanMove(item: TaskInboxItem, target: TaskInboxStage): b
       (target === "clarify" && item.state === "pending") ||
       (target === "running" && !taskInboxMissing(item))
     );
-  if (current === "running") return target === "ready";
+  if (current === "running") return !item.recordedStage && target === "ready";
   if (current === "review")
     return (
       target === "done" ||

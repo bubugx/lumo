@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   taskInboxCanMove,
+  taskInboxStatus,
   taskInboxWorkspaceMode,
   type TaskInboxDraft,
   type TaskInboxItem,
@@ -93,6 +94,28 @@ beforeEach(() => {
 });
 
 describe("task inbox workbench service", () => {
+  it("submits external progress for review without offering to stop a local execution", async () => {
+    const running = item("external", { stage: "running", recordedStage: "running" });
+    expect(taskInboxStatus(running)).toBe("外部执行中");
+    expect(taskInboxCanMove(running, "ready")).toBe(false);
+    const note = "外部同步完成，结果见报告 #17";
+    await taskInbox.action(running, { action: "record-review", note });
+    expect(mutations()).toEqual([
+      [
+        "task_inbox_action",
+        {
+          request: {
+            id: "external",
+            revision: 7,
+            commandId: "command-1",
+            action: "record-review",
+            note,
+          },
+        },
+      ],
+    ]);
+  });
+
   it("restores legacy custom paths while keeping automatic and explicit worktree locations distinct", () => {
     expect(taskInboxWorkspaceMode({})).toBe("project");
     expect(taskInboxWorkspaceMode({ workspaceMode: "worktree" })).toBe("worktree");

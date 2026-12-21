@@ -315,10 +315,12 @@ pub(crate) fn execute<'a>(
             let value=crate::resource_tools::dispatch_context(&next,name,args).await?;
             return Ok(crate::browser_tools::tool_result(value));
         }
+        if name == "task_inbox_propose" {
+            let value = crate::task_inbox::propose_from_context(&next, args).await?;
+            return Ok(crate::browser_tools::tool_result(value));
+        }
         if context.lineage.run_id.is_none() {
-            let value=if name=="task_inbox_propose" {
-                crate::task_inbox::propose_from_context(&next,args).await?
-            } else if name=="schedule_create" {
+            let value=if name=="schedule_create" {
                 crate::schedule_tools::create_from_context(&next,args).await?
             } else if crate::management_tools::tools().iter().any(|t|t["name"]==name) || name=="schedule_list" {
                 if name=="task_inbox_workspace" {crate::task_inbox::workspace_tools::dispatch(&next.app,args).await?}

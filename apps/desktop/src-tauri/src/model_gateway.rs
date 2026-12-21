@@ -1,6 +1,7 @@
 //! A per-process, authenticated loopback gateway. Upstream keys stay in the host;
 //! no user CLI configuration or globally listening proxy is modified.
 use crate::{
+    diagnostics::Diagnostics,
     model_formats::{self, Api, Tool},
     model_stream::{Emitter, Reply},
     types::Profile,
@@ -93,6 +94,19 @@ struct Shared {
     client: reqwest::Client,
     selected: Mutex<Option<Api>>,
     stop: watch::Receiver<bool>,
+    diagnostics: Option<Diagnostics>,
+}
+impl Shared {
+    fn log_auth_failure(&self, operation: &'static str, started: Instant) {
+        if let Some(diagnostics) = &self.diagnostics {
+            diagnostics.outcome(operation, started, false);
+        }
+    }
+
+    fn invalid_token(&self) -> Response {
+        self.log_auth_failure("model_gateway_local_unauthorized", Instant::now());
+        error(StatusCode::UNAUTHORIZED, "无效的模型适配令牌")
+    }
 }
 pub struct Gateway {
     pub base_url: String,
@@ -109,6 +123,14 @@ impl Drop for Gateway {
 }
 impl Gateway {
     pub async fn start(profile: &Profile, key: &str) -> Result<Self, String> {
+        Self::start_with_diagnostics(profile, key, None).await
+    }
+
+    pub async fn start_with_diagnostics(
+        profile: &Profile,
+        key: &str,
+        diagnostics: Option<Diagnostics>,
+    ) -> Result<Self, String> {
         crate::engine::validate_profile("", profile)?;
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -130,6 +152,7 @@ impl Gateway {
             client: http_client(&profile.base_url)?,
             selected: Mutex::new(cached_api(profile, key)),
             stop: rx.clone(),
+            diagnostics,
         });
         let router = Router::new()
             .route("/v1/responses", post(handle))
@@ -184,13 +207,13 @@ fn error(status: StatusCode, message: &str) -> Response {
 }
 async fn models(State(state): State<Arc<Shared>>, headers: HeaderMap) -> Response {
     if !authorized(&headers, &state) {
-        return error(StatusCode::UNAUTHORIZED, "无效的模型适配令牌");
+        return state.invalid_token();
     }
     Json(json!({"object":"list","data":[{"id":state.profile.model,"object":"model","type":"model","display_name":state.profile.name}],"has_more":false})).into_response()
 }
 async fn count_tokens(State(state): State<Arc<Shared>>, headers: HeaderMap) -> Response {
     if !authorized(&headers, &state) {
-        return error(StatusCode::UNAUTHORIZED, "无效的模型适配令牌");
+        return state.invalid_token();
     }
     // Do not invent token counts: Claude falls back to its local estimate when
     // the selected model provider does not implement this optional endpoint.
@@ -503,7 +526,7 @@ async fn handle(
     Json(request): Json<Value>,
 ) -> Response {
     if !authorized(&headers, &state) {
-        return error(StatusCode::UNAUTHORIZED, "无效的模型适配令牌");
+        return state.invalid_token();
     }
     let from = if uri.path().ends_with("/responses") {
         Api::Responses
@@ -513,7 +536,21 @@ async fn handle(
         Api::Chat
     };
     let mut stop = state.stop.clone();
-    let upstream = tokio::select! {r=connect(&state,from,&request)=>match r {Ok(r)=>r,Err((status,message))=>return error(status,&message)},_=stop.changed()=>return error(StatusCode::SERVICE_UNAVAILABLE,"模型任务已结束")};
+    let started = Instant::now();
+    let upstream = tokio::select! {
+        result = connect(&state, from, &request) => match result {
+            Ok(upstream) => upstream,
+            Err((status, message)) => {
+                match status {
+                    StatusCode::UNAUTHORIZED => state.log_auth_failure("model_gateway_upstream_unauthorized", started),
+                    StatusCode::FORBIDDEN => state.log_auth_failure("model_gateway_upstream_forbidden", started),
+                    _ => {}
+                }
+                return error(status, &message);
+            }
+        },
+        _ = stop.changed() => return error(StatusCode::SERVICE_UNAVAILABLE, "模型任务已结束"),
+    };
     let sse = upstream
         .response
         .headers()

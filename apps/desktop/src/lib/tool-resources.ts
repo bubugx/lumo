@@ -8,6 +8,7 @@ import { useToolDock, type ToolTab } from "./tool-dock";
 import { listen } from "@tauri-apps/api/event";
 import { sessionSubagents } from "./subagents";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
+import { useTaskBrowser } from "./browser-navigation";
 
 export interface TerminalResource {
   id: string;
@@ -99,14 +100,19 @@ export function watchTerminals() {
   };
 }
 export function restoreToolTab(tab: ToolTab) {
+  const hub = useHub.getState();
+  const taskPage =
+    hub.page === "inbox" &&
+    tab.kind === "browser" &&
+    useTaskBrowser.getState().sessionId === tab.sessionId;
   useToolDock.getState().select(tab.id);
-  useHub.getState().update({
+  hub.update({
     tool: ["plugin", "sources", "side-chat", "subagents", "task"].includes(tab.kind)
       ? "files"
       : (tab.kind as "browser" | "files" | "terminal" | "activity"),
     pluginId: tab.pluginId || "",
     pluginSurface: tab.kind === "plugin" ? "tool" : "",
-    page: "workbench",
+    page: taskPage ? "inbox" : "workbench",
   });
 }
 export function openLiveTerminal(terminal: TerminalResource) {

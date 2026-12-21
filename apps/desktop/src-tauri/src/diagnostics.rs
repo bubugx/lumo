@@ -6,15 +6,16 @@ use std::{
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager, State};
 const DAY: u64 = 86_400_000;
 const LIMIT: usize = 512 * 1024;
+#[derive(Clone)]
 pub struct Diagnostics {
     root: PathBuf,
-    lock: Mutex<Option<u64>>,
+    lock: Arc<Mutex<Option<u64>>>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -44,7 +45,7 @@ impl Diagnostics {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root: root.join("logs"),
-            lock: Mutex::new(None),
+            lock: Arc::new(Mutex::new(None)),
         }
     }
     pub fn phase(&self, operation: &str, started: std::time::Instant) {

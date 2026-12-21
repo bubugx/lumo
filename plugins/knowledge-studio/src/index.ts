@@ -9,7 +9,8 @@ import { createMarkdownEditor } from "./editor.ts";
       /[&<>"']/g,
       (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
     );
-  const invoke = (method, args: any = {}) => window.lumo.invoke(method, args);
+  const invoke = (method: string, args: Record<string, unknown> = {}) =>
+    window.lumo.invoke(method, args);
   let resources: any[] = [],
     notes: any[] = [],
     selected = "",

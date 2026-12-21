@@ -251,23 +251,39 @@ export function TaskInboxSources({
             外部 MCP / HTTP
           </h2>
           <p>
-            在“设备与协作 → 外部接口”开启服务，为外部客户端授予“提交待确认任务”和项目范围。调用{" "}
-            <code>lumo_propose_task</code>，也可使用同一 OAuth 令牌向{" "}
-            <code>POST /v1/task-inbox/items</code> 提交。
+            在“设备与协作 → 外部接口”开启服务，为外部客户端选择项目和权限。自建服务或脚本可使用
+            OAuth 令牌调用 <code>lumo_propose_task</code> 或 <code>POST /v1/task-inbox/items</code>
+            。
           </p>
           <pre>
             {JSON.stringify(
               {
                 requestId: "your-stable-event-id",
                 projectId: workspace || "项目 ID",
-                title: "检查发现的问题",
-                instruction: "需要执行的具体工作",
-                evidence: "发现依据或来源链接",
+                title: "验收检查报告",
+                instruction: "核对检查结果和处理记录。",
+                stage: "review",
+                evidence: "检查已完成，结果见报告 #123。",
               },
               null,
               2,
             )}
           </pre>
+          <details>
+            <summary>查看任务阶段与权限</summary>
+            <p>
+              “提交待确认任务”（<code>lumo:propose</code>）支持省略 <code>stage</code>，也可指定{" "}
+              <code>clarify</code>（待澄清）或 <code>ready</code>（待执行）。待澄清可填{" "}
+              <code>clarificationNote</code>。待执行须填写已配置的 <code>agentId</code>
+              ，由用户确认启动。
+            </p>
+            <p>
+              “登记外部任务进度与交付”（<code>lumo:task-record</code>）支持 <code>running</code>
+              （执行中）、<code>review</code>（待审核）和 <code>done</code>
+              （已完成）。这三个阶段须填写 <code>evidence</code>{" "}
+              作为进度或交付依据。需要五个阶段时同时授权两项。
+            </p>
+          </details>
           <details>
             <summary>查看 HTTP 请求示例</summary>
             <pre>{`curl -X POST 'http://127.0.0.1:已配置端口/v1/task-inbox/items' \\
@@ -276,15 +292,20 @@ export function TaskInboxSources({
   -H 'Accept: application/json' \\
   --data-binary @proposal.json`}</pre>
             <p>
-              proposal.json 使用上面的 JSON。OAuth 授权需包含 lumo:propose
-              和项目范围；同一来源使用稳定 requestId，相同内容重投返回原任务，不同内容返回冲突。
+              proposal.json 使用上面的 JSON。此示例需要登记权限。用回执的 stage
+              读取当前阶段。同一来源使用稳定的 requestId，相同内容重试返回原任务，不同内容返回冲突。
             </p>
           </details>
           <div className="inbox-source-actions">
             <Button
               className="secondary"
               disabled={!!busy}
-              onClick={() => hub.update({ page: "settings", settingsTarget: { tab: "remote" } })}
+              onClick={() =>
+                hub.update({
+                  page: "settings",
+                  settingsTarget: { tab: "remote", itemId: "external-tasks" },
+                })
+              }
             >
               配置外部接口
               <ArrowUpRight size={13} />
@@ -349,24 +370,20 @@ export function TaskInboxSources({
             插件接入
           </h2>
           <p>
-            插件声明 <code>tasks.propose</code> 权限后，可通过宿主 <code>tasks.propose</code>
-            提交；任务名称、正文和执行设置使用统一提案结构。
+            插件声明 <code>tasks.propose</code> 权限后可以提交任务，并用 <code>stage</code>
+            指定初始看板阶段。
           </p>
           <details>
             <summary>查看插件调用示例</summary>
             <pre>{`await lumo.invoke('tasks.propose', {
-  idempotencyKey: 'your-stable-event-id',
+  idempotencyKey: 'sync-report-123',
   draft: {
-    title: '检查发现的问题', instruction: '需要实施的具体工作',
-    note: '', workspaceId: '项目 ID', agentId: '', profileId: '',
-    permissionMode: 'ask', parameters: {}
+    title: '验收同步报告', instruction: '核对失败记录的处理结论'
   },
-  projectRequired: true, requiredParameters: []
+  stage: 'review',
+  evidence: '同步检查已完成，报告中列出的 3 条失败记录已复核'
 });`}</pre>
-            <p>
-              启用插件时确认 tasks.propose
-              权限。宿主绑定插件来源；缺少的执行器或参数由用户在收件箱补充。只读后台工具不能借此写入。
-            </p>
+            <p>执行中需要填写进度依据，待审核和已完成需要填写交付依据。</p>
           </details>
         </article>
         {error && (

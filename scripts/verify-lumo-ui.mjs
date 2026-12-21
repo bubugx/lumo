@@ -12,8 +12,18 @@ try {
   await page.addInitScript(() => localStorage.setItem("lumo.onboarding.v1", "seen"));
   await page.goto(process.env.LUMO_CONCIERGE_QA_URL || "http://127.0.0.1:1517");
   const entry = page.getByRole("button", { name: "Lumo 统一管家", exact: true });
+  const mascot = page.getByRole("button", { name: "和 Lumo 打个招呼", exact: true });
+  const mascotVisual = mascot.locator("canvas, img");
+  const mascotSize = async () => {
+    await mascotVisual.waitFor({ timeout: 10000 });
+    return mascot.evaluate((element) => ({
+      width: element.clientWidth,
+      height: element.clientHeight,
+    }));
+  };
   await entry.click();
   await page.getByRole("heading", { name: "交给 Lumo 来安排" }).waitFor();
+  const conciergeMascotSize = await mascotSize();
   const identity = () =>
     page.evaluate(async () => {
       const { useHub } = await import("/src/lib/store.ts");
@@ -31,6 +41,7 @@ try {
   assert.deepEqual(await identity(), first);
   await page.getByRole("button", { name: "新聊天", exact: true }).click();
   assert.notEqual((await identity()).active, first.active);
+  assert.deepEqual(await mascotSize(), conciergeMascotSize);
   await entry.click();
   assert.deepEqual(await identity(), first);
   assert.equal(await page.locator(".chat-list .chat-item").filter({ hasText: "Lumo" }).count(), 0);
@@ -144,6 +155,7 @@ try {
     });
   });
   await page.getByRole("region", { name: "管家派发概览", exact: true }).waitFor();
+  await mascot.waitFor({ state: "detached" });
   await page.evaluate(async () => {
     const { useTheme } = await import("/src/lib/theme.ts");
     useTheme.getState().set({ mode: "light" });
@@ -157,6 +169,7 @@ try {
     });
   });
   await page.getByRole("heading", { name: "交给 Lumo 来安排" }).waitFor();
+  await mascotVisual.waitFor();
   assert.equal(await page.locator(".execution-float").isVisible(), false);
   const entryStatus = entry.getByRole("status");
   assert.equal(await entryStatus.count(), 0);
@@ -198,32 +211,48 @@ try {
   await entryStatus.filter({ hasText: "待你处理" }).waitFor();
   await managerStatus("completed");
   await page.waitForFunction(() => !document.querySelector(".lumo-entry-status"));
-  const childStatus = (status) =>
-    page.evaluate(async (status) => {
-      const { useHub } = await import("/src/lib/store.ts");
-      const hub = useHub.getState();
-      const manager = hub.sessions.find((s) => s.kind === "lumo");
-      hub.update({
-        sessions: [
-          ...hub.sessions.filter((s) => s.id !== "qa-delegated-work"),
-          {
-            ...manager,
-            id: "qa-delegated-work",
-            kind: undefined,
-            name: "项目修复执行会话",
-            status,
-            lumoDelegation: { parentSessionId: manager.id, kind: "task" },
-          },
-        ],
-      });
-    }, status);
+  const childStatus = (status, stage) =>
+    page.evaluate(
+      async ({ status, stage }) => {
+        const { useHub } = await import("/src/lib/store.ts");
+        const hub = useHub.getState();
+        const manager = hub.sessions.find((s) => s.kind === "lumo");
+        const child = {
+          ...manager,
+          id: "qa-delegated-work",
+          kind: undefined,
+          name: "项目修复执行会话",
+          status,
+          lumoDelegation: { parentSessionId: manager.id, kind: "task" },
+        };
+        hub.update({ sessions: [...hub.sessions.filter((s) => s.id !== child.id), child] });
+        if (stage) {
+          const { useLumoReceipts } = await import("/src/lib/lumo-work-host.ts");
+          useLumoReceipts.setState({
+            byParent: {
+              [manager.id]: [
+                {
+                  id: child.id,
+                  kind: "task",
+                  title: child.name,
+                  agentId: child.agentId,
+                  status,
+                  stage,
+                },
+              ],
+            },
+          });
+        }
+      },
+      { status, stage },
+    );
   await childStatus("thinking");
   await expectRunningLoader();
   await page.screenshot({ path: join(output, "lumo-delegated-running.png") });
   await childStatus("approval");
   await entryStatus.filter({ hasText: "待你处理" }).waitFor();
   await page.screenshot({ path: join(output, "lumo-waiting-approval.png") });
-  await childStatus("completed");
+  await childStatus("completed", "done");
   await page.waitForFunction(() => !document.querySelector(".lumo-entry-status"));
   await page.evaluate(async () => {
     const { useHub } = await import("/src/lib/store.ts");
@@ -270,6 +299,7 @@ try {
         statusFitsNarrowSidebar: true,
         noHorizontalOverflow: true,
         welcomeDescriptionGap: titleGap,
+        emptyConciergeMascot: true,
         emptyConciergeFloatHidden: true,
         unsentDraftFloatHidden: true,
         floatShownAfterConversation: true,

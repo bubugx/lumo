@@ -166,7 +166,7 @@ export function Browser({
       "browser-state",
       (data) => {
         if (data.restore) {
-          if (mirrorRef.current && useHub.getState().page === "workbench")
+          if (mirrorRef.current && ["workbench", "inbox"].includes(useHub.getState().page))
             restoreToolTab(useToolDock.getState().tabs.find((t) => t.id === tab.id) || tab);
           return;
         }

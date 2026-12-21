@@ -147,8 +147,36 @@ fn description(name: &str, description: &str, properties: Value, required: &[&st
 impl http::Tools for HostTools {
     fn list(&self, context: &auth::Context) -> Value {
         let mut tools = Vec::new();
-        if self.write.is_some() && context.grant.scopes.iter().any(|s|s=="lumo:propose") {
-            let mut tool=description("lumo_propose_task","在已授权项目中提出待确认任务。只进入任务收件箱，不创建会话或启动执行；用户补充执行器后确认。requestId 重试时保持一致。",json!({"requestId":{"type":"string","maxLength":160},"projectId":{"type":"string"},"title":{"type":"string","maxLength":160},"instruction":{"type":"string","maxLength":64000},"evidence":{"type":"string","maxLength":16000}}),&["requestId","projectId","title","instruction"]);tool["annotations"]["readOnlyHint"]=json!(false);tools.push(tool);
+        let can_propose = context.grant.scopes.iter().any(|scope| scope == "lumo:propose");
+        let can_record = context.grant.scopes.iter().any(|scope| scope == auth::TASK_RECORD_SCOPE);
+        if self.write.is_some() && (can_propose || can_record) {
+            let mut stages = Vec::new();
+            let mut required = vec!["requestId", "projectId", "title", "instruction"];
+            if can_propose {
+                stages.extend(["clarify", "ready"]);
+            } else {
+                required.extend(["stage", "evidence"]);
+            }
+            if can_record {
+                stages.extend(["running", "review", "done"]);
+            }
+            let mut tool = description(
+                "lumo_propose_task",
+                "把任务写入已授权项目的收件箱。省略 stage 时按提案信息选择待澄清或待执行。ready 需要已配置的 agentId。running、review、done 需要提交外部进度或交付 evidence。requestId 重试时保持一致。",
+                json!({
+                    "requestId": {"type": "string", "maxLength": 160},
+                    "projectId": {"type": "string"},
+                    "title": {"type": "string", "maxLength": 160},
+                    "instruction": {"type": "string", "maxLength": 64000},
+                    "stage": {"type": "string", "enum": stages},
+                    "agentId": {"type": "string", "maxLength": 160},
+                    "clarificationNote": {"type": "string", "maxLength": 16000},
+                    "evidence": {"type": "string", "maxLength": 16000}
+                }),
+                &required,
+            );
+            tool["annotations"]["readOnlyHint"] = json!(false);
+            tools.push(tool);
         }
         if context.grant.scopes.iter().any(|s| s == "lumo:read") {
             tools.extend([

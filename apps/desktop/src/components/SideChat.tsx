@@ -68,6 +68,7 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
           key={tab.sideSessionId}
           target={{ deviceId: remote.deviceId, sessionId: remote.id }}
           embedded
+          sideChat
         />
       ) : tab.sideSessionId && !remote ? (
         <Conversation

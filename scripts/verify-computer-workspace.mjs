@@ -18,7 +18,22 @@ const temp = await mkdtemp(join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo
 let relay, vite, browser;
 const checks = [],
   errors = [];
-try {
+async function report() {
+  assert.deepEqual(errors, []);
+  const result = {
+    passed: true,
+    checkedAt: new Date().toISOString(),
+    checks,
+    errors,
+    evidence: captures,
+    limits: [
+      "Source agent and native file/task adapters are controlled fixtures; this is not a physical two-computer native execution test.",
+    ],
+  };
+  await writeFile(join(output, "result.json"), JSON.stringify(result, null, 2));
+  console.log(JSON.stringify(result, null, 2));
+}
+acceptance: try {
   relay = await createApp({ database: join(temp, "relay.sqlite"), logger: false });
   await relay.listen({ host: "127.0.0.1", port: 0 });
   const relayOrigin = `http://127.0.0.1:${relay.server.address().port}`;
@@ -163,6 +178,339 @@ try {
         .computers.map((computer) => [computer.computerId.slice(-1), computer.id]),
     ),
   );
+  if (process.argv.includes("--model-reasoning")) {
+    const account = "00000000-0000-4000-8000-000000000001";
+    await hostPages.B.evaluate((account) => {
+      const hub = window.__computerQA.hub;
+      hub.setState({
+        sessions: hub.getState().sessions.map((session) =>
+          session.id === "same-session"
+            ? {
+                ...session,
+                providerInstanceId: account,
+                nativeModel: "source-model",
+                nativeIds: { fixture: "existing-thread" },
+                directory: "/qa/B/worktree",
+              }
+            : session,
+        ),
+      });
+    }, account);
+    await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.B);
+    const remote = page.locator(".computer-remote-conversation .composer");
+    const depthButton = remote.getByRole("button", { name: "选择思考深度", exact: true });
+    const slider = page.getByRole("slider", { name: "思考深度", exact: true });
+    const sourceSession = () =>
+      hostPages.B.evaluate(() => {
+        const session = window.__computerQA.hub
+          .getState()
+          .sessions.find((session) => session.id === "same-session");
+        return {
+          effort: session.reasoningEffort,
+          model: session.nativeModel,
+          account: session.providerInstanceId,
+          nativeIds: session.nativeIds,
+        };
+      });
+    await depthButton.click();
+    await slider.waitFor();
+    assert.equal(await slider.getAttribute("max"), "2");
+    const rail = await slider.boundingBox();
+    await page.mouse.move(rail.x + 8, rail.y + rail.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(rail.x + rail.width - 8, rail.y + rail.height / 2, { steps: 10 });
+    assert.equal((await sourceSession()).effort, undefined);
+    await page.mouse.up();
+    await depthButton.getByText("Ultra", { exact: true }).waitFor();
+    assert.deepEqual(await sourceSession(), {
+      effort: "ultra",
+      model: "source-model",
+      account,
+      nativeIds: { fixture: "existing-thread" },
+    });
+    checks.push(
+      "drag saves the advertised depth on B while preserving its model, account and thread",
+    );
+    await depthButton.click();
+    await shot("remote-reasoning-depth-light");
+    await page.getByRole("button", { name: "恢复默认思考深度", exact: true }).click();
+    await depthButton.getByText("思考 · 自动", { exact: true }).waitFor();
+    assert.equal((await sourceSession()).effort, undefined);
+    assert.equal((await sourceSession()).model, "source-model");
+    checks.push("reset clears the remote override and retains the selected model");
+    await depthButton.click();
+    await slider.press("End");
+    await depthButton.getByText("Ultra", { exact: true }).waitFor();
+    await depthButton.click();
+    await page.getByRole("button", { name: "切换模型", exact: true }).click();
+    await page.getByRole("option", { name: "B 的备用模型", exact: true }).click();
+    await depthButton.getByText("思考 · 自动", { exact: true }).waitFor();
+    assert.deepEqual(await sourceSession(), {
+      effort: undefined,
+      model: "alternate-model",
+      account,
+      nativeIds: {},
+    });
+    await depthButton.click();
+    assert.equal(await slider.getAttribute("max"), "1");
+    await slider.press("Home");
+    await depthButton.getByText("思考 · 低", { exact: true }).waitFor();
+    assert.equal((await sourceSession()).effort, "low");
+    checks.push(
+      "switching models resets the old depth and keyboard input uses the new model's choices",
+    );
+    await page
+      .getByRole("textbox", { name: "发给 工作电脑 B 的消息", exact: true })
+      .fill("验收远程思考深度");
+    await remote.getByRole("button", { name: "发送任务", exact: true }).click();
+    await page.getByText("已在 B 收到：验收远程思考深度", { exact: true }).waitFor();
+    assert.equal(
+      await hostPages.B.evaluate(
+        () =>
+          window.__computerQA.calls.findLast((call) => call.command === "send_fixture")
+            .reasoningEffort,
+      ),
+      "low",
+    );
+    await page.evaluate((id) => window.__computerQA.open(id, "", "same-project"), ids.B);
+    await remote.getByRole("combobox", { name: "选择 Agent", exact: true }).click();
+    await page.getByRole("option", { name: "Codex", exact: true }).click();
+    await depthButton.click();
+    await slider.press("End");
+    await depthButton.getByText("Ultra", { exact: true }).waitFor();
+    await page
+      .getByRole("textbox", { name: "发给 工作电脑 B 的消息", exact: true })
+      .fill("验收新远程会话的思考深度");
+    await remote.getByRole("button", { name: "发送任务", exact: true }).click();
+    await page.getByText("已在 B 收到：验收新远程会话的思考深度", { exact: true }).waitFor();
+    const draftSend = await hostPages.B.evaluate(() =>
+      window.__computerQA.calls.findLast((call) => call.command === "send_fixture"),
+    );
+    assert.notEqual(draftSend.sessionId, "same-session");
+    assert.equal(draftSend.reasoningEffort, "ultra");
+    checks.push("follow-up and new-conversation sends use the depth saved on the destination");
+    await report();
+    break acceptance;
+  }
+  if (process.argv.includes("--queue-permission")) {
+    await page.evaluate((id) => window.__computerQA.open(id, "approval"), ids.B);
+    await page.getByText("请选择下一步", { exact: true }).waitFor();
+    const permission = page.locator(".computer-remote-conversation .permission-trigger");
+    await permission.click();
+    await page.getByText(/运行中的 Agent 沙箱权限从下一轮任务生效/).waitFor();
+    await page.getByRole("button", { name: /^自动审批/ }).click();
+    await page.getByRole("button", { name: "权限审批：自动审批", exact: true }).waitFor();
+    const sourcePermission = (host) =>
+      host.evaluate(() => {
+        const state = window.__computerQA.hub.getState();
+        return {
+          permission: state.sessions.find((session) => session.id === "approval").permissionMode,
+          defaultPermission: state.defaultPermissionMode,
+        };
+      });
+    const [sourceB, sourceC] = await Promise.all([
+      sourcePermission(hostPages.B),
+      sourcePermission(hostPages.C),
+    ]);
+    assert.equal(sourceB.permission, "auto");
+    assert.equal(sourceC.permission, "ask");
+    assert.equal(sourceB.defaultPermission, sourceC.defaultPermission);
+    await shot("remote-approval-permission-light");
+    await permission.click();
+    await page.getByRole("button", { name: /^请求批准/ }).click();
+    await page.getByRole("button", { name: "权限审批：请求批准", exact: true }).waitFor();
+    assert.equal((await sourcePermission(hostPages.B)).permission, "ask");
+    checks.push(
+      "a running source conversation changes permission in both directions over the relay",
+    );
+
+    await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.B);
+    const remoteMain = page.locator(".workbench .computer-remote-conversation");
+    const excerpt = "已完成 B 的检查";
+    const paragraph = remoteMain
+      .locator('article[data-message-id="reply-same-session"] p')
+      .filter({ hasText: excerpt });
+    const selectExcerpt = async () => {
+      await paragraph.scrollIntoViewIfNeeded();
+      const ends = await paragraph.evaluate((element, length) => {
+        const range = document.createRange();
+        const node = element.firstChild;
+        range.setStart(node, 0);
+        range.setEnd(node, length);
+        const rect = range.getBoundingClientRect();
+        return { left: rect.left + 1, right: rect.right - 1, y: rect.top + rect.height / 2 };
+      }, excerpt.length);
+      await page.mouse.move(ends.left, ends.y);
+      await page.mouse.down();
+      await page.mouse.move(ends.right, ends.y, { steps: 12 });
+      await page.mouse.up();
+      await page.getByRole("group", { name: "引用所选对话" }).waitFor();
+      assert.equal(await page.evaluate(() => getSelection().toString()), excerpt);
+    };
+    const mainEditor = remoteMain.locator('[contenteditable="true"]');
+    const mainDraft = remoteMain.locator(".composer-area");
+    await mainEditor.fill("请根据这段内容继续");
+    await selectExcerpt();
+    await shot("remote-selection-toolbar");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getByRole("group", { name: "引用所选对话" }).count(), 0);
+    await selectExcerpt();
+    await page.getByRole("button", { name: "添加到对话", exact: true }).click();
+    assert.equal(await mainEditor.innerText(), "请根据这段内容继续");
+    await mainDraft.getByRole("button", { name: `移除引用 ${excerpt}` }).click();
+    assert.equal(await mainDraft.getByRole("group", { name: "引用", exact: true }).count(), 0);
+    await selectExcerpt();
+    await page.getByRole("button", { name: "添加到对话", exact: true }).click();
+    await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.C);
+    await remoteMain.getByText(/已完成 C 的检查/).waitFor();
+    assert.equal(await mainDraft.getByText(excerpt, { exact: true }).count(), 0);
+    await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.B);
+    await mainDraft.getByText(excerpt, { exact: true }).waitFor();
+    assert.equal(await mainEditor.innerText(), "请根据这段内容继续");
+    await shot("remote-selection-draft");
+    await mainDraft.getByRole("button", { name: "发送任务", exact: true }).click();
+    await remoteMain.getByText("已在 B 收到：请根据这段内容继续", { exact: true }).waitFor();
+    const sourceMessages = (host, id) =>
+      host.evaluate(
+        (id) =>
+          window.__computerQA.hub.getState().sessions.find((session) => session.id === id).messages,
+        id,
+      );
+    const mainSent = (await sourceMessages(hostPages.B, "same-session")).find((item) =>
+      item.blocks.some((block) => block.text === "请根据这段内容继续"),
+    );
+    assert.equal(mainSent.blocks[1].text, `引用的会话片段（仅供理解本次请求）\n> ${excerpt}`);
+    assert.equal(mainSent.blocks[1].textReference.messageId, "reply-same-session");
+    assert.equal(mainSent.blocks[1].textReference.source, "核对项目进展");
+    await mainDraft
+      .getByRole("group", { name: "引用", exact: true })
+      .waitFor({ state: "detached" });
+    assert.equal(
+      await remoteMain.locator("article.message.user").getByText(excerpt, { exact: true }).count(),
+      1,
+    );
+    checks.push(
+      "remote mouse selection matches local actions; drafts support Escape, removal and retain quotes only on the same source computer and session",
+    );
+    checks.push(
+      "remote send carries the selected excerpt and source metadata and clears the submitted draft quote after receipt",
+    );
+
+    await selectExcerpt();
+    await page.getByRole("button", { name: "在侧边聊天中提问", exact: true }).click();
+    const side = page
+      .getByRole("region", { name: "侧边聊天", exact: true })
+      .locator(".computer-remote-conversation");
+    const sideDraft = side.locator(".composer-area");
+    await sideDraft.getByText(excerpt, { exact: true }).waitFor();
+    await page.waitForFunction(() => document.activeElement?.closest(".side-chat"));
+    assert.equal(await remoteMain.getAttribute("data-session-id"), "same-session");
+    const sideId = await side.getAttribute("data-session-id");
+    assert.notEqual(sideId, "same-session");
+    await shot("remote-selection-side-chat");
+    await sideDraft.getByRole("button", { name: "发送任务", exact: true }).click();
+    await side.locator("article.message.user").getByText(excerpt, { exact: true }).waitFor();
+    assert.equal(
+      (await sourceMessages(hostPages.B, sideId))[0].blocks[1].textReference.messageId,
+      "reply-same-session",
+    );
+    assert.equal(await remoteMain.getAttribute("data-session-id"), "same-session");
+    checks.push(
+      "side chat opens and focuses an independent session on the same execution computer and sends a reference-only message while the original stays open",
+    );
+
+    await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.C);
+    const remoteQueue = page.locator(".computer-remote-conversation .composer-wrap .queue-tray");
+    await remoteQueue.getByText("C 的排队正文", { exact: true }).waitFor();
+    await page.evaluate(() => {
+      const hub = window.__computerQA.hub.getState();
+      hub.update({
+        sessions: hub.sessions.map((session) =>
+          session.id === hub.activeSession
+            ? {
+                ...session,
+                queuedMessages: [
+                  {
+                    id: "local-queued",
+                    role: "user",
+                    time: Date.now(),
+                    blocks: [{ id: "local-queue-text", type: "text", text: "本机的排队正文" }],
+                  },
+                ],
+              }
+            : session,
+        ),
+      });
+    });
+    const localQueue = page.locator(".conversation[hidden] .task-tray .queue-tray");
+    await localQueue.getByText("本机的排队正文", { exact: true }).waitFor({ state: "attached" });
+    const queueStyle = (queue) =>
+      queue.evaluate((element) => {
+        const frame = getComputedStyle(element.closest(".task-tray") || element);
+        const row = getComputedStyle(element.querySelector(".queued-message"));
+        const text = getComputedStyle(element.querySelector(".queue-task-text > span"));
+        return {
+          frame: [
+            frame.borderTop,
+            frame.borderBottom,
+            frame.borderRadius,
+            frame.backgroundColor,
+            frame.marginLeft,
+          ],
+          row: [
+            row.display,
+            row.flexWrap,
+            row.alignItems,
+            row.borderTop,
+            row.borderRadius,
+            row.padding,
+          ],
+          text: [text.whiteSpace, text.textOverflow],
+        };
+      });
+    for (const width of [820, 680]) {
+      await page.setViewportSize({ width, height: 780 });
+      const [localStyle, remoteStyle] = await Promise.all([
+        queueStyle(localQueue),
+        queueStyle(remoteQueue),
+      ]);
+      assert.deepEqual(remoteStyle, localStyle);
+      assert.deepEqual(remoteStyle.row.slice(0, 3), ["flex", "nowrap", "center"]);
+      assert.deepEqual(remoteStyle.text, ["nowrap", "ellipsis"]);
+    }
+    await page.setViewportSize({ width: 820, height: 780 });
+    await page.evaluate(() => window.__computerQA.computers.setState({ active: undefined }));
+    await page.getByText("本机的排队正文", { exact: true }).waitFor();
+    await shot("local-pending-queue-light");
+    await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.C);
+    await remoteQueue.getByText("C 的排队正文", { exact: true }).waitFor();
+    await remoteQueue.getByRole("button", { name: /待执行任务/ }).click();
+    assert.equal(await remoteQueue.getByRole("article").count(), 0);
+    await remoteQueue.getByRole("button", { name: /待执行任务/ }).click();
+    await shot("remote-pending-queue-light");
+    await remoteQueue.getByRole("button", { name: "编辑任务", exact: true }).click();
+    assert.equal(
+      await page.getByRole("textbox", { name: "队列任务内容", exact: true }).inputValue(),
+      "C 的排队正文",
+    );
+    await page.keyboard.press("Escape");
+    checks.push(
+      "remote pending queue matches the local frame and single-line rows at 820px and 680px and can be collapsed or edited",
+    );
+
+    await page.evaluate((id) => window.__computerQA.open(id, "approval"), ids.B);
+    await permission.waitFor();
+    await hostPages.B.evaluate(() => window.__computerQA.socket.close());
+    await page
+      .getByText(/暂时无法连接/)
+      .first()
+      .waitFor();
+    assert(await permission.isDisabled());
+    checks.push("a disconnected source conversation disables permission changes");
+
+    await report();
+    break acceptance;
+  }
   await page.getByRole("button", { name: "电脑范围：这台电脑", exact: true }).click();
   await page.getByRole("menuitemradio").first().focus();
   await page.keyboard.press("ArrowDown");
@@ -265,13 +613,15 @@ try {
   );
   await page
     .locator(".computer-remote-conversation .composer")
-    .getByRole("button", { name: "选择模型", exact: true })
+    .getByRole("button", { name: "选择思考深度", exact: true })
     .click();
+  await page.getByRole("button", { name: "切换模型", exact: true }).click();
   await page.getByRole("option", { name: "B 的模型", exact: true }).click();
-  await page.waitForFunction(() =>
-    document
-      .querySelector(".computer-remote-conversation .model-settings-trigger")
-      ?.textContent.includes("B 的模型"),
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector(".computer-remote-conversation .model-settings-trigger")
+        ?.getAttribute("title") === "B 的模型",
   );
   assert.equal(
     await hostPages.B.evaluate(
@@ -579,19 +929,7 @@ try {
     () => document.querySelectorAll(".computer-scope-trigger").length === 0,
   );
   checks.push("removing final saved other computer hides the conditional entry");
-  assert.deepEqual(errors, []);
-  const result = {
-    passed: true,
-    checkedAt: new Date().toISOString(),
-    checks,
-    errors,
-    evidence: captures,
-    limits: [
-      "Source agent and native file/task adapters are controlled fixtures; this is not a physical two-computer native execution test.",
-    ],
-  };
-  await writeFile(join(output, "result.json"), JSON.stringify(result, null, 2));
-  console.log(JSON.stringify(result, null, 2));
+  await report();
 } catch (error) {
   if (browser) {
     for (const context of browser.contexts())

@@ -8,14 +8,18 @@ use sha2::Sha256;
 use std::time::Duration;
 
 pub(super) fn truncate(text: &str, limit: usize) -> String {
+    truncate_with_suffix(text, limit, "\n…（完整结果见 Lumo）")
+}
+
+pub(super) fn truncate_with_suffix(text: &str, limit: usize, suffix: &str) -> String {
     if text.len() <= limit {
         return text.into();
     }
-    let mut end = limit.saturating_sub("\n…（完整结果见 Lumo）".len());
+    let mut end = limit.saturating_sub(suffix.len());
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}\n…（完整结果见 Lumo）", &text[..end])
+    format!("{}{suffix}", &text[..end])
 }
 fn required(channel: &Channel, key: &str) -> Result<(), String> {
     if channel.get(key).is_empty() {

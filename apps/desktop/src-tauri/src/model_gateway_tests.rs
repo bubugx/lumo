@@ -110,6 +110,7 @@ async fn fixture(api: Api, mode: &str) -> Fixture {
         let path=req.uri().path().to_owned();let headers=req.headers().clone();let bytes=axum::body::to_bytes(req.into_body(),LIMIT).await.unwrap();let body:Value=serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         seen.lock().await.push((path.clone(),body.clone(),headers));
         if mode=="auth" {return error(StatusCode::UNAUTHORIZED,"upstream-secret is invalid")}
+        if mode=="forbidden" {return error(StatusCode::FORBIDDEN,"upstream-secret has no model access")}
         if mode=="html" {return ([("content-type","text/html")],"<html>proxy or login page</html>").into_response()}
         if mode=="empty" {return (StatusCode::BAD_GATEWAY,"").into_response()}
         if mode=="empty_answer" {return Json(json!({"choices":[{"message":{"content":""},"finish_reason":"length"}]})).into_response()}
@@ -439,6 +440,54 @@ async fn automatic_detection_caches_success_and_never_retries_auth_or_missing_mo
         assert_eq!(s.requests.lock().await.len(), 1);
     }
 }
+#[tokio::test]
+async fn gateway_diagnostics_distinguish_local_and_upstream_auth_errors() {
+    let root = std::env::temp_dir().join(format!("lumo-gateway-logs-{}", uuid::Uuid::new_v4()));
+    let diagnostics = Diagnostics::new(root.clone());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (mode, expected) in [
+        ("auth", StatusCode::UNAUTHORIZED),
+        ("soft_auth", StatusCode::UNAUTHORIZED),
+        ("forbidden", StatusCode::FORBIDDEN),
+    ] {
+        let server = fixture(Api::Chat, mode).await;
+        let gateway = Gateway::start_with_diagnostics(
+            &profile(&server.url, "openai"),
+            "upstream-secret",
+            Some(diagnostics.clone()),
+        )
+        .await
+        .unwrap();
+        let request = client
+            .post(format!("{}/messages", gateway.base_url))
+            .json(&request(Api::Messages, true));
+        let local = request
+            .try_clone()
+            .unwrap()
+            .bearer_auth("stale-token-fixture")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(local.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(server.requests.lock().await.len(), 0);
+        let upstream = request.bearer_auth(&gateway.token).send().await.unwrap();
+        assert_eq!(upstream.status(), expected);
+        assert_eq!(server.requests.lock().await.len(), 1);
+    }
+    let log = std::fs::read_dir(root.join("logs"))
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect::<String>();
+    let _ = std::fs::remove_dir_all(root);
+    assert_eq!(log.matches("model_gateway_local_unauthorized").count(), 3);
+    assert_eq!(log.matches("model_gateway_upstream_unauthorized").count(), 2);
+    assert_eq!(log.matches("model_gateway_upstream_forbidden").count(), 1);
+    assert_eq!(log.matches("native_error").count(), 6);
+    for private in ["upstream-secret", "stale-token-fixture", "请查资料", "is invalid"] {
+        assert!(!log.contains(private));
+    }
+}
+
 #[tokio::test]
 async fn isolated_tokens_shutdown_and_incomplete_stream_are_enforced() {
     let server = fixture(Api::Chat, "truncated").await;

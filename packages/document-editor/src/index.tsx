@@ -68,7 +68,7 @@ import {
 } from "./model.ts";
 export { documentExtensions } from "./extensions.ts";
 export * from "./model.ts";
-const invoke = (m, a = {}) => window.lumo.invoke(m, a);
+const invoke = (m: string, a: Record<string, unknown> = {}) => window.lumo.invoke(m, a);
 const error = (e) => message(e.message || String(e), "error");
 export function useDocumentEditor(options: Parameters<typeof Contract.useDocumentEditor>[0] = {}) {
   const ref = useRef(options);

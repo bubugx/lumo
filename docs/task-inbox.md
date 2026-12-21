@@ -1,6 +1,6 @@
 # 任务管理与手机任务中心
 
-任务收件箱接收尚未决定实施的工作。任务可来自手动添加、定时检查、Agent 会话提案、外部 MCP / HTTP 和已授权聊天渠道。每项任务保留来源、依据与初始提案，编辑后仍可在“来源记录”中查看原始任务；确认后会创建普通执行会话。
+任务收件箱接收待确认的工作，也记录外部执行进度和交付结果。任务可来自手动添加、定时检查、Agent 会话提案、外部 MCP / HTTP、已授权聊天渠道和插件。每项任务保留来源与原始提案，编辑后仍可在“来源记录”中查看。用户确认启动待执行任务后，Lumo 会创建执行会话。
 
 ## 日常处理
 
@@ -155,21 +155,25 @@
 
 ## 外部 MCP / HTTP 如何接入
 
-在“设置 → 设备与协作 → 外部接口”开启本机 MCP 接口并登记外部客户端。授权时选择允许的项目和 `lumo:propose`（提交待确认任务）。此权限只允许提出任务，不包含创建执行会话或执行任务。
+自建服务和脚本可以通过 MCP 或 HTTP 提交任务。在“设置 → 设备与协作 → 外部接口”开启服务并登记外部客户端。OAuth 授权时选择允许的项目，并按所需阶段选择权限。使用全部五个阶段时，同时授权以下两项。
 
-客户端通过标准 OAuth 授权码 / PKCE 流程获得令牌，资源地址使用发现文档中的 `/mcp` 地址。在 MCP 调用 `lumo_propose_task`：
+- `lumo:propose`（提交待确认任务）支持省略 `stage`，也支持指定 `clarify` 或 `ready`。
+- `lumo:task-record`（登记外部任务进度与交付）支持指定 `running`、`review` 或 `done`。已授权的客户端可以重新发起 OAuth 授权以申请此权限。
+
+客户端通过 OAuth 授权码和 PKCE 流程获得令牌。在发现文档给出的 `/mcp` 地址调用 `lumo_propose_task`，下面的示例将外部检查结果登记为待审核。
 
 ```json
 {
   "requestId": "healthcheck-event-123",
   "projectId": "已批准的项目 ID",
-  "title": "排查检查发现的接口超时",
-  "instruction": "分析超时的影响范围与原因，先给出排查结论。",
-  "evidence": "检查事件、日志摘录或来源链接"
+  "title": "验收接口超时排查结论",
+  "instruction": "核对超时原因与影响范围。",
+  "stage": "review",
+  "evidence": "已完成排查，结果见检查报告 #123。"
 }
 ```
 
-外部检查系统也可直接向同一接口服务的 `POST /v1/task-inbox/items` 提交上面的 JSON：
+HTTP 客户端可以将相同参数保存为 `proposal.json`，再使用 OAuth 令牌提交给同一服务。
 
 ```sh
 curl -X POST 'http://127.0.0.1:已配置端口/v1/task-inbox/items' \
@@ -179,7 +183,16 @@ curl -X POST 'http://127.0.0.1:已配置端口/v1/task-inbox/items' \
   --data-binary @proposal.json
 ```
 
-成功返回任务 id、state 与 revision。令牌和项目范围仍绑定到配置的 MCP 资源；不同项目、无提案权限、撤销授权或同键不同内容都会被拒绝。外部载荷不能提供命令、目录、执行权限或凭据。跨网络访问沿用现有 HTTPS 入口配置。
+| 初始阶段 `stage` | 提交条件 |
+| --- | --- |
+| 省略 | 沿用提案规则，由宿主根据执行信息判断是否需要澄清。 |
+| `clarify` 待澄清 | 可填 `clarificationNote` 说明需要补充的信息。 |
+| `ready` 待执行 | 填写已配置的执行器 `agentId`，提交后由用户确认启动。具有 `lumo:read` 权限的客户端可通过 `lumo_providers` 查询执行器 ID。 |
+| `running` 执行中 | 在 `evidence` 填写外部执行进度，执行由外部服务负责。 |
+| `review` 待审核 | 在 `evidence` 填写交付依据，等待用户验收。 |
+| `done` 已完成 | 在 `evidence` 填写已完成结果的依据，收件箱保留登记来源。 |
+
+成功回执包含 `id`、`state`、`stage` 与 `revision`。用 `stage` 读取看板阶段。重试时保持 `requestId` 和其他参数一致，宿主返回同一任务。相同标识用于不同内容会报冲突。每笔提交都校验令牌、阶段权限与已授权的项目。跨网络访问沿用现有 HTTPS 入口配置。
 
 “接入与测试 → 测试鉴权与提案接收”会为选定项目建立仅含提案权限的临时测试授权，经过真实 PKCE 令牌交换、HTTP MCP 与 HTTP 提案路由重复提交相同测试消息，验证返回同一条持久化记录。测试结束后撤销授权，保留一项待确认测试任务和审计记录。此测试覆盖本机接收链路；外部系统还应使用自身客户端从实际网络发起一次请求。
 
@@ -217,15 +230,17 @@ Lumo 持久化提案后，原聊天收到“已加入任务收件箱”的回执
 
 桌面原生任务契约保留 `state=pending|started|dismissed`，新增 `stage=clarify|ready|running|review|done` 供五列直接读取。`stage` 由原生队列、当前会话最新运行和人工审核投影；执行结果为 completed 对应待审核。`executionWaiting=question|permission` 区分运行中的回答与操作授权。`executionLinked` 由任务中心的会话创建记录或用户明确关联已有会话的持久操作证明；`source.sessionId` 只表示采集来源，不能代替执行关联。
 
-`task_inbox_submit({proposal})` 的提案可附 `clarificationRequired` 和 `clarificationNote`，原子创建明确待澄清的任务；外部接口仍只具备提案权限。原 `task_inbox_start({id, revision, draft})` 保持兼容；停止或失败后以当前版本重新开始，在原会话创建新运行，重复发起不会创建重复会话或运行。
+`task_inbox_submit({proposal})` 的提案可附 `clarificationRequired` 和 `clarificationNote`，原子创建明确待澄清的任务。`task_inbox_start({id, revision, draft})` 在任务停止或失败后使用当前版本重新启动原会话，重复发起不会创建重复会话或运行。外部客户端按项目和阶段权限提交。[外部 MCP / HTTP 接入](#外部-mcp--http-如何接入)
 
 `task_inbox_action({request:{id, revision, commandId, action:"link-session", note:sessionId}})` 将尚未开始的现有任务绑定到同一电脑上的单执行器会话。操作在 SQLite 写事务内检查修订号、命令回执、任务未开始、会话存在且未归档、未被其他任务占用，并保存可信执行关联。重复同一命令读取回执，不追加执行。原始来源不会被改成所选会话；开始、返工、交付读取同一 `sessionId` 的真实运行。跨电脑前端路由转换所选会话 ID，并拒绝关联到另一台电脑。
 
 `task_inbox_action({request})` 接受 `id`、`revision`、`commandId` 和 `action`，操作包含 `clarify / ready / stop / reorder / accept / rework / delete`。`reorder` 的可选 `beforeId` 必须属于同一状态列；省略时移至列末。审核与退回真实执行时必须携带当前 `runId`，退回还必须填写 `note`。`commandId` 固定用于同一次操作的重试，内容变化需新标识，避免重复退回生成多轮执行。任务版本过旧、审核轮次过旧或停止未完成时拒绝操作。
 
+桌面端和手机端使用 `record-review` 提交外部执行任务的交付，`note` 必须填写交付结果与依据。提交后任务进入待审核，验收时另行保存审核记录。
+
 `task_inbox_record({proposal, stage, evidence})` 仅供本地人工登记 `review / done`，`evidence` 必填；记录写入 `recordedStage / recordedEvidence` 和审核历史，不赋予 `sessionId / runId`。`reviews` 保留各轮 `id / runId / verdict / note / at`，`order` 持久保存看板顺序。旧数据缺少新增字段时按原任务信息和真实执行记录投影，原有来源、原始提案、revision 与并发保护继续有效。
 
-插件在 manifest 中声明 `tasks.propose` 权限，经用户启用后调用 `lumo.invoke('tasks.propose', { idempotencyKey, draft, projectRequired, requiredParameters })`。`draft` 包含 title、instruction、note、workspaceId、agentId、profileId、permissionMode 和 parameters。宿主再次校验插件启用与权限，并自行绑定插件来源；后台只读工具不能借此写入。
+插件在 manifest 中声明 `tasks.propose` 权限，经用户启用后调用 `lumo.invoke('tasks.propose', { idempotencyKey, draft, stage, evidence })`。宿主校验启用状态、插件权限和后台写入授权，并绑定插件来源。`stage` 可选择五个看板阶段。`running` 用 `evidence` 登记外部执行进度，`review` 和 `done` 用同一字段登记交付依据。省略 `stage` 时，根据执行信息和澄清标记进入待澄清或待执行。统一工具网关的 `task_inbox_propose` 也支持选择初始阶段。[插件提案参数与示例](plugin-api.md#提交任务收件箱提案)
 
 任务的补充说明复用会话的 `RichEditor`、`ComposerSurface` 和附件列表，支持 Markdown、`@` 选择当前项目或共享库中的 Skill、MCP、规则、知识库，以及选择、粘贴或拖入图片和文件。Enter 在表单中换行；保存、确认待执行、确认并执行继续使用底部的明确操作。附件导入期间暂不能保存或执行，关闭表单后异步导入不会写入另一项任务。
 

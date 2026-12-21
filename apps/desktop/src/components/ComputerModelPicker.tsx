@@ -1,31 +1,42 @@
 import { useEffect, useState } from "react";
-import type { RemoteModelOptions } from "@lumo/protocol/remote-types";
-import { computerRequest } from "../lib/computer-workspace";
-import { devices } from "../lib/devices";
+import type { RemoteAgentSelection, RemoteModelOptions } from "@lumo/protocol/remote-types";
+import { computerRequest, useComputerConnection } from "../lib/computer-workspace";
 import { errorText } from "../lib/bridge";
 import { ModelPicker } from "./ModelPicker";
 
 export function ComputerModelPicker({
   deviceId,
   agentId,
+  providerInstanceId,
   workspaceId,
   sessionId,
   nativeModel,
   profileId = "",
+  reasoningEffort,
+  allowReasoning,
   disabled,
   onChange,
   variant = "form",
 }: {
   deviceId: string;
   agentId: string;
+  providerInstanceId?: string;
   workspaceId?: string;
   sessionId?: string;
   nativeModel?: string;
   profileId?: string;
+  reasoningEffort?: string;
+  allowReasoning?: boolean;
   disabled?: boolean;
-  onChange: (patch: { nativeModel?: string; profileId: string }) => void;
+  onChange: (
+    patch: Pick<RemoteAgentSelection, "nativeModel" | "reasoningEffort"> & {
+      profileId: string;
+    },
+  ) => void;
   variant?: "compact" | "form";
 }) {
+  const connection = useComputerConnection(deviceId);
+  const online = connection?.status === "connected" && connection.authorization !== "revoked";
   const [models, setModels] = useState<RemoteModelOptions>();
   const [failure, setFailure] = useState("");
   const [loading, setLoading] = useState(false);
@@ -34,13 +45,14 @@ export function ComputerModelPicker({
     let active = true;
     setModels(undefined);
     setFailure("");
-    if (!agentId || disabled) {
+    if (!agentId || !online) {
       setLoading(false);
       return;
     }
     setLoading(true);
     void computerRequest<RemoteModelOptions>(deviceId, "agent_models", {
       agentId,
+      providerInstanceId,
       workspaceId,
       sessionId,
     })
@@ -59,28 +71,31 @@ export function ComputerModelPicker({
     return () => {
       active = false;
     };
-  }, [deviceId, agentId, workspaceId, sessionId, retry, disabled]);
+  }, [deviceId, agentId, providerInstanceId, workspaceId, sessionId, retry, online]);
   const profiles = models?.profiles || [];
   return (
     <ModelPicker
       variant={variant}
-      disabled={!!disabled || !agentId}
-      session={{ nativeModel, profileId }}
+      disabled={!!disabled || !agentId || !online}
+      session={{ nativeModel, profileId, reasoningEffort }}
       catalog={{
         models: models?.native || [],
+        reasoningEfforts: allowReasoning ? models?.reasoningEfforts : undefined,
         profiles:
           profileId && !profiles.some((profile) => profile.id === profileId)
             ? [...profiles, { id: profileId, name: "当前模型配置" }]
             : profiles,
-        agentName: devices
-          .snapshotFor(deviceId)
-          ?.snapshot.agents.find((agent) => agent.id === agentId)?.name,
+        agentName: connection?.snapshot.agents.find((agent) => agent.id === agentId)?.name,
         loading,
         error: failure,
         refresh: () => setRetry((value) => value + 1),
       }}
       patch={(patch) =>
-        onChange({ profileId: patch.profileId || "", nativeModel: patch.nativeModel })
+        onChange({
+          profileId: "profileId" in patch ? patch.profileId || "" : profileId,
+          nativeModel: "nativeModel" in patch ? patch.nativeModel : nativeModel,
+          reasoningEffort: patch.reasoningEffort,
+        })
       }
     />
   );

@@ -60,8 +60,8 @@ export const settingsGroups: {
       {
         id: "remote",
         label: "设备与协作",
-        description: "远程电脑、设备连接与协作",
-        keywords: "remote device 远程连接 多电脑",
+        description: "远程电脑、设备连接与外部任务接口",
+        keywords: "remote device 远程连接 多电脑 外部接口 自定义任务 HTTP OAuth",
       },
       {
         id: "lumo",

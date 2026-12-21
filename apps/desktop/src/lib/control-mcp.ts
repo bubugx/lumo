@@ -72,6 +72,7 @@ export const scopeLabel = (scope: string) =>
     "lumo:create": "创建会话",
     "lumo:execute": "执行任务",
     "lumo:propose": "提交待确认任务",
+    "lumo:task-record": "登记外部任务进度与交付",
   })[scope] || "未知权限";
 export const auditLabel = (action: string) =>
   ({

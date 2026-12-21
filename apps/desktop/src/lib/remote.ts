@@ -43,6 +43,12 @@ import { searchConversations } from "./conversation-search";
 import { coalesceBroadcast } from "./remote-broadcast";
 import { diagnostic } from "./diagnostics";
 import {
+  messageBody,
+  messageReferences,
+  referenceBlock,
+  type TextReference,
+} from "./text-references";
+import {
   assertContextSnapshot,
   initialContextProjection,
   type ContextRuntimeEvent,
@@ -56,6 +62,31 @@ const collaborationBundles = new Map<
 // eslint-disable-next-line no-control-regex -- Reject control characters at the input boundary.
 const controlCharacters = /[\u0000-\u001f]/;
 const remoteApprovalLocks = new Set<string>();
+
+function readTextReferences(value: unknown): TextReference[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 100) throw Error("单条消息最多添加 100 个引用。");
+  const ids = new Set<string>();
+  return value.map((reference) => {
+    const { id, text, sessionId, messageId, source } = reference || {};
+    if (
+      typeof id !== "string" ||
+      !/^[a-f0-9-]{36}$/i.test(id) ||
+      ids.has(id) ||
+      typeof text !== "string" ||
+      !text.trim() ||
+      text.length > 100000 ||
+      typeof sessionId !== "string" ||
+      !sessionId ||
+      sessionId.length > 1024 ||
+      (messageId !== undefined && (typeof messageId !== "string" || messageId.length > 1024)) ||
+      (source !== undefined && (typeof source !== "string" || source.length > 200))
+    )
+      throw Error("所选会话引用无效，请重新选择。");
+    ids.add(id);
+    return { id, text, sessionId, messageId, source };
+  });
+}
 
 import {
   failedUserMessage,
@@ -647,6 +678,7 @@ export function createRemote(channel: string) {
           "artifact_pages",
           "session_branch",
           "send_receipt",
+          "text_references",
           "desktop_ping",
           "host_queue",
           "task_center",
@@ -740,9 +772,10 @@ export function createRemote(channel: string) {
         throw Error("当前 Agent 不支持选择思考深度");
       const session = hub.sessions.find((item) => item.id === args.sessionId);
       const cwd =
+        session?.directory ||
         hub.workspaces.find(
           (workspace) => workspace.id === (session?.workspaceId || args.workspaceId),
-        )?.path || session?.directory;
+        )?.path;
       const models = profileId ? [] : await discoverModels(agent, cwd).catch(() => []);
       const model = nativeModel
         ? models.find((item) => item.id === nativeModel)
@@ -1610,6 +1643,15 @@ export function createRemote(channel: string) {
       }
       const selection = args.agentId ? await remoteAgentSelection(hub, args) : undefined;
       if (!useRemote.getState().approved) throw Error("电脑授权已失效，请重新连接");
+      const sideSource =
+        typeof args.sideOf === "string"
+          ? hub.sessions.find((session) => session.id === args.sideOf)
+          : undefined;
+      if (
+        args.sideOf !== undefined &&
+        (!sideSource || typeof requestedId !== "string" || args.mode === "team")
+      )
+        throw Error("找不到侧边聊天所引用的会话");
       if (args.workspaceId && !hub.workspaces.some((w) => w.id === args.workspaceId))
         throw new Error("项目不存在");
       const roleIds = validateRoles(
@@ -1627,11 +1669,17 @@ export function createRemote(channel: string) {
         ...s,
         ...(typeof requestedId === "string" ? { remoteCreationId: requestedId } : {}),
         ...selection,
+        ...(sideSource && {
+          name: `侧边聊天 · ${sideSource.name}`.slice(0, 120),
+          renamed: true,
+          titleStatus: undefined,
+        }),
         workspaceId: typeof args.workspaceId === "string" ? args.workspaceId : "",
         permissionMode: permissionMode(args.permissionMode) || "ask",
         roleIds,
       }));
-      selectedSession = session.id;
+      if (sideSource) sideSession = session.id;
+      else selectedSession = session.id;
       await useHub.getState().save();
       return { id: session.id };
     }
@@ -2010,10 +2058,16 @@ export function createRemote(channel: string) {
         ...retained.filter((f) => requested.includes(f.id)),
         ...uploads.files(requested.filter((id: string) => !retained.some((f) => f.id === id))),
       ];
+      const references = readTextReferences(args.textReferences);
       if (
         typeof args.text !== "string" ||
-        (!args.text.trim() && !files.length) ||
-        args.text.length > 100000
+        (!args.text.trim() &&
+          !files.length &&
+          !references.length &&
+          !(original && messageReferences(original).length)) ||
+        [args.text, ...references.map((reference) => referenceBlock(reference).text)]
+          .filter(Boolean)
+          .join("\n\n").length > 100000
       )
         throw new Error("任务内容应为 1–100000 字");
       const composer =
@@ -2023,30 +2077,22 @@ export function createRemote(channel: string) {
       const mentionIds = composer
         ? remoteMentionIds(args.mentionIds || [], composer.catalog)
         : undefined;
-      const sent = hub.send(
-        args.retry && original
-          ? original.blocks
-              .filter((b) => b.type === "text")
-              .map((b) => b.text)
-              .join("\n")
-          : args.text,
-        files,
-        {
-          sessionId: session.id,
-          clientMessageId,
-          ...(composer ? { mentionIds, commands: composer.commands } : {}),
-          ...(args.immediate === true ? { immediate: true } : {}),
-          ...(args.retry && original ? { retryMessageId: original.id } : {}),
-          ...(args.edit && original && !args.retry ? { editMessageId: original.id } : {}),
-          ...(original
-            ? {
-                mentionIds: original.mentionIds,
-                contextIds: original.contextIds,
-                commands: original.commands,
-              }
-            : {}),
-        },
-      );
+      const sent = hub.send(args.retry && original ? messageBody(original) : args.text, files, {
+        sessionId: session.id,
+        clientMessageId,
+        ...(references.length ? { textReferences: references } : {}),
+        ...(composer ? { mentionIds, commands: composer.commands } : {}),
+        ...(args.immediate === true ? { immediate: true } : {}),
+        ...(args.retry && original ? { retryMessageId: original.id } : {}),
+        ...(args.edit && original && !args.retry ? { editMessageId: original.id } : {}),
+        ...(original
+          ? {
+              mentionIds: original.mentionIds,
+              contextIds: original.contextIds,
+              commands: original.commands,
+            }
+          : {}),
+      });
       // A running Agent can take minutes. Acknowledge when the turn is visible
       // or durably queued, and surface errors before that point to the composer.
       const receipt = new Promise<{ ok: true }>((resolve, reject) => {

@@ -188,6 +188,7 @@ export function TaskCenter({
     title: string;
   }>();
   const [reviewTask, setReviewTask] = useState<TaskInboxItem>();
+  const submittingRecordedReview = reviewTask?.recordedStage === "running";
   const [reviewNote, setReviewNote] = useState("");
   const [page, setPage] = useState(noPage),
     [schedules, setSchedules] = useState<RemoteSchedule[]>([]),
@@ -792,8 +793,16 @@ export function TaskCenter({
                 )}
                 {item && (
                   <View style={s.evidence}>
-                    <Text style={s.label}>发现依据</Text>
-                    <Text style={s.body}>{item.source.evidence || item.source.name}</Text>
+                    <Text style={s.label}>
+                      {item.recordedStage === "running"
+                        ? "进度依据"
+                        : item.recordedStage
+                          ? "交付依据"
+                          : "发现依据"}
+                    </Text>
+                    <Text style={s.body}>
+                      {item.recordedEvidence || item.source.evidence || item.source.name}
+                    </Text>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel="查看来源记录"
@@ -1278,6 +1287,7 @@ export function TaskCenter({
                             style={[
                               s.status,
                               entry.state === "pending" &&
+                                !entry.recordedStage &&
                                 !!(missing || modelError) && {
                                   color: colors.warning,
                                   backgroundColor: colors.canvas,
@@ -1288,7 +1298,10 @@ export function TaskCenter({
                           </Text>
                         </View>
                         <Text numberOfLines={1} style={s.rowDescription}>
-                          {(entry.state === "pending" && (missing || modelError)) ||
+                          {(entry.state === "pending" &&
+                            !entry.recordedStage &&
+                            (missing || modelError)) ||
+                            entry.recordedEvidence ||
                             entry.source.evidence ||
                             entry.instruction}
                         </Text>
@@ -1610,7 +1623,20 @@ export function TaskCenter({
                         }}
                       />
                     )}
-                  {taskInboxStage(managedTask) === "running" ? (
+                  {managedTask.recordedStage === "running" && (
+                    <Action
+                      title="提交审核"
+                      icon="checkmark-outline"
+                      primary
+                      disabled={disabled}
+                      onPress={() => {
+                        setReviewTask(managedTask);
+                        setReviewNote("");
+                        setManagedTask(undefined);
+                      }}
+                    />
+                  )}
+                  {taskInboxStage(managedTask) === "running" && !managedTask.recordedStage ? (
                     <Action
                       title="停止执行"
                       icon="stop-outline"
@@ -1710,15 +1736,15 @@ export function TaskCenter({
             behavior={Platform.OS === "web" ? undefined : "padding"}
           >
             <View accessibilityViewIsModal style={s.sheet}>
-              <Text style={s.sheetTitle}>提出修改</Text>
+              <Text style={s.sheetTitle}>{submittingRecordedReview ? "提交审核" : "提出修改"}</Text>
               <Text style={s.body}>{reviewTask?.title}</Text>
               <Field
-                label="修改要求"
+                label={submittingRecordedReview ? "交付依据" : "修改要求"}
                 value={reviewNote}
                 onChange={setReviewNote}
                 multiline
                 disabled={disabled}
-                placeholder="写明需要调整的内容"
+                placeholder={submittingRecordedReview ? "填写结果说明或依据" : "写明需要调整的内容"}
               />
               {!!error && (
                 <Text accessibilityRole="alert" style={[s.body, { color: colors.danger }]}>
@@ -1728,16 +1754,22 @@ export function TaskCenter({
               <View style={s.footerActions}>
                 <Action title="取消" disabled={busy} onPress={() => setReviewTask(undefined)} />
                 <Action
-                  title="提交并继续执行"
+                  title={submittingRecordedReview ? "提交审核" : "提交并继续执行"}
                   primary
                   disabled={disabled || !reviewNote.trim()}
                   onPress={() =>
                     reviewTask &&
                     void perform(async () => {
-                      await manageTask(reviewTask, "rework", reviewNote.trim());
+                      await manageTask(
+                        reviewTask,
+                        submittingRecordedReview ? "record-review" : "rework",
+                        reviewNote.trim(),
+                      );
                       if (mounted.current) {
                         setReviewTask(undefined);
-                        setNotice("已提交修改，等待电脑继续执行");
+                        setNotice(
+                          submittingRecordedReview ? "已提交审核" : "已提交修改，等待电脑继续执行",
+                        );
                       }
                     })
                   }

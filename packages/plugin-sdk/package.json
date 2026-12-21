@@ -5,6 +5,9 @@
   "private": true,
   "main": "./index.ts",
   "types": "./index.ts",
+  "dependencies": {
+    "@lumo/protocol": "workspace:*"
+  },
   "scripts": {
     "check": "tsc --noEmit -p tsconfig.json"
   }

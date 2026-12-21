@@ -856,8 +856,8 @@ async fn launch_context(
     }
     // A retiring idle Codex still owns its thread writer until the OS reaps it.
     crate::provider_connections::wait_retired(req.resume_id.as_deref(), &req.session_id).await?;
-    let bridge = if let Some(app) = app {
-        Some(crate::browser_tools::attach(app, req.run_id.clone(), &mut req.mcp_servers).await?)
+    let bridge = if let Some(app) = &app {
+        Some(crate::browser_tools::attach(app.clone(), req.run_id.clone(), &mut req.mcp_servers).await?)
     } else {
         None
     };
@@ -865,7 +865,18 @@ async fn launch_context(
         crate::tool_catalog::inject(&mut req.mcp_servers)?;
     }
     let gateway = if let Some(profile) = &req.profile {
-        Some(crate::model_gateway::Gateway::start(profile, key.as_deref().unwrap_or("")).await?)
+        let diagnostics = app.as_ref().and_then(|app| {
+            app.try_state::<crate::diagnostics::Diagnostics>()
+                .map(|diagnostics| diagnostics.inner().clone())
+        });
+        Some(
+            crate::model_gateway::Gateway::start_with_diagnostics(
+                profile,
+                key.as_deref().unwrap_or(""),
+                diagnostics,
+            )
+            .await?,
+        )
     } else {
         None
     };

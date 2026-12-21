@@ -6,7 +6,9 @@ export function TaskInboxGuide() {
   return (
     <View style={s.guide}>
       <Text style={s.title}>任务如何进入收件箱</Text>
-      <Text style={s.body}>各类入口只提交待确认任务。你核对内容、补充执行设置后，再开始实施。</Text>
+      <Text style={s.body}>
+        你可以在收件箱核对待开始的提案，也可以通过外部接口登记正在执行的工作和交付结果。
+      </Text>
       <View style={s.section}>
         <Text style={s.heading}>定时检查</Text>
         <Text style={s.body}>
@@ -19,30 +21,35 @@ export function TaskInboxGuide() {
       <View style={s.section}>
         <Text style={s.heading}>外部 MCP / HTTP</Text>
         <Text style={s.body}>
-          在电脑“设备与协作 →
-          外部接口”开启服务，登记客户端，授权允许的项目和“提交待确认任务”（lumo:propose）。客户端通过
-          OAuth / PKCE 获得访问令牌。
+          在电脑“设备与协作 → 外部接口”开启服务，登记客户端并授权项目和任务权限。客户端通过 OAuth 和
+          PKCE 获得访问令牌。
         </Text>
         <Text style={s.body}>
-          使用 MCP 工具 lumo_propose_task，或向同一服务 POST /v1/task-inbox/items，携带 Bearer
-          令牌和以下 JSON：
+          自建服务或脚本可使用同一 Bearer 令牌调用 MCP 工具 lumo_propose_task 或 POST
+          /v1/task-inbox/items。下面的示例将交付登记为待审核。
         </Text>
         <Text selectable style={s.code}>
           {JSON.stringify(
             {
               requestId: "healthcheck-event-123",
               projectId: "已授权的项目 ID",
-              title: "排查接口超时",
-              instruction: "复现问题，分析原因并修复。",
-              evidence: "检查事件或日志摘录",
+              title: "验收接口超时排查结论",
+              instruction: "核对超时原因与影响范围。",
+              stage: "review",
+              evidence: "已完成排查，结果见检查报告 #123。",
             },
             null,
             2,
           )}
         </Text>
         <Text style={s.body}>
-          同一来源的 requestId
-          保持稳定。相同内容重投返回原任务，不同内容会提示冲突。此授权只提交提案，后续实施仍需确认。
+          “提交待确认任务”（lumo:propose）支持省略
+          stage，或指定待澄清（clarify）和待执行（ready）。指定 ready 时填写已配置的
+          agentId，由用户确认启动。
+        </Text>
+        <Text style={s.body}>
+          “登记外部任务进度与交付”（lumo:task-record）支持执行中（running）、待审核（review）和已完成（done），需要填写
+          evidence。用回执的 stage 查看阶段。重试时保持 requestId 和其他参数一致。
         </Text>
       </View>
       <View style={s.section}>

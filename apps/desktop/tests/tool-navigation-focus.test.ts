@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { openWorkspaceBrowser } from "../src/lib/browser-navigation";
+import { openWorkspaceBrowser, useTaskBrowser } from "../src/lib/browser-navigation";
+import { restoreToolTab } from "../src/lib/tool-resources";
 import { openArtifact, useFileRequest } from "../src/lib/file-preview";
 import { useToolDock } from "../src/lib/tool-dock";
 import {
@@ -17,7 +18,8 @@ vi.mock("../src/lib/store", () => ({ useHub: { getState: () => hub } }));
 beforeEach(() => {
   hub.page = "settings";
   hub.update.mockReset();
-  useToolDock.setState({ context: "current", tabs: [], activeId: "" });
+  useToolDock.setState({ context: "current", selected: {}, tabs: [], activeId: "" });
+  useTaskBrowser.setState({ sessionId: undefined });
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -57,6 +59,53 @@ it("keeps tool requests in the background while the workbench role editor is ope
   openArtifact("report.docx", false, "current", "agent");
   expect(useToolDock.getState().activeId).toBe(selected.id);
   expect(useFileRequest.getState().foreground).toBe(false);
+  expect(hub.update).not.toHaveBeenCalled();
+});
+
+it("opens a task description link beside task management without changing conversations", () => {
+  hub.page = "inbox";
+  const editor = useToolDock.getState().open("files");
+  openWorkspaceBrowser("https://example.test/task", undefined, "task-session");
+  const dock = useToolDock.getState();
+  const browser = dock.tabs.find((tab) => tab.id === dock.activeId);
+  expect(browser).toMatchObject({
+    kind: "browser",
+    sessionId: "task-session",
+    url: "https://example.test/task",
+  });
+  expect(useTaskBrowser.getState().sessionId).toBe("task-session");
+  expect(hub.activeSession).toBe("current");
+  expect(hub.update).toHaveBeenLastCalledWith({
+    page: "inbox",
+    tool: "browser",
+    pluginId: "",
+    pluginSurface: "",
+  });
+  openWorkspaceBrowser("https://example.test/task", undefined, "task-session");
+  expect(useToolDock.getState().tabs).toHaveLength(2);
+  expect(useToolDock.getState().activeId).toBe(browser?.id);
+  useToolDock.getState().activateContext("current");
+  expect(useToolDock.getState().activeId).toBe(editor.id);
+});
+
+it("opens links for tasks with no execution session in place", () => {
+  hub.page = "inbox";
+  openWorkspaceBrowser("https://example.test/proposal");
+  expect(useTaskBrowser.getState().sessionId).toBe("current");
+  expect(useToolDock.getState().tabs[0]).toMatchObject({ sessionId: "current" });
+  expect(hub.update).toHaveBeenLastCalledWith(expect.objectContaining({ page: "inbox" }));
+});
+
+it("restores a collapsed task browser in place and keeps agent requests in the background", () => {
+  hub.page = "inbox";
+  openWorkspaceBrowser("https://example.test/task", undefined, "task-session");
+  const browser = useToolDock.getState().tabs[0];
+  restoreToolTab(browser);
+  expect(hub.update).toHaveBeenLastCalledWith(expect.objectContaining({ page: "inbox" }));
+  hub.update.mockClear();
+  openWorkspaceBrowser("https://example.test/live", "agent-tab", "current", "agent");
+  expect(useTaskBrowser.getState().sessionId).toBe("task-session");
+  expect(useToolDock.getState().activeId).toBe(browser.id);
   expect(hub.update).not.toHaveBeenCalled();
 });
 

@@ -707,11 +707,9 @@ export const Conversation = memo(function Conversation({
             )
           ) : (
             <div className="welcome">
-              {session?.kind !== "lumo" && (
-                <div className="welcome-mascot">
-                  <Companion interactive />
-                </div>
-              )}
+              <div className="welcome-mascot">
+                <Companion interactive />
+              </div>
               <h1>
                 {session?.kind === "lumo"
                   ? "交给 Lumo 来安排"
