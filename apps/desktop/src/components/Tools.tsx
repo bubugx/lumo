@@ -6,6 +6,8 @@ import { ConversationSessionScope } from "../lib/conversation-scope";
 import { useComputerSessionSource } from "../lib/computer-session-source";
 import { ToolIconButton } from "./Tooltip";
 import { SideChat } from "./SideChat";
+import { LumoExecutionDetails } from "./Message";
+import { LumoDiscussionPanel } from "./MessageHistory";
 import { SubagentsPanel } from "./Subagents";
 import { pluginContributions } from "../lib/plugin-surfaces";
 import { lazyView } from "./lazy-view";
@@ -27,10 +29,12 @@ import {
   PanelRightClose,
   Bot,
   ListTodo,
+  MessagesSquare,
+  SquareTerminal,
 } from "lucide-react";
 import { errorText } from "../lib/bridge";
 import { useHub, currentDirectory } from "../lib/store";
-import { useToolDock, type ToolKind, type ToolTab } from "../lib/tool-dock";
+import { toolPanelView, useToolDock, type ToolKind, type ToolTab } from "../lib/tool-dock";
 import { PluginIcon } from "./PluginIcon";
 const PluginHost = lazyView(() => import("./PluginHost").then((m) => ({ default: m.PluginHost })));
 const FileWorkbench = lazyView(() =>
@@ -95,9 +99,7 @@ export function ToolPanel({
     }
     if (hub.tool)
       hub.update({
-        tool: ["plugin", "sources", "side-chat", "subagents", "task"].includes(active.kind)
-          ? "files"
-          : (active.kind as "browser" | "files" | "terminal" | "activity"),
+        tool: toolPanelView(active.kind),
         pluginId: active.pluginId || "",
         pluginSurface: active.kind === "plugin" ? "tool" : "",
       });
@@ -162,9 +164,7 @@ export function ToolPanel({
   }, [sessionId, workspace]);
   const sync = (tab: ToolTab) =>
     useHub.getState().update({
-      tool: ["plugin", "sources", "side-chat", "subagents", "task"].includes(tab.kind)
-        ? "files"
-        : (tab.kind as "browser" | "files" | "terminal" | "activity"),
+      tool: toolPanelView(tab.kind),
       pluginId: tab.pluginId || "",
       pluginSurface: tab.kind === "plugin" ? "tool" : "",
     });
@@ -221,12 +221,7 @@ export function ToolPanel({
         );
       return;
     }
-    if (
-      selected?.kind === kind ||
-      (["sources", "side-chat", "subagents", "task"].includes(selected?.kind || "") &&
-        kind === "files")
-    )
-      return;
+    if (selected && selected.kind !== "plugin" && toolPanelView(selected.kind) === kind) return;
     const prior = dock.tabs
       .filter((t) => t.sessionId === sessionId)
       .find((t) => t.kind === kind && (kind === "browser" || t.cwd === cwd));
@@ -400,9 +395,13 @@ export function ToolPanel({
                     ? Folder
                     : tab.kind === "task"
                       ? ListTodo
-                      : tab.kind === "subagents"
-                        ? Bot
-                        : Terminal;
+                      : tab.kind === "lumo-execution"
+                        ? SquareTerminal
+                        : tab.kind === "lumo-discussion"
+                          ? MessagesSquare
+                          : tab.kind === "subagents"
+                            ? Bot
+                            : Terminal;
               return (
                 <div key={tab.id} className={"dock-tab " + (tab.id === activeId ? "active" : "")}>
                   <UiButton
@@ -526,6 +525,18 @@ export function ToolPanel({
                     <SubagentsPanel sessionId={tab.sessionId} visible={visible} />
                   ) : tab.kind === "activity" ? (
                     <ToolHistory sessionId={tab.sessionId} />
+                  ) : tab.kind === "lumo-execution" ? (
+                    visible && (
+                      <LumoExecutionDetails sessionId={tab.sessionId} messageId={tab.messageId} />
+                    )
+                  ) : tab.kind === "lumo-discussion" ? (
+                    visible && (
+                      <LumoDiscussionPanel
+                        sessionId={tab.sessionId}
+                        messageId={tab.messageId}
+                        beforeReply={maximized ? onToggleMaximize : undefined}
+                      />
+                    )
                   ) : tab.kind === "task" && tab.taskId ? (
                     <TaskInboxPanel
                       taskId={tab.taskId}
@@ -653,6 +664,6 @@ function ComputerToolScope({
       <ConversationSourceScope.Provider value={source}>{children}</ConversationSourceScope.Provider>
     </ConversationSessionScope.Provider>
   ) : (
-    <div className="tool-empty">连接执行电脑后可查看此会话的文件。</div>
+    <div className="tool-empty">连接执行电脑后可查看此会话的内容。</div>
   );
 }

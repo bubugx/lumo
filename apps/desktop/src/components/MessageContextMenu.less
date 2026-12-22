@@ -1,0 +1,28 @@
+.menu-content.message-context-menu {
+  z-index: 310;
+  min-width: min(190px, var(--radix-context-menu-content-available-width));
+  max-width: var(--radix-context-menu-content-available-width);
+  max-height: var(--radix-context-menu-content-available-height);
+  transform-origin: var(--radix-context-menu-content-transform-origin);
+  overscroll-behavior: contain;
+}
+
+.message-context-menu .menu-item {
+  min-height: 32px;
+  gap: 9px;
+  padding-block: 6px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.message-context-menu .menu-item > svg {
+  color: var(--muted);
+}
+
+.message-context-menu .menu-item[data-highlighted] > svg {
+  color: currentColor;
+}
+
+body:has(.message-context-menu[data-state="open"]) .message-selection-actions {
+  visibility: hidden;
+}

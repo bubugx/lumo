@@ -345,19 +345,20 @@ fn app_publication(app: AppHandle, store: HostStore) -> Publish {
             // can use the durable sequence to bridge live delivery and replay.
             let _ = app.emit("host-event", json!({"sequence":sequence,"event":event}));
             let _ = app.emit("agent-event", event);
+            if matches!(event.kind.as_str(), "approval" | "approval_resolved") {
+                crate::task_inbox::scheduling_changed(&app);
+            }
         }),
         Arc::new(move |events| {
             let relocated = !events.is_empty();
             crate::host_execution::publish(&completed, events);
             if relocated {
                 crate::task_inbox::changed(&completed);
+            } else {
+                crate::task_inbox::scheduling_changed(&completed);
             }
             completed
                 .state::<Arc<crate::host_team_runtime::Runtime>>()
-                .changed
-                .notify_waiters();
-            completed
-                .state::<Arc<crate::host_queue_runtime::Runtime>>()
                 .changed
                 .notify_waiters();
         }),

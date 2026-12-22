@@ -28,6 +28,22 @@ type ClipboardFileTarget = Omit<FileReferenceTarget, "sessionId"> & {
   directory?: boolean;
 };
 
+export async function copyReferenceFile(target: ClipboardFileTarget) {
+  const remote = computerReference(target.sessionId);
+  if (remote)
+    await copyRemoteFileToClipboard(remote.deviceId, remote.id, target.path, target.readAsset);
+  else if (target.attachmentId && target.sessionId) {
+    await useHub.getState().save();
+    await call("copy_chat_attachment_to_clipboard", {
+      sessionId: target.sessionId,
+      attachmentId: target.attachmentId,
+    });
+  } else {
+    await call("copy_local_file_to_clipboard", { cwd: target.cwd, path: target.path });
+  }
+  useHub.getState().notify(target.directory ? "文件夹已复制" : "文件已复制");
+}
+
 function CopyFileItem({ target }: { target: ClipboardFileTarget }) {
   const remote = computerReference(target.sessionId);
   if (!desktop || !target.path || (remote && target.directory)) return null;
@@ -35,25 +51,7 @@ function CopyFileItem({ target }: { target: ClipboardFileTarget }) {
     <Context.Item
       className="menu-item"
       onSelect={() => {
-        void (async () => {
-          if (remote)
-            await copyRemoteFileToClipboard(
-              remote.deviceId,
-              remote.id,
-              target.path,
-              target.readAsset,
-            );
-          else if (target.attachmentId && target.sessionId) {
-            await useHub.getState().save();
-            await call("copy_chat_attachment_to_clipboard", {
-              sessionId: target.sessionId,
-              attachmentId: target.attachmentId,
-            });
-          } else {
-            await call("copy_local_file_to_clipboard", { cwd: target.cwd, path: target.path });
-          }
-          useHub.getState().notify(target.directory ? "文件夹已复制" : "文件已复制");
-        })().catch((error) => useHub.getState().notify(errorText(error)));
+        void copyReferenceFile(target).catch((error) => useHub.getState().notify(errorText(error)));
       }}
     >
       <Copy size={14} aria-hidden="true" />

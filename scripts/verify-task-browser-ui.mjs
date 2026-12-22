@@ -91,7 +91,8 @@ else {
     await page.goto(vite.resolvedUrls.local[0]);
     await page.locator('[data-task-id="linked"]').waitFor();
     await open("linked");
-    await page.getByRole("button", { name: "来源记录", exact: true }).click();
+    await page.getByRole("button", { name: "任务记录", exact: true }).click();
+    await detail.getByText("发现依据", { exact: true }).click();
     let state = await link("打开来源链接", "linked-source");
     assert.equal(state.taskSession, "linked-session");
     assert.equal(state.tab.sessionId, "linked-session");
@@ -153,7 +154,8 @@ else {
     await page.getByRole("button", { name: "收起工具面板", exact: true }).click();
     await open("proposal");
     await detail.getByRole("textbox", { name: "任务名称", exact: true }).fill("未保存的任务名称");
-    await page.getByRole("button", { name: "来源记录", exact: true }).click();
+    await page.getByRole("button", { name: "任务记录", exact: true }).click();
+    await detail.getByText("发现依据", { exact: true }).click();
     state = await link("打开来源链接", "proposal-source");
     assert.equal(state.taskSession, "conversation");
     await detail.getByRole("button", { name: "任务", exact: true }).click();

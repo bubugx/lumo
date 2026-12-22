@@ -72,7 +72,7 @@ else {
     await page.screenshot({ path: join(output, name + ".png"), animations: "disabled" });
     screenshots.push(name + ".png");
   };
-  const tab = (name) => rules.getByRole("tab", { name: new RegExp(`^${name}，`) });
+  const tab = (name) => rules.getByRole("tab", { name: new RegExp(`^${name}(，|$)`) });
   const add = rules.locator("[data-add-exclusion]");
   const group = (number) => rules.getByRole("group", { name: `禁用规则 ${number}`, exact: true });
   const edit = (number) =>
@@ -118,6 +118,9 @@ else {
       await rules.getByRole("tablist", { name: "禁用规则类型" }).getByRole("tab").count(),
       3,
     );
+    for (const name of ["每天时段", "每周时段", "指定日期"])
+      await rules.getByRole("tab", { name, exact: true }).waitFor();
+    assert.equal(await rules.locator(".schedule-exclusion-count").count(), 0);
     assert.equal(await rules.getByRole("button", { name: /完成配置|保存|确认/ }).count(), 0);
     const layers = await rules.evaluate((element) => ({
       child: Number(getComputedStyle(element).zIndex),
@@ -128,6 +131,8 @@ else {
     }));
     assert(layers.child > layers.shade && layers.shade > layers.parent, JSON.stringify(layers));
     await add.click();
+    assert.equal(await tab("每天时段").locator(".schedule-exclusion-count").innerText(), "1 条");
+    assert.equal(await rules.locator(".schedule-exclusion-count").count(), 1);
     const first = group(1);
     assert.equal(
       await first.getByRole("button", { name: "禁用规则 1开始时间", exact: true }).innerText(),
@@ -374,6 +379,12 @@ else {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await rules.getByRole("button", { name: "删除禁用规则 20", exact: true }).click();
     assert.equal(await add.isDisabled(), false);
+    await tab("每周时段").click();
+    await rules.getByRole("button", { name: "删除禁用规则 2", exact: true }).click();
+    await rules.getByRole("tab", { name: "每周时段", exact: true }).waitFor();
+    assert.equal(await tab("每周时段").locator(".schedule-exclusion-count").count(), 0);
+    assert.equal(await rules.locator(".schedule-exclusion-count").count(), 2);
+    checks.push("各页签在无规则时只显示类型名称，添加规则显示数量，删除最后一条规则后隐藏数量");
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.evaluate(() => (document.documentElement.dataset.motion = "reduce"));
     await page.keyboard.press("Escape");

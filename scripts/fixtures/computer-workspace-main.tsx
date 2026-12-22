@@ -417,6 +417,13 @@ if (role === "A") {
             qa.releaseHistory = resolve;
           });
         }
+        if (request.method === "send_message" && qa.holdSend) {
+          const error = await new Promise<string | undefined>((resolve) => {
+            qa.releaseSend = resolve;
+          });
+          qa.releaseSend = undefined;
+          if (error) throw Error(error);
+        }
         let result = await remote.dispatchRemote(request as any);
         if (request.method === "snapshot")
           result = { ...result, device: { id: `qa-computer-${role}`, name: `工作电脑 ${role}` } };

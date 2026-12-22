@@ -1,5 +1,6 @@
 import type { ProjectDefinition } from "@lumo/protocol/projects";
 import type * as NativeWire from "@lumo/protocol/native-wire";
+import type { ToolBlock as ProtocolToolBlock } from "@lumo/protocol/activity";
 export type Page =
   | "workbench"
   | "team"
@@ -189,6 +190,7 @@ export interface ToolBlock {
   text: string;
   title?: string;
   status?: string;
+  phase?: ProtocolToolBlock["phase"];
 }
 export interface Approval {
   id: string;
@@ -213,6 +215,8 @@ export interface SendOptions {
 export interface ScheduledTask {
   exclusions?: import("@lumo/protocol/schedule-exclusions").ScheduleExclusion[];
   outputTarget?: "result" | "task-inbox";
+  createdAt?: number;
+  createdBySessionId?: string;
   updatedAt?: number;
   notificationChannelIds?: string[];
   nativeModel?: string;
@@ -259,6 +263,9 @@ export interface ScheduledTask {
 }
 export interface Message {
   lumoContext?: boolean;
+  lumoReplyTo?: string;
+  lumoRelatedMessageId?: string;
+  lumoProgress?: boolean;
   lumoWorkIds?: string[];
   roleExecution?: {
     configurationVersion: number;

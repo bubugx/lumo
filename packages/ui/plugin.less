@@ -62,7 +62,7 @@ button:focus-visible {
   background: var(--soft, #f5f5f7) !important;
   color: var(--text, #272727) !important;
 }
-.lumo-button.secondary:hover {
+.lumo-button.secondary:enabled:where(:not([aria-busy="true"])):hover {
   background: var(--hover, var(--soft, #ececf0)) !important;
   color: var(--text, #272727) !important;
 }

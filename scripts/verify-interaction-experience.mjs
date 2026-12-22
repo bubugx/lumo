@@ -26,6 +26,7 @@ import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
 initializeTheme();window.__qa={theme:useTheme,pluginDocument,pluginTheme,pluginStyles,message,refreshes:0,resizeUpdates:0};
 function ConstructionProbe(){const[targets,setTargets]=useState([]),scene=useRef(null);return <section style={{marginTop:24}}><Button onClick={()=>setTargets([{id:'qa-node',matrix:[1,0,0,1,20,10],width:120,height:60,reveal:true}])}>模拟设计更新</Button><div style={{position:'relative',width:400,maxWidth:'100%',height:100}}><style>{'.agent-construction{position:absolute;inset:0;pointer-events:none}.agent-outline,.agent-flight{opacity:0}'}</style><svg ref={scene}><rect data-node-id='qa-node' x='20' y='10' width='120' height='60' fill='var(--soft)'/></svg><AgentConstruction targets={targets} scene={scene} pan={{x:0,y:0}} zoom={1}/></div></section>}
 function App(){const[modal,setModal]=useState(''),[width,setWidth]=useState(260),[value,setValue]=useState('first');
+const[pending,setPending]=useState(false);window.__qa.setPending=setPending;
 const motion=useMotion();window.__qa.motion=motion;
 return <main style={{maxWidth:800,margin:'32px auto',padding:24}}><Appearance/>
 <section style={{display:'flex',gap:12,marginTop:32}}>
@@ -38,8 +39,14 @@ return <main style={{maxWidth:800,margin:'32px auto',padding:24}}><Appearance/>
 </section><section style={{display:'flex',gap:12,marginTop:24}}>
 <Popover label='操作菜单' side='bottom' trigger={<Button>打开菜单</Button>}><Button>菜单操作</Button></Popover>
 <Select label='验收选择器' value={value} options={[{value:'first',label:'第一个选项'},{value:'second',label:'第二个选项'}]} onValueChange={setValue}/>
+</section><section style={{display:'flex',gap:12,marginTop:16}}>
+<Button className='primary danger' loading={pending}>删除记录</Button>
+<Button className='primary' loading={pending}>保存设置</Button>
+<Button className='secondary' loading={pending}>读取记录</Button>
+<Button className='primary danger' disabled>不可删除</Button>
 </section><div style={{display:'flex',height:100,position:'relative',marginTop:24}}><aside style={{width,background:'var(--soft)'}}>工作区面板</aside>
-<ResizeHandle label='调整面板宽度' value={width} min={180} max={420} onChange={next=>{window.__qa.resizeUpdates++;setWidth(next)}}/><output>{width}</output></div>
+<ResizeHandle label='调整面板宽度' value={width} min={180} max={420} onChange={next=>{window.__qa.resizeUpdates++;setWidth(next)}}/>
+<iframe title='文件查看器滚动验收' sandbox='allow-scripts' style={{flex:1,minWidth:0,border:0}} srcDoc={'<main style="height:2000px">HTML 文件预览</main><script>window.previewInstance = Math.random()</script>'}/><output>{width}</output></div>
 {modal==='client'&&<Modal title='客户端任务' onClose={()=>setModal('')}><Input aria-label='客户端名称'/><div className='modal-actions'><Button onClick={()=>setModal('')}>完成</Button></div></Modal>}
 {modal==='plugin'&&<PluginModal title='插件任务' onClose={()=>setModal('')}><style>{pluginStyles}</style><Input aria-label='插件名称'/><footer><Button onClick={()=>setModal('')}>完成</Button></footer></PluginModal>}
 <div id='plugin-area'/><ConstructionProbe/></main>};createRoot(document.getElementById('root')).render(<App/>);`;
@@ -134,6 +141,46 @@ try {
     assert(await pending.evaluate((element) => element === document.activeElement));
     result.checks.push(
       "Pending refresh preserves size and focus, rejects duplicate submissions, and restores immediately on completion",
+    );
+
+    const buttonPalette = (button) =>
+      button.evaluate((element) => {
+        const { backgroundColor, color, opacity } = getComputedStyle(element);
+        return { backgroundColor, color, opacity };
+      });
+    const actions = ["删除记录", "保存设置", "读取记录"].map((name) =>
+      page.getByRole("button", { name, exact: true }),
+    );
+    for (const theme of [
+      { mode: "light" },
+      { mode: "dark" },
+      { mode: "custom", base: "light", accent: "#7769b2" },
+    ]) {
+      await page.evaluate((value) => window.__qa.theme.getState().set(value), theme);
+      const ready = await Promise.all(actions.map(buttonPalette));
+      assert.deepEqual(ready[0], {
+        backgroundColor: "rgb(180, 35, 24)",
+        color: "rgb(255, 255, 255)",
+        opacity: "1",
+      });
+      await page.evaluate(() => window.__qa.setPending(true));
+      for (const [index, button] of actions.entries()) {
+        await button.locator(".lumo-button-spinner").waitFor();
+        assert.equal(await button.getAttribute("aria-busy"), "true");
+        assert.equal(await button.isDisabled(), true);
+        await button.hover();
+        assert.deepEqual(await buttonPalette(button), ready[index]);
+      }
+      await page.mouse.move(1, 1);
+      await page.evaluate(() => window.__qa.setPending(false));
+      await actions[0].locator(".lumo-button-spinner").waitFor({ state: "detached" });
+      const disabled = page.getByRole("button", { name: "不可删除", exact: true });
+      assert.equal((await buttonPalette(disabled)).opacity, "0.65");
+      assert.notEqual((await buttonPalette(disabled)).backgroundColor, ready[0].backgroundColor);
+    }
+    await page.evaluate(() => window.__qa.theme.getState().set({ mode: "light" }));
+    result.checks.push(
+      "Pending actions preserve their button palette in light, dark and custom themes",
     );
 
     const trigger = page.getByRole("button", { name: "打开菜单", exact: true });
@@ -275,6 +322,58 @@ try {
     result.resizeBatching = batching;
     result.checks.push(
       "80 pointer moves coalesce into one final resize; final position and Home/End keyboard alternatives are preserved",
+    );
+
+    const preview = page.locator('iframe[title="文件查看器滚动验收"]');
+    const previewFrame = await (await preview.elementHandle()).contentFrame();
+    await previewFrame.waitForFunction(() => window.previewInstance !== undefined);
+    const previewInstance = await previewFrame.evaluate(() => window.previewInstance);
+    const scrollTop = () => previewFrame.evaluate(() => window.scrollY);
+    for (const missedRelease of [false, true]) {
+      if (missedRelease) {
+        await page.evaluate(() => {
+          const release = new AbortController();
+          window.__qa.release = release;
+          for (const event of ["pointerup", "lostpointercapture"])
+            window.addEventListener(event, (event) => event.stopImmediatePropagation(), {
+              capture: true,
+              signal: release.signal,
+            });
+        });
+      }
+      const before = await scrollTop();
+      const divider = await separator.boundingBox();
+      const x = divider.x + divider.width / 2;
+      const y = divider.y + divider.height / 2;
+      const width = Number(await separator.getAttribute("aria-valuenow"));
+      const delta = width > 350 ? -50 : 50;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      // Finish over the preview, including when the divider has moved.
+      await page.mouse.move(x + (delta < 0 ? -50 : 50), y);
+      await page.waitForFunction(
+        (width) =>
+          document.querySelector('[role="separator"]').getAttribute("aria-valuenow") === width,
+        String(width + delta),
+      );
+      const frameBox = await preview.boundingBox();
+      await page.mouse.move(frameBox.x + frameBox.width / 2, y);
+      await page.mouse.up();
+      await page.evaluate(() => window.__qa.release?.abort());
+      if (missedRelease) await page.mouse.wheel(0, 160);
+      await page.locator(".resize-shield").waitFor({ state: "detached", timeout: 2500 });
+      assert.equal(await page.locator("body.resizing").count(), 0);
+      assert.equal(await scrollTop(), before, "resizing should preserve the reading position");
+      await preview.hover();
+      await page.mouse.wheel(0, 160);
+      await previewFrame.waitForFunction((top) => window.scrollY > top, before);
+      assert.equal(await previewFrame.evaluate(() => window.previewInstance), previewInstance);
+    }
+    const lowerPosition = await scrollTop();
+    await page.mouse.wheel(0, -160);
+    await previewFrame.waitForFunction((top) => window.scrollY < top, lowerPosition);
+    result.checks.push(
+      "HTML preview scrolls after resizing and recovers from missing release events without reloading",
     );
 
     assert.equal(await page.getByRole("combobox", { name: "动态效果", exact: true }).count(), 0);

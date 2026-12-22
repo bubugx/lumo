@@ -153,6 +153,7 @@ fn result(store: &HostStore, run: &str) -> Result<Option<TurnResult>, String> {
 enum Step {
     Idle,
     Wait,
+    WaitUntil(u64),
     Paused(Vec<StoredEvent>),
     Removed(Vec<StoredEvent>),
     Launch(Job, Vec<StoredEvent>),
@@ -189,13 +190,13 @@ fn claim_candidate(db: &rusqlite::Connection, session: &str) -> Result<Result<St
         )
         .map_err(database)?;
     if lease > now() as i64 {
-        return Ok(Err(Step::Wait));
+        return Ok(Err(Step::WaitUntil(lease as u64)));
     }
     Ok(Ok(id))
 }
 fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
     let mut db = store.connection()?;
-    // Polling an active or idle queue only needs WAL reads. Recheck readiness
+    // Checking an active or idle queue only needs WAL reads. Recheck readiness
     // inside the write transaction to serialize actual claims.
     {
         let read = db.transaction().map_err(database)?;
@@ -283,14 +284,15 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
             return Err("前序运行不属于当前会话任务，未继续执行".into());
         }
         if predecessor.is_none() {
-            if now().saturating_sub(next.entry.created_at) >= 30_000 {
+            let due = next.entry.created_at.saturating_add(30_000);
+            if now() >= due {
                 let reason = "前序任务未登记，队列已暂停；请检查会话后点击继续";
                 pause(&tx, session, reason)?;
                 let records = receipt(&tx, session, "queue.paused", json!({"reason":reason}))?;
                 tx.commit().map_err(database)?;
                 return Ok(Step::Paused(records));
             }
-            return Ok(Step::Wait);
+            return Ok(Step::WaitUntil(due));
         }
         let Some(outcome) = HostStore::execution_result_in(&tx, run)? else {
             return Ok(Step::Wait);
@@ -532,6 +534,9 @@ fn finish(store: &HostStore, id: &str, outcome: TurnResult) -> Result<Vec<Stored
         "queue.finished",
         json!({"entry":value.entry,"runId":value.run,"status":value.entry.status}),
     )?;
+    if let Some(run) = &value.run {
+        crate::task_inbox::concierge::runtime::record_child_result_on(&tx, run)?;
+    }
     let urgent:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j ON j.message_id=q.message_id WHERE q.session_id=?1 AND q.status='queued' AND j.priority>0)",[&value.entry.session_id],|r|r.get(0)).map_err(database)?;
     if outcome.status != "succeeded" && !urgent {
         let reason = "任务未完成，后续队列已暂停；可以检查结果后继续";
@@ -731,7 +736,7 @@ pub fn start(app: AppHandle, session: String) {
                 _ => vec![],
             };
             for run in runs {
-                let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
+                let _ = crate::stop_agent(app.clone(), run).await;
             }
             let db = app.state::<crate::Hub>().host.clone();
             let key = session.clone();
@@ -780,7 +785,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         }).await.map_err(database)??;
         // Repeat targeted stops while a claimed run is still registering its child.
         for run in interrupts {
-            let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
+            let _ = crate::stop_agent(app.clone(), run).await;
         }
         {
             let db = store.clone();
@@ -791,7 +796,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
             .await
             .map_err(database)??;
             for run in cancelled {
-                let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
+                let _ = crate::stop_agent(app.clone(), run).await;
             }
         }
         let db = store.clone();
@@ -799,6 +804,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         let active = tauri::async_runtime::spawn_blocking(move || retry_storage(|| running(&db, Some(&key))).map_err(|e| format!("running|{e}")))
             .await
             .map_err(database)??;
+        let mut tracking = Vec::new();
         for value in active {
             let db = store.clone();
             let run = value.run.clone().ok_or("队列运行意图缺少标识")?;
@@ -823,21 +829,8 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                         .await
                         .map_err(database)??;
                 host_execution::publish(app, records);
-            } else if value.baseline.is_some()
-                && file_samples
-                    .get(&value.entry.message_id)
-                    .is_none_or(|v| v.0.elapsed() >= Duration::from_millis(1200))
-            {
-                let digest = capture_files(
-                    app,
-                    &store,
-                    &value,
-                    file_samples
-                        .get(&value.entry.message_id)
-                        .and_then(|v| v.1.as_deref()),
-                )
-                .await;
-                file_samples.insert(value.entry.message_id.clone(), (Instant::now(), digest));
+            } else if value.baseline.is_some() {
+                tracking.push(value);
             }
         }
         let db = store.clone();
@@ -867,7 +860,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
             }
             Err(error) => return Err(format!("claim|{error}")),
         };
-        match next {
+        let due = match next {
             Step::Idle => return Ok(true),
             Step::Paused(records) => {
                 host_execution::publish(app, records);
@@ -877,7 +870,8 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                 host_execution::publish(app, records);
                 continue;
             }
-            Step::Wait => {}
+            Step::Wait => None,
+            Step::WaitUntil(due) => Some(due),
             Step::Launch(mut value, records) => {
                 host_execution::publish(app, records);
                 value.baseline = crate::git_change_baseline(value.spec.request.cwd.clone())
@@ -914,14 +908,52 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                 .await
                 .map_err(database)??;
                 if stopped {
-                    let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
+                    let _ = crate::stop_agent(app.clone(), run).await;
                 }
                 continue;
             }
+        };
+        let expiry = async {
+            if let Some(due) = due {
+                tokio::time::sleep(Duration::from_millis(due.saturating_sub(now()))).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::pin!(expiry);
+        // Sample live file progress without waking the dispatcher or cancelling
+        // an in-flight publication when a scheduling event arrives.
+        let sample_interval = Duration::from_millis(1200);
+        loop {
+            let sample_due = tracking.iter().map(|run| {
+                file_samples.get(&run.entry.message_id)
+                    .map_or_else(Instant::now, |(at, _)| *at + sample_interval)
+            }).min();
+            tokio::select! {
+                biased;
+                _ = &mut changed => break,
+                _ = &mut expiry => break,
+                _ = async {
+                    if let Some(due) = sample_due {
+                        tokio::time::sleep_until(due.into()).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {},
+            }
+            for run in &tracking {
+                let id = &run.entry.message_id;
+                let sample = file_samples.get(id);
+                if sample.is_some_and(|(at, _)| at.elapsed() < sample_interval) {
+                    continue;
+                }
+                let digest = capture_files(app, &store, run, sample.and_then(|v| v.1.as_deref())).await;
+                file_samples.insert(id.clone(), (Instant::now(), digest));
+            }
         }
-        tokio::select! {_=changed=>{},_=tokio::time::sleep(Duration::from_millis(300))=>{}}
     }
 }
+
 async fn capture_files(
     app: &AppHandle,
     store: &HostStore,
@@ -1158,7 +1190,7 @@ pub async fn host_queue_control(
             .map(|p| p.request.run_id.clone())
             .collect::<Vec<_>>();
         for run in runs {
-            let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
+            let _ = crate::stop_agent(app.clone(), run).await;
         }
     }
     start(app, session_id);
@@ -1680,7 +1712,7 @@ mod tests {
         let mut first = spec("one");
         first.predecessor = Some("before".into());
         add(&f.store, "one", first);
-        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::WaitUntil(due) if due > now()));
         f.store
             .claim("before", "s", "agent.run", &json!({}))
             .unwrap();
@@ -1732,7 +1764,7 @@ mod tests {
         add(&f.store, "two", spec("two"));
         lease(&f.store, "s", "one", "editor", true).unwrap();
         assert!(lease(&f.store, "s", "one", "other", true).is_err());
-        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::WaitUntil(due) if due > now()));
         f.store
             .connection()
             .unwrap()
@@ -2022,7 +2054,7 @@ mod tests {
         let mut next = spec("one");
         next.predecessor = Some("missing".into());
         add(&f.store, "one", next);
-        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Wait));
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::WaitUntil(due) if due > now()));
         f.store
             .connection()
             .unwrap()

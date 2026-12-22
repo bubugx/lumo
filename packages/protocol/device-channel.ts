@@ -87,6 +87,10 @@ const replayableReads = new Set([
   "get_message",
   "task_inbox_list",
   "task_inbox_get",
+  "task_inbox_timeline",
+  "task_inbox_note_attachment",
+  "task_inbox_note_catalog",
+  "task_inbox_note_mentions",
   "schedule_list",
   "schedule_get",
 ]);

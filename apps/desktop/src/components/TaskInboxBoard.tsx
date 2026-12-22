@@ -57,6 +57,7 @@ export type TaskBoardMove = { id: string; stage: InboxBoardStage; beforeId?: str
 type BoardProps = {
   items: TaskInboxItem[];
   moving?: TaskBoardMove;
+  automationEnabled: boolean;
   columns?: TaskWorkflowColumn[];
   workflowOwner?: string;
   onQueue?: (item: TaskInboxItem, columnId?: string) => void;
@@ -97,15 +98,27 @@ function StageIcon({ stage }: { stage: InboxBoardStage }) {
 
 function TaskCardContent({
   item,
-  agentName,
-  projectName,
-  queueName,
+  board: { agentName, projectName, automationEnabled, columns, workflowOwner },
   moving,
-}: Pick<BoardProps, "agentName" | "projectName"> & {
+}: {
   item: TaskInboxItem;
-  queueName?: string;
+  board: Pick<
+    BoardProps,
+    "agentName" | "projectName" | "automationEnabled" | "columns" | "workflowOwner"
+  >;
   moving?: boolean;
 }) {
+  const stage = inboxStage(item);
+  const ownsWorkflow = computerReference(item.id)?.deviceId === workflowOwner;
+  const queueId = item.automation?.columnId;
+  const queue = ownsWorkflow ? columns?.find((column) => column.id === queueId) : undefined;
+  const showAutomation =
+    automationEnabled &&
+    ownsWorkflow &&
+    item.automation?.enabled === true &&
+    (!queueId || queue?.automatic === true) &&
+    !item.management?.archivedAt &&
+    ["ready", "running", "review"].includes(stage);
   return (
     <>
       <span className="inbox-task-title">{item.title || "未命名任务"}</span>
@@ -114,7 +127,7 @@ function TaskCardContent({
         {taskInboxWorkspaceIds(item).map(projectName).join("、") || projectName("")}
       </span>
       <span
-        className={`inbox-task-meta${item.executionWaiting || inboxStage(item) === "clarify" ? " attention" : ""}`}
+        className={`inbox-task-meta${item.executionWaiting || stage === "clarify" ? " attention" : ""}`}
       >
         <span>{item.management?.role?.name || agentName(item.agentId)}</span>
         <span>·</span>
@@ -123,19 +136,16 @@ function TaskCardContent({
         >
           {moving ? "正在移动" : inboxStageName(item)}
         </span>
+        {showAutomation && (
+          <span className="inbox-status-badge inbox-task-automation-badge">全局调度</span>
+        )}
       </span>
-      {queueName && (
+      {queue?.name && (
         <span className="inbox-task-queue">
           <ListTodo size={11} aria-hidden="true" />
-          {queueName}
+          {queue.name}
         </span>
       )}
-      {["ready", "running", "review"].includes(inboxStage(item)) &&
-        !item.management?.archivedAt && (
-          <span className="inbox-task-automation-label">
-            全局调度 · 第 {item.management?.attempt || 0} 轮
-          </span>
-        )}
     </>
   );
 }
@@ -351,10 +361,6 @@ export function TaskInboxBoard(props: BoardProps) {
       cancel();
     };
   }, []);
-  const queueFor = (item: TaskInboxItem) =>
-    computerReference(item.id)?.deviceId !== props.workflowOwner
-      ? undefined
-      : props.columns?.find((column) => column.id === item.automation?.columnId);
   const itemsForStage = (stage: InboxBoardStage) => {
     // Keep the drop position across snapshot refreshes while the host applies the move.
     const moving = props.moving;
@@ -547,9 +553,7 @@ export function TaskInboxBoard(props: BoardProps) {
                               >
                                 <TaskCardContent
                                   item={item}
-                                  agentName={props.agentName}
-                                  projectName={props.projectName}
-                                  queueName={queueFor(item)?.name}
+                                  board={props}
                                   moving={props.moving?.id === item.id}
                                 />
                               </Button>
@@ -701,12 +705,7 @@ export function TaskInboxBoard(props: BoardProps) {
                 }}
               >
                 <div className="inbox-task-open">
-                  <TaskCardContent
-                    item={dragged}
-                    agentName={props.agentName}
-                    projectName={props.projectName}
-                    queueName={queueFor(dragged)?.name}
-                  />
+                  <TaskCardContent item={dragged} board={props} />
                 </div>
                 <span className="inbox-task-menu">
                   <MoreHorizontal size={14} />
@@ -799,9 +798,7 @@ export function TaskInboxBoard(props: BoardProps) {
                           >
                             <TaskCardContent
                               item={item}
-                              agentName={props.agentName}
-                              projectName={props.projectName}
-                              queueName={queueFor(item)?.name}
+                              board={props}
                               moving={props.moving?.id === item.id}
                             />
                           </Button>

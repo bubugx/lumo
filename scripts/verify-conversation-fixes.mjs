@@ -18,6 +18,8 @@ import { verifyHistoryViewport } from "./lib/verify-history-viewport.mjs";
 import { verifyConversationLayout } from "./lib/verify-conversation-layout.mjs";
 import { verifyConversationTabLayout } from "./lib/verify-conversation-tab-layout.mjs";
 import { verifyConversationTask } from "./lib/verify-conversation-task.mjs";
+import { verifyMessageContextMenu } from "./lib/verify-message-context-menu.mjs";
+import { verifyFilePreviewResize } from "./lib/verify-file-preview-resize.mjs";
 import { verifySessionAssignment } from "./lib/verify-session-assignment.mjs";
 import { profileConversationRender } from "./lib/profile-conversation-render.mjs";
 import { build } from "vite";
@@ -147,6 +149,7 @@ export async function call(command,args={}){
    if(!item)throw Error('任务不存在或已移除');return item;
  }
  if(command==='task_inbox_resources')return {resources:[]};
+ if(command==='task_inbox_timeline')return {entries:[],before:null};
  if(command==='session_deliveries')return {
    resources:args.sessionId==='resource-manual'?[{key:'requirements/qa',pluginId:'requirements',pluginName:'需求',kind:'requirement',id:'qa',title:'补充资料需求',association:'session'}]:[],
    errors:[],
@@ -217,17 +220,22 @@ export async function call(command,args={}){
  if(command==='detect_agents')return args.agents.map(a=>({id:a.id,installed:['codex','cursor','claude'].includes(a.id)}));
  if(command==='library_directory')return '/qa/library';
  if(command==='terminal_open')return {bytes:[],start:0,end:0};
+ if(command==='message_file_directory')return args.target.cwd+'/src';
  if(['terminal_list','task_checkpoint_restores','task_checkpoint_seed_pending'].includes(command))return [];
  if(command==='scan_resources'||command==='agent_commands'||command==='detect_project_apps')return [];
  if(command==='load_model_key')return 'qa-saved-model-key';
  if(command==='discover_agent_models') {await new Promise(r=>setTimeout(r,200));return args.agent.id==='codex'?[{id:'model-a',name:'模型 A',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}],defaultReasoningEffort:'high'}]:[{id:'auto',name:'自动',isDefault:true},{id:'model-b',name:'模型 B'}];}
  if(command==='workspace_target')return {path:'/qa/files',filePath:args.path,name:args.path.split('/').pop()};
  if(command==='project_git_info')return {repository:true,branch:'main'};
+ if(command==='open_chat_image_preview'&&args.attachmentId==='menu-image')
+   return {id:'menu-image-preview',url:'data:image/png;base64,'+${JSON.stringify(previewPng)}};
  if(command==='read_chat_attachment'){const text=window.__qaSourceTexts?.[args.attachmentId] || '# 上传资料\\n\\n用户上传的文件。';return {data:btoa(Array.from(new TextEncoder().encode(text),b=>String.fromCharCode(b)).join(''))};}
  if(command==='read_tool_image')return {data:${JSON.stringify(previewPng)},mime:'image/png'};
  if(command==='git_changes'||command==='git_change_baseline')return {repository:true,branch:'main',files:window.__changed?[{path:'src/main.ts',status:'M',additions:7,deletions:1,fingerprint:'after'}]:[]};
  if(command==='list_workspace_files')return args.path==='src'?[{name:'main.ts',path:'src/main.ts',directory:false}]:[{name:'src',path:'src',directory:true}];
  if(command==='file_preview_access')return {editable:true};if(['read_workspace_file','read_preview_file'].includes(command))return window.__qaArtifactTexts?.[args.path] || 'export const answer = 42;\\n';
+ if(command==='open_html_preview'&&args.path==='resize-preview.html')return {id:'resize-preview',url:location.origin+'/resize-preview.html'};
+ if(command==='close_html_preview')return;
  if(command==='git_file_original')return 'export const answer = 1;\\n';
  if(command==='client_update_check')return {phase:'latest',currentVersion:'0.1.13',downloaded:0};
  if(command==='steer_agent'){if(window.__steerUnsupported)throw Error('unsupported');return;}
@@ -315,6 +323,10 @@ export async function call(command,args={}){
 const server = createServer(async (req, res) => {
   try {
     let path = resolve(output, "." + new URL(req.url, "http://localhost").pathname);
+    if (path === resolve(output, "resize-preview.html")) {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      return res.end('<!doctype html><main style="height:2400px"><h1>HTML 文件预览</h1></main>');
+    }
     if (path === output) path = resolve(output, "index.html");
     if (!path.startsWith(output + "/")) throw Error();
     res.setHeader(
@@ -359,7 +371,10 @@ try {
   await page.waitForFunction(
     () => window.__qa.hub.getState().ready && window.__qa.hub.getState().detections.length,
   );
-  if (process.env.LUMO_HISTORY_VIEWPORT_QA === "1") {
+  if (process.env.LUMO_FILE_PREVIEW_RESIZE_QA === "1") {
+    await verifyFilePreviewResize(page);
+    assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_HISTORY_VIEWPORT_QA === "1") {
     await verifyHistoryViewport(page, screenshot);
     assert.deepEqual(errors, []);
   } else if (process.env.LUMO_SESSION_ASSIGNMENT_QA === "1") {
@@ -367,6 +382,9 @@ try {
     assert.deepEqual(errors, []);
   } else if (process.env.LUMO_CONVERSATION_TASK_QA === "1") {
     await verifyConversationTask(page, screenshot, `http://127.0.0.1:${server.address().port}`);
+    assert.deepEqual(errors, []);
+  } else if (process.env.LUMO_MESSAGE_CONTEXT_MENU_QA === "1") {
+    await verifyMessageContextMenu(page, screenshot);
     assert.deepEqual(errors, []);
   } else if (process.env.LUMO_TITLE_QA) {
     await verifySessionTitles(page, screenshot);

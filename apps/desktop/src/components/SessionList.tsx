@@ -5,6 +5,7 @@ import {
   memo,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -134,6 +135,11 @@ function dropTarget(list: HTMLElement, gesture: SortGesture): SortTarget | null 
     gesture.y > bounds.bottom
   )
     return null;
+  // A sticky project heading can cover session rows that still intersect the pointer.
+  const projectHeading = document
+    .elementFromPoint(gesture.x, gesture.y)
+    ?.closest<HTMLElement>(".project-group > .sidebar-sort-row");
+  if (projectHeading && projectHeading.dataset.sortScope !== gesture.scope) return null;
   const rows = list.querySelectorAll<HTMLElement>("[data-sort-scope]");
   let closest: SortTarget | null = null;
   let distance = Infinity;
@@ -181,6 +187,7 @@ export const SessionList = memo(function SessionList({
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [showAll, setShowAll] = useState<string[]>([]);
   const [projectsOpen, setProjectsOpen] = useState(true);
+  const projectsId = useId();
   const [orders, setOrders] = useState(readOrders);
   const previousRunningProjects = useRef(new Set<string>());
   const listRef = useRef<HTMLDivElement>(null);
@@ -406,6 +413,24 @@ export const SessionList = memo(function SessionList({
   };
   return (
     <SortContext.Provider value={{ source, target, move }}>
+      <div className="project-section-title">
+        <UiButton
+          className="list-caption project-section-toggle"
+          aria-controls={projectsId}
+          aria-expanded={projectsOpen}
+          onClick={() => setProjectsOpen((v) => !v)}
+        >
+          项目 {projectsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </UiButton>
+        <UiButton
+          className="icon-button project-add"
+          aria-label="添加项目"
+          title="添加项目"
+          onClick={onAddProject}
+        >
+          <Plus size={14} />
+        </UiButton>
+      </div>
       <div
         className={`chat-list${source ? " sidebar-sorting" : ""}`}
         ref={listRef}
@@ -490,24 +515,7 @@ export const SessionList = memo(function SessionList({
             ))}
           </section>
         )}
-        <section className="project-section" aria-label="项目会话">
-          <div className="project-section-title">
-            <UiButton
-              className="list-caption project-section-toggle"
-              aria-expanded={projectsOpen}
-              onClick={() => setProjectsOpen((v) => !v)}
-            >
-              项目 {projectsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            </UiButton>
-            <UiButton
-              className="icon-button project-add"
-              aria-label="添加项目"
-              title="添加项目"
-              onClick={onAddProject}
-            >
-              <Plus size={14} />
-            </UiButton>
-          </div>
+        <section id={projectsId} className="project-section" aria-label="项目会话">
           {projectsOpen &&
             sortedProjects.map(({ workspace: w }) => {
               const open = !collapsed.includes(w.id);

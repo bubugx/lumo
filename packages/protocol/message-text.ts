@@ -1,4 +1,4 @@
-const controlTags = ["lumo-team", "lumo-goal", "lumo-title", "lumo-task"];
+const controlTags = ["lumo-team", "lumo-goal", "lumo-title", "lumo-task", "lumo-related"];
 const openingTags = controlTags.map((name) => `<${name}>`);
 
 type FailureMessage = {
@@ -129,8 +129,41 @@ export function splitMessageMentions(text: string, labels: readonly string[] = [
   return parts;
 }
 
+export function escapeMentionAttribute(value: string) {
+  return value.replace(/[&"\]\r\n]/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+
+export function unescapeMentionAttribute(value: string) {
+  return value.replace(/&#(10|13|34|38|93);/g, (_, code) => String.fromCharCode(Number(code)));
+}
+
+export function readMentionShortcode(token: string) {
+  const attributes = Object.fromEntries(
+    [...token.matchAll(/\b(id|label|escaped)="([^"]*)"/g)].map(([, name, value]) => [name, value]),
+  );
+  const decode = (value?: string) =>
+    value !== undefined && attributes.escaped === "true" ? unescapeMentionAttribute(value) : value;
+  return { id: decode(attributes.id), label: decode(attributes.label) };
+}
+
 /** Visible assistant prose with control blocks and provider thinking tags removed. */
-export function visibleAssistantText(text: string): string {
+export function visibleAssistantText(text: string, streaming = false): string {
+  return parseAssistantText(text, undefined, streaming);
+}
+
+export function lumoRelatedMessageId(text: string): string | undefined {
+  let id: string | undefined;
+  parseAssistantText(text, (tag, value) => {
+    if (tag === "lumo-related" && value.length <= 160) id = value.trim() || undefined;
+  });
+  return id;
+}
+
+function parseAssistantText(
+  text: string,
+  onControl?: (tag: string, value: string) => void,
+  streaming = false,
+): string {
   let visible = "";
   for (let index = 0; index < text.length;) {
     const rest = text.slice(index);
@@ -161,6 +194,8 @@ export function visibleAssistantText(text: string): string {
         continue;
       }
       if (/^<\/?think(?::[0-9a-f]{0,64})?$/i.test(rest)) break;
+      if (streaming && ["<think>", "</think>"].some((tag) => tag.startsWith(rest.toLowerCase())))
+        break;
     }
     const tag =
       rest.startsWith("<lumo-") && controlTags.find((name) => rest.startsWith(`<${name}>`));
@@ -169,10 +204,16 @@ export function visibleAssistantText(text: string): string {
       const end = text.indexOf(closing, index + tag.length + 2);
       // A streaming control block is hidden until its closing tag arrives.
       if (end < 0) break;
+      onControl?.(tag, text.slice(index + tag.length + 2, end));
       index = end + closing.length;
       continue;
     }
-    if (rest.startsWith("<lumo-") && openingTags.some((tag) => tag.startsWith(rest))) break;
+    if (
+      rest[0] === "<" &&
+      (streaming || rest.startsWith("<lumo-")) &&
+      openingTags.some((tag) => tag.startsWith(rest))
+    )
+      break;
     visible += text[index++];
   }
   return visible.trimEnd();

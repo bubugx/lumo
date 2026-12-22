@@ -23,8 +23,10 @@ import {
   CornerDownLeft,
   ListTodo,
   MessageSquare,
+  MessagesSquare,
   Pencil,
   RotateCcw,
+  SquareTerminal,
   Workflow,
 } from "lucide-react";
 import { ApprovalCard } from "./ApprovalCard";
@@ -56,6 +58,10 @@ import type { ToolBlock } from "../lib/types";
 import { useShallow } from "zustand/react/shallow";
 import { TaskCheckpoints } from "./TaskCheckpoints";
 import { openWorkflowArtifact } from "../lib/workflow-conversation";
+import { lumoMessageTime, lumoSummary } from "../lib/lumo-discussion";
+import { openLumoMessageTool } from "../lib/tool-resources";
+import { MessageContextMenu } from "./MessageContextMenu";
+import "./LumoConversation.less";
 const RemoteDeviceSession = lazy(() =>
   import("./DevicesSettings").then((module) => ({ default: module.RemoteDeviceSession })),
 );
@@ -157,6 +163,7 @@ const MessageText = memo(function MessageText({
   return (
     <>
       <MessageMarkdown
+        messageBody
         remote={remote}
         streaming={streaming}
         mentionNames={mentionNames}
@@ -180,16 +187,53 @@ const MessageText = memo(function MessageText({
     </>
   );
 });
+
+export function LumoExecutionDetails({
+  sessionId,
+  messageId,
+}: {
+  sessionId?: string;
+  messageId?: string;
+}) {
+  const source = useConversationSource();
+  const local = useHub((state) => state.sessions.find((session) => session.id === sessionId));
+  const session = source?.session || local;
+  const selected = session?.messages.find((message) => message.id === messageId);
+  if (!session || !selected) return <div className="tool-empty">这条消息已不可用</div>;
+  const messages = selected.runId
+    ? session.messages.filter(
+        (message) => message.role === "assistant" && message.runId === selected.runId,
+      )
+    : [selected];
+  return (
+    <MessageContextMenu sessionId={session.id}>
+      <section className="lumo-execution-details" aria-label="管家执行详情">
+        {messages.map((message) => (
+          <MessageView
+            key={message.id}
+            message={message}
+            sessionId={session.id}
+            display="execution"
+          />
+        ))}
+      </section>
+    </MessageContextMenu>
+  );
+}
 export const MessageView = memo(function MessageView({
   message,
   sessionId,
-  delegatedWork,
   assignmentReceipts,
+  display = "timeline",
+  relatedCount,
+  beforeReply,
 }: {
   message: Message;
   sessionId?: string;
-  delegatedWork?: import("react").ReactNode;
   assignmentReceipts?: Message[];
+  display?: "timeline" | "execution" | "discussion";
+  relatedCount?: number;
+  beforeReply?: () => void;
 }) {
   const source = useConversationSource();
   const [remoteOpen, setRemoteOpen] = useState(false);
@@ -285,13 +329,36 @@ export const MessageView = memo(function MessageView({
     <UiButton
       className="message-task-link"
       title={trackedTask.title}
+      aria-label="查看任务"
       onClick={() => useHub.getState().update({ page: "inbox", inboxTargetId: trackedTask.id })}
     >
       <ListTodo size={13} />
-      查看任务
+      <span>查看任务</span>
     </UiButton>
   );
   const session = getSession(s);
+  const concierge = display !== "execution" && session?.kind === "lumo" && m.role === "assistant";
+  const settled = m.status === undefined || ["completed", "error", "cancelled"].includes(m.status);
+  const stopped = stoppedPendingRecord(m);
+  const streamingReply = !settled && !m.approval && !stopped;
+  const summary =
+    concierge && (settled || streamingReply)
+      ? lumoSummary(m, deliverySegments(m, session), streamingReply)
+      : "";
+  const relatedLabel = ownerId && relatedCount ? `查看相关对话 · ${relatedCount} 条` : "";
+  const executionLink = concierge && ownerId && m.runId && !m.lumoProgress && (
+    <UiButton
+      className="lumo-execution-link"
+      aria-label="查看执行详情"
+      title="查看执行详情"
+      onClick={() => openLumoMessageTool("lumo-execution", ownerId, m.id)}
+    >
+      <SquareTerminal size={13} aria-hidden="true" />
+      <span>
+        <span className="lumo-execution-verb">查看</span>执行详情
+      </span>
+    </UiButton>
+  );
   const initialChanges = m.fileChanges || [];
   const changeCount = source ? (m.fileChangeCount ?? initialChanges.length) : initialChanges.length;
   const changesKey = source
@@ -360,19 +427,21 @@ export const MessageView = memo(function MessageView({
     m.role === "user" ? m.executionKind || executionMessage(replyText)?.kind : undefined;
   const copy = async () => {
     try {
-      const fullText = source
-        ? (
-            await Promise.all(
-              m.blocks
-                .filter((block) => block.type === "text")
-                .map(async (block) =>
-                  (block as typeof block & { truncated?: boolean }).truncated || block.textSource
-                    ? (await source.readBlock(m.id, block)).text
-                    : block.text,
-                ),
-            )
-          ).join("\n")
-        : replyText;
+      const fullText = concierge
+        ? summary
+        : source
+          ? (
+              await Promise.all(
+                m.blocks
+                  .filter((block) => block.type === "text")
+                  .map(async (block) =>
+                    (block as typeof block & { truncated?: boolean }).truncated || block.textSource
+                      ? (await source.readBlock(m.id, block)).text
+                      : block.text,
+                  ),
+              )
+            ).join("\n")
+          : replyText;
       await navigator.clipboard.writeText(
         m.role === "assistant" ? messageText(visibleAssistantText(fullText)) : fullText,
       );
@@ -398,9 +467,8 @@ export const MessageView = memo(function MessageView({
           segment.blocks.some(isToolActivity),
       ),
     );
-  const stopped = stoppedPendingRecord(m);
   const timeline: { blocks: typeof m.blocks; text: boolean }[] = [];
-  for (const block of m.blocks) {
+  for (const block of concierge ? [] : m.blocks) {
     if (recordedFailure && block.type === "text" && block.text.trim() === recordedFailure) continue;
     if (m.role === "user" && block.type === "text" && (block.textReference || !block.text.trim()))
       continue;
@@ -409,12 +477,109 @@ export const MessageView = memo(function MessageView({
     if (!text && last && !last.text) last.blocks.push(block);
     else timeline.push({ text, blocks: [block] });
   }
+  const visibleReply = concierge ? summary : messageText(visibleAssistantText(replyText)).trim();
+  const assistantActions = m.role === "assistant" && (settled || executionLink) && (
+    <div className="assistant-message-actions" aria-label="回复操作">
+      {settled && (
+        <>
+          {taskLink}
+          {!source && m.runId && ownerId && <TaskCheckpoints sessionId={ownerId} runId={m.runId} />}
+          {!!visibleReply &&
+            !source &&
+            display !== "execution" &&
+            session?.kind === "lumo" &&
+            ownerId && (
+              <UiButton
+                className="message-reply-action"
+                aria-label="回复管家"
+                title="引用这条回复继续询问管家"
+                onClick={() => {
+                  beforeReply?.();
+                  window.dispatchEvent(
+                    new CustomEvent("lumo:compose", {
+                      detail: {
+                        mode: "append",
+                        sessionId: ownerId,
+                        text: "",
+                        attachments: [],
+                        textReferences: [
+                          {
+                            id: `reply:${m.id}`,
+                            sessionId: ownerId,
+                            messageId: m.id,
+                            text: visibleReply,
+                          },
+                        ],
+                      },
+                    }),
+                  );
+                }}
+              >
+                <CornerDownLeft size={13} />
+                <span>回复</span>
+              </UiButton>
+            )}
+          {!!visibleReply && (
+            <UiButton
+              className="copy-response"
+              aria-label="复制回复"
+              title="复制回复"
+              onClick={() => void copy()}
+            >
+              <Copy size={13} />
+            </UiButton>
+          )}
+          {ownerId && (
+            <span className="message-more-actions" ref={taskMenu}>
+              <Menu
+                label="消息操作"
+                items={[
+                  ...(!source && !session?.archivedAt
+                    ? [
+                        {
+                          label: "创建任务…",
+                          onSelect: () =>
+                            requestSessionTask(
+                              ownerId,
+                              m.id,
+                              taskMenu.current?.querySelector("button"),
+                            ),
+                        },
+                      ]
+                    : []),
+                  {
+                    label: "从此处创建分支",
+                    onSelect: () => {
+                      setBranchStart(session?.messages[0]?.id || "");
+                      setBranching(true);
+                    },
+                  },
+                  {
+                    label: "移除这条消息",
+                    disabled,
+                    danger: true,
+                    onSelect: () => setDeleting(true),
+                  },
+                ]}
+              />
+            </span>
+          )}
+        </>
+      )}
+      {executionLink}
+    </div>
+  );
 
   return (
     <article
-      id={`message-${source ? computerObjectId(source.deviceId, m.id) : m.id}`}
+      id={
+        display === "timeline"
+          ? `message-${source ? computerObjectId(source.deviceId, m.id) : m.id}`
+          : undefined
+      }
       data-message-id={m.id}
-      className={`message ${m.role} ${editingText !== null ? "is-editing" : ""} ${m.roleId ? "has-role" : ""} ${agent?.avatar ? "has-agent-avatar" : ""}`}
+      tabIndex={0}
+      className={`message ${m.role}${concierge ? " lumo-bubble-message" : ""} ${editingText !== null ? "is-editing" : ""} ${m.roleId ? "has-role" : ""} ${agent?.avatar ? "has-agent-avatar" : ""}`}
     >
       <div className="message-avatar">
         {m.role === "user" ? (
@@ -428,7 +593,7 @@ export const MessageView = memo(function MessageView({
         )}
       </div>
       <div className="message-main">
-        <div className="message-heading">
+        <div className={`message-heading${relatedLabel ? " has-lumo-related" : ""}`}>
           <strong>{m.name}</strong>
           {m.deviceExecution && (
             <UiButton
@@ -466,15 +631,32 @@ export const MessageView = memo(function MessageView({
           )}
           {role && <span className="message-agent-label">{agent?.name}</span>}
           {m.teamTaskTitle && <span className="message-task-title">{m.teamTaskTitle}</span>}
-          <time>{formatTime(m.time)}</time>
-          {m.status === "thinking" && !stopped && (
+          {m.role !== "user" && <time>{formatTime(concierge ? lumoMessageTime(m) : m.time)}</time>}
+          {ownerId && relatedLabel && (
+            <UiButton
+              className="lumo-related-link"
+              aria-label={relatedLabel}
+              title={relatedLabel}
+              onClick={() => openLumoMessageTool("lumo-discussion", ownerId, m.id)}
+            >
+              <MessagesSquare size={13} aria-hidden="true" />
+              <span>
+                查看相关对话<span className="lumo-related-count"> · {relatedCount} 条</span>
+              </span>
+            </UiButton>
+          )}
+          {m.role !== "user" && !concierge && m.status === "thinking" && !stopped && (
             <span className="thinking-label">
               <Loader2 size={11} className="spin" />
               正在工作
             </span>
           )}
-          {m.status === "completed" && <Check size={12} className="text-sage" />}
-          {m.status === "cancelled" && <span className="muted">已停止</span>}
+          {m.role !== "user" && !concierge && m.status === "completed" && (
+            <Check size={12} className="text-sage" />
+          )}
+          {m.role !== "user" && !concierge && m.status === "cancelled" && (
+            <span className="muted">已停止</span>
+          )}
         </div>
         {m.role === "user" && ownerId && m.mentionIds?.some((id) => id.startsWith("design:")) && (
           <DesignReferences sessionId={ownerId} mentions={m.mentionIds} />
@@ -508,7 +690,7 @@ export const MessageView = memo(function MessageView({
         )}
         <TextReferences references={references} />
         {editingText !== null ? (
-          <div className="message-inline-editor">
+          <div className="message-inline-editor" onContextMenu={(event) => event.stopPropagation()}>
             <ComposerSurface>
               <RichEditor
                 autoFocus
@@ -533,6 +715,36 @@ export const MessageView = memo(function MessageView({
               </div>
             </ComposerSurface>
           </div>
+        ) : concierge ? (
+          <>
+            <div className="lumo-reply-bubble">
+              {summary ? (
+                <MessageText
+                  text={summary}
+                  assistant
+                  remote={!!m.deviceExecution}
+                  streaming={streamingReply}
+                  sessionId={ownerId}
+                />
+              ) : streamingReply ? (
+                <p className="lumo-reply-state lumo-reply-loading" role="status">
+                  <Loader2 className="spin" size={14} aria-hidden="true" />
+                  正在处理…
+                </p>
+              ) : (
+                <p className="lumo-reply-state" role={settled ? undefined : "status"}>
+                  {m.approval
+                    ? "有一项需要你确认。"
+                    : m.status === "error"
+                      ? "这次处理遇到了问题，可以打开执行详情查看原因。"
+                      : m.status === "cancelled" || stopped
+                        ? "这次处理已停止。"
+                        : "本轮处理已结束。"}
+                </p>
+              )}
+            </div>
+            {assistantActions}
+          </>
         ) : (
           <>
             <AgentRunStatus message={m} />
@@ -563,19 +775,24 @@ export const MessageView = memo(function MessageView({
             )}
           </>
         )}
-        {m.status === "completed" &&
+        {!concierge &&
+          m.status === "completed" &&
           !m.blocks.some((b) => b.type === "text") &&
           m.blocks.some((b) => activityLabel(b).kind === "compact") && (
             <div className="markdown">
               <p>上下文已压缩。可以继续当前会话。</p>
             </div>
           )}
-        {m.status === "thinking" && !stopped && !m.blocks.length && m.teamTaskTitle && (
-          <p className="team-live-status">
-            {m.name} 正在{m.teamTaskTitle}，等待 Agent 返回内容；执行输出会实时显示在这里。
-          </p>
-        )}
-        {m.status === "thinking" && !stopped && !m.blocks.length && (
+        {!concierge &&
+          m.status === "thinking" &&
+          !stopped &&
+          !m.blocks.length &&
+          m.teamTaskTitle && (
+            <p className="team-live-status">
+              {m.name} 正在{m.teamTaskTitle}，等待 Agent 返回内容；执行输出会实时显示在这里。
+            </p>
+          )}
+        {!concierge && m.status === "thinking" && !stopped && !m.blocks.length && (
           <div
             className="thinking-dots"
             role="status"
@@ -586,7 +803,7 @@ export const MessageView = memo(function MessageView({
             <i />
           </div>
         )}
-        {m.role === "assistant" && !m.deviceExecution && !source && (
+        {!m.lumoProgress && m.role === "assistant" && !m.deviceExecution && !source && (
           <MessagePluginDeliveries message={m} sessionId={ownerId || sessionId || ""} />
         )}
         {m.workflowArtifact && (
@@ -608,15 +825,22 @@ export const MessageView = memo(function MessageView({
             </UiButton>
           </section>
         )}
-        {showArtifacts && <MessageArtifacts message={m} sessionId={ownerId || sessionId || ""} />}
-        {changesReady && !!initialChanges.length && (
+        {!concierge && showArtifacts && (
+          <MessageArtifacts message={m} sessionId={ownerId || sessionId || ""} />
+        )}
+        {!concierge && changesReady && !!initialChanges.length && (
           <section className="message-changes" aria-label="本次文件变更">
             <header>
               <strong>已修改 {changeCount} 个文件</strong>
               <UiButton onClick={() => viewChange(initialChanges[0].path)}>查看变更</UiButton>
             </header>
             {(allChanges ? changes : initialChanges.slice(0, 10)).map((f) => (
-              <UiButton key={f.path} title={f.path} onClick={() => viewChange(f.path)}>
+              <UiButton
+                key={f.path}
+                title={f.path}
+                data-message-file={!m.deviceExecution ? f.path : undefined}
+                onClick={() => viewChange(f.path)}
+              >
                 <span>{f.path}</span>
                 {typeof f.additions === "number" && <ins>+{f.additions}</ins>}
                 {typeof f.deletions === "number" && <del>-{f.deletions}</del>}
@@ -667,7 +891,7 @@ export const MessageView = memo(function MessageView({
             disabled={!!source && !source.online}
           />
         )}
-        {m.status === "error" && (m.role !== "user" || !!failure) && (
+        {!concierge && m.status === "error" && (m.role !== "user" || !!failure) && (
           <div className="message-error">
             {failureGuidance && <div>{failureGuidance}</div>}
             {failure || "执行遇到问题，请检查上方信息后重试。"}
@@ -678,7 +902,6 @@ export const MessageView = memo(function MessageView({
             {executionKind === "goal" ? "目标执行" : "循环执行"}
           </span>
         )}
-        {delegatedWork}
         {!source && m.sessionAssignment && (
           <SessionAssignmentLinks assignment={m.sessionAssignment} outgoing={m.role === "system"} />
         )}
@@ -690,11 +913,11 @@ export const MessageView = memo(function MessageView({
             instruction={messageBody(receipt)}
           />
         ))}
-        {!source &&
+        {display !== "execution" &&
           m.role === "assistant" &&
-          m.runId &&
+          (m.runId || m.lumoWorkIds?.length) &&
           session &&
-          (session.kind === "lumo" || m.lumoContext || m.lumoWorkIds?.length) && (
+          (source || session.kind === "lumo" || m.lumoContext || m.lumoWorkIds?.length) && (
             <LumoTasks
               sessionId={session.id}
               runId={m.runId}
@@ -780,93 +1003,7 @@ export const MessageView = memo(function MessageView({
             )}
           </div>
         )}
-        {m.role === "assistant" &&
-          (m.status === undefined || ["completed", "error", "cancelled"].includes(m.status)) && (
-            <div className="assistant-message-actions" aria-label="回复操作">
-              {taskLink}
-              {!source && m.runId && ownerId && (
-                <TaskCheckpoints sessionId={ownerId} runId={m.runId} />
-              )}
-              {!!messageText(visibleAssistantText(replyText)).trim() &&
-                session?.kind === "lumo" &&
-                ownerId && (
-                  <UiButton
-                    className="message-reply-action"
-                    aria-label="回复管家"
-                    title="引用这条回复继续询问管家"
-                    onClick={() => {
-                      const text = messageText(visibleAssistantText(replyText)).trim();
-                      window.dispatchEvent(
-                        new CustomEvent("lumo:compose", {
-                          detail: {
-                            mode: "append",
-                            sessionId: ownerId,
-                            text: "",
-                            attachments: [],
-                            textReferences: [
-                              {
-                                id: `reply:${m.id}`,
-                                sessionId: ownerId,
-                                messageId: m.id,
-                                text,
-                              },
-                            ],
-                          },
-                        }),
-                      );
-                    }}
-                  >
-                    <CornerDownLeft size={13} />
-                    回复
-                  </UiButton>
-                )}
-              {!!messageText(visibleAssistantText(replyText)).trim() && (
-                <UiButton
-                  className="copy-response"
-                  aria-label="复制回复"
-                  title="复制回复"
-                  onClick={() => void copy()}
-                >
-                  <Copy size={13} />
-                </UiButton>
-              )}
-              {ownerId && (
-                <span className="message-more-actions" ref={taskMenu}>
-                  <Menu
-                    label="消息操作"
-                    items={[
-                      ...(!source && !session?.archivedAt
-                        ? [
-                            {
-                              label: "创建任务…",
-                              onSelect: () =>
-                                requestSessionTask(
-                                  ownerId,
-                                  m.id,
-                                  taskMenu.current?.querySelector("button"),
-                                ),
-                            },
-                          ]
-                        : []),
-                      {
-                        label: "从此处创建分支",
-                        onSelect: () => {
-                          setBranchStart(session?.messages[0]?.id || "");
-                          setBranching(true);
-                        },
-                      },
-                      {
-                        label: "移除这条消息",
-                        disabled,
-                        danger: true,
-                        onSelect: () => setDeleting(true),
-                      },
-                    ]}
-                  />
-                </span>
-              )}
-            </div>
-          )}
+        {!concierge && assistantActions}
 
         {branching && session && (
           <Modal title="创建会话分支" onClose={() => setBranching(false)}>

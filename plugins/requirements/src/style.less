@@ -64,7 +64,7 @@ button svg {
   white-space: nowrap;
   line-height: 1.4;
 }
-.requirements-app .lumo-button:hover {
+.requirements-app .lumo-button:where(:enabled:not([aria-busy="true"])):hover {
   background: var(--soft);
 }
 .requirements-app .primary {
@@ -72,7 +72,7 @@ button svg {
   border-color: var(--accent);
   color: var(--on-accent);
 }
-.requirements-app .primary:hover {
+.requirements-app .primary:where(:enabled:not([aria-busy="true"])):hover {
   filter: brightness(1.12);
   background: var(--accent);
 }

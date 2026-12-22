@@ -17,7 +17,8 @@ import "../../apps/desktop/src/theme.less";
 import "../../packages/ui/style.less";
 
 const now = Date.now();
-const sessionLinks = new URLSearchParams(location.search).has("session-links");
+const scenarios = new URLSearchParams(location.search);
+const sessionLinks = scenarios.has("session-links");
 let settings = {
   revision: 0,
   enabled: false,
@@ -117,6 +118,18 @@ if (sessionLinks)
       sessionId: undefined,
       runId: undefined,
     })) as typeof items;
+if (scenarios.has("scrolling")) {
+  for (const stage of ["clarify", "ready"]) {
+    const sample = items.find((item) => item.stage === stage)!;
+    items.push(
+      ...Array.from({ length: 12 }, (_, index) => ({
+        ...sample,
+        id: `${stage}-scroll-${index + 1}`,
+        title: `${sample.title} · 第 ${index + 1} 条窗口滚动验收任务，包含多行卡片内容`,
+      })),
+    );
+  }
+}
 const resources = [
   {
     id: "qa-skill",

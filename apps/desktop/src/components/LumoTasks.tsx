@@ -22,6 +22,8 @@ import {
   visibleLumoWork,
 } from "../lib/lumo-work";
 import { useHub } from "../lib/store";
+import { computerReference } from "../lib/computer-identity";
+import { useComputerConnection } from "../lib/computer-workspace";
 import "./LumoTasks.less";
 
 export function LumoTasks({
@@ -36,16 +38,20 @@ export function LumoTasks({
   variant?: "compact" | "panel" | "message";
 }) {
   const work = useLumoWork(sessionId);
-  const agents = useHub((s) => s.agents);
-  const roles = useHub((s) => s.roles);
+  const remote = computerReference(sessionId);
+  const snapshot = useComputerConnection(remote?.deviceId || "")?.snapshot;
+  const localAgents = useHub((s) => (remote ? undefined : s.agents));
+  const localRoles = useHub((s) => (remote ? undefined : s.roles));
+  const agents = remote ? snapshot?.agents : localAgents;
+  const roles = remote ? snapshot?.roles : localRoles;
   return (
     <LumoWorkList
       work={work}
       runId={runId}
       workIds={workIds}
       variant={variant}
-      agentName={(id) => agents.find((agent) => agent.id === id)?.name}
-      roleName={(id) => roles.find((role) => role.id === id)?.name}
+      agentName={(id) => agents?.find((agent) => agent.id === id)?.name}
+      roleName={(id) => roles?.find((role) => role.id === id)?.name}
       onOpen={(item) => openLumoWork(sessionId, item)}
       onSettings={() =>
         useHub.getState().update({ page: "settings", settingsTarget: { tab: "lumo" } })

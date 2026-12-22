@@ -13,6 +13,7 @@ mod roles;
 pub(crate) mod summary;
 #[cfg(test)]
 mod tests;
+pub(crate) mod timeline;
 mod workspace;
 pub(crate) mod workspace_tools;
 pub(crate) use board::deleted_receipt;
@@ -119,6 +120,8 @@ pub struct Item {
     pub control_pending: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_updated_at: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -194,6 +197,7 @@ pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
       CREATE INDEX IF NOT EXISTS task_inbox_column ON task_inbox(json_extract(document,'$.automation.columnId'));
       CREATE INDEX IF NOT EXISTS task_inbox_session ON task_inbox(json_extract(document,'$.sessionId'));").map_err(error)
       .and_then(|_| board::schema(store))
+      .and_then(|_| timeline::schema(store))
       .and_then(|_| automation::schema(store))
       .and_then(|_| defaults::schema(store))
       .and_then(|_| concierge::runtime::schema(&store.connection()?))
@@ -234,14 +238,24 @@ fn validate(draft: &Draft) -> Result<(), String> {
     {
         return Err("任务名称、说明、权限或参数无效".into());
     }
-    if draft.attachments.len() > 12
-        || draft.attachments.iter().any(|a| a.size > 20 * 1024 * 1024)
-        || draft.attachments.iter().map(|a| a.size).sum::<u64>() > 50 * 1024 * 1024
+    validate_attachments(&draft.attachments)?;
+    for id in [&draft.workspace_id, &draft.agent_id, &draft.profile_id]
+        .into_iter()
+        .filter(|id| !id.is_empty())
+    {
+        host_store::valid_id(id)?;
+    }
+    Ok(())
+}
+fn validate_attachments(attachments: &[crate::types::Attachment]) -> Result<(), String> {
+    if attachments.len() > 12
+        || attachments.iter().any(|a| a.size > 20 * 1024 * 1024)
+        || attachments.iter().map(|a| a.size).sum::<u64>() > 50 * 1024 * 1024
     {
         return Err("每次最多 12 个附件，单个不能超过 20 MB，总大小不能超过 50 MB".into());
     }
     let mut attachment_ids = std::collections::HashSet::new();
-    for a in &draft.attachments {
+    for a in attachments {
         host_store::valid_id(&a.id)?;
         if !attachment_ids.insert(&a.id) || a.name.is_empty() || a.name.len() > 1024
             || a.path.is_empty() || a.path.len() > 16000 || a.mime.len() > 200
@@ -251,15 +265,9 @@ fn validate(draft: &Draft) -> Result<(), String> {
             return Err("任务附件无效，请移除后重新添加".into());
         }
     }
-    for id in [&draft.workspace_id, &draft.agent_id, &draft.profile_id]
-        .into_iter()
-        .filter(|id| !id.is_empty())
-    {
-        host_store::valid_id(id)?;
-    }
     Ok(())
 }
-fn get_on(db: &rusqlite::Connection, id: &str) -> Result<Item, String> {
+fn stored_on(db: &rusqlite::Connection, id: &str) -> Result<Item, String> {
     let raw: String = db
         .query_row("SELECT document FROM task_inbox WHERE id=?1", [id], |r| {
             r.get(0)
@@ -267,12 +275,17 @@ fn get_on(db: &rusqlite::Connection, id: &str) -> Result<Item, String> {
         .optional()
         .map_err(error)?
         .ok_or("任务不存在，请刷新收件箱")?;
-    let mut item: Item = serde_json::from_str(&raw).map_err(error)?;
+    serde_json::from_str(&raw).map_err(error)
+}
+fn get_on(db: &rusqlite::Connection, id: &str) -> Result<Item, String> {
+    let mut item = stored_on(db, id)?;
     board::project_on(db, &mut item)?;
     automation::project_on(db, &mut item)?;
+    item.notes_updated_at = timeline::notes_updated_at(db, id)?;
     Ok(item)
 }
 fn write_on(db: &rusqlite::Connection, item: &Item) -> Result<(), String> {
+    timeline::record_changes(db, &stored_on(db, &item.id)?, item)?;
     db.execute(
         "UPDATE task_inbox SET state=?2,revision=?3,document=?4,updated_at=?5 WHERE id=?1",
         params![
@@ -406,6 +419,7 @@ pub(crate) fn submit_initial_on(
         execution_linked: false,
         control_pending: None,
         resources: vec![],
+        notes_updated_at: None,
     };
     match stage {
         None => {}
@@ -595,8 +609,15 @@ pub(crate) fn update_on(
     write_on(tx, &item)?;
     get_on(tx, id)
 }
-pub(crate) fn changed(app: &AppHandle) {
+pub(crate) fn scheduling_changed(app: &AppHandle) {
     automation::wake(app);
+    concierge::runtime::wake(app);
+    if let Some(runtime) = app.try_state::<std::sync::Arc<crate::host_queue_runtime::Runtime>>() {
+        runtime.changed.notify_waiters();
+    }
+}
+pub(crate) fn changed(app: &AppHandle) {
+    scheduling_changed(app);
     let _ = app.emit("task-inbox-changed", ());
 }
 pub(crate) fn tools() -> Vec<Value> {

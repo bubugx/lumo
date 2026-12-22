@@ -159,12 +159,14 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   streaming = false,
   mentionNames,
   sessionId,
+  messageBody,
 }: {
   text: string;
   remote?: boolean;
   streaming?: boolean;
   mentionNames?: readonly string[];
   sessionId?: string;
+  messageBody?: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null);
   // Completed history must be formatted on its first paint, including device switches.
@@ -205,7 +207,11 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   // raw table/code tails and replacing them a frame later changes height twice
   // per token. The first unparsed text remains readable if workers are absent.
   return (
-    <div ref={container} className={`markdown${streaming ? " is-streaming" : ""}`}>
+    <div
+      ref={container}
+      className={`markdown${streaming ? " is-streaming" : ""}`}
+      data-message-body={messageBody || undefined}
+    >
       <MarkdownImageSession.Provider key="formatted" value={sessionId}>
         {content}
       </MarkdownImageSession.Provider>

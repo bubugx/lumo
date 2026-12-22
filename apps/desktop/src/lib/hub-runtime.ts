@@ -2037,12 +2037,25 @@ export function createHubRuntime(get: () => Hub) {
               : sourceId;
           const i = m.blocks.findIndex((b) => b.id === id && b.type === "text");
           const blocks = [...m.blocks];
-          if (i < 0) blocks.push({ id, type: "text", text: String(data.text || "") });
-          else
-            blocks[i] = {
-              ...blocks[i],
-              text: data.delta ? blocks[i].text + String(data.text || "") : String(data.text || ""),
-            };
+          const phase =
+            data.phase === "commentary" ||
+            data.phase === "partial_answer" ||
+            data.phase === "final_answer"
+              ? data.phase
+              : undefined;
+          const previous = blocks[i];
+          const block: ToolBlock = {
+            ...previous,
+            id,
+            type: "text",
+            text: (data.delta ? previous?.text || "" : "") + String(data.text || ""),
+            ...(phase ? { phase } : {}),
+            ...(data.delta === false && phase && phase !== "commentary"
+              ? { status: "completed" }
+              : {}),
+          };
+          if (i < 0) blocks.push(block);
+          else blocks[i] = block;
           const at = event.at ?? Date.now();
           const visible = (items: typeof blocks) =>
             visibleTeamText(

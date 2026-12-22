@@ -6,8 +6,12 @@ import { join, resolve } from "node:path";
 import { build } from "vite";
 import assert from "node:assert/strict";
 import { PNG } from "pngjs";
-const output = resolve("work/deploy/conversation-native");
-const temp = await mkdtemp(join(tmpdir(), "lumo-conversation-native-"));
+const output = resolve(
+  process.env.LUMO_CONVERSATION_NATIVE_BUILD || "work/deploy/conversation-native",
+);
+const temp = await mkdtemp(
+  join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo-conversation-native-"),
+);
 const project = join(temp, "project");
 await mkdir(join(project, "src"), { recursive: true });
 await writeFile(join(project, "src/main.ts"), "export const answer = 1;\n");
@@ -82,6 +86,7 @@ const acpAgent = {
   args: [...agent.args, "acp"],
 };
 const fileToolsOnly = process.env.LUMO_QA_FILE_TOOLS_ONLY === "1";
+const messageMenuOnly = process.env.LUMO_MESSAGE_CONTEXT_MENU_QA === "1";
 const qaSource = `
 import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent}from'./lib/store';import{listen}from'@tauri-apps/api/event';import{openToolActivity}from'./lib/tool-navigation';import{useToolDock}from'./lib/tool-dock';import{getAllWebviews}from'@tauri-apps/api/webview';import{initializeTheme}from'./lib/theme';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';
 import { openArtifact } from './lib/file-preview';
@@ -97,6 +102,38 @@ const session=()=>useHub.getState().sessions[0];
  useHub.setState({ready:true,init:async()=>{},agents:[${JSON.stringify(agent)},${JSON.stringify(acpAgent)}],detections:[{id:'codex',installed:true},{id:'cursor',installed:true}],resources:[],roles:[],profiles:[],plugins:[],workspaces:[{id:'project',name:'原生测试项目',path:${JSON.stringify(project)}}],sessions:[{id:'qa',name:'原生验收',workspaceId:'project',agentId:'codex',mode:'single',roleIds:[],profileId:'',nativeIds:{},messages:[],status:'idle',created:Date.now()}],activeSession:'qa',activeWorkspace:'project',petEnabled:false});
  createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
  await until(()=>document.querySelector('.tiptap'),'输入框');
+ if (${messageMenuOnly}) {
+   const state=useHub.getState();
+   const url=${JSON.stringify(endpoint + "/browser-fixture?page=menu")};
+   state.update({sessions:state.sessions.map(item=>({...item,messages:[{
+     id:'menu-qa',role:'assistant',name:'Codex',time:Date.now(),status:'completed',
+     blocks:[{id:'menu-body',type:'text',text:'核对文件和网页。\\n\\n[项目文件](src/main.ts) · [验收网页]('+url+')'}],
+   }]}))});
+   const rightClick=async(label)=>{
+     const link=await until(()=>Array.from(document.querySelectorAll('#message-menu-qa a')).find(a=>a.textContent===label),label);
+     const bounds=link.getBoundingClientRect();
+     const event=new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:bounds.x+bounds.width/2,clientY:bounds.y+bounds.height/2});
+     check(!link.dispatchEvent(event),'未接管 WebKit 右键事件');
+   };
+   const choose=async(name)=>(await until(()=>Array.from(document.querySelectorAll('.message-context-menu [role=menuitem]')).find(item=>item.textContent.trim()===name),name)).click();
+   await rightClick('项目文件');
+   await choose('在文件查看器中预览');
+   await until(()=>document.querySelector('.tool-pane:not([hidden]) .monaco-editor'),'实际文件预览');
+   await rightClick('项目文件');
+   await choose('在终端中打开');
+   const invoke=window.__TAURI_INTERNALS__.invoke;
+   const terminal=await until(async()=>(await invoke('terminal_list')).find(t=>t.sessionId==='qa'&&t.cwd.endsWith('/project/src')),'文件所在目录的真实终端');
+   check(terminal.running,'终端未运行');
+   const stopLinkObserver=await listen('browser-state',({payload})=>{
+     if(payload.url===url&&payload.loading===false) window.__qaConversationPageLoaded=true;
+   });
+   await rightClick('验收网页');
+   await choose('在浏览器中预览');
+   await until(()=>window.__qaConversationPageLoaded,'原生浏览器加载验收网页');
+   stopLinkObserver();
+   await report({passed:true,webKitContextMenu:true,openedActualFile:true,openedTerminalInFileDirectory:true,loadedNativeBrowser:true});
+   return;
+ }
  if (${fileToolsOnly}) {
    const invoke=window.__TAURI_INTERNALS__.invoke;
    openArtifact('src/main.ts');
@@ -287,12 +324,17 @@ try {
       timer = setTimeout(() => reject(Error("原生验收超时")), 150000);
     }),
   ]).finally(() => clearTimeout(timer));
-  await writeFile("work/conversation-fixes-native.json", JSON.stringify(report, null, 2));
+  await writeFile(
+    process.env.LUMO_CONVERSATION_NATIVE_RESULT || "work/conversation-fixes-native.json",
+    JSON.stringify(report, null, 2),
+  );
   assert.equal(report.passed, true, JSON.stringify(report));
   console.log(
-    fileToolsOnly
-      ? "PASS macOS WebKit and native inline project terminal, including collapse, reuse and cleanup"
-      : "PASS actual macOS WebKit input, live steering, FIFO queue, tool history, actual Git changes, goal guidance",
+    messageMenuOnly
+      ? "PASS macOS WebKit message menu, workspace file, native terminal and browser"
+      : fileToolsOnly
+        ? "PASS macOS WebKit and native inline project terminal, including collapse, reuse and cleanup"
+        : "PASS actual macOS WebKit input, live steering, FIFO queue, tool history, actual Git changes, goal guidance",
   );
 } finally {
   native?.kill();

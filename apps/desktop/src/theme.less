@@ -124,14 +124,14 @@ a {
 .role-avatar {
   color: #ffffff;
 }
-:root[data-custom-theme="true"] .primary,
+:root[data-custom-theme="true"] .primary:where(:not(.danger)),
 :root[data-custom-theme="true"] .send-button:not(:disabled),
 :root[data-custom-theme="true"] .toggle.on {
   background: var(--accent);
   color: #ffffff;
 }
-:root[data-custom-theme="true"] .primary:hover,
-:root[data-custom-theme="true"] .primary:focus-visible,
+:root[data-custom-theme="true"]
+  .primary:where(:enabled:not(.danger, [aria-busy="true"])):is(:hover, :focus-visible),
 :root[data-custom-theme="true"] .send-button:not(:disabled):hover {
   background: color-mix(in srgb, var(--accent) 88%, #000);
   color: #ffffff;

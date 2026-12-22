@@ -296,6 +296,19 @@
   }
 }
 
+.inbox-status-badge {
+  flex-shrink: 0;
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--inbox-status-color, var(--text-secondary));
+  background: color-mix(in srgb, var(--inbox-status-color, var(--text-secondary)) 12%, transparent);
+}
+.inbox-task-automation-badge {
+  --inbox-status-color: var(--text-secondary);
+}
+
 /* The task workbench uses the same neutral controls and typography as conversations. */
 .task-board-page {
   --inbox-attention: #956c30;
@@ -631,7 +644,8 @@
     flex: 1;
     height: 100%;
     min-width: 0;
-    overflow: auto;
+    overflow-x: auto;
+    overflow-y: hidden;
     scrollbar-width: thin;
   }
   .inbox-board {
@@ -640,13 +654,13 @@
     gap: 14px;
     width: max-content;
     min-width: 100%;
-    min-height: 100%;
+    height: 100%;
   }
   .inbox-column {
     flex: 1 0 272px;
     width: 272px;
     min-width: 272px;
-    min-height: 350px;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     background: var(--soft);
@@ -656,6 +670,7 @@
   .inbox-column-heading {
     display: flex;
     align-items: center;
+    flex-shrink: 0;
     gap: 7px;
     padding: 9px 9px 8px;
     min-height: 43px;
@@ -824,13 +839,17 @@
     flex: 1;
     gap: 7px;
     padding: 0 8px 10px;
-    min-height: 250px;
+    min-height: 0;
+    overflow: hidden auto;
+    overscroll-behavior-y: contain;
+    scrollbar-width: thin;
   }
   .inbox-task-card {
     position: relative;
     display: flex;
     align-items: flex-start;
-    min-width: 254px;
+    flex-shrink: 0;
+    min-width: 0;
     min-height: 79px;
     border: 1px solid var(--border);
     border-radius: 7px;
@@ -972,12 +991,19 @@
     display: flex;
     gap: 5px;
     align-items: center;
+    max-width: 100%;
     color: var(--text-secondary);
     font-size: 11px;
     line-height: 16px;
-    padding-right: 21px;
+    padding-inline-end: 21px;
+    white-space: nowrap;
+    > span:first-child {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
   }
-  .inbox-task-meta.attention > span:last-child {
+  .inbox-task-meta.attention > .inbox-status-badge:not(.inbox-task-automation-badge) {
     color: var(--inbox-attention);
   }
   .inbox-task-menu {
@@ -1059,6 +1085,12 @@
     left: 0;
     right: 0;
   }
+  .inbox-task-card.drop-before:first-child:before {
+    top: 0;
+  }
+  .inbox-drop-end {
+    flex-shrink: 0;
+  }
   .inbox-board.compact .inbox-task-open {
     padding-block: 7px;
   }
@@ -1101,13 +1133,6 @@
   }
   .inbox-detail-document .markdown {
     overflow-wrap: anywhere;
-  }
-  .inbox-status-badge {
-    border-radius: 5px;
-    padding: 1px 6px;
-    font-size: 11px;
-    color: var(--inbox-status-color);
-    background: color-mix(in srgb, var(--inbox-status-color) 12%, transparent);
   }
   [data-stage="clarify"] {
     --inbox-status-color: #ab720e;
@@ -1559,14 +1584,12 @@
       text-overflow: ellipsis;
     }
   }
-  .inbox-task-queue,
-  .inbox-task-automation-label {
+  .inbox-task-queue {
     grid-column: 1 / -1;
     overflow-wrap: anywhere;
   }
   .inbox-task-context,
-  .inbox-task-queue,
-  .inbox-task-automation-label {
+  .inbox-task-queue {
     color: var(--muted);
     font-size: 10px;
   }
@@ -2054,10 +2077,6 @@
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
-.inbox-task-automation-label {
-  font-size: 11px;
-  color: var(--muted);
-}
 .inbox-task-role-corner {
   position: absolute;
   right: 32px;
@@ -2137,8 +2156,8 @@
     background: var(--hover);
   }
 }
-.inbox-task-card:has(.inbox-task-role-corner .inbox-role-stack) .inbox-task-automation-label {
-  padding-right: 50px;
+.inbox-task-card:has(.inbox-task-role-corner .inbox-role-stack) .inbox-task-meta {
+  padding-inline-end: 54px;
 }
 .modal.task-automation-settings-modal {
   width: min(700px, calc(100vw - 32px));

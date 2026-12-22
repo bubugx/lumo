@@ -125,6 +125,56 @@ export function taskAutomationChecks(qa: QA) {
   const checks: string[] = [];
   const pass = (name: string) => checks.push(name);
   return {
+    async automationDispatchRecovery() {
+      await saveTaskAutomation({ ...(await settings()), enabled: false, concurrency: 1 });
+      const first = await create("故障隔离验收一", "CONTINUE");
+      const second = await create("故障隔离验收二", "QUICK", { dependencies: [first.id] });
+      for (const item of [first, second]) {
+        check(taskInboxStage(item) === "ready" && !item.runId, "Fixture must start idle");
+      }
+      await saveTaskAutomation({ ...(await settings()), enabled: true });
+      const continued = await qa.until(
+        async () => {
+          const item = await get(first.id);
+          return item.management?.attempt === 2 && taskInboxStage(item) === "review" && item;
+        },
+        "ordinary task dispatches and continues while the concierge goal is failing",
+        15000,
+      );
+      check(!(await get(second.id)).runId, "Dependent task ran before acceptance");
+      await taskInbox.review(continued, "approve");
+      const dependent = await waitStage(qa, second.id, "review");
+      check(dependent.runId && dependent.management?.attempt === 1, "Expected one dependent run");
+      const idle = await create("空闲调度与重启恢复验收", "QUICK", { enabled: false });
+      return { continued: continued.id, dependent: dependent.id, idle: idle.id };
+    },
+    async automationIdleDispatch({ id, afterRestart }: { id: string; afterRestart: boolean }) {
+      if (afterRestart) {
+        const item = await waitStage(qa, id, "review");
+        check(item.runId && item.management?.attempt === 1, "Recovery did not dispatch once");
+        await waitCheckpoint(qa, id);
+        await taskInbox.review(await get(id), "approve");
+      } else {
+        const item = await get(id);
+        check(
+          item.automation?.enabled && !item.runId,
+          "Idle scheduler dispatched without an event",
+        );
+      }
+      return { id };
+    },
+    async automationRetentionDeadline({ id }: { id: string }) {
+      await saveTaskAutomation({ ...(await settings()), retentionDays: 1 });
+      await qa.until(
+        async () => {
+          const item = await get(id);
+          return item.management?.workspace?.status === "released";
+        },
+        "workspace released at its configured deadline",
+        15000,
+      );
+      return { id };
+    },
     async automationExecutionLocations() {
       await saveTaskAutomation({ ...(await settings()), enabled: false });
       const projectPath = useHub
@@ -1394,11 +1444,22 @@ export function taskAutomationChecks(qa: QA) {
         "business queue filters tasks across all five stages",
       );
       check(document.querySelector(`[data-task-id="${target.id}"]`), "Queue filter lost its task");
+      const stages = Array.from(
+        document.querySelectorAll("[data-board-column], [data-collapsed-column]"),
+        (column) => column.getAttribute("data-stage"),
+      ).sort();
       check(
-        document.querySelectorAll("[data-board-column]").length === 5,
-        "Queue created duplicate state columns",
+        stages.join(",") === "clarify,done,ready,review,running",
+        "Unexpected stages: " + stages,
       );
-      await qa.click("全部任务");
+      const allTasks = await qa.until(
+        () =>
+          [...document.querySelectorAll<HTMLButtonElement>('[aria-label="任务视图"] button')].find(
+            (button) => button.querySelector("span")?.textContent === "全部任务",
+          ),
+        "all tasks navigation",
+      );
+      allTasks.click();
       await open(qa, target.id, "任务");
       await qa.capture("automation-custom-queue");
       const config = await settings();
@@ -1539,10 +1600,11 @@ export function taskAutomationChecks(qa: QA) {
         );
         await save(count);
         await qa.click("自动调度设置");
-        check(
-          dialog()?.querySelector('[role="radio"][aria-checked="true"]')?.textContent?.trim() ===
+        await qa.until(
+          () =>
+            dialog()?.querySelector('[role="radio"][aria-checked="true"]')?.textContent?.trim() ===
             `${count} 个任务`,
-          "Preset selection was not restored",
+          "restored concurrency preset " + count,
         );
         await cancel();
         persisted.push(count);
@@ -1553,12 +1615,13 @@ export function taskAutomationChecks(qa: QA) {
         await qa.fill("自定义并发任务数", String(count));
         await save(count);
         await qa.click("自动调度设置");
-        check(
-          dialog()?.querySelector('[role="radio"][aria-checked="true"]')?.textContent?.trim() ===
-            "自定义" &&
+        await qa.until(
+          () =>
+            dialog()?.querySelector('[role="radio"][aria-checked="true"]')?.textContent?.trim() ===
+              "自定义" &&
             document.querySelector<HTMLInputElement>('[aria-label="自定义并发任务数"]')?.value ===
               String(count),
-          "Custom setting was not restored",
+          "restored custom concurrency " + count,
         );
         if (count === 7) await qa.capture("automation-settings-custom-count");
         await cancel();

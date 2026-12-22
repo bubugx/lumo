@@ -258,6 +258,7 @@ pub(crate) fn deleted_receipt(item: &Item) -> Item {
     clean.draft.parameters.clear();
     clean.draft.automation = None;
     clean.management = Default::default();
+    clean.notes_updated_at = None;
     clean.draft.mention_ids.clear();
     clean.draft.attachments.clear();
     clean.original = None;
@@ -689,11 +690,14 @@ pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, 
             return Err(failure);
         }
     };
+    let changed_task = request.action != "rework" || !item.1.is_empty();
     crate::host_execution::publish(&app, item.1);
     if let Some(session) = item.0.session_id.as_ref().filter(|_| !linking) {
         crate::host_queue_runtime::start(app.clone(), session.clone());
     }
-    changed(&app);
+    if changed_task {
+        changed(&app);
+    }
     Ok(item.0)
 }
 pub(super) fn delivery_evidence(evidence: Option<&str>) -> Result<&str, String> {

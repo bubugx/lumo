@@ -158,8 +158,9 @@ export async function verifyConversationTask(page, output, baseUrl) {
   await page.evaluate(() => window.__qa.theme.getState().set({ mode: "dark" }));
   await page.screenshot({ path: resolve(output, "conversation-task-dark.png") });
   await page.evaluate(() => window.__qa.theme.getState().set({ mode: "light" }));
-  await contentTab("来源记录").click();
-  await detail.getByRole("heading", { name: "发现依据" }).waitFor();
+  await contentTab("任务记录").click();
+  await detail.getByRole("region", { name: "任务时间线" }).waitFor();
+  await detail.getByText("发现依据", { exact: true }).click();
   check("source records stay inside the task panel", await sameConversation());
   await contentTab("关联资源").click();
   check("resource management stays beside the conversation", await sameConversation());

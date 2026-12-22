@@ -326,7 +326,7 @@ pub async fn dispatch(
                     None,
                 )
                 .await?;
-                let _ = crate::stop_agent(app.state::<Hub>(), run).await;
+                let _ = crate::stop_agent(app.clone(), run).await;
             } else {
                 crate::respond_approval(
                     app.clone(),

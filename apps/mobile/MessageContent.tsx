@@ -133,7 +133,12 @@ function ProcessItem({
   if (block.type === "text")
     return (
       <View>
-        <MarkdownMessage text={current.text} assistant={assistant} mentionNames={mentionNames} />
+        <MarkdownMessage
+          text={current.text}
+          assistant={assistant}
+          mentionNames={mentionNames}
+          readingId={JSON.stringify([messageId, block.id])}
+        />
         {!!error && (
           <Pressable accessibilityRole="button" onPress={() => void expand(true)}>
             <Text style={styles.smallMuted}>{error} · 重试</Text>
@@ -275,6 +280,7 @@ export function MessageContent({
               text={message.text || fallback}
               assistant={message.role === "assistant"}
               mentionNames={mentionNames}
+              readingId={JSON.stringify([message.id])}
             />
           )}
         {groupBlocks(blocks).map((blocks) =>

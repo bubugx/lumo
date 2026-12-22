@@ -6,7 +6,7 @@
   padding: 3px;
 }
 .lumo-entry-icon {
-  background: url("../../assets/lumo-concierge-icon.png") center / 18px no-repeat;
+  object-fit: contain;
   transition: filter var(--motion-fast) var(--motion-ease-out);
 }
 .lumo-entry:not(:disabled):is(:hover, :focus-visible) > .lumo-entry-icon {
@@ -226,6 +226,14 @@
   }
   .lumo-work-list {
     max-height: 240px;
+  }
+  button.lumo-work-row {
+    border: 1px solid var(--border);
+    background: var(--accent-soft);
+
+    &:enabled:is(:hover, :focus-visible) {
+      background: var(--selection);
+    }
   }
 }
 .session-assignment-cards .lumo-work-row {

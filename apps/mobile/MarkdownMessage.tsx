@@ -63,14 +63,20 @@ function inline(tokens: Token[] = [], mentionNames?: readonly string[]): React.R
         );
   });
 }
-function blocks(tokens: Token[], depth = 0, mentionNames?: readonly string[]): React.ReactNode {
+function blocks(
+  tokens: Token[],
+  depth = 0,
+  mentionNames?: readonly string[],
+  readingId?: string,
+): React.ReactNode {
   if (depth > 12) return null;
   return tokens.map((t, i) => {
     const token = t as any;
     if (t.type === "space" || t.type === "def") return null;
+    const nativeID = readingId ? `conversation-reading-${readingId}-${i}` : undefined;
     if (t.type === "list")
       return (
-        <View key={i} style={styles.list}>
+        <View key={i} nativeID={nativeID} style={styles.list}>
           {token.items.map((item: any, n: number) => (
             <View key={n} style={styles.listRow}>
               <Text style={styles.bullet}>
@@ -88,10 +94,16 @@ function blocks(tokens: Token[], depth = 0, mentionNames?: readonly string[]): R
         </View>
       );
     if (t.type === "code" && isMermaid(token.text, token.lang || ""))
-      return <MermaidDiagram key={i} source={token.text} />;
+      return nativeID ? (
+        <View key={i} nativeID={nativeID}>
+          <MermaidDiagram source={token.text} />
+        </View>
+      ) : (
+        <MermaidDiagram key={i} source={token.text} />
+      );
     if (t.type === "code")
       return (
-        <ScrollView key={i} horizontal style={styles.code}>
+        <ScrollView key={i} nativeID={nativeID} horizontal style={styles.code}>
           <Text selectable style={styles.codeText}>
             {token.text}
           </Text>
@@ -99,14 +111,14 @@ function blocks(tokens: Token[], depth = 0, mentionNames?: readonly string[]): R
       );
     if (t.type === "blockquote")
       return (
-        <View key={i} style={styles.quote}>
+        <View key={i} nativeID={nativeID} style={styles.quote}>
           {blocks(token.tokens, depth + 1, mentionNames)}
         </View>
       );
-    if (t.type === "hr") return <View key={i} style={styles.hr} />;
+    if (t.type === "hr") return <View key={i} nativeID={nativeID} style={styles.hr} />;
     if (t.type === "table")
       return (
-        <ScrollView key={i} horizontal>
+        <ScrollView key={i} nativeID={nativeID} horizontal>
           <View>
             {[token.header, ...token.rows].map((row: any[], r: number) => (
               <View key={r} style={styles.tableRow}>
@@ -123,6 +135,7 @@ function blocks(tokens: Token[], depth = 0, mentionNames?: readonly string[]): R
     return (
       <Text
         key={i}
+        nativeID={nativeID}
         selectable
         style={[
           styles.paragraph,
@@ -142,16 +155,22 @@ export function MarkdownMessage({
   text,
   assistant = false,
   mentionNames,
+  readingId,
 }: {
   text: string;
   assistant?: boolean;
   mentionNames?: readonly string[];
+  readingId?: string;
 }) {
   const tokens = useMemo(
     () => lexer(assistant ? visibleAssistantText(text) : text),
     [text, assistant],
   );
-  return <View style={styles.root}>{blocks(tokens, 0, mentionNames)}</View>;
+  return (
+    <View style={styles.root}>
+      {blocks(tokens, 0, mentionNames, Platform.OS === "web" ? readingId : undefined)}
+    </View>
+  );
 }
 const styles = StyleSheet.create({
   root: { gap: 10, flexShrink: 1 },

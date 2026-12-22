@@ -52,12 +52,13 @@ export function lumoActivity(parent: Session | undefined, work: LumoWork[]) {
 }
 
 export function useLumoWork(parentId: string) {
-  const sessions = useHub((s) => s.sessions);
-  const items = useTaskInbox((s) => s.page.items);
+  const localId = computerReference(parentId) ? "" : parentId;
+  const sessions = useHub((s) => (localId ? s.sessions : undefined));
+  const items = useTaskInbox((s) => (localId ? s.page.items : undefined));
   const receipts = useLumoReceipts((s) => s.byParent[parentId]);
   return useMemo(
-    () => lumoWork(parentId, sessions, items, receipts),
-    [parentId, sessions, items, receipts],
+    () => (sessions && items ? lumoWork(localId, sessions, items, receipts) : receipts || []),
+    [localId, sessions, items, receipts],
   );
 }
 export function openLumoWork(parentId: string, item: LumoWork) {

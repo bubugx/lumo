@@ -4,8 +4,12 @@ import type { LumoWork } from "@lumo/protocol/lumo";
 import { taskInboxStage, type TaskInboxItem } from "@lumo/protocol/task-inbox";
 import type { Session } from "./types";
 
-export const useLumoReceipts = create<{ byParent: Record<string, LumoWork[]> }>(() => ({
+export const useLumoReceipts = create<{
+  byParent: Record<string, LumoWork[]>;
+  legacyScheduleCreations: Record<string, Record<string, number>>;
+}>(() => ({
   byParent: {},
+  legacyScheduleCreations: {},
 }));
 
 const watchers = new Map<string, { references: number; dispose: () => void }>();
@@ -24,15 +28,29 @@ export function watchLumoWork(parentId: string) {
     if (disposed || busy) return;
     busy = true;
     try {
-      const page = await call<{ items: LumoWork[] }>("lumo_work_list", { parentId });
+      const page = await call<{
+        items: LumoWork[];
+        legacyScheduleCreations?: Record<string, number>;
+      }>("lumo_work_list", { parentId });
       if (!disposed) {
         const rows = page.items.map((item) => ({
           ...item,
           taskId: item.kind === "task" && item.status !== "deleted" ? item.id : undefined,
         }));
-        if (JSON.stringify(useLumoReceipts.getState().byParent[parentId]) !== JSON.stringify(rows))
+        const current = useLumoReceipts.getState();
+        const scheduleCreations =
+          page.legacyScheduleCreations ?? current.legacyScheduleCreations[parentId] ?? {};
+        if (
+          JSON.stringify(current.byParent[parentId]) !== JSON.stringify(rows) ||
+          JSON.stringify(current.legacyScheduleCreations[parentId]) !==
+            JSON.stringify(scheduleCreations)
+        )
           useLumoReceipts.setState((state) => ({
             byParent: { ...state.byParent, [parentId]: rows },
+            legacyScheduleCreations: {
+              ...state.legacyScheduleCreations,
+              [parentId]: scheduleCreations,
+            },
           }));
       }
     } catch {

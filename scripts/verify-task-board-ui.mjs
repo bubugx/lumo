@@ -23,6 +23,7 @@ const execute = promisify(execFile);
 
 const fileActionsRun = process.argv.includes("--file-actions");
 const automationRun = process.argv.includes("--automation");
+const dispatchRecoveryOnly = automationRun && process.argv.includes("--dispatch-recovery-only");
 const columnsDragOnly = process.argv.includes("--columns-drag-only");
 const columnsOnly = process.argv.includes("--columns-only") || columnsDragOnly;
 const workspacesOnly = process.argv.includes("--workspaces-only");
@@ -62,7 +63,7 @@ const identifier = columnsOnly
   : fileActionsRun
     ? "studio.lumo.qa.task-file-actions"
     : automationRun
-      ? "studio.lumo.qa.task-automation"
+      ? `studio.lumo.qa.task-${dispatchRecoveryOnly ? "dispatch-recovery" : "automation"}`
       : summaryRun
         ? "studio.lumo.qa.task-summary"
         : composerRun
@@ -577,6 +578,55 @@ try {
       ])
         pass("接入入口透明背景、无边框与窗口布局", await rpc("taskFixesLayout", scenario));
       pass("接入与测试四标签与草稿保留", await rpc("integration"));
+    } else if (dispatchRecoveryOnly) {
+      // A saved goal may reference work that cannot be loaded. Leave the
+      // failure present while the separate task queue is executing.
+      await execute("sqlite3", [
+        "-cmd",
+        ".timeout 5000",
+        join(instance, "host-runtime", "host.sqlite"),
+        `INSERT INTO lumo_goals VALUES(
+          'qa-stale-goal','qa-parent','active',1,'{"sessionId":"qa-parent"}',1
+        );
+        INSERT INTO lumo_steps VALUES(
+          'qa-stale-goal','step','qa-missing-task','qa-fingerprint','[]'
+        );`,
+      ]);
+      const recovery = await rpc("automationDispatchRecovery");
+      pass("管家目标引用的任务缺失时，普通队列仍能派发、接续并在验收后解锁依赖", recovery);
+      // Update the isolated database without sending a host event. An idle
+      // dispatcher must leave the work untouched until startup recovery.
+      assert.match(recovery.idle, /^[\da-f-]{36}$/i);
+      await new Promise((done) => setTimeout(done, 1000));
+      await execute("sqlite3", [
+        "-cmd",
+        ".timeout 5000",
+        join(instance, "host-runtime", "host.sqlite"),
+        `UPDATE task_inbox SET document=json_set(document,'$.automation.enabled',json('true'))
+          WHERE id='${recovery.idle}';`,
+      ]);
+      await new Promise((done) => setTimeout(done, 2600));
+      pass("空闲时没有定期扫队列", await rpc("automationIdleDispatch", { id: recovery.idle }));
+      await stop();
+      ready = false;
+      native = launch();
+      await until(() => ready, "native host restart with eligible tasks", 90000);
+      pass(
+        "宿主启动恢复后自动派发一次",
+        await rpc("automationIdleDispatch", { id: recovery.idle, afterRestart: true }),
+      );
+      const acceptedAt = Date.now() - 86_400_000 + 4500;
+      await execute("sqlite3", [
+        "-cmd",
+        ".timeout 5000",
+        join(instance, "host-runtime", "host.sqlite"),
+        `UPDATE task_inbox SET document=json_set(document,'$.reviews[#-1].at',${acceptedAt})
+          WHERE id='${recovery.idle}';`,
+      ]);
+      pass(
+        "现场保留期按到期时间触发清理",
+        await rpc("automationRetentionDeadline", { id: recovery.idle }),
+      );
     } else if (
       automationRun &&
       (process.argv.includes("--queues-only") ||

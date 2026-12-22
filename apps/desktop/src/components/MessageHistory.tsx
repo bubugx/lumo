@@ -10,51 +10,77 @@ import {
   historyViewportRange,
   historyWindowStart,
 } from "../lib/history-window";
-import { useMessageFocus } from "../lib/message-focus";
+import { revealHistoryMessage, useMessageFocus } from "../lib/message-focus";
 import { diagnostic } from "../lib/diagnostics";
 import type { TextReference } from "../lib/text-references";
 import type { Message, Session } from "../lib/types";
-import { computerObjectId } from "../lib/computer-identity";
+import { computerObjectId, computerReference } from "../lib/computer-identity";
 import { useConversationSource } from "../lib/conversation-source";
 import { MessageView } from "./Message";
 import { MessageSelection } from "./MessageSelection";
+import { MessageContextMenu } from "./MessageContextMenu";
 import { TeamPreparation } from "./TeamProgress";
 import { visibleConversationMessages } from "@lumo/protocol/message-text";
+import { earlierLumoReplies, lumoDiscussions, lumoMessageTime } from "../lib/lumo-discussion";
+import { useLumoWork } from "../lib/lumo-work";
+import { useHub } from "../lib/store";
+
+function useRelatedDiscussions(session?: Session) {
+  const id = session?.kind === "lumo" ? session.id : "";
+  const messages = session?.messages;
+  const work = useLumoWork(id);
+  return useMemo(
+    () =>
+      id && messages ? lumoDiscussions(computerReference(id)?.id || id, messages, work) : undefined,
+    [id, messages, work],
+  );
+}
+
+function conversationRows(history: Message[], lumo: boolean, remote: boolean) {
+  const visibleHistory = visibleConversationMessages(history);
+  const earlier = lumo ? earlierLumoReplies(visibleHistory) : undefined;
+  const visible = earlier
+    ? visibleHistory
+        .filter((message) => !earlier.has(message.id))
+        .sort((left, right) => lumoMessageTime(left) - lumoMessageTime(right))
+    : visibleHistory;
+  const assignments = new Map<string, Message[]>();
+  if (remote) return { messages: visible, assignments, earlier };
+  const replies = new Map<string, string>();
+  for (const message of visible)
+    if (message.role === "assistant" && message.runId) replies.set(message.runId, message.id);
+  const messages = visible.filter((message) => {
+    const run = message.role === "system" && message.sessionAssignment?.sourceRunId;
+    const reply = run ? replies.get(run) : undefined;
+    if (!reply) return true;
+    const receipts = assignments.get(reply);
+    if (receipts) receipts.push(message);
+    else assignments.set(reply, [message]);
+    return false;
+  });
+  return { messages, assignments, earlier };
+}
 
 export const MessageHistory = memo(function MessageHistory({
   session,
   onReference,
   onSideReference,
   sideDisabled,
-  delegatedWork,
   footer,
 }: {
   session: Session;
   onReference: (reference: TextReference) => void;
   onSideReference?: (reference: TextReference) => void;
   sideDisabled?: boolean;
-  delegatedWork?: (message: Message) => ReactNode;
   footer?: ReactNode;
 }) {
   const source = useConversationSource();
-  const { messages, assignments } = useMemo(() => {
-    const visible = visibleConversationMessages(session.messages);
-    const assignments = new Map<string, Message[]>();
-    if (source) return { messages: visible, assignments };
-    const replies = new Map<string, string>();
-    for (const message of visible)
-      if (message.role === "assistant" && message.runId) replies.set(message.runId, message.id);
-    const messages = visible.filter((message) => {
-      const run = message.role === "system" && message.sessionAssignment?.sourceRunId;
-      const reply = run ? replies.get(run) : undefined;
-      if (!reply) return true;
-      const receipts = assignments.get(reply);
-      if (receipts) receipts.push(message);
-      else assignments.set(reply, [message]);
-      return false;
-    });
-    return { messages, assignments };
-  }, [session.messages, source]);
+  const remote = !!source;
+  const related = useRelatedDiscussions(session);
+  const { messages, assignments, earlier } = useMemo(
+    () => conversationRows(session.messages, session.kind === "lumo", remote),
+    [session.kind, session.messages, remote],
+  );
   const host = useRef<HTMLDivElement>(null);
   const topSpacer = useRef<HTMLDivElement>(null);
   const bottomSpacer = useRef<HTMLDivElement>(null);
@@ -68,6 +94,10 @@ export const MessageHistory = memo(function MessageHistory({
     retainedId?: string;
   }>(() => ({ first: historyWindowStart(messages), end: Infinity, firstId: messages[0]?.id }));
   const focus = useMessageFocus((state) => (state.sessionId === session.id ? state.messageId : ""));
+  const redirected = earlier?.get(focus);
+  useLayoutEffect(() => {
+    if (redirected) revealHistoryMessage(session.id, redirected);
+  }, [redirected, session.id]);
   const indices = useMemo(
     () => new Map(messages.map((message, index) => [message.id, index])),
     [messages],
@@ -267,8 +297,8 @@ export const MessageHistory = memo(function MessageHistory({
         key={messages[index].id}
         message={messages[index]}
         sessionId={session.id}
-        delegatedWork={delegatedWork?.(messages[index])}
         assignmentReceipts={assignments.get(messages[index].id)}
+        relatedCount={related?.get(messages[index].id)?.length}
       />,
     );
   const retainedBefore = retained !== undefined && retained < first;
@@ -307,18 +337,84 @@ export const MessageHistory = memo(function MessageHistory({
     );
   }
   return (
-    <div className="messages message-history" ref={host}>
-      <MessageSelection
-        host={host}
-        sessionId={session.id}
-        source={source ? session.name : undefined}
-        onReference={onReference}
-        onSideReference={onSideReference}
-        sideDisabled={sideDisabled}
-      />
-      {rows}
-      {footer}
-      {!source && <TeamPreparation session={session} />}
-    </div>
+    <MessageContextMenu
+      sessionId={session.id}
+      onReference={session.archivedAt ? undefined : onReference}
+      onSideReference={onSideReference}
+      sideDisabled={sideDisabled}
+    >
+      <div className="messages message-history" ref={host}>
+        <MessageSelection
+          host={host}
+          sessionId={session.id}
+          source={source ? session.name : undefined}
+          onReference={onReference}
+          onSideReference={onSideReference}
+          sideDisabled={sideDisabled}
+        />
+        {rows}
+        {footer}
+        {!source && <TeamPreparation session={session} />}
+      </div>
+    </MessageContextMenu>
   );
 });
+
+export function LumoDiscussionPanel({
+  sessionId,
+  messageId,
+  beforeReply,
+}: {
+  sessionId?: string;
+  messageId?: string;
+  beforeReply?: () => void;
+}) {
+  const source = useConversationSource();
+  const local = useHub((state) => state.sessions.find((session) => session.id === sessionId));
+  const session = source?.session || local;
+  const related = useRelatedDiscussions(session);
+  const discussion = messageId ? related?.get(messageId) : undefined;
+  const history = local?.messages;
+  const assignments = useMemo(
+    () => (history ? conversationRows(history, true, false).assignments : undefined),
+    [history],
+  );
+  if (!session || !discussion) return <div className="tool-empty">这组相关对话已不可用</div>;
+  return (
+    <MessageContextMenu
+      key={discussion[0].id}
+      sessionId={session.id}
+      onReference={
+        !source && !session.archivedAt
+          ? (reference) => {
+              beforeReply?.();
+              window.dispatchEvent(
+                new CustomEvent("lumo:compose", {
+                  detail: {
+                    mode: "append",
+                    sessionId: session.id,
+                    text: "",
+                    attachments: [],
+                    textReferences: [reference],
+                  },
+                }),
+              );
+            }
+          : undefined
+      }
+    >
+      <section className="lumo-discussion-messages" aria-label="相关对话" tabIndex={0}>
+        {discussion.map((message) => (
+          <MessageView
+            key={message.id}
+            message={message}
+            sessionId={session.id}
+            display="discussion"
+            beforeReply={beforeReply}
+            assignmentReceipts={assignments?.get(message.id)}
+          />
+        ))}
+      </section>
+    </MessageContextMenu>
+  );
+}

@@ -555,6 +555,9 @@ export function createRemote(channel: string) {
           .map((m) => ({
             id: m.id,
             lumoWorkIds: m.lumoWorkIds,
+            lumoReplyTo: m.lumoReplyTo,
+            lumoRelatedMessageId: m.lumoRelatedMessageId,
+            lumoProgress: m.lumoProgress,
             runId: m.runId,
             agentId: m.agentId,
             roleId: m.roleId,
@@ -657,6 +660,7 @@ export function createRemote(channel: string) {
             i.executionStatus,
             i.executionWaiting,
             i.controlPending,
+            i.notesUpdatedAt,
           ]),
           (hub.schedules || [])
             .slice(0, 100)
@@ -734,6 +738,8 @@ export function createRemote(channel: string) {
           "desktop_workspace_v1",
           "task_default_permission_v1",
           "task_defaults_v1",
+          "task_timeline_v1",
+          "task_timeline_rich_v1",
           ...(channel === "mobile" ? ["pairing-delegation"] : []),
         ],
         updated: Date.now(),

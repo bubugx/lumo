@@ -1,6 +1,7 @@
 use super::*;
 use crate::host_store::fingerprint;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{Mutex, Notify};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -110,6 +111,7 @@ impl Default for Settings {
 pub struct Runtime {
     pub(crate) gate: Mutex<()>,
     wake: Notify,
+    retention_wake: Notify,
 }
 
 pub(super) fn schema(store: &HostStore) -> Result<(), String> {
@@ -253,7 +255,6 @@ pub async fn task_automation_save(
     let store = app.state::<crate::Hub>().host.clone();
     let result = tauri::async_runtime::spawn_blocking(move || save_settings(&store, settings)).await.map_err(error)??;
     changed(&app);
-    wake(&app);
     Ok(result)
 }
 pub(super) fn save_settings(store: &HostStore, mut settings: Settings) -> Result<Settings, String> {
@@ -598,11 +599,14 @@ pub async fn start_item(
     })
     .await
     .map_err(error)??;
+    let dispatched = !events.is_empty();
     crate::host_execution::publish(app, events);
     if let Some(session) = &item.session_id {
         crate::host_queue_runtime::start(app.clone(), session.clone());
     }
-    changed(app);
+    if dispatched {
+        changed(app);
+    }
     Ok(item)
 }
 
@@ -950,7 +954,6 @@ pub(super) async fn manage(app: &AppHandle, request: board::Action) -> Result<It
     .await
     .map_err(error)??;
     changed(app);
-    wake(app);
     Ok(item)
 }
 pub(super) fn manage_on(
@@ -1050,6 +1053,7 @@ pub(super) fn manage_on(
 pub fn wake(app: &AppHandle) {
     if let Some(runtime) = app.try_state::<Arc<Runtime>>() {
         runtime.wake.notify_one();
+        runtime.retention_wake.notify_one();
     }
 }
 pub(super) fn instructions(item: &Item, request: &mut crate::types::RunRequest) {
@@ -1088,13 +1092,13 @@ pub fn start(app: AppHandle) {
             eprintln!("授权恢复核对失败：{reason}");
             return;
         }
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+        tauri::async_runtime::spawn(retain_workspaces(app.clone()));
+        let runtime = app.state::<Arc<Runtime>>();
         loop {
-            let runtime = app.state::<Arc<Runtime>>();
-            tokio::select! { _ = interval.tick() => {}, _ = runtime.wake.notified() => {} }
-            if let Err(reason) = tick(&app).await {
+            if let Err(reason) = reconcile(&app).await {
                 eprintln!("任务调度检查失败：{reason}");
             }
+            runtime.wake.notified().await;
         }
     });
 }
@@ -1118,78 +1122,130 @@ pub(super) fn recover_answers(store: &HostStore) -> Result<(), String> {
     tx.commit().map_err(error)
 }
 
-async fn tick(app: &AppHandle) -> Result<(), String> {
-    super::concierge::runtime::tick(app).await?;
-    super::workspace_tools::drain(app).await?;
+async fn retain_workspaces(app: AppHandle) {
+    let runtime = app.state::<Arc<Runtime>>();
+    loop {
+        match release_expired_workspaces(&app).await {
+            Ok(Some(due)) => {
+                tokio::select! {
+                    _ = runtime.retention_wake.notified() => {},
+                    _ = tokio::time::sleep(Duration::from_millis(due.saturating_sub(host_store::now()))) => {},
+                }
+            }
+            result => {
+                if let Err(reason) = result {
+                    eprintln!("任务工作区保留期限检查失败：{reason}");
+                }
+                runtime.retention_wake.notified().await;
+            }
+        }
+    }
+}
+
+async fn release_expired_workspaces(app: &AppHandle) -> Result<Option<u64>, String> {
+    let store = app.state::<crate::Hub>().host.clone();
+    let reading = store.clone();
+    let candidates = tauri::async_runtime::spawn_blocking(move || {
+        let db = reading.connection()?;
+        let snapshot = db.unchecked_transaction().map_err(error)?;
+        let Some(days) = settings_on(&snapshot)?.retention_days else {
+            return Ok(vec![]);
+        };
+        let items = all_on(&snapshot)?;
+        Ok::<_, String>(
+            items
+                .iter()
+                .filter(|item| {
+                    item.stage.as_deref() == Some("done")
+                        && item.management.workspace.as_ref().is_some_and(|work| {
+                            !work.custom && work.status == "ready" && work.error.is_none()
+                        })
+                        && !items.iter().any(|dep| {
+                            dep.stage.as_deref() != Some("done")
+                                && dep.draft.automation.as_ref().is_some_and(|policy| {
+                                    policy.dependencies.contains(&item.id)
+                                })
+                        })
+                })
+                .map(|item| {
+                    let since = item
+                        .management
+                        .archived_at
+                        .or_else(|| {
+                            item.reviews
+                                .iter()
+                                .filter(|r| r.verdict == "accept")
+                                .map(|r| r.at)
+                                .max()
+                        })
+                        .unwrap_or(item.updated_at);
+                    let request = board::Action {
+                        id: item.id.clone(),
+                        revision: item.revision,
+                        command_id: format!("task-retain-{}-{}", item.id, item.revision),
+                        action: "release".into(),
+                        note: None,
+                        before_id: None,
+                        run_id: item.run_id.clone(),
+                    };
+                    (since.saturating_add(u64::from(days) * 86_400_000), request)
+                })
+                .collect::<Vec<_>>(),
+        )
+    })
+    .await
+    .map_err(error)??;
+    let mut next_due = None;
+    for (due, request) in candidates {
+        if due > host_store::now() {
+            next_due = Some(next_due.map_or(due, |next: u64| next.min(due)));
+            continue;
+        }
+        if let Err(reason) = manage(app, request.clone()).await {
+            let store = store.clone();
+            let recorded = tauri::async_runtime::spawn_blocking(move || {
+                let db = store.connection()?;
+                let tx = write_transaction(&db)?;
+                let mut current = get_on(&tx, &request.id)?;
+                if current.revision != request.revision {
+                    return Ok(false);
+                }
+                if let Some(workspace) = current.management.workspace.as_mut() {
+                    workspace.error = Some(reason);
+                }
+                current.revision += 1;
+                write_on(&tx, &current)?;
+                tx.commit().map_err(error)?;
+                Ok::<_, String>(true)
+            })
+            .await
+            .map_err(error)??;
+            if recorded {
+                changed(app);
+            }
+        }
+    }
+    Ok(next_due)
+}
+
+async fn reconcile(app: &AppHandle) -> Result<(), String> {
+    if let Err(reason) = super::workspace_tools::drain(app).await {
+        eprintln!("任务工作区清理检查失败：{reason}");
+    }
     let hub = app.state::<crate::Hub>();
     let store = hub.host.clone();
     let db_store = store.clone();
     let (items, config, occupants) = tauri::async_runtime::spawn_blocking(move || {
         let db = db_store.connection()?;
-        Ok::<_, String>((all_on(&db)?, settings_on(&db)?, execution_occupants_on(&db)?))
+        let snapshot = db.unchecked_transaction().map_err(error)?;
+        Ok::<_, String>((
+            all_on(&snapshot)?,
+            settings_on(&snapshot)?,
+            execution_occupants_on(&snapshot)?,
+        ))
     })
     .await
     .map_err(error)??;
-    if let Some(days) = config.retention_days {
-        for item in items.iter().filter(|i| {
-            i.stage.as_deref() == Some("done")
-                && i.management
-                    .workspace
-                    .as_ref()
-                    .is_some_and(|w| !w.custom && w.status == "ready" && w.error.is_none())
-        }) {
-            let since = item
-                .management
-                .archived_at
-                .or_else(|| {
-                    item.reviews
-                        .iter()
-                        .filter(|r| r.verdict == "accept")
-                        .map(|r| r.at)
-                        .max()
-                })
-                .unwrap_or(item.updated_at);
-            if host_store::now().saturating_sub(since) < u64::from(days) * 86_400_000
-                || items.iter().any(|dep| {
-                    dep.stage.as_deref() != Some("done")
-                        && dep
-                            .draft
-                            .automation
-                            .as_ref()
-                            .is_some_and(|p| p.dependencies.contains(&item.id))
-                })
-            {
-                continue;
-            }
-            let request = board::Action {
-                id: item.id.clone(),
-                revision: item.revision,
-                command_id: format!("task-retain-{}-{}", item.id, item.revision),
-                action: "release".into(),
-                note: None,
-                before_id: None,
-                run_id: item.run_id.clone(),
-            };
-            if let Err(reason) = manage(app, request).await {
-                let store = store.clone();
-                let id = item.id.clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    let db = store.connection()?;
-                    let tx = write_transaction(&db)?;
-                    let mut current = get_on(&tx, &id)?;
-                    if let Some(workspace) = current.management.workspace.as_mut() {
-                        workspace.error = Some(reason);
-                    }
-                    current.revision += 1;
-                    write_on(&tx, &current)?;
-                    tx.commit().map_err(error)
-                })
-                .await
-                .map_err(error)??;
-                changed(app);
-            }
-        }
-    }
     for item in items.iter().filter(|i| {
         i.management.workspace.is_some()
             && i.run_id.is_some()
@@ -1203,7 +1259,7 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
         let revision = item.revision;
         let runtime = app.state::<Arc<Runtime>>();
         let _gate = runtime.gate.lock().await;
-        let result = tauri::async_runtime::spawn_blocking(move || {
+        let result = tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
             let db = store.connection()?;
             if !db
                 .query_row(
@@ -1213,17 +1269,17 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
                 )
                 .map_err(error)?
             {
-                return Ok(());
+                return Ok(false);
             }
             let mut captured = get_on(&db, &id)?;
             if captured.revision != revision || board::is_active_on(&db, &captured)? {
-                return Ok(());
+                return Ok(false);
             }
             let result = workspace::checkpoint(&file, &mut captured);
             let tx = write_transaction(&db)?;
             let mut current = get_on(&tx, &id)?;
             if current.run_id != captured.run_id || board::is_active_on(&tx, &current)? {
-                return Ok(());
+                return Ok(false);
             }
             match result {
                 Ok(()) => {
@@ -1234,30 +1290,37 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
                 Err(reason) => current.management.checkpoint_error = Some(reason),
             }
             write_on(&tx, &current)?;
-            tx.commit().map_err(error)
+            tx.commit().map_err(error)?;
+            Ok(true)
         })
         .await
         .map_err(error)?;
         drop(_gate);
-        if let Err(reason) = result {
-            eprintln!("任务成果保存失败：{reason}");
+        match result {
+            Ok(true) => changed(app),
+            Ok(false) => {}
+            Err(reason) => eprintln!("任务成果保存失败：{reason}"),
         }
-        changed(app);
     }
-    notify(app, &items, &config).await?;
-    resume_answers(app).await?;
+    if let Err(reason) = notify(app, &items, &config).await {
+        eprintln!("任务通知检查失败：{reason}");
+    }
+    if let Err(reason) = resume_answers(app).await {
+        eprintln!("任务授权恢复失败：{reason}");
+    }
     if !config.enabled {
         return Ok(());
     }
     for item in &items {
-        if item.management.archived_at.is_some() || item.management.error.is_some() {
+        if item.management.archived_at.is_some()
+            || item.management.error.is_some()
+            || item.control_pending.is_some()
+            || !item.draft.automation.as_ref().is_some_and(|p| p.enabled)
+            || wait_reason(item, &items, &config).is_some()
+        {
             continue;
         }
-        if config.enabled
-            && wait_reason(item, &items, &config).is_none()
-            && item.stage.as_deref() == Some("review")
-            && item.draft.automation.as_ref().is_some_and(|p| p.enabled)
-        {
+        if item.stage.as_deref() == Some("review") {
             let reading_store = store.clone();
             let run = item.run_id.clone();
             let text = tauri::async_runtime::spawn_blocking(move || {
@@ -1296,27 +1359,28 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
                         before_id: None,
                         run_id: item.run_id.clone(),
                     };
-                    if let Err(reason) = super::task_inbox_action(app.clone(), request).await {
-                        save_error(&store, &item.id, item.revision, &reason).await?;
-                        changed(app);
-                        continue;
+                    match super::task_inbox_action(app.clone(), request).await {
+                        Ok(next) if next.run_id != item.run_id => break,
+                        Ok(_) => {}
+                        Err(reason) => {
+                            save_error(&store, &item.id, item.revision, &reason).await?;
+                            changed(app);
+                        }
                     }
                 }
-                break;
+                continue;
             }
         }
-        if item.draft.automation.as_ref().is_some_and(|p| p.enabled)
-            && item.stage.as_deref() == Some("ready")
+        if item.stage.as_deref() == Some("ready")
             && ![Some("error"), Some("interrupted"), Some("cancelled")]
                 .contains(&item.execution_status.as_deref())
             && !item.clarification_required
             && !board::missing(item)
-            && wait_reason(item, &items, &config).is_none()
         {
             if capacity(item, &occupants, &config).is_err() {
                 continue;
             }
-            if let Err(reason) = start_item(
+            match start_item(
                 app,
                 item.id.clone(),
                 item.revision,
@@ -1325,10 +1389,13 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
             )
             .await
             {
-                save_error(&store, &item.id, item.revision, &reason).await?;
-                changed(app);
+                Ok(next) if next.run_id != item.run_id => break,
+                Ok(_) => {}
+                Err(reason) => {
+                    save_error(&store, &item.id, item.revision, &reason).await?;
+                    changed(app);
+                }
             }
-            break;
         }
     }
     Ok(())
@@ -1461,7 +1528,7 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
             if let Err(reason) = saved.map_err(error).and_then(|result| result) {
                 eprintln!("任务通知回执保存失败：{reason}");
             }
-            changed(&next);
+            let _ = next.emit("task-inbox-changed", ());
         });
     }
     Ok(())
@@ -1522,7 +1589,6 @@ pub async fn defer_answer(
     .map_err(error)??;
     if saved {
         changed(app);
-        wake(app);
     }
     Ok(saved)
 }

@@ -169,6 +169,9 @@ export type MobileSession = {
   messageTotal?: number;
   messages: {
     lumoWorkIds?: string[];
+    lumoReplyTo?: string;
+    lumoRelatedMessageId?: string;
+    lumoProgress?: boolean;
     runId?: string;
     agentId?: string;
     roleId?: string;

@@ -33,7 +33,17 @@ let passed = false;
 try {
   await page.addInitScript(() => localStorage.setItem("lumo.onboarding.v1", "seen"));
   await page.goto(process.env.LUMO_CONCIERGE_QA_URL || "http://127.0.0.1:1517");
-  await page.getByRole("button", { name: "Lumo 统一管家", exact: true }).click();
+  const lumoEntry = page.getByRole("button", { name: "Lumo 统一管家", exact: true });
+  await lumoEntry.waitFor();
+  const sidebarMascot = lumoEntry.locator("img.lumo-entry-icon");
+  assert.equal(await sidebarMascot.count(), 1, "侧栏管家入口应显示角色图片");
+  const mascotUrl = (mascot) =>
+    mascot.evaluate(async (image) => {
+      await image.decode();
+      return image.currentSrc;
+    });
+  const sidebarMascotUrl = await mascotUrl(sidebarMascot);
+  await lumoEntry.click();
   await page.getByRole("heading", { name: "交给 Lumo 来安排" }).waitFor();
   const conversation = page.locator(".workbench > .conversation");
   const activityTrigger = conversation.locator(".lumo-concierge-trigger");
@@ -197,6 +207,7 @@ try {
   await back.click();
   await page.evaluate(async () => {
     const { useHub } = await import("/src/lib/store.ts");
+    const { useLumoReceipts } = await import("/src/lib/lumo-work-host.ts");
     const { rememberProjectBranch } = await import("/src/lib/project-git-branch.ts");
     rememberProjectBranch(
       { projectId: "qa-project", projectPath: "/qa/product-workbench" },
@@ -247,8 +258,59 @@ try {
         ),
       ],
     });
+    useLumoReceipts.setState({
+      legacyScheduleCreations: {
+        [parent.id]: {
+          "qa-legacy-schedule": now,
+          "qa-recreated-schedule": now - 1000,
+        },
+      },
+    });
     hub.update({
       notice: "",
+      schedules: [
+        {
+          id: "qa-manual-schedule",
+          name: "手工创建的定时任务",
+          enabled: true,
+          updatedAt: now,
+          lastTriggeredAt: now,
+          runs: [
+            {
+              id: "qa-manual-run",
+              sessionId: "qa-manual-run-session",
+              started: now,
+              status: "thinking",
+            },
+          ],
+        },
+        {
+          id: "qa-other-schedule",
+          name: "其他会话创建的定时任务",
+          enabled: true,
+          createdBySessionId: "qa-child-query",
+          updatedAt: now,
+        },
+        {
+          id: "qa-concierge-schedule",
+          name: "管家创建的巡检",
+          enabled: true,
+          createdBySessionId: parent.id,
+          createdAt: now,
+        },
+        {
+          id: "qa-legacy-schedule",
+          name: "有创建回执的旧巡检",
+          enabled: false,
+          createdAt: now,
+        },
+        {
+          id: "qa-recreated-schedule",
+          name: "同 ID 重新创建的计划",
+          enabled: true,
+          createdAt: now,
+        },
+      ],
       sessions: [
         {
           ...parent,
@@ -279,6 +341,16 @@ try {
           "qa-analyst",
           "只需要解释路由入口，无持续跟进事项。",
         ),
+        {
+          ...parent,
+          id: "qa-manual-run-session",
+          name: "手工计划的运行会话",
+          kind: undefined,
+          scheduleId: "qa-manual-schedule",
+          messages: [],
+          status: "thinking",
+          created: now,
+        },
       ],
       activeSession: parent.id,
       activeWorkspace: "",
@@ -307,6 +379,16 @@ try {
   assert.equal(sessionDropStyle.overlayContent, '"松开即可引用该会话"');
   const activityButton = conversation.getByRole("button", { name: "打开管家活动", exact: true });
   await activityButton.waitFor();
+  assert.equal(
+    await mascotUrl(activityButton.locator("img")),
+    sidebarMascotUrl,
+    "会话浮标和侧栏入口应使用同一张角色图片",
+  );
+  const { width, height } = await activityButton.boundingBox();
+  assert.deepEqual(
+    { width: Math.round(width), height: Math.round(height) },
+    { width: 48, height: 48 },
+  );
   const activityOffset = () =>
     activityTrigger.evaluate((button) => {
       const { left } = button.getBoundingClientRect();
@@ -315,6 +397,15 @@ try {
     });
   assert.deepEqual(await activityOffset(), { left: 28, top: 34 }, "浮标默认位于会话区左上角");
   await capture("lumo-activity-trigger");
+  await page.evaluate(async () => {
+    const { useTheme } = await import("/src/lib/theme.ts");
+    useTheme.getState().set({ mode: "light" });
+  });
+  await capture("lumo-activity-trigger-light");
+  await page.evaluate(async () => {
+    const { useTheme } = await import("/src/lib/theme.ts");
+    useTheme.getState().set({ mode: "dark" });
+  });
   await page.setViewportSize({ width: 680, height: 760 });
   assert.deepEqual(await activityOffset(), { left: 28, top: 34 }, "窄窗口保持左上角位置");
   await page.setViewportSize({ width: 1440, height: 940 });
@@ -337,12 +428,42 @@ try {
   await page.getByRole("button", { name: "新聊天", exact: true }).click();
   await conversation.locator(".welcome").waitFor();
   assert.equal(await activityTrigger.count(), 0);
-  await page.getByRole("button", { name: "Lumo 统一管家", exact: true }).click();
+  await lumoEntry.click();
   await activityButton.waitFor();
   assert.deepEqual(await activityOffset(), draggedOffset, "重新进入会话应恢复拖动位置");
+  await page.setViewportSize({ width: 680, height: 760 });
+  const narrowConversation = await conversation.boundingBox();
+  const narrowActivityButton = await activityButton.boundingBox();
+  await page.mouse.move(narrowActivityButton.x + 24, narrowActivityButton.y + 24);
+  await page.mouse.down();
+  await page.mouse.move(
+    narrowConversation.x + narrowConversation.width - 2,
+    narrowActivityButton.y,
+  );
+  await page.mouse.up();
+  assert.equal(
+    (await activityOffset()).left + 48,
+    Math.round(narrowConversation.width),
+    "拖到窄窗口边缘时浮标应完整留在会话区内",
+  );
+  await page.setViewportSize({ width: 1440, height: 940 });
   await activityButton.click();
   await activityDrawer.getByRole("heading", { name: "活动", exact: true }).waitFor();
-  assert.equal((await activityDrawer.locator(".lumo-activity-row").count()) > 0, true);
+  assert.deepEqual(
+    await activityDrawer
+      .locator(".lumo-activity-row strong")
+      .allTextContents()
+      .then((titles) => titles.sort()),
+    ["完善任务看板筛选", "查找项目路由入口", "管家创建的巡检", "有创建回执的旧巡检"].sort(),
+    "活动抽屉应只展示当前管家会话的派发工作和有创建依据的定时任务",
+  );
+  const scheduledActivity = activityDrawer.getByRole("button", { name: /管家创建的巡检/ });
+  await scheduledActivity.getByText("已启用", { exact: true }).waitFor();
+  assert.equal(await scheduledActivity.getByText("运行中").count(), 0);
+  await activityDrawer
+    .getByRole("button", { name: /有创建回执的旧巡检/ })
+    .getByText("已暂停", { exact: true })
+    .waitFor();
   await capture("lumo-activity-drawer");
   await activityDrawer.getByRole("button", { name: "关闭管家活动", exact: true }).click();
   const replyButton = page.getByRole("button", { name: "回复管家", exact: true }).first();
@@ -353,8 +474,10 @@ try {
     .first()
     .click();
   checks.push(
-    "Concierge activity trigger is absent in empty conversations, starts at the upper left at desktop and narrow widths, and restores the dragged position when reopened",
+    "Sidebar entry and 48 px activity trigger share the same decoded image in both themes",
+    "Concierge activity trigger is absent in empty conversations, stays within desktop and narrow layouts, and restores the dragged position when reopened",
     "Lumo activity drawer opens from the concierge mascot, groups current work by date, removes the composer task list, and places the reply action below the manager response",
+    "Activity shows delegated work and schedules with proven creation by the current session, excluding manual runs, other sessions and reused IDs; schedule badges show enabled or paused",
   );
   const replyWork = page.getByRole("region", { name: "本轮派发", exact: true });
   await replyWork.waitFor();
@@ -373,6 +496,7 @@ try {
   assert.equal(opened.tab.sideSessionId, "qa-child-query");
   assert.equal(opened.tab.sessionId, opened.parent);
   const side = page.locator(".side-chat").filter({ visible: true });
+  assert.equal(await side.locator(".lumo-reply-bubble").count(), 0);
   await side.getByRole("button", { name: "项目：产品工作台", exact: true }).waitFor();
   await side.getByRole("button", { name: /当前分支 feature\/task-filters/ }).waitFor();
   await side.getByLabel("会话模式", { exact: true }).waitFor();
@@ -542,6 +666,266 @@ try {
   assert.equal(await mainInput.innerText(), "保留在管家主会话的草稿");
   checks.push(
     "Hidden empty tabs create no conversations; visible side chat preserves parent selection, inherits executor settings, keeps draft/reference on rejected send and clears them only after child acceptance",
+  );
+  await page.getByRole("button", { name: "新聊天", exact: true }).click();
+  await conversation.locator(".welcome").waitFor();
+  await page.evaluate(async () => {
+    const { useHub } = await import("/src/lib/store.ts");
+    const { useTheme } = await import("/src/lib/theme.ts");
+    const { useToolDock } = await import("/src/lib/tool-dock.ts");
+    const { referenceBlock } = await import("/src/lib/text-references.ts");
+    const hub = useHub.getState();
+    const parent = hub.sessions.find((session) => session.kind === "lumo");
+    const start = Date.now() - 10_000;
+    const row = (id, role, text, fields = {}) => ({
+      id,
+      role,
+      name: role === "assistant" ? "Lumo" : "你",
+      time: start,
+      status: "completed",
+      blocks: [{ id: `${id}-text`, type: "text", text }],
+      ...fields,
+    });
+    const dispatch = row("qa-topic-answer", "assistant", "", {
+      runId: "qa-dispatch-turn",
+      lumoReplyTo: "qa-topic-request",
+      finishedAt: start + 5_500,
+      blocks: [
+        { id: "draft", type: "text", text: "先检查测试目录和配置。", phase: "commentary" },
+        { id: "thought", type: "thought", text: "夹具思考摘要" },
+        {
+          id: "command",
+          type: "tool",
+          text: JSON.stringify({
+            type: "commandExecution",
+            command: "pnpm test",
+            aggregatedOutput: "Fixture pass",
+            status: "completed",
+          }),
+        },
+        {
+          id: "answer",
+          type: "text",
+          text: "我已安排筛选功能的验证。通过后会把结果发给你。",
+          phase: "final_answer",
+        },
+      ],
+    });
+    const notice = row("qa-topic-progress", "assistant", "筛选功能的验证已经完成，可以查看结果。", {
+      lumoProgress: true,
+      lumoReplyTo: "qa-topic-request",
+      lumoWorkIds: ["qa-child-task"],
+    });
+    const followup = row("qa-topic-followup", "user", "空列表的情况也测了吗？");
+    followup.blocks.push(
+      referenceBlock({
+        id: "qa-quote",
+        sessionId: parent.id,
+        messageId: notice.id,
+        text: notice.blocks[0].text,
+      }),
+    );
+    const messages = [
+      row("qa-topic-request", "user", "帮我安排筛选功能的验收。"),
+      row("qa-topic-earlier", "assistant", "先确认筛选项的验收范围。", {
+        lumoReplyTo: "qa-topic-request",
+        runId: "qa-dispatch-turn",
+        segmentClosed: true,
+      }),
+      row("qa-other-request", "user", "顺便查一下另一个项目的发布会。"),
+      row("qa-other-answer", "assistant", "另一个项目的发布会在周五。", {
+        lumoReplyTo: "qa-other-request",
+      }),
+      row("qa-other-progress", "assistant", "发布会时间已加入项目安排。", {
+        lumoReplyTo: "qa-other-request",
+        lumoProgress: true,
+      }),
+      row("qa-topic-started", "assistant", "筛选功能正在验收，我会跟进结果。", {
+        lumoProgress: true,
+        lumoReplyTo: "qa-topic-request",
+      }),
+      dispatch,
+      notice,
+      followup,
+      row("qa-topic-confirmed", "assistant", "空列表的回归也通过了。", {
+        lumoReplyTo: followup.id,
+      }),
+    ];
+    messages.forEach((message, index) => {
+      message.time = start + index * 1_000;
+    });
+    localStorage.removeItem("lumo.concierge.position.v1");
+    for (const tab of useToolDock.getState().tabs) useToolDock.getState().close(tab.id);
+    hub.update({
+      notice: "",
+      tool: null,
+      activeSession: parent.id,
+      page: "workbench",
+      sessions: hub.sessions.map((session) => {
+        if (session.id === parent.id) return { ...session, status: "idle", messages };
+        if (session.id === "qa-child-task") return { ...session, status: "completed" };
+        return session;
+      }),
+    });
+    useTheme.getState().set({ mode: "light" });
+  });
+  const topicAnswer = conversation.locator('[data-message-id="qa-topic-answer"]');
+  await topicAnswer
+    .locator(".lumo-reply-bubble")
+    .getByText("我已安排筛选功能的验证。通过后会把结果发给你。")
+    .waitFor();
+  assert.equal(await topicAnswer.getByText("先检查测试目录和配置。", { exact: true }).count(), 0);
+  assert.equal(await conversation.locator('[data-message-id="qa-topic-earlier"]').count(), 0);
+  assert.equal(await topicAnswer.locator(".execution-summary").count(), 0);
+  assert.equal(await topicAnswer.getByRole("region", { name: "本轮派发" }).count(), 1);
+  const proactive = conversation.locator('[data-message-id="qa-topic-progress"]');
+  await proactive
+    .locator(".lumo-reply-bubble")
+    .getByText("筛选功能的验证已经完成，可以查看结果。")
+    .waitFor();
+  const timelineOrder = await conversation
+    .locator(".message-history > article.message")
+    .evaluateAll((rows) => rows.map((row) => row.dataset.messageId));
+  assert.ok(timelineOrder.indexOf("qa-topic-started") < timelineOrder.indexOf("qa-topic-answer"));
+  const checkConciergeLayout = async () => {
+    const layout = await topicAnswer.evaluate((row) => {
+      const heading = row.querySelector(".message-heading");
+      const title = heading.querySelector("strong");
+      const name = title.getBoundingClientRect();
+      const relatedButton = heading.querySelector("button.lumo-related-link");
+      const link = relatedButton.getBoundingClientRect();
+      const bubble = row.querySelector(".lumo-reply-bubble");
+      const content = bubble.querySelector(".markdown > p:last-of-type");
+      const actions = bubble.nextElementSibling;
+      const buttons = [...actions.querySelectorAll("button")].map((button) =>
+        button.getBoundingClientRect(),
+      );
+      const center = (rect) => rect.top + rect.height / 2;
+      const labelsFit = [
+        title,
+        relatedButton.querySelector("span"),
+        actions.querySelector(".lumo-execution-link > span"),
+      ].every((label) => label.scrollWidth <= label.clientWidth + 1);
+      const rightEdge = Math.min(
+        heading.getBoundingClientRect().right,
+        row.closest(".workbench").getBoundingClientRect().right,
+      );
+      return {
+        linkInline: link.left >= name.right && link.top < name.bottom && link.bottom > name.top,
+        linkFits: link.right <= rightEdge + 1,
+        bubbleExtraSpace:
+          bubble.getBoundingClientRect().bottom - content.getBoundingClientRect().bottom,
+        gap: actions.getBoundingClientRect().top - bubble.getBoundingClientRect().bottom,
+        actionCount: buttons.length,
+        oneRow: buttons.every((button) => Math.abs(center(button) - center(buttons[0])) <= 1),
+        actionsFit: buttons.every((button) => button.right <= rightEdge + 1),
+        labelsFit,
+      };
+    });
+    assert.ok(layout.linkInline && layout.linkFits, "相关对话入口应和消息标题同行");
+    assert.ok(
+      layout.bubbleExtraSpace <= 12 && layout.gap >= 0 && layout.gap <= 4,
+      "操作按钮应紧贴气泡下方",
+    );
+    assert.ok(
+      layout.actionCount >= 4 && layout.oneRow && layout.actionsFit,
+      "执行详情和回复操作应排在同一行",
+    );
+    assert.ok(layout.labelsFit, "标题、相关对话与执行详情的文字应完整显示");
+  };
+  await checkConciergeLayout();
+  await topicAnswer.scrollIntoViewIfNeeded();
+  await capture("lumo-summary-chat");
+  await topicAnswer
+    .locator(".assistant-message-actions")
+    .getByRole("button", { name: "查看执行详情", exact: true })
+    .click();
+  const tools = page.getByRole("region", { name: "工具面板", exact: true });
+  const details = tools.getByRole("region", { name: "管家执行详情", exact: true });
+  await details.getByText("先确认筛选项的验收范围。", { exact: true }).waitFor();
+  await details.getByText("先检查测试目录和配置。", { exact: true }).waitFor();
+  await details.locator(".process-toggle").click();
+  await details.locator("summary").filter({ hasText: "思考摘要" }).click();
+  await details.getByText("夹具思考摘要", { exact: true }).waitFor();
+  const [mascotBounds, replyBounds] = await Promise.all([
+    activityButton.boundingBox(),
+    topicAnswer.boundingBox(),
+  ]);
+  assert.ok(
+    mascotBounds.x + mascotBounds.width < replyBounds.x,
+    "停靠工具后，管家浮标应位于消息正文的左侧",
+  );
+  await capture("lumo-execution-details");
+  const relatedButton = proactive
+    .locator(".message-heading")
+    .getByRole("button", { name: "查看相关对话 · 6 条", exact: true });
+  await relatedButton.press("Enter");
+  const discussionTab = tools.getByRole("tab", { name: "相关对话", exact: true });
+  const discussion = tools.getByRole("region", { name: "相关对话", exact: true });
+  await discussion.getByText("帮我安排筛选功能的验收。", { exact: true }).waitFor();
+  await discussion.getByText("空列表的回归也通过了。", { exact: true }).waitFor();
+  assert.equal(await discussionTab.getAttribute("aria-selected"), "true");
+  assert.equal(await mainInput.innerText(), "保留在管家主会话的草稿");
+  assert.equal(await page.getByRole("dialog", { name: "相关对话", exact: true }).count(), 0);
+  assert.equal(
+    await discussion.getByText("另一个项目的发布会在周五。", { exact: true }).count(),
+    0,
+  );
+  assert.equal(await discussion.locator("article.message").count(), 6);
+  await capture("lumo-related-discussion");
+
+  const discussionTabId = await discussionTab.getAttribute("id");
+  const otherTopic = conversation.locator('[data-message-id="qa-other-request"]');
+  await otherTopic
+    .locator(".message-heading")
+    .getByRole("button", { name: "查看相关对话 · 3 条", exact: true })
+    .click();
+  await discussion.getByText("发布会时间已加入项目安排。", { exact: true }).waitFor();
+  assert.equal(await discussionTab.getAttribute("id"), discussionTabId);
+  assert.equal(await discussion.locator("article.message").count(), 3);
+  assert.equal(await discussion.getByText("帮我安排筛选功能的验收。", { exact: true }).count(), 0);
+  await page.evaluate(async () => {
+    const { useHub } = await import("/src/lib/store.ts");
+    const hub = useHub.getState();
+    hub.update({
+      sidebarCollapsed: false,
+      sessions: hub.sessions.map((session) => {
+        if (session.id !== hub.activeSession) return session;
+        return {
+          ...session,
+          messages: [
+            ...session.messages,
+            {
+              id: "qa-other-live",
+              role: "assistant",
+              name: "Lumo",
+              time: Date.now(),
+              lumoProgress: true,
+              lumoReplyTo: "qa-other-request",
+              blocks: [{ id: "qa-other-live-text", type: "text", text: "发布会邀请已确认。" }],
+            },
+          ],
+        };
+      }),
+    });
+  });
+  await discussion.getByText("发布会邀请已确认。", { exact: true }).waitFor();
+  await page.setViewportSize({ width: 1050, height: 840 });
+  await checkConciergeLayout();
+  await topicAnswer.scrollIntoViewIfNeeded();
+  await capture("lumo-related-discussion-narrow");
+
+  await tools.getByRole("button", { name: "关闭标签页：相关对话", exact: true }).click();
+  await discussion.waitFor({ state: "hidden" });
+  assert.equal(
+    await tools.getByRole("tab", { name: "执行详情", exact: true }).getAttribute("aria-selected"),
+    "true",
+  );
+  checks.push(
+    "Concierge bubbles keep reply actions and execution details on one row immediately below the answer, keep dispatch cards underneath, and open the full transcript in the right tool panel",
+  );
+  checks.push(
+    "Related discussion opens from the message heading into one right-side tab per session, switches topics without mixing messages, and receives live updates. The entry and action row fit at 1050px.",
   );
   assert.deepEqual(errors, []);
   passed = true;

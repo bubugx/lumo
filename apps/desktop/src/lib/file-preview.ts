@@ -162,14 +162,21 @@ export function previewKind(path: string) {
   if (extension === "pptx") return "pptx";
   if (extension === "docx") return "docx";
   if (extension === "xlsx") return "xlsx";
+  if (extension === "csv" || extension === "tsv") return extension;
   if (["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"].includes(extension))
     return "image";
   if (["html", "htm"].includes(extension)) return "html";
   if (["mp4", "webm", "mov"].includes(extension)) return "video";
   if (["mp3", "wav", "ogg", "m4a"].includes(extension)) return "audio";
-  if (["ppt", "doc", "xls", "zip", "exe", "dmg", "woff", "ttf"].includes(extension))
+  if (["ppt", "doc", "xls", "ods", "zip", "exe", "dmg", "woff", "ttf"].includes(extension))
     return "unsupported";
   return "code";
+}
+
+export function isDelimitedSpreadsheet(
+  kind: ReturnType<typeof previewKind>,
+): kind is "csv" | "tsv" {
+  return kind === "csv" || kind === "tsv";
 }
 
 export function artifactUrlTransform(url: string) {

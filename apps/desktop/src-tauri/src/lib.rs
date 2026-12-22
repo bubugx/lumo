@@ -932,7 +932,7 @@ async fn run_agent(
         let store = state.host.clone();
         // Receipts intentionally omit raw startup errors, which can include
         // environment values supplied by third-party CLIs.
-        let _ = tauri::async_runtime::spawn_blocking(move || {
+        let recorded = tauri::async_runtime::spawn_blocking(move || {
             store.transition(
                 &id,
                 "failed",
@@ -940,6 +940,9 @@ async fn run_agent(
             )
         })
         .await;
+        if matches!(recorded, Ok(Ok(_))) {
+            task_inbox::scheduling_changed(&app);
+        }
     }
     result
 }
@@ -948,6 +951,8 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
         return Err("任务 ID 已存在".into());
     }
     engine::validate_request(&request)?;
+    let use_task_timeline = request.action.is_none()
+        && !(request.agent.protocol == "claude" && request.prompt.trim_start().starts_with('/'));
     let mut skipped_mcp = Vec::new();
     request.mcp_servers.retain(|server| {
         let reserved = matches!(
@@ -1130,15 +1135,31 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
     .map_err(|e| e.to_string())??;
     let context_store = state.host.clone();
     let context_key = key.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let timeline_prompt = tauri::async_runtime::spawn_blocking(move || {
+        let timeline = if use_task_timeline {
+            task_inbox::timeline::context::prepare(&context_store, &checkpoint_request)?
+        } else {
+            None
+        };
+        // Persist the stamp separately so old summaries are never replayed
+        // as a part of the original prompt during queue or checkpoint recovery.
         checkpoints::context::record_with_key(
             &context_store,
             &checkpoint_request,
             context_key.as_deref(),
-        )
+            timeline.as_ref().map(|context| context.stamp.as_str()),
+        )?;
+        Ok::<_, String>(timeline.and_then(|context| context.prompt))
     })
     .await
     .map_err(|e| e.to_string())??;
+    if let Some(timeline) = timeline_prompt {
+        if request.resource_installation.is_none() {
+            request.resource_installation = Some(resource_policy::installation_request(&request.prompt));
+        }
+        request.prompt.push_str("\n\n");
+        request.prompt.push_str(&timeline);
+    }
     host_authority::check_app(app.clone(), request.clone(), false).await?;
     let git_capture = plugin_git::history::start(&state.file, &request).await;
     let p = engine::launch(
@@ -1209,6 +1230,7 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
         .await;
         if let Some(activity) = activity {
             let _ = tauri::async_runtime::spawn_blocking(move || activity.complete()).await;
+            task_inbox::automation::wake(&app);
         }
         let _ = app.emit(
             "task-checkpoints-changed",
@@ -1310,11 +1332,13 @@ async fn steer_agent(
     engine::steer(process, text, attachments).await
 }
 #[tauri::command]
-async fn stop_agent(state: State<'_, Hub>, run_id: String) -> Result<(), String> {
+async fn stop_agent(app: AppHandle, run_id: String) -> Result<(), String> {
+    let state = app.state::<Hub>();
     let children = task_inbox::concierge::runtime::stop_parent(&state.host, &run_id)?;
     for child in children {
         if let Some(p) = state.runs.lock().await.get(&child) { let _ = p.cancel.send(true); }
     }
+    task_inbox::concierge::runtime::wake(&app);
     if let Some(p) = state.runs.lock().await.get(&run_id) {
         let _ = p.cancel.send(true);
     }
@@ -2019,6 +2043,42 @@ async fn reveal_workspace_file(view: tauri::Webview, cwd: String, path: String) 
         if !file.exists() { return Err("文件不存在，无法在文件夹中显示".into()); }
         tauri_plugin_opener::reveal_item_in_dir(file).map_err(|e| e.to_string())
     }).await.map_err(|e| e.to_string())?
+}
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum MessageFileTarget {
+    Workspace { cwd: String, path: String },
+    Attachment { session_id: String, attachment_id: String },
+}
+
+#[tauri::command]
+async fn message_file_directory(
+    view: tauri::Webview,
+    state: State<'_, Hub>,
+    target: MessageFileTarget,
+) -> Result<String, String> {
+    if view.label() != "main" {
+        return Err("只有客户端可以打开本地文件目录".into());
+    }
+    let state_file = state.file.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = match target {
+            MessageFileTarget::Workspace { cwd, path } => file_access::preview_path(&cwd, &path)?,
+            MessageFileTarget::Attachment { session_id, attachment_id } => {
+                file_preview::chat_attachment_path(&state_file, &session_id, &attachment_id)?
+            }
+        };
+        let directory = if file.is_dir() {
+            &file
+        } else if file.is_file() {
+            file.parent().ok_or("文件目录不可用")?
+        } else {
+            return Err("文件或文件夹不存在".into());
+        };
+        Ok(directory.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn read_workspace_asset(cwd: String, path: String) -> Result<Value, String> {
@@ -2772,6 +2832,7 @@ pub fn run() {
             app.manage(Arc::new(host_execution::Runtime::default()));
             app.manage(Arc::new(host_queue_runtime::Runtime::default()));
             app.manage(Arc::new(task_inbox::automation::Runtime::default()));
+            app.manage(task_inbox::concierge::runtime::Scheduler::default());
             app.manage(
                 host_authority::Policies::new(vec![control_mcp::authority_policy()])
                     .map_err(std::io::Error::other)?,
@@ -2829,6 +2890,7 @@ pub fn run() {
             }
             host_queue_runtime::start_all(app.handle().clone());
             task_inbox::automation::start(app.handle().clone());
+            task_inbox::concierge::runtime::start(app.handle().clone());
             notifications::wechat::start(app.handle().clone());
             notifications::control::start(app.handle().clone());
             memory::start_worker(app.handle().clone());
@@ -3033,6 +3095,9 @@ pub fn run() {
             task_inbox::defaults::task_defaults_settings,
             task_inbox::defaults::task_defaults_save,
             task_inbox::task_inbox_get,
+            task_inbox::timeline::task_inbox_timeline,
+            task_inbox::timeline::task_inbox_note_save,
+            task_inbox::timeline::task_inbox_note_attachment,
             task_inbox::task_inbox_submit,
             task_inbox::task_inbox_plugin_propose,
             task_inbox::task_inbox_update,
@@ -3084,6 +3149,7 @@ pub fn run() {
             list_session_artifacts,
             read_workspace_asset,
             reveal_workspace_file,
+            message_file_directory,
             reveal_chat_attachment,
             open_html_preview,
             open_media_preview,

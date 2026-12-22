@@ -178,6 +178,63 @@ acceptance: try {
         .computers.map((computer) => [computer.computerId.slice(-1), computer.id]),
     ),
   );
+  if (process.argv.includes("--remote-send-feedback")) {
+    const host = hostPages.B;
+    await host.evaluate(() => {
+      window.__computerQA.holdSend = true;
+    });
+    await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.B);
+    const remote = page.locator(".workbench .computer-remote-conversation");
+    const editor = remote.getByRole("textbox", { name: "发给 工作电脑 B 的消息" });
+    const send = remote.getByRole("button", { name: "发送任务", exact: true });
+    const sending = remote.locator('.send-button[aria-busy="true"]');
+    const notice = remote.locator(".computer-connection-notice").filter({
+      hasText: "原消息的发送结果待核对。",
+    });
+    const checkSending = async () => {
+      await host.waitForFunction(() => typeof window.__computerQA.releaseSend === "function");
+      await sending.waitFor();
+      assert(await sending.isDisabled());
+      assert.equal(await notice.count(), 0);
+    };
+    await editor.fill("核对远程发送提示");
+    await send.click();
+    await checkSending();
+    await host.evaluate(() => window.__computerQA.releaseSend());
+    await remote.getByText("已在 B 收到：核对远程发送提示", { exact: true }).waitFor();
+    await sending.waitFor({ state: "hidden" });
+    assert.equal(await notice.count(), 0);
+    checks.push(
+      "delayed remote send shows only the composer spinner until the destination replies",
+    );
+
+    await editor.fill("核对远程重试提示");
+    await send.click();
+    await checkSending();
+    await host.evaluate(() => window.__computerQA.releaseSend("模拟回执失败"));
+    await notice.waitFor();
+    await sending.waitFor({ state: "hidden" });
+    assert.equal(await editor.innerText(), "核对远程重试提示");
+    await remote.getByRole("button", { name: "核对原操作" }).click();
+    await remote.getByRole("button", { name: "重试原消息" }).click();
+    await checkSending();
+    await host.evaluate(() => window.__computerQA.releaseSend());
+    await remote.getByText("已在 B 收到：核对远程重试提示", { exact: true }).waitFor();
+    await sending.waitFor({ state: "hidden" });
+    assert.equal(await notice.count(), 0);
+    const attempts = await host.evaluate(() =>
+      window.__computerQA.calls
+        .filter((call) => call.method === "send_message" && call.args.text === "核对远程重试提示")
+        .map((call) => call.args.clientMessageId),
+    );
+    assert.equal(attempts.length, 2);
+    assert.equal(attempts[0], attempts[1]);
+    checks.push(
+      "failed send keeps recovery actions and retry uses the same ID with only the spinner",
+    );
+    await report();
+    break acceptance;
+  }
   if (process.argv.includes("--conversation-parity")) {
     await page.evaluate(() => window.__computerQA.seedParity());
     await hostPages.B.evaluate(() => window.__computerQA.seedParity());

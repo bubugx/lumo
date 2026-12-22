@@ -70,7 +70,7 @@ export function MessageArtifacts({ message, sessionId }: { message: Message; ses
       {(expanded ? artifacts : artifacts.slice(0, 5)).map((file) => {
         const Icon = /^(PPT|PPTX|ODP)$/.test(file.extension)
           ? Presentation
-          : /^(XLSX?|CSV|ODS)$/.test(file.extension)
+          : /^(XLSX?|CSV|TSV|ODS)$/.test(file.extension)
             ? Table2
             : /^(PNG|JPE?G|WEBP|SVG|GIF|AVIF|FIG|SKETCH|DESIGN)$/.test(file.extension)
               ? Image
@@ -82,6 +82,7 @@ export function MessageArtifacts({ message, sessionId }: { message: Message; ses
             key={file.path}
             className="message-artifact-card"
             title={file.path}
+            data-message-file={file.path}
             onClick={() => openArtifact(file.path, false, sessionId, "user", undefined, message.id)}
           >
             <span className="message-artifact-icon">

@@ -233,6 +233,7 @@ pub fn open(
         publish(format!("\r\n[终端已退出：{status:?}]\r\n").as_bytes());
         output.lock().unwrap().running = false;
         let _ = app.emit("terminal-state", json!({"id":id,"running":false}));
+        crate::task_inbox::automation::wake(&app);
         // Keep the bounded output until the user closes this resource. Hiding UI never kills it.
     });
     Ok(snapshot)

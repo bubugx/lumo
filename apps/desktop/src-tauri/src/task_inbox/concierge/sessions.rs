@@ -370,6 +370,6 @@ pub(super) async fn stop(app: &AppHandle, run: &str, args: &Value) -> Result<Val
     .map_err(error)??;
     crate::host_execution::publish(app, events);
     // Stop only the delegated run. A later user turn in this conversation is independent.
-    let _ = crate::stop_agent(app.state::<crate::Hub>(), stop_run).await;
+    let _ = crate::stop_agent(app.clone(), stop_run).await;
     result(&store, &parent, id, true)
 }

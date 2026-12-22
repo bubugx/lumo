@@ -3,6 +3,7 @@ import { Clock3, Loader2, Pause, ShieldAlert } from "lucide-react";
 import { Button } from "@lumo/ui";
 import { lumoActivity } from "@lumo/protocol/lumo";
 import type { Snapshot } from "@lumo/protocol/remote-types";
+import conciergeIcon from "../../assets/lumo-concierge-icon.png";
 import { openLumo } from "../lib/lumo";
 import { lumoActivity as localLumoActivity, useLumoWork } from "../lib/lumo-work";
 import { watchLumoWork } from "../lib/lumo-work-host";
@@ -115,7 +116,7 @@ function Entry({
       loading={busy}
       onClick={onOpen}
     >
-      {!busy && <span className="lumo-entry-icon" aria-hidden="true" />}
+      {!busy && <img className="lumo-entry-icon" src={conciergeIcon} alt="" draggable={false} />}
       <span className="lumo-entry-name">Lumo</span>
       {activity && (
         <span

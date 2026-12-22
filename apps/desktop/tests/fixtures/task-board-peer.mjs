@@ -3,6 +3,7 @@
 import { createInterface } from "node:readline";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { fixtureCurrentPrompt } from "./fixture-current-prompt.mjs";
 
 if (process.argv.includes("--version")) {
   console.log("task-board-fixture 1.0");
@@ -133,9 +134,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         break;
       }
       const requested = [
-        ...prompt
-          .replaceAll("\\_", "_")
-          .matchAll(/BOARD_(APPROVAL|QUESTION|HOLD|REVIEW|QUICK|RELEASE)/g),
+        ...fixtureCurrentPrompt(prompt).matchAll(
+          /BOARD_(APPROVAL|QUESTION|HOLD|REVIEW|QUICK|RELEASE)/g,
+        ),
       ].at(-1)?.[1];
       const mode = requested === "RELEASE" ? "QUICK" : requested || "QUICK";
       const id = "board-turn-" + process.pid + "-" + ++sequence;

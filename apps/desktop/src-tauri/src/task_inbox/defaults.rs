@@ -188,7 +188,6 @@ pub async fn task_defaults_save(app: AppHandle, settings: Settings) -> Result<Se
         .await
         .map_err(error)??;
     super::changed(&app);
-    super::automation::wake(&app);
     Ok(result)
 }
 
@@ -276,7 +275,6 @@ pub(crate) async fn dispatch(
     .await
     .map_err(error)??;
     super::changed(&context.app);
-    super::automation::wake(&context.app);
     Ok(result)
 }
 

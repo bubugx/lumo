@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Button, MessageFeedback } from "@lumo/ui";
 import { Download } from "lucide-react";
 import { Modal } from "./Modal";
@@ -6,6 +6,9 @@ import { MessageMarkdown } from "./MessageMarkdown";
 import { ImageCopyMenu } from "./ImageCopyMenu";
 import { computerName, computerRequest, useComputerWorkspace } from "../lib/computer-workspace";
 import { errorText } from "../lib/bridge";
+import { isDelimitedSpreadsheet, previewKind } from "../lib/file-preview";
+
+const SpreadsheetPreview = lazy(() => import("./SpreadsheetPreview"));
 
 export type ComputerArtifact = {
   path: string;
@@ -63,10 +66,12 @@ export function ComputerArtifactPreview({
   const [loading, setLoading] = useState(false);
   const [retry, setRetry] = useState(0);
   const extension = artifact.path.split(".").at(-1)?.toLowerCase() || "";
+  const kind = previewKind(artifact.path);
+  const spreadsheet = isDelimitedSpreadsheet(kind);
   const mime =
     imageMime[extension] || (extension === "pdf" ? "application/pdf" : "application/octet-stream");
   const textFile =
-    /^(txt|md|json|ya?ml|toml|csv|log|tsx?|jsx?|css|less|html?|rs|py|sh|xml|sql|go|swift|vue|svelte|conf|ini)$/.test(
+    /^(txt|md|json|ya?ml|toml|log|tsx?|jsx?|css|less|html?|rs|py|sh|xml|sql|go|swift|vue|svelte|conf|ini)$/.test(
       extension,
     );
   useEffect(() => {
@@ -108,8 +113,8 @@ export function ComputerArtifactPreview({
           at: Date.now(),
         };
       }
-      if (!imageMime[extension] && extension !== "pdf") return { at: Date.now() };
-      return readBinary();
+      if (!spreadsheet && !imageMime[extension] && extension !== "pdf") return { at: Date.now() };
+      return readBinary(spreadsheet ? 50 : 128);
     })()
       .then(
         (value) => {
@@ -130,7 +135,7 @@ export function ComputerArtifactPreview({
     };
   }, [key, retry, known]);
   useEffect(() => {
-    if (!known || !preview.data) {
+    if (!known || !preview.data || spreadsheet) {
       setUrl("");
       return;
     }
@@ -139,8 +144,8 @@ export function ComputerArtifactPreview({
     );
     setUrl(objectUrl);
     return () => URL.revokeObjectURL(objectUrl);
-  }, [preview, known]);
-  const readBinary = async (): Promise<Preview> => {
+  }, [preview, known, spreadsheet]);
+  const readBinary = async (limit = 128): Promise<Preview> => {
     const parts: Uint8Array[] = [];
     let offset = 0,
       revision: string | undefined,
@@ -153,7 +158,7 @@ export function ComputerArtifactPreview({
         offset,
         format: "binary",
       });
-      if (page.bytes > 128 * 1024 * 1024) throw Error("文件超过远程取回上限，请在执行电脑处理。");
+      if (page.bytes > limit * 1024 * 1024) throw Error("文件超过远程取回上限，请在执行电脑处理。");
       if (bytes !== undefined && (bytes !== page.bytes || revision !== page.revision))
         throw Error("文件已变化，请重新读取。");
       bytes = page.bytes;
@@ -252,6 +257,15 @@ export function ComputerArtifactPreview({
         <>
           {error && <MessageFeedback>{error}</MessageFeedback>}
           {loading && <p role="status">正在从执行电脑读取…</p>}
+          {spreadsheet && preview.data && (
+            <Suspense fallback={<p role="status">正在加载表格查看器…</p>}>
+              <SpreadsheetPreview
+                data={preview.data}
+                delimiter={kind === "tsv" ? "\t" : kind === "csv" ? "," : undefined}
+                sheetName={artifact.name}
+              />
+            </Suspense>
+          )}
           {preview.text !== undefined &&
             (extension === "md" && artifact.type !== "change" ? (
               <MessageMarkdown text={preview.text} remote />
@@ -282,7 +296,7 @@ export function ComputerArtifactPreview({
                 style={{ width: "100%", height: "60vh", border: 0 }}
               />
             ))}
-          {!loading && !error && preview.text === undefined && !url && (
+          {!loading && !error && preview.text === undefined && !preview.data && !url && (
             <p>此文件可取回到当前电脑查看。</p>
           )}
         </>

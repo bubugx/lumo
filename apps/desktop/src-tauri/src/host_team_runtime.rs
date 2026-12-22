@@ -51,7 +51,7 @@ pub fn start(app: AppHandle, id: String) {
 }
 async fn stop(app: &AppHandle, value: &Workflow) {
     for a in &value.active {
-        let _ = crate::stop_agent(app.state::<crate::Hub>(), a.run_id.clone()).await;
+        let _ = crate::stop_agent(app.clone(), a.run_id.clone()).await;
     }
 }
 async fn read(app: &AppHandle, id: &str) -> Result<Workflow, String> {
@@ -355,7 +355,7 @@ async fn launch_member(
     }
     // A control command may race the final registration in run_agent.
     if !launch_allowed(&read(app, id).await?, &run) {
-        let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
+        let _ = crate::stop_agent(app.clone(), run).await;
     }
     Ok(())
 }

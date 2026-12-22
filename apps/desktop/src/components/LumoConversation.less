@@ -1,0 +1,204 @@
+@lumo-bubble-gap: 4px;
+
+.conversation.lumo-conversation {
+  min-width: 0;
+  container: lumo-conversation / inline-size;
+}
+
+.conversation:has(> .lumo-concierge-trigger:not([style])) .message-history {
+  padding-inline-start: max(30px, calc(84px - max(0px, (100% - 850px) / 2)));
+}
+
+.lumo-bubble-message .message-heading {
+  min-height: 18px;
+  margin-bottom: @lumo-bubble-gap;
+}
+
+.message-heading.has-lumo-related {
+  gap: 6px;
+  min-height: 22px;
+  margin-bottom: @lumo-bubble-gap;
+  white-space: nowrap;
+}
+
+.message.user .message-heading.has-lumo-related {
+  display: flex;
+  max-width: 100%;
+}
+
+.message-heading.has-lumo-related > strong,
+.lumo-related-link > span,
+.lumo-execution-link > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lumo-reply-bubble {
+  width: fit-content;
+  max-width: 94%;
+  padding: 11px 16px;
+  border-radius: 17px 17px 17px 5px;
+  background: var(--hover);
+  overflow-wrap: anywhere;
+}
+
+.lumo-reply-bubble > .markdown,
+:is(.lumo-conversation, .lumo-discussion-messages) .message.user .message-main > .markdown {
+  line-height: 1.65;
+
+  p {
+    margin-block: 0 6px;
+  }
+
+  :is(h1, h2, h3, h4, h5, h6) {
+    margin-block: 12px 4px;
+    line-height: 1.45;
+  }
+
+  :is(ul, ol, blockquote) {
+    margin-block: 6px;
+  }
+
+  :is(ul, ol) {
+    padding-inline-start: 18px;
+  }
+
+  li + li,
+  li > :is(ul, ol) {
+    margin-block-start: 3px;
+  }
+
+  li > p {
+    margin-block-end: 3px;
+  }
+
+  blockquote {
+    margin-inline: 0;
+    padding-inline-start: 8px;
+    border-inline-start: 2px solid var(--border);
+  }
+
+  > :first-child,
+  :is(blockquote, li:first-child) > :first-child {
+    margin-block-start: 0;
+  }
+
+  // MessageMarkdown keeps an empty fallback after the rendered blocks.
+  > :has(+ .markdown-pending:empty),
+  :is(blockquote, li) > :last-child {
+    margin-block-end: 0;
+  }
+}
+
+.lumo-reply-state {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.lumo-reply-loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+
+  > svg {
+    flex-shrink: 0;
+  }
+}
+
+button.lumo-related-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 22px;
+  padding: 2px 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+button.lumo-related-link:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.lumo-related-link > svg,
+.lumo-execution-link > svg {
+  flex-shrink: 0;
+}
+
+.lumo-bubble-message .message-main {
+  container: lumo-message / inline-size;
+}
+
+.lumo-bubble-message .assistant-message-actions {
+  flex-wrap: nowrap;
+  gap: 2px;
+  margin-top: @lumo-bubble-gap;
+}
+
+:is(.lumo-conversation, .lumo-discussion-messages) .message.user .markdown + .user-message-actions {
+  margin-top: @lumo-bubble-gap;
+}
+
+.lumo-bubble-message .assistant-message-actions .lumo-execution-link {
+  flex-shrink: 1;
+  white-space: nowrap;
+}
+
+@container lumo-message (max-width: 215px) {
+  .lumo-bubble-message .assistant-message-actions button {
+    min-width: 24px;
+    padding-inline: 4px;
+  }
+
+  .lumo-bubble-message .assistant-message-actions button:not(.lumo-execution-link) > span,
+  .lumo-bubble-message .lumo-execution-link > svg,
+  .lumo-bubble-message .lumo-execution-verb {
+    display: none;
+  }
+}
+
+.lumo-execution-details,
+.lumo-discussion-messages {
+  height: 100%;
+  overflow: auto;
+  padding: 16px 18px;
+  overscroll-behavior: contain;
+  background: var(--surface);
+}
+
+.lumo-discussion-messages > .message {
+  margin-bottom: 20px;
+}
+
+.lumo-discussion-messages > .message.user {
+  padding-left: 14px;
+}
+
+.lumo-discussion-messages > .message:last-child {
+  margin-bottom: 0;
+}
+
+@container lumo-conversation (max-width: 330px) {
+  .lumo-conversation .message-history {
+    padding-inline-end: 14px;
+  }
+
+  .lumo-conversation .message-history > .message.user {
+    padding-inline-start: 0;
+  }
+
+  .lumo-conversation .lumo-related-count,
+  .lumo-conversation .lumo-related-link > svg {
+    display: none;
+  }
+}
+
+@media (max-width: 700px) {
+  .lumo-reply-bubble {
+    max-width: 100%;
+  }
+}

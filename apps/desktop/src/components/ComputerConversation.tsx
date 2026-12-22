@@ -63,8 +63,8 @@ import { ComputerSessionInfo } from "./ComputerSessionInfo";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { Modal } from "./Modal";
 import { QueueTray } from "./TaskTray";
-import { LumoWorkList } from "./LumoTasks";
-import { openLumoWork } from "../lib/lumo-work";
+import { LumoTasks } from "./LumoTasks";
+import { useLumoReceipts } from "../lib/lumo-work-host";
 import { openMessageSideChat } from "./MessageSelection";
 import { TextReferences } from "./TextReferences";
 import type { TextReference } from "../lib/text-references";
@@ -198,7 +198,8 @@ export function ComputerConversation({
     onFocus: () => editorRef.current?.focus(),
     enabled: knownComputer,
   });
-  const sending = !!draft.upload?.active || pending === "send";
+  const sending = !!draft.upload?.active || pending === "send" || pending === "retry";
+  const sendNeedsReconciliation = !!draft.pending && !sending;
   const isLumo = session?.kind === "lumo";
   const hasLumoWork =
     isLumo ||
@@ -207,9 +208,7 @@ export function ComputerConversation({
     );
   const lumoSupported = sourceSnapshot?.capabilities?.includes("lumo");
   const workScope = computerObjectId(deviceId, target.sessionId);
-  const [workReceipt, setWorkReceipt] = useState<{ scope: string; items: LumoWork[] }>();
   const [workError, setWorkError] = useState<{ scope: string; message: string }>();
-  const lumoWork = workReceipt?.scope === workScope ? workReceipt.items : [];
   const lumoWorkError = workError?.scope === workScope ? workError.message : "";
   useEffect(() => {
     if (!knownComputer || !online || !hasLumoWork || !lumoSupported || !target.sessionId) return;
@@ -223,7 +222,11 @@ export function ComputerConversation({
           parentId: target.sessionId,
         });
         if (!disposed) {
-          setWorkReceipt({ scope: workScope, items: page.items });
+          useLumoReceipts.setState((state) =>
+            JSON.stringify(state.byParent[workScope]) === JSON.stringify(page.items)
+              ? state
+              : { byParent: { ...state.byParent, [workScope]: page.items } },
+          );
           setWorkError(undefined);
         }
       } catch (error) {
@@ -239,21 +242,6 @@ export function ComputerConversation({
       clearInterval(timer);
     };
   }, [deviceId, hasLumoWork, knownComputer, lumoSupported, online, target.sessionId, workScope]);
-  const lumoList = (runId?: string, workIds?: string[]) =>
-    knownComputer &&
-    hasLumoWork &&
-    (!runId ||
-      lumoWork.some((item) => item.sourceRunId === runId || workIds?.includes(item.id))) && (
-      <LumoWorkList
-        variant={runId ? "message" : "compact"}
-        runId={runId}
-        workIds={workIds}
-        work={lumoWork}
-        agentName={(id) => sourceSnapshot?.agents.find((item) => item.id === id)?.name}
-        roleName={(id) => sourceSnapshot?.roles?.find((item) => item.id === id)?.name}
-        onOpen={(item) => openLumoWork(workScope, item)}
-      />
-    );
   const picker = useRef(pickFiles);
   picker.current = pickFiles;
   const fileAdder = useRef(addFiles);
@@ -636,7 +624,7 @@ export function ComputerConversation({
         <section
           ref={conversationRef}
           {...fileDropHandlers}
-          className={`conversation computer-remote-conversation${embedded ? " embedded-conversation" : ""}${welcome ? " is-empty" : ""}`}
+          className={`conversation computer-remote-conversation${isLumo ? " lumo-conversation" : ""}${embedded ? " embedded-conversation" : ""}${welcome ? " is-empty" : ""}`}
           data-computer-id={deviceId}
           data-session-id={target.sessionId}
         >
@@ -683,16 +671,16 @@ export function ComputerConversation({
               请更新 {name} 上的 Lumo，以使用完整会话索引、发送回执和远程跟进。
             </div>
           )}
-          {(draft.pending || draft.stop) && (
+          {(sendNeedsReconciliation || draft.stop) && (
             <div className="computer-connection-notice" role="status">
-              {draft.pending
+              {sendNeedsReconciliation
                 ? "原消息的发送结果待核对。"
                 : "停止请求尚未确认，原执行可能仍在运行。"}
               <div className="computer-notice-actions">
                 <Button className="secondary" disabled={!online || !!pending} onClick={reconcile}>
                   核对原操作
                 </Button>
-                {draft.pending && notReceived && (
+                {sendNeedsReconciliation && notReceived && (
                   <Button
                     className="secondary"
                     disabled={!online || !!pending}
@@ -808,11 +796,6 @@ export function ComputerConversation({
                     onReference={addReference}
                     onSideReference={askInSideChat}
                     sideDisabled={!online || !capable || !!pending}
-                    delegatedWork={(entry) =>
-                      entry.role === "assistant" && entry.runId
-                        ? lumoList(entry.runId, entry.lumoWorkIds)
-                        : undefined
-                    }
                     footer={pendingApprovals
                       .filter(
                         ({ messageId }) =>
@@ -861,7 +844,7 @@ export function ComputerConversation({
                       </Button>
                     </div>
                   )}
-                {lumoList()}
+                {knownComputer && hasLumoWork && <LumoTasks sessionId={workScope} />}
                 {hasLumoWork && knownComputer && lumoWorkError && (
                   <MessageFeedback>{lumoWorkError}</MessageFeedback>
                 )}

@@ -60,6 +60,7 @@ export function ResizeHandle({
         const start = horizontal ? e.clientY : e.clientX;
         const target = e.currentTarget;
         const pointer = e.pointerId;
+        // The shield keeps the drag above iframes without resetting their scroll hit testing.
         const shield = document.createElement("div");
         shield.className = "resize-shield";
         shield.setAttribute("aria-hidden", "true");
@@ -83,11 +84,9 @@ export function ResizeHandle({
             });
         };
         const end = () => {
-          if (frame) {
-            cancelAnimationFrame(frame);
-            frame = 0;
-            onChange(next);
-          }
+          const pending = frame !== 0;
+          cancelAnimationFrame(frame);
+          frame = 0;
           cleanup.current = undefined;
           document.body.classList.remove("resizing");
           delete document.body.dataset.resizeAxis;
@@ -95,14 +94,19 @@ export function ResizeHandle({
           window.removeEventListener("pointermove", move, true);
           window.removeEventListener("pointerup", finish, true);
           window.removeEventListener("pointercancel", finish, true);
+          window.removeEventListener("wheel", recoverScroll, true);
           window.removeEventListener("blur", end);
           window.removeEventListener("pagehide", end);
           document.removeEventListener("visibilitychange", hidden);
           target.removeEventListener("lostpointercapture", end);
           if (target.hasPointerCapture(pointer)) target.releasePointerCapture(pointer);
+          if (pending) onChange(next);
         };
         const finish = (event: PointerEvent) => {
           if (event.pointerId === pointer) end();
+        };
+        const recoverScroll = (event: WheelEvent) => {
+          if (!(event.buttons & 1)) end();
         };
         const hidden = () => {
           if (document.hidden) end();
@@ -115,6 +119,11 @@ export function ResizeHandle({
         window.addEventListener("pointermove", move, true);
         window.addEventListener("pointerup", finish, true);
         window.addEventListener("pointercancel", finish, true);
+        if (e.pointerType === "mouse") {
+          // A wheel gesture without the drag button is another signal to
+          // release the shield if the pointer-up event never reached us.
+          window.addEventListener("wheel", recoverScroll, { capture: true, passive: true });
+        }
         window.addEventListener("blur", end);
         window.addEventListener("pagehide", end);
         document.addEventListener("visibilitychange", hidden);

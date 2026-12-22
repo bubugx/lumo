@@ -103,10 +103,17 @@ async fn native_codex_subagent_notifications_cannot_steal_the_parent_turn_or_its
     assert!(events.try_recv().is_err(), "child output leaked into the parent's transcript or usage");
     process.incoming(json!({"method":"turn/started","params":{"threadId":thread,"turn":{"id":"stale-parent-turn"}}})).await;
     assert_eq!(*process.turn.lock().await, turn);
+    process.incoming(json!({"method":"item/started","params":{
+        "threadId":thread,"turnId":turn,
+        "item":{"id":"parent-reply","type":"agentMessage","text":"","phase":"final_answer"}
+    }})).await;
     process.incoming(json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":turn,"itemId":"parent-reply","delta":"PARENT_FINAL"}})).await;
     process.incoming(json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":turn,"status":"completed"}}})).await;
     let events = collect(&process, events, true).await;
-    assert!(events.iter().any(|event| event.kind == "text" && event.data["text"] == "PARENT_FINAL"));
+    assert!(events.iter().any(|event| event.kind == "text"
+        && event.data["text"] == "PARENT_FINAL"
+        && event.data["delta"] == true
+        && event.data["phase"] == "final_answer"));
     let done = events.iter().filter(|event| event.kind == "done").collect::<Vec<_>>();
     assert_eq!(done.len(), 1);
     assert_eq!(done[0].data["status"], "completed");
@@ -1272,14 +1279,22 @@ async fn real_claude_provider_errors_are_bounded_and_visible() {
 #[tokio::test]
 #[ignore = "Requires LUMO_REAL_CLAUDE; real CLI with local HTTP 200 endpoint-error fixture"]
 async fn real_claude_auto_detects_http_200_endpoint_errors() {
-    real_cli_chat_with_mode("claude", "LUMO_REAL_CLAUDE", true).await;
+    real_cli_chat_with_mode("claude", "LUMO_REAL_CLAUDE", true, false).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires LUMO_REAL_CLAUDE; real CLI with a local Bearer-only upstream fixture"]
+async fn real_claude_uses_a_bearer_only_model_gateway() {
+    real_cli_chat_with_mode("claude", "LUMO_REAL_CLAUDE", true, true).await;
 }
 
 async fn real_cli_chat(protocol: &str, variable: &str) {
-    real_cli_chat_with_mode(protocol, variable, false).await;
+    real_cli_chat_with_mode(protocol, variable, false, false).await;
 }
-async fn real_cli_chat_with_mode(protocol: &str, variable: &str, automatic: bool) {
+async fn real_cli_chat_with_mode(protocol: &str, variable: &str, automatic: bool, bearer_only: bool) {
     use axum::{extract::Json, routing::post, Router};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
     let executable = std::env::var(variable).expect("set CLI path");
     let root = std::env::var_os("LUMO_BRIDGE_TEST_OUTPUT")
         .map(std::path::PathBuf::from)
@@ -1289,7 +1304,7 @@ async fn real_cli_chat_with_mode(protocol: &str, variable: &str, automatic: bool
                 .unwrap()
                 .join("work")
         })
-        .join(format!("real-model-bridge-{protocol}{}", if automatic {"-auto"} else {""}));
+        .join(format!("real-model-bridge-{protocol}{}", if bearer_only {"-bearer"} else if automatic {"-auto"} else {""}));
     std::fs::create_dir_all(root.join("empty-config")).unwrap();
     if protocol == "claude" {
         std::fs::write(root.join("empty-config/settings.json"), json!({"model":"old-provider-model","env":{
@@ -1306,16 +1321,24 @@ async fn real_cli_chat_with_mode(protocol: &str, variable: &str, automatic: bool
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let claude = protocol == "claude";
-    let server=Router::new().route("/v1/chat/completions",post(move |Json(body):Json<Value>|{let seen=seen.clone();async move {
+    let requires_bearer = move |headers: &HeaderMap| {
+        bearer_only && !headers.get("authorization").is_some_and(|value| value == "Bearer local-fixture-key")
+    };
+    let missing_bearer = || (StatusCode::UNAUTHORIZED, Json(json!({
+        "error":{"message":"Authentication required. Provide Wx-Ac-Ticket, Authorization Bearer, or X-Ac-Token header."}
+    }))).into_response();
+    let server=Router::new().route("/v1/chat/completions",post(move |headers: HeaderMap,Json(body):Json<Value>|{let seen=seen.clone();async move {
+        if requires_bearer(&headers) { return missing_bearer(); }
         let mut records=seen.lock().await;records.push(body.clone());
         let had_tool=body["messages"].as_array().into_iter().flatten().any(|m|m["role"]=="tool" && m["content"].to_string().contains("LUMO_MODEL_BRIDGE_TOOL_OK"));
         let calls=if had_tool {vec![]}else{let tool=body["tools"].as_array().into_iter().flatten().find(|t|t["function"]["description"].as_str().unwrap_or("").contains(if claude{"Bash:"}else{"exec_command:"}));match tool {Some(tool)=>vec![json!({"index":0,"id":"call_live_bridge","type":"function","function":{"name":tool["function"]["name"],"arguments":if claude {json!({"command":"printf LUMO_MODEL_BRIDGE_TOOL_OK","description":"Local fixture"}).to_string()}else{json!({"cmd":"printf LUMO_MODEL_BRIDGE_TOOL_OK","yield_time_ms":1000,"max_output_tokens":50}).to_string()}}})],None=>vec![]}};
         let text=if had_tool {"LUMO_MODEL_BRIDGE_FINAL_OK"}else if calls.is_empty(){"LUMO_MODEL_BRIDGE_NO_SHELL"}else{""};
         let wire=format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",json!({"id":"chat-fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":text,"tool_calls":calls},"finish_reason":null}]}),json!({"id":"chat-fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":if had_tool||calls.is_empty(){"stop"}else{"tool_calls"}}],"usage":{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":if had_tool {6}else{0}},"completion_tokens":10}}));
-        ([("content-type","text/event-stream")],wire)
-    }})).fallback(|| async {
+        ([("content-type","text/event-stream")],wire).into_response()
+    }})).fallback(move |headers: HeaderMap| async move {
+        if requires_bearer(&headers) { return missing_bearer(); }
         // Reproduce gateways which use HTTP 200 for an unsupported API path.
-        axum::Json(json!({"error":{"code":"not_found_error","message":"Not Found"}}))
+        axum::Json(json!({"error":{"code":"not_found_error","message":"Not Found"}})).into_response()
     });
     let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
     let config_var = if claude {

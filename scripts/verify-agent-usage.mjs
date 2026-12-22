@@ -132,6 +132,7 @@ if (serve) {
     const page = await browser.newPage({
       viewport: { width: 1280, height: 820 },
       deviceScaleFactor: 2,
+      reducedMotion: "no-preference",
     });
     page.setDefaultTimeout(10000);
     const errors = [];
@@ -182,6 +183,24 @@ if (serve) {
     const close = async () => {
       await page.keyboard.press("Escape");
       await panel.waitFor({ state: "hidden" });
+    };
+    const expectFullExit = async (popover, dismiss) => {
+      const height = await popover.evaluate((element) => element.offsetHeight);
+      const pauseExit = await page.addStyleTag({
+        content: ".popover-content[data-state='closed'] { animation-play-state: paused; }",
+      });
+      try {
+        await dismiss();
+        const exiting = popover.and(page.locator("[data-state='closed']"));
+        assert.equal(
+          await exiting.evaluate((element) => element.offsetHeight),
+          height,
+          "popover collapsed to its border during the exit animation",
+        );
+      } finally {
+        await pauseExit.evaluate((style) => style.remove());
+      }
+      await popover.waitFor({ state: "detached" });
     };
     const screenshot = (name) =>
       page.screenshot({
@@ -300,11 +319,14 @@ if (serve) {
     );
     await codexMetrics.getByText("1,700", { exact: true }).waitFor();
     await cacheTooltip.getByText("仅含已报告缓存的输入", { exact: true }).first().waitFor();
-    await page.keyboard.press("Escape");
+    await codexMetrics.getByRole("heading", { name: "用量明细", exact: true }).hover();
     await cacheTooltip.waitFor({ state: "hidden" });
     assert(await codexMetrics.isVisible());
     await page.keyboard.press("Escape");
     await codexMetrics.waitFor({ state: "hidden" });
+    assert(await panel.isVisible());
+    await codexDetails.click();
+    await expectFullExit(codexMetrics, () => codexDetails.click());
     assert(await panel.isVisible());
 
     const refreshCodex = codexAgent.getByRole("button", { name: "刷新 Codex 额度" });
@@ -327,7 +349,7 @@ if (serve) {
     await codex.getByText("剩余 0%", { exact: true }).waitFor();
     await expectRing("0%");
     assert.equal(await ring.getAttribute("data-state"), "measured");
-    await close();
+    await expectFullExit(panel, () => page.keyboard.press("Escape"));
     await page.waitForFunction(
       () => document.activeElement === document.querySelector(".usage-overview-trigger"),
     );

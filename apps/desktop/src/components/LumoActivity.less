@@ -1,72 +1,30 @@
 .lumo-concierge-trigger {
+  --concierge-size: 48px;
   position: absolute;
   z-index: 12;
   top: 34px;
-  left: 46px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  width: 36px;
-  height: 36px;
-  padding: 4px;
-  border: 1px solid color-mix(in srgb, var(--lumo-brand) 28%, var(--border));
-  border-radius: 18px;
-  background: color-mix(in srgb, var(--surface) 92%, var(--lumo-brand));
-  box-shadow: 0 5px 18px #0000000b;
-  color: var(--text-secondary);
-  transition:
-    border-color 160ms ease,
-    background 160ms ease,
-    transform 160ms ease;
-  transform: translateX(-50%);
+  left: 28px;
+  display: grid;
+  place-items: center;
+  width: var(--concierge-size);
+  height: var(--concierge-size);
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  transition: background-color var(--motion-fast) var(--motion-ease-out);
   cursor: grab;
   touch-action: none;
 }
 .lumo-concierge-trigger:hover,
 .lumo-concierge-trigger.is-open {
-  border-color: color-mix(in srgb, var(--lumo-brand) 52%, var(--border));
-  background: color-mix(in srgb, var(--surface) 84%, var(--lumo-brand));
-  color: var(--text);
-  transform: translateX(-50%) translateY(-1px);
+  background-color: color-mix(in srgb, var(--lumo-brand) 8%, transparent);
 }
-.lumo-concierge-mark {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 25px;
-  height: 25px;
-  overflow: visible;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--lumo-brand) 18%, var(--surface));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lumo-brand) 22%, transparent);
-}
-.lumo-concierge-mark::before {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border: 1px solid color-mix(in srgb, var(--lumo-brand) 35%, transparent);
-  border-radius: 50%;
-  transform: rotate(-22deg) scaleX(1.15);
-}
-.lumo-concierge-mark img {
-  width: 24px;
-  height: 24px;
+.lumo-concierge-trigger > img {
+  width: 100%;
+  height: 100%;
   object-fit: contain;
-  filter: saturate(0.86) hue-rotate(9deg);
-}
-.lumo-concierge-spark {
-  position: absolute;
-  right: -5px;
-  bottom: -2px;
-  display: grid;
-  place-items: center;
-  width: 15px;
-  height: 15px;
-  border: 2px solid var(--surface);
-  border-radius: 50%;
-  background: #8c7bd4;
-  color: white;
+  filter: drop-shadow(0 2px 2px #14122136);
 }
 .lumo-activity-scrim {
   position: fixed;

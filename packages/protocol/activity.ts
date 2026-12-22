@@ -4,6 +4,7 @@ export interface ToolBlock {
   text: string;
   title?: string;
   status?: string;
+  phase?: "commentary" | "partial_answer" | "final_answer";
   summary?: { label: string; detail: string };
   image?: boolean;
 }

@@ -5,7 +5,7 @@ export type ConversationScrollPosition = {
   anchorId?: string;
   anchorOffset?: number;
 };
-type Anchor = { element?: HTMLElement; id: string; offset: number };
+type Anchor = { element?: HTMLElement; id: string; offset: number; fallback?: Anchor };
 type LayoutAnchor = { id: string; offset: number } | "bottom";
 const controllers = new WeakMap<
   HTMLElement,
@@ -26,6 +26,7 @@ export function createConversationScroll(
   content: HTMLElement,
   options: {
     rowSelector?: string;
+    readingSelector?: string;
     initial?: ConversationScrollPosition;
     onChange?: (position: ConversationScrollPosition) => void;
   } = {},
@@ -44,11 +45,7 @@ export function createConversationScroll(
   const readOffset = (end: number) => Math.max(0, Math.min(viewport.scrollTop, end));
   const publish = () =>
     options.onChange?.({ y, height, follow, anchorId: anchor?.id, anchorOffset: anchor?.offset });
-  const remember = () => {
-    anchor = undefined;
-    if (follow) return;
-    const items = rows();
-    const top = viewport.getBoundingClientRect().top;
+  const firstBelow = (items: NodeListOf<HTMLElement>, top: number) => {
     let low = 0,
       high = items.length;
     while (low < high) {
@@ -56,9 +53,29 @@ export function createConversationScroll(
       if (items[mid].getBoundingClientRect().bottom <= top) low = mid + 1;
       else high = mid;
     }
-    const element = items[low];
-    if (element)
-      anchor = { element, id: element.id, offset: element.getBoundingClientRect().top - top };
+    return items[low] as HTMLElement | undefined;
+  };
+  const remember = () => {
+    anchor = undefined;
+    if (follow) return;
+    const top = viewport.getBoundingClientRect().top;
+    const element = firstBelow(rows(), top);
+    if (!element) return;
+    const row = { element, id: element.id, offset: element.getBoundingClientRect().top - top };
+    anchor = row;
+    if (row.offset > 0 || !options.readingSelector) return;
+    const part = firstBelow(element.querySelectorAll<HTMLElement>(options.readingSelector), top);
+    if (!part) return;
+    const offset = part.getBoundingClientRect().top - top;
+    if (offset <= 12) anchor = { element: part, id: part.id, offset, fallback: row };
+  };
+  const anchorElement = (saved?: Anchor) => {
+    const element = saved?.element?.isConnected
+      ? saved.element
+      : saved?.id
+        ? content.ownerDocument.getElementById(saved.id)
+        : undefined;
+    return element && content.contains(element) ? element : undefined;
   };
   const write = (next: number) => {
     viewport.scrollTop = Math.max(0, next);
@@ -89,12 +106,12 @@ export function createConversationScroll(
     if (follow) {
       if (Math.abs(viewport.scrollTop - end) > 0.5) write(end);
     } else {
-      const element = anchor?.element?.isConnected
-        ? anchor.element
-        : anchor?.id
-          ? document.getElementById(anchor.id)
-          : undefined;
-      if (element && viewport.contains(element) && anchor) {
+      let element = anchorElement(anchor);
+      if (!element && anchor?.fallback) {
+        anchor = anchor.fallback;
+        element = anchorElement(anchor);
+      }
+      if (element && anchor) {
         const bounds = element.getBoundingClientRect();
         // A parsed message or collapsed trace can become shorter than the
         // saved position inside it. Keep the reader in that message instead

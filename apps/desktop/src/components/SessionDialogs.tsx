@@ -85,7 +85,7 @@ export function SessionDialogs() {
               取消
             </UiButton>
             <UiButton
-              className="primary delete-session-confirm"
+              className="primary danger"
               disabled={sessionBusy(session)}
               onClick={() => {
                 removeSession(session.id);

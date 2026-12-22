@@ -487,6 +487,13 @@ async function run(params) {
       await writeFile(join(session.cwd, "closure.txt"), "first delivery");
       output = "交付文件 closure.txt 已就绪，请审核。";
     } else if (current.startsWith("CLOSURE_LUMO_TASK")) {
+      await tool("tools_load", { module: "concierge", tools: ["lumo_progress"] });
+      const update = {
+        requestId: "closure-briefing",
+        text: "我开始核对验收要求，有进展会在这里告诉你。",
+      };
+      const posted = await call("lumo_progress", update);
+      assert.equal((await call("lumo_progress", update)).messageId, posted.messageId);
       await call("lumo_dispatch", {
         requestId: "closure-task",
         title: "交付闭环验收",
@@ -631,7 +638,23 @@ async function run(params) {
         });
         output = "FAILED_DEP_LUMO_WAITING";
       }
-    } else if (current.startsWith("ONEOFF_LUMO")) {
+    } else if (current.includes("[Lumo 子任务回执") && prompt.includes("ONEOFF_LUMO：")) {
+      const state = await read("lumo_state");
+      assert.equal(state.steps.length, 1);
+      const result = await read("lumo_task", { id: state.steps[0].taskId });
+      assert.equal(result.status, "succeeded");
+      assert.ok(result.result.includes("WORKER_SUCCESS"));
+      await call("lumo_goal", { action: "complete", revision: state.revision });
+      output = "ONEOFF_LUMO_OK: received the independent session's result";
+    } else if (current.startsWith("ONEOFF_LUMO_REPLAY")) {
+      const work = await read("lumo_task");
+      const result = await read("lumo_task", {
+        id: work.items.find((item) => item.title === "一次性项目检查").id,
+      });
+      assert.equal(result.status, "succeeded");
+      assert.ok(result.result.includes("WORKER_SUCCESS"));
+      output = "ONEOFF_REPLAY_OK: reused original child and receipt";
+    } else if (current.startsWith("ONEOFF_LUMO：")) {
       await tool("tools_load", { module: "concierge", tools: ["lumo_roles"] });
       const roles = await read("lumo_roles");
       assert.ok(roles.roles.some((r) => r.id === "qa-reviewer" && r.agentId === "qa-worker"));
@@ -650,17 +673,7 @@ async function run(params) {
       assert.equal(replay.id, child.id);
       assert.equal(child.kind, "session");
       assert.equal(child.agentId, "qa-worker");
-      let result = await read("lumo_task", { id: child.id });
-      for (let n = 0; n < 50 && !["succeeded", "failed"].includes(result.status); n++) {
-        await new Promise((r) => setTimeout(r, 200));
-        result = await read("lumo_task", { id: child.id, waitMs: 1000 });
-      }
-      assert.equal(result.status, "succeeded", JSON.stringify(result));
-      assert.ok(result.result.includes("WORKER_SUCCESS"));
-      assert.equal((await read("lumo_task")).total, 3);
-      output = current.startsWith("ONEOFF_LUMO_REPLAY")
-        ? "ONEOFF_REPLAY_OK: reused original child and receipt"
-        : "ONEOFF_LUMO_OK: role-bound real conversation executed without a task card";
+      output = "ONEOFF_LUMO_WAITING";
     } else if (current.startsWith("CURRENT_LUMO_LONG_PROBE")) {
       assert.ok(!prompt.includes("OMITTED_LUMO_MARKER"), "unbounded history reached provider");
       assert.ok(prompt.length < 80000, "provider input exceeded bounded visible context");

@@ -2,55 +2,79 @@ import { useEffect, useState } from "react";
 import { ErrorState } from "@lumo/ui";
 import { Select } from "./Select";
 import { errorText } from "../lib/bridge";
+import {
+  parseDelimitedSpreadsheet,
+  spreadsheetColumnLimit,
+  spreadsheetRowLimit,
+} from "../lib/delimited-spreadsheet";
 type Sheet = {
   name: string;
   columns: number;
-  rows: { number: number; values: string[] }[];
-  totalRows: number;
+  rows: string[][];
+  totalRows?: number;
+  truncatedColumns: boolean;
 };
-export default function SpreadsheetPreview({ data }: { data: Uint8Array }) {
-  const [sheets, setSheets] = useState<Sheet[]>([]),
+export default function SpreadsheetPreview({
+  data,
+  delimiter,
+  sheetName = "表格",
+}: {
+  data: Uint8Array | string;
+  delimiter?: "," | "\t";
+  sheetName?: string;
+}) {
+  const [sheets, setSheets] = useState<Sheet[]>(),
     [active, setActive] = useState("0"),
     [error, setError] = useState("");
   useEffect(() => {
     let alive = true;
-    setSheets([]);
+    setSheets(undefined);
     setError("");
+    setActive("0");
     void (async () => {
+      if (delimiter) {
+        setSheets([{ name: sheetName, ...parseDelimitedSpreadsheet(data, delimiter) }]);
+        return;
+      }
       const { default: ExcelJS } = await import("exceljs");
+      if (!alive) return;
       const workbook = new ExcelJS.Workbook();
       await workbook.xlsx.load(data as never);
+      if (!alive) return;
       const result = workbook.worksheets.map((sheet) => {
         const rows: Sheet["rows"] = [];
-        const columns = Math.min(sheet.columnCount, 100);
-        for (let number = 1; number <= Math.min(sheet.rowCount, 1000); number++) {
+        const columns = Math.min(sheet.columnCount, spreadsheetColumnLimit);
+        for (let number = 1; number <= Math.min(sheet.rowCount, spreadsheetRowLimit); number++) {
           const row = sheet.getRow(number);
-          rows.push({
-            number,
-            values: Array.from({ length: columns }, (_, i) => {
+          rows.push(
+            Array.from({ length: columns }, (_, i) => {
               const cell = row.getCell(i + 1);
               return cell.text || (cell.value === null ? "" : String(cell.value));
             }),
-          });
+          );
         }
-        return { name: sheet.name, columns, rows, totalRows: sheet.rowCount };
+        return {
+          name: sheet.name,
+          columns,
+          rows,
+          totalRows: sheet.rowCount,
+          truncatedColumns: sheet.columnCount > spreadsheetColumnLimit,
+        };
       });
-      if (alive) {
-        setSheets(result);
-        setActive("0");
-      }
+      setSheets(result);
     })().catch((e) => alive && setError(errorText(e)));
     return () => {
       alive = false;
     };
-  }, [data]);
+  }, [data, delimiter, sheetName]);
   if (error) return <ErrorState error={error} title="无法预览表格" />;
-  if (!sheets.length)
+  if (!sheets)
     return (
       <div className="tool-empty" role="status">
-        正在读取工作簿…
+        正在读取表格…
       </div>
     );
+  if (!sheets.length) return <div className="tool-empty">此工作簿没有工作表</div>;
   const sheet = sheets[Number(active)] || sheets[0];
   const columnName = (n: number) => {
     let text = "";
@@ -72,33 +96,40 @@ export default function SpreadsheetPreview({ data }: { data: Uint8Array }) {
           <strong className="spreadsheet-sheet-name">{sheet.name}</strong>
         )}
         <span>
-          {sheet.totalRows} 行 · {sheet.columns} 列
-          {sheet.totalRows > 1000 ? " · 预览前 1000 行" : ""}
+          {sheet.totalRows === undefined ? `前 ${spreadsheetRowLimit} 行` : `${sheet.totalRows} 行`}
+          {` · ${sheet.truncatedColumns ? "前 " : ""}${sheet.columns} 列`}
+          {sheet.totalRows !== undefined && sheet.totalRows > spreadsheetRowLimit
+            ? ` · 预览前 ${spreadsheetRowLimit} 行`
+            : ""}
         </span>
       </header>
       <div className="spreadsheet-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th aria-label="行号" />
-              {Array.from({ length: sheet.columns }, (_, i) => (
-                <th key={i}>{columnName(i)}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {sheet.rows.map((row) => (
-              <tr key={row.number}>
-                <th>{row.number}</th>
-                {row.values.map((text, i) => (
-                  <td key={i} title={text}>
-                    {text}
-                  </td>
+        {!sheet.rows.length ? (
+          <div className="tool-empty">此表格没有数据</div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th aria-label="行号" />
+                {Array.from({ length: sheet.columns }, (_, i) => (
+                  <th key={i}>{columnName(i)}</th>
                 ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {sheet.rows.map((row, index) => (
+                <tr key={index}>
+                  <th>{index + 1}</th>
+                  {Array.from({ length: sheet.columns }, (_, i) => (
+                    <td key={i} title={row[i]}>
+                      {row[i]}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
     </section>
   );

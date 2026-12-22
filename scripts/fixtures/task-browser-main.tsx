@@ -100,6 +100,7 @@ const qa = {
     if (command === "task_inbox_list") return structuredClone(page);
     if (command === "task_inbox_get")
       return structuredClone(tasks.find((task) => task.id === args.id));
+    if (command === "task_inbox_timeline") return { entries: [], before: null };
     if (command === "host_skill_health") return { skills: [] };
     if (command === "session_current_directory") return "/fixture/project";
     if (command === "notification_channels" || command === "resource_inventory") return [];

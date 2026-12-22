@@ -8,6 +8,41 @@ import { uid } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import type { TextReference } from "../lib/text-references";
 
+export function selectedMessageText(host: HTMLElement) {
+  const selection = window.getSelection();
+  if (
+    !selection?.rangeCount ||
+    selection.isCollapsed ||
+    !host.contains(selection.anchorNode) ||
+    !host.contains(selection.focusNode)
+  )
+    return;
+  const text = selection.toString().trim();
+  if (!text) return;
+  const articleOf = (node: Node | null) =>
+    (node instanceof Element ? node : node?.parentElement)?.closest<HTMLElement>("article.message");
+  const article = articleOf(selection.anchorNode);
+  return {
+    text,
+    range: selection.getRangeAt(0),
+    messageId: article === articleOf(selection.focusNode) ? article?.dataset.messageId : undefined,
+  };
+}
+
+export function messageTextReference(
+  sessionId: string,
+  selection: { text: string; messageId?: string },
+  source?: string,
+): TextReference {
+  return {
+    id: uid(),
+    text: selection.text,
+    sessionId,
+    messageId: selection.messageId,
+    source: source ?? useHub.getState().sessions.find((session) => session.id === sessionId)?.name,
+  };
+}
+
 export function openMessageSideChat(
   reference: TextReference,
   sessionId = reference.sessionId,
@@ -53,39 +88,20 @@ export function MessageSelection({
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         if (pointerSelecting || actions.current?.contains(document.activeElement)) return;
-        const range = window.getSelection();
-        if (
-          !range ||
-          range.isCollapsed ||
-          !range.rangeCount ||
-          !host.current?.contains(range.anchorNode) ||
-          !host.current.contains(range.focusNode)
-        ) {
+        const selected = host.current && selectedMessageText(host.current);
+        if (!selected) {
           setSelection(undefined);
           return;
         }
-        const text = range.toString().trim();
-        const { left, top, bottom, width, height } = range.getRangeAt(0).getBoundingClientRect();
-        const viewport = host.current.closest(".conversation-scroll")?.getBoundingClientRect();
-        if (
-          !text ||
-          (!height && !width) ||
-          (viewport && (bottom < viewport.top || top > viewport.bottom))
-        ) {
+        const { left, top, bottom, width, height } = selected.range.getBoundingClientRect();
+        const viewport = host.current?.closest(".conversation-scroll")?.getBoundingClientRect();
+        if ((!height && !width) || (viewport && (bottom < viewport.top || top > viewport.bottom))) {
           setSelection(undefined);
           return;
         }
-        const articleOf = (node: Node | null) =>
-          (node instanceof Element ? node : node?.parentElement)?.closest<HTMLElement>(
-            "article.message",
-          );
-        const article = articleOf(range.anchorNode);
         setSelection({
-          text,
-          messageId:
-            article && article === articleOf(range.focusNode)
-              ? article.dataset.messageId
-              : undefined,
+          text: selected.text,
+          messageId: selected.messageId,
           left: Math.max(8, Math.min(left, window.innerWidth - 245)),
           top:
             top >= (viewport?.top ?? 0) + 40
@@ -102,7 +118,7 @@ export function MessageSelection({
       update();
     };
     const dismiss = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented) {
         window.getSelection()?.removeAllRanges();
         setSelection(undefined);
       }
@@ -130,14 +146,7 @@ export function MessageSelection({
 
   if (!selection) return null;
   const act = (side: boolean) => {
-    const reference: TextReference = {
-      id: uid(),
-      text: selection.text,
-      sessionId,
-      messageId: selection.messageId,
-      source:
-        source ?? useHub.getState().sessions.find((session) => session.id === sessionId)?.name,
-    };
+    const reference = messageTextReference(sessionId, selection, source);
     window.getSelection()?.removeAllRanges();
     setSelection(undefined);
     if (side) onSideReference(reference);

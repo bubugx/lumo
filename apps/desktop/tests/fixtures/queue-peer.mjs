@@ -2,6 +2,7 @@
 import { createInterface } from "node:readline";
 import { appendFileSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fixtureCurrentPrompt } from "./fixture-current-prompt.mjs";
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const notify = (method, params) => send({ jsonrpc: "2.0", method, params });
 let turn = 0,
@@ -42,7 +43,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "turn/start": {
       const prompt = value.params.input.map((item) => item.text || "").join("\n");
       const task =
-        [...prompt.replaceAll("\\_", "_").matchAll(/TASK_[A-Z_]+/g)].at(-1)?.[0] || "unknown";
+        [...fixtureCurrentPrompt(prompt).matchAll(/TASK_[A-Z_]+/g)].at(-1)?.[0] || "unknown";
       const firstCrash =
         task === "TASK_CRASH" &&
         !readFileSync(process.env.LUMO_QA_QUEUE_LOG, "utf8").includes('"task":"TASK_CRASH"');

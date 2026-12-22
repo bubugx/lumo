@@ -3,7 +3,7 @@
 import { createRoot } from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LogicalSize } from "@tauri-apps/api/dpi";
-import { TaskInboxPage } from "../../apps/desktop/src/components/TaskInbox";
+import { TaskInboxPage, TaskInboxPanel } from "../../apps/desktop/src/components/TaskInbox";
 import { Conversation } from "../../apps/desktop/src/components/Conversation";
 import { ActivityFloat } from "../../apps/desktop/src/components/ActivityFloat";
 import { SessionTaskDialog } from "../../apps/desktop/src/components/ConversationTask";
@@ -22,6 +22,7 @@ import {
 } from "../../apps/desktop/src/lib/task-inbox";
 import { initializeTheme, useTheme } from "../../apps/desktop/src/lib/theme";
 import { useExecutionFloat } from "../../apps/desktop/src/lib/execution-float-state";
+import { useToolDock } from "../../apps/desktop/src/lib/tool-dock";
 import { refreshSessionDeliveries } from "../../apps/desktop/src/lib/session-deliveries";
 import type { Plugin } from "../../apps/desktop/src/lib/types";
 import { taskInboxStage } from "../../packages/protocol/task-inbox";
@@ -32,14 +33,29 @@ import "../../packages/ui/style.less";
 
 function TaskConnectionWorkbench() {
   const page = useHub((s) => s.page);
+  const taskTab = useToolDock((s) =>
+    s.tabs.find((tab) => tab.id === s.activeId && tab.kind === "task"),
+  );
   return (
     <>
       <div style={{ height: "100vh", display: "flex", width: "100%" }}>
         {page === "workbench" ? (
-          <div className="workbench" style={{ flex: 1 }}>
-            <Conversation />
-            <ActivityFloat />
-          </div>
+          <>
+            <div className="workbench" style={{ flex: 1, minWidth: 0 }}>
+              <Conversation />
+              <ActivityFloat />
+            </div>
+            {taskTab?.taskId && (
+              <div style={{ width: 510, display: "flex" }}>
+                <TaskInboxPanel
+                  taskId={taskTab.taskId}
+                  sessionId={taskTab.sessionId}
+                  visible
+                  onClose={() => useToolDock.getState().close(taskTab.id)}
+                />
+              </div>
+            )}
+          </>
         ) : (
           <TaskInboxPage />
         )}
@@ -814,7 +830,7 @@ async function regressions() {
   );
   const detail = document.querySelector<HTMLElement>(".inbox-task-detail")!;
   const width = detail.getBoundingClientRect().width;
-  for (const label of ["任务", "来源记录", "关联资源", "执行会话"]) {
+  for (const label of ["任务", "任务记录", "关联资源", "执行会话"]) {
     const started = performance.now();
     await tab(label);
     check(Math.abs(detail.getBoundingClientRect().width - width) < 1, "Tab changed detail width");
@@ -835,10 +851,11 @@ async function regressions() {
     "Resize hit area adds a duplicate border",
   );
   const boardScroll = document.querySelector<HTMLElement>(".inbox-board-scroll")!;
-  const boardParent = boardScroll.parentElement!;
+  const columnList = boardScroll.querySelector<HTMLElement>(".inbox-column-items")!;
   check(
-    boardParent.getBoundingClientRect().right - boardScroll.getBoundingClientRect().right >= 5,
-    "Board scrollbar touches the right edge",
+    getComputedStyle(boardScroll).overflowY === "hidden" &&
+      getComputedStyle(columnList).overflowY === "auto",
+    "Task columns should own vertical scrolling while the board scrolls horizontally",
   );
   separator.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
   await sleep(100);
@@ -852,17 +869,17 @@ async function regressions() {
   );
   await until(() => card(md.id), "markdown task card");
   await open(md);
-  await tab("来源记录");
+  await tab("任务记录");
   await until(
-    () => document.querySelector(".inbox-detail-document .markdown h2"),
+    () => document.querySelector(".task-timeline-origin details[open] .markdown h2"),
     "source Markdown heading",
   );
   await until(
-    () => document.querySelector('.inbox-detail-document [aria-label="Mermaid 流程图"] svg'),
+    () => document.querySelector('.task-timeline [aria-label="Mermaid 流程图"] svg'),
     "inline Mermaid SVG",
   );
   const node = document.querySelector<SVGRectElement>(
-    '.inbox-detail-document [aria-label="Mermaid 流程图"] .node rect',
+    '.task-timeline [aria-label="Mermaid 流程图"] .node rect',
   )!;
   check(
     getComputedStyle(node).fill === "rgb(250, 250, 250)" && getComputedStyle(node).rx === "8px",
@@ -1431,9 +1448,17 @@ async function connections() {
   );
   const header = document.querySelector<HTMLButtonElement>(".conversation-task-link button")!;
   header.click();
-  await until(() => document.querySelector(".inbox-task-detail"), "navigate to linked task");
+  await until(
+    () => document.querySelector(".task-inbox-panel .inbox-task-detail"),
+    "open linked task beside its session",
+  );
   await tab("执行会话");
-  const root = document.querySelector<HTMLElement>(".inbox-task-conversation")!;
+  await until(
+    () =>
+      document.querySelector(".task-inbox-panel")?.textContent?.includes("执行会话已在左侧打开"),
+    "linked task reuses the open conversation",
+  );
+  const root = document.querySelector<HTMLElement>(".workbench > .conversation")!;
   check(
     root.querySelector('[aria-label="选择 Agent"]')?.textContent?.includes("Codex"),
     "Task conversation must display its selected Agent",
@@ -1494,6 +1519,7 @@ async function connections() {
     "Message task lost source or executed automatically",
   );
   check(sessionCount() === count, "Message task auto-created an execution session");
+  useHub.getState().update({ page: "inbox" });
   await refreshTaskInbox();
   await open(pending);
   await tab("关联资源");

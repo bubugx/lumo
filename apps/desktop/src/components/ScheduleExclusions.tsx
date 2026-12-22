@@ -136,7 +136,7 @@ function ScheduleExclusionsEditor({ value = [], onChange, disabled }: ScheduleEx
               type="button"
               id={`${tabsId}-${item.value}`}
               role="tab"
-              aria-label={`${item.label}，${count} 条规则`}
+              aria-label={count > 0 ? `${item.label}，${count} 条规则` : undefined}
               aria-selected={tab === item.value}
               aria-controls={`${tabsId}-panel`}
               tabIndex={tab === item.value ? 0 : -1}
@@ -157,9 +157,11 @@ function ScheduleExclusionsEditor({ value = [], onChange, disabled }: ScheduleEx
               }}
             >
               {item.label}
-              <span className="schedule-exclusion-count" aria-hidden="true">
-                {count} 条
-              </span>
+              {count > 0 && (
+                <span className="schedule-exclusion-count" aria-hidden="true">
+                  {count} 条
+                </span>
+              )}
             </Button>
           );
         })}

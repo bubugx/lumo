@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { shallow } from "zustand/shallow";
 import { call, desktop, errorText } from "./bridge";
 import { useHub } from "./store";
-import { useToolDock, type ToolTab } from "./tool-dock";
+import { toolPanelView, useToolDock, type ToolTab } from "./tool-dock";
 import { listen } from "@tauri-apps/api/event";
 import { sessionSubagents } from "./subagents";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
@@ -107,14 +107,24 @@ export function restoreToolTab(tab: ToolTab) {
     useTaskBrowser.getState().sessionId === tab.sessionId;
   useToolDock.getState().select(tab.id);
   hub.update({
-    tool: ["plugin", "sources", "side-chat", "subagents", "task"].includes(tab.kind)
-      ? "files"
-      : (tab.kind as "browser" | "files" | "terminal" | "activity"),
+    tool: toolPanelView(tab.kind),
     pluginId: tab.pluginId || "",
     pluginSurface: tab.kind === "plugin" ? "tool" : "",
     page: taskPage ? "inbox" : "workbench",
   });
 }
+
+export function openLumoMessageTool(
+  kind: "lumo-discussion" | "lumo-execution",
+  sessionId: string,
+  messageId: string,
+) {
+  const dock = useToolDock.getState();
+  const existing = dock.tabs.find((tab) => tab.kind === kind && tab.sessionId === sessionId);
+  dock.activateContext(sessionId);
+  restoreToolTab(dock.open(kind, { sessionId, messageId }, existing?.id));
+}
+
 export function openLiveTerminal(terminal: TerminalResource) {
   const dock = useToolDock.getState();
   const existing = dock.tabs.find(

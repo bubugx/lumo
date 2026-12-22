@@ -33,6 +33,7 @@ import Placeholder from "@tiptap/extension-placeholder";
 import Mention from "@tiptap/extension-mention";
 import { exitSuggestion, type SuggestionProps } from "@tiptap/suggestion";
 import { PluginKey } from "@tiptap/pm/state";
+import { escapeMentionAttribute, unescapeMentionAttribute } from "@lumo/protocol/message-text";
 import {
   mentionGroup,
   mentionMatches,
@@ -43,6 +44,7 @@ import {
 export type RichEditorHandle = {
   focus: () => void;
   insertMention: (id: string, label: string, position?: "end") => void;
+  refreshReferences: () => void;
 };
 type MentionGroup = {
   id: string;
@@ -67,6 +69,28 @@ type SuggestionState = {
   mode: "reference" | "command";
   search: { query: string; from: number };
 };
+
+const EscapedMention = Mention.extend({
+  renderMarkdown(node, helpers, context) {
+    const { id, label } = node.attrs || {};
+    if (typeof id === "string" && typeof label === "string") {
+      const encodedId = escapeMentionAttribute(id);
+      const encodedLabel = escapeMentionAttribute(label);
+      if (id !== encodedId || label !== encodedLabel)
+        return `[@ id="${encodedId}" label="${encodedLabel}" escaped="true"]`;
+    }
+    return this.parent?.(node, helpers, context) || "";
+  },
+  parseMarkdown(token, helpers) {
+    const { escaped, id, label } = token.attributes || {};
+    if (escaped === "true" && typeof id === "string" && typeof label === "string")
+      return helpers.createNode("mention", {
+        id: unescapeMentionAttribute(id),
+        label: unescapeMentionAttribute(label),
+      });
+    return this.parent?.(token, helpers) || [];
+  },
+});
 
 function suggestionRows(groups: MentionGroup[]): SuggestionRow[] {
   return groups.flatMap((group) => [
@@ -107,7 +131,8 @@ export const RichEditor = forwardRef<
     label?: string;
     autoFocus?: boolean;
     disabled?: boolean;
-    submitOnEnter?: boolean;
+    submitOnEnter?: boolean | "modifier";
+    formatting?: boolean;
     onChange: (value: string, mentionIds: string[]) => void;
     onSubmit: () => void;
     onFiles?: (files: File[]) => void;
@@ -116,6 +141,7 @@ export const RichEditor = forwardRef<
     scope?: unknown;
     renderMember?: (member: MentionCandidate) => ReactNode;
     fileActionsOnly?: boolean;
+    escapeMentions?: boolean;
     mentionSources?: MentionSource[];
     commands?: { id: string; name: string; description?: string }[];
     resources?: MentionCandidate[];
@@ -129,6 +155,7 @@ export const RichEditor = forwardRef<
       autoFocus = false,
       disabled = false,
       submitOnEnter = true,
+      formatting = false,
       onChange,
       onSubmit,
       onFiles,
@@ -137,6 +164,7 @@ export const RichEditor = forwardRef<
       scope,
       renderMember,
       fileActionsOnly = false,
+      escapeMentions = false,
       mentionSources = [],
       commands = [],
       resources = [],
@@ -177,8 +205,10 @@ export const RichEditor = forwardRef<
     const referenceKey = useRef(new PluginKey("lumo-reference"));
     const commandKey = useRef(new PluginKey("lumo-command"));
     const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const refreshReferences = useRef<() => void>(undefined);
     const resetSuggestions = () => {
       clearTimeout(searchTimer.current);
+      refreshReferences.current = undefined;
       suggestionRef.current = null;
       setSuggestion(null);
     };
@@ -323,11 +353,31 @@ export const RichEditor = forwardRef<
         );
       }
     };
+    const referenceItems = (query: string) => [
+      ...[
+        { id: "action:file", name: "文件和图片", kind: "action", description: "添加本地文件" },
+        { id: "action:skill", name: "Skill", kind: "action", description: "引用工作技能" },
+        { id: "action:rule", name: "文件引导", kind: "action", description: "添加任务规则" },
+        { id: "action:knowledge", name: "知识库", kind: "action", description: "引用知识文档" },
+      ].filter(
+        (item) =>
+          handlers.current.onAdd &&
+          (!handlers.current.fileActionsOnly || item.id === "action:file") &&
+          (!query ||
+            `${item.name} ${item.description}`.toLowerCase().includes(query.toLowerCase())),
+      ),
+      ...handlers.current.members.filter((item) =>
+        item.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
+      ),
+      ...handlers.current.resources.filter((item) => mentionMatches(item, query)),
+    ];
     const suggestionRenderer = (mode: "reference" | "command") => () => {
-      const update = (props: SuggestionProps<MentionCandidate>) => {
+      const update = (props: SuggestionProps<MentionCandidate>, refresh = false) => {
         if (!props.editor.isFocused || props.editor.view.dom.closest("[hidden]")) return;
+        if (mode === "reference") refreshReferences.current = () => update(props, true);
         const previous = suggestionRef.current;
         const sameSearch =
+          !refresh &&
           previous?.mode === mode &&
           previous.search.query === props.query &&
           previous.search.from === props.range.from;
@@ -338,7 +388,7 @@ export const RichEditor = forwardRef<
           ? suggestionRows(previous.groups)[selectedRef.current]?.id
           : undefined;
         const grouped = new Map<string, MentionGroup>();
-        for (const item of props.items) {
+        for (const item of refresh ? referenceItems(props.query) : props.items) {
           const label = mentionGroup(item);
           let group = grouped.get(label);
           if (!group) {
@@ -435,17 +485,11 @@ export const RichEditor = forwardRef<
     // Event handlers use refs for current props.
     const [initialOptions] = useState<UseEditorOptions>(() => ({
       shouldRerenderOnTransaction: false,
-      enableInputRules: false,
+      enableInputRules: formatting,
       extensions: [
         StarterKit.configure({
-          // The composer sends Markdown as plain task text. Letting TipTap
-          // turn `1. ` / `- ` into list nodes makes a following Enter create
-          // an indented list item that is difficult to remove from the draft.
-          // Keep the literal prefixes in the editor and leave Markdown list
-          // rendering to the message viewer.
-          bulletList: false,
-          orderedList: false,
-          listItem: false,
+          // Chat composers with Enter-to-send keep their list prefixes as text.
+          ...(!formatting && { bulletList: false, orderedList: false, listItem: false }),
           link: { openOnClick: false, autolink: false, linkOnPaste: false },
           heading: { levels: [2, 3] },
         }),
@@ -453,7 +497,7 @@ export const RichEditor = forwardRef<
         Placeholder.configure({
           placeholder: () => handlers.current.placeholder,
         }),
-        Mention.configure({
+        (escapeMentions ? EscapedMention : Mention).configure({
           HTMLAttributes: { class: "member-mention" },
           suggestions: [
             {
@@ -463,46 +507,7 @@ export const RichEditor = forwardRef<
                 const { onAdd, members, resources, mentionSources } = handlers.current;
                 return !!(onAdd || members.length || resources.length || mentionSources.length);
               },
-              items: ({ query }) => [
-                ...[
-                  {
-                    id: "action:file",
-                    name: "文件和图片",
-                    kind: "action",
-                    description: "添加本地文件",
-                  },
-                  {
-                    id: "action:skill",
-                    name: "Skill",
-                    kind: "action",
-                    description: "引用工作技能",
-                  },
-                  {
-                    id: "action:rule",
-                    name: "文件引导",
-                    kind: "action",
-                    description: "添加任务规则",
-                  },
-                  {
-                    id: "action:knowledge",
-                    name: "知识库",
-                    kind: "action",
-                    description: "引用知识文档",
-                  },
-                ].filter(
-                  (item) =>
-                    handlers.current.onAdd &&
-                    (!handlers.current.fileActionsOnly || item.id === "action:file") &&
-                    (!query ||
-                      `${item.name} ${item.description}`
-                        .toLowerCase()
-                        .includes(query.toLowerCase())),
-                ),
-                ...handlers.current.members.filter((r) =>
-                  r.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
-                ),
-                ...handlers.current.resources.filter((item) => mentionMatches(item, query)),
-              ],
+              items: ({ query }) => referenceItems(query),
               command: ({ editor, range, props }) => {
                 if (props.id?.startsWith("action:")) {
                   editor.chain().focus().deleteRange(range).run();
@@ -555,7 +560,7 @@ export const RichEditor = forwardRef<
           ],
         }),
       ],
-      content: editorMarkdown(value),
+      content: formatting ? value : editorMarkdown(value),
       contentType: "markdown",
       onBlur: () => {
         closeSuggestions();
@@ -624,14 +629,17 @@ export const RichEditor = forwardRef<
               return true;
             }
           }
+          const submit = handlers.current.submitOnEnter;
+          const modifier = event.metaKey || event.ctrlKey;
           if (
-            handlers.current.submitOnEnter &&
+            submit &&
+            (submit !== "modifier" || modifier) &&
             event.key === "Enter" &&
             !event.shiftKey &&
             !event.isComposing &&
             event.keyCode !== 229
           ) {
-            if (!event.metaKey && !event.ctrlKey) {
+            if (!modifier) {
               const { $from } = view.state.selection;
               for (let d = $from.depth; d > 0; d--)
                 if (["codeBlock", "listItem"].includes($from.node(d).type.name)) return false;
@@ -689,12 +697,12 @@ export const RichEditor = forwardRef<
     useEffect(() => {
       if (editor && value !== emitted.current && !composing.current) {
         emitted.current = value;
-        editor.commands.setContent(editorMarkdown(value), {
+        editor.commands.setContent(formatting ? value : editorMarkdown(value), {
           contentType: "markdown",
           emitUpdate: false,
         });
       }
-    }, [editor, value]);
+    }, [editor, formatting, value]);
     useEffect(() => {
       editor?.view.dispatch(editor.state.tr);
     }, [editor, placeholder]);
@@ -704,6 +712,7 @@ export const RichEditor = forwardRef<
         focus: () => {
           editor?.commands.focus();
         },
+        refreshReferences: () => refreshReferences.current?.(),
         insertMention: (id, label, position) => {
           editor
             ?.chain()

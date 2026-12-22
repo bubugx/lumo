@@ -718,7 +718,7 @@ export const Conversation = memo(function Conversation({
       hidden={hidden}
       inert={hidden}
       style={hidden ? { display: "none" } : undefined}
-      className={`conversation ${!session?.messages.length ? "is-empty" : ""}${embedded ? " embedded-conversation" : ""}`}
+      className={`conversation ${!session?.messages.length ? "is-empty" : ""}${session?.kind === "lumo" ? " lumo-conversation" : ""}${embedded ? " embedded-conversation" : ""}`}
       data-session-id={session?.id}
       ref={conversationRef}
       {...fileDropHandlers}

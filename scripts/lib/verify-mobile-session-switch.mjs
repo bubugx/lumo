@@ -331,6 +331,69 @@ export async function verifyMobileSessionSwitch({
       );
       pass("移动端阅读旧消息时，上方正文重新加载保持消息及偏移", { reading, refreshed });
       await capture("mobile-scroll-anchor-stable");
+
+      const anchorText = "停留阅读的这一段正文";
+      const anchor = page.getByText(anchorText, { exact: true });
+      const inReply = (change) =>
+        update("switch-a", (session) => ({
+          ...session,
+          messages: session.messages.map((message) =>
+            message.id === "a-reply" ? { ...message, blocks: change(message.blocks) } : message,
+          ),
+        }));
+      inReply((blocks) => [
+        ...blocks,
+        { id: "scroll-hydrating-first", type: "text", text: "分批加载的第一段" },
+        { id: "scroll-hydrating-second", type: "text", text: "分批加载的第二段" },
+        {
+          id: "scroll-reading-section",
+          type: "text",
+          text: Array.from({ length: 32 }, (_, index) =>
+            index === 5 ? anchorText : `同一条回复中的段落 ${index}`,
+          ).join("\n\n"),
+        },
+      ]);
+      await push();
+      await anchor.waitFor();
+      await anchor.evaluate((paragraph) => {
+        const node = paragraph.closest('[data-testid="conversation-message-history"]');
+        node.scrollTop +=
+          paragraph.getBoundingClientRect().top - node.getBoundingClientRect().top + 6;
+      });
+      await latest.waitFor();
+      const paragraphOffset = () =>
+        anchor.evaluate((paragraph) => {
+          const viewport = paragraph.closest('[data-testid="conversation-message-history"]');
+          return paragraph.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+        });
+      const originalOffset = await paragraphOffset();
+      const offsets = [];
+      for (const [section, name] of [
+        ["first", "前面第一段正文已经加载"],
+        ["second", "前面第二段正文已经加载"],
+        ["first", "前面第一段追加内容已经加载"],
+      ]) {
+        inReply((blocks) =>
+          blocks.map((block) =>
+            block.id === `scroll-hydrating-${section}`
+              ? { ...block, text: block.text + "\n\n" + `${name}\n\n`.repeat(6) }
+              : block,
+          ),
+        );
+        await push();
+        await page.getByText(name, { exact: true }).first().waitFor();
+        offsets.push(await paragraphOffset());
+      }
+      assert(
+        offsets.every((offset) => Math.abs(offset - originalOffset) < 3),
+        JSON.stringify({
+          originalOffset,
+          offsets,
+        }),
+      );
+      await latest.click();
+      assert((await measure()).end < 3);
+      pass("同一条长回复的前置正文分三次补载，停留段落保持原位", { originalOffset, offsets });
     }
     globalThis.__mobileSmoke.artifactHTML = "<html><body><h1>产物预览</h1></body></html>";
     globalThis.__mobileSmoke.artifactFiles = {

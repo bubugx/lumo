@@ -1,4 +1,5 @@
 import type { Attachment, PermissionMode } from "./native-wire";
+import { readMentionShortcode } from "./message-text.ts";
 
 export type TaskInboxStage = "clarify" | "ready" | "running" | "review" | "done";
 export type TaskAutomation = {
@@ -173,7 +174,7 @@ export function taskInboxWorkspaceMode(
 /** The editable Markdown retains reference IDs; readers see their selected labels. */
 export function taskInboxNoteText(note: string) {
   return note.replace(/\[@ [^\]]+\]/g, (token) => {
-    const label = token.match(/\blabel="([^"]*)"/)?.[1];
+    const { label } = readMentionShortcode(token);
     return label === undefined ? token : `@${label}`;
   });
 }
@@ -212,6 +213,40 @@ export type TaskInboxItem = TaskInboxDraft & {
   executionLinked?: boolean;
   controlPending?: string;
   resources?: TaskInboxResource[];
+  notesUpdatedAt?: number;
+};
+export type TaskTimelineCursor = { at: number; id: string };
+export type TaskTimelineNote = {
+  kind: "note";
+  text: string;
+  revision: number;
+  editedAt?: number | null;
+  parentId?: string;
+  mentionIds?: string[];
+  attachments?: TaskInboxDraft["attachments"];
+};
+export type TaskTimelineEntry = TaskTimelineCursor &
+  (
+    | TaskTimelineNote
+    | { kind: "change"; fields: { field: string; before?: string; after?: string }[] }
+    | { kind: "stage"; from: TaskInboxStage; to: TaskInboxStage; note?: string | null }
+    | { kind: "archive"; archived: boolean }
+    | { kind: "session" }
+    | { kind: "run"; status: string; finishedAt?: number | null; error?: string | null }
+    | { kind: "recordedProgress"; text: string }
+  );
+export type TaskTimelinePage = {
+  entries: TaskTimelineEntry[];
+  before: TaskTimelineCursor | null;
+  replies?: (TaskTimelineCursor & TaskTimelineNote)[];
+};
+export type TaskTimelineNoteInput = {
+  id: string;
+  revision?: number;
+  parentId?: string;
+  text: string;
+  mentionIds?: string[];
+  attachments?: TaskInboxDraft["attachments"];
 };
 export type TaskInboxResource = {
   key: string;

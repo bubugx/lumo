@@ -12,7 +12,12 @@ import ReactMarkdown from "react-markdown";
 import { artifactUrlTransform } from "../lib/file-preview";
 import remarkGfm from "remark-gfm";
 import { call, desktop, errorText } from "../lib/bridge";
-import { openArtifact, artifactPath, previewKind } from "../lib/file-preview";
+import {
+  openArtifact,
+  artifactPath,
+  previewKind,
+  isDelimitedSpreadsheet,
+} from "../lib/file-preview";
 import { openWorkspaceBrowser } from "../lib/browser-navigation";
 import "../file-workbench.less";
 const SpreadsheetPreview = lazy(() => import("./SpreadsheetPreview"));
@@ -81,10 +86,11 @@ export function ArtifactLink({
   children?: React.ReactNode;
 }) {
   const sessionId = useContext(ConversationSessionScope);
-  const path = artifactPath(href);
+  const path = href.startsWith("//") ? null : artifactPath(href);
   return path ? (
     <a
       href="#"
+      data-message-file={path}
       onClick={(e) => {
         e.preventDefault();
         const article = e.currentTarget.closest<HTMLElement>("article.message");
@@ -100,10 +106,10 @@ export function ArtifactLink({
       target="_blank"
       rel="noreferrer"
       onClick={
-        /^https?:\/\//i.test(href)
+        /^(https?:\/\/|\/\/)/i.test(href)
           ? (e) => {
               e.preventDefault();
-              openWorkspaceBrowser(href, undefined, sessionId);
+              openWorkspaceBrowser(e.currentTarget.href, undefined, sessionId);
             }
           : undefined
       }
@@ -620,6 +626,7 @@ export function ArtifactPreview({
   cwd,
   path,
   content,
+  spreadsheetText,
   readAsset,
   openImage,
   openImageInSystem,
@@ -631,6 +638,7 @@ export function ArtifactPreview({
   cwd: string;
   path: string;
   content: string;
+  spreadsheetText?: string;
   readAsset?: () => Promise<{ data: string }>;
   openImage?: () => Promise<{ id: string; url: string }>;
   openImageInSystem?: () => Promise<unknown>;
@@ -647,12 +655,14 @@ export function ArtifactPreview({
   }, [source?.call, cwd, path]);
   readAsset = readAsset || (source ? remoteAsset : undefined);
   const kind = previewKind(path);
+  const delimited = isDelimitedSpreadsheet(kind);
   const { data, url, error, setError } = useArtifactMedia({
     cwd,
     path,
     readAsset,
     openImage,
     revision,
+    enabled: !delimited || spreadsheetText === undefined,
   });
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -775,7 +785,7 @@ export function ArtifactPreview({
   if (kind === "unsupported")
     return (
       <div className="tool-empty">
-        此格式暂不支持内嵌预览。旧版 .ppt / .doc 请另存为 .pptx / .docx；旧版 .xls 请另存为 .xlsx
+        此格式暂不支持内嵌预览。旧版 .ppt / .doc 可另存为 .pptx / .docx，.xls / .ods 可另存为 .xlsx
         后查看。
         {!readAsset && desktop && (
           <UiButton
@@ -808,6 +818,17 @@ export function ArtifactPreview({
         }
       />
     );
+  const tableData = delimited ? (spreadsheetText ?? data) : data;
+  if ((delimited || kind === "xlsx") && tableData !== undefined)
+    return (
+      <Suspense fallback={<div className="tool-empty">正在加载表格查看器…</div>}>
+        <SpreadsheetPreview
+          data={tableData}
+          delimiter={kind === "tsv" ? "\t" : kind === "csv" ? "," : undefined}
+          sheetName={path.split(/[\\/]/).at(-1)}
+        />
+      </Suspense>
+    );
   if (!data && !url)
     return (
       <div className="tool-empty" role="status">
@@ -815,12 +836,6 @@ export function ArtifactPreview({
       </div>
     );
   if (kind === "pdf") return <PDFPreview data={data} url={url || undefined} />;
-  if (kind === "xlsx")
-    return (
-      <Suspense fallback={<div className="tool-empty">正在加载表格查看器…</div>}>
-        <SpreadsheetPreview data={data!} />
-      </Suspense>
-    );
   if (kind === "video")
     return (
       <VideoPreview

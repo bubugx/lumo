@@ -43,3 +43,46 @@ test("committed drafts do not reconfigure the editor and external replacements s
     container.remove();
   }
 });
+
+test("formatted records reopen as paragraphs and lists and submit with modified Enter", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const submit = vi.fn();
+  const change = vi.fn();
+  try {
+    await act(async () => {
+      root.render(
+        createElement(RichEditor, {
+          value: "**验收结果**\n\n1. 核对列表\n2. 验证回显",
+          formatting: true,
+          submitOnEnter: "modifier",
+          onChange: change,
+          onSubmit: submit,
+          placeholder: "补充记录",
+        }),
+      );
+    });
+    const view = container.querySelector('[role="textbox"]') as HTMLElement & { editor: Editor };
+    expect(container.querySelector("button")).toBeNull();
+    expect(view.querySelector("strong")?.textContent).toBe("验收结果");
+    expect([...view.querySelectorAll("ol li")].map((item) => item.textContent)).toEqual([
+      "核对列表",
+      "验证回显",
+    ]);
+    const keyDown = view.editor.options.editorProps.handleKeyDown!;
+    expect(keyDown(view.editor.view, new KeyboardEvent("keydown", { key: "Enter" }))).toBe(false);
+    expect(submit).not.toHaveBeenCalled();
+    expect(
+      keyDown(view.editor.view, new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true })),
+    ).toBe(true);
+    expect(submit).toHaveBeenCalledOnce();
+    await act(async () => view.editor.commands.insertContentAt(1, "本轮 "));
+    expect(change.mock.lastCall?.[0]).toMatch(/1\. 核对列表\n2\. 验证回显/);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    container.remove();
+  }
+});

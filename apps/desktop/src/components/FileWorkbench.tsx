@@ -35,7 +35,12 @@ import { executionOverview } from "../lib/execution-overview";
 import { SourcePreview } from "./SourceWorkbench";
 import { sessionBusy } from "../lib/sessions";
 import { syncPluginState } from "../lib/plugin-state-sync";
-import { initialFileView, previewKind, type CheckpointFilePreview } from "../lib/file-preview";
+import {
+  initialFileView,
+  isDelimitedSpreadsheet,
+  previewKind,
+  type CheckpointFilePreview,
+} from "../lib/file-preview";
 import { WorkspaceCode } from "./WorkspaceCode";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { ResizeHandle } from "./ResizeHandle";
@@ -350,7 +355,8 @@ export function FileWorkbench({
   const [fileActivation, setFileActivation] = useState(0);
   const documentKey = JSON.stringify([active?.id, active?.diff, active?.view, fileActivation]);
   const selected = active?.path ?? "";
-  const activeWantsPreview = active?.view === "preview" && previewKind(selected) !== "code";
+  const activeWantsPreview =
+    !!active && initialFileView(selected, active.diff, active.view) === "preview";
   const extensionWanted =
     extensionEnabled &&
     !sourceMode &&
@@ -1367,7 +1373,9 @@ function FileEditor({
   const lastAutoRefresh = useRef(-1);
   const assetStamp = useRef("");
   const kind = previewKind(selected);
-  const text = ["code", "markdown", "html"].includes(kind);
+  const delimited = isDelimitedSpreadsheet(kind);
+  const text = delimited || ["code", "markdown", "html"].includes(kind);
+  const tableView = delimited && view === "preview";
   const previewable = kind !== "code";
   const hasChanges = loading
     ? knownChanges || !!file.diff || !!file.diffRunId
@@ -1429,7 +1437,15 @@ function FileEditor({
     const current = ++revision.current;
     let changed = false;
     if (text && !paged) {
-      const next = await readText(selected);
+      const next = await readText(selected).catch((reason) => {
+        if (!tableView) throw reason;
+        if (revision.current === current) {
+          setError(errorText(reason));
+          setPreviewVersion((version) => version + 1);
+        }
+        return undefined;
+      });
+      if (!next) return;
       if (revision.current !== current) return;
       // A user may start editing or saving while the filesystem read is pending.
       if (
@@ -1579,7 +1595,7 @@ function FileEditor({
             <>
               {text && (hasChanges || previewable) && (
                 <UiButton
-                  disabled={paged}
+                  disabled={paged && !delimited}
                   aria-pressed={view === "code"}
                   onClick={() => changeView("code")}
                 >
@@ -1597,7 +1613,7 @@ function FileEditor({
               )}
               {previewable && (
                 <UiButton
-                  disabled={paged}
+                  disabled={paged && !delimited}
                   aria-pressed={view === "preview"}
                   onClick={() => changeView("preview")}
                 >
@@ -1650,7 +1666,8 @@ function FileEditor({
       >
         {/* Editable code stays mounted to retain Monaco's undo history. */}
         {!visible && !dirty && !retainPreview && (view !== "code" || !editable) ? null : error &&
-          !showingCheckpoint ? (
+          !showingCheckpoint &&
+          !tableView ? (
           <ErrorState error={error} title="无法打开文件" />
         ) : loading ? (
           <div className="tool-empty" role="status">
@@ -1660,7 +1677,7 @@ function FileEditor({
           <div className="tool-empty">{checkpointDiff.reason || "此文件没有可显示的文本差异"}</div>
         ) : view === "diff" && !showingCheckpoint && diffError ? (
           <ErrorState error={diffError} title="无法读取文件差异" />
-        ) : paged && !showingCheckpoint ? (
+        ) : paged && !showingCheckpoint && !tableView ? (
           <FileReferenceMenu target={fileReference} key={selected}>
             <PagedFilePreview cwd={cwd} path={selected} key={previewVersion} />
           </FileReferenceMenu>
@@ -1670,6 +1687,7 @@ function FileEditor({
               cwd={cwd}
               path={selected}
               content={content}
+              spreadsheetText={tableView && !paged && !error ? content : undefined}
               revision={previewVersion}
               fileReferenceEnabled={!!fileReference}
               imageSessionId={sessionId}

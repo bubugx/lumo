@@ -61,6 +61,23 @@ const server = createServer(async (req, res) => {
   if (req.url === "/result") {
     finish(JSON.parse(body));
     res.end("{}");
+  } else if (req.url === "/broken-goal" && req.method === "POST") {
+    const db = new DatabaseSync(join(stateRoot, "host-runtime/host.sqlite"));
+    try {
+      db.exec(`
+        PRAGMA busy_timeout=3000;
+        BEGIN IMMEDIATE;
+        INSERT INTO lumo_goals VALUES('qa-broken-goal','qa-old-manager','active',1,'{"sessionId":"qa-old-manager"}',0);
+        INSERT INTO lumo_steps VALUES('qa-broken-goal','missing','qa-missing-task','qa','[]');
+        COMMIT;
+      `);
+      res.end("{}");
+    } catch (error) {
+      res.statusCode = 500;
+      res.end(String(error));
+    } finally {
+      db.close();
+    }
   } else if (personalOnly && req.url === "/qa-webhook") {
     personalNotices.push(JSON.parse(body));
     res.end("{}");
@@ -206,6 +223,17 @@ const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.st
        return chat.messages.some(m=>m.role==='assistant'&&m.blocks.some(b=>b.text?.includes(marker)));
      },marker);
      await sending;
+     if (mode==='management') {
+       const schedule=(await call('load_state')).schedules.find(plan=>plan.name==='自动核对');
+       check(schedule?.enabled===false,'停用的原生计划未重新载入');
+       check(schedule.createdBySessionId===id,'原生计划创建者未在停用和重载后保留');
+       const [ownWork,otherWork]=await Promise.all([
+         call('lumo_work_list',{parentId:id}),
+         call('lumo_work_list',{parentId:'personal-history'}),
+       ]);
+       check(typeof schedule.createdAt==='number' && ownWork.legacyScheduleCreations?.[schedule.id]===schedule.createdAt,'同一会话未读取到计划的已提交创建记录');
+       check(!Object.hasOwn(otherWork.legacyScheduleCreations??{},schedule.id),'其他会话读到了管家的创建记录');
+     }
    }
    const fromDisk=await call('load_state');
    check(fromDisk.sessions.find(s=>s.id==='personal-topic')?.workspaceId==='qa-project','主题关联没有持久化');
@@ -214,7 +242,7 @@ const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.st
    check(!fromDisk.workspaces.some(p=>p.id==='personal-project'),'项目删除没有持久化');
    check(!fromDisk.sessions.some(s=>s.id==='personal-chat'),'会话删除没有持久化');
    check(approvalsWithoutCredential,'确认消息回显了通知凭据');
-   await report({passed:true,personal:true,hasRendererBridge:false,pluginGatewayRead:true,pluginSearchScope:true,approvals,approvalsWithoutCredential});
+   await report({passed:true,personal:true,hasRendererBridge:false,pluginGatewayRead:true,pluginSearchScope:true,scheduleCreatorPersisted:true,scheduleReceiptScoped:true,approvals,approvalsWithoutCredential});
    return;
  }
  createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
@@ -255,6 +283,8 @@ const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.st
  await refreshTaskInbox();await until(()=>taskCard(id,'验证项目任务'),'管家回复中的任务跟踪入口');
  check(!document.querySelector('.composer-wrap .lumo-tasks'),'输入框上方仍显示任务列表');
  openLumo();check(state().activeSession===id,'再次打开未回到原管家');
+ const brokenGoal=await fetch(${JSON.stringify(new URL("/broken-goal", endpoint).href)},{method:'POST'});
+ check(brokenGoal.ok,'未能写入隔离故障目标');
  for(const [prompt,marker] of [['ONEOFF_LUMO：由项目评审角色执行一次性项目检查。','ONEOFF_LUMO_OK'],['ONEOFF_LUMO_REPLAY：查询刚才项目检查的结果，复用原会话。','ONEOFF_REPLAY_OK']]) {
    await state().send(prompt);await until(()=>state().sessions.find(s=>s.id===id)?.messages.some(m=>m.blocks.some(b=>b.text?.includes(marker))),marker);
  }
@@ -306,7 +336,7 @@ const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.st
  const continuousTasks=finalTasks.items.filter(t=>t.source.id==='lumo:'+continuous.id);check(continuousTasks.length===22&&continuousTasks.every(t=>t.executionStatus==='completed'),'持续派发未全部完成');
  const work=await call('lumo_work_list',{parentId:continuous.id});check(work.items.length===22,'子任务不能独立管理查看');
  const closure=await verifyClosure({ state, until, check });
- await report({passed:true,directRoleWithoutTask:true,oneOffSessionWithoutTask:true,oneOffSideChat:true,roleExecutorSelection:true,automaticRolesEnabledByDefault:true,oneOffReplaySuppressed:true,realNativeQueue:true,dispatchConfirmationAccepted:true,dispatchConfirmationRejectedWithoutOrphan:true,failedDependencyNeverStarted:true,deferredMcpDispatch:true,projectAssignment:true,duplicateSuppressed:true,failedReplayDoesNotRestart:true,ordinaryTaskDenied:true,realCompletionAndFailure:true,boundedProviderContext:true,originalHistoryReadable:true,taskLedgerRestored:true,persistentEntry:true,projectMentionDispatch:true,projectInherited:true,sessionLedgerIsolated:true,automaticResultContinuation:true,dependencyDispatch:true,workingCheckpointRestored:true,directoryYieldWithoutDeadlock:true,crossTurnStepDedupe:true,parentStopCancelsChild:true,legacyLimitsIgnored:true,continuousDispatches:22,childWorkIndividuallyVisible:true,continuousSessionId:continuous.id,taskCount:finalTasks.total,closure});
+ await report({passed:true,directRoleWithoutTask:true,oneOffSessionWithoutTask:true,oneOffSessionId:children[0].id,oneOffSideChat:true,roleExecutorSelection:true,automaticRolesEnabledByDefault:true,oneOffReplaySuppressed:true,realNativeQueue:true,dispatchConfirmationAccepted:true,dispatchConfirmationRejectedWithoutOrphan:true,failedDependencyNeverStarted:true,deferredMcpDispatch:true,projectAssignment:true,duplicateSuppressed:true,failedReplayDoesNotRestart:true,ordinaryTaskDenied:true,realCompletionAndFailure:true,boundedProviderContext:true,originalHistoryReadable:true,taskLedgerRestored:true,persistentEntry:true,projectMentionDispatch:true,projectInherited:true,sessionLedgerIsolated:true,automaticResultContinuation:true,dependencyDispatch:true,workingCheckpointRestored:true,directoryYieldWithoutDeadlock:true,crossTurnStepDedupe:true,parentStopCancelsChild:true,legacyLimitsIgnored:true,continuousDispatches:22,childWorkIndividuallyVisible:true,continuousSessionId:continuous.id,taskCount:finalTasks.total,closure});
  }catch(error){await report({passed:false,error:String(error),stack:error.stack,body:document.body.innerText.slice(-2500)})}})();`;
 if (!realModel && !largeCatalog) {
   const fixture = organizeOnly
@@ -672,6 +702,26 @@ try {
         );
         report.closure.verifiedInHost = true;
         if (!closureOnly) {
+          const oneOffDelivery = db
+            .prepare(
+              `
+            SELECT d.state,q.status AS queueStatus,c.status AS childStatus
+            FROM lumo_deliveries d JOIN lumo_sessions s ON s.id=d.task_id AND s.run_id=d.run_id
+            JOIN host_queue q ON q.message_id=d.message_id AND q.session_id=s.parent_id
+            JOIN host_commands c ON c.command_id=d.run_id
+            WHERE s.id=?
+          `,
+            )
+            .all(report.oneOffSessionId);
+          assert.equal(oneOffDelivery.length, 1);
+          assert.equal(oneOffDelivery[0].state, "scheduled");
+          assert.equal(oneOffDelivery[0].childStatus, "succeeded");
+          assert.equal(oneOffDelivery[0].queueStatus, "completed");
+          assert.equal(
+            db.prepare("SELECT state FROM lumo_goals WHERE id='qa-broken-goal'").get().state,
+            "active",
+          );
+          report.oneOffEventDeliveryVerified = true;
           const goal = db
             .prepare(
               "SELECT id,state,document FROM lumo_goals WHERE session_id=? ORDER BY created_at DESC LIMIT 1",

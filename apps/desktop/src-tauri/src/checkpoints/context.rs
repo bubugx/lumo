@@ -13,6 +13,50 @@ struct Document {
     state_root: Option<String>,
     #[serde(default)]
     identity: Option<identity::Stamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_timeline_stamp: Option<String>,
+}
+
+/// Reuse a summary only when the previous successful run delivered it to
+/// this exact native thread. Missing or compacted evidence refreshes it.
+pub(crate) fn previous_task_timeline_stamp(
+    db: &rusqlite::Connection,
+    request: &RunRequest,
+) -> Result<Option<String>, String> {
+    let Some(thread) = request.resume_id.as_deref().filter(|thread| !thread.is_empty()) else {
+        return Ok(None);
+    };
+    let stamp: Option<Option<String>> = db
+        .query_row(
+            "SELECT CASE WHEN c.status='succeeded'
+               AND json_extract(p.document,'$.request.agent.id')=?3
+               AND json_extract(p.document,'$.request.agent.protocol')=?4
+               AND json_extract(p.document,'$.request.agent.instanceId') IS ?5
+               AND json_extract(p.document,'$.request.profile.id') IS ?6
+               AND COALESCE(json_extract(c.result,'$.nativeBoundary.threadId'),(
+                   SELECT json_extract(e.data,'$.id') FROM host_events e
+                   WHERE e.command_id=c.command_id AND e.session_id=c.session_id
+                     AND e.kind='agent.session' ORDER BY e.sequence DESC LIMIT 1
+               ))=?7 THEN json_extract(p.document,'$.task_timeline_stamp') END
+             FROM host_commands c LEFT JOIN task_checkpoint_context p
+               ON p.run_id=c.command_id AND p.session_id=c.session_id
+             WHERE c.session_id=?1 AND c.command_id!=?2 AND c.kind='agent.run'
+               AND c.status NOT IN ('accepted','running')
+             ORDER BY c.created_at DESC,c.rowid DESC LIMIT 1",
+            params![
+                request.session_id,
+                request.run_id,
+                request.agent.id,
+                request.agent.protocol,
+                request.agent.instance_id,
+                request.profile.as_ref().map(|profile| profile.id.as_str()),
+                thread,
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(failure)?;
+    Ok(stamp.flatten())
 }
 
 /// Internal background continuation reads the exact saved input, never a UI
@@ -53,13 +97,14 @@ pub(crate) fn continuation_prompt(
 
 #[cfg(test)]
 pub(crate) fn record(store: &HostStore, request: &RunRequest) -> Result<(), String> {
-    record_with_key(store, request, None)
+    record_with_key(store, request, None, None)
 }
 
 pub(crate) fn record_with_key(
     store: &HostStore,
     request: &RunRequest,
     key: Option<&str>,
+    task_timeline_stamp: Option<&str>,
 ) -> Result<(), String> {
     let receipt = store
         .get(&request.run_id)?
@@ -75,6 +120,7 @@ pub(crate) fn record_with_key(
         request: request.clone(),
         state_root: request.state_root.clone(),
         identity: Some(identity::capture(request, key)),
+        task_timeline_stamp: task_timeline_stamp.map(str::to_owned),
     };
     let value = serde_json::to_value(&document).map_err(failure)?;
     let fingerprint = crate::host_store::fingerprint(&value);
@@ -253,7 +299,7 @@ mod tests {
         store
             .claim("source", "session", "agent.run", &json!({}))
             .unwrap();
-        record_with_key(&store, &request, Some("synthetic-first-key")).unwrap();
+        record_with_key(&store, &request, Some("synthetic-first-key"), None).unwrap();
         store.record_agent_events(&[crate::types::AgentEvent {run_id:"source".into(),session_id:"session".into(),kind:"done".into(),data:json!({"status":"completed","nativeBoundary":{"protocol":"codex","threadId":"source-thread","turnId":"first-turn"}})}]).unwrap();
         let mut next = request.clone();
         next.run_id = "next".into();

@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
@@ -398,6 +398,42 @@ fn db(root: &Path) -> Result<rusqlite::Connection, String> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS tool_gateway_calls(id TEXT PRIMARY KEY, session TEXT NOT NULL, trace TEXT NOT NULL, parent TEXT, caller TEXT NOT NULL, provider TEXT NOT NULL, module TEXT NOT NULL, tool TEXT NOT NULL, hash TEXT NOT NULL, state TEXT NOT NULL, started INTEGER NOT NULL, finished INTEGER, result TEXT); CREATE INDEX IF NOT EXISTS tool_gateway_session ON tool_gateway_calls(session,started);").map_err(|e|e.to_string())?;
     Ok(db)
 }
+
+pub(crate) fn retained_schedule_creations(
+    db: &rusqlite::Connection,
+    session: &str,
+) -> Result<BTreeMap<String, i64>, String> {
+    let has_gateway: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_gateway_calls')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if !has_gateway {
+        return Ok(BTreeMap::new());
+    }
+    // Start from the session's gateway calls before looking up the committed events.
+    let mut query = db
+        .prepare(
+            "SELECT json_extract(delta.value,'$.id'), json_extract(delta.value,'$.value.createdAt')
+             FROM tool_gateway_calls call
+             CROSS JOIN host_events event ON event.command_id=call.id AND event.session_id=call.session
+             JOIN json_each(event.data,'$.mutation.changes') delta
+             WHERE call.session=?1 AND call.caller LIKE 'agent:%' AND call.module='schedules'
+               AND call.tool='schedule_create' AND event.kind='session.changed'
+               AND json_extract(delta.value,'$.collection')='schedules'
+               AND json_type(delta.value,'$.id')='text'
+               AND json_type(delta.value,'$.value.createdAt')='integer'
+             ORDER BY event.sequence",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = query
+        .query_map([session], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
 fn begin(
     root: &Path,
     id: &str,
@@ -541,6 +577,59 @@ fn clients() -> &'static Mutex<HashMap<String, (u64, Loaded)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_schedule_activity_requires_a_committed_agent_creation_from_the_same_session() {
+        let root = std::env::temp_dir().join(format!("lumo-schedule-source-{}", uuid::Uuid::new_v4()));
+        let store = crate::host_store::HostStore::open(&root.join("host-runtime")).unwrap();
+        let db = store.connection().unwrap();
+        assert!(retained_schedule_creations(&db, "manager")
+            .unwrap()
+            .is_empty());
+        for (id, session, tool, caller, committed) in [
+            ("own-plan", "manager", "schedule_create", "agent:worker", true),
+            ("edited-plan", "manager", "schedule_update", "agent:worker", true),
+            ("other-plan", "other", "schedule_create", "agent:worker", true),
+            ("plugin-plan", "manager", "schedule_create", "plugin:one", true),
+            ("uncommitted-plan", "manager", "schedule_create", "agent:worker", false),
+        ] {
+            let lineage = Lineage {
+                session_id: session.into(),
+                ..Default::default()
+            };
+            begin(&root, id, caller, &lineage, "client", "schedules", tool, &json!({}), true)
+                .unwrap();
+            if !committed {
+                continue;
+            }
+            db.execute(
+                "INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at)
+                 VALUES(?1,?2,'workspace.manage','qa','succeeded',101,101)",
+                rusqlite::params![id, session],
+            )
+            .unwrap();
+            let event = json!({"mutation":{"changes":[{
+                "collection":"schedules","id":id,"value":{"id":id,"createdAt":100}
+            }]}});
+            db.execute(
+                "INSERT INTO host_events(command_id,session_id,kind,data,at) VALUES(?1,?2,'session.changed',?3,101)",
+                rusqlite::params![id, session, event.to_string()],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            retained_schedule_creations(&db, "manager").unwrap(),
+            BTreeMap::from([("own-plan".into(), 100)])
+        );
+        assert_eq!(
+            retained_schedule_creations(&db, "other").unwrap(),
+            BTreeMap::from([("other-plan".into(), 100)])
+        );
+        drop(db);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn consumers_cannot_escalate_readonly_chains_or_use_revoked_plugins() {
         let data = json!({"sessions":[{"id":"s"}],"plugins":[

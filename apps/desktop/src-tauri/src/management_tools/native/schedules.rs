@@ -282,12 +282,12 @@ fn change(
             return Err("计划 ID 已存在，请读取原计划".into());
         }
         let session = record(snapshot, "sessions", &json!(source)).ok_or("来源会话不存在")?;
-        let agent = agent.unwrap_or(session);
+        let executor = agent.unwrap_or(session);
         let mut schedule = json!({"id":schedule_id,"createdAt":now,"updatedAt":now,"enabled":true,"runs":[],
             "workspaceId":session["workspaceId"].as_str().unwrap_or(""),"permissionMode":"ask",
-            "time":"","intervalMinutes":60,"outputTarget":"result","profileId":agent["profileId"].as_str().unwrap_or("")});
+            "time":"","intervalMinutes":60,"outputTarget":"result","profileId":executor["profileId"].as_str().unwrap_or("")});
         for field in ["agentId", "nativeModel", "reasoningEffort"] {
-            if let Some(value) = agent.get(field) {
+            if let Some(value) = executor.get(field) {
                 schedule[field] = value.clone();
             }
         }
@@ -295,6 +295,9 @@ fn change(
             if !matches!(field.as_str(), "requestId" | "commandId") {
                 schedule[field] = value.clone();
             }
+        }
+        if agent.is_some() {
+            schedule["createdBySessionId"] = json!(source);
         }
         schedule
     } else {
@@ -466,6 +469,58 @@ pub(super) async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schedule_creator_is_recorded_from_the_run_and_preserved_on_edit() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let now = 1_800_000_000_000;
+        let agent = json!({"agentId":"executor"});
+        let mut snapshot = json!({
+            "sessions":[{"id":"concierge","agentId":"executor"}],"agents":[{"id":"executor"}]
+        });
+        let create = json!({
+            "requestId":"inspect","name":"巡检","prompt":"检查项目",
+            "frequency":"interval","intervalMinutes":15
+        });
+        let create_plan = |run| {
+            let (Edit::Change(plan), _) = change(
+                &db,
+                &snapshot,
+                "concierge",
+                run,
+                "plan",
+                "schedule_create",
+                &create,
+                now,
+            )
+            .unwrap() else {
+                panic!("expected a schedule change")
+            };
+            plan.value
+        };
+        assert!(create_plan(None).get("createdBySessionId").is_none());
+        let plan = create_plan(Some(&agent));
+        assert_eq!(plan["createdBySessionId"], "concierge");
+        snapshot["schedules"] = json!([plan]);
+        let rename = json!({
+            "revision":host_store::fingerprint(&plan),"patch":{"name":"每日巡检"}
+        });
+        let (Edit::Change(updated), _) = change(
+            &db,
+            &snapshot,
+            "other",
+            None,
+            "plan",
+            "schedule_update",
+            &rename,
+            now + 1,
+        )
+        .unwrap() else {
+            panic!("expected a schedule change")
+        };
+        assert_eq!(updated.value["createdBySessionId"], "concierge");
+        assert_eq!(updated.value["createdAt"], now);
+    }
 
     #[test]
     fn editing_exclusions_preserves_the_pending_interval_cadence() {

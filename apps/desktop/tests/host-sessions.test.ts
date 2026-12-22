@@ -20,6 +20,27 @@ it("matches the host projection, preserves source history and leaves navigation 
   validateHostSnapshot(result);
 });
 
+it("appends a proactive reply to its owning session exactly once", () => {
+  const { snapshot, event } = fixture();
+  const progress = {
+    id: "lumo-progress-one",
+    role: "assistant",
+    name: "Lumo",
+    time: event.at,
+    blocks: [{ id: "update", type: "text", text: "检查结果已经就绪。" }],
+    lumoProgress: true,
+  };
+  event.data.mutation = {
+    create: [],
+    invalidateNative: [],
+    changes: [{ collection: "sessionMessages", id: "source", value: progress }],
+  };
+  const projected = projectHostSessions(snapshot, event);
+  expect(projected.sessions[0].messages).toEqual([...snapshot.sessions[0].messages, progress]);
+  expect(projected.sessions[1]).toBe(snapshot.sessions[1]);
+  expect(projectHostSessions(projected, event).sessions).toBe(projected.sessions);
+});
+
 it("replays through the real ordered stream after disconnect, once, with an atomic version/cursor", async () => {
   const { snapshot, event, expected } = fixture();
   let current = snapshot;

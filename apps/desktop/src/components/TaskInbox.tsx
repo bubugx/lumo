@@ -88,6 +88,7 @@ import { TaskInboxRecordedDelivery } from "./TaskInboxRecordedDelivery";
 import { TaskInboxArtifactPreview } from "./TaskInboxArtifactPreview";
 import { TaskInboxDeliveryPreview } from "./TaskInboxDeliveryPreview";
 import { TaskInboxResources } from "./TaskInboxResources";
+import { TaskInboxTimeline } from "./TaskInboxTimeline";
 import { Conversation } from "./Conversation";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { ResizeHandle } from "./ResizeHandle";
@@ -286,6 +287,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             summary.stage !== opened.stage ||
             summary.executionStatus !== opened.executionStatus ||
             summary.executionWaiting !== opened.executionWaiting ||
+            summary.notesUpdatedAt !== opened.notesUpdatedAt ||
             summary.management?.workspace?.retainedCommit !==
               opened.management?.workspace?.retainedCommit ||
             summary.management?.checkpointError !== opened.management?.checkpointError ||
@@ -862,7 +864,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             ["task", "任务"],
             ["session", "执行会话"],
             ["resources", "关联资源"],
-            ["source", "来源记录"],
+            ["source", "任务记录"],
           ] as const
         ).map(([id, label]) => (
           <Button
@@ -1176,43 +1178,16 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
           </Empty>
         )}
         {tab === "source" && (
-          <div className="inbox-detail-document">
-            <h3>采集来源</h3>
-            <p>
-              {taskSourceLabel(item.source.kind)} · {item.source.name}
-            </p>
-            {item.source.sessionId && (
-              <Button
-                className="secondary"
-                onClick={() => {
-                  const remote = computerReference(item.source.sessionId);
-                  if (remote) {
-                    openComputerSession(remote.deviceId, remote.id);
-                    return;
-                  }
-                  leaveComputerSession();
-                  const source = hub.sessions.find((s) => s.id === item.source.sessionId);
-                  if (!source) {
-                    message("来源会话已移除，任务记录仍然保留。", "error");
-                    return;
-                  }
-                  hub.update({
-                    page: "workbench",
-                    activeSession: source.id,
-                    activeWorkspace: source.workspaceId,
-                  });
-                }}
-              >
-                打开来源会话
-              </Button>
-            )}
-            <p className="inbox-muted">{new Date(item.createdAt).toLocaleString("zh-CN")}</p>
-            <h3>发现依据</h3>
-            <MessageMarkdown text={item.source.evidence || "未附发现依据。"} />
-            <h3>原始提案</h3>
-            <MessageMarkdown text={item.original?.instruction || item.instruction} />
-            {item.source.eventId && <p className="inbox-muted">事件：{item.source.eventId}</p>}
-          </div>
+          <TaskInboxTimeline
+            key={item.id}
+            item={item}
+            disabled={!!busy}
+            onOpenExecution={
+              item.sessionId
+                ? () => (executionIsMainSession ? panel.onClose() : setTab("session"))
+                : undefined
+            }
+          />
         )}
         {tab === "resources" && (
           <TaskInboxResources key={item.id} item={item} disabled={!!busy} onChange={replace} />
@@ -1724,6 +1699,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               <TaskInboxBoard
                 items={visible}
                 moving={moving}
+                automationEnabled={automationSettings?.enabled === true}
                 columns={automationSettings?.columns}
                 workflowOwner={workflowOwner}
                 onQueue={(entry, columnId) => manage(entry, "queue", columnId || "")}

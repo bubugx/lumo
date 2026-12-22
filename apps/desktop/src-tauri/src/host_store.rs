@@ -524,6 +524,9 @@ impl HostStore {
             ],
         )
         .map_err(err)?;
+        if previous.kind == "agent.run" && status != "running" {
+            crate::task_inbox::concierge::runtime::record_child_result_on(&tx, id)?;
+        }
         tx.commit().map_err(err)?;
         Ok(Receipt {
             status: status.into(),

@@ -169,9 +169,13 @@ export function TaskCheckpoints({ sessionId, runId }: { sessionId: string; runId
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger asChild>
-        <UiButton className="copy-response" title="查看本轮执行前后的文件检查点">
-          <History size={12} />
-          检查点
+        <UiButton
+          className="copy-response"
+          aria-label="检查点"
+          title="查看本轮执行前后的文件检查点"
+        >
+          <History size={12} aria-hidden="true" />
+          <span>检查点</span>
         </UiButton>
       </Dialog.Trigger>
       <Dialog.Portal>

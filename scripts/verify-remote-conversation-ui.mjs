@@ -197,7 +197,14 @@ else {
     checks.push(
       "remote messages use the shared desktop execution summary, Markdown table and artifact cards",
     );
-    await conversation.locator(".message-artifact-card").filter({ hasText: "report.md" }).click();
+    await conversation
+      .locator(".message-artifact-card")
+      .filter({ hasText: "report.md" })
+      .click({ button: "right" });
+    const fileMenu = page.getByRole("menu", { name: "消息右键菜单" });
+    await fileMenu.getByRole("menuitem", { name: "在文件查看器中预览" }).waitFor();
+    assert.equal(await fileMenu.getByRole("menuitem", { name: /文件夹中|终端中/ }).count(), 0);
+    await fileMenu.getByRole("menuitem", { name: "在文件查看器中预览" }).click();
     const tools = page.locator(".app-tools:not([hidden])");
     await tools
       .locator(".artifact-markdown")
@@ -205,7 +212,7 @@ else {
       .waitFor();
     assert.equal(await page.locator(".task-inbox-artifact-modal").count(), 0);
     await page.screenshot({ path: join(output, "03-right-preview.png") });
-    checks.push("artifact card opens the standard right workbench, with no remote artifact modal");
+    checks.push("remote artifact menu opens the owning computer's file and omits local actions");
     await tools.getByRole("button", { name: "代码", exact: true }).click();
     await tools.locator(".monaco-editor").first().waitFor();
     await tools.getByRole("button", { name: "预览", exact: true }).click();

@@ -50,9 +50,25 @@ pub(super) fn display_text(text: &str) -> String {
     // The editor keeps IDs in Markdown for reopening; execution text shows labels.
     let tokens = regex::Regex::new(r#"\[@ [^\]]+\]"#).unwrap();
     let label = regex::Regex::new(r#"\blabel="([^"]*)""#).unwrap();
+    let entities = regex::Regex::new(r"&#(10|13|34|38|93);").unwrap();
     tokens.replace_all(text, |token: &regex::Captures<'_>| {
         label.captures(&token[0]).and_then(|value| value.get(1))
-            .map(|value| format!("@{}", value.as_str())).unwrap_or_else(|| token[0].to_string())
+            .map(|value| {
+                let label = value.as_str();
+                if token[0].ends_with(r#" escaped="true"]"#) {
+                    format!("@{}", entities.replace_all(label, |entity: &regex::Captures<'_>| {
+                        match &entity[1] {
+                            "10" => "\n",
+                            "13" => "\r",
+                            "34" => "\"",
+                            "38" => "&",
+                            _ => "]",
+                        }
+                    }))
+                } else {
+                    format!("@{label}")
+                }
+            }).unwrap_or_else(|| token[0].to_string())
     }).into_owned()
 }
 
@@ -269,6 +285,7 @@ pub(super) fn start_with_defaults(
     if let Some(event) = creation.event {
         events.insert(0, event);
     }
+    super::concierge::runtime::track_task_run_on(&tx, id, &run_id)?;
     item.draft = saved_draft;
     item.state = "started".into();
     item.session_id = Some(session_id);

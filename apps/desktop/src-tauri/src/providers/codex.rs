@@ -351,10 +351,15 @@ impl ProviderAdapter for Codex {
             }
             let method = v["method"].as_str().unwrap_or("");
             match method {
-                "item/agentMessage/delta" => p.emit(
-                    "text",
-                    json!({"id":data["itemId"],"text":data["delta"],"delta":true}),
-                ),
+                "item/agentMessage/delta" => {
+                    let phase = data["itemId"].as_str().and_then(|id| {
+                        p.codex_message_phases.lock().unwrap().get(id).cloned()
+                    });
+                    p.emit(
+                        "text",
+                        json!({"id":data["itemId"],"text":data["delta"],"delta":true,"phase":phase}),
+                    );
+                }
                 "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
                     p.emit("thought", json!({"id":data["itemId"],"text":data["delta"]}))
                 }
@@ -364,11 +369,21 @@ impl ProviderAdapter for Codex {
                         p.emit("compaction", json!({"active":method=="item/started"}));
                     }
                     if item["type"] == "agentMessage" {
+                        let id = item["id"].as_str();
+                        let phase = item["phase"].as_str();
                         if method == "item/completed" {
+                            let started_phase = id.and_then(|id| {
+                                p.codex_message_phases.lock().unwrap().remove(id)
+                            });
                             p.emit(
                                 "text",
-                                json!({"id":item["id"],"text":item["text"],"delta":false}),
+                                json!({
+                                    "id":item["id"],"text":item["text"],"delta":false,
+                                    "phase":phase.or(started_phase.as_deref()),
+                                }),
                             );
+                        } else if let (Some(id), Some(phase)) = (id, phase) {
+                            p.codex_message_phases.lock().unwrap().insert(id.into(), phase.into());
                         }
                     } else if item["type"] != "userMessage" {
                         let mut item = item.clone();

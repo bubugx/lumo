@@ -105,6 +105,27 @@ const statusLabel = (s: string) =>
     cancelled: "已暂停",
     idle: "就绪",
   })[s] || s;
+function ConversationMessageRow({
+  message,
+  children,
+}: {
+  message: MobileSession["messages"][number];
+  children: React.ReactNode;
+}) {
+  const user = message.role === "user";
+  const row = (
+    <View
+      nativeID={Platform.OS === "web" ? `conversation-message-${message.id}` : undefined}
+      collapsable={user ? false : undefined}
+      style={[styles.message, user && { alignSelf: "flex-end" }]}
+    >
+      {children}
+    </View>
+  );
+  // Keep the row's Yoga layout while letting the native scroller anchor to text views.
+  return Platform.OS === "web" ? row : <View style={{ display: "contents" }}>{row}</View>;
+}
+
 function Mobile() {
   const appUpdate = useAndroidUpdate();
   const inset = useSafeAreaInsets();
@@ -625,6 +646,7 @@ function Mobile() {
     const view = conversationCache.view(deviceId || "", sessionId);
     const controller = createConversationScroll(viewport, body, {
       rowSelector: '[id^="conversation-message-"]',
+      readingSelector: '[id^="conversation-reading-"]',
       initial: view.position,
       onChange: (position) => {
         followMessages.current = position.follow;
@@ -2065,10 +2087,7 @@ function Mobile() {
                     {renderOutgoing(outgoingRows.get(""))}
                     {messages.map((m) => (
                       <React.Fragment key={`${state.activeDeviceId}:${current.id}:${m.id}`}>
-                        <View
-                          nativeID={`conversation-message-${m.id}`}
-                          style={[styles.message, m.role === "user" && { alignSelf: "flex-end" }]}
-                        >
+                        <ConversationMessageRow message={m}>
                           <View
                             style={
                               m.role === "user" &&
@@ -2205,7 +2224,7 @@ function Mobile() {
                               )}
                             </View>
                           )}
-                        </View>
+                        </ConversationMessageRow>
                         {coordinationRuns
                           .find((run) => run.origin?.userMessageId === m.id)
                           ?.tasks.map((task) => (

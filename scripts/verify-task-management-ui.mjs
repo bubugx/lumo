@@ -234,6 +234,71 @@ else {
     checks.push(
       "Invalid custom values cannot save; cancel preserves saved settings; 390 px settings remain within the viewport",
     );
+    await page.goto(new URL("?scrolling", address).href);
+    const readyList = page.locator('[data-board-column="ready"] .inbox-column-items');
+    const clarifyList = page.locator('[data-board-column="clarify"] .inbox-column-items');
+    const board = page.locator(".inbox-board-scroll");
+    let cardHeight;
+    for (const height of [900, 700]) {
+      await page.setViewportSize({ width: 1440, height });
+      await board.evaluate((element) => (element.scrollLeft = 0));
+      await readyList.evaluate((element) => (element.scrollTop = 0));
+      const sizes = await board.evaluate((element) => {
+        const layout = element.closest(".inbox-board-layout");
+        const content = layout.parentElement;
+        return {
+          layoutHeight: layout.clientHeight,
+          contentHeight: content.clientHeight,
+          viewportHeight: element.clientHeight,
+          boardOverflow: element.scrollHeight - element.clientHeight,
+          columnHeights: [...element.querySelectorAll("[data-board-column]")].map(
+            (column) => column.getBoundingClientRect().height,
+          ),
+        };
+      });
+      assert.equal(sizes.layoutHeight, sizes.contentHeight);
+      assert.equal(sizes.boardOverflow, 0);
+      assert(sizes.columnHeights.every((columnHeight) => columnHeight === sizes.viewportHeight));
+      const readyCard = await readyList.locator(".inbox-task-card").nth(1).boundingBox();
+      cardHeight ??= readyCard.height;
+      assert.equal(readyCard.height, cardHeight);
+      const heading = page.locator('[data-board-column="ready"] .inbox-column-heading');
+      const headingY = (await heading.boundingBox()).y;
+      await page.mouse.move(readyCard.x + 30, readyCard.y + 20);
+      await page.mouse.wheel(0, 5000);
+      await page.waitForFunction(() => {
+        const list = document.querySelector('[data-board-column="ready"] .inbox-column-items');
+        return list.scrollTop > 0 && list.scrollHeight - list.clientHeight - list.scrollTop <= 1;
+      });
+      const lastCard = await readyList.locator(".inbox-task-card").last().boundingBox();
+      const listBounds = await readyList.boundingBox();
+      assert(lastCard.y + lastCard.height <= listBounds.y + listBounds.height);
+      assert.equal((await heading.boundingBox()).y, headingY);
+      assert.equal(await clarifyList.evaluate((element) => element.scrollTop), 0);
+      assert.equal(await board.evaluate((element) => element.scrollTop), 0);
+      if (height === 700) {
+        await capture("desktop-queue-scroll");
+        const grip = await heading.locator(".inbox-column-handle").boundingBox();
+        const scrollTop = await readyList.evaluate((element) => element.scrollTop);
+        await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(grip.x + 100, grip.y + grip.height / 2, { steps: 8 });
+        const preview = page.locator(".inbox-column-drag-preview .inbox-column-items");
+        assert.equal(await preview.evaluate((element) => element.scrollTop), scrollTop);
+        await page.keyboard.press("Escape");
+        await page.mouse.up();
+        await preview.waitFor({ state: "detached" });
+        await page.mouse.move(listBounds.x + 30, listBounds.y + 30);
+      }
+      await page.mouse.wheel(700, 0);
+      await page.waitForFunction(
+        () => document.querySelector(".inbox-board-scroll").scrollLeft > 0,
+      );
+      assert.equal(await board.evaluate((element) => element.scrollTop), 0);
+    }
+    checks.push(
+      "The board fills the content area at both heights. Vertical wheel input stays in the active card list with its heading fixed, and horizontal scrolling reaches other columns.",
+    );
     assert.deepEqual(errors, []);
     passed = true;
   } catch (error) {

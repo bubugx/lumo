@@ -163,6 +163,9 @@ export function useTaskBoardColumnDrag(
         transform: `translate3d(${active.source.bounds.left}px, ${active.source.bounds.top}px, 0)`,
       });
       scroller.parentElement!.append(preview);
+      const sourceList = active.source.element.querySelector<HTMLElement>(".inbox-column-items");
+      const previewList = preview.querySelector<HTMLElement>(".inbox-column-items");
+      if (sourceList && previewList) previewList.scrollTop = sourceList.scrollTop;
       active.preview = preview;
       active.source.element.classList.add("is-column-dragging");
       setDragging(active.source.stage);

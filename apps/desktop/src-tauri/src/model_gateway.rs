@@ -29,7 +29,13 @@ use tokio::{
     task::JoinHandle,
 };
 const LIMIT: usize = 32 * 1024 * 1024;
-// A successful API capability is reusable across CLI processes. No prompts,
+#[derive(Clone, Copy)]
+struct UpstreamRoute {
+    api: Api,
+    bearer: bool,
+}
+
+// A successful route is reusable across CLI processes. No prompts,
 // credentials or responses are retained, and failures are never cached.
 fn capability_key(profile: &Profile, key: &str) -> String {
     format!(
@@ -40,23 +46,24 @@ fn capability_key(profile: &Profile, key: &str) -> String {
         ))
     )
 }
-fn capabilities() -> &'static std::sync::Mutex<HashMap<String, (Api, Instant)>> {
-    static CACHE: OnceLock<std::sync::Mutex<HashMap<String, (Api, Instant)>>> = OnceLock::new();
+fn capabilities() -> &'static std::sync::Mutex<HashMap<String, (UpstreamRoute, Instant)>> {
+    static CACHE: OnceLock<std::sync::Mutex<HashMap<String, (UpstreamRoute, Instant)>>> =
+        OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
-fn cached_api(profile: &Profile, key: &str) -> Option<Api> {
+fn cached_route(profile: &Profile, key: &str) -> Option<UpstreamRoute> {
     let mut cache = capabilities().lock().unwrap();
     cache.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(300));
     cache
         .get(&capability_key(profile, key))
-        .map(|(api, _)| *api)
+        .map(|(route, _)| *route)
 }
-fn remember_api(profile: &Profile, key: &str, api: Api) {
+fn remember_route(profile: &Profile, key: &str, route: UpstreamRoute) {
     let mut cache = capabilities().lock().unwrap();
     if cache.len() >= 128 {
         cache.clear();
     }
-    cache.insert(capability_key(profile, key), (api, Instant::now()));
+    cache.insert(capability_key(profile, key), (route, Instant::now()));
 }
 fn http_client(base_url: &str) -> Result<reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
@@ -92,7 +99,7 @@ struct Shared {
     key: String,
     token: String,
     client: reqwest::Client,
-    selected: Mutex<Option<Api>>,
+    selected: Mutex<Option<UpstreamRoute>>,
     stop: watch::Receiver<bool>,
     diagnostics: Option<Diagnostics>,
 }
@@ -150,7 +157,7 @@ impl Gateway {
             key: key.into(),
             token: token.clone(),
             client: http_client(&profile.base_url)?,
-            selected: Mutex::new(cached_api(profile, key)),
+            selected: Mutex::new(cached_route(profile, key)),
             stop: rx.clone(),
             diagnostics,
         });
@@ -256,7 +263,7 @@ fn scrub(state: &Shared, message: &str) -> String {
 }
 struct Upstream {
     response: reqwest::Response,
-    api: Api,
+    route: UpstreamRoute,
     catalog: Vec<Tool>,
     native: bool,
 }
@@ -324,9 +331,9 @@ fn reported_status(value: &Value) -> StatusCode {
     StatusCode::BAD_GATEWAY
 }
 
-async fn remember_success(state: &Shared, api: Api) {
-    *state.selected.lock().await = Some(api);
-    remember_api(&state.profile, &state.key, api);
+async fn remember_success(state: &Shared, route: UpstreamRoute) {
+    *state.selected.lock().await = Some(route);
+    remember_route(&state.profile, &state.key, route);
 }
 
 async fn read_body(mut response: reqwest::Response) -> Result<Bytes, (StatusCode, String)> {
@@ -365,11 +372,11 @@ async fn connect(
     from: Api,
     request: &Value,
 ) -> Result<Upstream, (StatusCode, String)> {
-    let pinned = explicit(&state.profile).or(*state.selected.lock().await);
+    let selected = *state.selected.lock().await;
     let candidates = if let Some(api) = explicit(&state.profile) {
         vec![api]
     } else {
-        let mut options = vec![pinned.unwrap_or(from)];
+        let mut options = vec![selected.map_or(from, |route| route.api)];
         for api in [Api::Chat, Api::Responses, Api::Messages] {
             if !options.contains(&api) {
                 options.push(api)
@@ -377,79 +384,98 @@ async fn connect(
         }
         options
     };
-    for (i, api) in candidates.iter().enumerate() {
-        #[cfg(test)]
-        let request_started = Instant::now();
-        let (mut body, catalog) = if *api == from {
+    for (i, api) in candidates.iter().copied().enumerate() {
+        let (mut body, catalog) = if api == from {
             (request.clone(), vec![])
         } else {
             let (chat, tools) = model_formats::normalize(request, from)
                 .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
             (
-                model_formats::encode(&chat, *api)
+                model_formats::encode(&chat, api)
                     .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?,
                 tools,
             )
         };
-        forward_cache_key(&state.profile.base_url, from, *api, request, &mut body);
+        forward_cache_key(&state.profile.base_url, from, api, request, &mut body);
         body["model"] = json!(state.profile.model);
         #[cfg(test)]
         eprintln!("MODEL_GATEWAY request {:?} bytes={} messages={} tools={} sourceThinking={} sourceEffort={}", api, body.to_string().len(), body["messages"].as_array().map_or(0, Vec::len), body["tools"].as_array().map_or(0, Vec::len), request["thinking"], request["output_config"]["effort"]);
-        let mut req = state
-            .client
-            .post(endpoint(&state.profile, *api))
-            .header("accept-encoding", "identity")
-            .json(&body);
-        if *api == Api::Messages {
-            req = req
-                .header("x-api-key", &state.key)
-                .header("anthropic-version", "2023-06-01")
-        } else {
-            req = req.bearer_auth(&state.key)
-        }
-        let response = req.send().await.map_err(|_| {
-            (
-                StatusCode::BAD_GATEWAY,
-                "无法连接模型供应商，请检查地址与网络".into(),
-            )
-        })?;
-        let mut status = response.status();
-        #[cfg(test)]
-        eprintln!(
-            "MODEL_GATEWAY upstream {:?} HTTP {} headersMs={}",
+        let endpoint = endpoint(&state.profile, api);
+        let mut route = UpstreamRoute {
             api,
-            status,
-            request_started.elapsed().as_millis()
-        );
-        if status.is_success()
-            && response
-                .headers()
-                .get("content-type")
-                .and_then(|h| h.to_str().ok())
-                .is_some_and(|h| h.contains("text/event-stream"))
-        {
-            return Ok(Upstream {
-                response,
-                api: *api,
-                catalog,
-                native: *api == from,
-            });
-        }
-        let headers = response.headers().clone();
-        let bytes = read_body(response).await?;
-        let details: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            bearer: api != Api::Messages
+                || selected.is_some_and(|route| route.api == api && route.bearer),
+        };
+        let (mut status, headers, bytes, details) = loop {
+            #[cfg(test)]
+            let request_started = Instant::now();
+            let mut req = state
+                .client
+                .post(&endpoint)
+                .header("accept-encoding", "identity")
+                .json(&body);
+            if api == Api::Messages {
+                req = req.header("anthropic-version", "2023-06-01");
+            }
+            req = if route.bearer {
+                req.bearer_auth(&state.key)
+            } else {
+                req.header("x-api-key", &state.key)
+            };
+            let response = req.send().await.map_err(|_| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "无法连接模型供应商，请检查地址与网络".into(),
+                )
+            })?;
+            let status = response.status();
+            #[cfg(test)]
+            eprintln!(
+                "MODEL_GATEWAY upstream {:?} HTTP {} headersMs={}",
+                api,
+                status,
+                request_started.elapsed().as_millis()
+            );
+            if status.is_success()
+                && response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|h| h.to_str().ok())
+                    .is_some_and(|h| h.contains("text/event-stream"))
+            {
+                return Ok(Upstream {
+                    response,
+                    route,
+                    catalog,
+                    native: api == from,
+                });
+            }
+            let headers = response.headers().clone();
+            let bytes = read_body(response).await?;
+            let details: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            // Some gateways authenticate before routing and accept only Bearer.
+            // Retry the same URL once after an explicit missing-auth rejection.
+            if !route.bearer
+                && !state.key.is_empty()
+                && headers_require_bearer(status, &headers, &details)
+            {
+                route.bearer = true;
+                continue;
+            }
+            break (status, headers, bytes, details);
+        };
         if status.is_success() {
-            if valid_json_reply(*api, &details) {
+            if valid_json_reply(api, &details) {
                 // Keep the validated bytes for the normal response/stream path.
                 let mut buffered = axum::http::Response::new(bytes);
                 *buffered.status_mut() = status;
                 *buffered.headers_mut() = headers;
-                remember_success(state, *api).await;
+                remember_success(state, route).await;
                 return Ok(Upstream {
                     response: buffered.into(),
-                    api: *api,
+                    route,
                     catalog,
-                    native: *api == from,
+                    native: api == from,
                 });
             }
             status = reported_status(&details);
@@ -464,9 +490,7 @@ async fn connect(
         } else {
             "响应不是所选协议的有效模型数据，请检查供应商接口地址与协议设置"
         });
-        // Retry only missing endpoint responses, never authentication failures,
-        // rate limits, rejected payloads, or a missing model. No duplicate paid
-        // generation is issued after an accepted request.
+        // Switch API paths only when the provider rejects the endpoint.
         if i + 1 < candidates.len()
             && [
                 StatusCode::NOT_FOUND,
@@ -491,6 +515,29 @@ async fn connect(
         StatusCode::BAD_GATEWAY,
         "未找到可用的模型接口，可在高级设置中指定供应商接口".into(),
     ))
+}
+
+fn headers_require_bearer(status: StatusCode, headers: &HeaderMap, details: &Value) -> bool {
+    if status != StatusCode::UNAUTHORIZED {
+        return false;
+    }
+    let message = provider_message(details)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let challenge = headers
+        .get("www-authenticate")
+        .and_then(|value| value.to_str().ok());
+    let advertised = message.contains("bearer")
+        || challenge.is_some_and(|value| {
+            value
+                .split_whitespace()
+                .next()
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer"))
+        });
+    advertised
+        && (message.starts_with("authentication required")
+            || message.contains("missing authorization header")
+            || message.contains("missing bearer token"))
 }
 
 // A provider may ignore stream=true and return a complete Message. Reframe the
@@ -607,12 +654,12 @@ async fn handle(
         return stream_body(state, upstream, from, true, false, "text/event-stream");
     }
     let catalog = upstream.catalog.clone();
-    let api = upstream.api;
+    let route = upstream.route;
     let mut reply = Reply::default();
     let result = tokio::select! {r=consume(upstream,&mut reply,None)=>r,_=stop.changed()=>Err("模型任务已结束".into())};
     match result.and_then(|_| Emitter::new(from, &state.profile.model).json(&reply, &catalog)) {
         Ok(v) => {
-            remember_success(&state, api).await;
+            remember_success(&state, route).await;
             Json(v).into_response()
         }
         Err(e) => error(StatusCode::BAD_GATEWAY, &scrub(&state, &e)),
@@ -628,7 +675,7 @@ fn stream_body(
 ) -> Response {
     let (tx, rx) = mpsc::channel::<Result<Bytes, Infallible>>(16);
     let catalog = upstream.catalog.clone();
-    let api = upstream.api;
+    let route = upstream.route;
     tokio::spawn(async move {
         let mut stop = state.stop.clone();
         let mut emitter = Emitter::new(from, &state.profile.model);
@@ -648,16 +695,16 @@ fn stream_body(
                         if data != "[DONE]" {
                             let value: Value =
                                 serde_json::from_str(&data).map_err(|_| "模型流包含无效 JSON")?;
-                            reply.accept(api, &value)?;
+                            reply.accept(route.api, &value)?;
                         }
-                        ended |= terminal_event(&data, api);
+                        ended |= terminal_event(&data, route.api);
                     }
                     if ended && !reply.ended {
                         return Err("模型连接在完成事件前中断，请重试".into());
                     }
                     if tx.send(Ok(chunk)).await.is_err() || ended {
                         if ended {
-                            remember_success(&state, api).await;
+                            remember_success(&state, route).await;
                         }
                         return Ok(());
                     }
@@ -666,19 +713,19 @@ fn stream_body(
                     if data != "[DONE]" {
                         let value: Value =
                             serde_json::from_str(&data).map_err(|_| "模型流包含无效 JSON")?;
-                        reply.accept(api, &value)?;
+                        reply.accept(route.api, &value)?;
                     }
                 }
                 if !reply.ended {
                     return Err("模型流在完成事件前结束，请检查供应商接口与网络连接".into());
                 }
-                remember_success(&state, api).await;
+                remember_success(&state, route).await;
             } else {
                 let _ = tx.send(Ok(Bytes::from(emitter.start()))).await;
                 consume(upstream, &mut reply, Some((&tx, &mut emitter))).await?;
                 match emitter.finish(&reply, &catalog) {
                     Ok(s) => {
-                        remember_success(&state, api).await;
+                        remember_success(&state, route).await;
                         let _ = tx.send(Ok(Bytes::from(s))).await;
                     }
                     Err(e) => return Err(e),
@@ -799,7 +846,7 @@ async fn consume(
         if total == 0 {
             eprintln!(
                 "MODEL_GATEWAY stream {:?} firstChunkMs={}",
-                upstream.api,
+                upstream.route.api,
                 stream_started.elapsed().as_millis()
             );
         }
@@ -812,20 +859,20 @@ async fn consume(
             continue;
         }
         for event in frames.push(&chunk)? {
-            if process_event(&event, upstream.api, reply, &mut output).await? {
+            if process_event(&event, upstream.route.api, reply, &mut output).await? {
                 return Ok(());
             }
         }
     }
     if sse {
         for event in frames.finish()? {
-            if process_event(&event, upstream.api, reply, &mut output).await? {
+            if process_event(&event, upstream.route.api, reply, &mut output).await? {
                 break;
             }
         }
     } else {
         let value: Value = serde_json::from_slice(&pending).map_err(|_| "模型未返回有效 JSON")?;
-        let delta = reply.accept(upstream.api, &value)?;
+        let delta = reply.accept(upstream.route.api, &value)?;
         if let Some((tx, emitter)) = output.as_mut() {
             tx.send(Ok(Bytes::from(emitter.text(&delta))))
                 .await
@@ -956,7 +1003,7 @@ pub async fn probe(profile: &Profile, key: &str) -> Result<Value, String> {
     }
     let selected = *gateway.state.selected.lock().await;
     Ok(
-        json!({"ok":true,"models":[profile.model],"protocol":selected.map(|api|api.label()),"message":"模型推理成功"}),
+        json!({"ok":true,"models":[profile.model],"protocol":selected.map(|route|route.api.label()),"message":"模型推理成功"}),
     )
 }
 

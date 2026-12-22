@@ -750,8 +750,19 @@ pub struct Runtime {
     pub changed: Notify,
 }
 pub fn publish(app: &AppHandle, events: Vec<StoredEvent>) {
+    let scheduling_changed = events.iter().any(|record| {
+        matches!(
+            record.kind.as_str(),
+            "queue.enqueued" | "queue.updated" | "queue.finished" | "queue.removed"
+                | "queue.paused" | "queue.resumed"
+                | "team.state" | "team.finished" | "execution.state"
+        )
+    });
     for record in events {
         let _ = app.emit("host-record", record);
+    }
+    if scheduling_changed {
+        crate::task_inbox::scheduling_changed(app);
     }
     app.state::<Arc<Runtime>>().changed.notify_waiters();
 }
@@ -885,7 +896,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
             .as_ref()
             .is_none_or(|v| v.cleared || v.spec.execution.status != "active" || v.restart_requested)
         {
-            let _ = crate::stop_agent(app.state::<crate::Hub>(), run).await;
+            let _ = crate::stop_agent(app.clone(), run).await;
         }
         result?;
     }
@@ -1006,7 +1017,7 @@ pub async fn host_execution_control(
     publish(&app, events);
     if !resume {
         if let Some(run) = value.run_id.clone() {
-            crate::stop_agent(app.state::<crate::Hub>(), run).await?;
+            crate::stop_agent(app.clone(), run).await?;
         }
     }
     start(app, value.spec.execution.id.clone());
@@ -1039,7 +1050,7 @@ pub async fn host_execution_guide(
     }
     publish(&app, events);
     if let Some(run) = value.run_id {
-        crate::stop_agent(app.state::<crate::Hub>(), run).await?;
+        crate::stop_agent(app.clone(), run).await?;
     }
     start(app, id);
     Ok(None)

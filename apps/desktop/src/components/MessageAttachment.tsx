@@ -1,5 +1,5 @@
 import { useConversationSource } from "../lib/conversation-source";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MessageFeedback, Button } from "@lumo/ui";
 import { FileText } from "lucide-react";
 import { call, desktop, errorText } from "../lib/bridge";
@@ -13,7 +13,6 @@ import { openSources } from "../lib/tool-resources";
 import type { Attachment } from "../lib/types";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { ImageCopyMenu } from "./ImageCopyMenu";
-import { FileClipboardMenu } from "./FileReferenceMenu";
 import { readImageUrlPng } from "../lib/image-clipboard";
 
 export function MessageAttachment({
@@ -28,12 +27,16 @@ export function MessageAttachment({
   const source = useConversationSource();
   const { name, id, size, preview, mime } = attachment;
   const image = !!preview || mime.startsWith("image/") || previewKind(name) === "image";
+  const previewButton = useRef<HTMLButtonElement>(null);
   const card = (
     <Button
+      ref={previewButton}
       className="attachment-card attachment-preview"
       title={`预览 ${name}`}
       aria-label={`预览附件 ${name}`}
       disabled={!sessionId}
+      data-message-file={!image && sessionId ? name : undefined}
+      data-message-attachment={!image && sessionId ? id : undefined}
       onClick={!image && sessionId ? () => openSources(sessionId, id) : undefined}
     >
       {preview ? <img src={preview} alt="" /> : <FileText size={23} aria-hidden="true" />}
@@ -47,23 +50,7 @@ export function MessageAttachment({
       </span>
     </Button>
   );
-  if (!sessionId) return card;
-  if (!image)
-    return (
-      <FileClipboardMenu
-        target={{
-          cwd: "",
-          path: name,
-          sessionId,
-          attachmentId: id,
-          readAsset: source
-            ? () => source.call<{ data: string }>("read_chat_attachment", { attachmentId: id })
-            : undefined,
-        }}
-      >
-        {card}
-      </FileClipboardMenu>
-    );
+  if (!sessionId || !image) return card;
   const readPng = async () => {
     if (desktop && !source && streamAttachmentImage(name, mime)) {
       const lease = await openChatImagePreview(sessionId, id);
@@ -85,7 +72,7 @@ export function MessageAttachment({
     }
   };
   return (
-    <ImageCopyMenu readPng={readPng}>
+    <ImageCopyMenu readPng={readPng} onPreview={() => previewButton.current?.click()}>
       <span style={{ display: "contents" }}>
         <ImagePreviewDialog
           name={name}

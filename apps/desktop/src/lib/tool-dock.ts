@@ -6,6 +6,8 @@ export type ToolKind =
   | "files"
   | "terminal"
   | "activity"
+  | "lumo-execution"
+  | "lumo-discussion"
   | "plugin"
   | "sources"
   | "side-chat"
@@ -41,18 +43,26 @@ export interface ToolTab {
   textReferences?: import("./text-references").TextReference[];
   sideSessionId?: string;
   taskId?: string;
+  messageId?: string;
 }
 const names: Record<ToolKind, string> = {
   browser: "新标签页",
   files: "文件查看器",
   terminal: "终端",
   activity: "执行记录",
+  "lumo-execution": "执行详情",
+  "lumo-discussion": "相关对话",
   plugin: "插件",
   sources: "来源",
   "side-chat": "侧边聊天",
   subagents: "子智能体",
   task: "任务详情",
 };
+
+export function toolPanelView(kind: ToolKind) {
+  return kind === "browser" || kind === "terminal" || kind === "activity" ? kind : "files";
+}
+
 export const useToolDock = create<{
   context: string;
   selected: Record<string, string>;

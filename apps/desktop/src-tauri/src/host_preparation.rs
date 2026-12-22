@@ -540,7 +540,12 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
         "time": input.time,
         "status": "thinking",
     });
-    if lumo { assistant["lumoContext"] = json!(true); }
+    if lumo {
+        assistant["lumoContext"] = json!(true);
+        if session["kind"] == "lumo" {
+            assistant["lumoReplyTo"] = last["id"].clone();
+        }
+    }
     if let Some(role) = role {
         assistant["roleId"] = role["id"].clone();
         if let Some(avatar) = role.get("avatar") {

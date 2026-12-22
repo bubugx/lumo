@@ -13,8 +13,10 @@ import {
 } from "lucide-react";
 import { Button } from "@lumo/ui";
 import { lumoWorkState, lumoWorkStatus, type LumoWork } from "@lumo/protocol/lumo";
+import conciergeIcon from "../../assets/lumo-concierge-icon.png";
 import { useHub } from "../lib/store";
 import { deletedLumoTaskNotice, useLumoWork, openLumoWork } from "../lib/lumo-work";
+import { useLumoReceipts } from "../lib/lumo-work-host";
 import { formatTime } from "../lib/bridge";
 import "./LumoActivity.less";
 
@@ -58,7 +60,7 @@ function activityIcon(item: ActivityItem) {
 }
 
 function activityTone(item: ActivityItem) {
-  if (!item.status || item.work?.status === "deleted") return "neutral";
+  if (!item.status || item.kind === "schedule" || item.work?.status === "deleted") return "neutral";
   if (["已完成", "已成功"].includes(item.status)) return "success";
   if (["等待回答", "等待授权", "待审核", "待澄清", "待你处理"].includes(item.status))
     return "attention";
@@ -75,6 +77,7 @@ function buildActivities(
   work: LumoWork[],
   sessions: ReturnType<typeof useHub.getState>["sessions"],
   schedules: ReturnType<typeof useHub.getState>["schedules"],
+  legacyScheduleCreations: Record<string, number> | undefined,
 ) {
   const children = sessions.filter(
     (session) => session.lumoDelegation?.parentSessionId === parentId,
@@ -94,15 +97,21 @@ function buildActivities(
     kind: item.kind,
     work: item,
   }));
-  for (const schedule of schedules || [])
+  for (const schedule of schedules || []) {
+    const belongsToConcierge = schedule.createdBySessionId
+      ? schedule.createdBySessionId === parentId
+      : schedule.createdAt !== undefined &&
+        legacyScheduleCreations?.[schedule.id] === schedule.createdAt;
+    if (!belongsToConcierge) continue;
     items.push({
       id: `schedule:${schedule.id}`,
-      at: schedule.updatedAt || schedule.lastTriggeredAt || schedule.nextRun || 0,
+      at: schedule.createdAt || schedule.updatedAt || 0,
       title: schedule.name,
-      detail: schedule.enabled ? "已创建定时任务 · 运行中" : "已创建定时任务 · 已暂停",
+      detail: "已创建定时任务",
       status: schedule.enabled ? "已启用" : "已暂停",
       kind: "schedule",
     });
+  }
   return items
     .filter((item) => item.at > 0 || item.work?.status === "deleted")
     .sort((left, right) => right.at - left.at)
@@ -168,7 +177,12 @@ function LumoConciergeButton({ open, onToggle }: { open: boolean; onToggle: () =
       className={`lumo-concierge-trigger${open ? " is-open" : ""}`}
       aria-label={open ? "关闭管家活动" : "打开管家活动"}
       title={open ? "关闭管家活动" : "查看管家活动"}
-      style={position && { left: `${position.x}%`, top: `${position.y}%` }}
+      style={
+        position && {
+          left: `clamp(0px, calc(${position.x}% - var(--concierge-size) / 2), calc(100% - var(--concierge-size)))`,
+          top: `min(${position.y}%, calc(100% - var(--concierge-size)))`,
+        }
+      }
       onPointerDown={(event) => {
         dragging.current = true;
         moved.current = false;
@@ -190,12 +204,7 @@ function LumoConciergeButton({ open, onToggle }: { open: boolean; onToggle: () =
         onToggle();
       }}
     >
-      <span className="lumo-concierge-mark" aria-hidden="true">
-        <img src="/mascot/lumo.png" alt="" draggable={false} />
-        <span className="lumo-concierge-spark">
-          <Sparkles size={11} />
-        </span>
-      </span>
+      <img src={conciergeIcon} alt="" draggable={false} />
     </Button>
   );
 }
@@ -205,9 +214,12 @@ export function LumoActivity({ sessionId }: { sessionId: string }) {
   const work = useLumoWork(sessionId);
   const sessions = useHub((state) => state.sessions);
   const schedules = useHub((state) => state.schedules);
+  const legacyScheduleCreations = useLumoReceipts(
+    (state) => state.legacyScheduleCreations[sessionId],
+  );
   const activities = useMemo(
-    () => buildActivities(sessionId, work, sessions, schedules),
-    [sessionId, work, sessions, schedules],
+    () => buildActivities(sessionId, work, sessions, schedules, legacyScheduleCreations),
+    [sessionId, work, sessions, schedules, legacyScheduleCreations],
   );
   const groups = useMemo(() => {
     const grouped = new Map<string, ActivityItem[]>();

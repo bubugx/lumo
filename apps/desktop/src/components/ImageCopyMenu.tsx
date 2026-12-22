@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactElement } from "react";
 import * as Context from "@radix-ui/react-context-menu";
-import { Copy, Link } from "lucide-react";
+import { Copy, Image, Link } from "lucide-react";
 import { errorText } from "../lib/bridge";
 import { copyImage, readImagePng, readImageUrlPng } from "../lib/image-clipboard";
 import { useScopeDismiss } from "../lib/overlay-scope";
@@ -12,12 +12,14 @@ export function ImageCopyMenu({
   link,
   disabled = false,
   container,
+  onPreview,
 }: {
   children: ReactElement;
   readPng?: () => Promise<Blob>;
   link?: string;
   disabled?: boolean;
   container?: HTMLElement | null;
+  onPreview?: () => void;
 }) {
   const trigger = useRef<HTMLElement | null>(null);
   const [open, setOpen] = useState(false);
@@ -78,11 +80,18 @@ export function ImageCopyMenu({
       </Context.Trigger>
       <Context.Portal container={container}>
         <Context.Content
-          className="menu-content image-copy-menu"
+          className={`menu-content image-copy-menu${onPreview ? " message-context-menu" : ""}`}
+          aria-label="图片右键菜单"
           collisionPadding={10}
           onClick={(event) => event.stopPropagation()}
         >
           <DismissOnScopeChange dismiss={() => setOpen(false)} />
+          {onPreview && (
+            <Context.Item className="menu-item" onSelect={() => requestAnimationFrame(onPreview)}>
+              <Image size={15} aria-hidden="true" />
+              预览图片
+            </Context.Item>
+          )}
           <Context.Item
             className="menu-item"
             onSelect={() => copy(() => copyImage(readPng || pixels), "图片")}

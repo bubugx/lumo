@@ -106,9 +106,18 @@ async fn fixture(api: Api, mode: &str) -> Fixture {
     let requests = Arc::new(Mutex::new(vec![]));
     let seen = requests.clone();
     let mode = mode.to_owned();
+    const BEARER_REQUIRED: &str =
+        "Authentication required. Provide Wx-Ac-Ticket, Authorization Bearer, or X-Ac-Token header.";
     let app=Router::new().fallback(move |req:Request| {let seen=seen.clone();let mode=mode.clone();async move {
         let path=req.uri().path().to_owned();let headers=req.headers().clone();let bytes=axum::body::to_bytes(req.into_body(),LIMIT).await.unwrap();let body:Value=serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        let bearer = headers.get("authorization").is_some_and(|value| value == "Bearer upstream-secret");
         seen.lock().await.push((path.clone(),body.clone(),headers));
+        if matches!(mode.as_str(), "bearer_gate" | "bearer_rejected") && !bearer {
+            return error(StatusCode::UNAUTHORIZED,BEARER_REQUIRED)
+        }
+        if mode=="bearer_rejected" {return error(StatusCode::UNAUTHORIZED,"Invalid token")}
+        if mode=="bearer_forbidden" {return error(StatusCode::FORBIDDEN,BEARER_REQUIRED)}
+        if mode=="bearer_soft_error" {return Json(json!({"error":{"code":"authentication_error","message":BEARER_REQUIRED}})).into_response()}
         if mode=="auth" {return error(StatusCode::UNAUTHORIZED,"upstream-secret is invalid")}
         if mode=="forbidden" {return error(StatusCode::FORBIDDEN,"upstream-secret has no model access")}
         if mode=="html" {return ([("content-type","text/html")],"<html>proxy or login page</html>").into_response()}
@@ -151,6 +160,79 @@ async fn fixture(api: Api, mode: &str) -> Fixture {
         url,
         requests,
         task,
+    }
+}
+
+#[tokio::test]
+async fn claude_uses_bearer_when_the_upstream_requires_it_before_routing() {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (upstream_api, protocol) in [(Api::Chat, "auto"), (Api::Messages, "anthropic")] {
+        let server = fixture(upstream_api, "bearer_gate").await;
+        let config = profile(&server.url, protocol);
+        for _ in 0..2 {
+            let gateway = Gateway::start(&config, "upstream-secret").await.unwrap();
+            let response = client
+                .post(format!("{}/messages", gateway.base_url))
+                .bearer_auth(&gateway.token)
+                .json(&request(Api::Messages, true))
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = response.text().await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(body.contains("message_stop"));
+        }
+        let records = server.requests.lock().await;
+        let paths = records.iter().map(|entry| entry.0.as_str()).collect::<Vec<_>>();
+        assert_eq!(paths, if upstream_api == Api::Chat {
+            vec!["/v1/messages", "/v1/messages", "/v1/chat/completions", "/v1/chat/completions"]
+        } else {
+            vec!["/v1/messages", "/v1/messages", "/v1/messages"]
+        });
+        assert_eq!(records[0].2["x-api-key"], "upstream-secret");
+        assert!(!records[0].2.contains_key("authorization"));
+        for (_, _, headers) in &records[1..] {
+            assert_eq!(headers["authorization"], "Bearer upstream-secret");
+            assert!(!headers.contains_key("x-api-key"));
+        }
+        assert_eq!(records[1].2["anthropic-version"], "2023-06-01");
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_bearer_does_not_retry_other_model_endpoints() {
+    let server = fixture(Api::Chat, "bearer_rejected").await;
+    let gateway = Gateway::start(&profile(&server.url, "auto"), "upstream-secret").await.unwrap();
+    let response = reqwest::Client::builder().no_proxy().build().unwrap()
+        .post(format!("{}/messages", gateway.base_url))
+        .bearer_auth(&gateway.token)
+        .json(&request(Api::Messages, true))
+        .send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(response.text().await.unwrap().contains("Invalid token"));
+    let records = server.requests.lock().await;
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().all(|entry| entry.0 == "/v1/messages"));
+}
+
+#[tokio::test]
+async fn bearer_retries_require_an_explicit_http_401() {
+    for (mode, status) in [
+        ("bearer_forbidden", StatusCode::FORBIDDEN),
+        ("bearer_soft_error", StatusCode::UNAUTHORIZED),
+    ] {
+        let server = fixture(Api::Chat, mode).await;
+        let gateway = Gateway::start(&profile(&server.url, "auto"), "upstream-secret")
+            .await
+            .unwrap();
+        let response = reqwest::Client::builder().no_proxy().build().unwrap()
+            .post(format!("{}/messages", gateway.base_url))
+            .bearer_auth(&gateway.token)
+            .json(&request(Api::Messages, true))
+            .send().await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(server.requests.lock().await.len(), 1);
     }
 }
 
@@ -211,7 +293,7 @@ async fn http_200_auth_and_unrecognized_json_never_count_as_api_success_or_trigg
         );
         assert!(!response.text().await.unwrap().contains("upstream-secret"));
         assert_eq!(server.requests.lock().await.len(), 1);
-        assert!(cached_api(&p, "upstream-secret").is_none());
+        assert!(cached_route(&p, "upstream-secret").is_none());
     }
 }
 
@@ -259,7 +341,7 @@ async fn native_empty_stream_is_an_error_and_never_poisoned_into_the_capability_
         .unwrap();
     let wire = response.text().await.unwrap();
     assert!(wire.contains("model_bridge_error"), "{wire}");
-    assert!(cached_api(&p, "upstream-secret").is_none());
+    assert!(cached_route(&p, "upstream-secret").is_none());
     assert_eq!(server.requests.lock().await.len(), 1);
 }
 fn profile(url: &str, protocol: &str) -> Profile {
@@ -421,7 +503,7 @@ async fn automatic_detection_caches_success_and_never_retries_auth_or_missing_mo
         .0
         .ends_with("chat/completions"));
     // Capability hints must never cross credential boundaries.
-    assert!(cached_api(&profile(&server.url, "auto"), "other-key").is_none());
+    assert!(cached_route(&profile(&server.url, "auto"), "other-key").is_none());
     for mode in ["auth", "model_missing"] {
         let s = fixture(Api::Responses, mode).await;
         let g = Gateway::start(&profile(&s.url, "auto"), "upstream-secret")

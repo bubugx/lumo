@@ -232,20 +232,18 @@ export function UsageViewer({
           </UiButton>
         }
       >
-        {open && (
-          <UsageOverview
-            activeAccount={!remote && agentId ? { agentId, instanceId } : undefined}
-            usingProfile={!!profileId}
-            remote={!!remote}
-            now={now}
-            switchableSessionId={switchableSessionId}
-            onManage={(agent, instanceId) => {
-              setOpen(false);
-              setManagedAccount({ agent, instanceId });
-            }}
-            refreshAccounts={refreshAccounts}
-          />
-        )}
+        <UsageOverview
+          activeAccount={!remote && agentId ? { agentId, instanceId } : undefined}
+          usingProfile={!!profileId}
+          remote={!!remote}
+          now={now}
+          switchableSessionId={switchableSessionId}
+          onManage={(agent, instanceId) => {
+            setOpen(false);
+            setManagedAccount({ agent, instanceId });
+          }}
+          refreshAccounts={refreshAccounts}
+        />
       </Popover>
       {managedAccount && (
         <ProviderAccounts
@@ -510,24 +508,16 @@ function UsageDetails({ name, records }: { name: string; records: UsageRecord[] 
         </UiButton>
       }
     >
-      {open && (
-        <>
-          <header className="usage-overview-header">
-            <div>
-              <h2>用量明细</h2>
-              <p>{name}</p>
-            </div>
-            <UiButton
-              className="icon-button"
-              aria-label="关闭用量明细"
-              onClick={() => setOpen(false)}
-            >
-              <X size={16} />
-            </UiButton>
-          </header>
-          <UsageMetrics records={records} />
-        </>
-      )}
+      <header className="usage-overview-header">
+        <div>
+          <h2>用量明细</h2>
+          <p>{name}</p>
+        </div>
+        <UiButton className="icon-button" aria-label="关闭用量明细" onClick={() => setOpen(false)}>
+          <X size={16} />
+        </UiButton>
+      </header>
+      <UsageMetrics records={records} />
     </Popover>
   );
 }

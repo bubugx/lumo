@@ -8,6 +8,7 @@ export type ArtifactMediaOptions = {
   readAsset?: () => Promise<{ data: string }>;
   openImage?: () => Promise<{ id: string; url: string }>;
   revision?: number;
+  enabled?: boolean;
 };
 
 function bytes(data: string) {
@@ -46,6 +47,7 @@ export function useArtifactMedia({
   readAsset,
   openImage,
   revision = 0,
+  enabled = true,
 }: ArtifactMediaOptions) {
   const kind = previewKind(path);
   const [data, setData] = useState<Uint8Array>();
@@ -57,7 +59,7 @@ export function useArtifactMedia({
     setData(undefined);
     setUrl("");
     setError("");
-    if (["code", "markdown", "html", "unsupported"].includes(kind)) return;
+    if (!enabled || ["code", "markdown", "html", "unsupported"].includes(kind)) return;
     if (
       desktop &&
       (openImage ||
@@ -97,6 +99,6 @@ export function useArtifactMedia({
       active = false;
       if (objectURL) URL.revokeObjectURL(objectURL);
     };
-  }, [cwd, path, kind, readAsset, openImage, revision]);
+  }, [cwd, path, kind, readAsset, openImage, revision, enabled]);
   return { data, url, error, setError };
 }

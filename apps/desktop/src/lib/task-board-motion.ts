@@ -24,10 +24,10 @@ export function useTaskBoardMotion(
       cancel();
       previous.current.clear();
     };
-    element.addEventListener("scroll", reset, { passive: true });
+    element.addEventListener("scroll", reset, { capture: true, passive: true });
     const unsubscribe = subscribeMotion(reset);
     return () => {
-      element.removeEventListener("scroll", reset);
+      element.removeEventListener("scroll", reset, true);
       unsubscribe();
       reset();
     };

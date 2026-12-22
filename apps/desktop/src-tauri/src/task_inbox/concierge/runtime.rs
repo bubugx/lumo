@@ -77,7 +77,7 @@ fn goal_for_run(db: &rusqlite::Connection, run: &str) -> Result<Option<String>, 
     .optional()
     .map_err(error)
 }
-fn load(db: &rusqlite::Connection, id: &str) -> Result<Value, String> {
+pub(super) fn load(db: &rusqlite::Connection, id: &str) -> Result<Value, String> {
     let (raw, state, revision): (String, String, i64) = db
         .query_row(
             "SELECT document,state,revision FROM lumo_goals WHERE id=?1",
@@ -127,6 +127,41 @@ pub(super) fn run_goal(db: &rusqlite::Connection, run: &str) -> Result<String, S
     goal_for_run(db, run)?.ok_or("当前执行没有可继续的管家目标".into())
 }
 
+fn active_goal_for_turn(
+    db: &rusqlite::Connection,
+    session: &Value,
+    user: &Value,
+) -> Result<Option<String>, String> {
+    let parent = session["id"].as_str().ok_or("管家会话缺少标识")?;
+    if session["kind"] != "lumo" {
+        return db.query_row(
+            "SELECT id FROM lumo_goals WHERE session_id=?1 AND state='active' ORDER BY created_at DESC,id LIMIT 1",
+            [parent], |row| row.get(0),
+        ).optional().map_err(error);
+    }
+    let referenced = user["blocks"].as_array().into_iter().flatten().find_map(|block| {
+        let reference = &block["textReference"];
+        if reference["sessionId"] != parent { return None; }
+        let id = reference["messageId"].as_str()?;
+        session["messages"].as_array()?.iter().find(|message| {
+            message["id"] == id && (message["role"] == "assistant"
+                || (message["role"] == "user" && message["lumoGoalId"].is_null()))
+        })
+    });
+    let root = referenced.and_then(|message| {
+        message["lumoReplyTo"].as_str().or_else(|| message["id"].as_str())
+    });
+    db.query_row(
+        "SELECT g.id FROM lumo_goals g WHERE g.session_id=?1 AND g.state='active' AND (
+          json_extract(g.document,'$.rootMessageId') IN (?2,?3)
+          OR EXISTS(SELECT 1 FROM lumo_runs WHERE run_id=?4 AND goal_id=g.id)
+          OR EXISTS(SELECT 1 FROM json_each(g.document,'$.recent') WHERE json_extract(value,'$.id') IN (?2,?3))
+        ) ORDER BY g.created_at DESC,g.id LIMIT 1",
+        params![parent,user["id"].as_str(),root,referenced.and_then(|m|m["runId"].as_str())],
+        |row| row.get(0),
+    ).optional().map_err(error)
+}
+
 /// Called for the actual admitted turn, never for an unaccepted draft.
 pub(crate) fn prepare(
     store: &HostStore,
@@ -162,7 +197,7 @@ pub(crate) fn prepare(
         )
         .map_err(error)?;
         goal = Some(id);
-    } else if goal.is_none() && session.is_some_and(is_lumo_turn) {
+    } else if let Some(session) = session.filter(|session| goal.is_none() && is_lumo_turn(session)) {
         let user = user.ok_or("管家缺少原始用户请求")?;
         if user["lumoGoalId"].is_string() {
             return Err("此管家回执已失效".into());
@@ -170,10 +205,7 @@ pub(crate) fn prepare(
         let tx = write_transaction(&db)?;
         goal = goal_for_run(&tx, &request.run_id)?;
         if goal.is_none() {
-            let active: Option<String> = tx.query_row(
-                "SELECT id FROM lumo_goals WHERE session_id=?1 AND state='active' ORDER BY created_at DESC,id LIMIT 1",
-                [&request.session_id], |row| row.get(0),
-            ).optional().map_err(error)?;
+            let active = active_goal_for_turn(&tx, session, user)?;
             let id = if let Some(id) = active {
                 id
             } else {
@@ -470,6 +502,37 @@ pub(super) fn tool(
     Ok(result)
 }
 
+pub(in crate::task_inbox) fn track_task_run_on(
+    db: &rusqlite::Connection,
+    task: &str,
+    run: &str,
+) -> Result<(), String> {
+    db.execute(
+        "INSERT OR IGNORE INTO lumo_runs(run_id,goal_id,task_id)
+         SELECT ?2,s.goal_id,s.task_id FROM lumo_steps s JOIN lumo_goals g ON g.id=s.goal_id
+         WHERE s.task_id=?1 AND g.state='active'",
+        params![task, run],
+    ).map_err(error)?;
+    Ok(())
+}
+
+/// Called in the transaction that records a child's terminal state.
+pub(crate) fn record_child_result_on(db: &rusqlite::Connection, run: &str) -> Result<(), String> {
+    if !available(db) {
+        return Ok(());
+    }
+    db.execute(
+        "INSERT OR IGNORE INTO lumo_deliveries
+         SELECT r.goal_id,r.task_id,r.run_id,'pending',NULL
+         FROM lumo_runs r JOIN lumo_goals g ON g.id=r.goal_id
+         WHERE r.run_id=?1 AND r.task_id IS NOT NULL AND g.state='active'
+         AND NOT EXISTS(SELECT 1 FROM lumo_deleted_work d
+                        WHERE d.parent_id=g.session_id AND d.task_id=r.task_id)",
+        [run],
+    ).map_err(error)?;
+    Ok(())
+}
+
 pub(crate) fn record_event_on(
     db: &rusqlite::Connection,
     event: &crate::types::AgentEvent,
@@ -503,35 +566,39 @@ pub(crate) fn record_event_on(
         db.execute("UPDATE lumo_runs SET tokens=tokens+?2,cost=cost+?3,cost_known=MAX(cost_known,?4) WHERE run_id=?1",params![event.run_id,tokens.saturating_sub(old_tokens).max(0),(cost.unwrap_or(old_cost)-old_cost).max(0.0),cost.is_some() as i64]).map_err(error)?;
     }
     if event.kind == "done" {
-        let state = state_on(db, &goal)?;
-        if state["sessionId"] == event.session_id {
-            if event.data["status"] == "cancelled" {
-                stop_on(db, &goal)?;
-            }
+        let parent: String = db.query_row(
+            "SELECT session_id FROM lumo_goals WHERE id=?1",
+            [&goal], |row| row.get(0),
+        ).map_err(error)?;
+        if parent != event.session_id {
+            return record_child_result_on(db, &event.run_id);
+        }
+        if event.data["status"] == "cancelled" {
+            stop_on(db, &goal)?;
+        }
+        if let Some(result) = HostStore::execution_result_in(db, &event.run_id)? {
             let mut next = load(db, &goal)?;
-            if let Some(result) = HostStore::execution_result_in(db, &event.run_id)? {
-                let mut journal = next["recent"].as_array().cloned().unwrap_or_default();
-                journal.push(json!({"runId":event.run_id,"role":"assistant","status":result.status,"text":excerpt(&result.text,1500)}));
-                if journal.len() > 6 {
-                    journal.drain(..journal.len() - 6);
-                }
-                next["recent"] = json!(journal);
-                let children: i64 = db
-                    .query_row(
-                        "SELECT (SELECT COUNT(*) FROM lumo_steps WHERE goal_id=?1) + (SELECT COUNT(*) FROM lumo_followups WHERE goal_id=?1)",
-                        [&goal],
-                        |r| r.get(0),
-                    )
-                    .map_err(error)?;
-                if children == 0
-                    && next["checkpointSaved"] != true
-                    && next["state"] == "active"
-                    && event.data["status"] == "completed"
-                {
-                    next["state"] = json!("completed");
-                }
-                save(db, &next)?;
+            let mut journal = next["recent"].as_array().cloned().unwrap_or_default();
+            journal.push(json!({"runId":event.run_id,"role":"assistant","status":result.status,"text":excerpt(&result.text,1500)}));
+            if journal.len() > 6 {
+                journal.drain(..journal.len() - 6);
             }
+            next["recent"] = json!(journal);
+            let children: i64 = db
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM lumo_steps WHERE goal_id=?1) + (SELECT COUNT(*) FROM lumo_followups WHERE goal_id=?1)",
+                    [&goal],
+                    |r| r.get(0),
+                )
+                .map_err(error)?;
+            if children == 0
+                && next["checkpointSaved"] != true
+                && next["state"] == "active"
+                && event.data["status"] == "completed"
+            {
+                next["state"] = json!("completed");
+            }
+            save(db, &next)?;
         }
     }
     Ok(())
@@ -663,12 +730,32 @@ pub(crate) fn bound_output(
     ))
 }
 
-/// Every pending child is retried from durable state; global auto-task settings do not own Lumo.
-pub(crate) async fn tick(app: &AppHandle) -> Result<(), String> {
+#[derive(Default)]
+pub(crate) struct Scheduler(tokio::sync::Notify);
+
+pub(crate) fn wake(app: &AppHandle) {
+    if let Some(scheduler) = app.try_state::<Scheduler>() {
+        scheduler.0.notify_one();
+    }
+}
+
+pub(crate) fn start(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let scheduler = app.state::<Scheduler>();
+        loop {
+            if let Err(reason) = reconcile(&app).await {
+                eprintln!("管家任务检查失败：{reason}");
+            }
+            scheduler.0.notified().await;
+        }
+    });
+}
+
+/// Every pending child is recovered from durable state, independently of ordinary auto-dispatch.
+async fn reconcile(app: &AppHandle) -> Result<(), String> {
     let hub = app.state::<crate::Hub>();
     let store = hub.host.clone();
-    let db = store.connection()?;
-    schema(&db)?;
+    let mut db = store.connection()?;
     let ids = {
         let mut q=db.prepare("SELECT id FROM lumo_goals g WHERE state='active' OR (state='stopped' AND (
             EXISTS(SELECT 1 FROM lumo_runs r JOIN host_commands c ON c.command_id=r.run_id WHERE r.goal_id=g.id AND c.status IN ('accepted','running'))
@@ -696,196 +783,212 @@ pub(crate) async fn tick(app: &AppHandle) -> Result<(), String> {
         .map_err(error)??
     };
     for id in ids {
-        let goal = state_on(&db, &id)?;
-        if goal["state"] != "active" {
-            for run in active_runs(&db, &id)? {
-                if let Some(p) = hub.runs.lock().await.get(&run) {
-                    let _ = p.cancel.send(true);
-                }
-            }
-            for (session, team) in super::team::active_in_goal(&db, &id)? {
-                super::team::pause(app, &session, &team, &id).await?;
-            }
-            continue;
+        if let Err(reason) = reconcile_goal(app, &mut db, &store, &data, &id).await {
+            eprintln!("管家目标 {id} 暂未推进：{reason}");
         }
-        let steps = {
-            let mut q = db
-                .prepare(
-                    "SELECT task_id,dependencies FROM lumo_steps WHERE goal_id=?1 ORDER BY rowid",
-                )
-                .map_err(error)?;
-            let rows = q
-                .query_map([&id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })
-                .map_err(error)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(error)?;
-            rows
-        };
-        let mut unfinished = false;
-        for (task, deps) in steps {
-            if super::sessions::exists(&store, &task)? {
-                let result = super::sessions::result(
-                    &store,
-                    goal["sessionId"].as_str().ok_or("目标缺少会话")?,
-                    &task,
-                    false,
-                )?;
-                if ["succeeded", "failed", "cancelled", "interrupted"]
-                    .contains(&result["status"].as_str().unwrap_or(""))
-                {
-                    db.execute(
-                        "INSERT OR IGNORE INTO lumo_deliveries VALUES(?1,?2,?3,'pending',NULL)",
-                        params![id, task, result["runId"].as_str()],
-                    )
-                    .map_err(error)?;
-                } else {
-                    unfinished = true;
-                }
-                continue;
+    }
+    Ok(())
+}
+
+async fn reconcile_goal(
+    app: &AppHandle,
+    db: &mut rusqlite::Connection,
+    store: &HostStore,
+    data: &Value,
+    id: &str,
+) -> Result<(), String> {
+    let hub = app.state::<crate::Hub>();
+    let goal = load(db, id)?;
+    if goal["state"] != "active" {
+        for run in active_runs(db, id)? {
+            if let Some(p) = hub.runs.lock().await.get(&run) {
+                let _ = p.cancel.send(true);
             }
-            if is_deleted(&db, &task)? {
-                db.execute("INSERT OR IGNORE INTO lumo_deliveries VALUES(?1,?2,'deleted','pending',NULL)",
-                    params![id,task]).map_err(error)?;
-                continue;
-            }
-            let item = match get_on(&db, &task) {
-                Err(_) if is_deleted(&db, &task)? => continue,
-                item => item?,
-            };
-            if item.control_pending.is_some() {
-                unfinished = true;
-                continue;
-            }
-            if item.state == "pending"
-                && item.management.archived_at.is_none()
-                && item.management.error.is_none()
+        }
+        for (session, team) in super::team::active_in_goal(db, id)? {
+            super::team::pause(app, &session, &team, id).await?;
+        }
+        return Ok(());
+    }
+    let steps = {
+        let mut q = db
+            .prepare(
+                "SELECT task_id,dependencies FROM lumo_steps WHERE goal_id=?1 ORDER BY rowid",
+            )
+            .map_err(error)?;
+        let rows = q
+            .query_map([id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)?;
+        rows
+    };
+    let mut unfinished = false;
+    for (task, deps) in steps {
+        if super::sessions::exists(store, &task)? {
+            let result = super::sessions::result(
+                store,
+                goal["sessionId"].as_str().ok_or("目标缺少会话")?,
+                &task,
+                false,
+            )?;
+            if ["succeeded", "failed", "cancelled", "interrupted"]
+                .contains(&result["status"].as_str().unwrap_or(""))
             {
-                let deps: Vec<String> = serde_json::from_str(&deps).map_err(error)?;
-                let mut ready = true;
-                for dep in deps {
-                    if is_deleted(&db, &dep)? {
-                        block_dependency(&store, &item, "前置任务已永久删除，未启动下游")?;
-                        ready = false;
-                        break;
-                    }
-                    let dep = match get_on(&db, &dep) {
-                        Err(_) if is_deleted(&db, &dep)? => {
-                            block_dependency(&store, &item, "前置任务已永久删除，未启动下游")?;
-                            ready = false;
-                            break;
-                        }
-                        dep => dep?,
-                    };
-                    if dep.control_pending.is_some() {
-                        ready = false;
-                        break;
-                    }
-                    let result = dep
-                        .run_id
-                        .as_deref()
-                        .map(|r| store.execution_result(r))
-                        .transpose()?
-                        .flatten();
-                    if result.as_ref().is_some_and(|r| r.status != "succeeded")
-                        || dep.state == "dismissed"
-                    {
-                        block_dependency(&store, &item, "前置任务失败或已取消，未启动下游")?;
-                        ready = false;
-                        break;
-                    }
-                    if !result.is_some_and(|r| r.status == "succeeded") {
-                        ready = false;
-                    }
-                }
-                if ready {
-                    match automation::start_item(
-                        app,
-                        item.id.clone(),
-                        item.revision,
-                        item.draft.clone(),
-                        false,
-                    )
-                    .await
-                    {
-                        Ok(_) => {}
-                        Err(e) if e.contains("等待") || e.contains("槽位") => {}
-                        Err(e) => {
-                            block_dependency(&store, &item, &e)?;
-                        }
-                    }
-                }
-            }
-            let current = match get_on(&db, &task) {
-                Err(_) if is_deleted(&db, &task)? => continue,
-                item => item?,
-            };
-            if current.control_pending.is_some() {
-                unfinished = true;
-                continue;
-            }
-            let result = current
-                .run_id
-                .as_deref()
-                .map(|r| store.execution_result(r))
-                .transpose()?
-                .flatten();
-            if let (Some(run), Some(_)) = (&current.run_id, result.filter(|_| current.stage.as_deref() != Some("running"))) {
                 db.execute(
-                    "INSERT OR IGNORE INTO lumo_deliveries SELECT ?1,?2,?3,'pending',NULL WHERE EXISTS(SELECT 1 FROM task_inbox WHERE id=?2)",
-                    params![id, task, run],
+                    "INSERT OR IGNORE INTO lumo_deliveries VALUES(?1,?2,?3,'pending',NULL)",
+                    params![id, task, result["runId"].as_str()],
                 )
                 .map_err(error)?;
-            } else if current.management.error.is_some() || current.state == "dismissed" {
-                db.execute("INSERT OR IGNORE INTO lumo_deliveries SELECT ?1,?2,'not-started','pending',NULL WHERE EXISTS(SELECT 1 FROM task_inbox WHERE id=?2)",params![id,task]).map_err(error)?;
             } else {
                 unfinished = true;
             }
-        }
-        db.execute(
-            "INSERT OR IGNORE INTO lumo_deliveries
-             SELECT f.goal_id,f.work_id,f.run_id,'pending',NULL FROM lumo_followups f
-             JOIN host_queue_jobs j ON COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=f.run_id
-             JOIN host_queue q USING(message_id)
-             WHERE f.goal_id=?1 AND q.status NOT IN ('queued','running')
-             AND (f.kind='session' OR EXISTS(SELECT 1 FROM task_inbox WHERE id=f.work_id))",
-            [&id],
-        ).map_err(error)?;
-        // Deliver one batch after the goal's runnable children settle, so a
-        // parent continuation cannot take the next dependent child's directory.
-        if unfinished {
             continue;
         }
-        let parent = goal["sessionId"].as_str().ok_or("目标缺少会话")?;
-        let busy:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND kind='agent.run' AND status IN ('accepted','running')) OR EXISTS(SELECT 1 FROM host_queue WHERE session_id=?1 AND status='queued')",[parent],|r|r.get(0)).map_err(error)?;
-        if busy {
+        if is_deleted(db, &task)? {
+            db.execute("INSERT OR IGNORE INTO lumo_deliveries VALUES(?1,?2,'deleted','pending',NULL)",
+                params![id,task]).map_err(error)?;
             continue;
         }
-        let pending: i64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM lumo_deliveries WHERE goal_id=?1 AND state='pending'",
-                [&id],
-                |r| r.get(0),
+        let item = match get_on(db, &task) {
+            Err(_) if is_deleted(db, &task)? => continue,
+            item => item?,
+        };
+        if item.control_pending.is_some() {
+            unfinished = true;
+            continue;
+        }
+        if item.state == "pending"
+            && item.management.archived_at.is_none()
+            && item.management.error.is_none()
+        {
+            let deps: Vec<String> = serde_json::from_str(&deps).map_err(error)?;
+            let mut ready = true;
+            for dep in deps {
+                if is_deleted(db, &dep)? {
+                    block_dependency(store, &item, "前置任务已永久删除，未启动下游")?;
+                    ready = false;
+                    break;
+                }
+                let dep = match get_on(db, &dep) {
+                    Err(_) if is_deleted(db, &dep)? => {
+                        block_dependency(store, &item, "前置任务已永久删除，未启动下游")?;
+                        ready = false;
+                        break;
+                    }
+                    dep => dep?,
+                };
+                if dep.control_pending.is_some() {
+                    ready = false;
+                    break;
+                }
+                let result = dep
+                    .run_id
+                    .as_deref()
+                    .map(|r| store.execution_result(r))
+                    .transpose()?
+                    .flatten();
+                if result.as_ref().is_some_and(|r| r.status != "succeeded")
+                    || matches!(dep.execution_status.as_deref(), Some("removed" | "cancelled" | "interrupted" | "error"))
+                    || dep.state == "dismissed"
+                    || dep.management.error.is_some()
+                {
+                    block_dependency(store, &item, "前置任务失败或已取消，未启动下游")?;
+                    ready = false;
+                    break;
+                }
+                if !result.is_some_and(|r| r.status == "succeeded") {
+                    ready = false;
+                }
+            }
+            if ready {
+                match automation::start_item(
+                    app,
+                    item.id.clone(),
+                    item.revision,
+                    item.draft.clone(),
+                    false,
+                )
+                .await
+                {
+                    Ok(_) => {}
+                    Err(e) if e.contains("等待") || e.contains("槽位") => {}
+                    Err(e) => {
+                        block_dependency(store, &item, &e)?;
+                    }
+                }
+            }
+        }
+        let current = match get_on(db, &task) {
+            Err(_) if is_deleted(db, &task)? => continue,
+            item => item?,
+        };
+        if current.control_pending.is_some() {
+            unfinished = true;
+            continue;
+        }
+        let terminal = current.stage.as_deref() != Some("running") && matches!(
+            current.execution_status.as_deref(),
+            Some("completed" | "error" | "cancelled" | "interrupted" | "removed")
+        );
+        if let Some(run) = current.run_id.as_deref().filter(|_| terminal) {
+            db.execute(
+                "INSERT OR IGNORE INTO lumo_deliveries SELECT ?1,?2,?3,'pending',NULL WHERE EXISTS(SELECT 1 FROM task_inbox WHERE id=?2)",
+                params![id, task, run],
             )
             .map_err(error)?;
-        if pending == 0 {
-            continue;
+        } else if current.management.error.is_some() || current.state == "dismissed" {
+            db.execute("INSERT OR IGNORE INTO lumo_deliveries SELECT ?1,?2,'not-started','pending',NULL WHERE EXISTS(SELECT 1 FROM task_inbox WHERE id=?2)",params![id,task]).map_err(error)?;
+        } else {
+            unfinished = true;
         }
-        // A newer user turn or archived project never inherits an old goal's automation.
-        let Some(session) = data["sessions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|s| s["id"] == parent && !s["archivedAt"].is_number())
-        else {
-            stop_on(&db, &id)?;
-            continue;
-        };
-        if session["kind"] != "lumo" && !is_lumo_turn(session) {
-            continue;
+    }
+    db.execute(
+        "INSERT OR IGNORE INTO lumo_deliveries
+         SELECT f.goal_id,f.work_id,f.run_id,'pending',NULL FROM lumo_followups f
+         JOIN host_queue_jobs j ON COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=f.run_id
+         JOIN host_queue q USING(message_id)
+         WHERE f.goal_id=?1 AND q.status NOT IN ('queued','running')
+         AND (f.kind='session' OR EXISTS(SELECT 1 FROM task_inbox WHERE id=f.work_id))",
+        [id],
+    ).map_err(error)?;
+    let parent = goal["sessionId"].as_str().ok_or("目标缺少会话")?;
+    if data["sessions"].as_array().into_iter().flatten().any(|session| {
+        session["id"] == parent && session["kind"] == "lumo" && !session["archivedAt"].is_number()
+    }) {
+        if let Err(reason) = super::progress::sync(app, parent, &goal).await {
+            eprintln!("管家进度消息暂未提交：{reason}");
         }
-        let events = schedule_delivery(&store, session, &data, &id)?;
+    }
+    // Deliver one batch after the goal's runnable children settle, so a
+    // parent continuation cannot take the next dependent child's directory.
+    if unfinished {
+        return Ok(());
+    }
+    let pending: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM lumo_deliveries WHERE goal_id=?1 AND state='pending'",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(error)?;
+    if pending == 0 {
+        return Ok(());
+    }
+    // The goal owns its reply even if a newer project message omitted @lumo.
+    let Some(session) = data["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["id"] == parent && !s["archivedAt"].is_number())
+    else {
+        stop_on(db, id)?;
+        return Ok(());
+    };
+    let events = schedule_delivery(store, session, data, id)?;
+    if !events.is_empty() {
         crate::host_execution::publish(app, events);
         crate::host_queue_runtime::start(app.clone(), parent.into());
     }
@@ -898,7 +1001,7 @@ fn block_dependency(store: &HostStore, item: &Item, reason: &str) -> Result<(), 
         Err(_) if is_deleted(&tx, &item.id)? => return Ok(()),
         item => item?,
     };
-    if next.state == "pending" {
+    if next.state == "pending" && next.revision == item.revision && next.management.error.is_none() {
         next.management.error = Some(reason.into());
         next.management.waiting_reason = Some(reason.into());
         next.revision += 1;
@@ -917,7 +1020,20 @@ fn schedule_delivery(
     let mut goal = load(&tx, id)?;
     if goal["state"] != "active" {
         return Ok(vec![]);
-    };
+    }
+    let busy: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND kind='agent.run' AND status IN ('accepted','running'))
+         OR EXISTS(SELECT 1 FROM host_queue WHERE session_id=?1 AND status IN ('queued','running'))
+         OR EXISTS(SELECT 1 FROM lumo_followups f WHERE f.goal_id=?2
+           AND NOT EXISTS(SELECT 1 FROM host_queue_jobs j JOIN host_queue q USING(message_id)
+             WHERE COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=f.run_id
+               AND q.status NOT IN ('queued','running'))
+           AND NOT EXISTS(SELECT 1 FROM lumo_deleted_work d WHERE d.parent_id=f.parent_id AND d.task_id=f.work_id AND f.kind='task'))",
+        params![session["id"].as_str(),id], |row| row.get(0),
+    ).map_err(error)?;
+    if busy {
+        return Ok(vec![]);
+    }
     let mut q=tx.prepare("SELECT task_id,run_id FROM lumo_deliveries WHERE goal_id=?1 AND state='pending' ORDER BY task_id,run_id").map_err(error)?;
     let deliveries = q
         .query_map([id], |r| {
@@ -984,6 +1100,9 @@ fn schedule_delivery(
         queued: true,
     })?;
     plan.assistant["lumoWorkIds"] = json!(work_ids);
+    if session["kind"] == "lumo" {
+        plan.assistant["lumoReplyTo"] = goal["rootMessageId"].clone();
+    }
     let spec = crate::host_queue_runtime::PreparedTurn {
         request: plan.request,
         assistant: plan.assistant,
@@ -1018,25 +1137,23 @@ fn schedule_delivery(
     Ok(events)
 }
 
-pub(super) fn observe(store: &HostStore, run: &str, work: &str) -> Result<(), String> {
+pub(super) fn observe(store: &HostStore, run: &str, result: &Value) -> Result<(), String> {
+    if !matches!(result["status"].as_str(), Some("succeeded" | "failed" | "cancelled" | "interrupted" | "deleted")) {
+        return Ok(());
+    }
     let db = store.connection()?;
     let Some(goal) = goal_for_run(&db, run)? else {
         return Ok(());
     };
-    let state = load(&db, &goal)?;
-    let result = super::work_result(
-        store,
-        state["sessionId"].as_str().ok_or("目标缺少会话")?,
-        work,
-        false,
-    )?;
-    if ["succeeded", "failed", "cancelled", "interrupted", "deleted"]
-        .contains(&result["status"].as_str().unwrap_or(""))
-    {
-        let child = if result["status"] == "deleted" { Some("deleted") } else { result["runId"].as_str() };
-        if let Some(child) = child {
-            db.execute("INSERT INTO lumo_deliveries VALUES(?1,?2,?3,'observed',NULL) ON CONFLICT(goal_id,task_id,run_id) DO UPDATE SET state=CASE WHEN state='pending' THEN 'observed' ELSE state END",params![goal,work,child]).map_err(error)?;
-        }
+    let child = if result["status"] == "deleted" {
+        Some("deleted")
+    } else if result["kind"] == "task" {
+        Some(result["runId"].as_str().unwrap_or("not-started"))
+    } else {
+        result["runId"].as_str()
+    };
+    if let (Some(work), Some(child)) = (result["id"].as_str(), child) {
+        db.execute("INSERT INTO lumo_deliveries VALUES(?1,?2,?3,'observed',NULL) ON CONFLICT(goal_id,task_id,run_id) DO UPDATE SET state=CASE WHEN state='pending' THEN 'observed' ELSE state END",params![goal,work,child]).map_err(error)?;
     }
     Ok(())
 }
@@ -1119,6 +1236,50 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.root);
         }
     }
+    #[test]
+    fn terminal_events_commit_receipts_for_linked_tasks_and_sessions() {
+        let f = Fixture::new();
+        let goal = f.goal();
+        let task = f.submit(f.args("tracked-task")).unwrap();
+        let args = json!({"requestId":"tracked-session","kind":"session","title":"独立检查",
+            "instruction":"核对项目","workspaceIds":["project"]});
+        let (proposal, _) = super::super::proposal(&f.snapshot, "manager", &args).unwrap();
+        let (session, _) = super::super::sessions::create(
+            &f.store, &f.snapshot, "manager", &f.request.run_id, &args, &proposal.draft,
+            |_| panic!("project supplies the directory"),
+        ).unwrap();
+        let db = f.store.connection().unwrap();
+        track_task_run_on(&db, &task.id, "task-run").unwrap();
+        let one_off = session["runId"].as_str().unwrap();
+        let child = session["id"].as_str().unwrap();
+        for (run, owner) in [("task-run", "task-session"), (one_off, child), ("manual-run", "ordinary")] {
+            f.store.claim(run, owner, "agent.run", &json!({})).unwrap();
+        }
+        let terminal = |run: &str, owner: &str| crate::types::AgentEvent {
+            run_id: run.into(), session_id: owner.into(), kind: "done".into(),
+            data: json!({"status":"completed","result":"已验证"}),
+        };
+        let done = terminal("task-run", "task-session");
+        assert!(f.store.record_agent_events(&[done.clone(), terminal("unknown", "task-session")]).is_err());
+        assert_eq!(f.store.get("task-run").unwrap().unwrap().status, "accepted");
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM lumo_deliveries", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        f.store.record_agent_events(&[done.clone(), done, terminal("manual-run", "ordinary")]).unwrap();
+        f.store.transition(one_off, "failed", &json!({"reason":"launch failed"})).unwrap();
+        let reopened = HostStore::open(&f.root).unwrap();
+        let db = reopened.connection().unwrap();
+        let state = |work: &str, run: &str| db.query_row(
+            "SELECT state FROM lumo_deliveries WHERE goal_id=?1 AND task_id=?2 AND run_id=?3",
+            params![goal,work,run], |r| r.get::<_, String>(0),
+        ).unwrap();
+        assert_eq!(state(&task.id, "task-run"), "pending");
+        assert_eq!(state(child, one_off), "pending");
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM lumo_deliveries", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        assert_eq!(reopened.execution_result("task-run").unwrap().unwrap().text, "已验证");
+        observe(&reopened, &f.request.run_id, &json!({"id":task.id,"runId":"task-run","status":"succeeded"})).unwrap();
+        assert_eq!(state(&task.id, "task-run"), "observed");
+        assert_eq!(state(child, one_off), "pending");
+    }
+
     #[test]
     fn a_simple_answer_closes_its_goal_but_a_saved_commitment_stays_open() {
         for keep_open in [false, true] {
@@ -1241,6 +1402,53 @@ mod tests {
         assert_eq!(f.state()["state"], "completed");
     }
     #[test]
+    fn a_new_request_keeps_background_goals_independent_and_a_reply_resumes_its_source() {
+        let mut f = Fixture::new();
+        let first = f.goal();
+        let messages = f.snapshot["sessions"][0]["messages"].as_array_mut().unwrap();
+        messages.push(json!({"id":"first-reply","role":"assistant","lumoReplyTo":"user-root","runId":f.request.run_id}));
+        messages.push(json!({"id":"new-topic","role":"user","blocks":[{"type":"text","text":"另一个项目的检查"}]}));
+        let mut second = f.request.clone();
+        second.run_id = "new-topic-run".into();
+        prepare(&f.store, &f.snapshot, &mut second).unwrap();
+        let db = f.store.connection().unwrap();
+        assert_ne!(first, run_goal(&db, &second.run_id).unwrap());
+        assert_eq!(load(&db, &first).unwrap()["state"], "active");
+
+        f.snapshot["sessions"][0]["messages"].as_array_mut().unwrap().push(json!({
+            "id":"quoted-followup","role":"user","blocks":[
+                {"type":"text","text":"继续第一项工作"},
+                {"type":"text","textReference":{"sessionId":"manager","messageId":"first-reply"}}
+            ]
+        }));
+        second.run_id = "quoted-followup-run".into();
+        prepare(&f.store, &f.snapshot, &mut second).unwrap();
+        assert_eq!(run_goal(&db, &second.run_id).unwrap(), first);
+    }
+
+    #[test]
+    fn progress_posts_once_by_request_and_rebases_after_reload() {
+        let f = Fixture::new();
+        let args = json!({"requestId":"observed","text":"已经拿到测试结果。","relatedMessageId":"user-root"});
+        let (first, event) = super::super::progress::post(&f.store, &f.snapshot, &f.request, &args).unwrap();
+        assert_eq!(event.unwrap().session_id, "manager");
+        let snapshot = crate::host_sessions::rebase(&f.store, &f.snapshot).unwrap();
+        let (again, event) = super::super::progress::post(&f.store, &snapshot, &f.request, &args).unwrap();
+        assert_eq!(again, first);
+        assert!(event.is_none());
+        let progress = &snapshot["sessions"][0]["messages"][1];
+        assert_eq!(progress["id"], first["messageId"]);
+        assert_eq!(progress["lumoReplyTo"], "user-root");
+        assert_eq!(progress["lumoRelatedMessageId"], "user-root");
+        let mut invalid = args.clone();
+        invalid["relatedMessageId"] = json!("foreign-message");
+        assert!(super::super::progress::post(&f.store, &snapshot, &f.request, &invalid).is_err());
+        invalid = args;
+        invalid["text"] = json!("不同的消息");
+        assert!(super::super::progress::post(&f.store, &snapshot, &f.request, &invalid).is_err());
+    }
+
+    #[test]
     fn checkpoint_survives_a_hundred_turns_and_rejects_stale_or_foreign_sources() {
         let mut f = Fixture::new();
         let summary = json!({"constraints":["保留最早约束"],"decisions":["使用原项目"],"pending":["交付尚未完成的承诺"],"nextActions":["等待验证"]});
@@ -1254,7 +1462,7 @@ mod tests {
             .is_err());
         assert!(f.tool("lumo_checkpoint",json!({"revision":state["revision"],"sourceMessageIds":["foreign-secret"],"summary":summary})).is_err());
         for i in 0..105 {
-            f.snapshot["sessions"][0]["messages"].as_array_mut().unwrap().push(json!({"id":format!("user-{i}"),"role":"user","blocks":[{"type":"text","text":format!("后续请求{i}")}]}));
+            f.snapshot["sessions"][0]["messages"].as_array_mut().unwrap().push(json!({"id":format!("user-{i}"),"role":"user","blocks":[{"type":"text","text":format!("后续请求{i}"),"textReference":{"sessionId":"manager","messageId":"user-root"}}]}));
             let mut request = f.request.clone();
             request.run_id = format!("turn-{i}");
             request.prompt = "本轮请求".into();

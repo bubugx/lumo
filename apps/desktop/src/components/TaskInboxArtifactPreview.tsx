@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { Button, MessageFeedback } from "@lumo/ui";
 import { call, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
-import { previewKind, type CheckpointFilePreview } from "../lib/file-preview";
+import {
+  isDelimitedSpreadsheet,
+  previewKind,
+  type CheckpointFilePreview,
+} from "../lib/file-preview";
 import { registerTaskArtifactPreview, useTaskArtifactPreview } from "../lib/task-artifact-preview";
 import { Modal } from "./Modal";
 import { ArtifactPreview } from "./ArtifactPreview";
@@ -60,7 +64,10 @@ export function TaskInboxArtifactPreview({ sessionId }: { sessionId?: string }) 
         }
         return;
       }
-      if (["code", "markdown", "html"].includes(kind)) {
+      if (
+        ["code", "markdown", "html"].includes(kind) ||
+        (selected.diff && isDelimitedSpreadsheet(kind))
+      ) {
         const size = await call<number>("read_preview_size", { cwd, path: selected.path });
         if (size > (kind === "html" ? 3.5 : 4) * 1024 * 1024) {
           if (current) setPaged(true);

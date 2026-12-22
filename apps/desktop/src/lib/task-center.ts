@@ -26,6 +26,10 @@ import type { ScheduledTask } from "./types";
 import { listNotificationChannels } from "./notifications";
 import { remoteComposer, remoteMentionIds } from "./remote-composer";
 import {
+  taskTimelineReferenceCatalog,
+  taskTimelineReferenceSources,
+} from "./task-timeline-references";
+import {
   clearScheduledRuns,
   refreshScheduledRuns,
   resolveUnacceptedScheduledRun,
@@ -158,6 +162,39 @@ export async function manageTaskCenter(
   if (method === "task_inbox_list")
     return call(method, { state: args.state, offset: args.offset, limit: 30 });
   if (method === "task_inbox_get") return taskInbox.get(String(args.id || ""));
+  if (method === "task_inbox_timeline" || method === "task_inbox_note_save") {
+    if (typeof args.id !== "string") throw Error("任务标识无效");
+    return method === "task_inbox_timeline"
+      ? call(method, { id: args.id, before: args.before })
+      : call(method, { id: args.id, note: args.note });
+  }
+  if (method === "task_inbox_note_attachment") {
+    const { id, noteId, attachmentId, offset } = args;
+    if (typeof id !== "string" || typeof noteId !== "string" || typeof attachmentId !== "string")
+      throw Error("任务记录附件标识无效");
+    return call(method, { id, noteId, attachmentId, offset });
+  }
+  if (method === "task_inbox_note_catalog" || method === "task_inbox_note_mentions") {
+    if (typeof args.id !== "string") throw Error("任务标识无效");
+    const item = await taskInbox.get(args.id);
+    if (method === "task_inbox_note_catalog") return taskTimelineReferenceCatalog(item);
+    const source = taskTimelineReferenceSources(item).find((entry) => entry.id === args.sourceId);
+    const { query, offset, limit } = args;
+    if (
+      !source ||
+      typeof query !== "string" ||
+      query.length > 500 ||
+      typeof offset !== "number" ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      typeof limit !== "number" ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 100
+    )
+      throw Error("引用来源或查询范围无效");
+    return source.search(query, offset, limit);
+  }
   if (method === "task_inbox_submit") {
     if (args.proposal) {
       const proposal = args.proposal as TaskInboxProposal;

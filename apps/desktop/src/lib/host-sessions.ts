@@ -1,10 +1,10 @@
-import type { Session, Snapshot } from "./types";
+import type { Message, Session, Snapshot } from "./types";
 import type { StoredHostEvent } from "./host-stream";
 
 const collections = ["workspaces", "roles", "schedules", "plugins"] as const;
 type Catalog = Partial<Pick<Snapshot, (typeof collections)[number]>>;
 type Change = {
-  collection: (typeof collections)[number] | "sessions";
+  collection: (typeof collections)[number] | "sessions" | "sessionMessages";
   id: string;
   value: Record<string, unknown> | null;
 };
@@ -149,7 +149,24 @@ export function projectHostSessions(
     )
       throw new Error("宿主管理记录无效");
     const { collection, id, value } = change;
-    if (collection === "sessions") {
+    if (collection === "sessionMessages") {
+      if (
+        !sessions.some((session) => session.id === id) ||
+        !value ||
+        typeof value.id !== "string" ||
+        !validId(value.id) ||
+        value.role !== "assistant" ||
+        !Array.isArray(value.blocks) ||
+        !Number.isSafeInteger(value.time)
+      )
+        throw new Error("宿主消息无效");
+      const message = value as unknown as Message;
+      sessions = sessions.map((session) =>
+        session.id === id && !session.messages.some((entry) => entry.id === message.id)
+          ? { ...session, messages: [...session.messages, message] }
+          : session,
+      );
+    } else if (collection === "sessions") {
       if (
         !sessions.some((s) => s.id === id) ||
         (value &&

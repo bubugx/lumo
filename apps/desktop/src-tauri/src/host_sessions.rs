@@ -37,6 +37,7 @@ pub(crate) struct Change {
 pub(crate) enum Collection {
     Workspaces,
     Sessions,
+    SessionMessages,
     Roles,
     Schedules,
     Plugins,
@@ -46,7 +47,7 @@ impl Collection {
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Workspaces => "workspaces",
-            Self::Sessions => "sessions",
+            Self::Sessions | Self::SessionMessages => "sessions",
             Self::Roles => "roles",
             Self::Schedules => "schedules",
             Self::Plugins => "plugins",
@@ -149,7 +150,14 @@ fn validate_mutation(snapshot: &Value, mutation: &Mutation) -> Result<(), String
     }
     for change in &mutation.changes {
         host_store::valid_id(&change.id)?;
-        if matches!(change.collection, Collection::Sessions) {
+        if matches!(change.collection, Collection::SessionMessages) {
+            if !ids.contains(&change.id) || change.value["role"] != "assistant"
+                || !change.value["blocks"].is_array() || !change.value["time"].is_u64()
+            {
+                return Err("宿主消息格式无效".into());
+            }
+            host_store::valid_id(change.value["id"].as_str().ok_or("宿主消息缺少标识")?)?;
+        } else if matches!(change.collection, Collection::Sessions) {
             if !ids.contains(&change.id) || (!change.value.is_null()
                 && !change.value.as_object().is_some_and(|fields| fields.keys().all(|k|
                     matches!(k.as_str(), "name" | "renamed" | "archivedAt")))) {
@@ -216,7 +224,12 @@ fn project(snapshot: &Value, mutation: &Mutation, command: &str) -> Result<Value
         let items = result[key].as_array_mut().ok_or("管理记录列表无效")?;
         let index = items.iter().position(|item| item["id"] == change.id);
         if let Some(index) = index {
-            if change.value.is_null() {
+            if matches!(change.collection, Collection::SessionMessages) {
+                let messages = items[index]["messages"].as_array_mut().ok_or("会话消息格式无效")?;
+                if !messages.iter().any(|message| message["id"] == change.value["id"]) {
+                    messages.push(change.value.clone());
+                }
+            } else if change.value.is_null() {
                 items.remove(index);
             } else if matches!(change.collection, Collection::Sessions) {
                 items[index].as_object_mut().ok_or("会话格式无效")?
@@ -350,6 +363,22 @@ pub(crate) fn commit_change(
     }, false)
 }
 
+pub(crate) fn commit_lumo_message(
+    tx: &Transaction<'_>,
+    session: &str,
+    snapshot: &Value,
+    message: Value,
+) -> Result<Committed, String> {
+    let id = message["id"].as_str().ok_or("管家消息缺少标识")?.to_owned();
+    commit_inner(tx, &id, session, "lumo.message", snapshot, &Mutation {
+        create: vec![],
+        invalidate_native: vec![],
+        archive: Default::default(),
+        relocate: Default::default(),
+        changes: vec![Change { collection: Collection::SessionMessages, id: session.into(), value: message }],
+    }, false)
+}
+
 fn commit_inner(
     tx: &Transaction<'_>,
     command: &str,
@@ -410,7 +439,11 @@ fn commit_inner(
         validate_mutation(snapshot, mutation)?;
         None
     };
-    let at = host_store::now();
+    let at = if kind == "lumo.message" {
+        mutation.changes[0].value["time"].as_u64().ok_or("管家消息缺少时间")?
+    } else {
+        host_store::now()
+    };
     tx.execute(
         "INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at) VALUES(?1,?2,?3,?4,'succeeded',?5,?5)",
         params![command,session,kind,hash,at as i64],

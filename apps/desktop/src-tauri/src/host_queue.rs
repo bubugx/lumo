@@ -439,6 +439,15 @@ pub(crate) fn mutate_on(
         }
     }
     let entry = entry_query(&tx, id)?.ok_or("队列事务丢失消息")?;
+    if entry.status == "removed" {
+        let run: Option<String> = tx.query_row(
+            "SELECT COALESCE(run_id,json_extract(document,'$.request.runId')) FROM host_queue_jobs WHERE message_id=?1",
+            [id], |row| row.get(0),
+        ).optional().map_err(database)?.flatten();
+        if let Some(run) = run {
+            crate::task_inbox::concierge::runtime::record_child_result_on(&tx, &run)?;
+        }
+    }
     let event_kind = event_kind.or_else(|| (before.as_ref().is_some_and(|entry| entry.preparing) && !entry.preparing && entry.status == "queued").then_some("queue.updated"));
     if let Some(kind) = event_kind {
         records.push(event(
