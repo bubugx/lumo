@@ -5,6 +5,7 @@
     "composer.write",
     "tasks.propose",
     "notifications.send",
+    "concierge.push",
     "storage",
     "knowledge.read",
     "knowledge.write",

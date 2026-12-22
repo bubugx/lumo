@@ -38,6 +38,9 @@ export function LumoSettingsPanel() {
   const agent = installedAgents.find((a) => a.id === requestedAgentId);
   const selected = agent?.id || "";
   const roles = hub.roles.filter((r) => !r.archivedAt);
+  const pushPlugins = hub.plugins.filter(
+    (plugin) => plugin.enabled && plugin.manifest.permissions.includes("concierge.push"),
+  );
   return (
     <section className="lumo-settings-panel">
       <div className="settings-heading">
@@ -125,6 +128,27 @@ export function LumoSettingsPanel() {
           <SettingsHelp label="派发确认说明">
             开启后，创建并启动任务或独立执行会话前会请你确认。执行权限为「逐次询问」时，派发和继续工作也会按权限弹出审批。
           </SettingsHelp>
+        </div>
+        <div className="lumo-settings-group">
+          <div className="lumo-settings-label">
+            <label className="lumo-checkbox-row">
+              <Checkbox
+                checked={!!form.allowPluginWake}
+                onChange={(event) => patch({ allowPluginWake: event.target.checked })}
+              />
+              允许插件唤醒 Lumo 管家自动处理事件
+            </label>
+            <SettingsHelp label="插件唤醒说明">
+              关闭时仅允许已授权插件向管家推送静默动态卡片（不消耗模型 Token）；开启后，声明
+              concierge.push 权限且已启用的插件可唤醒管家按当前权限自动处理外部事件。
+            </SettingsHelp>
+          </div>
+          {pushPlugins.length > 0 && (
+            <p className="lumo-settings-hint">
+              已授权插件：
+              {pushPlugins.map((plugin) => plugin.manifest.name || plugin.id).join("、")}
+            </p>
+          )}
         </div>
         <label>
           管家的工作偏好

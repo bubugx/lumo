@@ -19,6 +19,7 @@ export function mutatesPluginState(method: string): boolean {
       "storage.set",
       "tasks.propose",
       "notifications.send",
+      "concierge.push",
       "storage.delete",
       "storage.batch",
       "knowledge.save",

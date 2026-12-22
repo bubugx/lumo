@@ -395,7 +395,7 @@ fn now() -> u64 {
 fn system(app: &AppHandle, notice: &Notice) -> Result<(), String> {
     show_system(app, &notice.title, &providers::truncate(&notice.text, 500))
 }
-fn show_system(app: &AppHandle, title: &str, text: &str) -> Result<(), String> {
+pub(crate) fn show_system(app: &AppHandle, title: &str, text: &str) -> Result<(), String> {
     app.notification()
         .builder()
         .title(title)

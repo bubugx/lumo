@@ -25,6 +25,7 @@ import {
   MessageSquare,
   MessagesSquare,
   Pencil,
+  Puzzle,
   RotateCcw,
   SquareTerminal,
   Workflow,
@@ -65,6 +66,18 @@ import "./LumoConversation.less";
 const RemoteDeviceSession = lazy(() =>
   import("./DevicesSettings").then((module) => ({ default: module.RemoteDeviceSession })),
 );
+
+function pluginPushDisplayText(text: string, mode?: "notify" | "wake") {
+  if (mode === "wake" && text.startsWith("[插件外部事件 · ")) {
+    const marker = text.indexOf("\n---\n");
+    if (marker >= 0) return text.slice(marker + 5);
+  }
+  return text;
+}
+
+function safeExternalUrl(url?: string) {
+  return url && /^https?:\/\//i.test(url) ? url : undefined;
+}
 
 function SessionAssignmentLinks({
   assignment,
@@ -337,6 +350,11 @@ export const MessageView = memo(function MessageView({
     </UiButton>
   );
   const session = getSession(s);
+  const pluginPush = m.pluginPush;
+  const pushPlugin = pluginPush
+    ? s.plugins.find((plugin) => plugin.id === pluginPush.pluginId)
+    : undefined;
+  const pushSourceUrl = safeExternalUrl(pluginPush?.sourceRef?.url);
   const concierge = display !== "execution" && session?.kind === "lumo" && m.role === "assistant";
   const settled = m.status === undefined || ["completed", "error", "cancelled"].includes(m.status);
   const stopped = stoppedPendingRecord(m);
@@ -579,10 +597,18 @@ export const MessageView = memo(function MessageView({
       }
       data-message-id={m.id}
       tabIndex={0}
-      className={`message ${m.role}${concierge ? " lumo-bubble-message" : ""} ${editingText !== null ? "is-editing" : ""} ${m.roleId ? "has-role" : ""} ${agent?.avatar ? "has-agent-avatar" : ""}`}
+      className={`message ${m.role}${concierge ? " lumo-bubble-message" : ""}${pluginPush ? ` plugin-push-message plugin-push-${pluginPush.mode}` : ""} ${editingText !== null ? "is-editing" : ""} ${m.roleId ? "has-role" : ""} ${agent?.avatar ? "has-agent-avatar" : ""}`}
     >
       <div className="message-avatar">
-        {m.role === "user" ? (
+        {pluginPush ? (
+          pushPlugin?.iconData ? (
+            <img className="plugin-push-avatar" src={pushPlugin.iconData} alt="" />
+          ) : (
+            <span className="plugin-push-avatar-fallback" aria-hidden="true">
+              <Puzzle size={15} />
+            </span>
+          )
+        ) : m.role === "user" ? (
           <span className="user-avatar">你</span>
         ) : m.role === "system" ? (
           <ShieldCheck size={17} />
@@ -593,8 +619,29 @@ export const MessageView = memo(function MessageView({
         )}
       </div>
       <div className="message-main">
-        <div className={`message-heading${relatedLabel ? " has-lumo-related" : ""}`}>
-          <strong>{m.name}</strong>
+        <div
+          className={`message-heading${relatedLabel ? " has-lumo-related" : ""}${pluginPush ? " has-plugin-push" : ""}`}
+        >
+          <strong>{pluginPush ? pluginPush.pluginName : m.name}</strong>
+          {pluginPush && (
+            <span className="plugin-push-badge">
+              {pluginPush.mode === "wake" ? "事件唤醒" : "插件推送"}
+            </span>
+          )}
+          {pluginPush?.sourceRef &&
+            (pushSourceUrl ? (
+              <a
+                className="plugin-push-source"
+                href={pushSourceUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <span>{pluginPush.sourceRef.label}</span>
+                <ArrowUpRight size={11} aria-hidden="true" />
+              </a>
+            ) : (
+              <span className="plugin-push-source">{pluginPush.sourceRef.label}</span>
+            ))}
           {m.deviceExecution && (
             <UiButton
               className="plain message-device-badge"
@@ -717,7 +764,8 @@ export const MessageView = memo(function MessageView({
           </div>
         ) : concierge ? (
           <>
-            <div className="lumo-reply-bubble">
+            <div className={`lumo-reply-bubble${pluginPush ? " plugin-push-bubble" : ""}`}>
+              {pluginPush?.title && <div className="plugin-push-title">{pluginPush.title}</div>}
               {summary ? (
                 <MessageText
                   text={summary}
@@ -748,31 +796,62 @@ export const MessageView = memo(function MessageView({
         ) : (
           <>
             <AgentRunStatus message={m} />
-            {timeline.map((entry, index) =>
-              entry.text ? (
-                entry.blocks.map((b) => (
-                  <MessageText
-                    key={b.id}
-                    block={b}
-                    messageId={m.id}
-                    sessionId={ownerId}
-                    text={b.text}
-                    assistant={m.role === "assistant"}
-                    remote={!!m.deviceExecution}
-                    streaming={m.status === "thinking" && !stopped}
-                    mentionNames={mentionNames}
-                  />
-                ))
-              ) : (
-                <ExecutionTrace
-                  key={entry.blocks[0].id}
-                  blocks={entry.blocks}
-                  message={m}
-                  active={index === timeline.length - 1}
-                  sessionId={ownerId || ""}
-                />
-              ),
+            {pluginPush && (
+              <div className="plugin-push-card">
+                {pluginPush.title && <div className="plugin-push-title">{pluginPush.title}</div>}
+                {timeline.map((entry, index) =>
+                  entry.text ? (
+                    entry.blocks.map((b) => (
+                      <MessageText
+                        key={b.id}
+                        block={b}
+                        messageId={m.id}
+                        sessionId={ownerId}
+                        text={pluginPushDisplayText(b.text, pluginPush.mode)}
+                        assistant={false}
+                        remote={!!m.deviceExecution}
+                        streaming={m.status === "thinking" && !stopped}
+                        mentionNames={mentionNames}
+                      />
+                    ))
+                  ) : (
+                    <ExecutionTrace
+                      key={entry.blocks[0].id}
+                      blocks={entry.blocks}
+                      message={m}
+                      active={index === timeline.length - 1}
+                      sessionId={ownerId || ""}
+                    />
+                  ),
+                )}
+              </div>
             )}
+            {!pluginPush &&
+              timeline.map((entry, index) =>
+                entry.text ? (
+                  entry.blocks.map((b) => (
+                    <MessageText
+                      key={b.id}
+                      block={b}
+                      messageId={m.id}
+                      sessionId={ownerId}
+                      text={b.text}
+                      assistant={m.role === "assistant"}
+                      remote={!!m.deviceExecution}
+                      streaming={m.status === "thinking" && !stopped}
+                      mentionNames={mentionNames}
+                    />
+                  ))
+                ) : (
+                  <ExecutionTrace
+                    key={entry.blocks[0].id}
+                    blocks={entry.blocks}
+                    message={m}
+                    active={index === timeline.length - 1}
+                    sessionId={ownerId || ""}
+                  />
+                ),
+              )}
           </>
         )}
         {!concierge &&

@@ -81,6 +81,8 @@ export async function manageRemoteLumo(
     throw Error("工作偏好不能超过 4000 字");
   if (value.confirmDispatch !== undefined && typeof value.confirmDispatch !== "boolean")
     throw Error("派发确认设置无效");
+  if (value.allowPluginWake !== undefined && typeof value.allowPluginWake !== "boolean")
+    throw Error("插件唤醒设置无效");
   if (value.permissionMode !== undefined && !["auto", "ask", "full"].includes(value.permissionMode))
     throw Error("执行权限无效");
   if (

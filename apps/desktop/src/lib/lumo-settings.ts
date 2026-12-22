@@ -13,6 +13,7 @@ export function normalizeLumoSettings(settings: LumoSettings = {}): LumoSettings
       "reasoningEffort",
       "permissionMode",
       "confirmDispatch",
+      "allowPluginWake",
       "instructions",
       "roleIds",
     ]

@@ -205,6 +205,50 @@ export class PluginDispatcher {
       });
       return null;
     }
+    if (method === "concierge.push") {
+      if (!permissions.includes(method)) throw Error("插件缺少 concierge.push 权限");
+      const { idempotencyKey, mode, title, text, sourceRef, workspaceIds, desktopNotify } = args;
+      if (typeof idempotencyKey !== "string" || !idempotencyKey.trim())
+        throw Error("idempotencyKey 必须为非空字符串");
+      if (mode !== "notify" && mode !== "wake") throw Error("mode 必须为 notify 或 wake");
+      if (typeof text !== "string" || !text.trim()) throw Error("推送正文必须为非空字符串");
+      if (title !== undefined && typeof title !== "string") throw Error("标题必须为字符串");
+      if (
+        sourceRef !== undefined &&
+        (!sourceRef ||
+          typeof sourceRef !== "object" ||
+          Array.isArray(sourceRef) ||
+          typeof sourceRef.label !== "string" ||
+          (sourceRef.url !== undefined && typeof sourceRef.url !== "string"))
+      )
+        throw Error("sourceRef 格式无效");
+      if (
+        workspaceIds !== undefined &&
+        (!Array.isArray(workspaceIds) || workspaceIds.some((id) => typeof id !== "string"))
+      )
+        throw Error("workspaceIds 必须为字符串数组");
+      if (desktopNotify !== undefined && typeof desktopNotify !== "boolean")
+        throw Error("desktopNotify 必须为布尔值");
+      return this.dependencies.call("plugin_concierge_push", {
+        pluginId: this.pluginId,
+        request: {
+          idempotencyKey,
+          mode,
+          text,
+          ...(title !== undefined ? { title } : {}),
+          ...(sourceRef !== undefined
+            ? {
+                sourceRef: {
+                  label: sourceRef.label,
+                  ...(sourceRef.url !== undefined ? { url: sourceRef.url } : {}),
+                },
+              }
+            : {}),
+          ...(workspaceIds !== undefined ? { workspaceIds } : {}),
+          ...(desktopNotify !== undefined ? { desktopNotify } : {}),
+        },
+      });
+    }
     if (method === "tools.respond") {
       const job = this.dependencies.activeJob();
       if (!this.runtimeOnly || !job || args.claim !== job.claim)

@@ -1,8 +1,9 @@
 //! Lumo coordinates through the existing durable task and execution stores.
 mod followup;
-mod progress;
 mod organize;
+pub(crate) mod plugin_push;
 pub(super) mod policy;
+mod progress;
 mod project_work;
 pub(crate) mod runtime;
 mod sessions;

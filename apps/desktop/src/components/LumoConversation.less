@@ -202,3 +202,91 @@ button.lumo-related-link:hover {
     max-width: 100%;
   }
 }
+
+.plugin-push-avatar {
+  width: 29px;
+  height: 29px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  background: var(--soft);
+}
+
+.plugin-push-avatar-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 29px;
+  height: 29px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--soft);
+  color: var(--muted);
+}
+
+.message-heading.has-plugin-push {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.plugin-push-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--soft);
+  border: 1px solid var(--border);
+}
+
+.plugin-push-wake .plugin-push-badge {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+}
+
+.plugin-push-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 240px;
+  font-size: 11px;
+  color: var(--muted);
+  text-decoration: none;
+
+  > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &[href]:hover {
+    color: var(--text);
+    text-decoration: underline;
+  }
+}
+
+.plugin-push-bubble,
+.plugin-push-card {
+  border: 1px solid var(--border);
+  background: var(--soft);
+}
+
+.plugin-push-card {
+  width: fit-content;
+  max-width: 94%;
+  padding: 11px 16px;
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+
+.plugin-push-title {
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
