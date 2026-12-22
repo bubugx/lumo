@@ -2,7 +2,7 @@ import { A2A_MENTION, a2aAgentId } from "./a2a";
 import { openProjectEditor } from "./project-editor";
 import { projectResourcePaths } from "./projects";
 import { messageBody, messageReferences, referenceBlock } from "./text-references";
-import { canMentionSession, SESSION_MENTION_PREFIX } from "./session-mentions";
+import { sessionTextReferences, SESSION_MENTION_PREFIX } from "./session-mentions";
 import { LUMO_MENTION } from "./lumo-guide";
 import { normalizeLumoSettings } from "./lumo-settings";
 import { useLumoReceipts } from "./lumo-work-host";
@@ -590,8 +590,9 @@ export const useHub = create<Hub>((set, get) => ({
               const projected = projectHostSessions(get(), event);
               get().update({
                 ...projected,
-                ...(projected.sessions.some(
-                  (session) => session.id === get().activeSession && session.archivedAt,
+                ...(get().activeSession &&
+                !projected.sessions.some(
+                  (session) => session.id === get().activeSession && !session.archivedAt,
                 )
                   ? { activeSession: "", activeWorkspace: "" }
                   : {}),
@@ -679,6 +680,11 @@ export const useHub = create<Hub>((set, get) => ({
         );
         listeners.push(
           await listen<AgentEvent>("host-stream-failure", (event) => handleEvent(event.payload)),
+        );
+        listeners.push(
+          await listen("lumo:workflows-changed", () =>
+            window.dispatchEvent(new Event("lumo:workflows-changed")),
+          ),
         );
         await stream.replay();
         const queueSnapshot = await call<QueueSnapshot>("host_queue_snapshot");
@@ -921,48 +927,6 @@ export const useHub = create<Hub>((set, get) => ({
   async send(text, attachments = [], options = {}) {
     let s = get();
     const rawText = text;
-    const destinations = [...new Set(options.mentionIds || [])].filter((id) =>
-      id.startsWith(SESSION_MENTION_PREFIX),
-    );
-    if (destinations.length) {
-      const sourceSession = s.sessions.find(
-        (session) => session.id === (options.sessionId || s.activeSession),
-      );
-      if (!sourceSession || !canMentionSession(sourceSession))
-        throw Error("请打开本机单人会话后再指派工作");
-      if (attachments.length || options.textReferences?.length)
-        throw Error("跨会话指派请使用文字，附件和引用已保留");
-      if (
-        options.editMessageId ||
-        options.retryMessageId ||
-        options.mentionIds?.some((id) => !id.startsWith(SESSION_MENTION_PREFIX)) ||
-        requestsTeam(text, options.mentionIds)
-      )
-        throw Error("请单独选择目标会话并填写指派内容");
-      const instruction = rawText
-        .replace(/\[@ [^\]]+\]/g, (token) => {
-          const id = token.match(/\bid="([^"]+)"/)?.[1];
-          return id && destinations.includes(id) ? "" : token;
-        })
-        .trim();
-      if (!instruction) throw Error("请填写要指派的工作");
-      await s.save();
-      const receipt = await call<{ assignments: { sessionName: string }[] }>(
-        "session_assignment_send",
-        {
-          sourceSessionId: sourceSession.id,
-          sessionIds: destinations.map((id) => id.slice(SESSION_MENTION_PREFIX.length)),
-          commandId: options.clientMessageId || uid(),
-          instruction,
-        },
-      );
-      options.onAccepted?.();
-      void syncHostStream?.().catch(() => {});
-      s.notify(
-        `已指派给 ${receipt.assignments.map((assignment) => assignment.sessionName).join("、")}`,
-      );
-      return;
-    }
     text = text.replace(/\[@ [^\]]+\]/g, (token) => {
       const id = token.match(/\bid="([^"]+)"/)?.[1];
       if (id === TEAM_MENTION) return "@team";
@@ -1043,6 +1007,15 @@ export const useHub = create<Hub>((set, get) => ({
       (message) =>
         message.role === "user" && message.id === (options.editMessageId || options.retryMessageId),
     );
+    if (!original && options.mentionIds?.some((id) => id.startsWith(SESSION_MENTION_PREFIX))) {
+      options = {
+        ...options,
+        textReferences: [
+          ...(options.textReferences || []).filter((reference) => !reference.conversation),
+          ...sessionTextReferences(options.mentionIds, session.id, s.sessions),
+        ],
+      };
+    }
     const boundRoleId = roleForConversation(s.roleRecords, session.id, session.workspaceId);
     if (
       boundRoleId &&
@@ -1381,6 +1354,7 @@ export const useHub = create<Hub>((set, get) => ({
           id !== LUMO_MENTION &&
           !id.startsWith(A2A_MENTION) &&
           !id.startsWith("device:") &&
+          !id.startsWith(SESSION_MENTION_PREFIX) &&
           !id.startsWith("directory:") &&
           !id.startsWith("design:") &&
           !isPluginReference(id) &&

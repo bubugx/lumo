@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 type Reply = oneshot::Sender<Result<Value, String>>;
 fn pending() -> &'static Mutex<HashMap<String, Reply>> {
@@ -40,81 +40,6 @@ pub fn schedule_tool_reply(
     });
     Ok(())
 }
-pub async fn dispatch(
-    app: &AppHandle,
-    run_id: &str,
-    method: &str,
-    args: &Value,
-) -> Result<Value, String> {
-    let spec = tools()
-        .into_iter()
-        .find(|tool| tool["name"] == method)
-        .ok_or("未知计划工具")?;
-    crate::plugin_tools::validate_input(&spec["inputSchema"], args, 0)?;
-    let hub = app.state::<crate::Hub>();
-    let run = hub
-        .runs
-        .lock()
-        .await
-        .get(run_id)
-        .cloned()
-        .ok_or("任务已结束")?;
-    if *run.done.borrow() || *run.cancel.borrow() {
-        return Err("任务已结束".into());
-    }
-    if method != "schedule_list" {
-        run.authorize_host_operation("管理定时任务", json!({"method":method,"args":args}))
-            .await?;
-    }
-    let file = hub.file.clone();
-    let store = hub.host.clone();
-    let session_id = run.request.session_id.clone();
-    let lock = hub.save_lock.clone().lock_owned().await;
-    let snapshot = tokio::task::spawn_blocking(move || {
-        let _lock = lock;
-        crate::host_snapshot::load_compact(&file, &store)
-    })
-    .await
-    .map_err(|_| "无法读取计划配置")??;
-    if method == "schedule_list" {
-        return request(app, &run, method, args.clone()).await;
-    }
-    let session = snapshot["sessions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|session| session["id"] == session_id)
-        .ok_or("来源会话不存在")?;
-    let request_id = args["requestId"].as_str().ok_or("缺少请求标识")?;
-    let schedule_id = format!(
-        "agent-plan-{}",
-        crate::host_store::fingerprint(
-            &json!({"agent":run.request.agent.id,"account":run.request.agent.instance_id,"requestId":request_id})
-        )
-    );
-    let mut draft = json!({"name":args["name"],"prompt":args["prompt"],"frequency":args["frequency"],"time":args["time"].as_str().unwrap_or(""),"intervalMinutes":args["intervalMinutes"].as_u64().unwrap_or(60),"workspaceId":session["workspaceId"].as_str().unwrap_or(""),"agentId":run.request.agent.id,"profileId":run.request.profile.as_ref().map(|profile|profile.id.as_str()).unwrap_or(""),"permissionMode":"ask","outputTarget":args["outputTarget"].as_str().unwrap_or("result")});
-    for key in ["weekdays", "monthDay", "exclusions"] {
-        if let Some(value) = args.get(key) {
-            draft[key] = value.clone();
-        }
-    }
-    if run.request.profile.is_none() {
-        if let Some(model) = &run.request.native_model {
-            draft["nativeModel"] = json!(model);
-        }
-        if let Some(effort) = &run.request.reasoning_effort {
-            draft["reasoningEffort"] = json!(effort);
-        }
-    }
-    request(
-        app,
-        &run,
-        "schedule_create",
-        json!({"scheduleId":schedule_id,"draft":draft}),
-    )
-    .await
-}
-
 pub(crate) async fn request(
     app: &AppHandle,
     run: &std::sync::Arc<crate::engine::Process>,
@@ -186,41 +111,4 @@ mod exclusion_schema_tests {
         ]);
         assert!(crate::plugin_tools::validate_input(&schema, &args, 0).is_err());
     }
-}
-
-pub(crate) async fn create_from_context(
-    context: &crate::tool_gateway::Context,
-    args: &Value,
-) -> Result<Value, String> {
-    let data = context.snapshot().await?;
-    let session = data["sessions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|s| s["id"] == context.lineage.session_id)
-        .ok_or("来源会话不存在")?;
-    let id = format!(
-        "agent-plan-{}",
-        crate::host_store::fingerprint(
-            &json!({"caller":context.caller,"session":context.lineage.session_id,"requestId":args["requestId"]})
-        )
-    );
-    let mut draft = json!({"name":args["name"],"prompt":args["prompt"],"frequency":args["frequency"],"time":args["time"].as_str().unwrap_or(""),"intervalMinutes":args["intervalMinutes"].as_u64().unwrap_or(60),"workspaceId":session["workspaceId"].as_str().unwrap_or(""),"agentId":session["agentId"].as_str().unwrap_or(""),"profileId":session["profileId"].as_str().unwrap_or(""),"permissionMode":"ask","outputTarget":args["outputTarget"].as_str().unwrap_or("result")});
-    for key in ["weekdays", "monthDay", "exclusions"] {
-        if let Some(v) = args.get(key) {
-            draft[key] = v.clone();
-        }
-    }
-    for key in ["nativeModel", "reasoningEffort"] {
-        if let Some(v) = session.get(key) {
-            draft[key] = v.clone();
-        }
-    }
-    request_session(
-        &context.app,
-        &context.lineage.session_id,
-        "schedule_create",
-        json!({"scheduleId":id,"draft":draft}),
-    )
-    .await
 }

@@ -152,3 +152,32 @@ it("rejects malformed directory relocations without modifying sessions", () => {
     ).toThrow();
   expect(snapshot).toEqual(before);
 });
+
+it("replays project and role edits while preserving conversation content", () => {
+  const { snapshot, event } = fixture();
+  const session = snapshot.sessions[0];
+  const revision = (snapshot.hostSessionRevision ?? 0) + 1;
+  const changed = {
+    ...event,
+    data: {
+      revision,
+      mutation: {
+        create: [],
+        invalidateNative: [],
+        changes: [
+          {
+            collection: "workspaces",
+            id: "added",
+            value: { id: "added", name: "项目", path: "/qa" },
+          },
+          { collection: "sessions", id: session.id, value: { name: "更名", renamed: true } },
+        ],
+      },
+    },
+  };
+  const next = projectHostSessions(snapshot, changed);
+  expect(next.sessions[0].name).toBe("更名");
+  expect(next.sessions[0].messages).toBe(session.messages);
+  expect(next.workspaces?.find(({ id }) => id === "added")?.name).toBe("项目");
+  expect(projectHostSessions(next, changed).sessions).toBe(next.sessions);
+});

@@ -11,8 +11,7 @@ export function taskInboxNeedsAttention(item: TaskInboxItem) {
   if (item.management?.resumedApproval) return false;
   return (
     ["clarify", "review"].includes(taskInboxStage(item)) ||
-    (taskInboxStage(item) === "ready" &&
-      (!item.automation?.enabled || item.management?.queueConfirmationRequired)) ||
+    (taskInboxStage(item) === "ready" && !!item.management?.queueConfirmationRequired) ||
     !!item.executionWaiting ||
     item.executionStatus === "error"
   );

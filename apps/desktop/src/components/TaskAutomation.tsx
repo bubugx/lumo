@@ -1,22 +1,24 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { Button, Checkbox, ErrorState, Input, Textarea, message } from "@lumo/ui";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { Button, ErrorState, Input, message } from "@lumo/ui";
 import { ArrowDown, ArrowUp, MoreHorizontal, Pause, Play, Plus, X } from "lucide-react";
 import type {
   TaskAutomation,
   TaskAutomationSettings,
+  TaskDefaultsSettings,
   TaskInboxDraft,
   TaskInboxItem,
 } from "@lumo/protocol/task-inbox";
-import { call, errorText, uid } from "../lib/bridge";
+import { call, desktop, errorText, uid } from "../lib/bridge";
 import { computerRequest } from "../lib/computer-workspace";
-import { useComputerTasks } from "../lib/computer-tasks";
 import { computerReference } from "../lib/computer-identity";
 import { useHub } from "../lib/store";
 import {
   acceptTaskAutomationSettings,
+  acceptTaskDefaultsSettings,
   saveTaskAutomation,
+  saveTaskDefaults,
   useTaskAutomation,
-  useTaskInbox,
+  useTaskDefaults,
 } from "../lib/task-inbox";
 import { Menu, Select } from "./Select";
 import { Modal } from "./Modal";
@@ -24,31 +26,34 @@ import { DirectoryOpenMenu } from "./ProjectOpenMenu";
 import { ScheduleNotificationPicker } from "./ScheduleNotificationPicker";
 import { TaskRuleEditor } from "./TaskRuleEditor";
 import { permissionModes } from "./ComposerControls";
+import { ModelPicker } from "./ModelPicker";
+import { ComputerModelPicker } from "./ComputerModelPicker";
+import { useComputerConnection } from "./ComputerConversation";
+import { taskInboxAgentOptions } from "../lib/task-inbox-availability";
 
 export const defaultTaskAutomation = (): TaskAutomation => ({
   enabled: false,
   roleMode: "auto",
   dependencies: [],
   rules: "",
-  maxAttempts: 3,
 });
 
-export function TaskAutomationFields({
+export function TaskRoleFields({
   draft,
   item,
   disabled,
   onChange,
+  onSave,
+  saving,
 }: {
   draft: TaskInboxDraft;
   item?: TaskInboxItem;
   disabled: boolean;
   onChange: <K extends keyof TaskInboxDraft>(key: K, value: TaskInboxDraft[K]) => void;
+  onSave?: () => void;
+  saving?: boolean;
 }) {
   const roles = useHub((hub) => hub.roles);
-  const localItems = useTaskInbox((state) => state.page.items);
-  const remotePages = useComputerTasks((state) => state.pages);
-  const owner = computerReference(item?.id || draft.agentId)?.deviceId;
-  const dependencies = owner ? remotePages[owner]?.page.items || [] : localItems;
   const policy = draft.automation || defaultTaskAutomation();
   const patch = (value: Partial<TaskAutomation>) => onChange("automation", { ...policy, ...value });
   const remote = !!computerReference(item?.id || draft.agentId);
@@ -59,118 +64,50 @@ export function TaskAutomationFields({
   ];
   const roleLabel = roleOptions.find((option) => option.value === policy.roleMode)?.label;
   return (
-    <>
-      <details className="inbox-automation-fields">
-        <summary>
-          自动执行<span>{policy.enabled ? "已允许" : "手动开始"}</span>
-        </summary>
-        <div className="inbox-automation-form">
-          <label className="inbox-check-label">
-            <Checkbox
-              checked={policy.enabled}
-              disabled={disabled}
-              onChange={(event) => patch({ enabled: event.target.checked })}
-            />
-            允许自动开始和接续任务
-          </label>
-          <p className="inbox-muted">执行电脑开启自动调度后生效，交付仍需验收。</p>
-          <label className="inbox-field">
-            <span>最多执行轮数</span>
-            <Input
-              aria-label="最多执行轮数"
-              type="number"
-              min={1}
-              max={20}
-              value={policy.maxAttempts}
-              disabled={disabled}
-              onChange={(event) => patch({ maxAttempts: Number(event.target.value) })}
-            />
-          </label>
-          <details>
-            <summary>
-              前置任务{policy.dependencies.length ? ` · ${policy.dependencies.length} 项` : ""}
-            </summary>
-            <div className="inbox-dependency-list">
-              {dependencies
-                .filter((entry) => entry.id !== item?.id && !entry.management?.archivedAt)
-                .map((entry) => (
-                  <label className="inbox-check-label" key={entry.id}>
-                    <Checkbox
-                      checked={policy.dependencies.includes(entry.id)}
-                      disabled={
-                        disabled ||
-                        (!policy.dependencies.includes(entry.id) &&
-                          policy.dependencies.length >= 40)
-                      }
-                      onChange={(event) =>
-                        patch({
-                          dependencies: event.target.checked
-                            ? [...policy.dependencies, entry.id]
-                            : policy.dependencies.filter((id) => id !== entry.id),
-                        })
-                      }
-                    />
-                    <span>{entry.title}</span>
-                  </label>
-                ))}
-              {!dependencies.filter((entry) => entry.id !== item?.id).length && (
-                <p className="inbox-muted">创建其他任务后，可在这里设置验收依赖。</p>
-              )}
-            </div>
-          </details>
-          <label className="inbox-field">
-            <span>任务规则</span>
-            <Textarea
-              aria-label="任务规则"
-              disabled={disabled}
-              maxLength={16000}
-              value={policy.rules}
-              placeholder="本任务的执行边界与检查要求，每轮开始时保存快照…"
-              onChange={(event) => patch({ rules: event.target.value })}
-            />
-          </label>
-        </div>
-      </details>
-      <details className="inbox-automation-fields">
-        <summary>
-          角色分配<span>{roleLabel}</span>
-        </summary>
-        <div className="inbox-field">
-          <span>选择方式</span>
-          <Select
-            label="执行角色策略"
-            disabled={disabled}
-            value={policy.roleMode}
-            onValueChange={(roleMode) =>
-              patch({ roleMode: roleMode as TaskAutomation["roleMode"], roleId: undefined })
-            }
-            options={roleOptions}
-          />
-          {policy.roleMode === "auto" && (
-            <p className="inbox-muted">
-              系统按任务内容匹配角色。没有合适的角色时，使用所选执行器。
-            </p>
-          )}
-        </div>
-        {policy.roleMode === "specified" && (
-          <div className="inbox-field">
-            <span>负责角色</span>
-            <Select
-              label="负责角色"
-              disabled={disabled || remote}
-              value={policy.roleId || ""}
-              onValueChange={(roleId) => patch({ roleId })}
-              options={[
-                { value: "", label: "请选择角色" },
-                ...roles
-                  .filter((role) => !role.archivedAt)
-                  .map((role) => ({ value: role.id, label: role.name })),
-              ]}
-            />
-          </div>
+    <details className="inbox-automation-fields">
+      <summary>
+        角色分配<span>{roleLabel}</span>
+      </summary>
+      <div className="inbox-field">
+        <span>选择方式</span>
+        <Select
+          label="角色选择方式"
+          disabled={disabled}
+          value={policy.roleMode}
+          onValueChange={(roleMode) =>
+            patch({ roleMode: roleMode as TaskAutomation["roleMode"], roleId: undefined })
+          }
+          options={roleOptions}
+        />
+        {policy.roleMode === "auto" && (
+          <p className="inbox-muted">系统按任务内容匹配角色。没有合适的角色时，使用所选执行器。</p>
         )}
-      </details>
-    </>
+      </div>
+      {policy.roleMode === "specified" && (
+        <div className="inbox-field">
+          <span>负责角色</span>
+          <Select
+            label="负责角色"
+            disabled={disabled || remote}
+            value={policy.roleId || ""}
+            onValueChange={(roleId) => patch({ roleId })}
+            options={[
+              { value: "", label: "请选择角色" },
+              ...roles
+                .filter((role) => !role.archivedAt)
+                .map((role) => ({ value: role.id, label: role.name })),
+            ]}
+          />
+        </div>
+      )}
+      {onSave && (
+        <div className="inbox-field">
+          <Button className="secondary" disabled={disabled} loading={saving} onClick={onSave}>
+            保存角色分配
+          </Button>
+        </div>
+      )}
+    </details>
   );
 }
 
@@ -178,27 +115,43 @@ export function TaskAutomationToolbar({
   deviceId,
   version,
   onSettings,
+  onDefaults,
   onQueueCreated,
 }: {
   deviceId?: string;
   version: unknown;
   onSettings: (value?: TaskAutomationSettings) => void;
+  onDefaults?: (value?: TaskDefaultsSettings) => void;
   onQueueCreated?: (id: string) => void;
 }) {
   const local = useTaskAutomation((state) => state.settings);
+  const localDefaults = useTaskDefaults((state) => state.settings);
+  const connection = useComputerConnection(deviceId || "");
   const [remote, setRemote] = useState<{ deviceId: string; settings: TaskAutomationSettings }>();
+  const [remoteDefaults, setRemoteDefaults] = useState<{
+    deviceId: string;
+    settings: TaskDefaultsSettings;
+  }>();
   const remoteValue = useRef(remote);
+  const remoteDefaultsValue = useRef(remoteDefaults);
   const [error, setError] = useState("");
-  const [open, setOpen] = useState<"settings" | "create-queue" | "queues">();
+  const [open, setOpen] = useState<"settings" | "defaults" | "create-queue" | "queues">();
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const readVersion = useRef(0);
   const moreButton = useRef<HTMLButtonElement>(null);
-  const openDialog = (dialog: "settings" | "create-queue" | "queues") => {
+  const openDialog = (dialog: "settings" | "defaults" | "create-queue" | "queues") => {
     moreButton.current?.focus({ preventScroll: true });
     setOpen(dialog);
   };
   const settings = deviceId ? (remote?.deviceId === deviceId ? remote.settings : undefined) : local;
+  const defaults = deviceId
+    ? remoteDefaults?.deviceId === deviceId
+      ? remoteDefaults.settings
+      : undefined
+    : localDefaults;
+  const supportsDefaults =
+    !deviceId || connection?.snapshot.capabilities?.includes("task_defaults_v1") === true;
   const acceptRemote = (owner: string, value: TaskAutomationSettings) => {
     const previous = remoteValue.current;
     const next =
@@ -209,16 +162,37 @@ export function TaskAutomationToolbar({
     setRemote(next);
     return next.settings;
   };
+  const acceptRemoteDefaults = (owner: string, value: TaskDefaultsSettings) => {
+    const previous = remoteDefaultsValue.current;
+    const next =
+      previous?.deviceId === owner && previous.settings.revision > value.revision
+        ? previous
+        : { deviceId: owner, settings: value };
+    remoteDefaultsValue.current = next;
+    setRemoteDefaults(next);
+    return next.settings;
+  };
   const request = <T,>(method: string, args?: Record<string, unknown>) =>
     deviceId ? computerRequest<T>(deviceId, method, args || {}) : call<T>(method, args);
   useEffect(() => {
     let active = true;
     const version = ++readVersion.current;
-    void request<TaskAutomationSettings>("task_automation_settings")
-      .then((value) => {
+    void Promise.all([
+      request<TaskAutomationSettings>("task_automation_settings"),
+      request<TaskDefaultsSettings>("task_defaults_settings").catch(() => undefined),
+    ])
+      .then(([value, defaultsValue]) => {
         if (!active || version !== readVersion.current) return;
         if (deviceId) acceptRemote(deviceId, value);
         else acceptTaskAutomationSettings(value);
+        const nextDefaults =
+          defaultsValue ||
+          ({
+            revision: 0,
+            permissionMode: value.defaultPermissionMode || "ask",
+          } satisfies TaskDefaultsSettings);
+        if (deviceId) acceptRemoteDefaults(deviceId, nextDefaults);
+        else acceptTaskDefaultsSettings(nextDefaults);
         setError("");
       })
       .catch((reason) => {
@@ -231,6 +205,9 @@ export function TaskAutomationToolbar({
   useEffect(() => {
     onSettings(settings);
   }, [settings]);
+  useEffect(() => {
+    onDefaults?.(defaults);
+  }, [defaults, onDefaults]);
   const save = async (value: TaskAutomationSettings) => {
     if (pending.current) return;
     pending.current = true;
@@ -242,6 +219,27 @@ export function TaskAutomationToolbar({
       const result = deviceId ? acceptRemote(deviceId, saved) : saved;
       readVersion.current++;
       onSettings(result);
+      setError("");
+      return result;
+    } catch (reason) {
+      setError(errorText(reason));
+      throw reason;
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  };
+  const saveDefaults = async (value: TaskDefaultsSettings) => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    try {
+      const saved = deviceId
+        ? await request<TaskDefaultsSettings>("task_defaults_save", { settings: value })
+        : await saveTaskDefaults(value);
+      const result = deviceId ? acceptRemoteDefaults(deviceId, saved) : saved;
+      readVersion.current++;
+      onDefaults?.(result);
       setError("");
       return result;
     } catch (reason) {
@@ -280,6 +278,11 @@ export function TaskAutomationToolbar({
         items={[
           { label: "自动调度设置", onSelect: () => openDialog("settings"), disabled: busy },
           {
+            label: "全局设置",
+            onSelect: () => openDialog("defaults"),
+            disabled: !defaults || busy || !supportsDefaults,
+          },
+          {
             label: "创建任务队列",
             onSelect: () => openDialog("create-queue"),
             disabled: !settings || busy || settings.columns.length >= 20,
@@ -291,7 +294,22 @@ export function TaskAutomationToolbar({
           },
         ]}
       />
+      {open === "defaults" && defaults && (
+        <TaskDefaultsSettingsDialog
+          key={deviceId || "local"}
+          value={defaults}
+          error={error}
+          busy={busy}
+          deviceId={deviceId}
+          onClose={() => setOpen(undefined)}
+          onSave={async (value) => {
+            await saveDefaults(value);
+            setOpen(undefined);
+          }}
+        />
+      )}
       {open &&
+        open !== "defaults" &&
         (settings ? (
           open === "settings" ? (
             <TaskAutomationSettingsDialog
@@ -393,30 +411,6 @@ function TaskAutomationSettingsDialog({
         }}
       >
         <div className="task-automation-settings-fields">
-          <p className="inbox-muted">作用于{deviceId ? "当前执行电脑" : "本机"}</p>
-          {(!deviceId || value.defaultPermissionMode) && (
-            <div className="inbox-settings-field-group">
-              <div className="inbox-field">
-                <span>任务默认权限</span>
-                <Select
-                  label="任务默认权限"
-                  value={draft.defaultPermissionMode ?? "ask"}
-                  disabled={busy}
-                  onValueChange={(mode) =>
-                    setDraft({
-                      ...draft,
-                      defaultPermissionMode:
-                        mode as TaskAutomationSettings["defaultPermissionMode"],
-                    })
-                  }
-                  options={permissionModes.map((mode) => ({ value: mode.id, label: mode.name }))}
-                />
-              </div>
-              <p className="inbox-muted">
-                任务跟随默认权限时，每轮开始使用此设置。单独设置的任务权限优先。
-              </p>
-            </div>
-          )}
           <div>
             <div className="inbox-field">
               <span>同时执行任务数</span>
@@ -559,6 +553,156 @@ function TaskAutomationSettingsDialog({
   );
 }
 
+function TaskDefaultsSettingsDialog({
+  value,
+  error,
+  busy,
+  deviceId,
+  onClose,
+  onSave,
+}: {
+  value: TaskDefaultsSettings;
+  error: string;
+  busy: boolean;
+  deviceId?: string;
+  onClose: () => void;
+  onSave: (value: TaskDefaultsSettings) => Promise<void>;
+}) {
+  const hub = useHub();
+  const connection = useComputerConnection(deviceId || "");
+  const [draft, setDraft] = useState(() => structuredClone(value));
+  useEffect(() => {
+    if (!desktop || deviceId) return;
+    void hub.detect().catch((reason) => hub.notify(errorText(reason)));
+  }, [deviceId, hub.detect, hub.notify]);
+  const agentOptions = deviceId
+    ? (connection?.snapshot.agents || []).map((agent) => ({ value: agent.id, label: agent.name }))
+    : taskInboxAgentOptions(hub.agents, hub.detections);
+  const agentId = draft.agentId || "";
+  const agentInstalled = agentOptions.some((option) => option.value === agentId);
+  const localAgent = agentInstalled ? hub.agents.find((agent) => agent.id === agentId) : undefined;
+  const remoteOnline = connection?.status === "connected" && connection.authorization !== "revoked";
+  const save = (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    void onSave({
+      ...draft,
+      agentId: draft.agentId?.trim() || undefined,
+      profileId: draft.profileId?.trim() || undefined,
+      nativeModel: draft.nativeModel?.trim() || undefined,
+      reasoningEffort: draft.reasoningEffort?.trim() || undefined,
+    }).catch(() => {});
+  };
+  return (
+    <Modal
+      title="全局设置"
+      className="task-automation-settings-modal task-defaults-settings-modal"
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <form onSubmit={save}>
+        <div className="task-automation-settings-fields">
+          <p className="inbox-muted">
+            新建任务默认继承这里的执行器、模型、思考深度和操作权限，任务详情中可以单独调整。
+          </p>
+          <div className="inbox-agent-fields">
+            <label className="inbox-field">
+              <span>默认执行器</span>
+              <Select
+                label="默认执行器"
+                value={agentId}
+                placeholder="原执行器不可用"
+                disabled={busy || (!!deviceId && !remoteOnline)}
+                options={[{ value: "", label: "跟随任务选择" }, ...agentOptions]}
+                onValueChange={(next) =>
+                  setDraft((current) => ({
+                    ...current,
+                    agentId: next || undefined,
+                    profileId: undefined,
+                    nativeModel: undefined,
+                    reasoningEffort: undefined,
+                  }))
+                }
+              />
+            </label>
+            <label className="inbox-field">
+              <span>默认操作权限</span>
+              <Select
+                label="默认操作权限"
+                value={draft.permissionMode}
+                disabled={busy}
+                options={permissionModes.map((mode) => ({ value: mode.id, label: mode.name }))}
+                onValueChange={(permissionMode) =>
+                  setDraft((current) => ({
+                    ...current,
+                    permissionMode: permissionMode as TaskDefaultsSettings["permissionMode"],
+                  }))
+                }
+              />
+            </label>
+            {deviceId ? (
+              <ComputerModelPicker
+                key={agentId}
+                deviceId={deviceId}
+                agentId={agentInstalled ? agentId : ""}
+                profileId={draft.profileId}
+                nativeModel={draft.nativeModel}
+                reasoningEffort={draft.reasoningEffort}
+                allowReasoning={connection?.snapshot.capabilities?.includes("session_reasoning")}
+                disabled={busy}
+                onChange={(patch) =>
+                  setDraft((current) => ({
+                    ...current,
+                    profileId: patch.profileId || undefined,
+                    nativeModel: patch.nativeModel,
+                    reasoningEffort: patch.reasoningEffort,
+                  }))
+                }
+              />
+            ) : (
+              <ModelPicker
+                variant="form"
+                agent={localAgent}
+                session={{
+                  profileId: draft.profileId,
+                  nativeModel: draft.nativeModel,
+                  reasoningEffort: draft.reasoningEffort,
+                }}
+                disabled={busy || !localAgent}
+                patch={(patch) =>
+                  setDraft((current) => ({
+                    ...current,
+                    profileId:
+                      "profileId" in patch ? patch.profileId || undefined : current.profileId,
+                    nativeModel: "nativeModel" in patch ? patch.nativeModel : current.nativeModel,
+                    reasoningEffort:
+                      "reasoningEffort" in patch ? patch.reasoningEffort : current.reasoningEffort,
+                  }))
+                }
+              />
+            )}
+          </div>
+          {!agentId && <p className="inbox-muted">选择默认执行器后，可以指定默认模型。</p>}
+          {error && (
+            <p className="inbox-operation-error" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
+        <div className="modal-actions">
+          <Button type="button" className="secondary" disabled={busy} onClick={onClose}>
+            取消
+          </Button>
+          <Button className="primary" type="submit" disabled={busy} loading={busy}>
+            保存全局设置
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 function TaskWorkflowDialog({
   value,
   creating,
@@ -627,7 +771,7 @@ function TaskWorkflowDialog({
           <fieldset className="inbox-settings-section" disabled={busy}>
             <div className="inbox-settings-section-body">
               <p className="inbox-muted" id={hintId}>
-                按业务归组，任务流转时保留队列。开启“需要确认”后，需手动开始或接续；关闭后，已允许自动执行的任务参与执行电脑的自动调度。
+                按业务归组，任务流转时保留队列。开启“需要确认”后，需手动开始或接续；关闭后，待执行任务参与执行电脑的自动调度。
               </p>
               {!!queues.length && (
                 <div className="inbox-workflow-heading" aria-hidden="true">
@@ -787,10 +931,8 @@ export function TaskWorkspaceDetails({ item }: { item: TaskInboxItem }) {
         </p>
       )}
       <dl>
-        <dt>自动执行</dt>
-        <dd>
-          {item.automation?.enabled ? "已允许" : "已暂停"} · 已执行 {management?.attempt || 0} 轮
-        </dd>
+        <dt>全局调度</dt>
+        <dd>已执行 {management?.attempt || 0} 轮</dd>
         <dt>负责角色</dt>
         <dd>
           {management?.role?.name || "执行前按策略选择"}

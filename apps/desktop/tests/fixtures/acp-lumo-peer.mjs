@@ -5,6 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { verifyPersonalTools } from "./personal-tools-peer.mjs";
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const sessions = new Map();
 const clientRequests = new Map();
@@ -69,6 +70,25 @@ async function run(params) {
     .map((b) => b.text)
     .join("\n");
   const session = sessions.get(params.sessionId);
+  if (!session.server) {
+    assert.ok(prompt.includes("验收来源正文"), "draft did not read the source");
+    assert.ok(!prompt.includes("NEVER_RETURN_PRIVATE_BLOCK"), "private content leaked into draft");
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text: JSON.stringify({ title: "验收来源任务", instruction: "回归校验任务草稿" }),
+          },
+        },
+      },
+    });
+    return { stopReason: "end_turn" };
+  }
   const connection = connect(session.server);
   try {
     await connection.rpc("initialize", {
@@ -105,7 +125,13 @@ async function run(params) {
         .split(/(?:^|\n)(?:你|Lumo): /)
         .at(-1) || prompt;
     let output;
-    if (prompt.includes("[Lumo 子任务回执") && prompt.includes("ORGANIZE_LUMO")) {
+    if (current.startsWith("PERSONAL_TOOLS_QA ")) {
+      output = await verifyPersonalTools({
+        tool,
+        raw,
+        info: JSON.parse(current.split("\n")[0].slice("PERSONAL_TOOLS_QA ".length)),
+      });
+    } else if (prompt.includes("[Lumo 子任务回执") && prompt.includes("ORGANIZE_LUMO")) {
       const work = await read("lumo_task");
       assert.equal(work.total, 1, JSON.stringify(work));
       const result = await read("lumo_task", { id: work.items[0].id, waitMs: 1000 });
@@ -169,6 +195,26 @@ async function run(params) {
       const state = await read("lumo_state");
       await call("lumo_goal", { action: "complete", revision: state.revision });
       output = "ORGANIZE_LUMO_OK: 散落会话已整理并创建正式任务";
+    } else if (prompt.includes("QA_PRIOR_TEAM_BUILD")) {
+      assert.match(prompt, /原团队交接 \[prior-handoff\]/);
+      assert.match(prompt, /团队复核完成/);
+      await tool("tools_load", { module: "team_context", tools: ["team_context_read"] });
+      const context = await tool("tools_read", {
+        module: "team_context",
+        tool: "team_context_read",
+        arguments: { id: "prior-handoff" },
+      });
+      const handoff = JSON.parse(context.text);
+      assert.ok(
+        handoff.records.some(
+          ({ kind, preview }) => kind === "outcome" && preview.includes("团队复核完成"),
+        ),
+      );
+      await writeFile(join(session.cwd, "team-followup.txt"), handoff.sessionId);
+      output = "团队依据原交接继续实施。";
+    } else if (prompt.includes("QA_PRIOR_TEAM_REVIEW")) {
+      assert.ok(await readFile(join(session.cwd, "team-followup.txt"), "utf8"));
+      output = "续接团队复核完成。";
     } else if (prompt.includes("QA_CONTINUATION_TEAM_BUILD")) {
       await writeFile(
         join(session.cwd, "team-implementation.txt"),
@@ -184,7 +230,7 @@ async function run(params) {
       await writeFile(join(session.cwd, "reused-session.txt"), "continued in original session");
       output = "原会话续接完成。";
     } else if (current.startsWith("QA_CONTINUATION_REMOVABLE")) {
-      await new Promise((resolve) => setTimeout(resolve, 14000));
+      await new Promise((resolve) => setTimeout(resolve, 75000));
       await writeFile(join(session.cwd, "deleted-task-late-write.txt"), "should have been stopped");
       output = "删除验收的慢任务执行完毕。";
     } else if (current.includes("[Lumo 子任务回执") && prompt.includes("LUMO_QA_CONTINUATION_")) {
@@ -195,6 +241,7 @@ async function run(params) {
       );
       if (prompt.includes("LUMO_QA_CONTINUATION_DELETE")) {
         const deleted = work.items.find((item) => item.status === "deleted");
+        assert.ok(deleted, "管家续接时没有收到永久删除回执");
         assert.ok(deleted.notice.includes("永久删除"));
         assert.equal((await read("lumo_task", { id: deleted.id, waitMs: 3000 })).status, "deleted");
         const dependent = work.items.find((item) => item.title === "删除验收的下游");
@@ -219,7 +266,9 @@ async function run(params) {
           result.tasks.map((step) => step.status),
           ["completed", "completed"],
         );
-        output = "TEAM_RESULT：团队实施和复核已完成。";
+        output = result.result.some(({ text }) => text.includes("续接团队复核完成"))
+          ? "TEAM_PRIOR_RESULT：已依据原团队交接完成后续工作。"
+          : "TEAM_RESULT：团队实施和复核已完成。";
       } else {
         output = "CONTINUATION_RESULT：已经核对工作完成。";
       }
@@ -310,7 +359,53 @@ async function run(params) {
           },
         ],
       };
-      if (current.startsWith("LUMO_QA_CONTINUATION_TEAM_DENY")) {
+      if (current.startsWith("LUMO_QA_CONTINUATION_TEAM_PRIOR")) {
+        const priorTeamSessionId = current.split("\n")[0].split(" ")[1];
+        await tool("tools_load", { module: "concierge", tools: ["lumo_continue"] });
+        const foreign = current.startsWith("LUMO_QA_CONTINUATION_TEAM_PRIOR_FOREIGN");
+        const proposed = {
+          ...args,
+          requestId: "team-followup",
+          priorTeamSessionId,
+          title: "根据原交接跟进",
+          tasks: args.tasks.map((task, index) => ({
+            ...task,
+            instruction: index === 0 ? "QA_PRIOR_TEAM_BUILD" : "QA_PRIOR_TEAM_REVIEW",
+          })),
+        };
+        const failure = await raw("tools_call", {
+          module: "concierge",
+          tool: "lumo_team_dispatch",
+          arguments: foreign
+            ? proposed
+            : {
+                ...proposed,
+                requestId: "wrong-team-project",
+                workspaceId: "qa-other-project",
+              },
+        });
+        assert.equal(failure.isError, true);
+        assert.match(failure.content[0].text, foreign ? /不属于当前管家会话/ : /项目不一致/);
+        if (foreign) {
+          output = "TEAM_PRIOR_SCOPE_OK";
+        } else {
+          const closed = await raw("tools_call", {
+            module: "concierge",
+            tool: "lumo_continue",
+            arguments: {
+              kind: "team",
+              id: priorTeamSessionId,
+              commandId: "completed-team",
+              instruction: "继续工作",
+            },
+          });
+          assert.equal(closed.isError, true);
+          assert.match(closed.content[0].text, /priorTeamSessionId/);
+          const accepted = await call("lumo_team_dispatch", proposed);
+          assert.ok(accepted.teamId && accepted.sessionId !== priorTeamSessionId);
+          output = "TEAM_PRIOR_STARTED";
+        }
+      } else if (current.startsWith("LUMO_QA_CONTINUATION_TEAM_DENY")) {
         const rejected = await raw("tools_call", {
           module: "concierge",
           tool: "lumo_team_dispatch",
@@ -756,7 +851,7 @@ async function handle(message) {
     else if (["session/new", "session/load"].includes(message.method)) {
       const sessionId = message.params.sessionId || `memory-thread-${process.pid}-${++sequence}`;
       const server = message.params.mcpServers.find((s) => s.name === "lumo_tools");
-      assert.ok(server, "deferred tool gateway missing");
+      assert.ok(server || message.params.mcpServers.length === 0, "deferred tool gateway missing");
       sessions.set(sessionId, { server, cwd: message.params.cwd });
       result = { sessionId };
     } else if (message.method === "session/prompt") result = await run(message.params);

@@ -14,8 +14,7 @@ import {
 import { Button } from "@lumo/ui";
 import { lumoWorkState, lumoWorkStatus, type LumoWork } from "@lumo/protocol/lumo";
 import { useHub } from "../lib/store";
-import { useLumoWork, openLumoWork } from "../lib/lumo-work";
-import { useLumoActivityPanel } from "../lib/lumo-activity-state";
+import { deletedLumoTaskNotice, useLumoWork, openLumoWork } from "../lib/lumo-work";
 import { formatTime } from "../lib/bridge";
 import "./LumoActivity.less";
 
@@ -31,18 +30,18 @@ type ActivityItem = {
 
 type ConciergePosition = { x: number; y: number };
 const conciergePositionKey = "lumo.concierge.position.v1";
-const defaultConciergePosition: ConciergePosition = { x: 50, y: 4.5 };
 
-function readConciergePosition(): ConciergePosition {
+function readConciergePosition(): ConciergePosition | undefined {
   try {
     const value = JSON.parse(localStorage.getItem(conciergePositionKey) || "null");
     if (value && Number.isFinite(value.x) && Number.isFinite(value.y))
       return { x: Math.min(96, Math.max(4, value.x)), y: Math.min(86, Math.max(4, value.y)) };
   } catch {}
-  return defaultConciergePosition;
+  return undefined;
 }
 
 function activityDate(at: number) {
+  if (!at) return "较早";
   const date = new Date(at);
   const today = new Date();
   const yesterday = new Date(today);
@@ -59,7 +58,7 @@ function activityIcon(item: ActivityItem) {
 }
 
 function activityTone(item: ActivityItem) {
-  if (!item.status) return "neutral";
+  if (!item.status || item.work?.status === "deleted") return "neutral";
   if (["已完成", "已成功"].includes(item.status)) return "success";
   if (["等待回答", "等待授权", "待审核", "待澄清", "待你处理"].includes(item.status))
     return "attention";
@@ -85,7 +84,12 @@ function buildActivities(
     id: `work:${item.id}`,
     at: item.updatedAt || (item.sessionId ? childTimes.get(item.sessionId) : undefined) || 0,
     title: item.title,
-    detail: item.kind === "task" ? "已分配任务" : "已创建执行会话",
+    detail:
+      item.status === "deleted"
+        ? item.notice || deletedLumoTaskNotice
+        : item.kind === "task"
+          ? "已分配任务"
+          : "已创建执行会话",
     status: lumoWorkStatus(lumoWorkState(item)),
     kind: item.kind,
     work: item,
@@ -100,7 +104,7 @@ function buildActivities(
       kind: "schedule",
     });
   return items
-    .filter((item) => item.at > 0)
+    .filter((item) => item.at > 0 || item.work?.status === "deleted")
     .sort((left, right) => right.at - left.at)
     .slice(0, 120);
 }
@@ -113,13 +117,16 @@ function ActivityRow({
   onOpen: (item: ActivityItem) => void;
 }) {
   const tone = activityTone(item);
+  const deleted = item.work?.status === "deleted";
+  const Row = deleted ? "div" : Button;
   return (
-    <Button className="lumo-activity-row" onClick={() => onOpen(item)}>
+    <Row className="lumo-activity-row" onClick={deleted ? undefined : () => onOpen(item)}>
       <span className={`lumo-activity-icon is-${item.kind}`}>{activityIcon(item)}</span>
       <span className="lumo-activity-copy">
         <strong title={item.title}>{item.title}</strong>
-        <small>
-          {item.detail} · {formatTime(item.at)}
+        <small title={deleted ? item.detail : undefined}>
+          {item.detail}
+          {item.at > 0 && ` · ${formatTime(item.at)}`}
         </small>
       </span>
       <span className={`lumo-activity-status is-${tone}`}>
@@ -134,14 +141,12 @@ function ActivityRow({
         )}
         {item.status}
       </span>
-      <ChevronRight size={14} className="lumo-activity-chevron" aria-hidden="true" />
-    </Button>
+      {!deleted && <ChevronRight size={14} className="lumo-activity-chevron" aria-hidden="true" />}
+    </Row>
   );
 }
 
-export function LumoConciergeButton() {
-  const open = useLumoActivityPanel((state) => state.open);
-  const toggle = useLumoActivityPanel((state) => state.toggle);
+function LumoConciergeButton({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const [position, setPosition] = useState(readConciergePosition);
   const dragging = useRef(false);
   const moved = useRef(false);
@@ -163,7 +168,7 @@ export function LumoConciergeButton() {
       className={`lumo-concierge-trigger${open ? " is-open" : ""}`}
       aria-label={open ? "关闭管家活动" : "打开管家活动"}
       title={open ? "关闭管家活动" : "查看管家活动"}
-      style={{ left: `${position.x}%`, top: `${position.y}%` }}
+      style={position && { left: `${position.x}%`, top: `${position.y}%` }}
       onPointerDown={(event) => {
         dragging.current = true;
         moved.current = false;
@@ -182,7 +187,7 @@ export function LumoConciergeButton() {
           moved.current = false;
           return;
         }
-        toggle();
+        onToggle();
       }}
     >
       <span className="lumo-concierge-mark" aria-hidden="true">
@@ -195,9 +200,8 @@ export function LumoConciergeButton() {
   );
 }
 
-export function LumoActivityPanel({ sessionId }: { sessionId: string }) {
-  const open = useLumoActivityPanel((state) => state.open);
-  const setOpen = useLumoActivityPanel((state) => state.setOpen);
+export function LumoActivity({ sessionId }: { sessionId: string }) {
+  const [open, setOpen] = useState(false);
   const work = useLumoWork(sessionId);
   const sessions = useHub((state) => state.sessions);
   const schedules = useHub((state) => state.schedules);
@@ -218,6 +222,7 @@ export function LumoActivityPanel({ sessionId }: { sessionId: string }) {
   };
   return (
     <>
+      <LumoConciergeButton open={open} onToggle={() => setOpen((current) => !current)} />
       <div className="lumo-activity-scrim" hidden={!open} onClick={() => setOpen(false)} />
       <aside
         className={`lumo-activity-drawer${open ? " is-open" : ""}`}

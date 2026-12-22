@@ -17,6 +17,7 @@ await build({
     contents: `
 import React from 'react';
 import {createRoot} from 'react-dom/client';
+import {ListTree} from 'lucide-react';
 import {UsageViewer} from './apps/desktop/src/components/UsageViewer';
 import {useComputerWorkspace} from './apps/desktop/src/lib/computer-workspace';
 import {useHub,handleEvent} from './apps/desktop/src/lib/store';
@@ -54,7 +55,7 @@ if(params.get('scenario')==='large')seedLarge();else seedSmall();
 if(params.has('theme'))document.documentElement.dataset.theme=params.get('theme');
 function Demo(){
   const remoteTarget=useComputerWorkspace(s=>s.active);
-  return <header className="desktop-titlebar"><span className="header-title">项目会话</span><div className="header-tools"><UsageViewer remoteTarget={remoteTarget}/></div></header>;
+  return <header className="desktop-titlebar"><span className="header-title">项目会话</span><div className="header-tools"><UsageViewer remoteTarget={remoteTarget}/><button type="button" className="lumo-button icon-button" aria-label="执行概览浮窗"><ListTree size={16}/></button></div></header>;
 }
 createRoot(document.getElementById('root')).render(<Demo/>);
 if(params.has('open'))requestAnimationFrame(()=>document.querySelector('[aria-label="用量统计"]')?.click());`,
@@ -140,12 +141,37 @@ if (serve) {
     });
     await page.goto(url);
     const trigger = page.getByRole("button", { name: "用量统计", exact: true });
+    const floatTrigger = page.getByRole("button", { name: "执行概览浮窗", exact: true });
+    assert.deepEqual(
+      await page.locator(".header-tools > .icon-button").evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const bounds = button.getBoundingClientRect();
+          return [bounds.width, bounds.height];
+        }),
+      ),
+      [
+        [28, 28],
+        [28, 28],
+      ],
+    );
+    assert.equal(
+      await trigger
+        .locator(".usage-agent-ring")
+        .evaluate((element) => getComputedStyle(element).width),
+      "20px",
+    );
+    assert.equal(
+      await floatTrigger
+        .locator(":scope > svg")
+        .evaluate((element) => getComputedStyle(element).width),
+      "18px",
+    );
     const panel = page.getByRole("dialog", { name: "用量统计" });
     const codexGroup = panel.getByRole("region", { name: "Codex", exact: true });
     const claudeGroup = panel.getByRole("region", { name: "Claude Code", exact: true });
     const accountPicker = codexGroup.getByRole("combobox", { name: "切换 Codex 账号" });
     const claudePicker = claudeGroup.getByRole("combobox", { name: "切换 Claude Code 账号" });
-    const codexMetrics = page.getByRole("dialog", { name: "Codex · 默认账号 用量明细" });
+    const codexMetrics = page.getByRole("dialog", { name: "Codex 用量明细" });
     const cacheInfo = codexMetrics.getByRole("button", { name: "缓存命中率说明" });
     const cacheTooltip = page.locator(".lumo-tooltip").filter({ hasText: /读取 \d/ });
     const ring = trigger.locator(".usage-agent-ring");
@@ -215,7 +241,17 @@ if (serve) {
     assert.deepEqual(await page.evaluate(() => window.__quotaCalls), [["codex", undefined]]);
     await open();
     assert.equal(await accountPicker.count(), 0);
+    const codexAgent = panel.getByRole("region", { name: "Codex", exact: true });
+    assert.equal(await panel.getByRole("button", { name: "关闭用量统计" }).count(), 0);
     const codex = panel.getByRole("article", { name: "Codex · 默认账号", exact: true });
+    assert.deepEqual(
+      await codexAgent
+        .locator(".usage-agent-actions button")
+        .evaluateAll((buttons) =>
+          buttons.map((button) => button.getAttribute("aria-label") || button.textContent?.trim()),
+        ),
+      ["用量明细", "刷新 Codex 额度"],
+    );
     await codex.getByText("剩余 8%", { exact: true }).waitFor();
     assert.equal(
       await codex
@@ -224,9 +260,19 @@ if (serve) {
       "8",
     );
     assert.equal(await panel.getByText("缓存命中率", { exact: true }).count(), 0);
-    const codexDetails = codex.getByRole("button", { name: "用量明细" });
+    const codexDetails = codexAgent.getByRole("button", { name: "用量明细" });
     await codexDetails.focus();
     await page.keyboard.press("Enter");
+    const detailButtonBounds = await codexDetails.boundingBox();
+    const detailArrowBounds = await codexMetrics.locator(".popover-arrow").boundingBox();
+    assert(detailButtonBounds && detailArrowBounds);
+    assert(
+      Math.abs(
+        detailButtonBounds.x +
+          detailButtonBounds.width / 2 -
+          (detailArrowBounds.x + detailArrowBounds.width / 2),
+      ) < 8,
+    );
     await codexMetrics.getByText("75%", { exact: true }).waitFor();
     assert.equal(
       await codexMetrics.getByText("读取 900 / 1,200 Token", { exact: true }).count(),
@@ -261,7 +307,7 @@ if (serve) {
     await codexMetrics.waitFor({ state: "hidden" });
     assert(await panel.isVisible());
 
-    const refreshCodex = codex.getByRole("button", { name: "刷新 Codex · 默认账号 额度" });
+    const refreshCodex = codexAgent.getByRole("button", { name: "刷新 Codex 额度" });
     await page.evaluate(() => (window.__quotaMode = "error"));
     await refreshCodex.click();
     await codex.getByText("额度服务暂不可用", { exact: true }).waitFor();
@@ -320,6 +366,14 @@ if (serve) {
     await open();
     assert.equal(await panel.locator(".usage-overview-header").getByRole("combobox").count(), 0);
     assert.equal(await panel.getByRole("combobox").count(), 2);
+    assert.deepEqual(
+      await codexAgent
+        .locator(".usage-agent-actions button")
+        .evaluateAll((buttons) =>
+          buttons.map((button) => button.getAttribute("aria-label") || button.textContent?.trim()),
+        ),
+      ["切换 Codex 账号", "用量明细", "刷新 Codex 额度"],
+    );
     assert.equal(await accountPicker.evaluate((el) => getComputedStyle(el).height), "26px");
     await claudePicker.click();
     await page.getByRole("option", { name: "备用账号" }).click();
@@ -429,13 +483,13 @@ if (serve) {
     await open();
     await screenshot("quota-overview.png");
     await codexDetails.click();
-    await codexMetrics.getByText("96.4%", { exact: true }).waitFor();
+    await codexMetrics.getByText("95.9%", { exact: true }).waitFor();
     await codexMetrics.getByText("各模型配置的缓存命中率").waitFor();
     assert.equal(
       await codexMetrics.locator(".usage-sparkline-tokens .usage-sparkline-hit").count(),
       14,
     );
-    assert.equal(await codexMetrics.locator("strong[title='1,742,267,290 Token']").count(), 1);
+    assert.equal(await codexMetrics.locator("strong[title='1,774,267,290 Token']").count(), 1);
     await cacheInfo.click();
     await cacheTooltip.getByText("仅含已报告缓存的输入", { exact: true }).first().waitFor();
     await page.screenshot({

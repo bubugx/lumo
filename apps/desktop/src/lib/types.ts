@@ -327,7 +327,12 @@ export interface Message {
   teamTaskTitle?: string;
   mentionNames?: string[];
   mentionIds?: string[];
-  sessionAssignment?: { sourceSessionId: string; sessionIds: string[] };
+  sessionAssignment?: {
+    sourceSessionId: string;
+    sessionIds: string[];
+    sourceRunId?: string | null;
+    sessionNames?: Record<string, string>;
+  };
   contextIds?: string[];
   commands?: import("./commands").AgentCommand[];
 }

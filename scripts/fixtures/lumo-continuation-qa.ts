@@ -3,6 +3,7 @@ async function verifyContinuation({
   until,
   check,
   capture,
+  input,
   project,
   newDirectory,
   editDirectory,
@@ -138,6 +139,7 @@ async function verifyContinuation({
     });
   }
 
+  let teamParentId;
   for (const approve of [false, true]) {
     const attempt = await send(
       `LUMO_QA_CONTINUATION_TEAM_${approve ? "ALLOW" : "DENY"}：安排一个角色实施，另一个角色独立复核。`,
@@ -183,9 +185,33 @@ async function verifyContinuation({
       state().activeSession === attempt.parent.id && lookup(results[0].sessionId)?.mode === "team",
       "打开团队时离开了管家会话",
     );
+    teamParentId = attempt.parent.id;
   }
 
   const team = (await call("host_team_list"))[0];
+  check(state().activeSession === teamParentId, "团队续接没有使用原管家会话");
+  const followup = state().send(`LUMO_QA_CONTINUATION_TEAM_PRIOR ${team.sessionId}`);
+  await until(
+    () => nodeContaining(".concierge-approval", "根据原交接跟进"),
+    "后续团队方案仍须确认",
+  );
+  check((await call("host_team_list")).length === 1, "确认前创建了新团队");
+  await click("确认并启动团队", nodeContaining(".concierge-approval", "根据原交接跟进"));
+  await followup;
+  await until(
+    () => completedReply(teamParentId, "TEAM_PRIOR_RESULT"),
+    "后续团队读取实际交接并完成",
+  );
+  const nextTeam = (await call("host_team_list")).find((item) => item.id !== team.id);
+  check(nextTeam?.sessionId, "后续团队没有持久化");
+  const foreign = await send(`LUMO_QA_CONTINUATION_TEAM_PRIOR_FOREIGN ${team.sessionId}`);
+  await foreign.pending;
+  await until(
+    () => completedReply(foreign.parent.id, "TEAM_PRIOR_SCOPE_OK"),
+    "其他管家会话无法复用交接",
+  );
+
+  await input("activate");
   const deletion = await send(
     "LUMO_QA_CONTINUATION_DELETE：安排有依赖的两项工作，验证删除正在运行的上游任务。",
   );
@@ -207,13 +233,18 @@ async function verifyContinuation({
   const panel = document.querySelector(".task-inbox-panel");
   const more = () => button("任务更多操作", panel);
   await until(more, "任务详情的删除菜单");
+  more().focus();
   more().dispatchEvent(
-    new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
   );
   const deleteItem = () => nodeContaining('[role="menuitem"]', "永久删除任务");
   await until(deleteItem, "永久删除菜单项");
-  deleteItem().click();
-  await click("永久删除");
+  deleteItem().focus();
+  check(document.activeElement === deleteItem(), "没有聚焦到永久删除菜单项");
+  await input("key-enter");
+  const confirm = () => document.querySelector("dialog.lumo-confirm[open]");
+  await until(confirm, "显示永久删除确认");
+  await click("永久删除", confirm());
   const deletedCard = () => document.querySelector(`#message-${oldReply.id} .lumo-work-deleted`);
   await until(() => {
     const failure = document.querySelector(".lumo-message-error .lumo-message-copy");
@@ -232,21 +263,30 @@ async function verifyContinuation({
   const retained = await receipts(deletion.parent.id);
   check(
     retained.some(
-      (item) => item.id === original.id && item.status === "deleted" && !item.sessionId,
+      (item) =>
+        item.id === original.id && item.status === "deleted" && !item.sessionId && item.updatedAt,
     ),
     "删除回执没有持久关联原任务",
   );
   const closeRemovedTab = button("关闭标签页：删除验收的上游");
   if (closeRemovedTab) closeRemovedTab.click();
-  const overview = () =>
-    Array.from(document.querySelectorAll('[aria-label="管家派发概览"]')).find(visible);
+  check(state().activeSession === deletion.parent.id, "删除任务后离开了原管家会话");
+  const drawer = () => document.querySelector(".lumo-activity-drawer.is-open");
+  const deletedActivity = () =>
+    Array.from(drawer()?.querySelectorAll(".lumo-activity-row") || []).find(
+      (row) => row.querySelector("strong")?.textContent === "已删除任务",
+    );
+  await click("打开管家活动");
   await until(
-    () =>
-      overview()?.querySelector(".lumo-work-deleted") ||
-      nodeContaining(".lumo-tasks > summary", "1 已删除"),
-    "工作面板同步显示已删除",
+    () => deletedActivity()?.textContent.includes("任务已被手动永久删除，原任务入口已关闭。"),
+    "管家活动同步显示删除说明",
+  );
+  check(
+    deletedActivity().tagName === "DIV" && !deletedActivity().querySelector("button"),
+    "管家活动仍可打开已删除的任务",
   );
   await capture("deleted-task");
+  await click("关闭管家活动", drawer());
 
   const saved = await call("load_state");
   state().update({
@@ -255,6 +295,9 @@ async function verifyContinuation({
     hostEventCursor: saved.hostEventCursor,
   });
   await until(() => deletedCard()?.textContent.includes("已删除"), "重载会话后保留删除说明");
+  await click("打开管家活动");
+  await until(() => deletedActivity()?.textContent.includes("已删除"), "重载后活动仍保留删除记录");
+  await click("关闭管家活动", drawer());
   await state().send("LUMO_QA_CONTINUATION_QUERY_DELETED：刚手动删除的任务现在是什么状态？");
   await until(
     () => completedReply(deletion.parent.id, "DELETED_QUERY"),
@@ -285,7 +328,13 @@ async function verifyContinuation({
     reuse: { sessionId: fixtures[0], parentId: reuse.parent.id },
     setups,
     setupCancelled: true,
-    team: { id: team.id, sessionId: team.sessionId, planRejectedWithoutStart: true },
+    team: {
+      id: team.id,
+      sessionId: team.sessionId,
+      followupId: nextTeam.id,
+      planRejectedWithoutStart: true,
+      priorHandoffScopeVerified: true,
+    },
     deletion: {
       id: original.id,
       sessionId: original.sessionId,

@@ -11,8 +11,8 @@ import { chromium } from "playwright";
 import { createApp } from "../apps/server/src/app.ts";
 import { pairingLink } from "../packages/protocol/index.ts";
 
-const output = resolve("work/qa/task-center"),
-  temp = await mkdtemp(join(tmpdir(), "lumo-task-center-"));
+const output = resolve(process.env.LUMO_QA_OUTPUT || "work/qa/task-center"),
+  temp = await mkdtemp(join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo-task-center-"));
 await mkdir(output, { recursive: true });
 await mkdir(join(temp, "project"));
 const project = await realpath(join(temp, "project"));
@@ -131,11 +131,26 @@ if(!prior?.agents?.some(a=>a.name==='隔离验收执行器')){await call('save_s
 await useHub.getState().init();useHub.getState().update({detections:[{id:'codex',installed:true}],page:'inbox'});await initTaskInbox();await mobileRemote.initRemote();await mobileRemote.remoteStart(pairing);
 const send=useHub.getState().send;useHub.setState({send:async(...args)=>{if(args[0]==='TASK_MOBILE_QUEUED')await wait(1500);return send(...args);}});
 createRoot(document.getElementById('root')).render(<div style={{height:'100vh',display:'flex'}}><TaskInboxPage/></div>);setInterval(()=>void runDueSchedules(),1000);
-let polling=false;setInterval(async()=>{if(polling)return;polling=true;try{const jobs=await(await fetch(${JSON.stringify(endpoint + "/poll")})).json();for(const job of jobs){let result;try{if(job.kind==='call')result=await call(job.args.command,job.args.args);else if(job.kind==='call_many')result=await Promise.all(job.args.map(job=>call(job.command,job.args)));else if(job.kind==='remote')result=await manageTaskCenter(job.args.method,job.args.args||{});else if(job.kind==='state')result={sessions:useHub.getState().sessions,schedules:useHub.getState().schedules};else if(job.kind==='desktop-ui'){
+let polling=false;setInterval(async()=>{if(polling)return;polling=true;try{const jobs=await(await fetch(${JSON.stringify(endpoint + "/poll")})).json();for(const job of jobs){let result;try{if(job.kind==='call')result=await call(job.args.command,job.args.args);else if(job.kind==='call_many'){
+ const calls=job.args.map(({command,args})=>call(command,args));
+ result=(await Promise.allSettled(calls)).map(outcome=>
+   outcome.status==='fulfilled' ? {value:outcome.value} : {error:String(outcome.reason)});
+}else if(job.kind==='remote')result=await manageTaskCenter(job.args.method,job.args.args||{});else if(job.kind==='state')result={sessions:useHub.getState().sessions,schedules:useHub.getState().schedules};else if(job.kind==='desktop-ui'){
  const until=async f=>{for(let i=0;i<200;i++){const v=f();if(v)return v;await wait(30);}throw Error('桌面 UI timeout');};
  const click=async label=>{const b=await until(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label&&!b.disabled));b.focus();b.click();await wait(60);};
  const fill=async(label,text)=>{const el=await until(()=>document.querySelector('[aria-label="'+label+'"]'));Object.getOwnPropertyDescriptor(el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(el,text);el.dispatchEvent(new Event('input',{bubbles:true}));await wait(30);};
  await click('新建任务');await fill('任务名称','桌面创建与清理验收');await fill('任务说明','TASK_DESKTOP');await click('创建任务');const created=(await taskInbox.listAll()).items.find(item=>item.title==='桌面创建与清理验收');if(!created||created.state!=='pending'||created.sessionId)throw Error('桌面创建必须仅保存待执行任务');result={passed:true};
+}else if(job.kind==='run-scheduled-proposal'){
+ void manageTaskCenter('schedule_action',job.args).catch(error=>post('/error',String(error)));
+ result=true;
+}else if(job.kind==='approve-scheduled-proposal'){
+ const hub=useHub.getState();
+ const session=hub.sessions.find(session=>session.scheduleId===job.args.scheduleId);
+ const message=session?.messages.find(message=>message.status==='approval'
+   && message.approval?.input?.tool==='task_inbox_propose'
+   && message.approval.input.arguments?.requestId==='scheduled-finding');
+ if(message) await hub.approve(message,true);
+ result=Boolean(message);
 }else throw Error('Unknown QA command');await post('/reply/'+job.id,{result});}catch(e){await post('/reply/'+job.id,{error:String(e)});}}}finally{polling=false;}},70);
 await post('/ready',{ready:true});}catch(e){await post('/error',String(e));}})();`;
 const mime = {
@@ -303,10 +318,15 @@ try {
       },
     },
   });
-  await rpc("remote", {
-    method: "schedule_action",
-    args: { id: inspectPlan.id, revision: inspectPlan.revision, action: "run" },
+  await rpc("run-scheduled-proposal", {
+    id: inspectPlan.id,
+    revision: inspectPlan.revision,
+    action: "run",
   });
+  await until(
+    () => rpc("approve-scheduled-proposal", { scheduleId: inspectPlan.id }),
+    "scheduled proposal approval",
+  );
   await until(async () => {
     const list = await rpc("call", { command: "task_inbox_list", args: { state: "pending" } });
     return list.items.some(
@@ -361,10 +381,12 @@ try {
   const desktopRow = page
     .getByRole("button", { name: "查看任务：桌面创建与清理验收", exact: true })
     .locator("..");
-  await desktopRow.getByRole("button", { name: "清理", exact: true }).click();
+  await desktopRow.getByRole("button", { name: "更多", exact: true }).click();
+  await page.getByRole("button", { name: "归档任务", exact: true }).click();
+  await page.getByRole("button", { name: "确认归档", exact: true }).click();
   await page.getByRole("button", { name: "撤销", exact: true }).click();
   await page.getByRole("button", { name: "查看任务：桌面创建与清理验收", exact: true }).waitFor();
-  checks.push("手机清理后首屏出现撤销，撤销后任务重新显示");
+  checks.push("手机确认归档后首屏出现撤销，撤销后任务重新显示");
   await page.getByRole("button", { name: "查看任务：手机补充与执行验收", exact: true }).click();
   await page.getByRole("button", { name: "执行项目 · 必选", exact: true }).click();
   await page.getByRole("radio", { name: "隔离验收项目" }).click();
@@ -439,13 +461,23 @@ try {
       );
       right = button.x + button.width;
     }
-    assert(input.width >= width - 90, "composer should use the row width after moving shortcuts");
+    const row = await composer.locator("..").boundingBox();
+    const voice = await page.getByRole("button", { name: "语音输入", exact: true }).boundingBox();
+    const sendButton = await page
+      .getByRole("button", { name: "发送消息", exact: true })
+      .boundingBox();
+    assert(
+      input.width >= row.width - voice.width - sendButton.width - 20 &&
+        input.x + input.width <= voice.x + 1 &&
+        voice.x + voice.width <= sendButton.x + 1,
+      "composer should fill the space beside voice and send",
+    );
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await page.screenshot({ path: join(output, `mobile-composer-${width}.png`) });
   }
   await page.setViewportSize({ width: 390, height: 844 });
   checks.push(
-    "手机附件、引用和命令按钮跟随模式选择器横排，320px / 390px 输入框独占下一行且无横向溢出",
+    "手机附件、引用和命令按钮跟随模式选择器横排，320px / 390px 输入框占满语音与发送按钮以外的空间且无横向溢出",
   );
   await composer.fill("@mobile-qa");
   await page.getByRole("button", { name: "选择引用：mobile-qa", exact: true }).click();
@@ -663,10 +695,16 @@ try {
       "parameters",
     ].map((k) => [k, stale[k]]),
   );
-  await rpc("call_many", [
+  const starts = await rpc("call_many", [
     { command: "task_inbox_start", args: { id: stale.id, revision: stale.revision, draft: clean } },
     { command: "task_inbox_start", args: { id: stale.id, revision: stale.revision, draft: clean } },
   ]);
+  const accepted = starts.flatMap((start) => (start.value ? [start.value] : []));
+  assert(accepted.length > 0, "至少有一次启动请求被接受");
+  assert(accepted.every((item) => item.runId && item.runId === accepted[0].runId));
+  for (const start of starts) {
+    if (start.error) assert.match(start.error, /任务已更新或归档/);
+  }
   await until(
     async () =>
       (await rpc("call", { command: "task_inbox_get", args: { id: stale.id } })).executionStatus ===

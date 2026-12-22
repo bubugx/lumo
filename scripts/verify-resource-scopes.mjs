@@ -184,7 +184,19 @@ try {
     await selected("项目" + label);
     assert.equal(await rows.count(), 1);
     assert((await rows.textContent()).includes("项目资源"));
-    assert((await main.locator(".rule-project-scope").textContent()).includes("/projects/Lumo"));
+    assert(!(await main.locator(".rule-project-scope").textContent()).includes("/projects/Lumo"));
+    const scopeSelect = main.locator(
+      ".resource-scope-panel.project .rule-project-scope .select-trigger",
+    );
+    const scopeSearch = main.locator(
+      ".resource-scope-panel.project > .management-toolbar .management-search",
+    );
+    if (await scopeSearch.count()) {
+      const selectBounds = await scopeSelect.boundingBox();
+      const searchBounds = await scopeSearch.boundingBox();
+      assert(selectBounds && searchBounds);
+      assert(Math.abs(selectBounds.y - searchBounds.y) < 4);
+    }
     assert.equal(await page.evaluate(() => window.__qa.hub.getState().activeWorkspace), "a");
     await pick("/projects/Lumo-mobile");
     assert.equal(await rows.count(), 1);

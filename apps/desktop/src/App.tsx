@@ -618,7 +618,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       <div className="app-primary">
         <header className="desktop-titlebar" data-tauri-drag-region>
           <div
-            className="titlebar-navigation"
+            className={`titlebar-navigation${chatPage ? "" : " page-navigation"}`}
             style={{
               width: sidebarVisible ? (s.sidebarWidth || 260) + 52 : nativeMac ? 218 : 104,
             }}
@@ -715,7 +715,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 <Search size={17} />
               </UiButton>
             )}
-            <UsageViewer showCurrentAgent={chatPage} remoteTarget={remoteTarget} />
+            <UsageViewer showCurrentAgent remoteTarget={remoteTarget} />
             {chatPage && (
               <UiButton
                 className={`icon-button ${floatVisible ? "selected" : ""}`}

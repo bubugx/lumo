@@ -1,5 +1,5 @@
 import { Button } from "@lumo/ui";
-import { FileText, Quote, X } from "lucide-react";
+import { FileText, MessageSquare, Quote, X } from "lucide-react";
 import type { TextReference } from "../lib/text-references";
 import { Popover } from "./Popover";
 
@@ -14,11 +14,13 @@ export function TextReferences({
   return (
     <div className="text-references" role="group" aria-label="引用">
       {references.map((reference) => {
-        const Icon =
-          reference.pluginReference || (reference.file && !reference.file.excerpt)
+        const Icon = reference.conversation
+          ? MessageSquare
+          : reference.pluginReference || (reference.file && !reference.file.excerpt)
             ? FileText
             : Quote;
         const label =
+          reference.conversation?.title ||
           reference.pluginReference?.title ||
           (reference.file
             ? reference.file.name + (reference.file.excerpt ? " · 片段" : "")
@@ -27,7 +29,13 @@ export function TextReferences({
           <div className="text-reference-chip" key={reference.id}>
             <Popover
               label={
-                reference.pluginReference ? "插件引用" : reference.file ? "文件引用" : "文本引用"
+                reference.conversation
+                  ? "会话引用"
+                  : reference.pluginReference
+                    ? "插件引用"
+                    : reference.file
+                      ? "文件引用"
+                      : "文本引用"
               }
               className="text-reference-popover"
               trigger={

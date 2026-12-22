@@ -25,8 +25,28 @@ import { cachedModels, discoverModels, modelCacheKey, restoreModels } from "../l
 import { useHub } from "../lib/store";
 import { instanceAgent } from "../lib/provider-instances";
 import type { Agent, AgentModel, Session } from "../lib/types";
+
+export type ModelSelection = Partial<
+  Pick<Session, "profileId" | "nativeModel" | "reasoningEffort">
+>;
+
 export function ModelPicker(props: Parameters<typeof LocalModelPicker>[0]) {
   if (props.agent?.protocol === "a2a") {
+    if (props.variant === "form")
+      return (
+        <div className="model-picker model-picker--form">
+          <div className="model-control">
+            <span className="model-control-label">模型</span>
+            <Select
+              label="选择模型"
+              value="server"
+              options={[{ value: "server", label: "使用 A2A 服务端模型" }]}
+              disabled
+              onValueChange={() => {}}
+            />
+          </div>
+        </div>
+      );
     return <span className="form-hint">使用 A2A 服务端模型</span>;
   }
   return <LocalModelPicker {...props} />;
@@ -38,15 +58,15 @@ function LocalModelPicker({
   disabled,
   patch,
   variant = "compact",
+  inherited,
   catalog,
 }: {
   agent?: Agent;
-  session?: Partial<Pick<Session, "profileId" | "nativeModel" | "reasoningEffort">> & {
-    workspaceId?: string;
-  };
+  session?: ModelSelection & { workspaceId?: string };
   disabled: boolean;
   patch: (data: Partial<Session>) => void;
   variant?: "compact" | "form";
+  inherited?: ModelSelection;
   catalog?: {
     models: AgentModel[];
     reasoningEfforts?: ReasoningEffort[];
@@ -156,11 +176,11 @@ function LocalModelPicker({
       ? `native:${session.nativeModel}`
       : "";
   const defaultModel = models.find((m) => m.isDefault);
-  const selectedModel = session?.profileId
+  const findModel = (id?: string) => (id ? models.find((model) => model.id === id) : defaultModel);
+  const modelSelection = value ? session : inherited;
+  const selectedModel = modelSelection?.profileId
     ? undefined
-    : session?.nativeModel
-      ? models.find((m) => m.id === session.nativeModel)
-      : defaultModel;
+    : findModel(modelSelection?.nativeModel);
   const remoteEfforts = catalog?.reasoningEfforts || [];
   const supportedEfforts = catalog
     ? remoteEfforts.length && selectedModel?.supportedReasoningEfforts?.length
@@ -182,7 +202,8 @@ function LocalModelPicker({
   // the original advertised identifiers back to the CLI.
   const effortLabel = (id: string) => effortLabels[id] || "自定义";
   const hasEffort = efforts.length > 0;
-  const compactEffort = variant === "compact" && hasEffort;
+  const form = variant === "form";
+  const compactEffort = hasEffort && !form;
   const currentEffort = session?.reasoningEffort || selectedModel?.defaultReasoningEffort;
   const hiddenMax = currentEffort === "max" && efforts.length < supportedEfforts.length;
   const effortIndex =
@@ -193,13 +214,28 @@ function LocalModelPicker({
     );
   const depthName = session?.reasoningEffort ? effortLabel(session.reasoningEffort) : "自动";
   const isUltra = efforts[effortIndex]?.reasoningEffort === "ultra" && currentEffort === "ultra";
-  const modelName = session?.profileId
-    ? profiles.find((p) => p.id === session.profileId)?.name || "自定义模型"
-    : selectedModel?.name || session?.nativeModel || "跟随 CLI 默认";
+  const profileName = (id: string) =>
+    profiles.find((profile) => profile.id === id)?.name || "自定义模型";
+  const modelName = modelSelection?.profileId
+    ? profileName(modelSelection.profileId)
+    : selectedModel?.name || modelSelection?.nativeModel || "跟随 CLI 默认";
+  const inheritedModelName = inherited?.profileId
+    ? profileName(inherited.profileId)
+    : inherited?.nativeModel && (findModel(inherited.nativeModel)?.name || inherited.nativeModel);
+  const inheritedModelLabel = inheritedModelName ? `跟随全局设置 · ${inheritedModelName}` : "";
+  const modelLabel = value ? modelName : inheritedModelLabel || `自动 · ${modelName}`;
+  const triggerIcon =
+    loading && !models.length && !modelSelection?.profileId ? (
+      <Loader2 size={13} className="spin" aria-label="正在读取模型" />
+    ) : (
+      <ChevronDown size={form ? 14 : 13} aria-hidden="true" />
+    );
   const options = [
     {
       value: "",
-      label: defaultModel ? `自动 · ${defaultModel.name}` : "自动（跟随 Agent 默认）",
+      label:
+        inheritedModelLabel ||
+        (defaultModel ? `自动 · ${defaultModel.name}` : "自动（跟随 Agent 默认）"),
       group: catalog?.agentName || agent?.name || "Agent 模型",
     },
     ...models.map((model) => ({
@@ -239,12 +275,13 @@ function LocalModelPicker({
   return (
     <div className={`model-picker model-picker--${variant}`} role="group" aria-label="模型配置">
       <div className="model-control">
-        {variant === "form" && <span className="model-control-label">模型</span>}
+        {form && <span className="model-control-label">模型</span>}
         <Popover
           label={compactEffort ? "思考深度与模型" : "选择模型"}
           className="model-settings-popover"
-          align={variant === "form" ? "start" : "end"}
-          side={variant === "form" ? "bottom" : "top"}
+          align={form ? "start" : "end"}
+          side={form ? "bottom" : "top"}
+          sideOffset={form ? 6 : undefined}
           open={open}
           onOpenChange={(next) => {
             setOpen(next);
@@ -258,10 +295,10 @@ function LocalModelPicker({
           trigger={
             <UiButton
               type="button"
-              className="model-settings-trigger"
+              className={form ? "lumo-select-trigger select-trigger" : "model-settings-trigger"}
               disabled={disabled}
               aria-label={compactEffort ? "选择思考深度" : "选择模型"}
-              title={session?.nativeModel || session?.profileId ? modelName : `自动 · ${modelName}`}
+              title={modelLabel}
             >
               <span>
                 {compactEffort ? (
@@ -273,17 +310,11 @@ function LocalModelPicker({
                       depthName
                     )}
                   </>
-                ) : session?.nativeModel || session?.profileId ? (
-                  modelName
                 ) : (
-                  `自动 · ${modelName}`
+                  modelLabel
                 )}
               </span>
-              {loading && !models.length && !session?.profileId ? (
-                <Loader2 size={13} className="spin" aria-label="正在读取模型" />
-              ) : (
-                <ChevronDown size={13} />
-              )}
+              {form ? <span className="lumo-select-icon">{triggerIcon}</span> : triggerIcon}
             </UiButton>
           }
         >
@@ -448,25 +479,23 @@ function LocalModelPicker({
           )}
         </Popover>
       </div>
-      {hasEffort && variant === "form" && (
+      {hasEffort && form && (
         <div className="model-control">
-          {variant === "form" && <span className="model-control-label">思考深度</span>}
+          <span className="model-control-label">思考深度</span>
           <Select
             label="选择思考深度"
             disabled={disabled}
             value={session?.reasoningEffort || ""}
-            className="model-settings-trigger model-effort-trigger"
             options={[
               {
                 value: "",
-                label: variant === "form" ? "自动（模型默认）" : "思考 · 自动",
+                label: inherited?.reasoningEffort
+                  ? `跟随全局设置 · ${effortLabel(inherited.reasoningEffort)}`
+                  : "自动（模型默认）",
               },
               ...efforts.map((e) => ({
                 value: e.reasoningEffort,
-                label:
-                  variant === "form"
-                    ? effortLabel(e.reasoningEffort)
-                    : `思考 · ${effortLabel(e.reasoningEffort)}`,
+                label: effortLabel(e.reasoningEffort),
               })),
               ...(session?.reasoningEffort &&
               !efforts.some((e) => e.reasoningEffort === session.reasoningEffort)

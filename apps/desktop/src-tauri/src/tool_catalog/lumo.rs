@@ -35,8 +35,42 @@ pub(super) fn module() -> Module {
     }
 }
 
+pub(crate) fn routes(question: &str) -> Vec<&'static str> {
+    let query = question.to_lowercase();
+    [
+        ("a2a", &["a2a","agent card","请求头"][..]),
+        ("knowledge", &["查知识","检索知识","搜索知识","查找知识","search knowledge"]),
+        ("resources", &["规则","skill 配置","mcp 配置","创建知识库","更新知识库","资源映射"]),
+        ("roles", &["编辑角色","修改角色","创建角色","新建角色","新增角色","归档角色","角色配置"]),
+        ("workflows", &["工作流","workflow"]),
+        ("schedules", &["巡检","定时","周期检查","周期执行","每周执行","每小时","计划任务"]),
+        ("plugins", &["启用需求","停用插件","安装插件","启用插件","更新插件","升级插件","插件商店"]),
+        ("plugin:lumo.requirements", &["创建需求","审核需求","需求文档","需求空间"]),
+        ("devices", &["电脑","跨设备","跨机器","跨端"]),
+        ("task_inbox", &["任务默认","默认任务","默认模型","任务总结","权限","任务草稿","任务收件箱"]),
+        ("projects", &["创建项目","新建项目","改名项目","修改项目","归档项目","删除项目","关联目录"]),
+        ("sessions", &["会话历史","历史正文","查会话","查找会话","搜索会话","归档会话","历史正文"]),
+        ("concierge", &["散落会话","整理会话","会话整理","归类会话","关联仓库","整理最近","续接团队"]),
+        ("notifications", &["发通知","发送通知","飞书","企业微信","钉钉","telegram","slack","通知渠道","webhook"]),
+        ("accounts", &["登录状态","可用模型","订阅额度","账号额度","使用额度"]),
+        ("activity", &["正在运行","等待原因","阻塞工具","活动记录"]),
+    ].into_iter().filter_map(|(module,words)|words.iter().any(|word|query.contains(word)).then_some(module)).collect()
+}
+
+pub(crate) fn routing_hint(question: &str) -> Option<String> {
+    let modules = routes(question);
+    (!modules.is_empty()).then(|| format!(
+        "本轮可先用 tools_search 核对相关模块 {}，再按需加载准确工具。结合当前用户意图决定查询、修改或派发。",
+        modules.join("、")
+    ))
+}
+
 pub(super) fn guide(modules: &[Module], question: &str) -> Value {
     let scenarios = json!([
+        {"name":"整理会话与项目","keywords":"projects sessions organize history 散落 会话 整理 关联 项目 正文 搜索","modules":["projects","sessions","concierge"],"steps":["通过 sessions 的 session_search 查找跨项目历史和来源消息。","用 lumo_organize_work 查看目录匹配和主题候选，再用 lumo_organize_apply 应用，主题关联在原会话确认。","项目可通过 projects 查询、创建、修改关联目录、归档或删除。"]},
+        {"name":"管理任务默认配置与草稿","keywords":"defaults summary task 默认 模型 权限 思考深度 草稿 总结","modules":["task_inbox"],"steps":["先读 task_inbox_defaults_get，再用对应 revision 保存默认配置。","task_inbox_summary 返回来源会话的任务草稿。审阅后再提交或执行。"]},
+        {"name":"配置通知与查看运行状况","keywords":"通知 渠道 发送 health quota activity 账号 额度 阻塞 等待 运行","modules":["notifications","accounts","activity"],"steps":["查询通知渠道并确认目标，使用 notification_channel_test 或 notification_send，核对每个渠道的真实状态。","使用 account_health 按实际账号查询登录、模型或额度。","使用 activity_list 查看正在运行的工作、等待原因和状态进度。"]},
+        {"name":"安装和管理插件","keywords":"plugin marketplace 插件 安装 更新 启用 停用 升级","modules":["plugins"],"steps":["plugin_list 核对已安装版本和启用状态，plugin_marketplace_list 查询商店版本及权限。","安装、升级和启用按实际清单确认。完成后用 plugin_list 和 tools_search 核对。"]},
         {"name":"设计界面与原型","keywords":"design 设计 界面 原型 画布 app ui","modules":["plugin:lumo.figma"],"steps":["在工具中启用 Design；已有设计从插件选取页面或节点并发送到当前会话。","Agent 搜索 design，加载 design_create 或 design_document；按引用和 revision 编辑真实节点。","调用 design_preview 检查实际渲染，修复溢出和遮挡后重新读取确认。"]},
         {"name":"开发网页并验收","keywords":"web website browser 网站 网页 前端 开发 测试 验收","modules":["terminal","browser"],"steps":["在项目中打开会话，明确页面、功能和验收条件。","Agent 用 terminal_start 启动持续开发服务，terminal_read 检查日志。","用 browser_open 在 Lumo 工具浏览器打开服务，结合 snapshot、交互操作和截图验收，不能只凭编译通过交付。"]},
         {"name":"需求到团队协作交付","keywords":"team requirement 项目 需求 团队 角色 协作 评审 分工","modules":["plugin:lumo.requirements","roles","devices"],"steps":["在需求空间整理目标和验收条件，选取需求文档加入会话；未启用该插件时可先在普通会话讨论。","通过 roles 按需查询、创建、编辑、归档或删除角色定义；用户通过 @team 或会话模式启用团队协作，创建角色不等于启动执行。","Agent 按需读取需求并分工；有独立跨电脑任务时先 device_list 核实可用电脑，再派发并等待结果。","由协调者检查实际产物和验收证据，在需求中记录进度与结论。"]},
@@ -98,6 +132,7 @@ pub(super) fn guide(modules: &[Module], question: &str) -> Value {
         "purpose":"结合用户目标选择 Lumo 内的能力与步骤，给出可实施的方案和验收方式。",
         "consultationOnly":true,
         "availabilityNote":"以下是当前工具连接可发现的模块。可发现不代表每项操作已获授权；实际调用仍校验会话、引用、平台和系统权限。未出现不代表客户端完全不支持，可能尚未安装、启用或关联资源。",
+        "suggestedModules": routes(question).into_iter().filter(|id|modules.iter().any(|module|module.id==*id)).collect::<Vec<_>>(),
         "availableModules": modules.iter().filter(|m|m.id!="lumo").map(|m|json!({
             "module":m.id,"name":m.label,"description":m.description,
             "availableTools":m.tools.iter().map(|t|t["name"].clone()).collect::<Vec<_>>(),

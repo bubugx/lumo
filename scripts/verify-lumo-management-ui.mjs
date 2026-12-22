@@ -35,6 +35,11 @@ try {
   await page.goto(process.env.LUMO_CONCIERGE_QA_URL || "http://127.0.0.1:1517");
   await page.getByRole("button", { name: "Lumo 统一管家", exact: true }).click();
   await page.getByRole("heading", { name: "交给 Lumo 来安排" }).waitFor();
+  const conversation = page.locator(".workbench > .conversation");
+  const activityTrigger = conversation.locator(".lumo-concierge-trigger");
+  assert.equal(await activityTrigger.count(), 0, "空会话应隐藏管家活动浮标");
+  await page.getByRole("button", { name: "和 Lumo 打个招呼", exact: true }).waitFor();
+  await capture("lumo-empty-conversation");
   await page.waitForFunction(async () => {
     const { useHub } = await import("/src/lib/store.ts");
     return useHub.getState().ready;
@@ -300,7 +305,19 @@ try {
   });
   assert.equal(sessionDropStyle.outline, "none");
   assert.equal(sessionDropStyle.overlayContent, '"松开即可引用该会话"');
-  const activityButton = page.getByRole("button", { name: "打开管家活动", exact: true });
+  const activityButton = conversation.getByRole("button", { name: "打开管家活动", exact: true });
+  await activityButton.waitFor();
+  const activityOffset = () =>
+    activityTrigger.evaluate((button) => {
+      const { left } = button.getBoundingClientRect();
+      const { left: conversationLeft } = button.closest(".conversation").getBoundingClientRect();
+      return { left: Math.round(left - conversationLeft), top: button.offsetTop };
+    });
+  assert.deepEqual(await activityOffset(), { left: 28, top: 34 }, "浮标默认位于会话区左上角");
+  await capture("lumo-activity-trigger");
+  await page.setViewportSize({ width: 680, height: 760 });
+  assert.deepEqual(await activityOffset(), { left: 28, top: 34 }, "窄窗口保持左上角位置");
+  await page.setViewportSize({ width: 1440, height: 940 });
   const activityButtonBox = await activityButton.boundingBox();
   await page.mouse.move(
     activityButtonBox.x + activityButtonBox.width / 2,
@@ -312,12 +329,18 @@ try {
     activityButtonBox.y + activityButtonBox.height / 2 + 40,
   );
   await page.mouse.up();
-  const conciergePosition = await page.evaluate(() =>
-    localStorage.getItem("lumo.concierge.position.v1"),
-  );
-  assert.ok(conciergePosition, "管家形象拖动后没有保存位置");
+  const activityDrawer = conversation.locator(".lumo-activity-drawer");
+  assert.equal(await activityDrawer.getAttribute("aria-hidden"), "true", "拖动不应打开活动抽屉");
+  await page.mouse.move(0, 0);
+  const draggedOffset = await activityOffset();
+  assert.ok(draggedOffset.left > 28 && draggedOffset.top > 34, "拖动应改变浮标位置");
+  await page.getByRole("button", { name: "新聊天", exact: true }).click();
+  await conversation.locator(".welcome").waitFor();
+  assert.equal(await activityTrigger.count(), 0);
+  await page.getByRole("button", { name: "Lumo 统一管家", exact: true }).click();
+  await activityButton.waitFor();
+  assert.deepEqual(await activityOffset(), draggedOffset, "重新进入会话应恢复拖动位置");
   await activityButton.click();
-  const activityDrawer = page.locator(".lumo-activity-drawer");
   await activityDrawer.getByRole("heading", { name: "活动", exact: true }).waitFor();
   assert.equal((await activityDrawer.locator(".lumo-activity-row").count()) > 0, true);
   await capture("lumo-activity-drawer");
@@ -330,6 +353,7 @@ try {
     .first()
     .click();
   checks.push(
+    "Concierge activity trigger is absent in empty conversations, starts at the upper left at desktop and narrow widths, and restores the dragged position when reopened",
     "Lumo activity drawer opens from the concierge mascot, groups current work by date, removes the composer task list, and places the reply action below the manager response",
   );
   const replyWork = page.getByRole("region", { name: "本轮派发", exact: true });

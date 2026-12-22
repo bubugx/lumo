@@ -130,11 +130,12 @@ function TaskCardContent({
           {queueName}
         </span>
       )}
-      {item.automation?.enabled && !item.management?.archivedAt && (
-        <span className="inbox-task-automation-label">
-          自动执行 · 第 {item.management?.attempt || 0} 轮
-        </span>
-      )}
+      {["ready", "running", "review"].includes(inboxStage(item)) &&
+        !item.management?.archivedAt && (
+          <span className="inbox-task-automation-label">
+            全局调度 · 第 {item.management?.attempt || 0} 轮
+          </span>
+        )}
     </>
   );
 }

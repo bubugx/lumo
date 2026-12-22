@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { RemoteAgentSelection, RemoteModelOptions } from "@lumo/protocol/remote-types";
 import { computerRequest, useComputerConnection } from "../lib/computer-workspace";
 import { errorText } from "../lib/bridge";
-import { ModelPicker } from "./ModelPicker";
+import { ModelPicker, type ModelSelection } from "./ModelPicker";
 
 export function ComputerModelPicker({
   deviceId,
@@ -13,6 +13,7 @@ export function ComputerModelPicker({
   nativeModel,
   profileId = "",
   reasoningEffort,
+  inherited,
   allowReasoning,
   disabled,
   onChange,
@@ -26,6 +27,7 @@ export function ComputerModelPicker({
   nativeModel?: string;
   profileId?: string;
   reasoningEffort?: string;
+  inherited?: ModelSelection;
   allowReasoning?: boolean;
   disabled?: boolean;
   onChange: (
@@ -76,6 +78,7 @@ export function ComputerModelPicker({
   return (
     <ModelPicker
       variant={variant}
+      inherited={inherited}
       disabled={!!disabled || !agentId || !online}
       session={{ nativeModel, profileId, reasoningEffort }}
       catalog={{

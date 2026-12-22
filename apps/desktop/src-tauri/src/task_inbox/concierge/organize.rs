@@ -16,7 +16,7 @@ fn text(message: &Value) -> String {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|block| block["type"] == "text")
+        .filter(|block| block["type"] == "text" && block["textReference"].is_null())
         .filter_map(|block| block["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n")
@@ -39,7 +39,7 @@ fn recent_text(session: &Value) -> String {
         .into_iter()
         .flatten()
         .rev()
-        .filter(|message| message["role"] == "user" || message["role"] == "assistant")
+        .filter(|message| crate::session_tools::search::public_message(message))
         .map(text)
         .find(|value| !value.trim().is_empty())
         .unwrap_or_default()
@@ -143,6 +143,28 @@ fn busy(db: &rusqlite::Connection, session_id: &str) -> Result<bool, String> {
     Ok(queued || running)
 }
 
+fn topic_candidates(snapshot: &Value, session: &Value) -> Vec<Value> {
+    let title = session["name"].as_str().unwrap_or("");
+    let latest = recent_text(session);
+    let body = format!("{title} {latest}").to_lowercase();
+    let terms = crate::knowledge::terms(title);
+    let mut matches = crate::personal_tools::entries(snapshot, "workspaces")
+        .filter(|project| project["hidden"] != true)
+        .filter_map(|project| {
+            let label = project["name"].as_str()?.trim();
+            if label.chars().count() < 2 { return None; }
+            let exact = body.contains(&label.to_lowercase());
+            let shared = crate::knowledge::terms(label).iter().filter(|term| terms.contains(term)).count();
+            if !exact && shared < 2 { return None; }
+            Some((exact, shared, json!({"workspaceId":project["id"],"name":label,
+                "reason":if exact {"会话标题或近期正文提到项目名称"}else{"会话与项目名称含有共同主题"},
+                "evidence":excerpt(if title.to_lowercase().contains(&label.to_lowercase()) || !exact {title} else {&latest},240),
+                "requiresConfirmation":true})))
+        }).collect::<Vec<_>>();
+    matches.sort_by(|a,b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    matches.into_iter().take(3).map(|(_,_,value)|value).collect()
+}
+
 fn candidate(snapshot: &Value, db: &rusqlite::Connection, session: &Value) -> Result<Value, String> {
     let id = session["id"].as_str().ok_or("会话标识缺失")?;
     let current_id = session["workspaceId"].as_str().filter(|id| !id.is_empty());
@@ -163,8 +185,9 @@ fn candidate(snapshot: &Value, db: &rusqlite::Connection, session: &Value) -> Re
     let is_busy = busy(db, id)?;
     let archived = session["archivedAt"].is_number();
     let scheduled = session["scheduleId"].is_string();
-    let ordinary = session["mode"] == "single"
-        && session["kind"] != "lumo"
+    let ordinary = super::followup::ordinary_session(session, "", false)
+        && crate::session_tools::search::local_session(session)
+        && session["lumoDelegation"].is_null()
         && !session["inboxId"].is_string()
         && !scheduled;
     let skip_reason = if archived {
@@ -183,6 +206,8 @@ fn candidate(snapshot: &Value, db: &rusqlite::Connection, session: &Value) -> Re
         None
     };
     let summary = excerpt(&recent_text(session), 700);
+    let can_confirm = ordinary && !archived && !is_busy && managed_task.is_none();
+    let topics = if can_confirm && suggested_id.is_none() { topic_candidates(snapshot,session) } else {vec![]};
     Ok(json!({
         "sessionId": id,
         "title": session["name"],
@@ -200,6 +225,8 @@ fn candidate(snapshot: &Value, db: &rusqlite::Connection, session: &Value) -> Re
         "scheduled": scheduled,
         "skipReason": skip_reason,
         "assignable": skip_reason.is_none(),
+        "canConfirmProject": can_confirm,
+        "topicCandidates": topics,
     }))
 }
 
@@ -216,19 +243,23 @@ pub(super) fn preview(
     parent: &str,
     args: &Value,
 ) -> Result<Value, String> {
+    preview_on(&store.connection()?,snapshot,parent,args)
+}
+
+fn preview_on(db: &rusqlite::Connection, snapshot: &Value, parent: &str, args: &Value) -> Result<Value,String> {
     let owner = super::owner(snapshot, parent)?;
-    let db = store.connection()?;
     let (days, limit, query) = options(args);
     let now = host_store::now();
     let cutoff = now.saturating_sub(days.saturating_mul(86_400_000));
-    let mut items = snapshot["sessions"]
+    let mut recent = snapshot["sessions"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|session| session["id"] != owner["id"])
         .filter(|session| session["kind"] != "lumo")
-        .filter(|session| last_activity(session) >= cutoff)
-        .filter(|session| {
+        .map(|session| (last_activity(session), session))
+        .filter(|(at, _)| *at >= cutoff)
+        .filter(|(_, session)| {
             query.is_empty()
                 || session["name"]
                     .as_str()
@@ -237,25 +268,26 @@ pub(super) fn preview(
                     .contains(&query)
                 || recent_text(session).to_lowercase().contains(&query)
         })
-        .map(|session| candidate(snapshot, &db, session))
+        .collect::<Vec<_>>();
+    recent.sort_by_key(|(at, session)| (std::cmp::Reverse(*at), session["id"].as_str()));
+    let items = recent.into_iter().take(limit)
+        .map(|(_, session)| candidate(snapshot, db, session))
         .collect::<Result<Vec<_>, _>>()?;
-    items.sort_by(|a, b| {
-        b["lastActivity"]
-            .as_u64()
-            .cmp(&a["lastActivity"].as_u64())
-            .then_with(|| a["sessionId"].as_str().cmp(&b["sessionId"].as_str()))
-    });
-    items.truncate(limit);
     let fingerprint = host_store::fingerprint(&json!({
         "revision": snapshot["hostSessionRevision"],
         "sinceDays": days,
         "limit": limit,
         "query": query,
+        "projects": crate::personal_tools::entries(snapshot,"workspaces").map(|p|
+            json!({"id":p["id"],"revision":p["revision"],"hidden":p["hidden"],"name":p["name"],"roots":crate::projects::roots(p)})
+        ).collect::<Vec<_>>(),
         "items": items.iter().map(|item| json!({
             "sessionId": item["sessionId"],
             "suggestedWorkspaceId": item["suggestedWorkspaceId"],
             "title": item["title"],
             "lastActivity": item["lastActivity"],
+            "topicCandidates": item["topicCandidates"],
+            "canConfirmProject": item["canConfirmProject"],
         })).collect::<Vec<_>>(),
     }));
     let mut groups = serde_json::Map::new();
@@ -299,8 +331,9 @@ fn location_for(
         .as_str()
         .filter(|path| Path::new(path).is_dir())
         .map(str::to_owned)
-        .or_else(|| directories.first().and_then(|root| root["path"].as_str().map(str::to_owned)))
-        .ok_or("目标项目没有可用工作目录")?;
+        .or_else(|| directories.iter().find_map(|root|root["path"].as_str().filter(|p|Path::new(p).is_dir()).map(str::to_owned)))
+        .or_else(|| project["homePath"].as_str().filter(|p|Path::new(p).is_dir()).map(str::to_owned))
+        .ok_or("目标项目没有可用工作目录，请先编辑项目")?;
     Ok(host_sessions::Location {
         directory,
         project_directories: directories,
@@ -310,10 +343,47 @@ fn location_for(
     })
 }
 
+fn selected_project<'a>(item: &'a Value, input: &'a Value) -> Result<(&'a str,bool),String> {
+    let suggested = item["suggestedWorkspaceId"].as_str();
+    let target = input["workspaceId"].as_str().or(suggested)
+        .ok_or("会话没有唯一目录匹配，请选择一个项目并确认")?;
+    let confirm = suggested != Some(target);
+    if (confirm && item["canConfirmProject"] != true) || (!confirm && item["assignable"] != true) {
+        return Err(item["skipReason"].as_str().unwrap_or("当前会话无法整理").into());
+    }
+    Ok((target,confirm))
+}
+
+pub(super) fn confirmation(
+    store: &HostStore, snapshot: &Value, parent: &str, args: &Value,
+) -> Result<Value,String> {
+    let input = args["items"].as_array().ok_or("缺少整理项目")?;
+    if input.iter().all(|item| item["workspaceId"].is_null()) {
+        return Ok(Value::Null);
+    }
+    let preview = preview(store,snapshot,parent,args)?;
+    if preview["fingerprint"] != args["fingerprint"] { return Err("整理预览已过期，请重新读取".into()); }
+    let mut choices = Vec::new();
+    for input in input {
+        let item = crate::personal_tools::entries(&preview,"items")
+            .find(|item| item["sessionId"] == input["sessionId"])
+            .ok_or("整理项目不在最近会话预览中")?;
+        let (target, confirm) = selected_project(item,input)?;
+        if confirm {
+            let project = project_work::project(snapshot,target)?;
+            choices.push(json!({"sessionId":item["sessionId"],"title":item["title"],
+                "workspaceId":target,"project":project["name"],"name":input["name"],
+                "evidence":item["topicCandidates"]}));
+        }
+    }
+    Ok(if choices.is_empty() { Value::Null } else { json!({"items":choices}) })
+}
+
 pub(super) async fn apply(
     app: &AppHandle,
     run: &crate::engine::Process,
     args: &Value,
+    confirmed: bool,
 ) -> Result<Value, String> {
     let hub = app.state::<crate::Hub>();
     let parent = run.request.session_id.clone();
@@ -369,8 +439,9 @@ pub(super) async fn apply(
             replay["replayed"] = json!(true);
             return Ok(replay);
         }
-        let preview = preview(
-            &store,
+        let tx = crate::task_inbox::write_transaction(&db)?;
+        let preview = preview_on(
+            &tx,
             &snapshot,
             &parent,
             &json!({
@@ -395,18 +466,9 @@ pub(super) async fn apply(
                 .iter()
                 .find(|candidate| candidate["sessionId"] == id)
                 .ok_or("整理项目不在最近会话预览中")?;
-            if item["assignable"] != true {
-                return Err(item["skipReason"]
-                    .as_str()
-                    .unwrap_or("当前会话不能自动整理")
-                    .to_owned());
-            }
-            let target = input["workspaceId"]
-                .as_str()
-                .or(item["suggestedWorkspaceId"].as_str())
-                .ok_or("会话没有唯一项目匹配，请先确认项目")?;
-            if item["suggestedWorkspaceId"].as_str() != Some(target) {
-                return Err("自动整理只能应用预览给出的唯一项目匹配".into());
+            let (target, needs_confirmation) = selected_project(item,input)?;
+            if needs_confirmation && !confirmed {
+                return Err("没有目录匹配的项目关联需要用户确认".into());
             }
             let session = sessions
                 .iter()
@@ -426,8 +488,7 @@ pub(super) async fn apply(
                 "title": item["title"]
             }));
         }
-        let tx = crate::task_inbox::write_transaction(&db)?;
-        let host_command = format!("lumo-organize-{command}");
+        let host_command = format!("lumo-organize-{}",host_store::fingerprint(&json!([parent,command])));
         let committed = host_sessions::commit_relocations(
             &tx,
             &host_command,
@@ -448,6 +509,9 @@ pub(super) async fn apply(
         )
         .map_err(error)?;
         tx.commit().map_err(error)?;
+        if let Err(error) = crate::host_snapshot::load_compact(&file,&store) {
+            eprintln!("会话整理已保存，更新投影失败：{error}");
+        }
         if let Some(event) = committed.event {
             crate::host_execution::publish(&app, vec![event]);
         }
@@ -461,6 +525,22 @@ pub(super) async fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thematic_match_requires_confirmation_and_keeps_directory_match_separate() {
+        let snapshot = json!({"workspaces":[
+            {"id":"checkout","name":"结算流程"},{"id":"b","name":"商品目录","hidden":true}
+        ]});
+        let session = json!({"name":"结算流程的回归","messages":[]});
+        let candidates = topic_candidates(&snapshot,&session);
+        assert_eq!(candidates.len(),1);
+        assert_eq!(candidates[0]["workspaceId"],"checkout");
+        assert_eq!(candidates[0]["requiresConfirmation"],true);
+        let item = json!({"canConfirmProject":true,"assignable":false,"topicCandidates":candidates});
+        assert!(selected_project(&item,&json!({})).is_err());
+        assert_eq!(selected_project(&item,&json!({"workspaceId":"checkout"})).unwrap(),("checkout",true));
+        assert!(selected_project(&json!({"archived":true}),&json!({"workspaceId":"checkout"})).is_err());
+    }
 
     #[test]
     fn preview_matches_recent_unassigned_session_to_a_unique_project() {

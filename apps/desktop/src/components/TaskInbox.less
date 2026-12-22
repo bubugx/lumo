@@ -340,10 +340,6 @@
     inset: 0 0 0 auto;
     width: 6px;
     margin: 0;
-    &:hover,
-    &:focus-visible {
-      background: var(--border);
-    }
   }
   .inbox-sidebar-title {
     display: flex;
@@ -541,14 +537,6 @@
     height: 28px;
     color: var(--muted);
   }
-  .inbox-workbench-header > .lumo-select-trigger {
-    --ui-field-background: transparent;
-    --ui-field-hover: var(--hover);
-    font-size: 13px;
-    width: auto;
-    min-width: 115px;
-    max-width: 160px;
-  }
   .inbox-header-scope {
     font-size: 11px;
     color: var(--muted);
@@ -600,6 +588,7 @@
     min-width: 0;
     min-height: 0;
     border: 1px solid var(--border);
+    border-top: 0;
     border-radius: 9px;
     overflow: hidden;
     &::before,
@@ -1360,11 +1349,6 @@
       padding-inline: 10px;
       gap: 4px;
     }
-    .inbox-workbench-header > .lumo-select-trigger {
-      min-width: 78px;
-      max-width: 90px;
-      font-size: 12px;
-    }
     .inbox-workbench-header > .refresh-button {
       display: none;
     }
@@ -1689,14 +1673,15 @@
     margin-top: 4px;
   }
 }
-:is(.task-board-page, .task-inbox-create-modal) {
+:is(.task-board-page, .task-inbox-create-modal, .task-automation-settings-modal) {
   .inbox-fields {
     display: flex;
     flex-direction: column;
     gap: 20px;
     min-width: 0;
   }
-  .inbox-field {
+  .inbox-field,
+  .inbox-agent-fields .model-control {
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -1704,10 +1689,12 @@
     margin: 0;
     font-size: 12px;
   }
-  .inbox-field > span {
+  .inbox-field > span,
+  .inbox-agent-fields .model-control-label {
     display: flex;
     align-items: baseline;
     gap: 6px;
+    color: var(--text);
     font-weight: 500;
     line-height: 20px;
   }
@@ -1732,23 +1719,31 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 16px;
   }
-  .inbox-field-grid.inbox-executor-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .inbox-agent-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: start;
-  }
-  .inbox-fields .model-picker--form {
-    margin: 0;
-    flex-direction: column;
-    min-width: 0;
-  }
-  .inbox-fields .model-control-label {
-    line-height: 20px;
-    font-weight: 500;
+    gap: 16px;
+
+    > .model-picker--form {
+      display: grid;
+      grid-column: 1 / -1;
+      grid-template-columns: inherit;
+      gap: inherit;
+      margin: 0;
+    }
   }
   .inbox-execution-settings {
     border-top: 1px solid var(--border);
     padding-top: 12px;
     font-size: 12px;
+  }
+  .inbox-execution-core-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-top: 12px;
+    align-items: start;
   }
   :is(.inbox-execution-settings, .inbox-automation-fields) summary {
     min-height: 28px;
@@ -1766,6 +1761,9 @@
   .inbox-execution-settings > details,
   .inbox-automation-fields > .inbox-field {
     margin-top: 12px;
+  }
+  .inbox-execution-core-grid > .inbox-field {
+    margin-top: 0;
   }
   .inbox-composer {
     border: 1px solid var(--ui-field-border);
@@ -1820,14 +1818,18 @@
   .modal.task-inbox-create-modal .inbox-field-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+  .modal.task-inbox-create-modal .inbox-execution-core-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 @media (max-width: 480px) {
-  .modal.task-inbox-create-modal .inbox-field-grid.inbox-executor-grid {
+  .modal:is(.task-inbox-create-modal, .task-automation-settings-modal) .inbox-agent-fields {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 @container (max-width: 440px) {
-  .task-inbox-panel .inbox-field-grid.inbox-executor-grid {
+  .task-inbox-panel .inbox-agent-fields,
+  .task-inbox-panel .inbox-execution-core-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -1877,15 +1879,11 @@
   }
 }
 
-.inbox-automation-form,
 .inbox-workspace-details,
 .inbox-batch-results {
   display: flex;
   flex-direction: column;
   gap: 14px;
-}
-.inbox-automation-form {
-  padding-top: 14px;
 }
 .inbox-automation-fields {
   font-size: 12px;
@@ -1902,23 +1900,8 @@
     flex-shrink: 0;
   }
 }
-.inbox-project-input {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  .select-trigger {
-    flex: 1;
-    min-width: 0;
-    justify-content: space-between;
-    > span {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-  }
-  .lumo-button {
-    flex-shrink: 0;
-  }
+.inbox-project-input > .lumo-select-trigger {
+  width: 100%;
 }
 .popover-content.inbox-project-picker {
   width: min(420px, calc(100vw - 40px));
@@ -2025,21 +2008,6 @@
   line-height: 1.7;
   color: var(--muted);
   overflow-wrap: anywhere;
-}
-.inbox-check-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  min-height: 28px;
-  span {
-    overflow-wrap: anywhere;
-  }
-}
-.inbox-dependency-list {
-  max-height: 180px;
-  overflow: auto;
-  margin-top: 8px;
 }
 .inbox-workspace-details {
   border-top: 1px solid var(--border);
@@ -2198,15 +2166,6 @@
     gap: 18px;
     min-width: 0;
   }
-  .inbox-field {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-    min-width: 0;
-    margin: 0;
-    font-size: 12px;
-  }
-  .inbox-field > span,
   .inbox-settings-section > legend {
     font-size: 12px;
     font-weight: 500;

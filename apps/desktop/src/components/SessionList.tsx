@@ -34,7 +34,7 @@ import { computerReference } from "../lib/computer-identity";
 import { manageComputerSession, newComputerSession } from "../lib/computer-workspace";
 import { ComputerSessionContext } from "./ComputerSessionContext";
 import { errorText } from "../lib/bridge";
-import { canMentionSession, SESSION_DROP_EVENT } from "../lib/session-mentions";
+import { canReferenceSession, SESSION_DROP_EVENT } from "../lib/session-mentions";
 import {
   manualOrder,
   orderProjectSessions,
@@ -436,7 +436,7 @@ export const SessionList = memo(function SessionList({
             y: event.clientY,
             offsetX: event.clientX - bounds.left,
             offsetY: event.clientY - bounds.top,
-            sessionId: session && canMentionSession(session) ? session.id : undefined,
+            sessionId: session && canReferenceSession(session) ? session.id : undefined,
             started: false,
           };
         }}

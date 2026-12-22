@@ -114,9 +114,16 @@ impl Notifications {
         self.configuration_changed.send_replace(());
         Ok(())
     }
-    async fn save(&self, mut channel: Channel) -> Result<Channel, String> {
+    async fn save(&self, channel: Channel) -> Result<Channel, String> {
+        self.save_channel(channel, false).await
+    }
+
+    async fn save_channel(&self, mut channel: Channel, outbound_only: bool) -> Result<Channel, String> {
         let _lock = self.configuration.lock().await;
         let mut channels = self.read()?;
+        if outbound_only && channels.iter().any(|old| old.id == channel.id && control::enabled(old)) {
+            return Err("此渠道已启用接收端控制，请在客户端的通知设置中编辑".into());
+        }
         if channel.id.is_empty()
             || channel.id == "system"
             || channel.id.len() > 128
@@ -219,6 +226,59 @@ impl Notifications {
         channels.push(channel.clone());
         self.write(&channels)?;
         Ok(channel.public())
+    }
+
+    pub(crate) async fn public_channels(&self) -> Result<Vec<Channel>, String> {
+        let _lock = self.configuration.lock().await;
+        Ok(self.read()?.iter().map(Channel::public).collect())
+    }
+
+    pub(crate) async fn save_outbound(&self, channel: Channel) -> Result<Channel, String> {
+        if channel.config.keys().any(|key| {
+            !SECRET_FIELDS.contains(&key.as_str()) && !matches!(key.as_str(),
+                "botId" | "appId" | "chatId" | "threadId" | "targetId" | "targetType" |
+                "endpoint" | "clearSecrets" | "baseUrl" | "userId" | "accountId" | "receiverId")
+        }) {
+            return Err("包含出站通知未支持的配置字段".into());
+        }
+        self.save_channel(channel, true).await
+    }
+
+    pub(crate) async fn public_delete(&self, id: &str) -> Result<(), String> {
+        let _lock = self.configuration.lock().await;
+        let mut channels = self.read()?;
+        channels.retain(|channel| channel.id != id);
+        self.write(&channels)
+    }
+
+    pub(crate) async fn public_test(&self, app: &AppHandle, channel_id: &str) -> Result<(), String> {
+        let notice = Notice {
+            title: "Lumo · 通知连接测试".into(),
+            text: "通知渠道已连接。定时任务绑定此渠道后，你将在这里收到任务结果。".into(),
+        };
+        if channel_id == "system" {
+            return system(app, &notice);
+        }
+        let channel = self
+            .read()?
+            .into_iter()
+            .find(|channel| channel.id == channel_id)
+            .ok_or("通知渠道不存在")?;
+        if !channel.enabled {
+            return Err("请先启用该渠道".into());
+        }
+        providers::send(&channel, &notice).await
+    }
+
+    pub(crate) async fn public_deliver(
+        &self,
+        app: &AppHandle,
+        delivery_id: String,
+        channel_ids: Vec<String>,
+        notice: Notice,
+    ) -> Result<Vec<Delivery>, String> {
+        self.deliver(delivery_id, channel_ids, notice, |notice| system(app, notice))
+            .await
     }
     fn receipt_path(&self, key: &str, channel_id: &str) -> PathBuf {
         let hash = Sha256::digest(format!("{}:{key}:{channel_id}", key.len()).as_bytes());
@@ -373,8 +433,7 @@ pub async fn plugin_notification_send(
 pub async fn notification_channels(
     state: State<'_, Notifications>,
 ) -> Result<Vec<Channel>, String> {
-    let _lock = state.configuration.lock().await;
-    Ok(state.read()?.iter().map(Channel::public).collect())
+    state.public_channels().await
 }
 #[tauri::command]
 pub async fn notification_channel_save(
@@ -388,10 +447,7 @@ pub async fn notification_channel_delete(
     state: State<'_, Notifications>,
     id: String,
 ) -> Result<(), String> {
-    let _lock = state.configuration.lock().await;
-    let mut channels = state.read()?;
-    channels.retain(|c| c.id != id);
-    state.write(&channels)
+    state.public_delete(&id).await
 }
 #[tauri::command]
 pub async fn notification_test(
@@ -399,22 +455,7 @@ pub async fn notification_test(
     state: State<'_, Notifications>,
     channel_id: String,
 ) -> Result<(), String> {
-    let notice = Notice {
-        title: "Lumo · 通知连接测试".into(),
-        text: "通知渠道已连接。定时任务绑定此渠道后，你将在这里收到任务结果。".into(),
-    };
-    if channel_id == "system" {
-        return system(&app, &notice);
-    }
-    let channel = state
-        .read()?
-        .into_iter()
-        .find(|c| c.id == channel_id)
-        .ok_or("通知渠道不存在")?;
-    if !channel.enabled {
-        return Err("请先启用该渠道".into());
-    }
-    providers::send(&channel, &notice).await
+    state.public_test(&app, &channel_id).await
 }
 #[tauri::command]
 pub async fn notification_deliver(
@@ -424,9 +465,7 @@ pub async fn notification_deliver(
     channel_ids: Vec<String>,
     notice: Notice,
 ) -> Result<Vec<Delivery>, String> {
-    state
-        .deliver(delivery_id, channel_ids, notice, |n| system(&app, n))
-        .await
+    state.public_deliver(&app, delivery_id, channel_ids, notice).await
 }
 impl Notifications {
     async fn deliver<F>(

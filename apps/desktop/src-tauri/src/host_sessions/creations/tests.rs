@@ -47,6 +47,7 @@ impl Drop for Sandbox {
 }
 fn mutation(id: &str) -> Mutation {
     Mutation {
+        changes: vec![],
         create: vec![json!({"id":id,"name":"新任务","messages":[]})],
         invalidate_native: vec![],
         archive: Default::default(),
@@ -196,6 +197,7 @@ fn checkpoint_publication_is_a_barrier_followed_by_replayable_creations() {
         "checkpoint.restore",
         &loaded,
         &Mutation {
+            changes: vec![],
             create: vec![json!({"id":"restored","messages":[]})],
             invalidate_native: vec!["original".into()],
             archive: Default::default(),
@@ -380,4 +382,30 @@ fn legacy_cursor_requires_native_migration_and_invalid_recovery_does_not_multipl
             .count(),
         0
     );
+}
+
+#[test]
+fn management_receipt_and_delta_survive_reopen_without_replaying_the_write() {
+    use crate::personal_tools::{edit_on, Edit};
+    let fixture = Sandbox::new();
+    let request = json!({"module":"projects","tool":"project_create","arguments":{"id":"p"}});
+    let hash = fingerprint(&request);
+    let value = json!({"id":"p","name":"验收","revision":1});
+    let (result, events) = edit_on(&fixture.store,&fixture.file,"original","command",&hash, |_, _| {
+        Ok((Edit::Change(Change { collection:Collection::Workspaces,id:"p".into(),value:value.clone() }),value.clone()))
+    }).unwrap();
+    assert_eq!(result, value);
+    assert_eq!(events.len(), 1);
+    let reopen = HostStore::open(&fixture.root.join("host")).unwrap();
+    let (previous,replayed) = edit_on(&reopen,&fixture.file,"original","command",&hash,|_,_|{
+        panic!("committed write must return its durable result")
+    }).unwrap();
+    assert_eq!(previous,value);
+    assert!(replayed.is_empty());
+    assert!(crate::personal_tools::receipt(&reopen,"command",&json!({"other":true})).is_err());
+    assert!(host_snapshot::save(&fixture.file,&reopen,&mut fixture.base.clone()).is_err());
+    let snapshot = host_snapshot::load_compact(&fixture.file,&reopen).unwrap();
+    assert_eq!(snapshot["workspaces"][0],value);
+    assert_eq!(snapshot["sessions"][0]["messages"],fixture.base["sessions"][0]["messages"]);
+    assert_eq!(snapshot["hostEventCursor"],0);
 }

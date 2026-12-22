@@ -2,7 +2,7 @@ use super::*;
 use crate::{host_sessions, host_team, host_team_runtime};
 
 pub(super) fn properties(id: &Value) -> Value {
-    json!({"requestId":id,"workspaceId":id,"coordinatorId":id,
+    json!({"requestId":id,"workspaceId":id,"coordinatorId":id,"priorTeamSessionId":id,
         "title":{"type":"string","minLength":1,"maxLength":160},
         "objective":{"type":"string","minLength":1,"maxLength":8000},
         "tasks":{"type":"array","minItems":2,"maxItems":20,"items":{
@@ -107,7 +107,27 @@ fn plan<'a>(snapshot: &'a Value, parent: &str, args: &Value) -> Result<Plan<'a>,
     })
 }
 
-pub(super) fn confirmation(snapshot: &Value, parent: &str, args: &Value) -> Result<Value, String> {
+fn previous_handoff(
+    db: &rusqlite::Connection, parent: &str, args: &Value,
+) -> Result<Option<Value>,String> {
+    let Some(id) = args["priorTeamSessionId"].as_str() else { return Ok(None); };
+    let raw: Option<(String,String)> = db.query_row(
+        "SELECT s.document,t.document FROM lumo_sessions s JOIN host_teams t ON t.id=s.run_id
+         WHERE s.id=?1 AND s.parent_id=?2 AND json_extract(s.document,'$.teamId')=t.id",
+        params![id,parent], |row| Ok((row.get(0)?,row.get(1)?)),
+    ).optional().map_err(error)?;
+    let (receipt, workflow) = raw.ok_or("此前团队不属于当前管家会话")?;
+    let receipt: Value = serde_json::from_str(&receipt).map_err(error)?;
+    if receipt["workspaceId"] != args["workspaceId"] {
+        return Err("此前团队与新方案的项目不一致".into());
+    }
+    let workflow: host_team::Workflow = serde_json::from_str(&workflow).map_err(error)?;
+    Ok(Some(host_team::context::handoff(&workflow)))
+}
+
+pub(super) fn confirmation(
+    db: &rusqlite::Connection, snapshot: &Value, parent: &str, args: &Value,
+) -> Result<Value, String> {
     let plan = plan(snapshot, parent, args)?;
     let roles = plan
         .roles
@@ -115,10 +135,13 @@ pub(super) fn confirmation(snapshot: &Value, parent: &str, args: &Value) -> Resu
         .map(|role| json!({"id":role["id"],"name":role["name"]}))
         .collect::<Vec<_>>();
     let directories = projects::resolve(snapshot, &plan.draft)?;
+    let prior = previous_handoff(db,parent,args)?;
     Ok(json!({
         "card":{"lumoAction":"teamPlan","title":plan.draft.title,"objective":plan.draft.instruction,
-            "projectName":plan.project["name"],"roles":roles,"coordinatorId":args["coordinatorId"],"tasks":args["tasks"]},
-        "scope":host_store::fingerprint(&json!([directories,plan.roles,plan.parent["permissionMode"]]))
+            "projectName":plan.project["name"],"roles":roles,"coordinatorId":args["coordinatorId"],"tasks":args["tasks"],
+            "priorTeamSessionId":args["priorTeamSessionId"]},
+        "scope":host_store::fingerprint(&json!([directories,plan.roles,plan.parent["permissionMode"],prior])),
+        "priorHandoff":prior
     }))
 }
 
@@ -162,7 +185,7 @@ pub(super) fn create(
         tx.commit().map_err(error)?;
         return Ok((sessions::result(store, parent, &id, true)?, vec![]));
     }
-    if confirmation(snapshot, parent, args)? != *approved {
+    if confirmation(&tx, snapshot, parent, args)? != *approved {
         return Err("项目目录、角色或管家权限已更新，请重新提交方案确认".into());
     }
     let plan = plan(snapshot, parent, args)?;
@@ -244,7 +267,10 @@ pub(super) fn create(
         scoped_role_ids: vec![],
         workcopy_policy: None,
         expected_base_commit: None,
-        shared_context: None,
+        shared_context: approved["priorHandoff"].is_object().then(||host_team::context::SharedContext {
+            objective: plan.draft.instruction.clone(), history:String::new(),
+            prior_handoff:Some(approved["priorHandoff"].clone()),
+        }),
         governance: None,
         legacy_team: None,
         initial_guidance: vec![message],
@@ -257,6 +283,7 @@ pub(super) fn create(
         "lumo.team.create",
         snapshot,
         &host_sessions::Mutation {
+            changes: vec![],
             create: vec![session],
             invalidate_native: vec![],
             archive: Default::default(),
@@ -304,6 +331,7 @@ pub(super) async fn dispatch(
     process
         .authorize_host_confirmation("确认团队执行方案", receipt)
         .await?;
+    if *process.done.borrow() || *process.cancel.borrow() {return Err("管家执行已结束".into());}
     let next = app.clone();
     let args = args.clone();
     let (result, events) = tauri::async_runtime::spawn_blocking(move || {
@@ -320,6 +348,34 @@ pub(super) async fn dispatch(
     }
     changed(app);
     Ok(result)
+}
+
+pub(super) async fn followup(
+    app: &AppHandle, run: &crate::engine::Process, args: &Value,
+) -> Result<Value,String> {
+    let parent = &run.request.session_id;
+    let id = args["id"].as_str().ok_or("缺少团队会话标识")?;
+    let store = &app.state::<crate::Hub>().host;
+    let current = sessions::result(store,parent,id,true)?;
+    let team = current["teamId"].as_str().ok_or("该工作不是团队会话")?;
+    if let Some(project) = args["workspaceId"].as_str() {
+        if !current["workspaceIds"].as_array().is_some_and(|ids|ids.iter().any(|id|id==project)) {
+            return Err("团队会话不属于指定项目".into());
+        }
+    }
+    if matches!(current["status"].as_str(),Some("succeeded")) {
+        return Err("团队已完成，可用 lumo_team_dispatch 的 priorTeamSessionId 带上本次交接安排后续工作".into());
+    }
+    run.authorize_host_operation("续接原团队工作",json!({
+        "id":id,"title":current["title"],"instruction":args["instruction"],"handoff":current["handoff"]
+    })).await?;
+    if *run.done.borrow() || *run.cancel.borrow() {return Err("管家执行已结束".into());}
+    let command = format!("lumo-team-guide-{}",host_store::fingerprint(&json!([parent,args["commandId"]])));
+    let user = json!({"id":command,"role":"user","name":"Lumo","lumoHandoff":true,
+        "blocks":[{"id":format!("{command}-text"),"type":"text","text":args["instruction"]}]});
+    host_team_runtime::host_team_control(app.clone(),app.state::<crate::Hub>(),
+        command,team.into(),id.into(),"guide".into(),Some(user)).await?;
+    Ok(json!({"work":sessions::result(store,parent,id,true)?}))
 }
 
 pub(super) fn result(
@@ -359,11 +415,12 @@ pub(super) fn result(
             )
             .map_err(error)?;
         let workflow: host_team::Workflow = serde_json::from_str(&raw).map_err(error)?;
+        receipt["handoff"] = host_team::context::handoff(&workflow);
         receipt["tasks"] = json!(workflow.spec.team.tasks.iter().map(|task| json!({
             "id":task.id,"title":task.title,"roleId":task.role_id,"status":task.status,"dependsOn":task.depends_on,
         })).collect::<Vec<_>>());
         receipt["result"] = json!(workflow.outcomes.iter().rev().take(20).map(|outcome| json!({
-            "taskId":outcome.task_id,"succeeded":outcome.succeeded,"text":outcome.text.chars().take(600).collect::<String>(),
+            "taskId":outcome.task_id,"succeeded":outcome.succeeded,"text":host_team::visible(&outcome.text).chars().take(600).collect::<String>(),
         })).collect::<Vec<_>>());
     }
     Ok(receipt)

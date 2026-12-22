@@ -516,6 +516,10 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
         prompt = user_text.clone();
     }
     if lumo {
+        if let Some(hint) = crate::tool_catalog::lumo::routing_hint(&user_text) {
+            prompt.push_str("\n\n");
+            prompt.push_str(&hint);
+        }
         prompt.push_str("\n\n");
         prompt.push_str(crate::task_inbox::concierge::ROUTING_REMINDER);
     }

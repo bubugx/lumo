@@ -1,12 +1,6 @@
 import { Button as UiButton } from "@lumo/ui";
 import { ChevronRight, Gauge, Info, X } from "lucide-react";
-import {
-  useEffect,
-  useState,
-  useSyncExternalStore,
-  type CSSProperties,
-  type ReactNode,
-} from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   refreshAccountQuota,
@@ -230,7 +224,7 @@ export function UsageViewer({
                     : ({ "--quota-percent": `${100 - used}%` } as CSSProperties)
                 }
               >
-                <AgentMark agent={activeAgent} size={15} />
+                <AgentMark agent={activeAgent} size={13} />
               </span>
             ) : (
               <Gauge size={16} aria-hidden="true" />
@@ -249,7 +243,6 @@ export function UsageViewer({
               setOpen(false);
               setManagedAccount({ agent, instanceId });
             }}
-            onClose={() => setOpen(false)}
             refreshAccounts={refreshAccounts}
           />
         )}
@@ -273,7 +266,6 @@ function UsageOverview({
   now,
   switchableSessionId,
   onManage,
-  onClose,
   refreshAccounts,
 }: {
   activeAccount?: QuotaAccount;
@@ -282,7 +274,6 @@ function UsageOverview({
   now: number;
   switchableSessionId?: string;
   onManage: (agent: Agent, instanceId?: string) => void;
-  onClose: () => void;
   refreshAccounts: () => Promise<void>;
 }) {
   const state = useHub(
@@ -374,14 +365,6 @@ function UsageOverview({
               刷新全部
             </RefreshButton>
           )}
-          <UiButton
-            type="button"
-            className="icon-button"
-            aria-label="关闭用量统计"
-            onClick={onClose}
-          >
-            <X size={16} />
-          </UiButton>
         </div>
       </header>
       <div
@@ -398,44 +381,60 @@ function UsageOverview({
             supportsInstances(agent) &&
             state.providerInstances?.some((item) => item.agentId === agentId);
           const sessionId = activeAccount?.agentId === agentId ? switchableSessionId : undefined;
+          const groupRecords = group.flatMap((account) => account.records);
+          const queryableAccounts = group.filter((account) => account.canQuery);
           return (
             <section key={agentId} className="usage-agent-group" aria-label={agentName}>
               <header className="usage-agent-heading">
                 <AgentMark agent={agent || { id: agentId, name: agentName }} size={22} />
                 <h3>{agentName}</h3>
-                {canSwitch && (
-                  <UsageAccountPicker
-                    agent={agent}
-                    sessionId={sessionId}
-                    sessionInstanceId={activeAccount?.instanceId}
-                    onManage={onManage}
-                  />
-                )}
+                <div className="usage-agent-actions">
+                  {canSwitch && (
+                    <UsageAccountPicker
+                      agent={agent}
+                      sessionId={sessionId}
+                      sessionInstanceId={activeAccount?.instanceId}
+                      onManage={onManage}
+                    />
+                  )}
+                  {groupRecords.length > 0 && (
+                    <UsageDetails name={agentName} records={groupRecords} />
+                  )}
+                  {queryableAccounts.length > 0 && (
+                    <RefreshButton
+                      title={`刷新 ${agentName} 额度`}
+                      loading={queryableAccounts.some((account) => reads[account.key]?.reading)}
+                      onRefresh={() =>
+                        refreshAccountQuotas(
+                          queryableAccounts.map(({ agentId, instanceId }) => ({
+                            agentId,
+                            instanceId,
+                          })),
+                          refreshAccountQuota,
+                        )
+                      }
+                    />
+                  )}
+                </div>
               </header>
-              {group.map(({ key, accountName, canQuery, unavailable, records, instanceId }) => {
-                const read = reads[key];
-                const name = `${agentName} · ${accountName}`;
+              {group.map(({ key, accountName, canQuery, unavailable }) => {
                 return (
-                  <article key={key} className="usage-overview-row" aria-label={name}>
+                  <article
+                    key={key}
+                    className="usage-overview-row"
+                    aria-label={`${agentName} · ${accountName}`}
+                  >
                     <div className="usage-overview-row-heading">
                       <span title={accountName}>{accountName}</span>
                       {key === activeKey && !usingProfile && (
                         <b className="usage-current-account">当前</b>
                       )}
-                      {canQuery && (
-                        <RefreshButton
-                          title={`刷新 ${name} 额度`}
-                          loading={read?.reading}
-                          onRefresh={() => refreshAccountQuota({ agentId, instanceId })}
-                        />
-                      )}
                     </div>
                     {canQuery ? (
-                      <QuotaReadings quota={quotas?.[key]} read={read} now={now} />
+                      <QuotaReadings quota={quotas?.[key]} read={reads[key]} now={now} />
                     ) : (
                       <p>{unavailable}</p>
                     )}
-                    {records.length > 0 && <UsageDetails name={name} records={records} />}
                   </article>
                 );
               })}
@@ -493,24 +492,16 @@ function UsageAccountPicker({
   );
 }
 
-const wideUsageViewport = "(min-width: 820px)";
-const usageDetailsOnSide = () => window.matchMedia(wideUsageViewport).matches;
-function subscribeToUsageViewport(update: () => void) {
-  const viewport = window.matchMedia(wideUsageViewport);
-  viewport.addEventListener("change", update);
-  return () => viewport.removeEventListener("change", update);
-}
-
 function UsageDetails({ name, records }: { name: string; records: UsageRecord[] }) {
   const [open, setOpen] = useState(false);
-  const beside = useSyncExternalStore(subscribeToUsageViewport, usageDetailsOnSide, () => false);
   return (
     <Popover
       label={`${name} 用量明细`}
       className="usage-metrics-popover"
-      side={beside ? "left" : "bottom"}
-      sideOffset={beside ? 26 : 9}
-      align="center"
+      side="bottom"
+      sideOffset={6}
+      align="end"
+      showArrow
       open={open}
       onOpenChange={setOpen}
       trigger={

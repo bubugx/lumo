@@ -110,6 +110,13 @@ fn migrate_kv(root:&Path,plugin:&str,db:&mut Connection)->Result<(),String>{
 }
 /// Generic capability: bounded JSON records, scoped by host-authenticated plugin ID.
 pub fn records(root:&Path,plugin:&str,action:&str,args:&Value)->Result<Value,String>{
+    records_checked(root,plugin,action,args,|_| Ok(()))
+}
+
+pub(crate) fn records_checked(
+    root: &Path, plugin: &str, action: &str, args: &Value,
+    before_commit: impl FnOnce(&Connection) -> Result<(),String>,
+) -> Result<Value,String> {
     valid_plugin(plugin)?;let mut db=open(root)?;migrate_kv(root,plugin,&mut db)?;
     let c=collection(args)?;
     if action=="get"{let raw:Option<String>=db.query_row("SELECT value FROM plugin_records WHERE plugin=?1 AND collection=?2 AND key_hash=?3",params![plugin,c,keyhash(key(args)?)],|r|r.get(0)).optional().map_err(err)?;return raw.map(|s|serde_json::from_str(&s).map_err(err)).unwrap_or(Ok(Value::Null));}
@@ -152,6 +159,7 @@ pub fn records(root:&Path,plugin:&str,action:&str,args:&Value)->Result<Value,Str
     }
     let bytes:i64=tx.query_row("SELECT COALESCE(SUM(bytes),0) FROM plugin_records WHERE plugin=?1",[plugin],|r|r.get(0)).map_err(err)?;
     if bytes>8*1024*1024{return Err("插件存储总量不能超过 8 MB".into());}
+    before_commit(&tx)?;
     tx.commit().map_err(err)?;Ok(json!({"ok":true}))
 }
 pub fn project_grants(root:&Path,plugin:&str,value:Option<&Value>)->Result<Vec<String>,String>{

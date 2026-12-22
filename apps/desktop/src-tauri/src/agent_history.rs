@@ -388,6 +388,7 @@ fn publish(
         "history.import",
         &snapshot,
         &host_sessions::Mutation {
+            changes: vec![],
             create: vec![session],
             invalidate_native: vec![],
             archive: Default::default(),

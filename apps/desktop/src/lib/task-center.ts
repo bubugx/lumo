@@ -153,6 +153,8 @@ export async function manageTaskCenter(
 ): Promise<unknown> {
   if (method === "task_automation_settings") return call(method);
   if (method === "task_automation_save") return call(method, { settings: args.settings });
+  if (method === "task_defaults_settings") return call(method);
+  if (method === "task_defaults_save") return call(method, { settings: args.settings });
   if (method === "task_inbox_list")
     return call(method, { state: args.state, offset: args.offset, limit: 30 });
   if (method === "task_inbox_get") return taskInbox.get(String(args.id || ""));

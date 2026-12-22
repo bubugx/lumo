@@ -41,6 +41,11 @@ fn parse(text: &str) -> Result<Summary, String> {
     Ok(result)
 }
 
+fn public_message(message: &Value) -> bool {
+    matches!(message["role"].as_str(), Some("user" | "assistant"))
+        && message["lumoGoalId"].is_null()
+}
+
 fn source<'a>(
     snapshot: &'a Value,
     session_id: &str,
@@ -58,7 +63,7 @@ fn source<'a>(
         .map(|id| {
             messages
                 .iter()
-                .position(|m| m["id"] == id)
+                .position(|m| m["id"] == id && public_message(m))
                 .ok_or("来源消息已移除，请重新选择")
         })
         .transpose()?;
@@ -78,7 +83,7 @@ fn source<'a>(
         .iter()
         .take(selected.map_or(messages.len(), |i| i + 1))
         .rev()
-        .filter(|m| m["role"] == "user" || m["role"] == "assistant")
+        .filter(|m| public_message(m))
         .take(24)
     {
         let text: String = public(m).chars().take(remaining.min(6000)).collect();
@@ -128,7 +133,7 @@ fn expand_source(
         Some(id) => {
             messages
                 .iter()
-                .position(|message| message["id"] == id)
+                .position(|message| message["id"] == id && public_message(message))
                 .ok_or("来源消息已移除，请重新选择")?
                 + 1
         }
@@ -140,7 +145,7 @@ fn expand_source(
         .iter_mut()
         .take(end)
         .rev()
-        .filter(|message| message["role"] == "user" || message["role"] == "assistant")
+        .filter(|message| public_message(message))
         .take(24)
     {
         if let Some(blocks) = message["blocks"].as_array_mut() {
@@ -577,4 +582,39 @@ mod tests {
         assert!(!data.to_string().contains("LATER_TOPIC"));
         assert!(source(&snapshot, "source", Some("missing")).is_err());
     }
+}
+
+pub(crate) fn tools() -> Vec<Value> {
+    use crate::personal_tools::{id, spec};
+    vec![spec("task_inbox_summary", "按指定本机会话或消息生成可编辑任务名称和说明，只使用有界的公开对话正文。返回草稿供审阅。", json!({
+        "sessionId":id(),"messageId":id()
+    }), &["sessionId"], false)]
+}
+
+pub(crate) async fn dispatch(
+    context: &crate::tool_gateway::Context,
+    args: &Value,
+) -> Result<Value, String> {
+    let session_id = crate::personal_tools::required(args, "sessionId")?;
+    if !context.lineage.plugins.is_empty() && session_id != context.lineage.session_id {
+        return Err("插件可整理其已绑定会话的公开正文".into());
+    }
+    let message_id = args["messageId"].as_str();
+    let hub = context.app.state::<crate::Hub>();
+    let result = if context.lineage.run_id.is_some() {
+        let run = context.run().await?;
+        let mut cancel = run.cancel.subscribe();
+        let mut done = run.done.subscribe();
+        let _permit = tokio::select! {
+            permit = slots().acquire() => permit.map_err(error)?,
+            _ = cancel.wait_for(|value| *value) => return Err("已取消任务总结".into()),
+            _ = done.wait_for(|value| *value) => return Err("来源执行已结束".into()),
+        };
+        summarize(&hub, session_id, message_id, cancel, None).await?
+    } else {
+        let _permit = slots().acquire().await.map_err(error)?;
+        let (_stop, cancel) = watch::channel(false);
+        summarize(&hub,session_id,message_id,cancel,None).await?
+    };
+    Ok(json!({"status":"draft","draft":result,"sessionId":session_id,"messageId":message_id}))
 }

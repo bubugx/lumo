@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn dispatch_uses_the_defaults_from_role_selection() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    let mut proposal = ready_proposal("defaults-snapshot");
+    proposal.draft.permission_mode = "default".into();
+    let task = submit(&store, proposal, source()).unwrap();
+    let selected = defaults::Settings {
+        permission_mode: crate::types::PermissionMode::Auto,
+        ..Default::default()
+    };
+    // The user saves a new default after role selection has started.
+    assert_eq!(defaults::settings(&store).unwrap().permission_mode, crate::types::PermissionMode::Ask);
+    let (started, _) = dispatch::start_with_defaults(
+        &store,
+        &file,
+        &task.id,
+        task.revision,
+        task.draft.clone(),
+        &selected,
+        |id| {
+            let path = dir.path().join("chats").join(id);
+            std::fs::create_dir_all(&path).unwrap();
+            Ok(path.to_string_lossy().into())
+        },
+        false,
+    )
+    .unwrap();
+    let snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+    let session = snapshot["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["id"].as_str() == started.session_id.as_deref())
+        .unwrap();
+    assert_eq!(session["permissionMode"], "auto");
+    assert_eq!(started.draft.permission_mode, "default");
+}
+
+#[test]
 fn computer_rules_resolve_shared_references_in_actual_prepared_jobs() {
     let (dir, store) = store();
     let file = launch_fixture(&dir);
@@ -132,6 +171,49 @@ fn business_proposal(key: &str) -> Proposal {
         ..Default::default()
     });
     proposal
+}
+
+#[test]
+fn automatic_continuation_recovers_tasks_that_reached_a_legacy_round_limit() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    business_queue(&store, true);
+    let mut proposal = business_proposal("legacy-round-limit");
+    proposal
+        .draft
+        .automation
+        .as_mut()
+        .unwrap()
+        ._legacy_max_attempts = 20;
+    let ready = submit(&store, proposal, source()).unwrap();
+    let (started, _) = dispatch::start_with_mode(
+        &store,
+        &file,
+        &ready.id,
+        ready.revision,
+        ready.draft.clone(),
+        |_| unreachable!(),
+        true,
+    )
+    .unwrap();
+    complete_queue(&store, &started);
+    let db = store.connection().unwrap();
+    let mut review = get_on(&db, &started.id).unwrap();
+    review.management.attempt = 20;
+    review.management.error = Some("自动接续轮数已用完，请检查结果后手动继续".into());
+    write_on(&db, &review).unwrap();
+
+    schema(&store).unwrap();
+    schema(&store).unwrap();
+    let upgraded = get_on(&db, &started.id).unwrap();
+    assert!(upgraded.management.error.is_none());
+    assert_eq!(upgraded.revision, review.revision + 1);
+    let mut request = action(&upgraded, "task-continue-legacy-round-limit", "rework");
+    request.note = Some("继续完成未验收的工作".into());
+    let (continued, _) = dispatch::rework(&store, &file, &request).unwrap();
+    assert_ne!(continued.run_id, upgraded.run_id);
+    assert_eq!(continued.session_id, started.session_id);
+    assert_eq!(continued.management.attempt, 21);
 }
 
 #[test]

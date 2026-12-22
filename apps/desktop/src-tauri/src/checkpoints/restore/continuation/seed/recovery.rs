@@ -86,6 +86,7 @@ fn detach(
             "checkpoint.seed.detach",
             snapshot,
             &host_sessions::Mutation {
+                changes: vec![],
                 create: vec![],
                 invalidate_native: vec![session.into()],
             archive: Default::default(),

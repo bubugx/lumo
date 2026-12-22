@@ -6,6 +6,10 @@ struct SpeechTranscript {
     private var current = ""
     private var timedSpan: (start: Double, end: Double)?
     private var resumed = false
+    // Speech can replay the just-finished hypothesis when a new recognition
+    // task is created after an utterance boundary. Keep that first replay out
+    // of the committed transcript; later hypotheses still replace `current`.
+    private var justCommitted = false
     private(set) var utterance = ""
 
     var text: String { Self.joined(committed, Self.joined(prefix, current)) }
@@ -19,8 +23,30 @@ struct SpeechTranscript {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
 
-        let visible = Self.joined(prefix, current)
         let normalized = Self.words(text)
+        if justCommitted && !committed.isEmpty && normalized == Self.words(committed) {
+            self.utterance = utterance
+            timedSpan = span
+            justCommitted = false
+            return
+        }
+        if !committed.isEmpty && current.isEmpty && prefix.isEmpty,
+           text.hasPrefix(committed) {
+            let suffix = String(text.dropFirst(committed.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "，。！？、,.!?：:;；"))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !suffix.isEmpty {
+                current = suffix
+                self.utterance = utterance
+                timedSpan = span
+                justCommitted = false
+                return
+            }
+        }
+        justCommitted = false
+
+        let visible = Self.joined(prefix, current)
         let previous = Self.words(current)
         let follows: Bool
         if let next = span, let prior = timedSpan {
@@ -55,6 +81,7 @@ struct SpeechTranscript {
         current = ""
         timedSpan = nil
         resumed = false
+        justCommitted = true
     }
 
     private static func joined(_ left: String, _ right: String) -> String {

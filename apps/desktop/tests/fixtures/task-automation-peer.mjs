@@ -114,7 +114,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           ...prompt
             .replaceAll("\\_", "_")
             .matchAll(
-              /AUTOMATION_(APPROVAL|HOLD|CONTINUE|DEPARTING|SHOWCASE|BUDGET|BLOCKED|QUICK)/g,
+              /AUTOMATION_(APPROVAL|HOLD|CONTINUE|DEPARTING|SHOWCASE|MULTI_ROUND|BLOCKED|QUICK)/g,
             ),
         ].at(-1)?.[1] || "QUICK";
       log({ kind: "turn", turn: id, prompt, cwd, mode: active.mode, instructions, model });
@@ -125,12 +125,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       else if (active.mode === "BLOCKED") timer = setTimeout(() => finish("blocked"), 350);
       else if (active.mode === "DEPARTING") timer = setTimeout(() => finish("continue"), 4000);
       else if (active.mode === "SHOWCASE") timer = setTimeout(() => finish("review"), 6000);
-      else if (active.mode === "BUDGET") timer = setTimeout(() => finish("continue"), 350);
-      else if (active.mode === "CONTINUE") {
+      else if (active.mode === "CONTINUE" || active.mode === "MULTI_ROUND") {
         const mark = join(cwd, "continued.txt");
-        const was = existsSync(mark) && readFileSync(mark, "utf8") === "once";
-        writeFileSync(mark, "once");
-        timer = setTimeout(() => finish(was ? "review" : "continue"), 350);
+        const round = existsSync(mark) ? Number(readFileSync(mark, "utf8")) + 1 : 1;
+        const rounds = active.mode === "MULTI_ROUND" ? 5 : 2;
+        writeFileSync(mark, String(round));
+        timer = setTimeout(() => finish(round >= rounds ? "review" : "continue"), 350);
       } else timer = setTimeout(() => finish(), 400);
       break;
     }

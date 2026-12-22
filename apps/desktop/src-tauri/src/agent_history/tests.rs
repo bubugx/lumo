@@ -630,6 +630,7 @@ fn conversion_upgrade_keeps_the_old_copy_and_does_not_reuse_its_receipt() {
         "history.import",
         &snapshot,
         &host_sessions::Mutation {
+            changes: vec![],
             create: vec![old],
             invalidate_native: vec![],
             archive: Default::default(),

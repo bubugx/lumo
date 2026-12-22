@@ -12,16 +12,6 @@ pub(super) fn load_snapshot(file: &Path, store: &HostStore) -> Result<Value, Str
     Ok(snapshot)
 }
 
-fn execution_permission(store: &HostStore, draft: &Draft) -> Result<Value, String> {
-    if draft.permission_mode == "default" {
-        let mode = super::automation::settings(store)?
-            .default_permission_mode
-            .unwrap_or(crate::types::PermissionMode::Ask);
-        return Ok(json!(mode));
-    }
-    Ok(json!(draft.permission_mode))
-}
-
 fn validate_inputs(file: &Path, snapshot: &Value, draft: &Draft, resource_directories: Option<&Vec<Value>>) -> Result<(), String> {
     let project_ids = super::projects::ids(draft);
     let workspaces: Vec<_> = snapshot["workspaces"].as_array().into_iter().flatten().filter(|w| w["id"].as_str().is_some_and(|id| project_ids.contains(&id))).collect();
@@ -85,12 +75,27 @@ pub(super) fn start(
     start_with_mode(store, file, id, revision, draft, directory, false)
 }
 
+#[cfg(test)]
 pub(super) fn start_with_mode(
     store: &HostStore,
     file: &Path,
     id: &str,
     revision: u64,
+    draft: Draft,
+    directory: impl FnOnce(&str) -> Result<String, String>,
+    automatic: bool,
+) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
+    let defaults = super::defaults::settings(store)?;
+    start_with_defaults(store, file, id, revision, draft, &defaults, directory, automatic)
+}
+
+pub(super) fn start_with_defaults(
+    store: &HostStore,
+    file: &Path,
+    id: &str,
+    revision: u64,
     mut draft: Draft,
+    defaults: &super::defaults::Settings,
     directory: impl FnOnce(&str) -> Result<String, String>,
     automatic: bool,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
@@ -112,14 +117,15 @@ pub(super) fn start_with_mode(
             return Ok((item, vec![]));
         }
         drop(db);
-        return continue_turn(store, file, id, revision, draft, None, automatic);
+        return continue_turn(store, file, id, revision, draft, defaults, None, automatic);
     }
     if item.revision != revision || item.state != "pending" {
         return Err("任务已更新或清理，请重新打开后执行".into());
     }
-    super::automation::snapshot_rules(store, &mut item, &draft)?;
     let saved_draft = draft.clone();
-    let permission = execution_permission(store, &draft)?;
+    super::defaults::apply(defaults, &mut draft);
+    super::automation::snapshot_rules(store, &mut item, &draft)?;
+    let permission = json!(draft.permission_mode);
     for mention in super::automation::rule_mentions(store, &snapshot)? {
         if !draft.mention_ids.contains(&mention) { draft.mention_ids.push(mention); }
     }
@@ -236,6 +242,7 @@ pub(super) fn start_with_mode(
         "inbox.session.create",
         &snapshot,
         &host_sessions::Mutation {
+            changes: vec![],
             create: vec![session],
             invalidate_native: vec![],
             archive: Default::default(),
@@ -301,12 +308,14 @@ pub(super) fn rework(
     }
     let draft = item.draft.clone();
     drop(db);
+    let defaults = super::defaults::settings(store)?;
     continue_turn(
         store,
         file,
         &request.id,
         request.revision,
         draft,
+        &defaults,
         Some(request),
         request.command_id.starts_with("task-continue-"),
     )
@@ -318,10 +327,13 @@ fn continue_turn(
     id: &str,
     revision: u64,
     mut draft: Draft,
+    defaults: &super::defaults::Settings,
     review: Option<&super::board::Action>,
     automatic: bool,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     validate(&draft)?;
+    let mut saved_draft = draft.clone();
+    super::defaults::apply(defaults, &mut draft);
     let mut snapshot = load_snapshot(file, store)?;
     let db = store.connection()?;
     if let Some(request) = review {
@@ -357,8 +369,10 @@ fn continue_turn(
     let mut directory_events = super::relocation::reconcile(store, file, &session_id)?;
     if !directory_events.is_empty() {
         item = get_on(&db, id)?;
-        draft.workspace_path = item.draft.workspace_path.clone();
-        draft.workspace_mode = item.draft.workspace_mode.clone();
+        saved_draft.workspace_path = item.draft.workspace_path.clone();
+        saved_draft.workspace_mode = item.draft.workspace_mode.clone();
+        draft.workspace_path = saved_draft.workspace_path.clone();
+        draft.workspace_mode = saved_draft.workspace_mode.clone();
         snapshot = load_snapshot(file, store)?;
     }
     let revision = item.revision;
@@ -385,7 +399,6 @@ fn continue_turn(
         return Err("模型配置已移除".into());
     }
     super::automation::snapshot_rules(store, &mut item, &draft)?;
-    let saved_draft = draft.clone();
     for mention in super::automation::rule_mentions(store, &snapshot)? {
         if !draft.mention_ids.contains(&mention) { draft.mention_ids.push(mention); }
     }
@@ -451,7 +464,7 @@ fn continue_turn(
     logical["profileId"] = json!(draft.profile_id);
     logical["nativeModel"] = json!(draft.native_model);
     logical["reasoningEffort"] = json!(draft.reasoning_effort);
-    logical["permissionMode"] = execution_permission(store, &draft)?;
+    logical["permissionMode"] = json!(draft.permission_mode);
     logical["messages"]
         .as_array_mut()
         .ok_or("关联会话消息无效")?

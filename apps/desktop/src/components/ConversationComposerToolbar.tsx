@@ -130,13 +130,8 @@ export function ConversationComposerToolbar({
               label="选择 Agent"
               value={agent?.id || ""}
               disabled={disabled}
-              options={[
-                ...installed.map(({ id, name }) => ({ value: id, label: name })),
-                ...(agent && !installed.some((a) => a.id === agent.id)
-                  ? [{ value: agent.id, label: agent.name, disabled: true }]
-                  : []),
-              ]}
-              placeholder="无可用 Agent"
+              options={installed.map(({ id, name }) => ({ value: id, label: name }))}
+              placeholder={agent ? "当前 Agent 不可用" : "无可用 Agent"}
               onValueChange={(agentId) => {
                 onLeaveAgent?.();
                 patch({ agentId, ...agentSelection(agentId), nativeIds: {} });

@@ -8,13 +8,10 @@ import { restoreToolTab } from "./tool-resources";
 import { computerObjectId, computerReference } from "./computer-identity";
 
 import { lumoActivity as activity } from "@lumo/protocol/lumo";
-import {
-  lumoWorkNeedsAttention,
-  lumoWorkState,
-  type LumoWork,
-} from "@lumo/protocol/lumo";
+import { lumoWorkNeedsAttention, lumoWorkState, type LumoWork } from "@lumo/protocol/lumo";
 export type { LumoWork } from "@lumo/protocol/lumo";
 export { lumoWork } from "./lumo-work-host";
+export const deletedLumoTaskNotice = "任务已被手动永久删除，原任务入口已关闭。";
 
 const ongoingStates = new Set(["thinking", "running", "accepted", "queued", "pending", "stopping"]);
 const recentReplyLimit = 3;

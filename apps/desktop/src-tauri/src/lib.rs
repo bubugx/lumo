@@ -51,6 +51,7 @@ mod task_inbox;
 mod schedule_tools;
 mod management_tools;
 mod tool_gateway;
+mod personal_tools;
 mod session_tools;
 mod resource_tools;
 mod host_team;
@@ -2639,6 +2640,12 @@ pub fn run() {
         eprintln!("Lumo 已在运行，此实例未打开共享数据目录。");
         return;
     };
+    #[cfg(target_os = "macos")]
+    if context.config().identifier == "studio.lumo.desktop" {
+        if let Err(error) = cli::macos_command::register(&home) {
+            eprintln!("无法注册 Lumo 终端命令：{error}");
+        }
+    }
     let mut lease = Some(lease);
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
@@ -2947,7 +2954,6 @@ pub fn run() {
             mcp_inspect,
             mcp_authorization_status,
             session_directory,
-            session_tools::assignment::session_assignment_send,
             library_directory,
             preview_agent_import,
             import_agent_resources,
@@ -3024,6 +3030,8 @@ pub fn run() {
             task_inbox::concierge::lumo_work_list,
             task_inbox::automation::task_automation_settings,
             task_inbox::automation::task_automation_save,
+            task_inbox::defaults::task_defaults_settings,
+            task_inbox::defaults::task_defaults_save,
             task_inbox::task_inbox_get,
             task_inbox::task_inbox_submit,
             task_inbox::task_inbox_plugin_propose,

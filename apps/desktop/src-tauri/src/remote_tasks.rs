@@ -114,6 +114,7 @@ pub(crate) fn submit(
         "remote.session.create",
         &snapshot,
         &host_sessions::Mutation {
+            changes: vec![],
             create: vec![base],
             invalidate_native: vec![],
             archive: Default::default(),

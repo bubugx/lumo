@@ -18,22 +18,31 @@ const organizeAmbiguous = join(project, "ambiguous");
 await mkdir(organizeAmbiguous);
 const continuationOnly = process.argv.includes("--continuation-only");
 const organizeOnly = process.argv.includes("--organize-only");
+const personalOnly = process.argv.includes("--personal-only");
+const pluginDirs = ["1.0.0", "2.0.0"].map((version) => join(temp, "plugin-" + version));
+if (personalOnly) {
+  for (const [index, directory] of pluginDirs.entries()) {
+    await mkdir(directory);
+    await writeFile(join(directory, "index.js"), "console.log('qa fixture');");
+    await writeFile(
+      join(directory, "lumo.plugin.json"),
+      JSON.stringify({
+        id: "qa.personal",
+        apiVersion: 1,
+        name: "QA personal",
+        version: index === 0 ? "1.0.0" : "2.0.0",
+        entry: "index.js",
+        permissions: [],
+      }),
+    );
+  }
+}
 const continuationDirs = [join(temp, "created-project"), join(temp, "existing-project")];
+const taskBoardInput = resolve("scripts/fixtures/task-board-input.swift");
 const captures = [];
 const captureErrors = {};
 if (continuationOnly) {
   await Promise.all(continuationDirs.map((directory) => mkdir(directory)));
-  await writeFile(
-    join(temp, "window-id.swift"),
-    `import CoreGraphics
-import Foundation
-let pid = Int(CommandLine.arguments[1])!
-let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
-if let window = windows.first(where: { ($0[kCGWindowOwnerPID as String] as? Int) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }) {
-  print(window[kCGWindowNumber as String]!)
-}
-`,
-  );
 }
 const identifier = "studio.lumo.qa.concierge." + Date.now();
 const stateRoot = join(homedir(), ".lumo/instances", identifier);
@@ -41,6 +50,7 @@ let finish;
 const largeCatalog = process.env.LUMO_CONCIERGE_LARGE_CATALOG_QA === "1";
 const closureOnly = process.argv.includes("--closure-only");
 const a2aRequests = [];
+const personalNotices = [];
 const result = new Promise((done) => {
   finish = done;
 });
@@ -51,11 +61,26 @@ const server = createServer(async (req, res) => {
   if (req.url === "/result") {
     finish(JSON.parse(body));
     res.end("{}");
+  } else if (personalOnly && req.url === "/qa-webhook") {
+    personalNotices.push(JSON.parse(body));
+    res.end("{}");
+  } else if (continuationOnly && req.url === "/input") {
+    const { key } = JSON.parse(body);
+    if (!["activate", "key-enter"].includes(key) || !native?.pid) {
+      res.statusCode = 400;
+    } else {
+      try {
+        execFileSync("swift", [taskBoardInput, String(native.pid), `--${key}`], { timeout: 20000 });
+      } catch {
+        res.statusCode = 500;
+      }
+    }
+    res.end("{}");
   } else if (continuationOnly && req.url === "/capture") {
     const { name } = JSON.parse(body);
     assert(["project-setup", "team-plan", "deleted-task"].includes(name));
     try {
-      const id = execFileSync("swift", [join(temp, "window-id.swift"), String(native.pid)], {
+      const id = execFileSync("swift", [taskBoardInput, String(native.pid), "--window"], {
         encoding: "utf8",
         timeout: 20000,
       }).trim();
@@ -119,15 +144,97 @@ const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.st
  await listen('host-record', event => stream.receiveRecord(event.payload));
  const workspace={version:1,agents:[${JSON.stringify(agent)},${JSON.stringify({ ...agent, id: "qa-worker", name: "专职项目分析" })}],profiles:[],roles:[{id:'qa-reviewer',name:'项目评审',identity:'擅长一次性项目检查与解释',agentId:'qa-worker',profileId:'',color:'#587963'}],resources:[],plugins:[],workspaces:[{id:'qa-project',name:'验收项目',path:${JSON.stringify(project)}}],sessions:[],activeSession:'',activeWorkspace:'',defaultPermissionMode:'full',petEnabled:false,activityFloatEnabled:false,sidebarCollapsed:false,page:'workbench',tool:null,hostEventCursor:0,hostSessionRevision:0};
  if (${continuationOnly}) workspace.roles.push({id:'qa-implementer',name:'项目实施',identity:'实现代码与验证交付',agentId:'codex',profileId:'',color:'#5278a0'});
+ if (${personalOnly}) {
+   const history={id:'personal-history',name:'项目公开历史',agentId:'codex',profileId:'',permissionMode:'ask', workspaceId:'qa-project',mode:'single',status:'idle',nativeIds:{},roleIds:[],created:Date.now(),messages:[
+     {id:'personal-history-message',role:'user',name:'你',time:Date.now(),blocks:[{id:'history-body',type:'text',text:'验收来源正文，检查真实项目流水线。'},{id:'private-thought',type:'thought',text:'NEVER_RETURN_PRIVATE_BLOCK'}]}
+   ]};
+   workspace.sessions.push(history,{...history,id:'personal-topic',name:'验收项目的验收记录',workspaceId:'',messages:[]});
+   workspace.plugins.push(
+     {id:'lumo.workflow-studio',enabled:true,manifest:{id:'lumo.workflow-studio',apiVersion:1,version:'1.0.0',name:'工作流',permissions:['storage']}},
+     {id:'qa.gateway-reader',enabled:true,manifest:{id:'qa.gateway-reader',apiVersion:1,version:'1.0.0',name:'网关验收',permissions:['tools.read']}},
+     {id:'qa.session-reader',enabled:true,manifest:{id:'qa.session-reader',apiVersion:1,version:'1.0.0',name:'会话网关验收',permissions:['tools.read','session.read']}},
+   );
+ }
  await call('save_state',{snapshot:workspace});useHub.setState({...workspace,ready:true,init:async()=>{},detections:[{id:'codex',installed:true}]});
+ if (${personalOnly}) {
+   openLumo();
+   const id=state().activeSession;
+   await state().save();
+   const seen=new Set();
+   let approvals=0;
+   let approvalsWithoutCredential=true;
+   let pluginCommand=0;
+   const pluginGateway = (method,args,pluginId='qa.gateway-reader',sessionId=id) =>
+     call('plugin_tool_gateway',{pluginId,sessionId,method,args:{...args,commandId:'personal-plugin-probe-'+(++pluginCommand)}});
+   const checkPluginGateway = async (...request) => {
+     const result=await pluginGateway(...request);
+     check(result?.isError!==true,'插件网关错误 '+JSON.stringify(result));
+     return JSON.parse(result.content[0].text);
+   };
+   try {
+     await checkPluginGateway('tools_load',{module:'activity'});
+     const payload=await checkPluginGateway('tools_read',{module:'activity',tool:'activity_list',arguments:{}});
+     check(Array.isArray(payload.items),'插件无法读取主管活动');
+     const loadSearch={module:'sessions',tools:['session_search']};
+     const search=(sessionId)=>({module:'sessions',tool:'session_search',arguments:{query:'验收来源正文',sessionId}});
+     await checkPluginGateway('tools_load',loadSearch);
+     const denied=await pluginGateway('tools_read',search('personal-history'));
+     check(denied.isError===true && JSON.stringify(denied).includes('session.read'),'无会话权限的插件可以读取正文');
+     await checkPluginGateway('tools_load',loadSearch,'qa.session-reader',id);
+     check((await checkPluginGateway('tools_read',search('personal-history'),'qa.session-reader',id)).total===0,'插件可以搜索绑定会话之外的正文');
+     check((await checkPluginGateway('tools_read',search(undefined),'qa.session-reader',id)).total===0,'插件省略会话筛选后可以跨会话搜索');
+     await checkPluginGateway('tools_load',loadSearch,'qa.session-reader','personal-history');
+     const local=await checkPluginGateway('tools_read',search('current'),'qa.session-reader','personal-history');
+     check(local.total===1 && local.items[0].messageId==='personal-history-message','插件不能搜索绑定会话的公开正文');
+   } catch (e) {
+     console.error('插件网关回执',e);
+     throw e;
+   }
+   for (const mode of ['management','outbound']) {
+     const info={mode,root:${JSON.stringify(project)},pluginV1:${JSON.stringify(pluginDirs[0])},pluginV2:${JSON.stringify(pluginDirs[1])},webhook:${JSON.stringify(new URL("/qa-webhook", endpoint).href)}};
+     const sending=state().send('PERSONAL_TOOLS_QA '+JSON.stringify(info));
+     const marker=mode==='management'?'PERSONAL_MANAGEMENT_OK':'PERSONAL_OUTBOUND_OK';
+     await until(async()=>{
+       const chat=state().sessions.find(s=>s.id===id);
+       const approval=chat.messages.find(m=>m.status==='approval'&&m.approval&&!seen.has(m.approval.id));
+       if (approval) {
+         seen.add(approval.approval.id);
+         approvals++;
+         approvalsWithoutCredential&&=!JSON.stringify(approval.approval).includes(info.webhook);
+         await state().approve(approval,true);
+       }
+       return chat.messages.some(m=>m.role==='assistant'&&m.blocks.some(b=>b.text?.includes(marker)));
+     },marker);
+     await sending;
+   }
+   const fromDisk=await call('load_state');
+   check(fromDisk.sessions.find(s=>s.id==='personal-topic')?.workspaceId==='qa-project','主题关联没有持久化');
+   check(fromDisk.plugins.find(p=>p.id==='qa.personal')?.manifest.version==='2.0.0','插件版本没有持久化');
+   check(fromDisk.plugins.find(p=>p.id==='qa.personal')?.enabled===false,'插件停用没有持久化');
+   check(!fromDisk.workspaces.some(p=>p.id==='personal-project'),'项目删除没有持久化');
+   check(!fromDisk.sessions.some(s=>s.id==='personal-chat'),'会话删除没有持久化');
+   check(approvalsWithoutCredential,'确认消息回显了通知凭据');
+   await report({passed:true,personal:true,hasRendererBridge:false,pluginGatewayRead:true,pluginSearchScope:true,approvals,approvalsWithoutCredential});
+   return;
+ }
  createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
  await until(()=>document.querySelector('[aria-label="Lumo 统一管家"]'),'Lumo 入口');
  document.querySelector('[aria-label="Lumo 统一管家"]').click();await until(()=>state().sessions.some(s=>s.kind==='lumo'),'固定管家会话');
  const id=state().activeSession;openLumo();check(state().sessions.filter(s=>s.kind==='lumo').length===1,'入口重复创建会话');
  if (${organizeOnly}) {await report(await verifyOrganize({state,until,check,project:${JSON.stringify(project)},ambiguousDirectory:${JSON.stringify(organizeAmbiguous)},managerId:id}));return}
  if (${continuationOnly}) {
-   const capture=async(name)=>{await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));return fetch(${JSON.stringify(new URL("/capture", endpoint).href)},{method:'POST',body:JSON.stringify({name})})};
-   await report(await verifyContinuation({ state, until, check, capture, project:${JSON.stringify(project)}, newDirectory:${JSON.stringify(continuationDirs[0])}, editDirectory:${JSON.stringify(continuationDirs[1])} }));return
+   await until(()=>document.querySelector('.conversation[data-session-id="'+id+'"] .welcome-mascot [aria-label="和 Lumo 打个招呼"]')?.getClientRects().length,'管家空态显示 Lumo 形象');
+   const capture=async(name)=>{
+     // WKWebView can suspend animation frames when another app has focus.
+     await Promise.race([new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))),wait(350)]);
+     return fetch(${JSON.stringify(new URL("/capture", endpoint).href)},{method:'POST',body:JSON.stringify({name})});
+   };
+   const input=async(key)=>{
+     const result=await fetch(${JSON.stringify(new URL("/input", endpoint).href)},{method:'POST',body:JSON.stringify({key})});
+     check(result.ok,'隔离窗口输入失败 '+key);
+   };
+   const details=await verifyContinuation({ state, until, check, capture, input, project:${JSON.stringify(project)}, newDirectory:${JSON.stringify(continuationDirs[0])}, editDirectory:${JSON.stringify(continuationDirs[1])} });
+   await report({...details,emptyMascot:true});return
  }
  if (${closureOnly}) {await report({passed:true,closure:await verifyClosure({state,until,check})});return}
  await state().save();await state().send('DIRECT_LUMO_SETUP：直接创建一个日常助手角色，不创建任务或独立会话。');
@@ -143,7 +250,10 @@ const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.st
  await state().send('CURRENT_LUMO_LONG_PROBE：验证有限上下文、历史按需读取和已有任务恢复。');
  await until(()=>state().sessions.find(s=>s.id===id)?.messages.some(m=>m.blocks.some(b=>b.text?.includes('LUMO_LONG_OK'))),'长会话执行完成');
  manager=state().sessions.find(s=>s.id===id);check(manager.messages.some(m=>m.blocks.some(b=>b.text?.includes('LUMO_LONG_OK'))),'长会话验证未通过：'+JSON.stringify(manager.messages.at(-1)));
- await refreshTaskInbox();await until(()=>document.querySelector('.lumo-tasks'),'任务跟踪入口');
+ const taskCard=(sessionId,title)=>Array.from(document.querySelectorAll('.conversation[data-session-id="'+sessionId+'"] .lumo-message-work .lumo-work-row'))
+   .find(node=>node.querySelector('strong')?.textContent===title&&node.getClientRects().length);
+ await refreshTaskInbox();await until(()=>taskCard(id,'验证项目任务'),'管家回复中的任务跟踪入口');
+ check(!document.querySelector('.composer-wrap .lumo-tasks'),'输入框上方仍显示任务列表');
  openLumo();check(state().activeSession===id,'再次打开未回到原管家');
  for(const [prompt,marker] of [['ONEOFF_LUMO：由项目评审角色执行一次性项目检查。','ONEOFF_LUMO_OK'],['ONEOFF_LUMO_REPLAY：查询刚才项目检查的结果，复用原会话。','ONEOFF_REPLAY_OK']]) {
    await state().send(prompt);await until(()=>state().sessions.find(s=>s.id===id)?.messages.some(m=>m.blocks.some(b=>b.text?.includes(marker))),marker);
@@ -161,7 +271,10 @@ const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.st
  check(state().sessions.find(s=>s.id===projectSession.id).messages.some(m=>m.blocks.some(b=>b.text?.includes('PROJECT_LUMO_OK'))),'项目内管家链路未通过：'+JSON.stringify(state().sessions.find(s=>s.id===projectSession.id).messages.at(-1)));
  const projectTasks=await call('task_inbox_list',{offset:0,limit:20});check(projectTasks.total===4,'跨会话去重或项目内派发错误');
  check(projectTasks.items.filter(t=>t.source.id==='lumo:'+projectSession.id).length===2,'项目内任务归属错误');
- await refreshTaskInbox();await until(()=>document.querySelector('.lumo-tasks'),'项目内任务跟踪入口');
+ await refreshTaskInbox();
+ const projectTaskTitle=projectTasks.items.find(t=>t.source.id==='lumo:'+projectSession.id&&t.executionStatus==='completed')?.title;
+ check(projectTaskTitle,'项目内缺少已完成的任务');
+ await until(()=>taskCard(projectSession.id,projectTaskTitle),'项目会话回复中的任务跟踪入口');
  const stopSession=state().newSession('single','qa-project');await state().save();await state().send('STOP_LUMO_PARENT：验证手动停止。',[],{mentionIds:['lumo:guide']});
  await until(()=>state().sessions.find(s=>s.id===stopSession.id)?.messages.some(m=>m.blocks.some(b=>b.text?.includes('STOP_LUMO_QUEUED'))),'停止场景受理');
  await until(async()=>{const p=await call('task_inbox_list',{offset:0,limit:100});return p.items.some(t=>t.source.id==='lumo:'+stopSession.id&&t.executionStatus==='running')},'子任务进入真实执行');
@@ -338,6 +451,9 @@ try {
       no_proxy: "localhost,127.0.0.1,::1",
     },
   });
+  native.once("exit", (code, signal) =>
+    finish({ passed: false, error: `Native QA exited (${signal || code})` }),
+  );
   let timer;
   const report = await Promise.race([
     result,
@@ -346,14 +462,62 @@ try {
     }),
   ]).finally(() => clearTimeout(timer));
   receivedReport = report;
-  if (report.passed && organizeOnly && !realModel) {
+  if (report.passed && personalOnly) {
+    assert.equal(personalNotices.length, 2, "测试和发送各投递一次");
+    assert.match(JSON.stringify(personalNotices[1]), /真实回执/);
+    const db = new DatabaseSync(join(stateRoot, "host-runtime/host.sqlite"), { readOnly: true });
+    try {
+      const edits = db
+        .prepare(
+          "SELECT count(*) AS n FROM host_commands WHERE kind='workspace.manage' AND status='succeeded'",
+        )
+        .get().n;
+      assert.ok(edits >= 16);
+      const settings = JSON.parse(
+        db.prepare("SELECT document FROM task_defaults_settings WHERE id=1").get().document,
+      );
+      assert.equal(settings.reasoningEffort, "high");
+      assert.equal(settings.revision, 1, "重放默认设置后再次修改了修订号");
+      assert.equal(db.prepare("SELECT count(*) AS n FROM task_inbox").get().n, 0);
+      const discarded = db
+        .prepare(
+          "SELECT count(*) AS n FROM task_inbox_receipts WHERE json_extract(result,'$.source.id')='deleted'",
+        )
+        .get().n;
+      assert.ok(discarded >= 4, "任务编辑和删除缺少持久化回执");
+      assert.equal(
+        db
+          .prepare(
+            "SELECT count(*) AS n FROM task_inbox_receipts WHERE instr(result,'PRIVATE_TASK_EDIT_RECEIPT')>0",
+          )
+          .get().n,
+        0,
+        "任务回执保留了已删除正文",
+      );
+      assert.equal(
+        db
+          .prepare(
+            "SELECT count(*) AS n FROM tool_gateway_calls WHERE instr(result,'PRIVATE_TASK_EDIT_RECEIPT')>0",
+          )
+          .get().n,
+        0,
+        "网关回执保留了已删除正文",
+      );
+      report.checkedFromHostDatabase = true;
+      report.managementReceipts = edits;
+      report.redactedTaskReceipts = discarded;
+      report.notificationDeliveries = personalNotices.length;
+    } finally {
+      db.close();
+    }
+  } else if (report.passed && organizeOnly && !realModel) {
     const db = new DatabaseSync(join(stateRoot, "host-runtime/host.sqlite"), { readOnly: true });
     try {
       const publication = db
         .prepare(
-          "SELECT mutation FROM host_session_creations WHERE command_id=?",
+          "SELECT h.mutation,h.command_id FROM host_session_creations h JOIN host_commands c USING(command_id) WHERE c.session_id=? AND c.kind='inbox.session.relocate'",
         )
-        .get("lumo-organize-organize-sessions");
+        .get(report.managerId);
       assert(publication, "整理事务没有写入宿主会话结构变更");
       const mutation = JSON.parse(publication.mutation);
       const relocation = mutation.relocate[report.uniqueSessionId];
@@ -366,7 +530,7 @@ try {
           .prepare(
             "SELECT COUNT(*) AS n FROM host_commands WHERE kind='inbox.session.relocate' AND command_id=?",
           )
-          .get("lumo-organize-organize-sessions").n,
+          .get(publication.command_id).n,
         1,
       );
       assert.equal(
@@ -374,7 +538,7 @@ try {
           .prepare(
             "SELECT COUNT(*) AS n FROM host_events WHERE command_id=? AND kind='session.changed'",
           )
-          .get("lumo-organize-organize-sessions").n,
+          .get(publication.command_id).n,
         1,
       );
       assert.equal(
@@ -413,10 +577,16 @@ try {
     try {
       if (continuationOnly) {
         const teams = db.prepare("SELECT id,document FROM host_teams").all();
-        assert.equal(teams.length, 1);
-        assert.equal(teams[0].id, report.team.id);
-        const workflow = JSON.parse(teams[0].document);
+        assert.equal(teams.length, 2);
+        const workflow = JSON.parse(teams.find(({ id }) => id === report.team.id).document);
+        const followup = JSON.parse(teams.find(({ id }) => id === report.team.followupId).document);
         assert.equal(workflow.spec.team.status, "complete");
+        assert.equal(followup.spec.team.status, "complete");
+        assert.equal(followup.spec.sharedContext.prior_handoff.sessionId, report.team.sessionId);
+        assert.equal(
+          await readFile(join(project, "team-followup.txt"), "utf8"),
+          report.team.sessionId,
+        );
         assert.deepEqual(
           workflow.outcomes.map((outcome) => outcome.taskId),
           ["implementation", "review"],
@@ -629,7 +799,16 @@ try {
     report.projectFilePreserved = true;
   }
   await writeFile(
-    join(output, organizeOnly ? "organize-native-result.json" : realModel ? "real-model-result.json" : "native-result.json"),
+    join(
+      output,
+      personalOnly
+        ? "personal-native-result.json"
+        : organizeOnly
+          ? "organize-native-result.json"
+          : realModel
+            ? "real-model-result.json"
+            : "native-result.json",
+    ),
     JSON.stringify({ ...report, checkedAt: new Date().toISOString() }, null, 2),
   );
   assert.equal(report.passed, true, JSON.stringify(report));
@@ -649,7 +828,16 @@ try {
     db.close();
   } catch {}
   await writeFile(
-    join(output, organizeOnly ? "organize-native-result.json" : realModel ? "real-model-result.json" : "native-result.json"),
+    join(
+      output,
+      personalOnly
+        ? "personal-native-result.json"
+        : organizeOnly
+          ? "organize-native-result.json"
+          : realModel
+            ? "real-model-result.json"
+            : "native-result.json",
+    ),
     JSON.stringify(
       {
         ...receivedReport,

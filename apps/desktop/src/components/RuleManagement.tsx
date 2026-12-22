@@ -242,6 +242,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
       </div>
       <section
         id={`${tabsId}-panel`}
+        className={`resource-scope-panel ${view}`}
         role="tabpanel"
         aria-labelledby={`${tabsId}-${view}`}
         aria-busy={scanning}
@@ -275,12 +276,6 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
                 ]}
               />
             )}
-            <p title={workspace?.path}>
-              {workspace?.path ||
-                (selectedProject === unassignedProject
-                  ? "将规则所在目录添加为项目后，即可编辑和移除规则。"
-                  : "先在工作台添加项目，再管理项目规则。")}
-            </p>
           </div>
         )}
         <div className="management-toolbar">

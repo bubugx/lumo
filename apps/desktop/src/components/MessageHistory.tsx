@@ -37,7 +37,24 @@ export const MessageHistory = memo(function MessageHistory({
   footer?: ReactNode;
 }) {
   const source = useConversationSource();
-  const messages = useMemo(() => visibleConversationMessages(session.messages), [session.messages]);
+  const { messages, assignments } = useMemo(() => {
+    const visible = visibleConversationMessages(session.messages);
+    const assignments = new Map<string, Message[]>();
+    if (source) return { messages: visible, assignments };
+    const replies = new Map<string, string>();
+    for (const message of visible)
+      if (message.role === "assistant" && message.runId) replies.set(message.runId, message.id);
+    const messages = visible.filter((message) => {
+      const run = message.role === "system" && message.sessionAssignment?.sourceRunId;
+      const reply = run ? replies.get(run) : undefined;
+      if (!reply) return true;
+      const receipts = assignments.get(reply);
+      if (receipts) receipts.push(message);
+      else assignments.set(reply, [message]);
+      return false;
+    });
+    return { messages, assignments };
+  }, [session.messages, source]);
   const host = useRef<HTMLDivElement>(null);
   const topSpacer = useRef<HTMLDivElement>(null);
   const bottomSpacer = useRef<HTMLDivElement>(null);
@@ -251,6 +268,7 @@ export const MessageHistory = memo(function MessageHistory({
         message={messages[index]}
         sessionId={session.id}
         delegatedWork={delegatedWork?.(messages[index])}
+        assignmentReceipts={assignments.get(messages[index].id)}
       />,
     );
   const retainedBefore = retained !== undefined && retained < first;

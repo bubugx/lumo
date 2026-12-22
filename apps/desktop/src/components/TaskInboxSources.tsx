@@ -39,8 +39,13 @@ export function TaskInboxSources({
   const testSchedule = hub.schedules?.find((task) => task.id === testScheduleId);
   const testRun = testSchedule?.runs[0];
   const testProposal = proposals.find((item) => item.source.sessionId === testRun?.sessionId);
+  const agentOptions = taskInboxAgentOptions(hub.agents, hub.detections);
   const [workspace, setWorkspace] = useState(hub.activeWorkspace || ""),
-    [agent, setAgent] = useState(hub.detections.find((d) => d.installed)?.id || "");
+    [agent, setAgent] = useState(
+      () => agentOptions.find((option) => !option.disabled)?.value || "",
+    );
+  const canRunCheck =
+    !!workspace && agentOptions.some((option) => option.value === agent && !option.disabled);
   const [name, setName] = useState("项目例行检查"),
     [prompt, setPrompt] = useState(instruction);
   const [busy, setBusy] = useState("");
@@ -130,9 +135,16 @@ export function TaskInboxSources({
               label="检查执行器"
               classes={{ menu: "select-content inbox-agent-menu" }}
               value={agent}
+              placeholder={
+                agent
+                  ? "原执行器不可用"
+                  : agentOptions.length
+                    ? "请选择执行器"
+                    : "暂无已安装的执行器"
+              }
               onValueChange={setAgent}
               disabled={!!busy}
-              options={taskInboxAgentOptions(hub.agents, hub.detections, hub.detecting)}
+              options={agentOptions}
             />
           </div>
         </div>
@@ -170,7 +182,7 @@ export function TaskInboxSources({
             <Button
               className="secondary"
               loading={busy === "schedule"}
-              disabled={!!busy || !workspace || !agent || !name.trim() || !prompt.trim()}
+              disabled={!!busy || !canRunCheck || !name.trim() || !prompt.trim()}
               onClick={() =>
                 void perform("schedule", async () => {
                   const id = uid();
@@ -200,7 +212,7 @@ export function TaskInboxSources({
             <Button
               className="secondary"
               loading={busy === "test-schedule"}
-              disabled={!!busy || !workspace || !agent}
+              disabled={!!busy || !canRunCheck}
               onClick={() =>
                 void perform("test-schedule", async () => {
                   const id = uid();

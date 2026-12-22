@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { homedir } from "node:os";
 import assert from "node:assert/strict";
 const exec = promisify(execFile),
-  output = resolve("work/search-mirror-followup-20261115/native");
+  output = resolve(process.env.LUMO_QA_OUTPUT || "work/search-mirror-followup-20261115/native");
 await mkdir(output, { recursive: true });
 const identifier = "studio.lumo.qa.mirror-" + Date.now();
 const qaRoot = resolve(homedir(), ".lumo/instances", identifier);
@@ -104,7 +104,20 @@ assert(image.naturalWidth>=640&&image.naturalHeight>=200,'snapshot resized to ca
 await wait(()=>document.querySelector('.plugin-native-backdrop img')?.src!==first,'live mirror update');
 const current=await invoke('plugin_surface_diagnostic',{instance});assert(current.webProcessId===before.webProcessId,'plugin process replaced');
 assert(document.querySelector('[data-plugin-instance]').dataset.pluginInstance===instance,'plugin instance replaced');
-const bounds=()=>{const r=document.querySelector('.tool-mirror-card').getBoundingClientRect(),e=document.querySelector('#execution').getBoundingClientRect(),i=document.querySelector('.plugin-native-backdrop img').getBoundingClientRect(),v=document.querySelector('.tool-surface-viewport').getBoundingClientRect();assert(Math.abs(i.left-v.left)<1&&Math.abs(i.top-v.top)<1&&Math.abs(i.right-v.right)<1&&Math.abs(i.bottom-v.bottom)<1,'plugin mirror leaves gaps or crops full viewport');assert(getComputedStyle(document.querySelector('.plugin-native-backdrop img')).objectFit==='fill','plugin mirror letterboxes source pixels');assert(r.top>=e.bottom,'mirror overlaps execution summary');assert(i.left>=r.left-1&&i.right<=r.right+1&&i.top>=r.top-1&&i.bottom<=r.bottom+1,'mirror image escapes card');return{card:{top:r.top,width:r.width,height:r.height},image:{width:i.width,height:i.height}}};
+const bounds=()=>{
+  const card=document.querySelector('.tool-mirror-card').getBoundingClientRect();
+  const execution=document.querySelector('#execution').getBoundingClientRect();
+  const viewport=document.querySelector('.tool-surface-viewport').getBoundingClientRect();
+  const surface=document.querySelector('.tool-scaled-mirror');
+  const image=document.querySelector('.plugin-native-backdrop img'),rect=image.getBoundingClientRect();
+  const scale=Math.min(viewport.width/surface.offsetWidth,viewport.height/surface.offsetHeight);
+  assert(Math.abs(rect.width-surface.offsetWidth*scale)<1&&Math.abs(rect.height-surface.offsetHeight*scale)<1,'plugin mirror scales the axes differently');
+  assert(Math.abs(rect.left+rect.right-viewport.left-viewport.right)<2&&Math.abs(rect.top+rect.bottom-viewport.top-viewport.bottom)<2,'plugin mirror is not centered');
+  assert(getComputedStyle(image).objectFit==='contain','plugin source pixels are stretched');
+  assert(card.top>=execution.bottom,'mirror overlaps execution summary');
+  assert(rect.left>=card.left-1&&rect.right<=card.right+1&&rect.top>=card.top-1&&rect.bottom<=card.bottom+1,'mirror image escapes card');
+  return {card:{top:card.top,width:card.width,height:card.height},image:{width:rect.width,height:rect.height}};
+};
 await report({check:'mirror',round,...bounds(),capture:round===0?'mirror':undefined,naturalWidth:image.naturalWidth,naturalHeight:image.naturalHeight,pid:current.webProcessId});
 summary(250);await sleep(100);bounds();if(round===0)await report({check:'summary-resize',capture:'summary-resize'});
 mirror(false);await wait(()=>!document.querySelector('.plugin-native-backdrop img'),'expanded restores real view');await sleep(120);assert(document.querySelector('[data-plugin-instance]').dataset.pluginInstance===instance,'restore recreated plugin');assert(!document.querySelector('.plugin-runtime-loading'),'restore reloads plugin');summary(170);

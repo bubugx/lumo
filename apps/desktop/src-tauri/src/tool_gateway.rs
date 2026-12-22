@@ -266,6 +266,11 @@ pub(crate) fn execute<'a>(
         }
         let data = context.snapshot().await?;
         permissions(&data, &context.lineage, write)?;
+        if matches!(name, "session_search" | "task_inbox_summary") {
+            for plugin_id in &context.lineage.plugins {
+                crate::plugin_api::authorize(&context.app.state::<crate::Hub>(), plugin_id, "session.read")?;
+            }
+        }
         if context.lineage.run_id.is_some() {
             context.run().await?;
         }
@@ -275,29 +280,42 @@ pub(crate) fn execute<'a>(
         crate::task_inbox::concierge::runtime::before_tool(
             &context.app.state::<crate::Hub>().host, context.lineage.run_id.as_deref(), name,
         )?;
+        // Schedule creation also exposes a stable idempotency key to its callers.
+        let stable = write && ((name == "schedule_create" && args["requestId"].is_string())
+            || (args["commandId"].is_string()
+                && (crate::personal_tools::handles(module)
+                    || matches!(name, "task_inbox_defaults_save" | "task_inbox_update"))));
+        let receipt_run = if stable { None } else { context.lineage.run_id.as_deref() };
         let call_id = format!(
             "gateway-{}",
             crate::host_store::fingerprint(
-                &json!({"caller":context.caller,"session":context.lineage.session_id,"run":context.lineage.run_id,"parent":context.lineage.parent_id,"module":module,"tool":name,"id":args.get("commandId").or_else(||args.get("requestId")).unwrap_or(id)})
+                &json!({"caller":context.caller,"session":context.lineage.session_id,"run":receipt_run,"parent":context.lineage.parent_id,"module":module,"tool":name,"id":args.get("commandId").or_else(||args.get("requestId")).unwrap_or(id)})
             )
         );
         let provider = module
             .strip_prefix("plugin:")
             .map(|p| format!("plugin:{p}"))
             .unwrap_or_else(|| "client".into());
+        let request = json!({"module":module,"tool":name,"arguments":args});
+        // The inbox owns and redacts its receipts when the underlying task is deleted.
+        let cache_result = write && !(name == "task_inbox_update" && args["action"] != "delete");
         let prior = begin(
-            &root,
-            &call_id,
-            &context.caller,
-            &context.lineage,
-            &provider,
-            module,
-            name,
-            &json!({"module":module,"tool":name,"arguments":args}),
-            write,
-        )?;
-        if let Some(prior) = prior {
-            return Ok(prior);
+            &root, &call_id, &context.caller, &context.lineage, &provider,
+            module, name, &request, write,
+        );
+        match prior {
+            Ok(Some(prior)) => return Ok(prior),
+            Err(error) if write => {
+                let store = &context.app.state::<crate::Hub>().host;
+                if let Some(saved) = crate::personal_tools::receipt(store, &call_id, &request)? {
+                    let result = Ok(crate::browser_tools::tool_result(saved));
+                    finish(&root, &call_id, &result, cache_result)?;
+                    return result;
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+            Ok(None) => {}
         }
         let mut next = context.clone();
         next.lineage = descend(&context.lineage, module, name, &call_id, !write)?;
@@ -308,6 +326,18 @@ pub(crate) fn execute<'a>(
         permissions(&context.snapshot().await?,&context.lineage,write)?;
         if context.lineage.run_id.is_some() {context.run().await?;}
         if module=="gateway" {return Ok(crate::browser_tools::tool_result(graph(&root,&context.lineage.session_id,args)?));}
+        if crate::personal_tools::handles(module) {
+            let value = crate::personal_tools::dispatch(&next,module,name,args,write).await?;
+            return Ok(crate::browser_tools::tool_result(value));
+        }
+        if matches!(name,"task_inbox_defaults_get"|"task_inbox_defaults_save") {
+            let value = crate::task_inbox::defaults::dispatch(&next,name,args).await?;
+            return Ok(crate::browser_tools::tool_result(value));
+        }
+        if name == "task_inbox_summary" {
+            let value = crate::task_inbox::summary::dispatch(&next,args).await?;
+            return Ok(crate::browser_tools::tool_result(value));
+        }
         if module.starts_with("plugin:") {
             return crate::plugin_tools::invoke_gateway(&root,&context.lineage.session_id,name,args,&next.lineage).await;
         }
@@ -324,14 +354,20 @@ pub(crate) fn execute<'a>(
             let value = crate::session_tools::assignment::dispatch(&next.app, &run, name, args).await?;
             return Ok(crate::browser_tools::tool_result(value));
         }
-        if context.lineage.run_id.is_none() {
-            let value=if name=="schedule_create" {
-                crate::schedule_tools::create_from_context(&next,args).await?
-            } else if crate::management_tools::tools().iter().any(|t|t["name"]==name) || name=="schedule_list" {
-                if name=="task_inbox_workspace" {crate::task_inbox::workspace_tools::dispatch(&next.app,args).await?}
-                else {crate::schedule_tools::request_session(&next.app,&next.lineage.session_id,name,args.clone()).await?}
-            } else {return Err("此工具需要有效的 Agent 执行上下文，插件后台调用会自动继承来源执行".into());};
+        if name=="session_search" {
+            let value=crate::session_tools::search::dispatch(&next,args).await?;
             return Ok(crate::browser_tools::tool_result(value));
+        }
+        if crate::management_tools::handles_native(name) {
+            let value = crate::management_tools::dispatch_context(&next,name,args,write).await?;
+            return Ok(crate::browser_tools::tool_result(value));
+        }
+        if context.lineage.run_id.is_none() {
+            if module=="a2a" {
+                let value = crate::schedule_tools::request_session(&next.app,&next.lineage.session_id,name,args.clone()).await?;
+                return Ok(crate::browser_tools::tool_result(value));
+            }
+            return Err("此工具需要有效的 Agent 执行上下文，插件后台调用会自动继承来源执行".into());
         }
         match source["args"][0].as_str().unwrap_or("") {
             "--memory-mcp"|"--knowledge-mcp"=>{
@@ -346,7 +382,7 @@ pub(crate) fn execute<'a>(
         let result = result.and_then(|value| crate::task_inbox::concierge::runtime::bound_output(
             &context.app.state::<crate::Hub>().host, context.lineage.run_id.as_deref(), &call_id, value,
         ));
-        finish(&root, &call_id, &result, write)?;
+        finish(&root, &call_id, &result, cache_result)?;
         if result.is_ok() {
             if context.lineage.run_id.is_some() {
                 context.run().await?;
@@ -430,10 +466,10 @@ fn finish(
     root: &Path,
     id: &str,
     result: &Result<Value, String>,
-    write: bool,
+    cache_result: bool,
 ) -> Result<(), String> {
     let failed = result.as_ref().map_or(true, |v| v["isError"] == true);
-    let receipt = if write {
+    let receipt = if cache_result {
         result
             .as_ref()
             .ok()

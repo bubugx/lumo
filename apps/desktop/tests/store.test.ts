@@ -180,6 +180,18 @@ describe("Agent execution lifecycle", () => {
     });
     expect(send).toHaveBeenCalledTimes(2);
   });
+  it("returns an accepted Lumo message even when the send operation resolves afterward", async () => {
+    const send = vi.fn<typeof seed.send>(async (_text, _files, options) => {
+      options?.onAccepted?.();
+      return;
+    });
+    useHub.setState({ send });
+    await expect(sendLumoMessage("打开浏览器", "speech-resolves-after-accept")).resolves.toEqual({
+      sessionId: expect.any(String),
+      messageId: "speech-resolves-after-accept",
+    });
+    expect(send).toHaveBeenCalledOnce();
+  });
   it("surfaces a voice send failure before acceptance and avoids creating a session for silence", async () => {
     const send = vi.fn<typeof seed.send>().mockRejectedValue(new Error("queue unavailable"));
     useHub.setState({ send });
@@ -586,6 +598,7 @@ describe("Agent execution lifecycle", () => {
         "host-event",
         "host-record",
         "host-stream-failure",
+        "lumo:workflows-changed",
         "pet-open-session",
         "pet-ready",
         "pet-visibility-changed",

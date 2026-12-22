@@ -250,7 +250,7 @@ pub(super) fn delete_on(db: &Connection, item: &Item) -> Result<(), String> {
     .map_err(error)?;
     Ok(())
 }
-fn deleted_receipt(item: &Item) -> Item {
+pub(crate) fn deleted_receipt(item: &Item) -> Item {
     let mut clean = item.clone();
     clean.draft.title = "已删除任务".into();
     clean.draft.instruction.clear();
@@ -375,10 +375,25 @@ pub(super) fn delete_unlinked(store: &HostStore, request: &Action) -> Result<Opt
 pub(super) fn apply(store: &HostStore, request: &Action) -> Result<Item, String> {
     apply_with_snapshot(store, request, None).map(|(item, _)| item)
 }
+#[cfg(test)]
 pub(super) fn apply_with_snapshot(store: &HostStore, request: &Action, snapshot: Option<&Value>) -> Result<(Item, Vec<StoredEvent>), String> {
-    validate_action(request)?;
     let db = store.connection()?;
     let tx = write_transaction(&db)?;
+    apply_on(tx, request, snapshot)
+}
+
+pub(super) fn apply_latest(store: &HostStore, request: &Action, snapshot: Option<Value>) -> Result<(Item, Vec<StoredEvent>), String> {
+    let db = store.connection()?;
+    let tx = write_transaction(&db)?;
+    // Other native actors can publish a session after the snapshot is read.
+    let snapshot = snapshot
+        .map(|value| crate::host_sessions::rebase_owned_on(&tx, value).map(|(snapshot, _)| snapshot))
+        .transpose()?;
+    apply_on(tx, request, snapshot.as_ref())
+}
+
+fn apply_on(tx: Transaction<'_>, request: &Action, snapshot: Option<&Value>) -> Result<(Item, Vec<StoredEvent>), String> {
+    validate_action(request)?;
     if let Some(prior) = replay(&tx, request)? {
         return Ok((prior, vec![]));
     }
@@ -638,39 +653,42 @@ pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, 
             return Ok(prior);
         }
     }
-    if ["stop", "delete"].contains(&request.action.as_str()) {
-        let prepared = async {
+    let controls_execution = ["stop", "delete"].contains(&request.action.as_str());
+    let result = async {
+        if controls_execution {
             stop_before_action(&app, &request).await?;
             if request.action == "delete" {
                 super::automation::cleanup_before_delete(&app, &request).await?;
             }
-            Ok::<(), String>(())
-        }.await;
-        if let Err(failure) = prepared {
-            let store = app.state::<crate::Hub>().host.clone();
-            let copy = request.clone();
-            tauri::async_runtime::spawn_blocking(move || release_failed_control(&store, &copy))
-                .await
-                .map_err(error)??;
-            changed(&app);
-            return Err(failure);
         }
-    }
-    let next = app.clone();
-    let item = tauri::async_runtime::spawn_blocking(move || {
-        let hub = next.state::<crate::Hub>();
-        let _lock = hub.save_lock.blocking_lock();
-        if request.action == "rework" {
-            dispatch::rework(&hub.host, &hub.file, &request)
-        } else {
-            let snapshot = if ["delete", "link-session"].contains(&request.action.as_str()) {
+        let next = app.clone();
+        let command = request.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let hub = next.state::<crate::Hub>();
+            let _lock = hub.save_lock.blocking_lock();
+            if command.action == "rework" {
+                return dispatch::rework(&hub.host, &hub.file, &command);
+            }
+            let snapshot = if ["delete", "link-session"].contains(&command.action.as_str()) {
                 Some(crate::host_snapshot::load_compact(&hub.file, &hub.host)?)
             } else { None };
-            apply_with_snapshot(&hub.host, &request, snapshot.as_ref())
+            apply_latest(&hub.host, &command, snapshot)
+        }).await.map_err(error)?
+    }.await;
+    let item = match result {
+        Ok(item) => item,
+        Err(failure) => {
+            if controls_execution {
+                let store = app.state::<crate::Hub>().host.clone();
+                let copy = request.clone();
+                tauri::async_runtime::spawn_blocking(move || release_failed_control(&store, &copy))
+                    .await
+                    .map_err(error)??;
+                changed(&app);
+            }
+            return Err(failure);
         }
-    })
-    .await
-    .map_err(error)??;
+    };
     crate::host_execution::publish(&app, item.1);
     if let Some(session) = item.0.session_id.as_ref().filter(|_| !linking) {
         crate::host_queue_runtime::start(app.clone(), session.clone());

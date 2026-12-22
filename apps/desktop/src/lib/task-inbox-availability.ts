@@ -13,35 +13,26 @@ type ExecutionContext = {
   sessions: Pick<Session, "id" | "inboxId">[];
 };
 
-/** Keep configured executors visible even while detection is pending or unsuccessful. */
 export function taskInboxAgentOptions(
   agents: Pick<Agent, "id" | "name" | "command">[],
   detections: ExecutionContext["detections"],
-  detecting = false,
 ) {
   const detected = new Map(detections.map((entry) => [entry.id, entry]));
-  return agents.map((agent) => {
+  return agents.flatMap((agent) => {
     const detection = detected.get(agent.id);
+    if (!detection?.installed) return [];
     const configured = !!agent.command.trim();
+    const unavailable = detection.readiness === "unavailable";
     const description = !configured
       ? "未配置启动命令"
-      : detection?.installed
-        ? detection.readiness === "unavailable"
-          ? "当前不可用"
-          : detection.readiness === "login_required"
-            ? "需要登录"
-            : "已安装"
-        : !detection && detecting
-          ? "检测中…"
-          : detection
-            ? "未安装"
-            : "尚未检测";
-    return {
-      value: agent.id,
-      label: agent.name,
-      description,
-      disabled: !configured || !detection?.installed || detection.readiness === "unavailable",
-    };
+      : unavailable
+        ? "当前不可用"
+        : detection.readiness === "login_required"
+          ? "需要登录"
+          : "已安装";
+    return [
+      { value: agent.id, label: agent.name, description, disabled: !configured || unavailable },
+    ];
   });
 }
 

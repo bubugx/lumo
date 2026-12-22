@@ -16,9 +16,12 @@ import {useTaskInbox,useTaskAutomation} from './lib/task-inbox';
 import './styles.less';import './theme.less';import '@lumo/ui/style.less';
 const page={items:[],total:0,counts:{pending:0,started:0,dismissed:0}};
 let settings={revision:1,enabled:false,concurrency:3,maxWaiting:6,rules:'每轮执行前检查验收要求。',notificationChannelIds:['missing'],columns:[{id:'existing',name:'待业务确认',stage:'ready',automatic:false}],retentionDays:7};
+let defaults={revision:1,permissionMode:'ask'};
 let channels=[{id:'wechat',name:'工作提醒',kind:'wechat',enabled:true,config:{},configuredSecrets:[]},{id:'feishu',name:'项目群',kind:'feishu',enabled:true,config:{},configuredSecrets:[]},{id:'disabled',name:'暂停提醒',kind:'slack',enabled:false,config:{},configuredSecrets:[]}];
 const writes=[];
-window.taskSettingsQA={settings:()=>settings,writes,channels:()=>channels,invoke:async(command,args={})=>{
+window.taskSettingsQA={settings:()=>settings,defaults:()=>defaults,writes,channels:()=>channels,invoke:async(command,args={})=>{
+ if(command==='task_defaults_settings')return structuredClone(defaults);
+ if(command==='task_defaults_save'){if(args.settings.revision!==defaults.revision)throw Error('任务默认设置已更新，请重新载入后保存');defaults=structuredClone({...args.settings,revision:defaults.revision+1});return defaults;}
  if(command==='task_automation_settings')return structuredClone(settings);
  if(command==='task_automation_save'){if(args.settings.revision!==settings.revision)throw Error('调度设置已更新，请重新打开后再保存。');settings=structuredClone({...args.settings,revision:settings.revision+1});writes.push(structuredClone(settings));return settings;}
  if(command==='task_inbox_list')return page;
@@ -34,6 +37,7 @@ createRoot(document.getElementById('root')).render(<div className='app-shell'><T
 const vite = await createServer({
   root: resolve("apps/desktop"),
   configFile: resolve("apps/desktop/vite.config.ts"),
+  cacheDir: resolve("work/qa/task-settings-vite-cache"),
   server: {
     host: "127.0.0.1",
     port: Number(process.env.LUMO_TASK_SETTINGS_QA_PORT || 1489),
@@ -122,16 +126,23 @@ else {
     checks.push("clearing channels restores default system notification");
     await menu("创建任务队列");
     const queue = page.getByRole("dialog", { name: "创建任务队列", exact: true });
-    await queue.getByRole("textbox", { name: "队列名称 2", exact: true }).fill("待设计确认");
-    await queue.getByRole("combobox", { name: "队列阶段 2", exact: true }).click();
-    await page.getByRole("option", { name: "待审核", exact: true }).click();
+    await queue.getByRole("textbox", { name: "队列名称 1", exact: true }).waitFor();
+    assert.equal(await queue.getByRole("textbox").count(), 1);
+    await queue.getByRole("textbox", { name: "队列名称 1", exact: true }).fill("待设计确认");
+    assert.equal(await queue.getByRole("combobox").count(), 0);
+    assert.equal(
+      await queue
+        .getByRole("switch", { name: "队列 1需要确认", exact: true })
+        .getAttribute("aria-checked"),
+      "true",
+    );
     await capture("03-create-task-queue");
     await queue.getByRole("button", { name: "保存任务队列", exact: true }).click();
     await queue.waitFor({ state: "hidden" });
     const saved = await page.evaluate(() => window.taskSettingsQA.settings());
     assert.equal(saved.columns.length, 2);
     assert.equal(saved.columns[1].name, "待设计确认");
-    assert.equal(saved.columns[1].stage, "review");
+    assert.equal(saved.columns[1].stage, undefined);
     assert.equal(saved.columns[1].automatic, false);
     assert.equal(saved.concurrency, 3);
     assert.equal(saved.rules, "每轮执行前检查验收要求。");
@@ -149,7 +160,7 @@ else {
     await management.waitFor({ state: "hidden" });
     assert.equal((await page.evaluate(() => window.taskSettingsQA.settings())).columns.length, 1);
     checks.push(
-      "queue creation/management moved to More; create, edit cancellation, delete, stage and confirmation policy persist without changing scheduling fields",
+      "queue creation shows only the new business group; create, cancellation, delete and confirmation policy persist without legacy stages or changes to scheduling fields",
     );
     await menu("管理任务队列");
     await management.waitFor();
@@ -164,6 +175,34 @@ else {
     checks.push(
       "concurrent settings updates reject a stale queue save and preserve the newer settings",
     );
+    await menu("全局设置");
+    const global = page.getByRole("dialog", { name: "全局设置", exact: true });
+    await global.waitFor();
+    await global.getByText(/新建任务默认继承这里的执行器、模型、思考深度和操作权限/).waitFor();
+    assert.equal(await global.getByText("自定义任务队列", { exact: true }).count(), 0);
+    await global.getByRole("combobox", { name: "默认操作权限", exact: true }).click();
+    await page.getByRole("option", { name: "完全访问", exact: true }).click();
+    await global.getByRole("button", { name: "取消", exact: true }).click();
+    assert.equal(
+      (await page.evaluate(() => window.taskSettingsQA.defaults())).permissionMode,
+      "ask",
+    );
+    checks.push(
+      "global task settings are separate from scheduling, describe task inheritance and preserve defaults on cancellation",
+    );
+    await menu("全局设置");
+    await global.getByRole("combobox", { name: "默认操作权限", exact: true }).click();
+    await page.getByRole("option", { name: "完全访问", exact: true }).click();
+    await global.getByRole("button", { name: "保存全局设置", exact: true }).click();
+    await global.waitFor({ state: "hidden" });
+    assert.equal(
+      (await page.evaluate(() => window.taskSettingsQA.defaults())).permissionMode,
+      "full",
+    );
+    assert.equal((await page.evaluate(() => window.taskSettingsQA.settings())).concurrency, 3);
+    checks.push(
+      "saving global permissions persists the independent defaults record without changing scheduler concurrency",
+    );
     for (const width of [1050, 1440]) {
       await page.setViewportSize({ width, height: 800 });
       const header = page.locator(".inbox-workbench-header");
@@ -177,7 +216,7 @@ else {
     throw error;
   } finally {
     const report = {
-      passed: checks.length === 5 && errors.length === 0,
+      passed: checks.length === 7 && errors.length === 0,
       checks,
       errors,
       syntheticTransport: true,

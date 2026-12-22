@@ -29,6 +29,16 @@ timed.update("第三句话", utterance: "第三句话", span: (0.0, 0.9))
 precondition(timed.text == "第一句话，下一句话。 第三句话")
 precondition(timed.utterance == "第三句话")
 
+var replayed = SpeechTranscript()
+replayed.update("帮我打开浏览器", utterance: "帮我打开浏览器", span: (0.0, 1.0))
+replayed.commit()
+// A restarted Speech recognition task may replay the previous final result
+// once. It must not turn one spoken request into two requests.
+replayed.update("帮我打开浏览器", utterance: "帮我打开浏览器", span: (0.0, 1.0))
+precondition(replayed.text == "帮我打开浏览器")
+replayed.update("帮我打开浏览器并搜索文档", utterance: "帮我打开浏览器并搜索文档", span: (0.0, 1.8))
+precondition(replayed.text == "帮我打开浏览器 并搜索文档")
+
 var untimed = SpeechTranscript()
 untimed.update("打开浏", utterance: "打开浏", span: nil)
 untimed.update("打开浏览器", utterance: "打开浏览器", span: nil)

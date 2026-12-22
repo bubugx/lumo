@@ -5,7 +5,7 @@ import { resolve, extname } from "node:path";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { PNG } from "pngjs";
-const out = resolve("work/tool-mirror");
+const out = resolve(process.env.LUMO_QA_OUTPUT || "work/tool-mirror");
 await mkdir(out, { recursive: true });
 await writeFile(
   resolve(out, "index.html"),
@@ -30,7 +30,7 @@ await build({
     loader: "tsx",
     contents: `import React,{useState}from'react';import{createRoot}from'react-dom/client';import{ToolSurface}from'./apps/desktop/src/components/ToolSurface';import'./apps/desktop/src/styles.less';import'./apps/desktop/src/theme.less';
 const pixels=${JSON.stringify(pixelSource)};
-function App(){const[mirror,setMirror]=useState(true),[size,setSize]=useState({width:960,height:640}),[kind,setKind]=useState('scene');window.__mirror=setMirror;window.__surface=setSize;window.__kind=setKind;return <div className="tool-mirror-card" style={{width:292,height:160,margin:40}}><header className="tool-mirror-heading">工具画面</header><ToolSurface mirrored={mirror} surfaceSize={size}><div id="scene" style={{width:'100%',height:'100%',background:'#126044',position:'relative'}}><input aria-label="保留内容" defaultValue="草稿" style={{position:'absolute',left:'45%',top:'45%',width:'10%',zIndex:1}}/>{kind==='plugin'?<div className="plugin-runtime-container"><div className="plugin-native-backdrop"><img src={pixels}/></div></div>:kind==='browser'?<img className="browser-pixel-mirror" src={pixels}/>:null}</div></ToolSurface></div>};createRoot(document.getElementById('root')).render(<App/>);`,
+function App(){const[mirror,setMirror]=useState(true),[size,setSize]=useState({width:960,height:640}),[kind,setKind]=useState('scene');window.__mirror=setMirror;window.__surface=setSize;window.__kind=setKind;return <div className="tool-mirror-card" style={{width:292,height:160,margin:40}}><header className="tool-mirror-heading">工具画面</header><ToolSurface mirrored={mirror} surfaceSize={size}><div id="scene" style={{width:'100%',height:'100%',background:'#292929',position:'relative'}}><input aria-label="保留内容" defaultValue="草稿" style={{position:'absolute',left:'45%',top:'45%',width:'10%',zIndex:1}}/>{kind==='plugin'?<div className="plugin-runtime-container"><div className="plugin-native-backdrop"><img src={pixels}/></div></div>:kind==='browser'?<img className="browser-pixel-mirror" src={pixels}/>:null}</div></ToolSurface></div>};createRoot(document.getElementById('root')).render(<App/>);`,
   },
   bundle: true,
   format: "iife",
@@ -80,19 +80,33 @@ try {
         },
         [width, height],
       );
-      await page.waitForFunction(() => {
+      await page.waitForFunction(({ width, height }) => {
         const v = document.querySelector(".tool-surface-viewport").getBoundingClientRect(),
           s = document.querySelector("#scene").getBoundingClientRect();
+        const scale = Math.min(v.width / width, v.height / height);
         return (
-          Math.abs(s.left - v.left) < 0.5 &&
-          Math.abs(s.right - v.right) < 0.5 &&
-          Math.abs(s.top - v.top) < 0.5 &&
-          Math.abs(s.bottom - v.bottom) < 0.5
+          Math.abs(s.width - width * scale) < 0.5 &&
+          Math.abs(s.height - height * scale) < 0.5 &&
+          Math.abs(s.left + s.right - v.left - v.right) < 1 &&
+          Math.abs(s.top + s.bottom - v.top - v.bottom) < 1
         );
-      });
+      }, surface);
       for (const kind of ["plugin", "browser"]) {
         await page.evaluate((kind) => window.__kind(kind), kind);
-        await page.locator("#scene img").evaluate((image) => image.decode());
+        const image = await page.locator("#scene img").evaluate(async (image) => {
+          await image.decode();
+          const r = image.getBoundingClientRect();
+          const v = image.closest(".tool-surface-viewport").getBoundingClientRect();
+          const fit = Math.min(r.width / image.naturalWidth, r.height / image.naturalHeight);
+          const width = image.naturalWidth * fit;
+          const height = image.naturalHeight * fit;
+          return {
+            width,
+            height,
+            left: r.left - v.left + (r.width - width) / 2,
+            top: r.top - v.top + (r.height - height) / 2,
+          };
+        });
         const png = PNG.sync.read(await page.locator(".tool-surface-viewport").screenshot());
         for (const [x, y, r, g, b] of [
           [0.1, 0.1, 18, 96, 68],
@@ -100,13 +114,24 @@ try {
           [0.1, 0.9, 179, 70, 54],
           [0.9, 0.9, 189, 134, 27],
         ]) {
-          const offset = (Math.floor(y * png.height) * png.width + Math.floor(x * png.width)) * 4;
+          const offset =
+            (Math.floor(image.top + y * image.height) * png.width +
+              Math.floor(image.left + x * image.width)) *
+            4;
           const actual = [...png.data.subarray(offset, offset + 3)];
           assert.ok(
             actual.every((v, i) => Math.abs(v - [r, g, b][i]) <= 2),
             `${kind} ${JSON.stringify(surface)} in ${width}×${height}: corner ${x},${y} was ${actual}`,
           );
         }
+        // Check a pixel beside the fitted image, where a stretched image would still be painted.
+        const beside =
+          image.left > 3
+            ? { x: 1, y: Math.floor(png.height / 2) }
+            : { x: Math.floor(png.width / 2), y: 1 };
+        const offset = (beside.y * png.width + beside.x) * 4;
+        const background = [...png.data.subarray(offset, offset + 3)];
+        assert.ok([255, 41].some((gray) => background.every((channel) => channel === gray)));
         cases++;
       }
     }
@@ -125,9 +150,7 @@ try {
   assert.equal(await page.locator("#scene").evaluate((el) => el === window.__scene), true);
   await page.evaluate(() => window.__mirror(true));
   assert.equal(await page.locator("#scene").evaluate((el) => el === window.__scene), true);
-  console.log(
-    `PASS ${cases} 个插件/网页镜像像素校验：完整画面铺满宽、窄、竖向和压缩卡片；展开/收起保留同一工具实例及草稿`,
-  );
+  console.log(`PASS ${cases} 个插件和网页预览保持原比例及完整内容，展开和收起保留工具实例及草稿`);
 } finally {
   await browser.close();
   server.close();

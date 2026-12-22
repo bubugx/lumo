@@ -5,17 +5,22 @@ pub(crate) mod lumo;
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, BTreeSet}, io::{BufRead,Read,Write}, path::Path};
 
-const MAX_LOADED:usize=24;
-const MAX_MODULES:usize=4;
+const MAX_LOADED:usize=48;
+const MAX_MODULES:usize=8;
 const MAX_LOAD_BYTES:usize=48*1024;
 pub(crate) const INSTRUCTIONS:&str="\nLumo 用 lumo_tools：tools_search 按需查模块/工具，tools_load 加载参数与 instructions；只读 tools_read，写入 tools_call，使用 module/tool/arguments。加载不扩大授权。DeferExecuteTool 的 toolName 用 MCP 入口名，module/tool 放 arguments；不可用须如实说明。模块含 resources 共享资源管理、roles 角色、workflows 工作流、task_inbox 任务、schedules 定时任务；设计搜 design，网页验收搜 browser，技能安装搜 skills，多电脑并行先查 devices，其他能力按需搜索。\n";
 fn module_instructions(id:&str)->&'static str {
  match id {
+  "projects"=>"先读取项目及 revision，再按目标创建、编辑目录、归档或删除。已有会话、计划与任务引用的项目可归档。文件保留在原目录。",
+  "notifications"=>"先读取渠道 ID 与启用状态。发送和测试需确认接收渠道，派发以列表中的实际投递状态为准，重试使用同一 commandId。",
+  "plugins"=>"先查询已安装插件或商店版本，按返回的权限与 revision 确认安装和启停。安装确认与启用确认分别绑定实际版本。",
+  "accounts"=>"用 account_list 核对 Agent 和账号标识，再用 account_health 按需探测登录、模型和额度。",
+  "activity"=>"用 activity_list 读取实际活动和等待原因。若任务属于管家，结合 lumo_task 核对验收阶段。",
   "concierge"=>crate::task_inbox::concierge::INSTRUCTIONS,
   "lumo"=>"先用 lumo_guide 查询能力与使用步骤，再按当前用户目标提出方案。指南只读，不授予执行权限；需要实施时遵守用户请求及相关模块 instructions。",
   "skills"=>crate::skills::online::INSTRUCTIONS,
   "gateway"=>"用 gateway_graph 按需读取调用记录和调用链；记录只含元数据，不含工具参数、结果正文或凭据。running 表示尚未收到最终回执。",
-  "sessions"=>"用 session_list/get 核对目标会话。用户明确要求委派时，用 session_send 向现有单人会话派发，稳定复用 commandId；queued 表示已入队，用 session_assignment_get 和 queuedRunId 核对实际状态。创建空会话不启动执行，修改需要最新 revision；归档或删除前停止任务，当前来源会话不能删除。",
+  "sessions"=>"用 session_list/get 核对目标会话。查找本会话原始记录时，用 session_search 传 sessionId=current；读取明确引用的会话时使用引用中的 ID。会话 @ 引用随当前会话执行。用户明确要求委派时，先分析请求并整理目标、必要背景、约束和交付要求，再用 session_send 向现有单人会话派发这份交接指令，稳定复用 commandId；queued 表示已入队，用 session_assignment_get 和 queuedRunId 核对实际状态。创建空会话不启动执行，修改需要最新 revision；归档或删除前停止任务，当前来源会话不能删除。",
   "resources"=>"共享文件资源管理；先 resource_list，再按需 resource_get，不把正文批量注入上下文。默认当前项目，无项目时全局；scope=global 仅在用户需要全局资源时使用。更新或删除必须使用最新 revision；冲突重读合并。Skill 导入保留整个包；删除进入回收目录。配置 MCP 不代表授权或已启动，生效通常需下一次执行重新扫描。",
   "roles"|"workflows"=>"先 list 查询，再 get 读取最新正文和 revision；只在用户目标范围内创建或修改。更新冲突必须重读合并，不覆盖他人修改。创建定义不启动执行，不扩大资源或设备授权。删除前核对引用，角色通常优先归档。",
   "a2a"=>"通过 a2a_list 和 a2a_get 查询已配置的 A2A Agent，用 a2a_create 新增、a2a_update 修改。手动填写服务地址或导入 Agent Card，更新前读取最新 revision。令牌和请求头值只用于保存，回复中省略凭证值。静态 MCP 配置请使用 resources 模块。",
@@ -71,7 +76,7 @@ fn rpc_request(method:&str)->Value {json!({"id":1,"method":method})}
 fn protocol(req:&Value)->Value {json!({"protocolVersion":req["params"]["protocolVersion"].as_str().filter(|v|["2024-11-05","2025-03-26","2025-06-18"].contains(v)).unwrap_or("2024-11-05"),"capabilities":{"tools":{}},"serverInfo":{"name":"lumo-tools","version":"1.0.0"}})}
 pub(crate) fn entry_tools()->Value { let mut tools = json!([
  {"name":"tools_search","description":"搜索 Lumo 和已启用插件的模块或工具，支持中英文，空查询列目录。设计稿、App UI 或画布任务先搜 design 创建或编辑真实节点，网页开发搜 browser。","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":200},"offset":{"type":"integer","minimum":0,"maximum":10000},"limit":{"type":"integer","minimum":1,"maximum":12}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
- {"name":"tools_load","description":"按模块或工具名加载参数和 instructions 并遵守。每次最多 8 项，共 24 项、4 模块。授权变化后重新加载。unload/reset/status 管理加载状态，卸载不清除历史。","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["load","unload","reset","status"]},"module":{"type":"string","maxLength":160},"tools":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":120}}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+ {"name":"tools_load","description":"按模块或工具名加载参数和 instructions 并遵守。每次最多 8 项，共 48 项、8 模块。授权变化后重新加载。unload/reset/status 管理加载状态，卸载不清除历史。","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["load","unload","reset","status"]},"module":{"type":"string","maxLength":160},"tools":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":120}}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
  {"name":"tools_call","description":"执行已加载的写工具。使用返回的 module、tool 和符合 schema 的 arguments。每次校验授权与参数，保留原回执，失败不自动重试。","inputSchema":{"type":"object","properties":{"module":{"type":"string","maxLength":160},"tool":{"type":"string","maxLength":120},"arguments":{"type":"object"}},"required":["module","tool","arguments"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true}}
 ]);
  let mut read = tools[2].clone();
@@ -98,7 +103,7 @@ impl Gateway {
    let a=&source["args"];
    if let Some(id)=selected {
     let relevant=match a[0].as_str().unwrap_or("") {
-     "--browser-mcp"=>matches!(id,"concierge"|"schedules"|"team_context"|"task_inbox"|"devices"|"browser"|"terminal"|"office"|"computer"|"skills"|"resources"|"roles"|"workflows"|"sessions"|"gateway"|"a2a"),
+     "--browser-mcp"=>matches!(id,"concierge"|"schedules"|"team_context"|"task_inbox"|"devices"|"browser"|"terminal"|"office"|"computer"|"skills"|"resources"|"roles"|"workflows"|"sessions"|"gateway"|"a2a") || crate::personal_tools::handles(id),
      "--memory-mcp"=>id=="memory", "--knowledge-mcp"=>id=="knowledge",
      "--plugin-mcp"=>id.starts_with("plugin:"), _=>return Err("未识别的内置工具来源".into())
     };
@@ -110,7 +115,7 @@ impl Gateway {
       let tools=crate::browser_tools::tools().as_array().unwrap().iter().filter(|tool|tool["name"].as_str().is_some_and(|name|name.starts_with("a2a_"))).cloned().collect();
       modules.push(Module{id:"a2a".into(), label:"A2A Agent 配置".into(), description:"查询、新增和更新远端 A2A Agent 连接、Agent Card、请求头和令牌 agent configure remote endpoint header 创建 修改 静态配置".into(), source:source.clone(),tools,declared:vec![]});
      }
-     for (id,label,description,prefix) in [("sessions","会话管理","会话查询创建重命名归档删除 session conversation CRUD 会话 管理 创建 归档","session_"),("gateway","工具调用图谱","统一工具网关调用记录、调用链和提供方图谱 gateway graph trace 工具 调用 图谱 链路","gateway_"),("concierge","Lumo 统一管家","按用户目标选择项目、分派真实任务、等待结果、读取管家历史 lumo concierge orchestrator project dispatch task history 管家 调度 项目 分配 汇总","lumo_"),("resources","共享资源管理","规则、本地 Skill、MCP、知识库、资源映射增删改查导入 resource rule skill mcp knowledge map CRUD create update delete 管理 创建 修改 删除 导入","resource_"),("roles","角色管理","角色配置、职责和归档增删改查 role identity agent CRUD 角色 创建 修改 删除 归档","role_"),("workflows","工作流管理","工作流定义与画布数据增删改查 workflow graph CRUD 工作流 创建 修改 删除","workflow_"),("skills","网络技能","内置 find-skills，联网搜索 skills.sh 社区技能索引和 GitHub 技能仓库，查看来源与完整技能包，安装到 Lumo 共享目录 find skill skills discover search install online network 技能 发现 查找 搜索 安装 网络","skills_"),("schedules","定时任务","定时任务计划增删改查和启停 schedule automation recurring timer CRUD 定时 计划 自动化 巡检 修改 删除","schedule_"),("team_context","协作共享上下文","角色任务上下文按需召回、原始目标、历史、成员交接、验收、产物和阶段记录 team context recall search 共享 上下文 交接 召回","team_context_"),("task_inbox","任务收件箱","任务增删改查，提交建议并等待用户确认后执行 task inbox proposal queue CRUD workspace cleanup release restore 待办 收件箱 提案 队列 修改 删除 任务执行空间 工作区 清理 释放 恢复","task_inbox_"),("devices","多电脑协作","跨设备任务派发、电脑协同、远程执行、等待结果 devices collaboration dispatch wait 电脑 设备 协作 派活","device_"),("browser","工具浏览器","网页预览、页面快照、点击、填写、滚动 browser webpage 浏览器 网页 验收","browser_"),("terminal","后台终端","持续开发服务、终端进程、读取日志、输入 terminal shell 终端 命令","terminal_"),("office","办公文件","创建可编辑的 Word DOCX 文档、PowerPoint PPTX 演示文稿、Excel XLSX 工作簿 office ppt spreadsheet 报告 表格","office_"),("computer","电脑应用","macOS 本机应用操作、界面读取、点击、输入、快捷键和截图 computer desktop app 电脑 应用","computer_")] {
+     for (id,label,description,prefix) in [("projects","项目管理","项目生命周期、关联目录、重命名、归档、删除 project project lifecycle","project_"),("notifications","通知渠道","通知 微信 飞书 企业微信 钉钉 Slack Telegram Webhook 发送 测试 渠道 notification","notification_"),("plugins","插件管理","插件商店 安装 启用 停用 更新 升级 marketplace install update plugin","plugin_"),("accounts","账号健康","登录 状态 模型 额度 account health quota model","account_"),("activity","工作活动","运行 排队 等待 阻塞 近期进度 activity running waiting","activity_"),("sessions","会话管理","会话查询创建重命名归档删除 session conversation CRUD 会话 管理 创建 归档","session_"),("gateway","工具调用图谱","统一工具网关调用记录、调用链和提供方图谱 gateway graph trace 工具 调用 图谱 链路","gateway_"),("concierge","Lumo 统一管家","按用户目标选择项目、分派真实任务、等待结果、读取管家历史 lumo concierge orchestrator project dispatch task history 管家 调度 项目 分配 汇总","lumo_"),("resources","共享资源管理","规则、本地 Skill、MCP、知识库、资源映射增删改查导入 resource rule skill mcp knowledge map CRUD create update delete 管理 创建 修改 删除 导入","resource_"),("roles","角色管理","角色配置、职责和归档增删改查 role identity agent CRUD 角色 创建 修改 删除 归档","role_"),("workflows","工作流管理","工作流定义与画布数据增删改查 workflow graph CRUD 工作流 创建 修改 删除","workflow_"),("skills","网络技能","内置 find-skills，联网搜索 skills.sh 社区技能索引和 GitHub 技能仓库，查看来源与完整技能包，安装到 Lumo 共享目录 find skill skills discover search install online network 技能 发现 查找 搜索 安装 网络","skills_"),("schedules","定时任务","定时任务计划增删改查和启停 schedule automation recurring timer CRUD 定时 计划 自动化 巡检 修改 删除","schedule_"),("team_context","协作共享上下文","角色任务上下文按需召回、原始目标、历史、成员交接、验收、产物和阶段记录 team context recall search 共享 上下文 交接 召回","team_context_"),("task_inbox","任务收件箱","任务增删改查、总结草稿及全局任务默认设置 task defaults summary 任务权限 模型 思考深度 收件箱 task inbox proposal queue CRUD workspace cleanup release restore 待办 收件箱 提案 队列 修改 删除 任务执行空间 工作区 清理 释放 恢复","task_inbox_"),("devices","多电脑协作","跨设备任务派发、电脑协同、远程执行、等待结果 devices collaboration dispatch wait 电脑 设备 协作 派活","device_"),("browser","工具浏览器","网页预览、页面快照、点击、填写、滚动 browser webpage 浏览器 网页 验收","browser_"),("terminal","后台终端","持续开发服务、终端进程、读取日志、输入 terminal shell 终端 命令","terminal_"),("office","办公文件","创建可编辑的 Word DOCX 文档、PowerPoint PPTX 演示文稿、Excel XLSX 工作簿 office ppt spreadsheet 报告 表格","office_"),("computer","电脑应用","macOS 本机应用操作、界面读取、点击、输入、快捷键和截图 computer desktop app 电脑 应用","computer_")] {
       if selected.is_some_and(|selected|selected!=id){continue;}
       let tools=crate::browser_tools::tools().as_array().unwrap().iter().filter(|t|t["name"].as_str().is_some_and(|n|n.starts_with(prefix))).cloned().collect();
       let tools:Vec<Value>=tools;
@@ -152,6 +157,9 @@ impl Gateway {
    let text=format!("{} {} {} {}",m.id,m.label,m.description,json!(m.declared)).to_lowercase();
    let mut score=if query.is_empty(){1}else{0};
    score+=terms.iter().filter(|t|text.contains(t.as_str())).count();
+   if !query.is_empty() && m.tools.iter().any(|tool| tool["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&query))) {
+    score+=100;
+   }
    if score==0 {continue;}
    let brief_tools=m.tools.iter().map(|t|{
     let mut tool=json!({"name":t["name"],"loaded":self.loaded.get(&m.id).is_some_and(|s|s.contains(t["name"].as_str().unwrap_or("")))});

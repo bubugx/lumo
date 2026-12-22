@@ -48,7 +48,7 @@ Hermes 在 macOS/Linux 可选择官方稳定版源码安装，所需官方运行
 
 ### 从命令行安装 Skill
 
-在 Lumo 新开的终端中运行 `lumo --help`。系统终端也可以运行同样的命令。macOS 上可以用 `export PATH="/Applications/Lumo.app/Contents/MacOS:$PATH"` 给当前终端加入 `lumo`。
+在 macOS 上，把 Lumo 拖入「应用程序」并打开一次，应用会注册 `~/.local/bin/lumo`，并配置 zsh 和 bash 新开的终端加载该目录。重新打开终端，输入 `lumo` 即可查看命令列表。输入 `lumo skill --help` 可查看 Skill 子命令和参数。
 
 ```sh
 lumo skill search pdf

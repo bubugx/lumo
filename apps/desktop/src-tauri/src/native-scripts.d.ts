@@ -8,13 +8,21 @@ interface BrowserActionArgs {
   horizontalPixels?: number;
 }
 
+interface BrowserPickerTheme {
+  scheme: string;
+  colors: Record<string, string>;
+}
+
 interface Window {
   __lumoMirror?: boolean;
   __lumoBrowserEvents?: {
     report(type: string, payload: unknown): void;
     drain(): { type: string; payload: Record<string, unknown> }[];
   };
-  __lumoPicker?: { setActive(value: boolean): void };
+  __lumoPicker?: {
+    setActive(value: boolean, theme?: BrowserPickerTheme | null): void;
+    setTheme(theme?: BrowserPickerTheme | null): void;
+  };
   __lumoBrowserTools?: { run(action: string, args?: BrowserActionArgs): unknown };
 }
 

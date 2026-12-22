@@ -1,9 +1,11 @@
 import { compileNativeScript } from "../apps/desktop/scripts/build-native-scripts.mjs";
-import { chromium } from "playwright";
-import { readFile, writeFile } from "node:fs/promises";
+import { chromium, webkit } from "playwright";
+import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
 const source = await compileNativeScript("browser-picker");
+const output = resolve(process.env.LUMO_QA_OUTPUT || "work/deploy");
+await mkdir(resolve(output, "screenshots"), { recursive: true });
 // Use the real injection; capture only its native navigation boundary.
 const injected = source
   .replace(
@@ -12,17 +14,64 @@ const injected = source
   )
   .replace('mode: "closed"', 'mode: "open"');
 assert.notEqual(injected, source);
-const browser = await chromium.launch({ channel: "chrome", headless: true });
+const browser =
+  process.env.LUMO_QA_BROWSER === "webkit"
+    ? await webkit.launch({ headless: true })
+    : await chromium.launch({ channel: "chrome", headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 900, height: 650 } });
   await page.setContent(
-    '<title>Annotation fixture</title><div style="padding:100px 20px;height:1200px"><a id="react" href="https://example.com">React</a><p id="details">Element details <input value="private value"><textarea>private text</textarea></p></div>',
+    `<meta http-equiv="Content-Security-Policy" content="style-src 'self'">
+    <title>Annotation fixture</title><div><a id="react" href="https://example.com">React</a><p id="details">Element details <input value="private value"><textarea>private text</textarea></p></div>`,
   );
-  await page.evaluate(() => (window.__reports = []));
+  await page.evaluate(() => {
+    window.__reports = [];
+    document.body.style.cssText = "padding:100px 20px;height:1200px;background:#cf564d;";
+  });
   await page.addScriptTag({ content: injected });
   await page.evaluate(() => window.__lumoPicker.setActive(true));
   await page.locator("#react").click();
-  await page.getByRole("dialog", { name: "节点标注" }).waitFor();
+  const dialog = page.getByRole("dialog", { name: "节点标注" });
+  await dialog.waitFor();
+  for (const [scheme, surface, accent, onAccent, soft] of [
+    ["light", "#ffffff", "#555555", "#ffffff", "#fafafa"],
+    ["dark", "#242424", "#e1e1e1", "#202020", "#202020"],
+    ["dark", "#242424", "#7769b2", "#ffffff", "#353141"],
+  ]) {
+    await page.evaluate(
+      ({ scheme, surface, accent, onAccent, soft }) =>
+        window.__lumoPicker.setTheme({
+          scheme,
+          colors: { surface, accent, soft, "on-accent": onAccent },
+        }),
+      { scheme, surface, accent, onAccent, soft },
+    );
+    const colors = await dialog.evaluate((card) => {
+      const [cancel, reselect, add] = card.querySelectorAll("button");
+      const color = (element, property) => getComputedStyle(element)[property];
+      return [
+        color(card, "backgroundColor"),
+        color(add, "backgroundColor"),
+        color(add, "color"),
+        color(cancel, "backgroundColor"),
+        color(reselect, "backgroundColor"),
+      ];
+    });
+    assert.deepEqual(
+      colors,
+      [surface, accent, onAccent, soft, soft].map(
+        (hex) =>
+          `rgb(${hex
+            .slice(1)
+            .match(/../g)
+            .map((value) => parseInt(value, 16))
+            .join(", ")})`,
+      ),
+    );
+    await page.screenshot({
+      path: resolve(output, "screenshots", `picker-${accent.slice(1)}.png`),
+    });
+  }
   assert.equal(await page.evaluate(() => window.__reports.length), 0);
   await page.getByRole("textbox", { name: "节点标注内容" }).fill("把这个链接改成主要按钮");
   const card = await page.getByRole("dialog").boundingBox();
@@ -52,19 +101,21 @@ try {
   await page.keyboard.press("Escape");
   assert.equal(await page.evaluate(() => window.__reports.at(-1).scheme), "lumo-cancel");
   await page.screenshot({
-    path: resolve("work/deploy/screenshots/browser-annotation-cancelled.png"),
+    path: resolve(output, "screenshots/browser-annotation-cancelled.png"),
   });
   await page.evaluate(() => window.__lumoPicker.setActive(true));
   await page.locator("#react").click();
   await page.getByRole("textbox", { name: "节点标注内容" }).fill("将这里的链接样式改得更突出");
-  await page.screenshot({ path: resolve("work/deploy/screenshots/browser-annotation.png") });
+  await page.screenshot({ path: resolve(output, "screenshots/browser-annotation.png") });
   await writeFile(
-    "work/deploy/workbench-browser-annotation-result.json",
+    resolve(output, "workbench-browser-annotation-result.json"),
     JSON.stringify(
       {
         passed: true,
         checkedAt: new Date().toISOString(),
         checks: [
+          "solid dialog surface and themed buttons under a restrictive style policy",
+          "light, dark and custom palette updates while the dialog is open",
           "selection waits for annotation confirmation",
           "card stays in viewport",
           "annotation and DOM reference delivered together",
@@ -78,7 +129,7 @@ try {
     ),
   );
   console.log(
-    "PASS selected-node annotation, explicit add to chat, reselect, private-form redaction and cancellation",
+    "PASS opaque picker and theme styles under CSP, submission, reselect, private-form redaction and cancellation",
   );
 } finally {
   await browser.close();

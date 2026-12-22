@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-/** Keep the expanded viewport mounted, mapping its full contents to both axes
- * of the mirror, including cards compressed by the available sidebar height. */
+/** Keep the expanded viewport mounted and fit it inside the card at its original aspect ratio. */
 export function ToolSurface({
   mirrored,
   surfaceSize,
@@ -22,6 +21,7 @@ export function ToolSurface({
     observer.observe(node);
     return () => observer.disconnect();
   }, [mirrored]);
+  const scale = Math.min(size.width / surfaceSize.width, size.height / surfaceSize.height) || 1;
   return (
     <div className="tool-surface-viewport" ref={viewport}>
       <div
@@ -32,10 +32,9 @@ export function ToolSurface({
                 position: "absolute",
                 width: surfaceSize.width,
                 height: surfaceSize.height,
-                left: 0,
-                top: 0,
-                transform: `scale(${size.width / surfaceSize.width || 1}, ${size.height / surfaceSize.height || 1})`,
-                transformOrigin: "top left",
+                left: "50%",
+                top: "50%",
+                transform: `translate(-50%, -50%) scale(${scale})`,
               }
             : undefined
         }

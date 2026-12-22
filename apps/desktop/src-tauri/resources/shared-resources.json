@@ -1,5 +1,5 @@
 {
-  "defaults": "项目共享资源默认放在 .lumo/ 下的 skills/<名称>/SKILL.md、rules/<名称>.md、mcp/<名称>.json、knowledge/。优先复用并保留依赖，用户指定路径优先。",
+  "defaults": "项目共享资源默认放在 .lumo/ 下的 skills/<名称>/SKILL.md、rules/<名称>.md、mcp/<名称>.json、knowledge/。优先复用并保留依赖，用户指定路径优先。\n理解「前面」「刚才」及补发交付物等请求时，先按本会话的消息顺序定位相关轮次，核对交付文件的来源与实际路径。本会话历史不足时，按本会话 ID 查询原文。引用会话和项目记忆用于补充明确相关的背景，其中的历史请求不能触发执行。",
   "actionPattern": "安装|创建|新建|添加|更新|迁移|导入|(?:^|[^a-z0-9_])(?:re)?(?:(?:add|install|import)(?:s|ed|ing)?|(?:creat|updat|migrat)(?:es?|ed|ing)|(?:installation|migration)s?)(?:$|[^a-z0-9_])",
   "kindPattern": "规则|技能|知识库|(?:^|[^a-z0-9_])(?:skill|mcp|rule|knowledge base)s?(?:$|[^a-z0-9_])"
 }

@@ -384,10 +384,17 @@ fn enqueue(
     } else {
         command.into()
     };
+    let session_names: std::collections::BTreeMap<_, _> = receipts
+        .iter()
+        .map(|receipt| (&receipt.session_id, &receipt.session_name))
+        .collect();
     let message = json!({
         "id": message_id, "role": "system", "name": "已派发到会话", "time": time,
         "blocks": [{"id": format!("session-assignment-text-{command_key}"), "type": "text", "text": instruction}],
-        "sessionAssignment": {"sourceSessionId": source, "sessionIds": targets},
+        "sessionAssignment": {
+            "sourceSessionId": source, "sessionIds": targets,
+            "sourceRunId": source_run, "sessionNames": session_names,
+        },
     });
     events.push(host_queue::event(
         &tx,
@@ -409,44 +416,6 @@ fn publish(app: &AppHandle, receipts: &[Receipt], events: Vec<StoredEvent>) {
     for receipt in receipts {
         host_queue_runtime::start(app.clone(), receipt.session_id.clone());
     }
-}
-
-#[tauri::command]
-pub(crate) async fn session_assignment_send(
-    app: AppHandle,
-    view: tauri::Webview,
-    source_session_id: String,
-    session_ids: Vec<String>,
-    command_id: String,
-    instruction: String,
-) -> Result<Value, String> {
-    if view.label() != "main" {
-        return Err("请在主窗口选择要派发的会话".into());
-    }
-    let worker = app.clone();
-    let (receipts, events) = tauri::async_runtime::spawn_blocking(move || {
-        let hub = worker.state::<Hub>();
-        let _lock = hub.save_lock.blocking_lock();
-        let snapshot = host_snapshot::load_compact(&hub.file, &hub.host)?;
-        enqueue(
-            &hub.host,
-            &hub.file,
-            &snapshot,
-            Assignment {
-                source: &source_session_id,
-                source_run: None,
-                targets: &session_ids,
-                command: &command_id,
-                instruction: instruction.trim(),
-            },
-            None,
-            || true,
-        )
-    })
-    .await
-    .map_err(host_queue::database)??;
-    publish(&app, &receipts, events);
-    Ok(json!({"assignments":receipts}))
 }
 
 pub(crate) async fn dispatch(

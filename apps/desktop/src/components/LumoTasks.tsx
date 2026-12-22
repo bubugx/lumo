@@ -15,7 +15,12 @@ import {
   lumoWorkStatus,
   type LumoWork,
 } from "@lumo/protocol/lumo";
-import { useLumoWork, openLumoWork, visibleLumoWork } from "../lib/lumo-work";
+import {
+  deletedLumoTaskNotice,
+  useLumoWork,
+  openLumoWork,
+  visibleLumoWork,
+} from "../lib/lumo-work";
 import { useHub } from "../lib/store";
 import "./LumoTasks.less";
 
@@ -93,7 +98,7 @@ export function LumoWorkList({
               <ListTodo size={15} aria-hidden="true" />
               <span>
                 <strong>{item.title}</strong>
-                <small>{item.notice || "任务已被手动永久删除，原任务入口已关闭。"}</small>
+                <small>{item.notice || deletedLumoTaskNotice}</small>
               </span>
               <em>{status}</em>
             </div>

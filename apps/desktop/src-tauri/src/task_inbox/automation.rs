@@ -18,13 +18,14 @@ pub struct Policy {
     pub column_id: Option<String>,
     #[serde(default)]
     pub rules: String,
-    #[serde(default = "attempts")]
-    pub max_attempts: u32,
+    // Preserve the legacy wire value used in existing task request fingerprints.
+    #[serde(default = "legacy_max_attempts", rename = "maxAttempts")]
+    pub(super) _legacy_max_attempts: u32,
 }
 fn auto_role() -> String {
     "auto".into()
 }
-fn attempts() -> u32 {
+fn legacy_max_attempts() -> u32 {
     3
 }
 impl Default for Policy {
@@ -36,7 +37,7 @@ impl Default for Policy {
             dependencies: vec![],
             column_id: None,
             rules: String::new(),
-            max_attempts: attempts(),
+            _legacy_max_attempts: legacy_max_attempts(),
         }
     }
 }
@@ -112,15 +113,24 @@ pub struct Runtime {
 }
 
 pub(super) fn schema(store: &HostStore) -> Result<(), String> {
-    store.connection()?.execute_batch("CREATE TABLE IF NOT EXISTS task_automation_settings(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL,document TEXT NOT NULL);
+    let db = store.connection()?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS task_automation_settings(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL,document TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS task_automation_notices(id TEXT PRIMARY KEY,task_id TEXT NOT NULL,state TEXT NOT NULL,document TEXT);
       CREATE INDEX IF NOT EXISTS task_automation_notices_task ON task_automation_notices(task_id);
-      CREATE TABLE IF NOT EXISTS task_automation_answers(run_id TEXT NOT NULL,request_id TEXT NOT NULL,document TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(run_id,request_id));").map_err(error)
+      CREATE TABLE IF NOT EXISTS task_automation_answers(run_id TEXT NOT NULL,request_id TEXT NOT NULL,document TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(run_id,request_id));").map_err(error)?;
+    db.execute(
+        "UPDATE task_inbox SET revision=revision+1,
+          document=json_set(json_remove(document,'$.management.error'),'$.revision',revision+1)
+          WHERE json_extract(document,'$.management.error')=?1",
+        ["自动接续轮数已用完，请检查结果后手动继续"],
+    )
+    .map_err(error)?;
+    Ok(())
 }
 pub(super) fn settings(store: &HostStore) -> Result<Settings, String> {
     settings_on(&store.connection()?)
 }
-fn settings_on(db: &rusqlite::Connection) -> Result<Settings, String> {
+pub(super) fn settings_on(db: &rusqlite::Connection) -> Result<Settings, String> {
     let raw: Option<String> = db
         .query_row(
             "SELECT document FROM task_automation_settings WHERE id=1",
@@ -176,7 +186,6 @@ pub(super) fn validate_dependencies(
 }
 pub(super) fn validate_policy(policy: &Policy) -> Result<(), String> {
     if !["auto", "specified", "direct"].contains(&policy.role_mode.as_str())
-        || !(1..=20).contains(&policy.max_attempts)
         || policy.dependencies.len() > 40
         || policy.rules.len() > 16000
         || policy.rules.contains('\0')
@@ -360,7 +369,7 @@ pub(super) fn automatic_dispatch_allowed_on(
             .draft
             .automation
             .as_ref()
-            .is_some_and(|policy| policy.enabled && item.management.attempt < policy.max_attempts)
+            .is_some_and(|policy| policy.enabled)
         && wait_reason(item, &items, &config).is_none()
         && capacity(item, &occupants, &config).is_ok())
 }
@@ -550,16 +559,21 @@ pub async fn start_item(
     let file = hub.file.clone();
     let checking_store = store.clone();
     let checking_id = id.clone();
-    let checking_draft = draft.clone();
-    let unchanged = tauri::async_runtime::spawn_blocking(move || {
-        start_preflight_on(&checking_store.connection()?, &checking_id, revision, &checking_draft, automatic)
+    let mut effective = draft.clone();
+    let (defaults, effective_draft, unchanged) = tauri::async_runtime::spawn_blocking(move || {
+        let defaults = super::defaults::settings(&checking_store)?;
+        super::defaults::apply(&defaults, &mut effective);
+        let unchanged = start_preflight_on(
+            &checking_store.connection()?, &checking_id, revision, &effective, automatic,
+        )?;
+        Ok::<_, String>((defaults, effective, unchanged))
     })
     .await
     .map_err(error)??;
     if let Some(item) = unchanged {
         return Ok(item);
     }
-    let choice = super::roles::choose(app, &draft).await?;
+    let choice = super::roles::choose(app, &effective_draft).await?;
     // Role selection may call a model. Reserve admission only when ready to commit.
     let _gate = runtime.gate.lock().await;
     let next = app.clone();
@@ -569,16 +583,16 @@ pub async fn start_item(
         let _lock = hub.save_lock.blocking_lock();
         let db = store.connection()?;
         let tx = write_transaction(&db)?;
-        if let Some(item) = start_preflight_on(&tx, &task_id, revision, &draft, automatic)? {
+        if let Some(item) = start_preflight_on(&tx, &task_id, revision, &effective_draft, automatic)? {
             return Ok((item, vec![]));
         }
         let mut item = get_on(&tx, &task_id)?;
         item.management.role = Some(choice);
-        item.management.role_policy = role_policy(&draft);
-        snapshot_rules(&store, &mut item, &draft)?;
+        item.management.role_policy = role_policy(&effective_draft);
+        snapshot_rules(&store, &mut item, &effective_draft)?;
         write_on(&tx, &item)?;
         tx.commit().map_err(error)?;
-        dispatch::start_with_mode(&store, &file, &task_id, revision, draft, |session| {
+        dispatch::start_with_defaults(&store, &file, &task_id, revision, draft, &defaults, |session| {
             crate::managed_directory(&hub, "chats", session)
         }, automatic)
     })
@@ -856,11 +870,9 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
     if let Some(reason) = start_wait_reason(item, &items, &config, automatic) {
         return if automatic { Ok(item.clone()) } else { Err(reason) };
     }
-    if request.command_id.starts_with("task-continue-")
+    if automatic
         && (!config.enabled
-            || !item.draft.automation.as_ref().is_some_and(|policy| {
-                policy.enabled && item.management.attempt < policy.max_attempts
-            }))
+            || !item.draft.automation.as_ref().is_some_and(|policy| policy.enabled))
     {
         return Ok(item.clone());
     }
@@ -996,7 +1008,6 @@ pub(super) fn manage_on(
                 .automation
                 .get_or_insert_with(Default::default)
                 .enabled = true;
-            item.management.attempt = 0;
             item.management.error = None;
         }
         "pause-auto" => {
@@ -1273,17 +1284,7 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
                 continue;
             }
             if text.trim_end().ends_with("<lumo-task>continue</lumo-task>") {
-                let max = item.draft.automation.as_ref().unwrap().max_attempts;
-                if item.management.attempt >= max {
-                    save_error(
-                        &store,
-                        &item.id,
-                        item.revision,
-                        "自动接续轮数已用完，请检查结果后手动继续",
-                    )
-                    .await?;
-                    changed(app);
-                } else if capacity(item, &occupants, &config).is_ok() {
+                if capacity(item, &occupants, &config).is_ok() {
                     let request = board::Action {
                         id: item.id.clone(),
                         revision: item.revision,

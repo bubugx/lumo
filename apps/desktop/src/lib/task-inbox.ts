@@ -10,6 +10,7 @@ import {
   type TaskInboxStage,
   type TaskInboxResource,
   type TaskAutomationSettings,
+  type TaskDefaultsSettings,
 } from "@lumo/protocol/task-inbox";
 import { call, desktop, uid } from "./bridge";
 import { syncHostEvents, syncHostProjection, useHub } from "./store";
@@ -21,6 +22,9 @@ export { emptyInboxPage, useTaskInbox } from "./task-inbox-state";
 export const useTaskAutomation = create<{ settings?: TaskAutomationSettings; error: string }>(
   () => ({ error: "" }),
 );
+export const useTaskDefaults = create<{ settings?: TaskDefaultsSettings; error: string }>(() => ({
+  error: "",
+}));
 let automationVersion = 0;
 export function acceptTaskAutomationSettings(settings: TaskAutomationSettings) {
   const current = useTaskAutomation.getState().settings;
@@ -42,6 +46,26 @@ export async function saveTaskAutomation(settings: TaskAutomationSettings) {
   const latest = acceptTaskAutomationSettings(saved);
   await refreshTaskInbox();
   return useTaskAutomation.getState().settings || latest;
+}
+let defaultsVersion = 0;
+export function acceptTaskDefaultsSettings(settings: TaskDefaultsSettings) {
+  const current = useTaskDefaults.getState().settings;
+  if (current && current.revision > settings.revision) return current;
+  defaultsVersion++;
+  useTaskDefaults.setState({ settings, error: "" });
+  return settings;
+}
+export async function refreshTaskDefaults() {
+  const version = ++defaultsVersion;
+  try {
+    acceptTaskDefaultsSettings(await call<TaskDefaultsSettings>("task_defaults_settings"));
+  } catch (error) {
+    if (version === defaultsVersion) useTaskDefaults.setState({ error: String(error) });
+  }
+}
+export async function saveTaskDefaults(settings: TaskDefaultsSettings) {
+  const saved = await call<TaskDefaultsSettings>("task_defaults_save", { settings });
+  return acceptTaskDefaultsSettings(saved);
 }
 let refresh: Promise<void> | undefined;
 let refreshAgain = false;
@@ -130,6 +154,7 @@ export async function initTaskInbox() {
   await listen("task-inbox-changed", () => {
     scheduleRuntimeRefresh();
     void refreshTaskAutomation();
+    void refreshTaskDefaults();
   });
   // Direct conversation turns publish committed agent receipts on host-event.
   // Streamed output does not change the task lifecycle or need a list query.
@@ -147,6 +172,7 @@ export async function initTaskInbox() {
   });
   await refreshTaskInbox();
   await refreshTaskAutomation();
+  await refreshTaskDefaults();
 }
 export const inboxDraft = (item?: TaskInboxItem): TaskInboxDraft => ({
   automation: item?.automation ? structuredClone(item.automation) : undefined,

@@ -1,6 +1,7 @@
-import { MessageFeedback, Button as UiButton } from "@lumo/ui";
+import { Button as UiButton } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import { call, desktop, errorText } from "../lib/bridge";
+import { useHub } from "../lib/store";
 import { List, RefreshCw } from "lucide-react";
 import { Modal } from "./Modal";
 type Inventory = {
@@ -13,8 +14,8 @@ const inspect = (name: string, config: Record<string, unknown>, refresh = false)
   const key = JSON.stringify({ name, config });
   const previous = cache.get(key);
   if (!refresh && previous && Date.now() - previous.at < 300000) return previous.value;
-  // Inventory is read once per settings visit, without installing another
-  // client or opening OAuth. Serialize process startup to avoid a CPU spike.
+  // Inventory is read only when requested, without installing another client
+  // or opening OAuth. Serialize process startup to avoid a CPU spike.
   const value = tail.then(() => call<Inventory>("mcp_inspect", { server: { ...config, name } }));
   tail = value.then(
     () => {},
@@ -39,22 +40,10 @@ export function McpAuthorization({
   const key = JSON.stringify({ name, config });
   const operation = useRef(0);
   useEffect(() => {
-    const request = ++operation.current;
+    ++operation.current;
     setInventory(undefined);
     setBusy(false);
     setError("");
-    if (!desktop || !enabled) return;
-    setBusy(true);
-    void inspect(name, config)
-      .then((value) => {
-        if (operation.current === request) setInventory(value);
-      })
-      .catch((e) => {
-        if (operation.current === request) setError(errorText(e));
-      })
-      .finally(() => {
-        if (operation.current === request) setBusy(false);
-      });
     return () => {
       ++operation.current;
     };
@@ -73,7 +62,9 @@ export function McpAuthorization({
     } catch (e) {
       if (operation.current === request) {
         setInventory(undefined);
-        setError(errorText(e));
+        const message = errorText(e);
+        setError(message);
+        useHub.getState().notify(`${name}：${message}`);
       }
     } finally {
       if (operation.current === request) setBusy(false);
@@ -91,9 +82,10 @@ export function McpAuthorization({
                 : "正在读取工具…"
               : inventory
                 ? `${inventory.tools} 个可用工具`
-                : "工具暂不可用"}
+                : error
+                  ? "工具暂不可用"
+                  : "尚未检测"}
         </span>
-        {enabled && !busy && error && <MessageFeedback>{error}</MessageFeedback>}
       </div>
       {enabled && (
         <div className="mcp-inventory-actions">

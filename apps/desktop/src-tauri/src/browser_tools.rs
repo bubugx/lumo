@@ -66,6 +66,10 @@ fn build_tools() -> Value {
     items.as_array_mut().unwrap().extend(crate::task_inbox::tools());
     items.as_array_mut().unwrap().extend(crate::schedule_tools::tools());
     items.as_array_mut().unwrap().extend(crate::management_tools::tools());
+    items.as_array_mut().unwrap().extend(crate::personal_tools::tools());
+    items.as_array_mut().unwrap().extend(crate::task_inbox::defaults::tools());
+    items.as_array_mut().unwrap().extend(crate::task_inbox::summary::tools());
+
     items.as_array_mut().unwrap().extend(crate::tool_gateway::tools());
     items.as_array_mut().unwrap().extend(crate::task_inbox::concierge::tools());
     items.as_array_mut().unwrap().extend(crate::resource_tools::tools());
@@ -115,7 +119,7 @@ pub(crate) async fn dispatch(
     if name.starts_with("lumo_") {
         return crate::task_inbox::concierge::dispatch(app, session_run, name, args).await;
     }
-    if crate::management_tools::tools().iter().any(|t| t["name"]==name) {
+    if name.starts_with("a2a_") {
         return crate::management_tools::dispatch(app,session_run,name,args).await;
     }
     if name.starts_with("resource_") {return crate::resource_tools::dispatch(app,session_run,name,args).await;}
@@ -123,7 +127,6 @@ pub(crate) async fn dispatch(
         let run = app.state::<crate::Hub>().runs.lock().await.get(session_run).cloned().ok_or("任务已结束")?;
         return crate::skills::online::dispatch(app, run, name, args).await;
     }
-    if name.starts_with("schedule_") { return crate::schedule_tools::dispatch(app,session_run,name,args).await; }
     if name.starts_with("browser_") {
         let specs = tools();
         let spec = specs.as_array().unwrap().iter().find(|tool| tool["name"] == name)
@@ -202,7 +205,7 @@ pub(crate) async fn dispatch(
         }
         "browser_navigate" => {
             let action = args["action"].as_str().ok_or("请输入导航动作")?;
-            crate::browser::browser_action(app.clone(), action.into(), Some(session_run.into()))?;
+            crate::browser::browser_action(app.clone(), action.into(), Some(session_run.into()), None)?;
             Ok(json!({"accepted":true,"action":action,"next":"使用browser_wait等待页面，再读取快照确认结果"}))
         }
         "browser_wait" => {

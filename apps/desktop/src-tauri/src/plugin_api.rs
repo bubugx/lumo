@@ -50,6 +50,22 @@ pub async fn plugin_storage(
 pub async fn plugin_database(state:State<'_,Hub>,plugin_id:String,action:String,args:Value)->Result<Value,String>{
     authorize(&state,&plugin_id,"storage")?;
     let root=state.file.parent().ok_or("应用目录不存在")?.to_path_buf();
+    let writes_workflows = match action.as_str() {
+        "set" | "delete" => args["collection"] == "workflows",
+        "batch" => args["operations"].as_array().is_some_and(|operations|
+            operations.iter().any(|operation| operation["collection"] == "workflows")),
+        _ => false,
+    };
+    if plugin_id == "lumo.workflow-studio" && writes_workflows {
+        let lock = state.save_lock.clone().lock_owned().await;
+        // Recheck the current enabled state after serializing with catalog writes.
+        authorize(&state,&plugin_id,"storage")?;
+        return tokio::task::spawn_blocking(move || {
+            let _lock = lock;
+            crate::client_storage::records_checked(&root,&plugin_id,&action,&args,|db|
+                crate::management_tools::native::workflows::validate_committed_graph(db,&action,&args))
+        }).await.map_err(|e|e.to_string())?;
+    }
     tokio::task::spawn_blocking(move || crate::client_storage::records(&root,&plugin_id,&action,&args)).await.map_err(|e|e.to_string())?
 }
 

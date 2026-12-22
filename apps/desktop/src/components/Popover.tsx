@@ -15,6 +15,7 @@ export function Popover({
   align = "start",
   onOpenAutoFocus,
   tooltip,
+  showArrow = false,
 }: {
   trigger?: ReactNode;
   children: ReactNode;
@@ -27,6 +28,7 @@ export function Popover({
   align?: "start" | "center" | "end";
   onOpenAutoFocus?: RPopover.PopoverContentProps["onOpenAutoFocus"];
   tooltip?: string;
+  showArrow?: boolean;
 }) {
   const scope = useScopeDismiss(() => onOpenChange?.(false));
   const button = (
@@ -48,6 +50,7 @@ export function Popover({
           collisionPadding={14}
         >
           {children}
+          {showArrow && <RPopover.Arrow className="popover-arrow" width={12} height={6} />}
         </RPopover.Content>
       </RPopover.Portal>
     </RPopover.Root>

@@ -2,10 +2,14 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   flex: none;
   border-radius: 50%;
+}
+.header-tools .icon-button > svg {
+  width: 18px;
+  height: 18px;
 }
 .usage-agent-ring::before {
   position: absolute;
@@ -89,18 +93,17 @@
   min-height: var(--control-height);
   padding-block: 0;
   gap: 6px;
-  margin-inline-start: auto;
   max-width: 52%;
 }
 .usage-agent-group {
-  padding: 12px 16px;
+  padding: 8px 16px;
   & + & {
     border-top: 1px solid var(--border);
   }
 }
 .usage-agent-heading {
   min-height: 26px;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
   > h3 {
     min-width: 0;
     margin: 0;
@@ -111,23 +114,31 @@
     font-weight: 600;
   }
 }
+.usage-agent-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-inline-start: auto;
+}
 .usage-overview-row {
+  padding: 2px 0;
   overflow-wrap: anywhere;
   & + & {
-    margin-top: 8px;
-    padding-top: 6px;
+    margin-top: 3px;
+    padding-top: 4px;
     border-top: 1px solid var(--border);
   }
   > p {
-    margin: 7px 0 0;
+    margin: 3px 0 0;
     color: var(--muted);
     font-size: 11px;
     line-height: 1.5;
   }
   .usage-quota-list {
-    margin-top: 4px;
+    margin-top: 2px;
     display: grid;
-    gap: 8px;
+    gap: 5px;
   }
   .usage-quota-window {
     padding: 0;
@@ -144,7 +155,7 @@
 }
 .usage-overview-row-heading {
   gap: 6px;
-  min-height: 24px;
+  min-height: 21px;
   font-size: 11px;
   color: var(--muted);
   .refresh-button {
@@ -184,7 +195,7 @@
   color: var(--muted);
 }
 .usage-details-trigger.text-button {
-  margin-top: 7px;
+  margin-top: 0;
   min-height: 24px;
   padding: 2px 0;
   gap: 4px;

@@ -42,6 +42,7 @@ import {
   type TaskInboxDraft,
   type TaskInboxAction,
   type TaskAutomationSettings,
+  type TaskDefaultsSettings,
   type TaskInboxItem,
 } from "@lumo/protocol/task-inbox";
 import { useHub } from "../lib/store";
@@ -55,7 +56,7 @@ import {
   computerTaskCatalog,
   useComputerTaskPage,
 } from "../lib/computer-tasks";
-import { computerReference } from "../lib/computer-identity";
+import { computerObjectId, computerReference } from "../lib/computer-identity";
 import { computerName, leaveComputerSession, openComputerSession } from "../lib/computer-workspace";
 import {
   ComputerPageStatus,
@@ -78,11 +79,7 @@ import {
   type InboxBoardStage,
   type TaskBoardMove,
 } from "./TaskInboxBoard";
-import {
-  TaskAutomationToolbar,
-  TaskAutomationFields,
-  defaultTaskAutomation,
-} from "./TaskAutomation";
+import { TaskAutomationToolbar, TaskRoleFields, defaultTaskAutomation } from "./TaskAutomation";
 import { TaskInboxFields } from "./TaskInboxFields";
 import { TaskSessionLink } from "./TaskSessionLink";
 import { ComposerAttachments } from "./ComposerAttachments";
@@ -217,6 +214,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const [busy, setBusy] = useState("");
   const [moving, setMoving] = useState<TaskBoardMove>();
   const [automationSettings, setAutomationSettings] = useState<TaskAutomationSettings>();
+  const [taskDefaults, setTaskDefaults] = useState<TaskDefaultsSettings>();
   const [queue, setQueue] = useState("");
   const queueList = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -452,8 +450,13 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         ? undefined
         : computerPage.scope;
     const next = inboxDraft();
-    if (queue)
-      next.automation = { ...defaultTaskAutomation(), ...next.automation, columnId: queue };
+    if (taskDefaults?.agentId) {
+      next.agentId = creationComputer.current
+        ? computerObjectId(creationComputer.current, taskDefaults.agentId)
+        : taskDefaults.agentId;
+    }
+    next.automation = { ...defaultTaskAutomation(), ...next.automation, enabled: true };
+    if (queue) next.automation.columnId = queue;
     setDraft(next);
     setCreateStage(stage);
     setEvidence("");
@@ -497,16 +500,12 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       replace(updated);
       setDraft(inboxDraft(updated));
     });
-  const batch = async (
-    action: "start" | "archive" | "unarchive" | "enable-auto" | "pause-auto" | "release",
-  ) => {
+  const batch = async (action: "start" | "archive" | "unarchive" | "release") => {
     const entries = items.filter((entry) => checked.includes(entry.id));
     const names = {
       start: "开始执行",
       archive: "归档",
       unarchive: "恢复",
-      "enable-auto": "允许自动执行",
-      "pause-auto": "暂停自动执行",
       release: "释放工作区",
     };
     const preview = entries.map((entry) => {
@@ -520,11 +519,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         reason = "执行仍在进行，请先停止";
       if (action === "archive" && entry.management?.archivedAt) reason = "已经归档";
       if (action === "unarchive" && !entry.management?.archivedAt) reason = "任务未归档";
-      if (action === "enable-auto" && entry.recordedStage) reason = "登记任务使用已有进度或交付";
       if (action === "release" && !entry.management?.workspace) reason = "没有独立工作区";
       if (action === "release" && entry.management?.workspace?.custom)
         reason = "用户指定目录由用户管理，保留原目录";
-      if (["start", "enable-auto"].includes(action) && !reason)
+      if (action === "start" && !reason)
         reason =
           taskInboxMissing(entry) ||
           (action === "start" ? taskInboxExecutionUnavailable(entry, hub) : "");
@@ -543,7 +541,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       .join("\n");
     if (
       !(await confirmAction(
-        `${names[action]}：可处理 ${eligible.length} 项，跳过 ${preview.length - eligible.length} 项。${action === "unarchive" ? "恢复后自动执行保持暂停。" : action === "release" ? "将先保存成果并检查工作区归属、修改和活动进程，无法安全释放的任务会保留现场。" : ""}${skipped ? `\n\n跳过事项：\n${skipped}` : ""}`,
+        `${names[action]}：可处理 ${eligible.length} 项，跳过 ${preview.length - eligible.length} 项。${action === "unarchive" ? "恢复后按全局自动调度处理。" : action === "release" ? "将先保存成果并检查工作区归属、修改和活动进程，无法安全释放的任务会保留现场。" : ""}${skipped ? `\n\n跳过事项：\n${skipped}` : ""}`,
         { title: "批量操作预检", confirmText: names[action] },
       ))
     )
@@ -810,12 +808,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     manage(item, item.management?.archivedAt ? "unarchive" : "archive"),
                 },
                 {
-                  label: item.automation?.enabled ? "暂停自动执行" : "允许自动执行",
-                  disabled: !!busy || !!item.management?.archivedAt || !!item.recordedStage,
-                  onSelect: () =>
-                    manage(item, item.automation?.enabled ? "pause-auto" : "enable-auto"),
-                },
-                {
                   label: "恢复工作区",
                   disabled: !!busy || item.management?.workspace?.status !== "released",
                   onSelect: () => manage(item, "restore-workspace"),
@@ -927,6 +919,13 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                       remoteComputer === computerPage.scope
                         ? automationSettings?.defaultPermissionMode
                         : undefined
+                    }
+                    taskDefaults={
+                      remoteComputer
+                        ? remoteComputer === computerPage.scope
+                          ? taskDefaults
+                          : undefined
+                        : taskDefaults
                     }
                     item={item}
                     disabled={!!busy}
@@ -1067,28 +1066,20 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             {!item.management?.archivedAt && (
               <>
                 {!editable && (
-                  <>
-                    <TaskAutomationFields
-                      draft={draft}
-                      item={item}
-                      disabled={!!busy}
-                      onChange={change}
-                    />
-                    <Button
-                      className="secondary"
-                      disabled={!!busy}
-                      loading={busy === "policy"}
-                      onClick={() =>
-                        void perform("policy", async () => {
-                          const updated = await taskInbox.update(item, "policy", draft);
-                          replace(updated);
-                          setDraft(inboxDraft(updated));
-                        })
-                      }
-                    >
-                      保存后续执行策略
-                    </Button>
-                  </>
+                  <TaskRoleFields
+                    draft={draft}
+                    item={item}
+                    disabled={!!busy}
+                    onChange={change}
+                    saving={busy === "policy"}
+                    onSave={() =>
+                      void perform("policy", async () => {
+                        const updated = await taskInbox.update(item, "policy", draft);
+                        replace(updated);
+                        setDraft(inboxDraft(updated));
+                      })
+                    }
+                  />
                 )}
                 {remoteComputer === workflowOwner &&
                   !!automationSettings &&
@@ -1447,12 +1438,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 <PanelLeft size={17} />
               </Button>
             )}
-            <Select
-              label="任务视图"
-              value={view}
-              onValueChange={(value) => chooseView(value as View, project, queue)}
-              options={views.map(({ id }) => ({ value: id, label: viewNames[id] }))}
-            />
             <ComputerScopePicker section="tasks" />
             {project && <span className="inbox-header-scope">{projectName(project)}</span>}
             {queue && (
@@ -1467,6 +1452,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               }
               version={version}
               onSettings={setAutomationSettings}
+              onDefaults={setTaskDefaults}
               onQueueCreated={(id) => {
                 updatePrefs({ sidebar: true });
                 chooseView("all", "", id);
@@ -1697,8 +1683,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 options={[
                   { value: "", label: "批量操作…" },
                   { value: "start", label: "开始执行" },
-                  { value: "enable-auto", label: "允许自动执行" },
-                  { value: "pause-auto", label: "暂停自动执行" },
                   { value: "archive", label: "归档" },
                   { value: "unarchive", label: "恢复归档" },
                   { value: "release", label: "释放工作区" },
@@ -1850,6 +1834,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 draft={draft}
                 computerId={creationComputer.current}
                 remoteDefaultPermissionMode={automationSettings?.defaultPermissionMode}
+                taskDefaults={taskDefaults}
                 disabled={!!busy}
                 onChange={change}
                 onImportingChange={setImportingResources}

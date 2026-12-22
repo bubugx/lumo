@@ -221,10 +221,14 @@ export class VoiceController {
         const text = event.text?.trim() || this.state.text.trim();
         if (!text) {
           this.patch({ ...emptyVoice });
-        } else if (event.confirmed !== true || !event.text?.trim()) {
+        } else if (!event.text?.trim()) {
           this.patch({ text });
           this.fail("未能确认最终识别结果，文字已保留，请检查后发送。");
         } else {
+          // Some system recognizers close the task after emitting a usable
+          // final transcript but omit their confirmation bit. The transcript
+          // is already the terminal result in that case; requiring the bit
+          // made shortcut dictation stop with text visible but never submit.
           this.patch({ phase: "review", text, level: 0 });
           void this.commit();
         }

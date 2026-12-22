@@ -49,7 +49,6 @@ const policy = (patch: Partial<TaskAutomation> = {}): TaskAutomation => ({
   roleMode: "direct",
   rules: "TASK_RULE_CHECK",
   dependencies: [],
-  maxAttempts: 3,
   ...patch,
 });
 const settings = () => call<TaskAutomationSettings>("task_automation_settings");
@@ -1321,12 +1320,12 @@ export function taskAutomationChecks(qa: QA) {
         const item = await get(continued.id);
         return item.management?.attempt === 2 && taskInboxStage(item) === "review" && item;
       }, "second round real delivery");
-      const budget = await create("轮数耗尽停止自动循环", "BUDGET", { maxAttempts: 2 });
-      const exhausted = await qa.until(async () => {
-        const item = await get(budget.id);
-        return item.management?.error?.includes("轮数") && item;
-      }, "finite continuation budget");
-      check(exhausted.management?.attempt === 2, "Scheduler exceeded attempt budget");
+      const multiRound = await create("持续接续至交付", "MULTI_ROUND", { maxAttempts: 2 });
+      await qa.until(async () => {
+        const item = await get(multiRound.id);
+        if (item.management?.error) throw Error(item.management.error);
+        return item.management?.attempt === 5 && taskInboxStage(item) === "review" && item;
+      }, "automatic delivery after five rounds with a legacy round limit of two");
       const blocked = await create("信息不足进入待处理", "BLOCKED");
       await qa.until(
         async () => (await get(blocked.id)).management?.error?.includes("补充信息"),
@@ -1365,12 +1364,12 @@ export function taskAutomationChecks(qa: QA) {
       await saveTaskAutomation({ ...(await settings()), enabled: true });
       await waitStage(qa, paused.id, "review");
       pass("自动 / 指定 / 无匹配回退 / 指定角色不可用四种真实执行策略");
-      pass("真实两轮接续、轮数耗尽停止、接续失败隔离、准备期间暂停再自动恢复");
+      pass("真实两轮接续、跨旧轮数上限完成五轮交付、接续失败隔离、准备期间暂停再自动恢复");
       return {
         checks: checks.slice(-2),
         selected: selected.id,
         continued: continued.id,
-        budget: budget.id,
+        multiRound: multiRound.id,
         blocked: blocked.id,
       };
     },

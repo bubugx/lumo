@@ -1023,6 +1023,32 @@ fn deletion_and_archival_commit_together_and_rollback_together() {
 }
 
 #[test]
+fn task_deletion_keeps_a_host_change_published_after_its_snapshot_was_read() {
+    let (dir, store) = store();
+    let (file, started) = started_fixture(&dir, &store, "delete-with-new-project");
+    let request = action(&started, "delete-with-new-project", "delete");
+    board::pause_for_control(&store, &request).unwrap();
+    let snapshot = crate::host_snapshot::load_compact(&file, &store).unwrap();
+    let db = store.connection().unwrap();
+    let tx = write_transaction(&db).unwrap();
+    crate::host_sessions::commit_change(&tx, "another-project", "source", &snapshot,
+        crate::host_sessions::Change {
+            collection: crate::host_sessions::Collection::Workspaces,
+            id: "another-project".into(),
+            value: json!({"id":"another-project","name":"同时创建的项目"}),
+        },
+    ).unwrap();
+    tx.commit().unwrap();
+
+    let (_, events) = board::apply_latest(&store, &request, Some(snapshot)).unwrap();
+    assert_eq!(events[0].kind, "session.changed");
+    assert!(get_on(&db, &started.id).is_err());
+    let saved = crate::host_snapshot::load_compact(&file, &store).unwrap();
+    assert!(saved["sessions"][0]["archivedAt"].is_number());
+    assert!(saved["workspaces"].as_array().unwrap().iter().any(|p| p["id"] == "another-project"));
+}
+
+#[test]
 fn native_model_and_reasoning_are_preserved_in_task_admission() {
     let (dir, store) = store();
     let file = launch_fixture(&dir);

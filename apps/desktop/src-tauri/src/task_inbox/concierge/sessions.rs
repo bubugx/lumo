@@ -204,6 +204,7 @@ pub(super) fn create(
         "lumo.session.create",
         snapshot,
         &crate::host_sessions::Mutation {
+            changes: vec![],
             create: vec![session],
             invalidate_native: vec![],
             archive: Default::default(),

@@ -220,36 +220,42 @@ fn missing_event_projection_conflicts_and_invalid_batches_do_not_commit() {
     let s = setup();
     for mutation in [
         Mutation {
+            changes: vec![],
             create: vec![],
             invalidate_native: vec![],
             archive: Default::default(),
             relocate: Default::default(),
         },
         Mutation {
+            changes: vec![],
             create: vec![s.base["sessions"][0].clone()],
             invalidate_native: vec![],
             archive: Default::default(),
             relocate: Default::default(),
         },
         Mutation {
+            changes: vec![],
             create: vec![json!({"id":"bad","messages":null})],
             invalidate_native: vec![],
             archive: Default::default(),
             relocate: Default::default(),
         },
         Mutation {
+            changes: vec![],
             create: vec![json!({"id":"界".repeat(100),"messages":[]})],
             invalidate_native: vec![],
             archive: Default::default(),
             relocate: Default::default(),
         },
         Mutation {
+            changes: vec![],
             create: vec![],
             invalidate_native: vec!["missing".into()],
             archive: Default::default(),
             relocate: Default::default(),
         },
         Mutation {
+            changes: vec![],
             create: vec![],
             invalidate_native: vec!["source".into(), "source".into()],
             archive: Default::default(),
@@ -386,6 +392,7 @@ fn native_publication_fixture() {
                 .unwrap()
                 .remove("nativeContextInvalidated");
             let mutation = Mutation {
+                changes: vec![],
                 create: vec![session],
                 invalidate_native: vec!["restored".into()],
             archive: Default::default(),

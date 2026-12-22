@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -17,7 +17,12 @@ fn viewports() -> &'static Mutex<HashMap<String, f64>> {
 fn mirrors() -> &'static Mutex<HashSet<String>> {
     MIRRORS.get_or_init(Default::default)
 }
-static PICKING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+#[derive(Deserialize, Serialize)]
+pub struct PickerTheme {
+    scheme: String,
+    colors: HashMap<String, String>,
+}
+static PICKING: OnceLock<Mutex<HashMap<String, Option<PickerTheme>>>> = OnceLock::new();
 static NAVIGATIONS: OnceLock<Mutex<HashMap<String, (String, bool)>>> = OnceLock::new();
 fn navigations() -> &'static Mutex<HashMap<String, (String, bool)>> {
     NAVIGATIONS.get_or_init(Default::default)
@@ -27,7 +32,7 @@ pub(crate) fn browser_agent_open_ready(tab: &str, requested: &str) -> bool {
     label(Some(tab)).ok().is_some_and(|id| navigations().lock().unwrap().get(&id)
         .is_some_and(|(url, loading)| url == requested.as_str() && !loading))
 }
-fn picking() -> &'static Mutex<HashSet<String>> {
+fn picking() -> &'static Mutex<HashMap<String, Option<PickerTheme>>> {
     PICKING.get_or_init(Default::default)
 }
 pub fn label(tab: Option<&str>) -> Result<String, String> {
@@ -105,11 +110,11 @@ fn sync_browser_state(app: &AppHandle, view: &tauri::Webview, tab: Option<String
                     Some("lumo-pick") if item["payload"]["url"].as_str() == Some(url) &&
                         ["selector", "tag", "text", "html"].iter().all(|key| item["payload"][key].is_string()) &&
                         ["x", "y", "width", "height"].iter().all(|key| item["payload"]["bounds"][key].is_number()) &&
-                        picking().lock().unwrap().remove(&id) => {
+                        picking().lock().unwrap().remove(&id).is_some() => {
                         event(&app, "browser-element-selected", &tab, item["payload"].clone());
                         event(&app, "browser-picker", &tab, json!({"active":false}));
                     }
-                    Some("lumo-cancel") if picking().lock().unwrap().remove(&id) => {
+                    Some("lumo-cancel") if picking().lock().unwrap().remove(&id).is_some() => {
                         event(&app, "browser-picker", &tab, json!({"active":false}));
                     }
                     Some("lumo-route") if item["payload"]["restore"] == true && mirrors().lock().unwrap().contains(&id) => {
@@ -241,7 +246,22 @@ pub async fn browser_open(
       }
       NewWindowResponse::Deny
   })
-  .on_page_load(move|view,payload|{let finished=matches!(payload.event(),PageLoadEvent::Finished);if let Some((_,loading))=navigations().lock().unwrap().get_mut(&page_label){*loading=!finished;}event(&page_app,"browser-state",&page_tab,json!({"url":payload.url().as_str(),"loading":!finished}));if finished{if mirrors().lock().unwrap().contains(&page_label){let _=view.eval("window.__lumoMirror=true");}let _=sync_browser_state(&page_app,&view,page_tab.clone());if picking().lock().unwrap().contains(&page_label){let _=view.eval("window.__lumoPicker?.setActive(true)");}}});
+  .on_page_load(move |view, payload| {
+      let finished = matches!(payload.event(), PageLoadEvent::Finished);
+      if let Some((_, loading)) = navigations().lock().unwrap().get_mut(&page_label) {
+          *loading = !finished;
+      }
+      event(&page_app, "browser-state", &page_tab, json!({"url":payload.url().as_str(),"loading":!finished}));
+      if finished {
+          if mirrors().lock().unwrap().contains(&page_label) {
+              let _ = view.eval("window.__lumoMirror=true");
+          }
+          let _ = sync_browser_state(&page_app, &view, page_tab.clone());
+          if let Some(theme) = picking().lock().unwrap().get(&page_label) {
+              let _ = view.eval(format!("window.__lumoPicker?.setActive(true,{})", json!(theme)));
+          }
+      }
+  });
         app.get_window("main")
             .ok_or("主窗口不存在")?
             .add_child(
@@ -362,6 +382,7 @@ pub fn browser_action(
     app: AppHandle,
     action: String,
     tab_id: Option<String>,
+    picker_theme: Option<PickerTheme>,
 ) -> Result<(), String> {
     let id = label(tab_id.as_deref())?;
     let view = app.get_webview(&id).ok_or("请先打开网页")?;
@@ -370,20 +391,28 @@ pub fn browser_action(
         "back" => "history.back()",
         "forward" => "history.forward()",
         "reload" => return view.reload().map_err(|e| e.to_string()),
+        "pick-theme" => {
+            let mut picks = picking().lock().unwrap();
+            if let Some(theme) = picks.get_mut(&id) {
+                *theme = picker_theme;
+                view.eval(format!("window.__lumoPicker?.setTheme({})", json!(theme)))
+                    .map_err(|e| e.to_string())?;
+            }
+            return Ok(());
+        }
         "pick" => {
             let mut picks = picking().lock().unwrap();
-            let active = if picks.remove(&id) {
-                false
+            let active = picks.remove(&id).is_none();
+            let theme = if active {
+                let theme = json!(&picker_theme);
+                picks.insert(id, picker_theme);
+                theme
             } else {
-                picks.insert(id);
-                true
+                Value::Null
             };
             event(&app, "browser-picker", &tab_id, json!({"active":active}));
-            if active {
-                "window.__lumoPicker?.setActive(true)"
-            } else {
-                "window.__lumoPicker?.setActive(false)"
-            }
+            return view.eval(format!("window.__lumoPicker?.setActive({active},{theme})"))
+                .map_err(|e| e.to_string());
         }
         _ => return Err("不支持的浏览器操作".into()),
     };

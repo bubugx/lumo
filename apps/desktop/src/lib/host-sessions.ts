@@ -1,13 +1,21 @@
 import type { Session, Snapshot } from "./types";
 import type { StoredHostEvent } from "./host-stream";
 
+const collections = ["workspaces", "roles", "schedules", "plugins"] as const;
+type Catalog = Partial<Pick<Snapshot, (typeof collections)[number]>>;
+type Change = {
+  collection: (typeof collections)[number] | "sessions";
+  id: string;
+  value: Record<string, unknown> | null;
+};
+
 /** The mutation and its version/cursor advance together. A checkpoint may
  * already contain the mutation; replay must not resurrect a later deletion
  * or overwrite subsequent edits. This projection never changes navigation. */
 export function projectHostSessions(
-  snapshot: Pick<Snapshot, "sessions" | "hostSessionRevision">,
+  snapshot: Pick<Snapshot, "sessions" | "hostSessionRevision"> & Catalog,
   event: StoredHostEvent,
-): Pick<Snapshot, "sessions" | "hostSessionRevision" | "hostEventCursor"> {
+): Pick<Snapshot, "sessions" | "hostSessionRevision" | "hostEventCursor"> & Catalog {
   const revision = event.data.revision;
   if (
     event.kind !== "session.changed" ||
@@ -30,9 +38,11 @@ export function projectHostSessions(
         create?: unknown;
         invalidateNative?: unknown;
         archive?: Record<string, number>;
+        changes?: Change[];
         relocate?: Record<
           string,
-          { directory: string; projectDirectories: Session["projectDirectories"] }
+          Pick<Session, "directory" | "projectDirectories"> &
+            Partial<Pick<Session, "workspaceId" | "workspaceIds" | "name">>
         >;
       }
     | undefined;
@@ -48,7 +58,9 @@ export function projectHostSessions(
       (!mutation.relocate ||
         typeof mutation.relocate !== "object" ||
         Array.isArray(mutation.relocate))) ||
-    (!mutation.create.length &&
+    (mutation.changes !== undefined && !Array.isArray(mutation.changes)) ||
+    (!mutation.changes?.length &&
+      !mutation.create.length &&
       !mutation.invalidateNative.length &&
       !Object.keys(mutation.archive || {}).length &&
       !Object.keys(mutation.relocate || {}).length)
@@ -93,7 +105,7 @@ export function projectHostSessions(
       location.projectDirectories.some((project) => !project || !validPath(project.path))
     )
       throw new Error("迁移会话不存在或执行目录无效");
-  const sessions = snapshot.sessions.map((session) =>
+  let sessions = snapshot.sessions.map((session) =>
     invalidated.has(session.id) || mutation.relocate?.[session.id]
       ? {
           ...session,
@@ -101,6 +113,17 @@ export function projectHostSessions(
             ? {
                 directory: mutation.relocate[session.id].directory,
                 projectDirectories: mutation.relocate[session.id].projectDirectories,
+                ...(mutation.relocate[session.id].workspaceId
+                  ? {
+                      workspaceId: mutation.relocate[session.id].workspaceId,
+                      workspaceIds: mutation.relocate[session.id].workspaceIds?.length
+                        ? mutation.relocate[session.id].workspaceIds
+                        : [mutation.relocate[session.id].workspaceId!],
+                    }
+                  : {}),
+                ...(mutation.relocate[session.id].name
+                  ? { name: mutation.relocate[session.id].name!.trim(), renamed: true }
+                  : {}),
               }
             : {}),
           nativeIds: {},
@@ -108,15 +131,61 @@ export function projectHostSessions(
         }
       : session,
   );
+  sessions = [
+    ...sessions.map((session) =>
+      mutation.archive?.[session.id]
+        ? { ...session, archivedAt: mutation.archive[session.id] }
+        : session,
+    ),
+    ...(mutation.create as Session[]),
+  ];
+  const updates: Catalog = {};
+  for (const change of mutation.changes ?? []) {
+    if (
+      !change ||
+      !validId(change.id) ||
+      (change.value !== null &&
+        (!change.value || typeof change.value !== "object" || Array.isArray(change.value)))
+    )
+      throw new Error("宿主管理记录无效");
+    const { collection, id, value } = change;
+    if (collection === "sessions") {
+      if (
+        !sessions.some((s) => s.id === id) ||
+        (value &&
+          Object.keys(value).some((key) => !["name", "renamed", "archivedAt"].includes(key)))
+      )
+        throw new Error("宿主会话元数据无效");
+      sessions = value
+        ? sessions.map((s) =>
+            s.id === id
+              ? {
+                  ...s,
+                  ...value,
+                  archivedAt:
+                    value.archivedAt === null
+                      ? undefined
+                      : typeof value.archivedAt === "number"
+                        ? value.archivedAt
+                        : s.archivedAt,
+                }
+              : s,
+          )
+        : sessions.filter((s) => s.id !== id);
+    } else {
+      if (!collections.includes(collection) || (value && value.id !== id))
+        throw new Error("宿主管理列表无效");
+      const current = updates[collection] ?? snapshot[collection] ?? [];
+      const items =
+        value && current.some((item) => item.id === id)
+          ? current.map((item) => (item.id === id ? value : item))
+          : [...current.filter((item) => item.id !== id), ...(value ? [value] : [])];
+      Object.assign(updates, { [collection]: items });
+    }
+  }
   return {
-    sessions: [
-      ...sessions.map((session) =>
-        mutation.archive?.[session.id]
-          ? { ...session, archivedAt: mutation.archive[session.id] }
-          : session,
-      ),
-      ...(mutation.create as Session[]),
-    ],
+    ...updates,
+    sessions,
     hostSessionRevision: revision as number,
     hostEventCursor: event.sequence,
   };

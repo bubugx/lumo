@@ -152,6 +152,7 @@ export function ResourceScopeControls({
       </div>
       <section
         id={`${id}-panel`}
+        className={`resource-scope-panel ${state.view}`}
         role="tabpanel"
         aria-labelledby={`${id}-${state.view}`}
         aria-busy={state.scanning}
@@ -185,12 +186,6 @@ export function ResourceScopeControls({
                 ]}
               />
             )}
-            <p title={state.workspace?.path}>
-              {state.workspace?.path ||
-                (state.projectId === unassignedProject
-                  ? `将${label}所在目录添加为项目后，即可编辑和移除资源。`
-                  : `先在工作台添加项目，再管理项目${label}。`)}
-            </p>
           </div>
         )}
         {children}

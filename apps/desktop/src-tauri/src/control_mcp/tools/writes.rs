@@ -118,6 +118,7 @@ pub fn create(
             "control.thread.create",
             &snapshot,
             &host_sessions::Mutation {
+                changes: vec![],
                 create: vec![session],
                 invalidate_native: vec![],
             archive: Default::default(),

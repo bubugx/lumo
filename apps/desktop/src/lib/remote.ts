@@ -109,6 +109,7 @@ export type RemoteConfig = {
 };
 
 export function createRemote(channel: string) {
+  type RemoteSnapshot = { sessions: Array<{ id: string }>; [key: string]: unknown };
   const media = new RemoteMedia();
   type SearchHit = { kind: "session" | "schedule"; id: string };
   let lastSearch: { query: string; version: string; items: SearchHit[] } | undefined;
@@ -135,6 +136,28 @@ export function createRemote(channel: string) {
   const seen = new Set<string>();
   let selectedSession = "";
   let sideSession = "";
+  // Tool-panel navigation changes the hub state too. Keep those transient
+  // changes out of the remote snapshot path when the synchronized data did
+  // not change.
+  let snapshotCache:
+    | {
+        sessions: unknown;
+        schedules: unknown;
+        roles: unknown;
+        workspaces: unknown;
+        resources: unknown;
+        plugins: unknown;
+        agents: unknown;
+        detections: unknown;
+        providerInstances: unknown;
+        defaultPermissionMode: unknown;
+        inboxPage: unknown;
+        selectedSession: string;
+        sideSession: string;
+        device: unknown;
+        value: RemoteSnapshot;
+      }
+    | undefined;
   const broadcast = coalesceBroadcast(async (receiptId) => {
     if (useRemote.getState().approved)
       await send({ type: "snapshot", result: snapshot(), ...(receiptId ? { receiptId } : {}) });
@@ -332,6 +355,26 @@ export function createRemote(channel: string) {
       void hub.save().catch(() => {});
       hub = useHub.getState();
     }
+    const inboxPage = useTaskInbox.getState().page;
+    if (
+      !history &&
+      snapshotCache &&
+      snapshotCache.sessions === hub.sessions &&
+      snapshotCache.schedules === hub.schedules &&
+      snapshotCache.roles === hub.roles &&
+      snapshotCache.workspaces === hub.workspaces &&
+      snapshotCache.resources === hub.resources &&
+      snapshotCache.plugins === hub.plugins &&
+      snapshotCache.agents === hub.agents &&
+      snapshotCache.detections === hub.detections &&
+      snapshotCache.providerInstances === hub.providerInstances &&
+      snapshotCache.defaultPermissionMode === hub.defaultPermissionMode &&
+      snapshotCache.inboxPage === inboxPage &&
+      snapshotCache.selectedSession === selectedSession &&
+      snapshotCache.sideSession === sideSession &&
+      snapshotCache.device === deviceInfo
+    )
+      return snapshotCache.value;
     const index = computerSessionIndex(hub.sessions, 0, 1);
     const detailed = (id: string) => id === selectedSession || id === sideSession;
     const sessions = hub.sessions
@@ -604,19 +647,17 @@ export function createRemote(channel: string) {
         selectedSessionId: selectedSession,
         sessionIndexVersion: index.version,
         sessionIndexTotal: index.total,
-        taskInboxCounts: useTaskInbox.getState().page.counts,
+        taskInboxCounts: inboxPage.counts,
         taskCenterVersion: JSON.stringify([
-          useTaskInbox
-            .getState()
-            .page.items.map((i) => [
-              i.id,
-              i.revision,
-              i.runId,
-              i.stage,
-              i.executionStatus,
-              i.executionWaiting,
-              i.controlPending,
-            ]),
+          inboxPage.items.map((i) => [
+            i.id,
+            i.revision,
+            i.runId,
+            i.stage,
+            i.executionStatus,
+            i.executionWaiting,
+            i.controlPending,
+          ]),
           (hub.schedules || [])
             .slice(0, 100)
             .map((t) => [
@@ -692,6 +733,7 @@ export function createRemote(channel: string) {
           "host_team",
           "desktop_workspace_v1",
           "task_default_permission_v1",
+          "task_defaults_v1",
           ...(channel === "mobile" ? ["pairing-delegation"] : []),
         ],
         updated: Date.now(),
@@ -700,6 +742,24 @@ export function createRemote(channel: string) {
     );
     const elapsed = performance.now() - started;
     if (elapsed >= 250) diagnostic("native_ok", "remote_snapshot_build", elapsed);
+    if (!history)
+      snapshotCache = {
+        sessions: hub.sessions,
+        schedules: hub.schedules,
+        roles: hub.roles,
+        workspaces: hub.workspaces,
+        resources: hub.resources,
+        plugins: hub.plugins,
+        agents: hub.agents,
+        detections: hub.detections,
+        providerInstances: hub.providerInstances,
+        defaultPermissionMode: hub.defaultPermissionMode,
+        inboxPage,
+        selectedSession,
+        sideSession,
+        device: deviceInfo,
+        value: result,
+      };
     return result;
   }
   async function approveRemote(allow: boolean) {
@@ -1119,6 +1179,7 @@ export function createRemote(channel: string) {
       if (request.method === "lumo_open") {
         selectedSession = (result as { id: string }).id;
         sideSession = "";
+        snapshotCache = undefined;
         return { ...result, snapshot: snapshot() };
       }
       return result;
@@ -1127,6 +1188,7 @@ export function createRemote(channel: string) {
     if (
       request.method?.startsWith("task_inbox_") ||
       request.method?.startsWith("task_automation_") ||
+      request.method?.startsWith("task_defaults_") ||
       request.method?.startsWith("schedule_")
     )
       return manageTaskCenter(request.method, args);
@@ -1507,6 +1569,7 @@ export function createRemote(channel: string) {
       if (!session) throw Error("电脑上找不到这段会话。");
       if (selectedSession !== session.id) sideSession = "";
       selectedSession = session.id;
+      snapshotCache = undefined;
       const version = remoteSessionVersion(session, hub.roles, hub.workspaces);
       const unchanged = args.version === version;
       return {
@@ -1520,11 +1583,13 @@ export function createRemote(channel: string) {
       if (typeof args.sessionId === "string" && selectedSession !== args.sessionId) {
         selectedSession = args.sessionId;
         sideSession = "";
+        snapshotCache = undefined;
       }
       if (typeof args.sideSessionId === "string") {
         if (!hub.sessions.some((session) => session.id === args.sideSessionId))
           throw Error("电脑上找不到这段侧边会话。");
         sideSession = args.sideSessionId;
+        snapshotCache = undefined;
       }
       return snapshot();
     }
@@ -1718,6 +1783,7 @@ export function createRemote(channel: string) {
       }));
       if (sideSource) sideSession = session.id;
       else selectedSession = session.id;
+      snapshotCache = undefined;
       await useHub.getState().save();
       return { id: session.id };
     }
@@ -1851,6 +1917,7 @@ export function createRemote(channel: string) {
       );
       if (!fork) throw Error("无法创建会话分支");
       selectedSession = fork.id;
+      snapshotCache = undefined;
       await useHub.getState().save();
       return { id: fork.id, snapshot: snapshot() };
     }
@@ -2332,11 +2399,41 @@ export function createRemote(channel: string) {
         });
       }
     });
-    const scheduleSnapshot = () => {
-      if (useRemote.getState().approved) broadcast.schedule();
+    const scheduleSnapshot = (
+      state: ReturnType<typeof useHub.getState>,
+      previous?: ReturnType<typeof useHub.getState>,
+    ) => {
+      if (!useRemote.getState().approved) return;
+      // Keep compatibility with the minimal store used by native protocol
+      // tests and with older Zustand adapters that only pass the next state.
+      if (!previous) {
+        snapshotCache = undefined;
+        broadcast.schedule();
+        return;
+      }
+      if (
+        state.sessions !== previous.sessions ||
+        state.schedules !== previous.schedules ||
+        state.roles !== previous.roles ||
+        state.workspaces !== previous.workspaces ||
+        state.resources !== previous.resources ||
+        state.plugins !== previous.plugins ||
+        state.agents !== previous.agents ||
+        state.detections !== previous.detections ||
+        state.providerInstances !== previous.providerInstances ||
+        state.defaultPermissionMode !== previous.defaultPermissionMode
+      ) {
+        snapshotCache = undefined;
+        broadcast.schedule();
+      }
     };
     useHub.subscribe(scheduleSnapshot);
-    useTaskInbox.subscribe(scheduleSnapshot);
+    useTaskInbox.subscribe((state, previous) => {
+      if (state.page !== previous.page && useRemote.getState().approved) {
+        snapshotCache = undefined;
+        broadcast.schedule();
+      }
+    });
     window.addEventListener("online", () => {
       const config = useRemote.getState().config;
       if (!stopped && config && useRemote.getState().status === "disconnected")

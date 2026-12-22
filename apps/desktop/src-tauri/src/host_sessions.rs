@@ -8,17 +8,50 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 mod creations;
-pub(crate) use creations::{rebase, rebase_owned};
+pub(crate) use creations::{rebase, rebase_owned, rebase_owned_on};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Mutation {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<Change>,
     pub create: Vec<Value>,
     pub invalidate_native: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub archive: std::collections::BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub relocate: std::collections::BTreeMap<String, Location>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Change {
+    pub collection: Collection,
+    pub id: String,
+    // Null removes a record. Session objects patch existing metadata and preserve messages.
+    pub value: Value,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Collection {
+    Workspaces,
+    Sessions,
+    Roles,
+    Schedules,
+    Plugins,
+}
+
+impl Collection {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Workspaces => "workspaces",
+            Self::Sessions => "sessions",
+            Self::Roles => "roles",
+            Self::Schedules => "schedules",
+            Self::Plugins => "plugins",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -114,7 +147,20 @@ fn validate_mutation(snapshot: &Value, mutation: &Mutation) -> Result<(), String
             return Err("迁移会话不存在或执行目录无效".into());
         }
     }
-    if mutation.create.is_empty()
+    for change in &mutation.changes {
+        host_store::valid_id(&change.id)?;
+        if matches!(change.collection, Collection::Sessions) {
+            if !ids.contains(&change.id) || (!change.value.is_null()
+                && !change.value.as_object().is_some_and(|fields| fields.keys().all(|k|
+                    matches!(k.as_str(), "name" | "renamed" | "archivedAt")))) {
+                return Err("会话元数据变更无效".into());
+            }
+        } else if !change.value.is_null() && change.value["id"] != change.id {
+            return Err("管理记录标识无效".into());
+        }
+    }
+    if mutation.changes.is_empty()
+        && mutation.create.is_empty()
         && mutation.invalidate_native.is_empty()
         && mutation.archive.is_empty()
         && mutation.relocate.is_empty()
@@ -162,6 +208,33 @@ fn project(snapshot: &Value, mutation: &Mutation, command: &str) -> Result<Value
         result["activeWorkspace"] = json!("");
     }
     result["sessions"].as_array_mut().unwrap().extend(mutation.create.iter().cloned());
+    for change in &mutation.changes {
+        let key = change.collection.key();
+        if result[key].is_null() {
+            result[key] = json!([]);
+        }
+        let items = result[key].as_array_mut().ok_or("管理记录列表无效")?;
+        let index = items.iter().position(|item| item["id"] == change.id);
+        if let Some(index) = index {
+            if change.value.is_null() {
+                items.remove(index);
+            } else if matches!(change.collection, Collection::Sessions) {
+                items[index].as_object_mut().ok_or("会话格式无效")?
+                    .extend(change.value.as_object().ok_or("会话变更无效")?.clone());
+            } else {
+                items[index] = change.value.clone();
+            }
+        } else if !change.value.is_null() {
+            items.push(change.value.clone());
+        }
+        if matches!(change.collection, Collection::Sessions)
+            && result["activeSession"] == change.id
+            && (change.value.is_null() || change.value["archivedAt"].is_number())
+        {
+            result["activeSession"] = json!("");
+            result["activeWorkspace"] = json!("");
+        }
+    }
     Ok(result)
 }
 
@@ -191,7 +264,8 @@ pub(crate) fn commit_creation(
     snapshot: &Value,
     mutation: &Mutation,
 ) -> Result<Committed, String> {
-    if mutation.create.is_empty()
+    if !mutation.changes.is_empty()
+        || mutation.create.is_empty()
         || !mutation.invalidate_native.is_empty()
         || !mutation.archive.is_empty()
         || !mutation.relocate.is_empty()
@@ -211,6 +285,7 @@ pub(crate) fn commit_archival(
         "inbox.session.archive",
         snapshot,
         &Mutation {
+            changes: vec![],
             create: vec![],
             invalidate_native: vec![],
             archive: [(session.to_owned(), host_store::now())]
@@ -249,6 +324,7 @@ pub(crate) fn commit_relocations(
         "inbox.session.relocate",
         snapshot,
         &Mutation {
+            changes: vec![],
             create: vec![],
             invalidate_native: vec![],
             archive: Default::default(),
@@ -256,6 +332,22 @@ pub(crate) fn commit_relocations(
         },
         false,
     )
+}
+
+pub(crate) fn commit_change(
+    tx: &Transaction<'_>,
+    command: &str,
+    session: &str,
+    snapshot: &Value,
+    change: Change,
+) -> Result<Committed, String> {
+    commit_inner(tx, command, session, "workspace.manage", snapshot, &Mutation {
+        create: vec![],
+        invalidate_native: vec![],
+        archive: Default::default(),
+        relocate: Default::default(),
+        changes: vec![change],
+    }, false)
 }
 
 fn commit_inner(

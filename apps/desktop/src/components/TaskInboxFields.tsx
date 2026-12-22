@@ -6,6 +6,7 @@ import {
   taskInboxWorkspaceIds,
   taskInboxWorkspaceMode,
   type TaskAutomationSettings,
+  type TaskDefaultsSettings,
   type TaskInboxDraft,
   type TaskInboxItem,
 } from "@lumo/protocol/task-inbox";
@@ -16,10 +17,10 @@ import { ModelPicker } from "./ModelPicker";
 import { ComputerModelPicker } from "./ComputerModelPicker";
 import { useComputerConnection } from "./ComputerConversation";
 import { computerObjectId, computerReference } from "../lib/computer-identity";
-import { TaskAutomationFields } from "./TaskAutomation";
+import { TaskRoleFields } from "./TaskAutomation";
 import { TaskInboxComposer } from "./TaskInboxComposer";
 import { permissionModes } from "./ComposerControls";
-import { useTaskAutomation } from "../lib/task-inbox";
+import { useTaskAutomation, useTaskDefaults } from "../lib/task-inbox";
 import { chooseDirectory, desktop, errorText } from "../lib/bridge";
 import { taskInboxAgentOptions } from "../lib/task-inbox-availability";
 
@@ -30,6 +31,7 @@ export function TaskInboxFields({
   onChange,
   computerId,
   remoteDefaultPermissionMode,
+  taskDefaults: remoteDefaults,
   onImportingChange,
 }: {
   draft: TaskInboxDraft;
@@ -38,12 +40,15 @@ export function TaskInboxFields({
   onChange: <K extends keyof TaskInboxDraft>(key: K, value: TaskInboxDraft[K]) => void;
   computerId?: string;
   remoteDefaultPermissionMode?: TaskAutomationSettings["defaultPermissionMode"];
+  taskDefaults?: TaskDefaultsSettings;
   onImportingChange: (importing: boolean) => void;
 }) {
   const hub = useHub();
   const localDefaultPermissionMode = useTaskAutomation(
     (state) => state.settings?.defaultPermissionMode ?? "ask",
   );
+  const localDefaults = useTaskDefaults((state) => state.settings);
+  const taskDefaults = computerId ? remoteDefaults : localDefaults;
   const workspaceHintId = useId();
   const workspaceMode = taskInboxWorkspaceMode(draft);
   const [choosingDirectory, setChoosingDirectory] = useState(false);
@@ -53,10 +58,9 @@ export function TaskInboxFields({
     void hub.detect().catch((reason) => hub.notify(errorText(reason)));
   }, [computerId, hub.detect, hub.notify]);
   const remote = useComputerConnection(computerId || "")?.snapshot;
-  const agent = hub.agents.find((agent) => agent.id === draft.agentId);
   const defaultPermissionMode = computerId
-    ? remoteDefaultPermissionMode
-    : localDefaultPermissionMode;
+    ? taskDefaults?.permissionMode || remoteDefaultPermissionMode
+    : taskDefaults?.permissionMode || localDefaultPermissionMode;
   const defaultPermissionName = permissionModes.find(
     (mode) => mode.id === defaultPermissionMode,
   )?.name;
@@ -71,6 +75,10 @@ export function TaskInboxFields({
     draft.permissionMode === "default"
       ? inheritedPermissionLabel
       : permissionModes.find((mode) => mode.id === draft.permissionMode)?.name;
+  const taskDefaultAgentId = taskDefaults?.agentId || "";
+  const selectedAgentId = computerId ? computerReference(draft.agentId)?.id || "" : draft.agentId;
+  const agentDefaults =
+    !taskDefaultAgentId || taskDefaultAgentId === selectedAgentId ? taskDefaults : undefined;
   const workspaces = computerId
     ? (remote?.workspaces || []).map((workspace) => ({
         ...workspace,
@@ -84,7 +92,9 @@ export function TaskInboxFields({
         value: computerObjectId(computerId, agent.id),
         label: agent.name,
       }))
-    : taskInboxAgentOptions(hub.agents, hub.detections, hub.detecting);
+    : taskInboxAgentOptions(hub.agents, hub.detections);
+  const agentInstalled = agentOptions.some((option) => option.value === draft.agentId);
+  const agent = agentInstalled ? hub.agents.find((agent) => agent.id === draft.agentId) : undefined;
   return (
     <div className="inbox-fields">
       <label className="inbox-field">
@@ -110,7 +120,7 @@ export function TaskInboxFields({
           disabled={disabled}
         />
       </label>
-      <div className="inbox-field-grid inbox-executor-grid">
+      <div className="inbox-agent-fields">
         <div className="inbox-field">
           <span>执行项目{item?.projectRequired && <small>必选</small>}</span>
           <TaskProjectPicker
@@ -156,6 +166,13 @@ export function TaskInboxFields({
             label="执行器"
             classes={{ menu: "select-content inbox-agent-menu" }}
             value={draft.agentId}
+            placeholder={
+              draft.agentId
+                ? "原执行器不可用"
+                : agentOptions.length
+                  ? "请选择执行器"
+                  : "暂无已安装的执行器"
+            }
             disabled={disabled}
             onValueChange={(value) => {
               if (value === draft.agentId) return;
@@ -169,11 +186,15 @@ export function TaskInboxFields({
         </div>
         {computerId ? (
           <ComputerModelPicker
+            key={selectedAgentId}
             deviceId={computerId}
-            agentId={computerReference(draft.agentId)?.id || ""}
+            agentId={agentInstalled ? selectedAgentId : ""}
             workspaceId={computerReference(draft.workspaceId)?.id}
-            profileId={computerReference(draft.profileId)?.id || ""}
+            profileId={computerReference(draft.profileId)?.id || draft.profileId}
             nativeModel={draft.nativeModel}
+            reasoningEffort={draft.reasoningEffort}
+            inherited={agentDefaults}
+            allowReasoning={remote?.capabilities?.includes("session_reasoning")}
             disabled={disabled}
             onChange={(patch) => {
               onChange(
@@ -181,18 +202,15 @@ export function TaskInboxFields({
                 patch.profileId ? computerObjectId(computerId, patch.profileId) : "",
               );
               onChange("nativeModel", patch.nativeModel);
+              onChange("reasoningEffort", patch.reasoningEffort);
             }}
           />
-        ) : agent?.protocol === "a2a" ? (
-          <div className="inbox-field">
-            <span>模型</span>
-            <div className="form-hint">使用 A2A 服务端模型</div>
-          </div>
         ) : (
           <ModelPicker
             agent={agent}
             session={draft}
-            disabled={disabled}
+            inherited={agentDefaults}
+            disabled={disabled || !agent}
             variant="form"
             patch={(patch) => {
               for (const key of ["profileId", "nativeModel", "reasoningEffort"] as const)
@@ -232,49 +250,68 @@ export function TaskInboxFields({
         <summary>
           高级选项<span>{permissionLabel}</span>
         </summary>
-        <div className="inbox-field">
-          <span>执行位置</span>
-          <Select
-            label="执行位置"
-            value={workspaceMode}
-            disabled={disabled || choosingDirectory || choosingProject}
-            options={[
-              {
-                value: "project",
-                label: draft.workspaceId ? "直接在项目执行" : "自动创建任务目录",
-              },
-              {
-                value: "worktree",
-                label: "创建独立 worktree",
-                disabled:
-                  !draft.workspaceId ||
-                  (!computerId &&
-                    !projectRoots(
-                      hub.workspaces.find((w) => w.id === draft.workspaceId) || {
-                        id: "",
-                        name: "",
-                        path: "",
-                      },
-                    ).length),
-              },
-              { value: "custom", label: "自定义工作目录" },
-            ]}
-            onValueChange={(value) => {
-              onChange("workspaceMode", value as TaskInboxDraft["workspaceMode"]);
-              if (value !== "custom") onChange("workspacePath", "");
-            }}
-          />
-          <p className="inbox-field-hint" id={workspaceHintId}>
-            {workspaceMode === "custom"
-              ? computerId
-                ? "请填写执行电脑上的绝对路径。"
-                : "选择或填写任务实际执行的工作目录。"
-              : workspaceMode === "worktree"
-                ? "从项目已提交的 Git 版本自动创建独立 worktree，无需选择目录。"
-                : draft.workspaceId
-                  ? "使用项目关联目录；未关联目录时使用项目数据目录。"
-                  : "未选择项目时自动创建任务目录，无需选择目录。"}
-          </p>
+        <div className="inbox-execution-core-grid">
+          <div className="inbox-field">
+            <span>执行位置</span>
+            <Select
+              label="执行位置"
+              value={workspaceMode}
+              disabled={disabled || choosingDirectory || choosingProject}
+              options={[
+                {
+                  value: "project",
+                  label: draft.workspaceId ? "直接在项目执行" : "自动创建任务目录",
+                },
+                {
+                  value: "worktree",
+                  label: "创建独立 worktree",
+                  disabled:
+                    !draft.workspaceId ||
+                    (!computerId &&
+                      !projectRoots(
+                        hub.workspaces.find((w) => w.id === draft.workspaceId) || {
+                          id: "",
+                          name: "",
+                          path: "",
+                        },
+                      ).length),
+                },
+                { value: "custom", label: "自定义工作目录" },
+              ]}
+              onValueChange={(value) => {
+                onChange("workspaceMode", value as TaskInboxDraft["workspaceMode"]);
+                if (value !== "custom") onChange("workspacePath", "");
+              }}
+            />
+            <p className="inbox-field-hint" id={workspaceHintId}>
+              {workspaceMode === "custom"
+                ? computerId
+                  ? "请填写执行电脑上的绝对路径。"
+                  : "选择或填写任务实际执行的工作目录。"
+                : workspaceMode === "worktree"
+                  ? "从项目已提交的 Git 版本自动创建独立 worktree，无需选择目录。"
+                  : draft.workspaceId
+                    ? "使用项目关联目录；未关联目录时使用项目数据目录。"
+                    : "未选择项目时自动创建任务目录，无需选择目录。"}
+            </p>
+          </div>
+          <div className="inbox-field">
+            <span>操作权限</span>
+            <Select
+              label="操作权限"
+              value={draft.permissionMode}
+              disabled={disabled}
+              onValueChange={(value) =>
+                onChange("permissionMode", value as TaskInboxDraft["permissionMode"])
+              }
+              options={[
+                ...(canInheritPermission
+                  ? [{ value: "default", label: inheritedPermissionLabel }]
+                  : []),
+                ...permissionModes.map((mode) => ({ value: mode.id, label: mode.name })),
+              ]}
+            />
+          </div>
         </div>
         {workspaceMode === "custom" && (
           <div className="inbox-field">
@@ -321,24 +358,7 @@ export function TaskInboxFields({
             </div>
           </div>
         )}
-        <div className="inbox-field">
-          <span>操作权限</span>
-          <Select
-            label="操作权限"
-            value={draft.permissionMode}
-            disabled={disabled}
-            onValueChange={(value) =>
-              onChange("permissionMode", value as TaskInboxDraft["permissionMode"])
-            }
-            options={[
-              ...(canInheritPermission
-                ? [{ value: "default", label: inheritedPermissionLabel }]
-                : []),
-              ...permissionModes.map((mode) => ({ value: mode.id, label: mode.name })),
-            ]}
-          />
-        </div>
-        <TaskAutomationFields draft={draft} item={item} disabled={disabled} onChange={onChange} />
+        <TaskRoleFields draft={draft} item={item} disabled={disabled} onChange={onChange} />
       </details>
     </div>
   );

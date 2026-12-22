@@ -1179,6 +1179,7 @@ mod tests {
         assert_eq!(receipt["status"], "deleted");
         assert_eq!(receipt["sourceRunId"], f.request.run_id);
         assert_eq!(receipt["notice"], DELETED_TASK_NOTICE);
+        assert!(receipt["updatedAt"].as_u64().unwrap() >= first.updated_at);
         assert!(receipt["instruction"].is_null());
         assert!(receipt["sessionId"].is_null());
         assert_eq!(super::super::task_page(&reopened,"unrelated",0,10).unwrap()["total"], 0);

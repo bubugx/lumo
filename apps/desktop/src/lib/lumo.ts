@@ -40,14 +40,35 @@ export async function sendLumoMessage(text: string, messageId: string) {
   // send() also waits for execution on direct turns. The overlay can observe
   // the matching message as soon as the conversation accepts it.
   return new Promise<typeof receipt>((resolve, reject) => {
+    let accepted = false;
+    let settled = false;
+    const accept = () => {
+      if (settled) return;
+      accepted = true;
+      settled = true;
+      resolve(receipt);
+    };
     void useHub
       .getState()
       .send(text, [], {
         sessionId: receipt.sessionId,
         clientMessageId: receipt.messageId,
         mentionIds: [LUMO_MENTION],
-        onAccepted: () => resolve(receipt),
+        onAccepted: accept,
       })
-      .then(() => reject(new Error("Lumo 管家未接收这条消息，请重试")), reject);
+      .then(
+        () => {
+          if (!accepted && !settled) {
+            settled = true;
+            reject(new Error("Lumo 管家未接收这条消息，请重试"));
+          }
+        },
+        (error) => {
+          if (!settled) {
+            settled = true;
+            reject(error);
+          }
+        },
+      );
   });
 }

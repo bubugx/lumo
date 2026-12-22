@@ -54,7 +54,9 @@ export function TaskProjectPicker({
               loading={choosing}
             >
               <span>{value.length ? value.map(name).join("、") : "独立任务"}</span>
-              <ChevronDown size={14} aria-hidden="true" />
+              <span className="lumo-select-icon" aria-hidden="true">
+                <ChevronDown size={14} />
+              </span>
             </Button>
           }
         >

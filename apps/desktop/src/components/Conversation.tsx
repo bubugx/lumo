@@ -1,7 +1,7 @@
 import { a2aAgentId, a2aMentions } from "../lib/a2a";
 import { projectRoots } from "../lib/projects";
 import { VoiceButton } from "./VoiceInput";
-import { LumoActivityPanel, LumoConciergeButton } from "./LumoActivity";
+import { LumoActivity } from "./LumoActivity";
 import { watchLumoWork } from "../lib/lumo-work-host";
 import { useComposerDropZone } from "../lib/use-composer-drop-zone";
 import { browserReferenceFile } from "../lib/composer-browser-reference";
@@ -11,7 +11,7 @@ import { lumoMention } from "../lib/lumo-guide";
 import type { MentionCandidate } from "../lib/mention-suggestions";
 import { composerReferenceSources } from "../lib/composer-references";
 import {
-  canMentionSession,
+  canReferenceSession,
   SESSION_DROP_EVENT,
   SESSION_MENTION_PREFIX,
   sessionMentionName,
@@ -180,8 +180,6 @@ export const Conversation = memo(function Conversation({
         (session.teamRun?.hostManaged && session.teamRun.status === "waiting")));
   const { draft, updateDraft } = useComposerDraft(workspaceId, session?.id);
   const { text, mentionIds } = draft;
-  const hasSessionTarget = mentionIds.some((id) => id.startsWith(SESSION_MENTION_PREFIX));
-  const assignmentAttempt = useRef<{ input: string; id: string }>(undefined);
   const setText = useCallback(
     (value: SetStateAction<string>) => {
       updateDraft((draft) => ({
@@ -262,17 +260,15 @@ export const Conversation = memo(function Conversation({
   const [importingMentions, setImportingMentions] = useState(false);
   const importing = importingAttachments || importingMentions;
   const composerRef = useRef<HTMLDivElement>(null);
-  const delegateFrom =
-    !hidden && !workflowQuestion && !collaborationTarget && session && canMentionSession(session)
-      ? session.id
-      : undefined;
+  const referenceFrom =
+    !hidden && !workflowQuestion && !collaborationTarget ? session?.id : undefined;
   useEffect(() => {
     const composer = composerRef.current;
-    if (!composer || !delegateFrom) return;
+    if (!composer || !referenceFrom) return;
     const addSession = (event: Event) => {
       const id = (event as CustomEvent<string>).detail;
       const target = useHub.getState().sessions.find((candidate) => candidate.id === id);
-      if (target && canMentionSession(target, delegateFrom)) {
+      if (target && canReferenceSession(target, referenceFrom)) {
         editorRef.current?.insertMention(
           SESSION_MENTION_PREFIX + target.id,
           sessionMentionName(target),
@@ -282,7 +278,7 @@ export const Conversation = memo(function Conversation({
     };
     composer.addEventListener(SESSION_DROP_EVENT, addSession);
     return () => composer.removeEventListener(SESSION_DROP_EVENT, addSession);
-  }, [delegateFrom]);
+  }, [referenceFrom]);
   const [referenceDrafts, setReferenceDrafts] = useState<Record<string, DraftReference[]>>({});
   const referenceSession = session?.id || "";
   const references = [...textReferences, ...(referenceDrafts[referenceSession] || [])];
@@ -366,7 +362,9 @@ export const Conversation = memo(function Conversation({
   const searchDirectory = project && desktop ? session?.directory || project.path : undefined;
   const mentionSources = useMemo(
     () => [
-      ...(delegateFrom ? [sessionMentionSource(delegateFrom, useHub.getState)] : []),
+      ...(!workflowQuestion && !collaborationTarget
+        ? [sessionMentionSource(session?.id, useHub.getState)]
+        : []),
       ...composerReferenceSources(s.plugins),
       ...(searchDirectory
         ? [
@@ -384,7 +382,7 @@ export const Conversation = memo(function Conversation({
           ]
         : []),
     ],
-    [delegateFrom, s.plugins, searchDirectory],
+    [session?.id, workflowQuestion, collaborationTarget, s.plugins, searchDirectory],
   );
   useEffect(() => {
     let disposed = false;
@@ -497,11 +495,11 @@ export const Conversation = memo(function Conversation({
     )
       return;
     const command = input.trim().split(/\s/)[0];
-    if (!hasSessionTarget && /^\/(goal|loop)$/.test(input.trim())) {
+    if (/^\/(goal|loop)$/.test(input.trim())) {
       setExecutionForm(command === "/goal" ? "goal" : "loop");
       return;
     }
-    if (!hasSessionTarget && command === "/new") {
+    if (command === "/new") {
       if (embedded) {
         s.notify("请使用任务导航中的“新建任务”创建另一项任务，当前输入会保留。");
         return;
@@ -511,19 +509,14 @@ export const Conversation = memo(function Conversation({
       s.newSession(session?.mode);
       return;
     }
-    if (!hasSessionTarget && command === "/status") {
+    if (command === "/status") {
       s.notify(
         `${agent?.name || "未选择 Agent"} · ${session?.profileId ? s.profiles.find((p) => p.id === session.profileId)?.name : "原生模型"} · ${session?.status || "idle"}`,
       );
       setText("");
       return;
     }
-    if (
-      !agent &&
-      !hasSessionTarget &&
-      !a2aAgentId(mentionIds) &&
-      !mentionIds.includes(WORKFLOW_CAPTURE)
-    ) {
+    if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE)) {
       s.notify("未检测到可用 Agent，请到设置中配置 CLI");
       return;
     }
@@ -537,8 +530,6 @@ export const Conversation = memo(function Conversation({
       setSendingDrafts((revision) => revision + 1);
     };
     try {
-      if (hasSessionTarget && collaborationTarget)
-        throw Error("请退出协作补充后再向其他会话指派工作");
       const loaded = [
         ...attachments,
         ...references.flatMap((reference) => (reference.attachment ? [reference.attachment] : [])),
@@ -571,12 +562,7 @@ export const Conversation = memo(function Conversation({
       if (sessionId && !session) throw Error("关联会话不可用，请重新载入任务。");
       const target = session || s.newSession("single", workspaceId);
       if (!target) return;
-      if (
-        agent &&
-        !hasSessionTarget &&
-        !mentionIds.includes(WORKFLOW_CAPTURE) &&
-        target.agentId !== agent.id
-      )
+      if (agent && !mentionIds.includes(WORKFLOW_CAPTURE) && target.agentId !== agent.id)
         patchSession(target.id, (current) => ({ ...current, agentId: agent.id, profileId: "" }));
       const sentAttachmentIds = new Set(attachments.map((attachment) => attachment.id));
       const selectedTarget = collaborationTarget
@@ -657,15 +643,7 @@ export const Conversation = memo(function Conversation({
         return true;
       }
       let accepted = false;
-      let clientMessageId: string;
-      if (hasSessionTarget) {
-        const identity = JSON.stringify([target.id, input, mentionIds]);
-        if (assignmentAttempt.current?.input !== identity)
-          assignmentAttempt.current = { input: identity, id: uid() };
-        clientMessageId = assignmentAttempt.current.id;
-      } else {
-        clientMessageId = uid();
-      }
+      const clientMessageId = uid();
       await useHub
         .getState()
         .send(
@@ -681,7 +659,6 @@ export const Conversation = memo(function Conversation({
             textReferences: references,
             onAccepted: () => {
               accepted = true;
-              if (hasSessionTarget) assignmentAttempt.current = undefined;
               if (collaborationTarget) clearCollaborationTarget(target.id);
               updateDraft((current) =>
                 current === draft ? { text: "", mentionIds: [] } : current,
@@ -711,12 +688,7 @@ export const Conversation = memo(function Conversation({
   voiceSubmitRef.current = async (value) => {
     if (sendingDrafts.current.has(draftOwner) || importing || pendingDesignReferences.length)
       throw new Error("输入内容仍在处理中，请稍后发送。");
-    if (
-      !agent &&
-      !hasSessionTarget &&
-      !a2aAgentId(mentionIds) &&
-      !mentionIds.includes(WORKFLOW_CAPTURE)
-    )
+    if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE))
       throw new Error("请先配置可用的 Agent。文字已保留。");
     if (/^\/(?:new|status|goal|loop)(?:\s|$)/.test(value.trim()))
       throw new Error("这条输入需要在会话中确认后执行。");
@@ -751,11 +723,8 @@ export const Conversation = memo(function Conversation({
       ref={conversationRef}
       {...fileDropHandlers}
     >
-      {session?.kind === "lumo" && (
-        <>
-          <LumoConciergeButton />
-          <LumoActivityPanel sessionId={session.id} />
-        </>
+      {session?.kind === "lumo" && session.messages.length > 0 && (
+        <LumoActivity key={session.id} sessionId={session.id} />
       )}
       {session?.deviceTask?.origin && (
         <div className="device-source-banner">
@@ -786,21 +755,9 @@ export const Conversation = memo(function Conversation({
         hasMessages={!!session?.messages.length}
         busy={busy}
         fileDrop={fileDrop}
-        sessionDropTarget={delegateFrom}
+        sessionDropTarget={referenceFrom}
         wrapRef={composerRef}
       >
-        {busy &&
-          !workflowQuestion &&
-          !session?.messages.some(
-            (m) =>
-              m.role === "assistant" &&
-              !m.segmentClosed &&
-              ["thinking", "approval"].includes(m.status || ""),
-          ) && (
-            <p className="execution-current" role="status">
-              正在准备执行上下文并连接 Agent…
-            </p>
-          )}
         <ChangesSummary sessionId={session?.id} />
         <TaskTray session={session} embedded={embedded} />
         <TeamProgress session={session} />

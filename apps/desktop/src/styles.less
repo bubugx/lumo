@@ -542,6 +542,9 @@ kbd {
   border-right: 1px solid var(--border);
   height: 18px;
 }
+.titlebar-navigation.page-navigation {
+  border-right: 0;
+}
 .header-tools .icon-button {
   width: 28px;
   height: 28px;
@@ -1447,6 +1450,7 @@ kbd {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: nowrap;
   min-width: 0;
 }
 .mcp-card-header > div {
@@ -1496,8 +1500,10 @@ kbd {
 }
 .mcp-server-address {
   display: flex;
+  flex-wrap: nowrap;
   gap: 8px;
   min-width: 0;
+  white-space: nowrap;
   font-size: 11px;
   color: var(--muted);
   line-height: 18px;
@@ -1516,6 +1522,9 @@ kbd {
   margin: 0;
   align-content: center;
   height: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--muted);
   font-size: 12px;
 }
@@ -1523,8 +1532,10 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
   gap: 8px;
   min-width: 0;
+  white-space: nowrap;
 }
 .mcp-inventory-status {
   min-width: 0;
@@ -1717,6 +1728,10 @@ kbd {
 }
 .markdown p {
   margin: 0 0 12px;
+}
+.markdown img {
+  max-inline-size: 100%;
+  block-size: auto;
 }
 .markdown hr {
   border: 0;
@@ -2942,6 +2957,12 @@ html.is-dragging-float iframe {
   border-radius: 0;
   padding: 9px 10px 12px;
   box-shadow: none;
+}
+.popover-arrow {
+  fill: var(--surface);
+  stroke: var(--border);
+  stroke-width: 1px;
+  stroke-linejoin: round;
 }
 .popover-heading {
   display: flex;
@@ -6234,7 +6255,7 @@ html.is-dragging-float iframe {
   min-height: 0;
 }
 .tool-scaled-mirror .plugin-native-backdrop img {
-  object-fit: fill;
+  object-fit: contain;
 }
 .terminal-pane {
   display: flex;
@@ -6634,6 +6655,9 @@ html.is-dragging-float iframe {
   height: 100%;
   object-fit: fill;
   pointer-events: none;
+}
+.tool-mirror-card .browser-pixel-mirror {
+  object-fit: contain;
 }
 
 /* Destructive primary actions need a solid, high-contrast treatment. */

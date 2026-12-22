@@ -233,7 +233,7 @@ fn preferences_persist_and_duplicate_sources_share_one_fact() {
     );
     assert!(f
         .store()
-        .recall(&scope("/different"), "hello", "r")
+        .recall(&scope("/different"), "hello", "r", "session")
         .unwrap()
         .contains("中文"));
 }
@@ -305,7 +305,7 @@ fn deletion_tombstones_prevent_recollection_and_remove_index() {
         s.overview(&Filter::default()).unwrap()["stats"]["active"],
         0
     );
-    assert!(s.recall(&scope("/a"), "中文", "r").unwrap().is_empty());
+    assert!(s.recall(&scope("/a"), "中文", "r", "session").unwrap().is_empty());
     assert_eq!(
         s.db.query_row("SELECT count(*) FROM memory_fact_search", [], |r| r
             .get::<_, i64>(0))
@@ -348,7 +348,7 @@ fn bounded_recall_does_not_insert_entire_conversations() {
     let mut c = s.settings().unwrap();
     c.recall_budget = 300;
     s.set_settings(c).unwrap();
-    let context = s.recall(&scope("/a"), "项目中文风格", "query").unwrap();
+    let context = s.recall(&scope("/a"), "项目中文风格", "query", "session").unwrap();
     assert!(tokens(&context) <= 300, "{}", tokens(&context));
     assert!(context.chars().count() < 900);
     assert!(!context.contains("HISTORY_NOT_USER_EVIDENCE"));
@@ -546,7 +546,7 @@ fn explicit_correction_retires_old_preference_and_preserves_revision_sources() {
     new.supersedes = vec![old.clone()];
     let id = s.remember("b", new, true).unwrap().unwrap();
     assert_eq!(s.fact(&old).unwrap().unwrap().state, "disabled");
-    let recalled = s.recall(&scope("/a"), "回复偏好", "r").unwrap();
+    let recalled = s.recall(&scope("/a"), "回复偏好", "r", "session").unwrap();
     assert!(recalled.contains("英文"));
     assert!(!recalled.contains("中文"));
     assert_eq!(s.evidence(&old).unwrap().len(), 1);
@@ -624,20 +624,20 @@ fn disabled_deleted_and_superseded_facts_do_not_return_through_old_scenes() {
     s.update(&id, Some("disabled"), None).unwrap();
     assert!(s.scenes(&scope("/a"), "中文").unwrap().is_empty());
     assert!(s
-        .recall(&scope("/a"), "中文", "disabled")
+        .recall(&scope("/a"), "中文", "disabled", "session")
         .unwrap()
         .is_empty());
     s.update(&id, Some("active"), None).unwrap();
     assert_eq!(s.scenes(&scope("/a"), "中文").unwrap().len(), 1);
     s.remove_fact(&id).unwrap();
     assert!(s
-        .recall(&scope("/a"), "中文", "deleted")
+        .recall(&scope("/a"), "中文", "deleted", "session")
         .unwrap()
         .is_empty());
     s.db.execute("DELETE FROM memory_summaries", []).unwrap();
     s.consolidate_missing().unwrap();
     assert!(s
-        .recall(&scope("/a"), "中文", "backfilled")
+        .recall(&scope("/a"), "中文", "backfilled", "session")
         .unwrap()
         .is_empty());
 }
@@ -661,11 +661,31 @@ fn staged_summary_recovers_when_a_crash_happens_after_the_status_update() {
     assert_eq!(s.consolidate_missing().unwrap(), 1);
     assert_eq!(s.turn("a").unwrap().unwrap().summary_method, "agent");
     assert!(s
-        .recall(&scope("/a"), "Redis", "next")
+        .recall(&scope("/a"), "Redis", "next", "session")
         .unwrap()
         .contains("TTL"));
     assert_eq!(s.consolidate_missing().unwrap(), 0);
 }
+#[test]
+fn automatic_recall_keeps_conversation_history_local() {
+    let f = Fixture::new();
+    begin(&f, "older", "/a", "任务详情修复效果图");
+    finish(&f, "older", "任务详情的本会话验收图");
+    let mut other_snapshot = snapshot("任务队列红点效果图");
+    other_snapshot["sessions"][0]["id"] = json!("other");
+    let mut other = request("other-turn", "/a");
+    other.session_id = "other".into();
+    prepare(&f.0, &mut other, &other_snapshot).unwrap();
+    finish(&f, "other-turn", "另一个会话的红点原型图");
+
+    let mut followup = request("followup", "/a");
+    prepare(&f.0, &mut followup, &snapshot("现在的效果图给我看看")).unwrap();
+    assert!(followup.prompt.contains("任务详情的本会话验收图"));
+    assert!(!followup.prompt.contains("另一个会话的红点原型图"));
+    let scenes = f.store().scenes(&scope("/a"), "效果图").unwrap();
+    assert!(scenes.iter().any(|scene| scene["sessionId"] == "other"));
+}
+
 #[test]
 fn facts_and_scenes_share_the_budget_at_every_supported_size() {
     let f = Fixture::new();
@@ -681,7 +701,7 @@ fn facts_and_scenes_share_the_budget_at_every_supported_size() {
         settings.recall_budget = budget;
         s.set_settings(settings).unwrap();
         let recalled = s
-            .recall(&scope("/a"), "Redis 中文", &format!("budget{budget}"))
+            .recall(&scope("/a"), "Redis 中文", &format!("budget{budget}"), "session")
             .unwrap();
         assert!(
             tokens(&recalled) <= budget,
@@ -955,12 +975,12 @@ fn project_specific_preferences_do_not_become_global() {
     begin(&f, "a", "/a", "以后这个项目默认使用 Redis");
     assert!(f
         .store()
-        .recall(&scope("/b"), "Redis", "b")
+        .recall(&scope("/b"), "Redis", "b", "session")
         .unwrap()
         .is_empty());
     assert!(!f
         .store()
-        .recall(&scope("/a"), "Redis", "c")
+        .recall(&scope("/a"), "Redis", "c", "session")
         .unwrap()
         .is_empty());
 }

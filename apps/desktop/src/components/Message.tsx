@@ -18,7 +18,15 @@ import {
   messageChangesReady,
   deliverySegments,
 } from "../lib/sessions";
-import { ArrowUpRight, CornerDownLeft, ListTodo, Pencil, RotateCcw, Workflow } from "lucide-react";
+import {
+  ArrowUpRight,
+  CornerDownLeft,
+  ListTodo,
+  MessageSquare,
+  Pencil,
+  RotateCcw,
+  Workflow,
+} from "lucide-react";
 import { ApprovalCard } from "./ApprovalCard";
 import { ShieldCheck, Loader2, Check, Copy, FileText } from "lucide-react";
 import { MessageMarkdown } from "./MessageMarkdown";
@@ -55,31 +63,46 @@ const RemoteDeviceSession = lazy(() =>
 function SessionAssignmentLinks({
   assignment,
   outgoing,
+  instruction,
 }: {
   assignment: NonNullable<Message["sessionAssignment"]>;
   outgoing: boolean;
+  instruction?: string;
 }) {
   const ids = outgoing ? assignment.sessionIds : [assignment.sourceSessionId];
   const sessions = useHub(
     useShallow((state) => state.sessions.filter((session) => ids.includes(session.id))),
   );
-  if (!sessions.length) return null;
   return (
-    <div className="message-attachments">
-      {sessions.map((session) => (
-        <UiButton
-          key={session.id}
-          className="attachment-card"
-          onClick={() => openSearchTarget({ kind: "session", id: session.id })}
-        >
-          <ArrowUpRight size={15} />
-          <span>
-            {session.name || "未命名会话"}
-            <small>{outgoing ? "目标会话" : "来源会话"}</small>
-          </span>
-        </UiButton>
-      ))}
-    </div>
+    <section
+      className="lumo-message-work session-assignment-cards"
+      aria-label={outgoing ? "会话派发" : "来源会话"}
+    >
+      <div className="lumo-work-list">
+        {ids.map((id) => {
+          const session = sessions.find((item) => item.id === id);
+          const title = session?.name || assignment.sessionNames?.[id] || "会话";
+          return (
+            <UiButton
+              key={id}
+              className="lumo-work-row"
+              disabled={!session}
+              title={instruction || title}
+              aria-label={`${outgoing ? "打开目标会话" : "返回来源会话"}，${title}`}
+              onClick={() => openSearchTarget({ kind: "session", id })}
+            >
+              <MessageSquare size={16} aria-hidden="true" />
+              <span>
+                <strong>{title}</strong>
+                {instruction && <small>{instruction}</small>}
+              </span>
+              <em>{!session ? "会话不可用" : outgoing ? "已派发" : "来源会话"}</em>
+              {session && <ArrowUpRight size={13} aria-hidden="true" />}
+            </UiButton>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
@@ -161,10 +184,12 @@ export const MessageView = memo(function MessageView({
   message,
   sessionId,
   delegatedWork,
+  assignmentReceipts,
 }: {
   message: Message;
   sessionId?: string;
   delegatedWork?: import("react").ReactNode;
+  assignmentReceipts?: Message[];
 }) {
   const source = useConversationSource();
   const [remoteOpen, setRemoteOpen] = useState(false);
@@ -451,9 +476,6 @@ export const MessageView = memo(function MessageView({
           {m.status === "completed" && <Check size={12} className="text-sage" />}
           {m.status === "cancelled" && <span className="muted">已停止</span>}
         </div>
-        {!source && m.sessionAssignment && (
-          <SessionAssignmentLinks assignment={m.sessionAssignment} outgoing={m.role === "system"} />
-        )}
         {m.role === "user" && ownerId && m.mentionIds?.some((id) => id.startsWith("design:")) && (
           <DesignReferences sessionId={ownerId} mentions={m.mentionIds} />
         )}
@@ -657,6 +679,17 @@ export const MessageView = memo(function MessageView({
           </span>
         )}
         {delegatedWork}
+        {!source && m.sessionAssignment && (
+          <SessionAssignmentLinks assignment={m.sessionAssignment} outgoing={m.role === "system"} />
+        )}
+        {assignmentReceipts?.map((receipt) => (
+          <SessionAssignmentLinks
+            key={receipt.id}
+            assignment={receipt.sessionAssignment!}
+            outgoing
+            instruction={messageBody(receipt)}
+          />
+        ))}
         {!source &&
           m.role === "assistant" &&
           m.runId &&

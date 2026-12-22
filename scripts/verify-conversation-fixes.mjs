@@ -134,48 +134,11 @@ await buildFixture({
         return `export const desktop=true;export const uid=()=>crypto.randomUUID();export const errorText=e=>e.message||String(e);export const formatTime=v=>new Date(v).toLocaleTimeString('zh-CN');export const chooseDirectory=async()=>window.__pickedDirectory||null;export const chooseFile=async()=>window.__pickedFile||null;
 const snapshot=${JSON.stringify(snapshot)};window.__calls=[];
 const assignmentEvents = [];
-const assignmentReceipts = new Map();
-function recordAssignmentEvent(commandId, sessionId, kind, data, at) {
+window.__recordAssignmentEvent = (commandId, sessionId, kind, data, at) => {
   assignmentEvents.push({ sequence: assignmentEvents.length + 1, commandId, sessionId, kind, data, at });
-}
+};
 export async function call(command,args={}){
  window.__calls.push({command,args});
- if (command === 'session_assignment_send') {
-   if (window.__qaAssignmentError) throw Error(window.__qaAssignmentError);
-   const previous = assignmentReceipts.get(args.commandId);
-   if (previous) return previous;
-   const sessions = window.__qa.hub.getState().sessions;
-   const sourceSessionName = sessions.find(item => item.id === args.sourceSessionId)?.name;
-   const at = Date.now();
-   const message = (id, role, name, sessionIds) => ({
-     id, role, name, time: at,
-     blocks: [{ id: id + '-text', type: 'text', text: args.instruction }],
-     sessionAssignment: { sourceSessionId: args.sourceSessionId, sessionIds },
-   });
-   const assignments = args.sessionIds.map(sessionId => {
-     const suffix = args.commandId + '-' + sessionId;
-     const queuedRunId = 'qa-assignment-run-' + suffix;
-     const messageId = 'qa-assignment-message-' + suffix;
-     recordAssignmentEvent(queuedRunId, sessionId, 'queue.turn', {
-       entry: {
-         messageId, sessionId, revision: 1, ordinal: assignmentEvents.length + 1,
-         status: 'running', createdAt: at, updatedAt: at,
-         message: message(messageId, 'user', sourceSessionName + ' · 用户派发', [sessionId]),
-       },
-     }, at);
-     return {
-       sourceSessionId: args.sourceSessionId, sourceSessionName, sessionId, queuedRunId, messageId,
-       sessionName: sessions.find(item => item.id === sessionId)?.name,
-       status: 'queued',
-     };
-   });
-   recordAssignmentEvent(args.commandId, args.sourceSessionId, 'session.assignment', {
-     message: message(args.commandId, 'system', '已派发到会话', args.sessionIds),
-   }, at);
-   const receipt = { assignments };
-   assignmentReceipts.set(args.commandId, receipt);
-   return receipt;
- }
  if(command==='task_inbox_list'){const items=window.__qaTaskItems||[];return {items:structuredClone(items),total:items.length,counts:{pending:items.filter(i=>i.state==='pending').length,started:items.filter(i=>i.state==='started').length,dismissed:0}};}
  if(command==='task_inbox_get'){
    if(window.__qaTaskGetError)throw Error(window.__qaTaskGetError);
@@ -342,7 +305,7 @@ export async function call(command,args={}){
         if (id === resolve("apps/desktop/src/main.tsx"))
           return (
             code +
-            `\nObject.defineProperty(window,'Notification',{configurable:true,value:Object.assign(function(){},{permission:'denied',requestPermission:async()=> 'denied'})});\nimport{useHub,handleEvent}from'./lib/store';import{encodeSnapshot}from'./lib/snapshot-encoding';import{revealHistoryMessage}from'./lib/message-focus';import{openToolActivity}from'./lib/tool-navigation';import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';import{useTheme}from'./lib/theme';import{useTaskInbox,refreshTaskInbox,requestSessionTask}from'./lib/task-inbox';window.__qa={theme:useTheme,hub:useHub,dock:useToolDock,encodeSnapshot,revealHistoryMessage,openArtifact,event:handleEvent,openToolActivity,inbox:useTaskInbox,refreshTaskInbox,requestSessionTask};`
+            `\nObject.defineProperty(window,'Notification',{configurable:true,value:Object.assign(function(){},{permission:'denied',requestPermission:async()=> 'denied'})});\nimport{useHub,handleEvent,syncHostEvents}from'./lib/store';import{encodeSnapshot}from'./lib/snapshot-encoding';import{revealHistoryMessage}from'./lib/message-focus';import{openToolActivity}from'./lib/tool-navigation';import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';import{useTheme}from'./lib/theme';import{useTaskInbox,refreshTaskInbox,requestSessionTask}from'./lib/task-inbox';window.__qa={theme:useTheme,hub:useHub,syncHostEvents,dock:useToolDock,encodeSnapshot,revealHistoryMessage,openArtifact,event:handleEvent,openToolActivity,inbox:useTaskInbox,refreshTaskInbox,requestSessionTask};`
           );
         return code;
       },
@@ -400,7 +363,7 @@ try {
     await verifyHistoryViewport(page, screenshot);
     assert.deepEqual(errors, []);
   } else if (process.env.LUMO_SESSION_ASSIGNMENT_QA === "1") {
-    await verifySessionAssignment(page);
+    await verifySessionAssignment(page, screenshot);
     assert.deepEqual(errors, []);
   } else if (process.env.LUMO_CONVERSATION_TASK_QA === "1") {
     await verifyConversationTask(page, screenshot, `http://127.0.0.1:${server.address().port}`);

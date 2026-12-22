@@ -21,38 +21,27 @@ const task = {
 };
 
 describe("task executor options", () => {
-  it("keeps every configured built-in and custom Agent visible instead of filtering by installation", () => {
+  it("lists installed built-in and custom Agents in configuration order", () => {
     const agents = [...AGENTS, { id: "custom", name: "自定义执行器", command: "custom-cli" }];
     const options = taskInboxAgentOptions(agents, [
-      { id: "claude", installed: true },
+      { id: "custom", installed: true },
       { id: "cursor", installed: true },
-      { id: "codebuddy", installed: true },
+      { id: "claude", installed: true },
       { id: "codex", installed: false },
+      { id: "removed", installed: true },
     ]);
-    expect(options.map((option) => option.value)).toEqual(agents.map((agent) => agent.id));
-    expect(options.find((option) => option.value === "codex")).toMatchObject({
-      label: "Codex",
-      description: "未安装",
-      disabled: true,
-    });
-    expect(options.find((option) => option.value === "custom")).toMatchObject({
-      label: "自定义执行器",
-      description: "尚未检测",
-      disabled: true,
-    });
-    expect(options.find((option) => option.value === "cursor")?.disabled).toBe(false);
+    expect(options.map((option) => option.value)).toEqual(["claude", "cursor", "custom"]);
   });
 
-  it("updates pending and installed states without losing the selected Agent", () => {
+  it("adds an Agent once detected and removes it when uninstalled", () => {
     const agents = AGENTS.filter((agent) => ["codex", "claude"].includes(agent.id));
-    const pending = taskInboxAgentOptions(agents, [{ id: "claude", installed: true }], true);
-    expect(pending[0]).toMatchObject({ value: "codex", description: "检测中…", disabled: true });
-    expect(pending[1].disabled).toBe(false);
+    expect(taskInboxAgentOptions(agents, [])).toEqual([]);
     const ready = taskInboxAgentOptions(agents, [{ id: "codex", installed: true }]);
-    expect(ready[0]).toMatchObject({ value: "codex", description: "已安装", disabled: false });
+    expect(ready).toMatchObject([{ value: "codex", description: "已安装", disabled: false }]);
+    expect(taskInboxAgentOptions(agents, [{ id: "codex", installed: false }])).toEqual([]);
   });
 
-  it("keeps unavailable and unconfigured Agents visible while preserving login and execution rules", () => {
+  it("retains readiness and launch configuration checks for detected Agents", () => {
     const options = taskInboxAgentOptions(
       [{ id: "empty", name: "未配置", command: "  " }, ...AGENTS.slice(0, 2)],
       [

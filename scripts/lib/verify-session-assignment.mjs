@@ -1,79 +1,144 @@
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 
-export async function verifySessionAssignment(page) {
-  const targets = {
-    byMention: { id: "qa-assign-mention", name: "验收代码审查会话" },
-    byDrag: { id: "qa-assign-drag", name: "验收设计评审会话" },
-  };
-  await page.evaluate((targets) => {
-    const hub = window.__qa.hub.getState();
-    const source = { ...hub.sessions[0], name: "验收派发来源会话" };
-    hub.update({
-      sidebarCollapsed: false,
-      sessions: [source, ...Object.values(targets).map((target) => ({ ...source, ...target }))],
-    });
-  }, targets);
+export async function verifySessionAssignment(page, screenshots) {
+  const source = { id: "qa", name: "任务详情修复" };
+  const target = { id: "qa-assign-mention", name: "设计评审会话" };
+  const prior = "任务详情的模型选择器和高级设置已经修复。";
+  const excerpt = "验收时重点检查窄窗口下的控件对齐。";
+  await page.evaluate(
+    ({ source, target, prior, excerpt }) => {
+      const hub = window.__qa.hub.getState();
+      const base = hub.sessions[0];
+      const message = (id, text) => ({
+        id,
+        role: "assistant",
+        name: "Codex",
+        time: Date.now(),
+        blocks: [{ id, type: "text", text }],
+      });
+      hub.update({
+        sidebarCollapsed: false,
+        activityFloatEnabled: false,
+        sessions: [
+          { ...base, ...source, messages: [message("prior", prior)] },
+          { ...base, ...target, messages: [message("excerpt", excerpt)] },
+        ],
+      });
+      window.__autoComplete = true;
+    },
+    { source, target, prior, excerpt },
+  );
 
   const editor = page.getByRole("textbox", { name: "任务输入", exact: true });
-  const editorTarget = (id) => editor.locator(`[data-id="session:${id}"]`);
-  const chooseTarget = (target) =>
-    page
-      .getByRole("listbox", { name: "引用与命令建议" })
-      .getByRole("option", { name: new RegExp(target.name) })
-      .click();
-  const waitForCalls = (count) =>
-    page.waitForFunction(
-      (count) =>
-        window.__calls.filter(({ command }) => command === "session_assignment_send").length ===
-        count,
-      count,
-    );
-  const assignments = () =>
-    page.evaluate(() =>
-      window.__calls
-        .filter(({ command }) => command === "session_assignment_send")
-        .map(({ args }) => args),
-    );
-  const checkPayload = (payload, target, instruction) => {
-    assert.equal(payload.sourceSessionId, "qa");
-    assert.deepEqual(payload.sessionIds, [target.id]);
-    assert.equal(payload.instruction, instruction);
-    assert.ok(payload.commandId);
-  };
-
-  await editor.fill(`@${targets.byMention.name}`);
-  await chooseTarget(targets.byMention);
-  await editorTarget(targets.byMention.id).waitFor();
-  const mentionInstruction = "请核对最近的代码改动并总结风险。";
+  const mention = editor.locator(`[data-id="session:${target.id}"]`);
+  await editor.fill(`@${target.name}`);
+  await page
+    .getByRole("listbox", { name: "引用与命令建议" })
+    .getByRole("option", { name: /设计评审会话/ })
+    .click();
+  await mention.waitFor();
+  const input = "请把前面修复的窄窗口验收交给这个会话。";
   await editor.press("End");
-  await page.keyboard.insertText(mentionInstruction);
+  await page.keyboard.insertText(input);
   await editor.press("Enter");
-  await waitForCalls(1);
-  const mentioned = (await assignments())[0];
-  checkPayload(mentioned, targets.byMention, mentionInstruction);
-  await editorTarget(targets.byMention.id).waitFor({ state: "hidden" });
-  assert.equal((await editor.innerText()).trim(), "");
-  console.log("PASS @ session assignment sends the selected session ID and instruction");
-
-  const originReceipt = page.locator(`[data-message-id="${mentioned.commandId}"]`);
-  await originReceipt.getByText(mentionInstruction, { exact: true }).waitFor();
-  await originReceipt.getByRole("button", { name: new RegExp(targets.byMention.name) }).click();
   await page.waitForFunction(
-    (id) => window.__qa.hub.getState().activeSession === id,
-    targets.byMention.id,
+    ({ input, source }) =>
+      window.__request?.sessionId === source.id && window.__request.prompt.includes(input),
+    { input, source },
   );
-  const incoming = page.locator(
-    `[data-message-id="qa-assignment-message-${mentioned.commandId}-${targets.byMention.id}"]`,
+  const request = await page.evaluate(() => window.__request);
+  assert.ok(request.prompt.includes(prior));
+  assert.ok(request.prompt.includes(excerpt));
+  assert.ok(request.prompt.includes("本会话的历史优先"));
+  await page.locator(".text-reference-trigger").getByText(target.name, { exact: true }).waitFor();
+  await page.getByText("执行完成", { exact: true }).waitFor();
+  await mention.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => window.__qa.hub.getState().activeSession), source.id);
+  assert.equal(
+    await page.evaluate(
+      (id) => window.__qa.hub.getState().sessions.find((item) => item.id === id).messages.length,
+      target.id,
+    ),
+    1,
   );
-  await incoming.getByText(mentionInstruction, { exact: true }).waitFor();
-  await incoming.getByRole("button", { name: /验收派发来源会话/ }).click();
-  await page.waitForFunction(() => window.__qa.hub.getState().activeSession === "qa");
-  await originReceipt.waitFor();
-  console.log("PASS host replay displays the assignment and links source and target both ways");
+  console.log("PASS @ reference preserves the current run and carries named reference context");
 
-  const dragInstruction = "请核对设计稿里的交互。";
-  await editor.fill(dragInstruction);
-  const row = page.locator(".chat-open").filter({ hasText: targets.byDrag.name });
+  const handoff = "在 720px 窗口下检查模型选择器，交付一张布局截图并指出对齐问题。";
+  await page.evaluate(
+    async ({ source, target, handoff, runId }) => {
+      const at = Date.now();
+      const base = {
+        time: at,
+        blocks: [{ id: "handoff-text", type: "text", text: handoff }],
+      };
+      const incoming = {
+        ...base,
+        id: "qa-incoming",
+        role: "user",
+        name: source.name + " · Agent 派发",
+        sessionAssignment: { sourceSessionId: source.id, sessionIds: [target.id] },
+      };
+      window.__recordAssignmentEvent(
+        "qa-receipt",
+        target.id,
+        "queue.turn",
+        {
+          entry: {
+            messageId: incoming.id,
+            sessionId: target.id,
+            revision: 1,
+            ordinal: 1,
+            status: "running",
+            createdAt: at,
+            updatedAt: at,
+            message: incoming,
+          },
+        },
+        at,
+      );
+      window.__recordAssignmentEvent(
+        "qa-receipt",
+        source.id,
+        "session.assignment",
+        {
+          message: {
+            ...base,
+            id: "qa-receipt",
+            role: "system",
+            name: "已派发到会话",
+            sessionAssignment: {
+              sourceSessionId: source.id,
+              sourceRunId: runId,
+              sessionIds: [target.id],
+              sessionNames: { [target.id]: target.name },
+            },
+          },
+        },
+        at,
+      );
+      await window.__qa.syncHostEvents();
+    },
+    { source, target, handoff, runId: request.runId },
+  );
+  const reply = page.locator("article.message.assistant").filter({ hasText: "执行完成" });
+  const card = reply.getByRole("button", { name: /打开目标会话，设计评审会话/ });
+  await card.waitFor();
+  await card.getByText(handoff, { exact: true }).waitFor();
+  assert.equal(await page.locator('[data-message-id="qa-receipt"]').count(), 0);
+  await page.screenshot({ path: resolve(screenshots, "session-assignment-card.png") });
+  await card.click();
+  await page.waitForFunction((id) => window.__qa.hub.getState().activeSession === id, target.id);
+  const incoming = page.locator('[data-message-id="qa-incoming"]');
+  await incoming.getByText(handoff, { exact: true }).waitFor();
+  await incoming.getByRole("button", { name: /返回来源会话，任务详情修复/ }).click();
+  await card.waitFor();
+  console.log(
+    "PASS persisted assignment event attaches a card to the Agent reply and links both sessions",
+  );
+
+  await editor.fill("请参考该会话的验收要求。");
+  const row = page.locator(".chat-open").filter({ hasText: target.name });
   await row.scrollIntoViewIfNeeded();
   const rowBox = await row.boundingBox();
   const editorBox = await editor.boundingBox();
@@ -85,45 +150,8 @@ export async function verifySessionAssignment(page) {
     steps: 12,
   });
   await page.mouse.up();
-  await editorTarget(targets.byDrag.id).waitFor();
-  assert.match(await editor.innerText(), new RegExp(dragInstruction));
-  assert.equal(await page.evaluate(() => window.__qa.hub.getState().activeSession), "qa");
-  assert.equal((await assignments()).length, 1);
-
-  const error = "验收用派发失败";
-  await page.evaluate((error) => (window.__qaAssignmentError = error), error);
-  await editor.press("Enter");
-  await waitForCalls(2);
-  await page.getByText(error, { exact: true }).waitFor();
-  await editorTarget(targets.byDrag.id).waitFor();
-  assert.match(await editor.innerText(), new RegExp(dragInstruction));
-  checkPayload((await assignments())[1], targets.byDrag, dragInstruction);
-
-  await page.evaluate(() => delete window.__qaAssignmentError);
-  await editor.press("Enter");
-  await waitForCalls(3);
-  const [, failed, retry] = await assignments();
-  checkPayload(retry, targets.byDrag, dragInstruction);
-  assert.equal(retry.commandId, failed.commandId);
-  await editorTarget(targets.byDrag.id).waitFor({ state: "hidden" });
-  assert.equal((await editor.innerText()).trim(), "");
-  assert.equal(await page.evaluate(() => window.__qa.hub.getState().activeSession), "qa");
-  console.log("PASS dragged session preserves the draft and retries with the same command ID");
-
-  await editor.fill(`@${targets.byMention.name}`);
-  await chooseTarget(targets.byMention);
-  await editor.press("End");
-  await page.keyboard.insertText(`@${targets.byDrag.name}`);
-  await chooseTarget(targets.byDrag);
-  const sharedInstruction = "请分别整理与各自负责范围相关的结论。";
-  await editor.press("End");
-  await page.keyboard.insertText(sharedInstruction);
-  await editor.press("Enter");
-  await waitForCalls(4);
-  const shared = (await assignments())[3];
-  assert.equal(shared.sourceSessionId, "qa");
-  assert.deepEqual(shared.sessionIds, [targets.byMention.id, targets.byDrag.id]);
-  assert.equal(shared.instruction, sharedInstruction);
-  assert.notEqual(shared.commandId, retry.commandId);
-  console.log("PASS multiple session mentions use the same submission");
+  await mention.waitFor();
+  assert.match(await editor.innerText(), /请参考该会话的验收要求/);
+  assert.equal(await page.evaluate(() => window.__qa.hub.getState().activeSession), source.id);
+  console.log("PASS dragging a session inserts a reference into the current draft");
 }

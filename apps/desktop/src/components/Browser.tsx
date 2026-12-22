@@ -31,6 +31,29 @@ const hiddenBounds = { x: 0, y: 0, width: 0, height: 0 };
 const browserLoadTimeout = 15_000;
 const nativeOperations = new Map<string, Promise<unknown>>();
 
+function pickerTheme() {
+  const root = document.documentElement;
+  const styles = getComputedStyle(root);
+  const colors = [
+    "surface",
+    "soft",
+    "hover",
+    "border",
+    "input-border",
+    "text",
+    "muted",
+    "accent",
+    "on-accent",
+    "link",
+  ];
+  return {
+    scheme: root.dataset.theme === "dark" ? "dark" : "light",
+    colors: Object.fromEntries(
+      colors.map((color) => [color, styles.getPropertyValue(`--${color}`).trim()]),
+    ),
+  };
+}
+
 function browserOperation<T>(tabId: string, operation: () => Promise<T>): Promise<T> {
   const next = (nativeOperations.get(tabId) || Promise.resolve()).catch(() => {}).then(operation);
   nativeOperations.set(tabId, next);
@@ -222,6 +245,17 @@ export function Browser({
       document.removeEventListener("visibilitychange", sync);
     };
   }, [tabId, visible, current, localFile]);
+  useEffect(() => {
+    if (!desktop || !picking) return;
+    const syncTheme = () =>
+      void call("browser_action", {
+        action: "pick-theme",
+        tabId,
+        pickerTheme: pickerTheme(),
+      }).catch(() => {});
+    window.addEventListener("lumo:theme-change", syncTheme);
+    return () => window.removeEventListener("lumo:theme-change", syncTheme);
+  }, [picking, tabId]);
   const setNativeLayout = useCallback(
     (bounds: typeof hiddenBounds, visible: boolean, mirror = false, passthrough = false) => {
       const requestId = ++layoutId.current;
@@ -486,7 +520,12 @@ export function Browser({
         await navigate(localSource.current.source, index.current);
         return;
       }
-      if (desktop) await call("browser_action", { action, tabId });
+      if (desktop)
+        await call("browser_action", {
+          action,
+          tabId,
+          pickerTheme: action === "pick" ? pickerTheme() : undefined,
+        });
       else if (action === "reload") setRevision((r) => r + 1);
       else if (action === "back" || action === "forward") {
         const next = index.current + (action === "back" ? -1 : 1);

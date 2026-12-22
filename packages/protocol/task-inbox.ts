@@ -8,7 +8,8 @@ export type TaskAutomation = {
   dependencies: string[];
   columnId?: string;
   rules: string;
-  maxAttempts: number;
+  /** @deprecated Legacy wire field. Automatic continuation has no round limit. */
+  maxAttempts?: number;
 };
 export type TaskWorkflowColumn = {
   id: string;
@@ -29,6 +30,16 @@ export type TaskAutomationSettings = {
   notificationChannelIds: string[];
   columns: TaskWorkflowColumn[];
   retentionDays?: number;
+};
+/** Defaults used by every newly created or inherited task on an execution computer. */
+export type TaskDefaultsSettings = {
+  revision: number;
+  permissionMode: PermissionMode;
+  /** Empty means that a task keeps its selected executor. */
+  agentId?: string;
+  profileId?: string;
+  nativeModel?: string;
+  reasoningEffort?: string;
 };
 export type TaskWorkspace = {
   path: string;

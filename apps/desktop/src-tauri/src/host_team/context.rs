@@ -10,6 +10,8 @@ use std::collections::HashSet;
 pub struct SharedContext {
     pub objective: String,
     pub history: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_handoff: Option<Value>,
 }
 
 /// Only records already selected under the current role/project grants. The
@@ -73,6 +75,9 @@ pub(super) fn shared(value: &Workflow, task: &Task) -> String {
 }
 fn packet(value: &Workflow, task: &Task) -> (String, Vec<String>) {
     let mut sources = vec!["objective".into(), "requirements".into()];
+    if value.spec.shared_context.as_ref().is_some_and(|c|c.prior_handoff.is_some()) {
+        sources.push("prior-handoff".into());
+    }
     sources.extend(value.task_guidance.iter().filter(|g|g.task_id==task.id).map(|g|format!("task-guidance:{}",g.id)));
     if value.governance.is_some() {
         sources.push("brief".into());
@@ -164,6 +169,9 @@ pub(super) fn objective(value: &Workflow, task: &Task) -> String {
     if !history.trim().is_empty() {
         sections.push(format!("## 此前背景 [history]\n{history}"));
     }
+    if let Some(prior) = value.spec.shared_context.as_ref().and_then(|c|c.prior_handoff.as_ref()) {
+        sections.push(format!("## 原团队交接 [prior-handoff]\n{}",excerpt(&prior.to_string(),4500)));
+    }
     sections.join("\n\n")
 }
 /// Every worker gets a small common orientation, without inheriting the global
@@ -203,7 +211,8 @@ fn guidance_text(m: &Value) -> String {
         .join("\n")
 }
 pub(super) fn record_count(value: &Workflow) -> usize {
-    6 + usize::from(value.governance.is_some()) + value.outcomes.len() + value.guidance.len()
+    6 + usize::from(value.spec.shared_context.as_ref().is_some_and(|c|c.prior_handoff.is_some()))
+        + usize::from(value.last_review.is_some()) + usize::from(value.governance.is_some()) + value.outcomes.len() + value.guidance.len()
         + value.collaboration.as_ref().map_or(0,|c|c.manifests.len()+c.imports.len())+value.task_guidance.len()
 }
 struct Record<'a> {
@@ -274,6 +283,18 @@ fn records(value: &Workflow) -> Vec<Record<'_>> {
             task: None, role: None, text: brief(value),
         });
     }
+    if let Some(prior) = context.and_then(|c|c.prior_handoff.as_ref()) {
+        records.push(Record {
+            id:"prior-handoff".into(), kind:"prior-handoff", title:"此前团队验收与交接".into(),
+            task:None, role:None, text:prior.to_string(),
+        });
+    }
+    if let Some(review) = &value.last_review {
+        records.push(Record {
+            id:"review".into(), kind:"review", title:"最近独立验收意见".into(), task:None, role:None,
+            text:serde_json::to_string(review).unwrap(),
+        });
+    }
     if let Some(collaboration)=&value.collaboration {
         for manifest in &collaboration.manifests {
             records.push(Record {id:format!("artifact:{}",manifest.id),kind:"artifact",title:format!("{} 的不可变成果",manifest.task_id),task:Some(&manifest.task_id),role:None,text:serde_json::to_string(manifest).unwrap()});
@@ -315,6 +336,21 @@ fn records(value: &Workflow) -> Vec<Record<'_>> {
     }));
     records
 }
+pub(crate) fn handoff(value: &Workflow) -> Value {
+    let records = records(value);
+    let mut selected = records.iter().filter(|r| matches!(r.kind, "review" | "requirements" | "artifacts"))
+        .collect::<Vec<_>>();
+    for kind in ["checkpoint", "outcome", "artifact"] {
+        selected.extend(records.iter().rev().filter(|r|r.kind==kind).take(2));
+    }
+    json!({"sessionId":value.spec.session_id, "teamId":value.spec.team.id,
+        "revision":value.revision,"referenceOnly":true,"records":selected.into_iter()
+            .filter(|record| !record.text.is_empty())
+            .map(|record|json!({"id":record.id,"kind":record.kind,"title":record.title,"taskId":record.task,
+                "roleId":record.role,"preview":excerpt(&record.text,500)})).collect::<Vec<_>>()
+    })
+}
+
 pub(crate) fn tools() -> Vec<Value> {
     vec![
         json!({"name":"team_context_search","description":"检索当前协作任务的共享上下文（目标、全局工作简报、历史、验收、产物、成员结果、阶段交接和用户补充）。返回有来源的短摘要；不会注入其他角色的完整会话。空查询列出目录，支持 taskId/roleId 过滤及分页。","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":200},"taskId":{"type":"string","maxLength":100},"roleId":{"type":"string","maxLength":100},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":8}},"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
@@ -398,6 +434,23 @@ mod tests {
             requirements: vec![],
             cleared: false,
         }
+    }
+    #[test]
+    fn concierge_handoff_has_latest_review_and_member_source() {
+        let mut value = workflow();
+        value.last_review = Some(crate::host_team::review::Receipt {
+            snapshot:"actual-snapshot".into(), verdict:"changes_requested".into(),
+            evidence:vec!["复测检查项".into()], checks:vec![],
+        });
+        value.outcomes.push(Outcome {
+            identity:"reviewer".into(), task_id:"checked".into(), role_id:"role1".into(),
+            text:"已经保存产物 artifact.txt".into(), thread:None, succeeded:false, checkpoint:true,
+        });
+        let result = handoff(&value);
+        let sources = result["records"].as_array().unwrap();
+        assert!(sources.iter().any(|row|row["id"]=="review" && row["preview"].as_str().unwrap().contains("复测检查项")));
+        assert!(sources.iter().any(|row|row["id"]=="outcome:0" && row["taskId"]=="checked"));
+        assert_eq!(result["referenceOnly"],true);
     }
     #[test]
     fn view_exposes_outcome_provenance_without_result_text() {
@@ -525,6 +578,7 @@ mod tests {
         s.team.directed = true;
         s.team.tasks = vec![task("assigned", "role51", "read", &[], &[])];
         s.shared_context = Some(SharedContext {
+            prior_handoff: None,
             objective: "Read the complete contract".into(),
             history: "SHARED_CONTRACT 中文契约".into(),
         });

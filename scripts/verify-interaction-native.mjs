@@ -270,9 +270,11 @@ for(const size of [{width:360,height:640},{width:1040,height:380}]){
 mirror(false);resize(size);await sleep(250);mirror(true);await sleep(300);
 await wait(()=>document.querySelector('.browser-pixel-mirror')?.naturalWidth>=640,'resized browser mirror');
 const i=document.querySelector('.browser-pixel-mirror'),r=i.getBoundingClientRect(),v=document.querySelector('.tool-surface-viewport').getBoundingClientRect();
-assert(Math.abs(r.left-v.left)<1&&Math.abs(r.right-v.right)<1&&Math.abs(r.top-v.top)<1&&Math.abs(r.bottom-v.bottom)<1,'browser mirror leaves empty borders');
-assert(getComputedStyle(i).objectFit==='fill','browser source pixels are letterboxed');
-await report({check:'browser-mirror-fill',size,card:{width:v.width,height:v.height},capture:size.width===360?'browser-portrait-mirror':undefined});
+const scale=Math.min(v.width/size.width,v.height/size.height);
+assert(Math.abs(r.width-size.width*scale)<1&&Math.abs(r.height-size.height*scale)<1,'browser mirror scales the axes differently');
+assert(Math.abs(r.left+r.right-v.left-v.right)<2&&Math.abs(r.top+r.bottom-v.top-v.bottom)<2,'browser mirror is not centered');
+assert(getComputedStyle(i).objectFit==='contain','browser source pixels are stretched');
+await report({check:'browser-mirror-proportions',size,card:{width:v.width,height:v.height},capture:size.width===360?'browser-portrait-mirror':undefined});
 }
 cold();await wait(()=>document.querySelector('.browser-pixel-mirror')?.naturalWidth>=640,'cold browser original viewport');await report({check:'cold-browser-mirror',width:document.querySelector('.browser-pixel-mirror').naturalWidth});await fetch(endpoint+'/done',{method:'POST',body:JSON.stringify({passed:true,html,width,height,cold:true,portable:true})});
 }catch(error){await report({check:'failed',capture:'failed',body:document.body.innerText.slice(0,500)});await fetch(endpoint+'/done',{method:'POST',body:JSON.stringify({passed:false,error:String(error.message||error),stack:error.stack})});}})();

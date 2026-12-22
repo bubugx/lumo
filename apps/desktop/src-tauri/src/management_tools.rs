@@ -1,6 +1,7 @@
 //! Resource management shares the live-run gate and the desktop's existing stores.
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
+pub(crate) mod native;
 
 fn spec(name: &str, description: &str, properties: Value, required: &[&str], read: bool) -> Value {
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read,"destructiveHint":!read}})
@@ -68,7 +69,7 @@ pub(crate) fn tools() -> Vec<Value> {
         spec("task_inbox_list","分页查询任务摘要，不读取指令全文。创建任务使用 task_inbox_propose。",page.clone(),&[],true),
         spec("task_inbox_get","读取完整任务字段和 revision；任务字段位于返回对象顶层。",json!({"id":id}),&["id"],true),
         spec("task_inbox_workspace","按需清理或恢复任务执行空间。先 task_inbox_get 读取最新 revision；release 先登记清理请求，等执行和终端退出后保存成果并释放，返回 requested 不等于已清理；用 get 核对 workspace.status/error。cancel 取消待执行清理；restore 恢复已释放空间。仅处理 Lumo 自动创建的独立目录或 worktree，保留成果、任务和会话，不改变验收状态。commandId 重试必须复用。",json!({"id":id,"revision":{"type":"integer","minimum":0},"commandId":{"type":"string","minLength":1,"maxLength":160},"action":{"type":"string","enum":["release","cancel","restore"]}}),&["id","revision","commandId","action"],false),
-        spec("task_inbox_update","更新任务或删除；先 get 最新 revision。edit 的 patch 仅修改标题、指令、补充说明；不启动任务或开启自动执行。",json!({"id":id,"revision":{"type":"integer","minimum":0},"action":{"type":"string","enum":["edit","dismiss","restore","delete"]},"patch":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":160},"instruction":{"type":"string","maxLength":64000},"note":{"type":"string","maxLength":64000}},"additionalProperties":false}}),&["id","revision","action"],false),
+        spec("task_inbox_update","更新任务或删除；先 get 最新 revision。edit 的 patch 仅修改标题、指令、补充说明；不启动任务或开启自动执行。可复用 commandId 和相同参数核对原回执。",json!({"id":id,"commandId":crate::personal_tools::id(),"revision":{"type":"integer","minimum":0},"action":{"type":"string","enum":["edit","dismiss","restore","delete"]},"patch":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":160},"instruction":{"type":"string","maxLength":64000},"note":{"type":"string","maxLength":64000}},"additionalProperties":false}}),&["id","revision","action"],false),
         spec("schedule_get","读取定时任务完整设置及最新 revision，更新或删除前先读取。",json!({"id":id}),&["id"],true),
         spec("schedule_update","按最新 revision 修改计划。patch 可修改名称、指令、频率、时间和输出目标；enabled 启停未来调度，不立刻执行；patch 和 enabled 分开调用，每次先 get 最新 revision。",json!({"id":id,"revision":revision,"enabled":{"type":"boolean"},"patch":{"type":"object","properties":{},"additionalProperties":false}}),&["id","revision"],false),
         spec("schedule_delete","按最新 revision 删除定时任务，沿用客户端对运行中计划的保护。",json!({"id":id,"revision":revision}),&["id","revision"],false),
@@ -112,32 +113,38 @@ pub(crate) async fn dispatch(
     if *run.done.borrow() || *run.cancel.borrow() {
         return Err("任务已结束".into());
     }
-    if matches!(name, "session_send" | "session_assignment_get") {
-        return crate::session_tools::assignment::dispatch(app, &run, name, args).await;
-    }
     if spec["annotations"]["readOnlyHint"] != true {
         let mut review = args.clone();
-        if name.starts_with("a2a_") {
-            if let Some(fields) = review.as_object_mut() {
-                if let Some(token) = fields.get_mut("token") {
-                    if token.as_str().is_some_and(|value| !value.is_empty()) {
-                        *token = json!("[redacted]");
-                    }
-                }
-                if let Some(headers) = fields.get_mut("headers").and_then(Value::as_array_mut) {
-                    for header in headers {
-                        header["value"] = json!("[redacted]");
-                    }
-                }
+        if review["token"].as_str().is_some_and(|value|!value.is_empty()) {
+            review["token"] = json!("[redacted]");
+        }
+        if let Some(headers) = review["headers"].as_array_mut() {
+            for header in headers {
+                header["value"] = json!("[redacted]");
             }
         }
-        run.authorize_host_operation("管理 Lumo 资源", json!({"method":name,"args":review}))
-            .await?;
-    }
-    if name == "task_inbox_workspace" {
-        return crate::task_inbox::workspace_tools::dispatch(app, args).await;
+        run.authorize_host_operation("管理 A2A Agent",json!({"method":name,"args":review})).await?;
     }
     crate::schedule_tools::request(app, &run, name, args.clone()).await
+}
+
+pub(crate) fn handles_native(name: &str) -> bool {
+    native::handles(name)
+        && (name == "schedule_list" || name == "schedule_create"
+            || tools().iter().any(|t| t["name"] == name))
+}
+
+pub(crate) async fn dispatch_context(
+    context: &crate::tool_gateway::Context,
+    name: &str,
+    args: &Value,
+    write: bool,
+) -> Result<Value, String> {
+    if write && context.lineage.run_id.is_some() {
+        context.run().await?.authorize_host_operation("管理 Lumo 工作",json!({"method":name,"args":args})).await?;
+        context.run().await?;
+    }
+    native::dispatch(context, name, args).await
 }
 
 #[cfg(test)]

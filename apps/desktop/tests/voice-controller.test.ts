@@ -96,6 +96,17 @@ describe("automatic shortcut submission", () => {
     await c.requestSend();
     expect(adapter.send).toHaveBeenCalledExactlyOnceWith(target, "修正后的转写");
   });
+
+  it("submits a non-empty terminal transcript when the recognizer omits confirmation", async () => {
+    const { c, adapter } = setup();
+    await c.start(target, true, true);
+    const id = c.state.id;
+    c.receive({ id, kind: "ready" });
+    c.receive({ id, kind: "partial", text: "帮我打开浏览器" });
+    c.receive({ id, kind: "final", text: "帮我打开浏览器", confirmed: false });
+    await vi.waitFor(() => expect(adapter.send).toHaveBeenCalledOnce());
+    expect(adapter.send).toHaveBeenCalledWith(target, "帮我打开浏览器");
+  });
 });
 describe("direct dictation", () => {
   it("streams revisions directly into the existing draft without duplication or an extra confirmation", async () => {

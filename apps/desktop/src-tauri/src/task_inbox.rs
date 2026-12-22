@@ -1,6 +1,7 @@
 //! Proposals are durable before a conversation exists. Acceptance publishes the
 //! conversation and native queue job in the same transaction.
 pub(crate) mod automation;
+pub(crate) mod defaults;
 mod board;
 mod cleanup;
 pub(crate) mod connections;
@@ -14,6 +15,7 @@ pub(crate) mod summary;
 mod tests;
 mod workspace;
 pub(crate) mod workspace_tools;
+pub(crate) use board::deleted_receipt;
 use crate::host_store::{self, HostStore};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -193,6 +195,7 @@ pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
       CREATE INDEX IF NOT EXISTS task_inbox_session ON task_inbox(json_extract(document,'$.sessionId'));").map_err(error)
       .and_then(|_| board::schema(store))
       .and_then(|_| automation::schema(store))
+      .and_then(|_| defaults::schema(store))
       .and_then(|_| concierge::runtime::schema(&store.connection()?))
 }
 fn validate(draft: &Draft) -> Result<(), String> {
@@ -313,10 +316,19 @@ pub(crate) fn submit_with_stage(
 
 pub(crate) fn submit_initial_on(
     tx: &Transaction<'_>,
-    proposal: Proposal,
+    mut proposal: Proposal,
     source: Source,
     stage: Option<InitialStage>,
 ) -> Result<Item, String> {
+    // Manual tasks participate in the global scheduler by default. The
+    // policy remains durable for legacy clients, while its switch is no
+    // longer exposed in the task editor.
+    if source.kind == "manual" && proposal.draft.automation.is_none() {
+        proposal.draft.automation = Some(automation::Policy {
+            enabled: true,
+            ..Default::default()
+        });
+    }
     validate(&proposal.draft)?;
     if proposal
         .clarification_note
@@ -511,7 +523,19 @@ pub(crate) fn update(
 ) -> Result<Item, String> {
     let db = store.connection()?;
     let tx = write_transaction(&db)?;
-    let mut item = get_on(&tx, id)?;
+    let item = update_on(&tx, id, revision, action, draft)?;
+    tx.commit().map_err(error)?;
+    Ok(item)
+}
+
+pub(crate) fn update_on(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    revision: u64,
+    action: &str,
+    draft: Option<Draft>,
+) -> Result<Item, String> {
+    let mut item = get_on(tx, id)?;
     if item.revision != revision {
         return Err("任务已在其他设备更新，请重新打开后操作".into());
     }
@@ -529,14 +553,20 @@ pub(crate) fn update(
                 }
                 if policy.enabled && item.execution_linked && item.management.workspace.is_none() { return Err("历史会话尚无隔离现场，请创建独立任务后开启自动执行".into()); }
             }
-            automation::validate_dependencies(&tx, id, next.automation.as_ref())?;
+            automation::validate_dependencies(tx, id, next.automation.as_ref())?;
             item.draft.automation = next.automation;
             item.management.error = None;
         }
         "edit" | "ready" if item.state == "pending" => {
-            let next = draft.ok_or("缺少任务内容")?;
+            let mut next = draft.ok_or("缺少任务内容")?;
+            if item.source.kind == "manual" && next.automation.is_none() {
+                next.automation = Some(automation::Policy {
+                    enabled: true,
+                    ..Default::default()
+                });
+            }
             validate(&next)?;
-            automation::validate_dependencies(&tx, id, next.automation.as_ref())?;
+            automation::validate_dependencies(tx, id, next.automation.as_ref())?;
             item.draft = next;
             if action == "edit" && item.stage.as_deref() == Some("clarify") {
                 item.clarification_required = true;
@@ -554,19 +584,16 @@ pub(crate) fn update(
             item.state = "pending".into();
             if let Some(policy) = item.draft.automation.as_mut() { policy.enabled = false; }
         }
-        "delete" if item.state != "started" && !board::is_active_on(&tx, &item)? => {
-            board::delete_on(&tx, &item)?;
-            tx.commit().map_err(error)?;
+        "delete" if item.state != "started" && !board::is_active_on(tx, &item)? => {
+            board::delete_on(tx, &item)?;
             return Ok(item);
         }
         _ => return Err("任务已开始执行或状态已改变，请刷新后操作".into()),
     }
     item.revision += 1;
     item.updated_at = host_store::now();
-    write_on(&tx, &item)?;
-    item = get_on(&tx, id)?;
-    tx.commit().map_err(error)?;
-    Ok(item)
+    write_on(tx, &item)?;
+    get_on(tx, id)
 }
 pub(crate) fn changed(app: &AppHandle) {
     automation::wake(app);

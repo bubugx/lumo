@@ -48,7 +48,7 @@ pub(crate) fn managed_home(base: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(home)
 }
 
-fn prepare(base: &Path, id: &str, name: &str, input: &[Value]) -> Result<Value, String> {
+pub(crate) fn prepare(base: &Path, id: &str, name: &str, input: &[Value]) -> Result<Value, String> {
     crate::host_store::valid_id(id)?;
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 120 {

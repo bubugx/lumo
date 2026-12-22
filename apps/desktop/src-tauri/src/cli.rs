@@ -1,11 +1,15 @@
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::Value;
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     future::Future,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
+    path::Path,
     process::ExitCode,
 };
+
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_command;
 
 struct CommandGroup {
     name: &'static str,
@@ -42,6 +46,7 @@ fn command() -> Command {
         .about("Lumo command-line tools")
         .version(env!("CARGO_PKG_VERSION"))
         .subcommand_required(true)
+        .after_help("Run 'lumo <command> --help' for command-specific options and usage.")
         .arg(
             Arg::new("json")
                 .long("json")
@@ -87,9 +92,13 @@ enum Launch {
     Stdio(StdioHandler),
 }
 
-fn launch(args: &[OsString]) -> Launch {
+fn launch(args: &[OsString], from_terminal: impl FnOnce() -> bool) -> Launch {
     let Some(first) = args.first() else {
-        return Launch::Desktop;
+        return if from_terminal() {
+            Launch::Command
+        } else {
+            Launch::Desktop
+        };
     };
     if first == "--background"
         || cfg!(target_os = "macos") && first.to_string_lossy().starts_with("-psn_")
@@ -102,9 +111,34 @@ fn launch(args: &[OsString]) -> Launch {
     Launch::Command
 }
 
+fn invoked_from_terminal(program: Option<&OsStr>) -> bool {
+    // A shell invocation through PATH or the installed symlink can have
+    // redirected streams. Finder and desktop shortcuts use the executable.
+    if program.map(Path::new).is_some_and(|path| {
+        path.file_name() == Some(path.as_os_str())
+            || path
+                .symlink_metadata()
+                .is_ok_and(|entry| entry.is_symlink())
+    }) {
+        return true;
+    }
+
+    // The development runner opens the desktop from a terminal.
+    if tauri::is_dev() && std::env::var_os("LUMO_DESKTOP_DEV_PLUGINS").is_some() {
+        return false;
+    }
+
+    io::stdin().is_terminal()
+        || io::stdout().is_terminal()
+        || io::stderr().is_terminal()
+        || attach_console()
+}
+
 pub fn run() -> Option<ExitCode> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    match launch(&args) {
+    let mut process_args = std::env::args_os();
+    let program = process_args.next();
+    let mut args: Vec<_> = process_args.collect();
+    match launch(&args, || invoked_from_terminal(program.as_deref())) {
         Launch::Desktop => None,
         Launch::Stdio(handler) => {
             let parsed = args
@@ -122,6 +156,9 @@ pub fn run() -> Option<ExitCode> {
         }
         Launch::Command => {
             attach_console();
+            if args.is_empty() {
+                args.push("--help".into());
+            }
             let matches = match command().no_binary_name(true).try_get_matches_from(args) {
                 Ok(matches) => matches,
                 Err(error) => {
@@ -150,12 +187,15 @@ fn failure(error: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn attach_console() {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
-        AttachConsole(ATTACH_PARENT_PROCESS);
-    }
+#[cfg(windows)]
+fn attach_console() -> bool {
+    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) != 0 }
+}
+
+#[cfg(not(windows))]
+fn attach_console() -> bool {
+    false
 }
 
 pub(crate) fn terminal_path(path: String) -> String {
@@ -215,12 +255,31 @@ mod tests {
 
     #[test]
     fn desktop_and_stdio_keep_their_existing_launch_paths() {
-        assert!(matches!(launch(&[]), Launch::Desktop));
-        assert!(matches!(launch(&["--background".into()]), Launch::Desktop));
+        assert!(matches!(launch(&[], || false), Launch::Desktop));
+        assert!(matches!(launch(&[], || true), Launch::Command));
+        let terminal = || panic!("explicit arguments select the launch mode");
+        assert!(matches!(
+            launch(&["--background".into()], terminal),
+            Launch::Desktop
+        ));
+        #[cfg(target_os = "macos")]
+        assert!(matches!(
+            launch(&["-psn_0_1".into()], terminal),
+            Launch::Desktop
+        ));
         for (name, _) in STDIO_COMMANDS {
-            assert!(matches!(launch(&[(*name).into()]), Launch::Stdio(_)));
+            assert!(matches!(
+                launch(&[(*name).into()], terminal),
+                Launch::Stdio(_)
+            ));
         }
-        assert!(matches!(launch(&["skill".into()]), Launch::Command));
-        assert!(matches!(launch(&["--help".into()]), Launch::Command));
+        assert!(matches!(
+            launch(&["skill".into()], terminal),
+            Launch::Command
+        ));
+        assert!(matches!(
+            launch(&["--help".into()], terminal),
+            Launch::Command
+        ));
     }
 }

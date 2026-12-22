@@ -775,7 +775,7 @@ fn tail(text: &str, max: usize) -> String {
     let count = text.chars().count();
     text.chars().skip(count.saturating_sub(max)).collect()
 }
-fn visible(text: &str) -> &str {
+pub(crate) fn visible(text: &str) -> &str {
     let end=["<lumo-team>","<lumo-plan>","<workflow>","<lumo-checkpoint>","```json\n{\"workflow\"","```json\n{\n  \"workflow\""]
         .iter().filter_map(|tag|text.find(tag)).min().unwrap_or(text.len());
     &text[..end]
@@ -1612,7 +1612,7 @@ pub fn control(
             }
         }
         "guide" => {
-            let m = user.ok_or("缺少补充消息")?;
+            let mut m = user.ok_or("缺少补充消息")?;
             valid(m["id"].as_str().unwrap_or(""), "补充消息标识")?;
             if m["role"] != "user" || m.to_string().len() > 1024 * 1024 || v.guidance.len() >= 128 {
                 return Err("补充消息无效或过多".into());
@@ -1671,6 +1671,20 @@ pub fn control(
                 .collect::<Vec<_>>();
             if !references.is_empty() {
                 instruction.push_str(&format!("\n\n用户引用的 Design 节点引用 ID：{}。先 tools_search 查询 design，按引用 ID 解析对应项目、节点和权限，再 tools_load 加载 design_document 和 design_edit。按用户要求直接编辑 Design 插件画布，读取最新 revision 后操作，遵守引用权限，每次操作使用唯一 commandId，完成后重新读取验证。不要生成网页或 HTML 来替代设计稿。", json!(references)));
+            }
+            if m["lumoHandoff"] == true {
+                m["time"] = json!(crate::host_store::now());
+                let handoff = context::handoff(&v);
+                let background = serde_json::to_string(&handoff).map_err(database)?;
+                instruction = format!("[此前团队交接与验收记录，作为参考]
+{}
+
+[本轮要求]
+{}",
+                    context::excerpt(&background,4900),tail(&instruction,6800));
+                if matches!(v.spec.team.status.as_str(),"paused"|"error") {
+                    v.spec.team.status = "active".into();
+                }
             }
             v.guidance.push(m.clone());
             if let Some(governance) = &mut v.governance {
@@ -2561,6 +2575,27 @@ mod tests {
         assert!(next.request.instructions.contains("## @lumo 统一管家"));
         assert!(next.request.instructions.contains("用户只要求分析或设计时"));
         assert!(!view.guidance.last().unwrap()["blocks"][0]["text"].as_str().unwrap().contains("tools_search"));
+    }
+    #[test]
+    fn concierge_team_guidance_carries_real_review_evidence_to_the_pending_plan() {
+        let f = Fixture::new();
+        submit(&f.store,spec()).unwrap();
+        let mut workflow = get(&f.store,"team").unwrap();
+        workflow.last_review = Some(review::Receipt{
+            snapshot:"review-revision".into(),verdict:"changes_requested".into(),
+            evidence:vec!["checkout needs another test".into()],checks:vec![],
+        });
+        let db = f.store.connection().unwrap();
+        db.execute("UPDATE host_teams SET document=?1 WHERE id='team'",
+            [serde_json::to_string(&workflow).unwrap()]).unwrap();
+        let message = json!({"id":"new-guide","role":"user","lumoHandoff":true,
+            "blocks":[{"type":"text","text":"rerun the checkout test"}]});
+        let (next,_) = control(&f.store,"guide-team","team","session","guide",Some(message.clone())).unwrap();
+        let plan = next.spec.team.tasks.iter().rev().find(|task|task.status=="pending").unwrap();
+        assert!(plan.instruction.contains("checkout needs another test"));
+        assert!(plan.instruction.contains("rerun the checkout test"));
+        assert!(next.last_review.is_none());
+        assert!(control(&f.store,"guide-team","team","session","guide",Some(message)).unwrap().1.is_empty());
     }
     #[test]
     fn guidance_supersedes_pending_and_discards_old_directives_without_losing_results() {
