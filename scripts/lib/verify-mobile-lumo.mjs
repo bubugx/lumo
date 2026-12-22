@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { taskInboxStage } from "@lumo/protocol/task-inbox";
 import { createMobileTaskStateFixture } from "./verify-mobile-task-states.mjs";
+import { verifyMobileLumoAvatar } from "./verify-mobile-icons.mjs";
 
 // Production mobile export, desktop store/dispatcher and encrypted local relay.
 // Native persistence/execution are isolated so no personal task or Agent is touched.
@@ -25,7 +26,7 @@ export function createMobileLumoFixture({ useHub, useTaskInbox }) {
     status,
     lumoDelegation: {
       parentSessionId: root,
-      sourceRunId: "dispatch-turn",
+      sourceRunId: id === "lumo-execution" ? "dispatch-turn" : `${id}-dispatch`,
       kind,
       roleId: "reviewer",
       reason: "在 Lumo 项目中实施并核对结果",
@@ -193,6 +194,92 @@ export function createMobileLumoFixture({ useHub, useTaskInbox }) {
     });
     publish();
   };
+  const updateParent = (update) =>
+    useHub.setState({
+      sessions: useHub
+        .getState()
+        .sessions.map((session) => (session.id !== root ? session : update(session))),
+    });
+  fixture.summaryId = "mobile-lumo-summary";
+  fixture.startReply = () =>
+    updateParent((session) => {
+      const request = session.messages.at(-1);
+      const row = (id, role, text, offset, fields = {}) => ({
+        id,
+        role,
+        name: role === "user" ? "你" : "Lumo",
+        status: "completed",
+        time: request.time + offset,
+        blocks: [{ id: id + "-text", type: "text", text }],
+        ...fields,
+      });
+      return {
+        ...session,
+        status: "thinking",
+        messages: [
+          ...session.messages,
+          row("private-segment", "assistant", "正在核对项目的内部安排。", 10, {
+            runId: "dispatch-turn",
+            segmentClosed: true,
+            blocks: [
+              {
+                id: "opening",
+                type: "text",
+                phase: "commentary",
+                text: "正在核对项目的内部安排。",
+              },
+            ],
+          }),
+          row(fixture.summaryId, "assistant", "", 20, {
+            runId: "dispatch-turn",
+            status: "thinking",
+            lumoReplyTo: request.id,
+            blocks: [
+              { id: "planning", type: "thought", text: "手机验收顺序的思考摘要。" },
+              {
+                id: "test",
+                type: "tool",
+                text: JSON.stringify({
+                  type: "commandExecution",
+                  command: "pnpm check",
+                  status: "completed",
+                  aggregatedOutput: "Verified",
+                }),
+              },
+            ],
+          }),
+          row("mobile-lumo-progress", "assistant", "修复已就绪，审阅成员正在复核待处理徽标。", 30, {
+            lumoProgress: true,
+            lumoReplyTo: request.id,
+            lumoWorkIds: [running.id],
+          }),
+          row("unrelated-topic", "user", "请另行核对项目发布记录。", 40),
+          row("unrelated-reply", "assistant", "发布记录稍后独立汇报。", 50, {
+            lumoReplyTo: "unrelated-topic",
+          }),
+        ],
+      };
+    });
+  fixture.streamReply = (text, completed = false) =>
+    updateParent((session) => {
+      const status = completed ? "completed" : "thinking";
+      return {
+        ...session,
+        status,
+        messages: session.messages.map((message) =>
+          message.id !== fixture.summaryId
+            ? message
+            : {
+                ...message,
+                status,
+                blocks: [
+                  ...message.blocks.filter((block) => block.id !== "streaming-answer"),
+                  { id: "streaming-answer", type: "text", phase: "final_answer", text },
+                ],
+              },
+        ),
+      };
+    });
   publish();
   return fixture;
 }
@@ -219,6 +306,12 @@ export async function verifyMobileLumo({
   };
   const button = (name) => page.getByRole("button", { name, exact: true });
   const tab = () => page.getByRole("tab", { name: /^Lumo 管家/ });
+  const badge = () => tab().getByTestId("lumo-activity-badge");
+  const showActivity = async (label) => {
+    await page.getByRole("tab", { name: `Lumo 管家，${label}`, exact: true }).waitFor();
+    await badge().waitFor();
+    assert.equal(await tab().innerText(), "管家");
+  };
   const pass = (name) => {
     evidence.checks.push(name);
     console.log("PASS", name);
@@ -233,23 +326,48 @@ export async function verifyMobileLumo({
     await tab().click();
     await page.getByRole("heading", { name: "Lumo 管家", exact: true }).waitFor();
     await button("已安排的工作").waitFor();
-    await tab().filter({ hasText: "待你处理" }).waitFor();
+    await showActivity("待你处理");
+    await verifyMobileLumoAvatar(page);
+    await verifyMobileLumoAvatar(page, "mobile-lumo-empty-avatar");
+    const welcomePrompt = page.getByText("说说你想完成什么。", { exact: true });
+    await welcomePrompt.waitFor();
+    const attentionColor = await badge().evaluate((node) => getComputedStyle(node).backgroundColor);
+    assert.equal(
+      await page.getByTestId("mobile-lumo-work-avatar").count(),
+      0,
+      "空会话不显示左上角管家形象",
+    );
+    await capture("badge");
+    const welcomeViewport = page.viewportSize();
+    await page.setViewportSize({ width: 320, height: 568 });
+    assert(
+      await welcomePrompt.evaluate(
+        (node) => node.offsetHeight <= Number.parseFloat(getComputedStyle(node).lineHeight) + 1,
+      ),
+      "窄屏的管家欢迎提示保持在一行",
+    );
+    await page.setViewportSize(welcomeViewport);
     const review = fixture.items.find((item) => item.id === "lumo-review");
     assert.equal(review.stage, "review");
     review.stage = "done";
     fixture.publish();
-    await page
-      .getByRole("textbox", { name: "任务消息", exact: true })
-      .fill("继续跟进 Lumo 项目的移动端修复");
+    const request = "修好 Lumo 移动端的管家入口，检查窄屏显示，完成后告诉我验收结果。";
+    await page.getByRole("textbox", { name: "任务消息", exact: true }).fill(request);
     await button("发送消息").click();
     await page
       .getByTestId("conversation-message-history")
-      .getByText("继续跟进 Lumo 项目的移动端修复", { exact: true })
+      .getByText(request, { exact: true })
       .waitFor();
+    await page.getByTestId("mobile-lumo-empty-avatar").waitFor({ state: "hidden" });
+    pass("管家空会话欢迎形象加载，320 px 提示单行，发送首条消息后收起");
     assert.equal(globalThis.__mobileSmoke.sent.sessionId, fixture.parentId);
     assert.equal(useHub.getState().sessions.filter((s) => s.kind === "lumo").length, 1);
-    await tab().filter({ hasText: "执行中" }).waitFor();
-    pass("待审核任务优先显示待你处理；审核结束后恢复执行状态");
+    await showActivity("执行中");
+    assert.notEqual(
+      await badge().evaluate((node) => getComputedStyle(node).backgroundColor),
+      attentionColor,
+    );
+    pass("底部管家固定单行文案，右上角徽标区分待处理与执行状态");
     const avatar = page.getByTestId("mobile-lumo-tab-avatar");
     const transform = () =>
       avatar.evaluate((node) => getComputedStyle(node.firstElementChild).transform);
@@ -260,8 +378,78 @@ export async function verifyMobileLumo({
     }
     assert(frames.size > 1, "working mascot stayed static");
     pass("执行中的手机 Lumo 形象有实际动作，状态来自管家和子工作");
-    await capture("conversation");
     pass("手机发送复用同一管家会话；管家本轮结束后，子执行仍保持执行中提示");
+    const history = page.getByTestId("conversation-message-history");
+    const reply = history.locator(`[id="conversation-message-${fixture.summaryId}"]`);
+    const sheet = page.getByTestId("mobile-lumo-message-panel");
+    fixture.startReply();
+    await reply.getByText("正在处理…", { exact: true }).waitFor();
+    assert.equal(await history.getByText("正在核对项目的内部安排。", { exact: true }).count(), 0);
+    const workCard = reply.getByTestId("mobile-lumo-message-work").first();
+    await workCard.waitFor();
+    await reply.scrollIntoViewIfNeeded();
+    await capture("loading");
+    const first = "移动端管家入口已修好，可以从底部「管家」进入。";
+    fixture.streamReply(first);
+    await reply.getByText(first, { exact: true }).waitFor();
+    await capture("streaming");
+    await reply.getByRole("button", { name: /查看相关对话/ }).click();
+    await sheet.getByRole("heading", { name: "相关对话" }).waitFor();
+    await sheet.getByText(first, { exact: true }).waitFor();
+    await sheet.getByText("修复已就绪，审阅成员正在复核待处理徽标。", { exact: true }).waitFor();
+    assert.equal(await sheet.getByText("发布记录稍后独立汇报。", { exact: true }).count(), 0);
+    const cardBackground = (card) =>
+      card.evaluate((node) => getComputedStyle(node).backgroundColor);
+    assert.equal(
+      await cardBackground(workCard),
+      await cardBackground(sheet.getByTestId("mobile-lumo-message-work").first()),
+    );
+    const tabResult = "待处理通过右上角圆点提示，底栏保持单行。";
+    const narrowResult = "320 px 下可查看回复和子任务详情。";
+    const followUp = "打开试用版完成一项待处理工作，确认圆点随状态更新。";
+    const final = `${first}\n\n### 已完成\n\n- ${tabResult}\n- ${narrowResult}\n\n### 待验收\n\n- ${followUp}`;
+    fixture.streamReply(final + "\n<lumo-rel");
+    await sheet.getByText(narrowResult, { exact: true }).waitFor();
+    assert(!(await sheet.innerText()).includes("<lumo-rel"));
+    await page.setViewportSize({ width: 320, height: 852 });
+    assert(await sheet.evaluate((node) => node.scrollWidth <= node.clientWidth));
+    await page.setViewportSize({ width: 393, height: 852 });
+    assert.equal(
+      useHub.getState().sessions.find((session) => session.id === fixture.parentId).status,
+      "thinking",
+    );
+    await capture("related");
+    await sheet.getByRole("button", { name: "查看执行详情", exact: true }).click();
+    await sheet.getByRole("heading", { name: "执行详情" }).waitFor();
+    await sheet.getByText("正在核对项目的内部安排。", { exact: true }).waitFor();
+    await sheet.getByRole("button", { name: "执行过程，共 2 项", exact: true }).click();
+    await sheet.getByRole("button", { name: /^运行命令.*pnpm check/ }).waitFor();
+    await capture("execution-details");
+    await sheet.getByRole("button", { name: "返回相关对话", exact: true }).click();
+    fixture.streamReply(final, true);
+    await sheet.getByText(followUp, { exact: true }).waitFor();
+    await sheet
+      .getByTestId("mobile-lumo-reply")
+      .filter({ hasText: first })
+      .getByRole("button", { name: "回复管家", exact: true })
+      .click();
+    await button("移除管家回复引用").waitFor();
+    const preview = `${first} 已完成 ${tabResult} ${narrowResult} 待验收 ${followUp}`;
+    await button("移除管家回复引用").getByText(preview, { exact: true }).waitFor();
+    await page.getByRole("textbox", { name: "任务消息", exact: true }).fill("请继续核对这条结果");
+    await button("发送消息").click();
+    await history.getByText("请继续核对这条结果", { exact: true }).waitFor();
+    assert.equal(globalThis.__mobileSmoke.sent.textReferences[0].messageId, fixture.summaryId);
+    assert.equal(globalThis.__mobileSmoke.sent.textReferences[0].text, final);
+    await button("移除管家回复引用").waitFor({ state: "hidden" });
+    await history.getByLabel(`引用：${preview}`, { exact: true }).waitFor();
+    await reply.scrollIntoViewIfNeeded();
+    const actions = await reply
+      .getByRole("button", { name: /^(查看执行详情|回复管家|复制回复)$/ })
+      .evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
+    assert.deepEqual(actions, ["查看执行详情", "回复管家", "复制回复"]);
+    await capture("conversation");
+    pass("管家气泡在执行结束前流式更新，分开显示执行过程，相关对话实时同步，回复携带原消息引用");
     await button("已安排的工作").click();
     await button("查看执行：修复 Lumo 移动端管家入口").waitFor();
     await button("管理任务：补充手机布局验证").waitFor();
@@ -275,10 +463,11 @@ export async function verifyMobileLumo({
       if (width === 320) await capture("work-320");
     }
     await page.setViewportSize({ width: 393, height: 852 });
-    await button("查看执行：修复 Lumo 移动端管家入口").click();
+    await close();
+    await workCard.click();
     await page.getByText("正在检查移动端入口与执行状态。", { exact: true }).waitFor();
     await button("返回 Lumo 管家").waitFor();
-    await tab().filter({ hasText: "执行中" }).waitFor();
+    await showActivity("执行中");
     await capture("execution");
     pass("从管家进入真实项目执行会话，离开管家后仍显示执行状态，提供返回管家入口");
     await page.goBack();
@@ -288,13 +477,13 @@ export async function verifyMobileLumo({
     assert.equal(useHub.getState().sessions.filter((s) => s.kind === "lumo").length, 1);
     pass("浏览器返回与刷新恢复管家路由，不重复创建会话");
     fixture.waitForApproval();
-    await tab().filter({ hasText: "待你处理" }).waitFor();
+    await showActivity("待你处理");
     await button("已安排的工作").click();
     await button("查看执行：修复 Lumo 移动端管家入口").click();
     await page.getByText("允许运行项目验证", { exact: true }).first().waitFor();
     await capture("approval");
     await button("允许").last().click();
-    await tab().filter({ hasText: "执行中" }).waitFor();
+    await showActivity("执行中");
     assert.deepEqual(fixture.approvals, [{ id: "lumo-execution-reply", allow: true }]);
     pass("子会话授权等待显示待你处理；手机授权通过原桌面审批链路提交一次");
     await button("返回 Lumo 管家").click();
@@ -381,10 +570,12 @@ export async function verifyMobileLumo({
       })),
     });
     await page.getByRole("tab", { name: "Lumo 管家", exact: true }).waitFor();
+    await badge().waitFor({ state: "hidden" });
     await page.waitForTimeout(2900);
     const settled = await transform();
     await page.waitForTimeout(300);
     assert.equal(await transform(), settled, "completion motion did not settle");
+    await reply.scrollIntoViewIfNeeded();
     await capture("completed");
     pass("全部工作结束后清除执行状态提示");
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -396,12 +587,47 @@ export async function verifyMobileLumo({
         .getState()
         .sessions.map((s) => (s.id === fixture.childId ? { ...s, status: "thinking" } : s)),
     });
-    await tab().filter({ hasText: "执行中" }).waitFor();
+    await showActivity("执行中");
     await page.waitForTimeout(400);
     const still = await transform();
     await page.waitForTimeout(400);
     assert.equal(await transform(), still, "reduced motion did not stop mascot animation");
-    pass("减少动态效果设置会停止形象动作，状态文字仍正常显示");
+    pass("减少动态效果设置会停止形象动作，状态徽标仍正常显示");
+    useHub.setState({
+      sessions: useHub.getState().sessions.map((session) =>
+        session.id !== fixture.parentId
+          ? session
+          : {
+              ...session,
+              messages: [
+                ...session.messages,
+                {
+                  id: "plugin-build-complete",
+                  role: "user",
+                  name: "构建插件",
+                  time: Date.now(),
+                  blocks: [{ id: "plugin-body", type: "text", text: "已生成预览文件。" }],
+                  pluginPush: {
+                    pluginId: "qa.build",
+                    pluginName: "构建插件",
+                    mode: "wake",
+                    title: "构建完成",
+                    sourceRef: { label: "构建记录" },
+                    idempotencyKey: "qa-build-complete",
+                  },
+                },
+              ],
+            },
+      ),
+    });
+    const event = history.getByTestId("mobile-lumo-plugin-push");
+    await event.getByText("构建插件", { exact: true }).waitFor();
+    await event.getByText("事件唤醒", { exact: true }).waitFor();
+    await event.getByText("构建完成", { exact: true }).waitFor();
+    await event.getByText("构建记录", { exact: true }).waitFor();
+    await event.getByText("已生成预览文件。", { exact: true }).waitFor();
+    assert.equal(await event.getByText("你", { exact: true }).count(), 0);
+    pass("插件唤醒同步到手机后保留插件身份、标题和来源");
     assert.deepEqual(errors, []);
     assert.deepEqual(alerts, []);
     evidence.passed = true;

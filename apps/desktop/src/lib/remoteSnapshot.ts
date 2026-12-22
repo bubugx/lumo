@@ -2,6 +2,7 @@ export const SNAPSHOT_BYTES = 384 * 1024;
 
 type Message = {
   text: string;
+  role?: string;
   approval?: unknown;
   blocks?: {
     id: string;
@@ -30,6 +31,9 @@ export function limitSnapshot<T extends { sessions: Session[] }>(
     ...value.sessions.filter((s) => s.id !== selected),
     ...value.sessions.filter((s) => s.id === selected),
   ];
+  const lastUserMessage = value.sessions
+    .find((session) => session.id === selected)
+    ?.messages.findLast((message) => message.role === "user");
   let blocks = candidates.flatMap((s) => s.messages).flatMap((m) => m.blocks || []);
   const refreshBlocks = () => {
     blocks = candidates.flatMap((s) => s.messages).flatMap((m) => m.blocks || []);
@@ -58,18 +62,16 @@ export function limitSnapshot<T extends { sessions: Session[] }>(
       truncated = true;
       continue;
     }
-    const history = candidates.find((s) => s.messages.length > 1);
+    // Once we reach the latest user turn, trim its details rather than sending
+    // a reply that appears to have no prompt. Keep the remaining history contiguous.
+    const history = candidates.find(
+      (s) => s.messages.length > 1 && s.messages[0] !== lastUserMessage,
+    );
     if (history) {
       size -= bytes(history.messages.shift()) + 1; // Removed item and comma.
       refreshBlocks();
     } else {
-      const block = blocks.find((b) => b.text.length > 1000);
-      if (block) {
-        shortenBlock(block, 500);
-        truncated = true;
-        continue;
-      }
-      // A single long-running reply can contain hundreds of short tool calls.
+      // A long-running turn can contain hundreds of short tool calls.
       // Their summaries also count toward the packet budget, not just output.
       const detail = blocks.find((b) => b.summary?.detail);
       if (detail?.summary) {
@@ -95,8 +97,6 @@ export function limitSnapshot<T extends { sessions: Session[] }>(
           truncated = true;
           continue;
         }
-        const index = value.sessions.findIndex((s) => s.id !== selected);
-        if (index < 0) break;
         const preview = candidates.find(
           (s) => s.id !== selected && (s.messages.length || s.queuedMessages?.length),
         );
@@ -110,11 +110,18 @@ export function limitSnapshot<T extends { sessions: Session[] }>(
             .find(
               ({ key, value }) => key !== "id" && typeof value === "string" && value.length > 500,
             );
-          if (!field) break;
-          const text = field.value as string,
-            next = text.slice(0, 499) + "…";
-          size += bytes(next) - bytes(text);
-          (field.session as unknown as Record<string, unknown>)[field.key] = next;
+          if (field) {
+            const text = field.value as string,
+              next = text.slice(0, 499) + "…";
+            size += bytes(next) - bytes(text);
+            (field.session as unknown as Record<string, unknown>)[field.key] = next;
+          } else {
+            // An unusually large irreducible turn still needs a contiguous tail.
+            const remaining = candidates.find((session) => session.messages.length > 1);
+            if (!remaining) break;
+            size -= bytes(remaining.messages.shift()) + 1;
+            refreshBlocks();
+          }
           truncated = true;
           continue;
         }

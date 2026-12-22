@@ -11,6 +11,7 @@
   },
   "exports": {
     "./lumo": "./lumo.ts",
+    "./lumo-discussion": "./lumo-discussion.ts",
     "./reasoning-effort": "./reasoning-effort.ts",
     "./task-inbox": "./task-inbox.ts",
     "./task-center": "./task-center.ts",

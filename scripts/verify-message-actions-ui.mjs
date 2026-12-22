@@ -9,7 +9,7 @@ await mkdir(output, { recursive: true });
 const source = `
 import React,{useState}from'react';import{createRoot}from'react-dom/client';
 import{Button,MessageNotice}from'@lumo/ui';import{FolderOpen}from'lucide-react';
-import{MessageView}from'./components/Message';import{Modal}from'./components/Modal';
+import{LumoExecutionDetails,MessageView}from'./components/Message';import{Modal}from'./components/Modal';
 import{RichEditor}from'./components/RichEditor';import{useHub}from'./lib/store';
 import{useTaskInbox}from'./lib/task-inbox';
 import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
@@ -18,12 +18,87 @@ const text='已检查当前设置，结果如下：\\n\\n- **屏幕保护程序*
 const make=(id,role,text,status)=>({id,role,name:role==='assistant'?'Codex':'你',agentId:'codex',time:now,runId:'run-'+id,status,blocks:[{id:'text-'+id,type:'text',text}]});
 const messages=[make('reply','assistant',text,'completed'),make('question','user','那在其他状态下，能否保持活跃？'),make('failed','assistant','执行遇到问题，仍可查看检查点和复制已有结果。','error'),make('stopped','assistant','任务已停止，已生成的结果仍然保留。','cancelled')];
 messages[3].fileChanges=[{path:'settings.json',status:'M',additions:12,deletions:3}];
-useHub.setState({ready:true,page:'chat',activeSession:'actions-session',sessions:[{id:'actions-session',name:'Skydive 能力演示',workspaceId:'',created:now,mode:'single',agentId:'codex',profileId:'',nativeIds:{},status:'idle',messages}],plugins:[],resources:[],save:async()=>{}});
+useHub.setState({ready:true,page:'chat',activeSession:'actions-session',workspaces:[{id:'git-project',path:'/qa/repo'},{id:'plain-project',path:'/qa/plain'}],sessions:[{id:'actions-session',name:'Skydive 能力演示',workspaceId:'git-project',created:now,mode:'single',agentId:'codex',profileId:'',nativeIds:{},status:'idle',messages}],plugins:[],resources:[],save:async()=>{}});
 useTaskInbox.setState({page:{items:[{id:'tracked-task',title:'检查系统设置',source:{sessionId:'actions-session',eventId:'reply'}}],total:1,counts:{pending:0,started:1,dismissed:0}},error:''});
-window.messageActionsQA={mode:'empty',calls:[],pending:null,hub:useHub,async invoke(command,args){this.calls.push({command,args});if(command==='task_checkpoint_list'){if(this.mode==='error')throw Error('检查点读取失败，请重试');if(this.mode==='pending')return new Promise(resolve=>this.pending=resolve);return [];}if(command==='artifact_inventory')return [];return null;}};
+const phases = ['before','after'];
+window.messageActionsQA = {
+  mode: 'empty',
+  calls: [],
+  pending: null,
+  events: new EventTarget(),
+  hub: useHub,
+  async invoke(command, args) {
+    this.calls.push({command,args});
+    if (command === 'project_git_info')
+      return {repository: ['/qa/repo','/qa/linked-worktree'].includes(args.cwd)};
+    if (command === 'task_checkpoint_list') {
+      if (this.mode === 'error') throw Error('检查点读取失败，请重试');
+      if (this.mode === 'pending') return new Promise(resolve => this.pending = resolve);
+      if (this.mode === 'empty') return [];
+      if (this.mode === 'unavailable')
+        return phases.map(phase => ({phase,state:'unavailable',reason:'快照超出存储上限。'}));
+      return (this.mode === 'before-only' ? ['before'] : phases).map(phase => ({phase,state:'captured'}));
+    }
+    if (command === 'task_checkpoint_preview') return {changes: this.mode === 'unchanged' ? [] : [
+      {path:'src/settings.ts',status:'modified'},
+      {path:'assets/icon.png',status:'added'},
+      {path:'docs/legacy.md',status:'deleted'},
+    ]};
+    if (command === 'task_checkpoint_file') {
+      if (args.path.endsWith('.png')) return {path:args.path,binary:true,reason:'二进制文件已完整保存，暂不提供文本差异预览。'};
+      return {path:args.path,binary:false,before:'export const timeout = 30;\\n',after:args.path.endsWith('.md')?'':'export const timeout = 60;\\n'};
+    }
+    if (command === 'task_checkpoint_preflight') return {
+      fingerprint:'qa',fileReady:true,conversationReady:true,conflicts:[],indexChanged:false,
+    };
+    if (['artifact_inventory','task_checkpoint_restores'].includes(command)) return [];
+    return null;
+  }
+};
 document.documentElement.dataset.theme=new URLSearchParams(location.search).get('theme')||'dark';
 function Demo(){const[modal,setModal]=useState(false),[value,setValue]=useState(''),notice=useHub(s=>s.notice);return <><div style={{height:'100%',overflow:'auto',background:'var(--surface)'}}><header style={{display:'flex',alignItems:'center',gap:10,padding:'18px 24px',borderBottom:'1px solid var(--border)',background:'var(--soft)'}}><FolderOpen size={19}/><strong style={{flex:1}}>Skydive 能力演示</strong><Button className='secondary' onClick={()=>document.documentElement.dataset.theme=document.documentElement.dataset.theme==='dark'?'light':'dark'}>切换主题</Button><Button className='secondary' onClick={()=>setModal(true)}>编辑定时任务</Button></header><main style={{maxWidth:860,margin:'0 auto',padding:'18px 24px'}}>{messages.map(m=><MessageView key={m.id} message={m} sessionId='actions-session'/>)}</main></div>{modal&&<Modal title='编辑定时任务' onClose={()=>setModal(false)}><label>任务说明</label><RichEditor label='任务说明' value={value} onChange={setValue} placeholder='输入 @ 引用内容' resources={Array.from({length:12},(_,i)=>({id:'skill-'+i,name:'项目检查规范 '+(i+1),kind:'skill',description:'任务使用的项目检查规则'}))}/><div className='modal-actions'><Button className='secondary' onClick={()=>setModal(false)}>取消</Button><Button className='primary' onClick={()=>setModal(false)}>保存</Button></div></Modal>}<MessageNotice content={notice} onClose={()=>useHub.getState().notify('')}/></>}
-createRoot(document.getElementById('root')).render(<Demo/>);
+function ConciergeCheckpointDemo() {
+  return <main>
+    <section aria-label="管家主会话">
+      <MessageView message={conciergeReply} sessionId="manager" />
+    </section>
+    <LumoExecutionDetails sessionId="manager" messageId={conciergeReply.id} />
+    <section aria-label="管家相关对话">
+      <MessageView message={conciergeReply} sessionId="manager" display="discussion" />
+    </section>
+    <section aria-label="派发任务的执行会话">
+      <MessageView message={delegatedReply} sessionId="delegated" />
+    </section>
+    <section aria-label="普通目录的项目会话">
+      <MessageView message={plainReply} sessionId="plain" />
+    </section>
+    <section aria-label="派发到普通目录的执行会话">
+      <MessageView message={plainTaskReply} sessionId="plain-task" />
+    </section>
+    <section aria-label="未关联项目的会话">
+      <MessageView message={unboundReply} sessionId="unbound" />
+    </section>
+  </main>;
+}
+const conciergeFixture = new URLSearchParams(location.search).has("concierge");
+const conciergeReply = make("manager-reply", "assistant", "我已派发筛选任务。", "completed");
+const delegatedReply = make("delegated-reply", "assistant", "筛选已实现。", "completed");
+const plainReply = make("plain-reply", "assistant", "文件已整理。", "completed");
+const plainTaskReply = make("plain-task-reply", "assistant", "文件已检查。", "completed");
+const unboundReply = make("unbound-reply", "assistant", "问题已解答。", "completed");
+if (conciergeFixture) {
+  const template = useHub.getState().sessions[0];
+  useHub.setState({ sessions: [
+    { ...template, id: "manager", kind: "lumo", messages: [conciergeReply] },
+    { ...template, id: "delegated", directory: "/qa/linked-worktree", lumoDelegation: {
+      parentSessionId: "manager", sourceRunId: conciergeReply.runId, kind: "task",
+    }, messages: [delegatedReply] },
+    { ...template, id: "plain", workspaceId: "plain-project", messages: [plainReply] },
+    { ...template, id: "plain-task", directory: "/qa/plain-task", messages: [plainTaskReply] },
+    { ...template, id: "unbound", workspaceId: "", messages: [unboundReply] },
+  ] });
+}
+createRoot(document.getElementById('root')).render(conciergeFixture ? <ConciergeCheckpointDemo /> : <Demo />);
 `;
 const vite = await createServer({
   root: resolve("apps/desktop"),
@@ -42,10 +117,23 @@ const vite = await createServer({
       },
       load(id) {
         if (id === "\0message-actions-events")
-          return "export async function listen(){return()=>{}};export async function emit(){}";
+          return `export async function listen(name, handle) {
+            const events = window.messageActionsQA.events;
+            const notify = (event) => handle({payload:event.detail});
+            events.addEventListener(name, notify);
+            return () => events.removeEventListener(name, notify);
+          }
+          export async function emit(name, payload) {
+            window.messageActionsQA.events.dispatchEvent(new CustomEvent(name, {detail:payload}));
+          }`;
       },
       transform(code, id) {
         if (id === resolve("apps/desktop/src/main.tsx")) return source;
+        if (id === resolve("apps/desktop/src/lib/store.ts"))
+          return code.replace(
+            "  await syncHostEvents();\n  await useHub.getState().save();",
+            "  await useHub.getState().save();",
+          );
         if (id === resolve("apps/desktop/src/lib/bridge.ts"))
           return code
             .replace("export const desktop = isLumoDesktop();", "export const desktop = true;")
@@ -102,6 +190,37 @@ else {
   };
   let passed = false;
   try {
+    if (!process.argv.includes("--capture-before")) {
+      await page.goto(new URL("?concierge", url).href);
+      for (const name of ["管家主会话", "管家执行详情", "管家相关对话"]) {
+        const region = page.getByRole("region", { name, exact: true });
+        await region.getByText("我已派发筛选任务。", { exact: true }).waitFor();
+        assert.equal(
+          await region.getByRole("button", { name: "检查点", exact: true }).count(),
+          0,
+          name + "不应显示检查点",
+        );
+      }
+      await page
+        .getByRole("region", { name: "派发任务的执行会话", exact: true })
+        .getByRole("button", { name: "检查点", exact: true })
+        .waitFor();
+      await page.waitForFunction(() =>
+        ["/qa/plain", "/qa/plain-task", "/qa/linked-worktree"].every((cwd) =>
+          window.messageActionsQA.calls.some(
+            (call) => call.command === "project_git_info" && call.args.cwd === cwd,
+          ),
+        ),
+      );
+      for (const name of ["普通目录的项目会话", "派发到普通目录的执行会话", "未关联项目的会话"]) {
+        const region = page.getByRole("region", { name, exact: true });
+        await region.locator(".message").waitFor();
+        assert.equal(await region.getByRole("button", { name: "检查点", exact: true }).count(), 0);
+      }
+      checks.push(
+        "concierge and non-Git conversations hide the action; delegated tasks use their own directory",
+      );
+    }
     await page.goto(url);
     await checkpoint.waitFor();
     await page.evaluate(() => {
@@ -197,7 +316,12 @@ else {
       await checkpoint.focus();
       await page.keyboard.press("Enter");
       const dialog = page.getByRole("dialog", { name: "文件检查点", exact: true });
-      await dialog.getByText("此任务没有文件检查点，历史任务不会补建。", { exact: true }).waitFor();
+      const empty = dialog.getByText("此轮没有检查点", { exact: true });
+      const setCheckpointMode = (mode) =>
+        page.evaluate((mode) => (window.messageActionsQA.mode = mode), mode);
+      await empty.waitFor();
+      assert.equal(await dialog.locator("nav").count(), 0);
+      assert((await dialog.boundingBox()).height < 320, "empty modal must stay compact");
       await page.screenshot({ path: join(output, "checkpoint-dialog-dark.png") });
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "hidden" });
@@ -210,19 +334,89 @@ else {
         "keyboard opens checkpoint dialog, Escape restores focus, and message menu remains usable",
       );
       for (const mode of ["pending", "error"]) {
-        await page.evaluate((mode) => (window.messageActionsQA.mode = mode), mode);
+        await setCheckpointMode(mode);
         await checkpoint.click();
         if (mode === "pending") {
           await dialog.getByText("正在读取检查点", { exact: true }).waitFor();
           await page.evaluate(() => window.messageActionsQA.pending([]));
-          await dialog
-            .getByText("此任务没有文件检查点，历史任务不会补建。", { exact: true })
-            .waitFor();
-        } else await page.getByText("检查点读取失败，请重试", { exact: true }).waitFor();
+          await empty.waitFor();
+        } else await dialog.getByRole("alert").getByText("检查点读取失败，请重试").waitFor();
         await page.keyboard.press("Escape");
         await dialog.waitFor({ state: "hidden" });
       }
       checks.push("checkpoint loading, empty and failed responses remain distinct");
+      await setCheckpointMode("unavailable");
+      await checkpoint.click();
+      await dialog.getByText("检查点不可用", { exact: true }).waitFor();
+      assert.equal(await dialog.getByText("快照超出存储上限。", { exact: true }).count(), 1);
+      await setCheckpointMode("before-only");
+      await dialog.getByRole("button", { name: "刷新检查点" }).click();
+      await dialog.getByText("执行后快照尚未就绪", { exact: true }).waitFor();
+      await page.evaluate(() => {
+        const qa = window.messageActionsQA;
+        qa.mode = "diff";
+        qa.events.dispatchEvent(
+          new CustomEvent("task-checkpoints-changed", {
+            detail: { sessionId: "actions-session", runId: "run-reply" },
+          }),
+        );
+      });
+      const code = dialog.locator(".checkpoint-code [data-editor-view=diff]");
+      const fileList = dialog.getByRole("navigation", { name: "检查点变更文件" });
+      const settings = fileList.getByRole("button", { name: /src\/settings\.ts/ });
+      const svg = fileList.getByRole("button", { name: /assets\/icon\.png/ });
+      await code.locator(".view-line").getByText("60", { exact: true }).first().waitFor();
+      assert.equal(await settings.getAttribute("aria-pressed"), "true");
+      assert.equal(await dialog.getByText(/执行前 \d+ 个文件/).count(), 0);
+      const modified = code.locator(".editor.modified .view-lines:not(.line-delete)");
+      const originalContent = await modified.textContent();
+      await modified.getByText("60", { exact: true }).click();
+      await page.keyboard.type("should not edit the snapshot");
+      assert.equal(await modified.textContent(), originalContent);
+      await svg.click();
+      await dialog.getByText("无法显示文本差异", { exact: true }).waitFor();
+      await settings.click();
+      await code.waitFor();
+      const checkRestore = dialog.getByRole("button", { name: "检查恢复条件" });
+      const restore = dialog.getByRole("button", { name: "恢复到本轮之前" });
+      assert(await restore.isDisabled());
+      await checkRestore.click();
+      await dialog.getByText("文件和暂存区未发现冲突。", { exact: true }).waitFor();
+      assert(await restore.isEnabled());
+      await restore.click();
+      await dialog.getByRole("alertdialog", { name: "确认联合恢复" }).waitFor();
+      await dialog.getByRole("button", { name: "取消", exact: true }).click();
+      for (const [value, width] of [
+        ["light", 1440],
+        ["dark", 375],
+      ]) {
+        await page.setViewportSize({ width, height: 780 });
+        await theme(value);
+        await dialog.locator(`[data-editor-view=diff][data-color-mode=${value}]`).waitFor();
+        const layout = await dialog.evaluate((element) => ({
+          width: element.clientWidth,
+          scroll: element.scrollWidth,
+          height: element.clientHeight,
+          diff: element.querySelector(".checkpoint-code").clientHeight,
+        }));
+        assert(layout.scroll <= layout.width);
+        assert(
+          layout.diff / layout.height > (width < 560 ? 0.6 : 0.75),
+          JSON.stringify({ width, ...layout }),
+        );
+        await page.screenshot({ path: join(output, `checkpoint-diff-${value}.png`) });
+      }
+      await setCheckpointMode("unchanged");
+      await dialog.getByRole("button", { name: "刷新检查点" }).click();
+      await dialog.getByText("文件内容没有变化", { exact: true }).waitFor();
+      assert.equal(await fileList.count(), 0);
+      assert(await checkRestore.isVisible(), "index-only changes still allow restore preflight");
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      checks.push(
+        "checkpoint refresh, capture events, diff, binary and no-diff states, restore preflight, and light/narrow layouts",
+      );
       await page.evaluate(() => window.messageActionsQA.hub.getState().notify(""));
       for (const width of [1050, 600, 390, 320]) {
         await page.setViewportSize({ width, height: 900 });

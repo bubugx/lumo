@@ -797,6 +797,7 @@ try {
       const bubble = row.querySelector(".lumo-reply-bubble");
       const content = bubble.querySelector(".markdown > p:last-of-type");
       const actions = bubble.nextElementSibling;
+      const execution = actions.querySelector("button.lumo-execution-link");
       const buttons = [...actions.querySelectorAll("button")].map((button) =>
         button.getBoundingClientRect(),
       );
@@ -817,6 +818,9 @@ try {
           bubble.getBoundingClientRect().bottom - content.getBoundingClientRect().bottom,
         gap: actions.getBoundingClientRect().top - bubble.getBoundingClientRect().bottom,
         actionCount: buttons.length,
+        executionFirst:
+          execution === actions.querySelector("button") &&
+          buttons.every((button) => button.left >= buttons[0].left),
         oneRow: buttons.every((button) => Math.abs(center(button) - center(buttons[0])) <= 1),
         actionsFit: buttons.every((button) => button.right <= rightEdge + 1),
         labelsFit,
@@ -831,6 +835,7 @@ try {
       layout.actionCount >= 4 && layout.oneRow && layout.actionsFit,
       "执行详情和回复操作应排在同一行",
     );
+    assert.ok(layout.executionFirst, "执行详情应是气泡下方操作栏的第一个按钮");
     assert.ok(layout.labelsFit, "标题、相关对话与执行详情的文字应完整显示");
   };
   await checkConciergeLayout();
@@ -922,7 +927,7 @@ try {
     "true",
   );
   checks.push(
-    "Concierge bubbles keep reply actions and execution details on one row immediately below the answer, keep dispatch cards underneath, and open the full transcript in the right tool panel",
+    "Concierge bubbles lead with execution details on the action row immediately below the answer, keep dispatch cards underneath, and open the full transcript in the right tool panel",
   );
   checks.push(
     "Related discussion opens from the message heading into one right-side tab per session, switches topics without mixing messages, and receives live updates. The entry and action row fit at 1050px.",

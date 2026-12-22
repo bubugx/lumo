@@ -36,14 +36,13 @@
 .lumo-reply-bubble {
   width: fit-content;
   max-width: 94%;
-  padding: 11px 16px;
   border-radius: 17px 17px 17px 5px;
   background: var(--hover);
   overflow-wrap: anywhere;
 }
 
 .lumo-reply-bubble > .markdown,
-:is(.lumo-conversation, .lumo-discussion-messages) .message.user .message-main > .markdown {
+:where(.lumo-conversation, .lumo-discussion-messages) .message.user .message-main > .markdown {
   line-height: 1.65;
 
   p {
@@ -76,17 +75,6 @@
     margin-inline: 0;
     padding-inline-start: 8px;
     border-inline-start: 2px solid var(--border);
-  }
-
-  > :first-child,
-  :is(blockquote, li:first-child) > :first-child {
-    margin-block-start: 0;
-  }
-
-  // MessageMarkdown keeps an empty fallback after the rendered blocks.
-  > :has(+ .markdown-pending:empty),
-  :is(blockquote, li) > :last-child {
-    margin-block-end: 0;
   }
 }
 
@@ -201,4 +189,88 @@ button.lumo-related-link:hover {
   .lumo-reply-bubble {
     max-width: 100%;
   }
+}
+
+.plugin-push-avatar {
+  width: 29px;
+  height: 29px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  background: var(--soft);
+}
+
+.plugin-push-avatar-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 29px;
+  height: 29px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--soft);
+  color: var(--muted);
+}
+
+.message-heading.has-plugin-push {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.plugin-push-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--soft);
+  border: 1px solid var(--border);
+}
+
+.plugin-push-wake .plugin-push-badge {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+}
+
+.plugin-push-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 240px;
+  font-size: 11px;
+  color: var(--muted);
+  text-decoration: none;
+
+  > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &[href]:hover {
+    color: var(--text);
+    text-decoration: underline;
+  }
+}
+
+.plugin-push-card {
+  border: 1px solid var(--border);
+  background: var(--soft);
+  width: fit-content;
+  max-width: 94%;
+  padding: 11px 16px;
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+
+.plugin-push-title {
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
 }

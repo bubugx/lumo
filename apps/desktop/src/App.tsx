@@ -31,7 +31,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ActivityFloat } from "./components/ActivityFloat";
+import { ActivityFloat, useExecutionFloatVisibility } from "./components/ActivityFloat";
 import { CheckpointRecovery } from "./components/CheckpointRecovery";
 import { ClientUpdateDialog, ClientUpdateEntry } from "./components/ClientUpdates";
 import { Conversation } from "./components/Conversation";
@@ -71,7 +71,6 @@ import { initTaskInbox } from "./lib/task-inbox";
 import { taskInboxNeedsAttention } from "./lib/task-inbox-attention";
 import { SessionDialogs } from "./components/SessionDialogs";
 import { SessionTaskDialog } from "./components/ConversationTask";
-import { useTaskSummaries } from "./lib/task-summaries";
 import { SessionList } from "./components/SessionList";
 import { ToolPanel } from "./components/Tools";
 import { UsageViewer } from "./components/UsageViewer";
@@ -95,7 +94,7 @@ const ComputerConversation = lazyView(() =>
     default: module.ComputerConversation,
   })),
 );
-import { executionFloatVisible, useExecutionFloat } from "./lib/execution-float-state";
+import { useExecutionFloat } from "./lib/execution-float-state";
 import { openArtifact } from "./lib/file-preview";
 import { initRemote } from "./lib/remote";
 import { runDueSchedules } from "./lib/schedules";
@@ -187,7 +186,6 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const s = useHub(
     useShallow((state) => ({
       activeSession: state.activeSession,
-      activityFloatEnabled: state.activityFloatEnabled,
       addWorkspace: state.addWorkspace,
       archiveSession: state.archiveSession,
       detecting: state.detecting,
@@ -234,14 +232,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
         ?.snapshot.sessions.find((session) => session.id === remoteTarget.sessionId)?.name ||
       (remoteTarget.sessionId ? "远程会话" : "新会话")
     : "";
-  const floatState = useExecutionFloat();
-  const hasTaskDraft = useTaskSummaries((state) =>
-    state.jobs.some((job) => job.sessionId === s.activeSession),
-  );
-  const floatVisible =
-    !remoteTarget &&
-    (s.sessions.find((t) => t.id === s.activeSession)?.started || hasTaskDraft) &&
-    executionFloatVisible(floatState, s.activityFloatEnabled !== false);
+  const floatVisible = useExecutionFloatVisibility();
   const [search, setSearch] = useState(0);
   const openSearch = useCallback(() => {
     setSearch((value) => value + 1);
@@ -716,18 +707,16 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               </UiButton>
             )}
             <UsageViewer showCurrentAgent remoteTarget={remoteTarget} />
-            {chatPage && (
+            {chatPage && !remoteTarget && (
               <UiButton
                 className={`icon-button ${floatVisible ? "selected" : ""}`}
                 title={floatVisible ? "收起执行概览" : "展开执行概览"}
                 aria-label="执行概览浮窗"
                 aria-pressed={floatVisible}
                 onClick={() => {
-                  if (floatState.compact) {
-                    useExecutionFloat.setState({ manualOpen: !floatVisible });
-                  } else {
-                    s.update({ activityFloatEnabled: !floatVisible });
-                  }
+                  const { compact } = useExecutionFloat.getState();
+                  useExecutionFloat.setState({ manualOpen: !floatVisible });
+                  if (!compact) s.update({ activityFloatEnabled: !floatVisible });
                 }}
               >
                 <ListTree size={16} />

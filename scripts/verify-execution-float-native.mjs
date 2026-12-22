@@ -6,19 +6,24 @@ import { tmpdir, homedir } from "node:os";
 import { resolve, join } from "node:path";
 import assert from "node:assert/strict";
 import { PNG } from "pngjs";
-const output = resolve("work/deploy/execution-float-native");
+const output = resolve(
+  process.env.LUMO_EXECUTION_FLOAT_QA_BUILD || "work/deploy/execution-float-native",
+);
 // This identifier is exclusively an isolated automated test instance.
 await rm(join(homedir(), ".lumo/instances/studio.lumo.qa.execution-float"), {
   recursive: true,
   force: true,
 });
 const visual = process.env.LUMO_QA_VISUAL === "1";
+const overviewOnly = process.argv.includes("--overview-only");
 const productName = visual ? "Lumo Execution QA" : "Lumo";
 const visualDuration = Math.min(
   300000,
   Math.max(55000, Number(process.env.LUMO_QA_VISUAL_MS) || 55000),
 );
-const temp = await mkdtemp(join(tmpdir(), "lumo-execution-float-"));
+const temp = await mkdtemp(
+  join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo-execution-float-"),
+);
 const project = join(temp, "project");
 const pluginFixture = join(temp, "mirror-plugin");
 await mkdir(pluginFixture);
@@ -155,6 +160,42 @@ const state=()=>useHub.getState();
  createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
  await until(()=>shown(document.querySelector('.conversation')),'会话页面');
  await wait(200);check(!shown(document.querySelector('.execution-float')),'空会话错误展示执行概览');
+ const float=()=>document.querySelector('.execution-float');
+ const floatButton=()=>document.querySelector('[aria-label="执行概览浮窗"]');
+ const toggleFloat=async(open,label)=>{
+   floatButton().click();
+   await until(()=>shown(float())===open&&floatButton().getAttribute('aria-pressed')===String(open),label);
+ };
+ const originalSession=state().sessions[0];
+ await toggleFloat(true,'普通空会话手动打开浮窗');
+ check(float().textContent.includes('暂无后台进程')&&float().textContent.includes('来源'),'普通空浮窗缺少概览内容');
+ await toggleFloat(false,'普通空会话手动收起浮窗');
+ state().update({activityFloatEnabled:true,sessions:[{...originalSession,kind:'lumo'}]});
+ await until(()=>document.querySelector('.lumo-conversation'),'空管家会话');
+ await toggleFloat(true,'空管家会话手动打开浮窗');
+ check(float().textContent.includes('已安排的工作')&&float().textContent.includes('0 进行中'),'管家浮窗缺少派发空态');
+ check(!document.querySelector('.lumo-concierge-trigger'),'展开浮窗时空管家会话显示了管家形象');
+ await toggleFloat(false,'空管家会话手动收起浮窗');
+ state().update({activityFloatEnabled:true,sessions:[{...originalSession,kind:'lumo',messages:[
+   {id:'manager-reply',role:'assistant',name:'Lumo',time:1,status:'completed',blocks:[{id:'summary',type:'text',text:'已完成检查。'}]}
+ ]}]});
+ await until(()=>shown(float())&&floatButton().getAttribute('aria-pressed')==='true','管家已有消息时浮窗和按钮同步');
+ await toggleFloat(false,'有消息的管家可手动收起浮窗');
+ await toggleFloat(true,'有消息的管家可手动打开浮窗');
+ await getCurrentWindow().setSize(new LogicalSize(780,580));
+ await until(()=>!shown(float())&&floatButton().getAttribute('aria-pressed')==='false','窄窗口默认收起管家浮窗');
+ state().update({activityFloatEnabled:false,sessions:[{...originalSession,kind:'lumo'}]});
+ await until(()=>!document.querySelector('#message-manager-reply'),'切到空管家会话');
+ await toggleFloat(true,'窄窗口也能手动打开管家空浮窗');
+ check(state().activityFloatEnabled===false,'窄窗口修改了宽窗口偏好');
+ await toggleFloat(false,'窄窗口也能收起管家空浮窗');
+ if (${overviewOnly}) {
+   stream.stop();
+   await post('/result',{passed:true,engine:'actual macOS WebKit',emptyConversation:true,emptyConcierge:true,activeConcierge:true,compactEmptyConcierge:true,buttonStateMatchesPanel:true});
+   return;
+ }
+ state().update({activityFloatEnabled:true,sessions:[originalSession]});
+ await getCurrentWindow().setSize(new LogicalSize(1600,940));
  state().update({sessions:state().sessions.map(s=>({...s,messages:[{id:'draft-source',role:'user',name:'你',time:1,blocks:[],attachments:[{id:'draft',name:'draft.png',mime:'image/png',path:'/draft',size:1}]}]}))});
  await wait(120);check(!shown(document.querySelector('.execution-float')),'只有来源错误展示执行概览');
  state().update({sessions:state().sessions.map(s=>({...s,status:'thinking',messages:[{id:'first-run',role:'assistant',name:'Agent',runId:'fixture',time:1,status:'thinking',blocks:[{id:'busy-tool',type:'tool',text:'pnpm test',status:'running'}],fileChanges:[{path:'notes.md',status:'M',additions:3,deletions:1}]}]}))});
@@ -405,7 +446,8 @@ try {
     ),
   ]).finally(() => clearTimeout(timer));
   await writeFile(
-    "work/agent-install-research/execution-float-native-result.json",
+    process.env.LUMO_EXECUTION_FLOAT_QA_RESULT ||
+      "work/agent-install-research/execution-float-native-result.json",
     JSON.stringify({ ...report, checkedAt: new Date().toISOString() }, null, 2),
   );
   assert.equal(report.passed, true, JSON.stringify(report));

@@ -197,6 +197,7 @@ function LocalModelPicker({
     xhigh: "极高",
     max: "最高",
     ultra: "Ultra",
+    persistent: "持续执行",
   };
   // CLI descriptions may be English; keep presentation local while sending
   // the original advertised identifiers back to the CLI.
@@ -205,12 +206,17 @@ function LocalModelPicker({
   const form = variant === "form";
   const compactEffort = hasEffort && !form;
   const currentEffort = session?.reasoningEffort || selectedModel?.defaultReasoningEffort;
-  const hiddenMax = currentEffort === "max" && efforts.length < supportedEfforts.length;
+  const currentEffortIndex = efforts.findIndex((e) => e.reasoningEffort === currentEffort);
+  const hiddenEffort =
+    currentEffortIndex < 0 && supportedEfforts.some((e) => e.reasoningEffort === currentEffort);
+  // Keep Ultra one step away when a hidden mode is saved or is the model default.
   const effortIndex =
     draggedEffort ??
     Math.max(
       0,
-      efforts.findIndex((e) => e.reasoningEffort === (hiddenMax ? "xhigh" : currentEffort)),
+      hiddenEffort
+        ? efforts.findIndex((e) => e.reasoningEffort === "ultra") - 1
+        : currentEffortIndex,
     );
   const depthName = session?.reasoningEffort ? effortLabel(session.reasoningEffort) : "自动";
   const isUltra = efforts[effortIndex]?.reasoningEffort === "ultra" && currentEffort === "ultra";
@@ -493,20 +499,21 @@ function LocalModelPicker({
                   ? `跟随全局设置 · ${effortLabel(inherited.reasoningEffort)}`
                   : "自动（模型默认）",
               },
+              ...(session?.reasoningEffort && currentEffortIndex < 0
+                ? [
+                    {
+                      value: session.reasoningEffort,
+                      label: hiddenEffort
+                        ? `${effortLabel(session.reasoningEffort)}（已保存）`
+                        : `自定义 · ${session.reasoningEffort}`,
+                      disabled: hiddenEffort,
+                    },
+                  ]
+                : []),
               ...efforts.map((e) => ({
                 value: e.reasoningEffort,
                 label: effortLabel(e.reasoningEffort),
               })),
-              ...(session?.reasoningEffort &&
-              !efforts.some((e) => e.reasoningEffort === session.reasoningEffort)
-                ? [
-                    {
-                      value: session.reasoningEffort,
-                      label: hiddenMax ? "最高（已保存）" : `自定义 · ${session.reasoningEffort}`,
-                      disabled: hiddenMax,
-                    },
-                  ]
-                : []),
             ]}
             onValueChange={(reasoningEffort) =>
               patch({ reasoningEffort: reasoningEffort || undefined })

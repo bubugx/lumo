@@ -22,6 +22,8 @@ import { colors, navigationColors as nav } from "./mobile-theme";
 import { lumoWorkActive } from "./lumo-state";
 import { LumoSettingsForm } from "./LumoSettingsForm";
 
+export type LumoMessagePanel = "discussion" | "execution";
+
 export function LumoPanel({
   panel,
   onPanel,
@@ -31,8 +33,11 @@ export function LumoPanel({
   onRefresh,
   onOpenSession,
   onOpenTask,
+  messageContent,
+  messageKey,
+  onBackToDiscussion,
 }: {
-  panel?: "work" | "settings";
+  panel?: "work" | "settings" | LumoMessagePanel;
   onPanel: (value?: "work" | "settings") => void;
   state: ConnectionState;
   work: LumoWork[];
@@ -40,14 +45,31 @@ export function LumoPanel({
   onRefresh: () => void;
   onOpenSession: (id: string) => void;
   onOpenTask: (id: string) => void;
+  messageContent?: React.ReactNode;
+  messageKey?: string;
+  onBackToDiscussion?: () => void;
 }) {
   const inset = useSafeAreaInsets();
   const [filter, setFilter] = useState<"all" | "active">("all");
   const connected = state.status === "connected" && state.authorization !== "revoked";
   const active = work.filter(lumoWorkActive);
   const shown = filter === "active" ? active : work;
+  const showingMessages = panel === "discussion" || panel === "execution";
+  const title =
+    panel === "settings"
+      ? "管家设置"
+      : panel === "discussion"
+        ? "相关对话"
+        : panel === "execution"
+          ? "执行详情"
+          : "已安排的工作";
   return (
-    <Modal visible={!!panel} transparent animationType="none" onRequestClose={() => onPanel()}>
+    <Modal
+      visible={!!panel}
+      transparent
+      animationType="none"
+      onRequestClose={onBackToDiscussion || (() => onPanel())}
+    >
       <KeyboardAvoidingView
         behavior={
           Platform.OS === "ios" ? "padding" : Platform.OS === "android" ? "height" : undefined
@@ -62,15 +84,27 @@ export function LumoPanel({
         />
         <View
           accessibilityViewIsModal
+          testID={showingMessages ? "mobile-lumo-message-panel" : undefined}
           style={[
             s.sheet,
+            showingMessages && s.messageSheet,
             { paddingBottom: Math.max(inset.bottom, 16), paddingTop: 8, marginTop: inset.top + 12 },
           ]}
         >
           <View style={s.handle} />
           <View style={s.header}>
+            {onBackToDiscussion && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="返回相关对话"
+                onPress={onBackToDiscussion}
+                style={s.icon}
+              >
+                <Ionicons name="chevron-back" size={19} color={nav.secondary} />
+              </Pressable>
+            )}
             <Text accessibilityRole="header" style={s.title}>
-              {panel === "settings" ? "管家设置" : "已安排的工作"}
+              {title}
             </Text>
             {panel === "work" && (
               <Pressable
@@ -101,8 +135,14 @@ export function LumoPanel({
               <Ionicons name="close" size={21} color={nav.secondary} />
             </Pressable>
           </View>
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
-            {panel === "settings" ? (
+          <ScrollView
+            key={showingMessages ? messageKey : undefined}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={[s.content, showingMessages && s.messageContent]}
+          >
+            {showingMessages ? (
+              messageContent
+            ) : panel === "settings" ? (
               <LumoSettingsForm key={state.activeDeviceId} state={state} />
             ) : (
               <>
@@ -256,6 +296,7 @@ const s = StyleSheet.create({
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
   },
+  messageSheet: { height: "90%" },
   handle: {
     width: 32,
     height: 4,
@@ -268,6 +309,7 @@ const s = StyleSheet.create({
   title: { flex: 1, color: colors.text, fontSize: 18, fontWeight: "600" },
   icon: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
   content: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 16, gap: 14 },
+  messageContent: { paddingHorizontal: 14 },
   filters: { flexDirection: "row", alignItems: "center", gap: 8 },
   filter: { minHeight: 44, paddingHorizontal: 13, borderRadius: 12, justifyContent: "center" },
   filterActive: { backgroundColor: nav.selected },

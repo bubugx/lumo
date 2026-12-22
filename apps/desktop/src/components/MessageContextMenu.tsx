@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import * as Context from "@radix-ui/react-context-menu";
 import {
   Copy,
@@ -25,11 +25,12 @@ import { messageTextReference, openMessageSideChat, selectedMessageText } from "
 import "./MessageContextMenu.less";
 
 const editable = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
+const selectionHighlight = "lumo-message-selection";
 
 type MenuTarget = {
   messageId?: string;
   text?: string;
-  selected?: boolean;
+  selectionRange?: Range;
   code?: boolean;
   url?: string;
   file?: { path: string; attachmentId?: string };
@@ -37,12 +38,13 @@ type MenuTarget = {
 
 function selectionAt(host: HTMLElement, x: number, y: number) {
   const selection = selectedMessageText(host);
-  return selection &&
+  if (
+    selection &&
     Array.from(selection.range.getClientRects()).some(
       (rect) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom,
     )
-    ? selection
-    : undefined;
+  )
+    return { ...selection, range: selection.range.cloneRange() };
 }
 
 function messageBodyText(article: Element) {
@@ -75,6 +77,25 @@ export function MessageContextMenu({
   }>(undefined);
   const movingFocus = useRef(false);
   useScopeDismiss(() => setOpen(false));
+  useLayoutEffect(() => {
+    const range = target?.selectionRange;
+    if (!open || !range || !range.commonAncestorContainer.isConnected) return;
+    // The menu takes focus for keyboard navigation, which can hide the native selection.
+    if (CSS.highlights && typeof Highlight !== "undefined") {
+      const highlight = new Highlight(range);
+      CSS.highlights.set(selectionHighlight, highlight);
+      return () => {
+        if (CSS.highlights.get(selectionHighlight) === highlight)
+          CSS.highlights.delete(selectionHighlight);
+      };
+    }
+    const frame = requestAnimationFrame(() => {
+      const selection = window.getSelection();
+      if (selection?.isCollapsed && range.commonAncestorContainer.isConnected)
+        selection.addRange(range);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, target, sessionId]);
   useEffect(() => {
     if (!open) return;
     const dismiss = () => setOpen(false);
@@ -105,7 +126,7 @@ export function MessageContextMenu({
       { text: target.text, messageId: target.messageId },
       source?.session.name,
     );
-    if (target.selected) window.getSelection()?.removeAllRanges();
+    if (target.selectionRange) window.getSelection()?.removeAllRanges();
     perform(() => action(reference), true);
   };
   const copy = (text: string) => perform(() => navigator.clipboard.writeText(text));
@@ -174,7 +195,7 @@ export function MessageContextMenu({
             setTarget({
               messageId: selected ? selected.messageId : article.dataset.messageId,
               text,
-              selected: !!selected,
+              selectionRange: selected?.range,
               code: !!code,
               url,
               file: path
@@ -219,7 +240,7 @@ export function MessageContextMenu({
               <Context.Group aria-label="消息操作">
                 <Context.Item className="menu-item" onSelect={() => copy(target.text!)}>
                   <Copy size={15} />{" "}
-                  {target.selected ? "复制所选文字" : target.code ? "复制代码" : "复制消息"}
+                  {target.selectionRange ? "复制所选文字" : target.code ? "复制代码" : "复制消息"}
                 </Context.Item>
                 {onReference && (
                   <Context.Item className="menu-item" onSelect={() => quote(onReference)}>

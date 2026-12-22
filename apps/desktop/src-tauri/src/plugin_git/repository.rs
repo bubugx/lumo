@@ -51,6 +51,28 @@ pub(super) async fn discover(cwd: &Path) -> Result<Option<PathBuf>, String> {
         .map_err(|error| format!("无法打开 Git 工作区：{error}"))
 }
 
+pub(super) async fn project_info(directory: &Path) -> Result<Value, String> {
+    let Some(root) = discover(directory).await? else {
+        return Ok(json!({"repository": false}));
+    };
+    let (branch, git_dir, common_dir) = tokio::try_join!(
+        git(&root, &["symbolic-ref", "--quiet", "HEAD"]),
+        value(&root, &["rev-parse", "--path-format=absolute", "--git-dir"]),
+        value(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    )?;
+    let branch = if branch.success() {
+        let reference = branch.text.trim();
+        reference.strip_prefix("refs/heads/").unwrap_or(reference).to_owned()
+    } else {
+        value(&root, &["rev-parse", "--short", "HEAD"])
+            .await?
+            .trim()
+            .to_owned()
+    };
+    let worktree = (git_dir != common_dir).then(|| name(&root));
+    Ok(json!({"repository": true, "branch": branch, "worktree": worktree}))
+}
+
 type DirectoryCache = HashMap<PathBuf, (Instant, Vec<PathBuf>)>;
 static REPOSITORIES: LazyLock<Mutex<DirectoryCache>> = LazyLock::new(Default::default);
 

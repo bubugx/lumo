@@ -5,7 +5,7 @@ import { resolve, extname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-const output = await mkdtemp(join(tmpdir(), "lumo-model-picker-"));
+const output = await mkdtemp(join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo-model-picker-"));
 const screenshots = process.env.LUMO_MODEL_PICKER_SCREENSHOTS || output;
 await mkdir(screenshots, { recursive: true });
 await writeFile(
@@ -19,10 +19,16 @@ await build({
     contents: `
 import React,{useState} from 'react';import{createRoot}from'react-dom/client';
 import{ModelPicker}from'./apps/desktop/src/components/ModelPicker';import './apps/desktop/src/styles.less';import './apps/desktop/src/theme.less';
-window.__models=[{id:'gpt-6.2-sol',name:'GPT-6.2-Sol',isDefault:true,defaultReasoningEffort:'medium',supportedReasoningEfforts:['low','medium','high','xhigh','max','ultra'].map(reasoningEffort=>({reasoningEffort}))},{id:'plain',name:'普通模型'}];
+const params=new URLSearchParams(location.search);
+const codexEfforts=['low','medium','high','xhigh','max','ultra'];
+window.__models=[
+  {id:'gpt-6.2-sol',name:'GPT-6.2-Sol',isDefault:!params.has('astra'),defaultReasoningEffort:'medium',supportedReasoningEfforts:codexEfforts.map(reasoningEffort=>({reasoningEffort}))},
+  {id:'gpt-6.3-astra',name:'GPT-6.3-Astra',isDefault:params.has('astra'),defaultReasoningEffort:'low',supportedReasoningEfforts:[...codexEfforts,'persistent'].map(reasoningEffort=>({reasoningEffort}))},
+  {id:'plain',name:'普通模型'},
+];
 window.__state={agents:[],detections:[],workspaces:[],profiles:[{id:'deepseek',name:'Deepseek(1214)'}],providerInstances:[]};
-const params=new URLSearchParams(location.search);if(params.has('empty'))window.__models=[];
-function App(){const[session,setSession]=useState(params.has('custom')?{profileId:'deepseek'}:params.has('legacy')?{reasoningEffort:'max'}:{});window.__session=session;const protocol=params.get('agent')||'codex';return <div style={{padding:80,display:'flex',gap:40}}><ModelPicker agent={{id:protocol,name:protocol,protocol}} variant={params.has('form')?'form':'compact'} session={session} disabled={false} patch={data=>setSession(s=>({...s,...data}))}/></div>};createRoot(document.getElementById('root')).render(<App/>);
+if(params.has('empty'))window.__models=[];
+function App(){const[session,setSession]=useState(params.has('custom')?{profileId:'deepseek'}:params.has('legacy')?{reasoningEffort:params.has('astra')?'persistent':'max'}:{});window.__session=session;const protocol=params.get('agent')||'codex';return <div style={{padding:80,display:'flex',gap:40}}><ModelPicker agent={{id:protocol,name:protocol,protocol}} variant={params.has('form')?'form':'compact'} session={session} disabled={false} patch={data=>setSession(s=>({...s,...data}))}/></div>};createRoot(document.getElementById('root')).render(<App/>);
 `,
   },
   alias: {
@@ -184,6 +190,38 @@ try {
   await page.goto("http://127.0.0.1:" + server.address().port + "/?agent=claude&custom");
   await page.getByRole("button", { name: "选择模型", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "选择思考深度", exact: true }).count(), 0);
+
+  await page.goto("http://127.0.0.1:" + server.address().port + "/?astra");
+  await ultraTrigger.click();
+  await slider.waitFor();
+  assert.equal(await slider.getAttribute("max"), "5");
+  await slider.press("End");
+  assert.equal(await slider.getAttribute("aria-valuetext"), "Ultra");
+  await slider.press("ArrowLeft");
+  assert.equal(await slider.inputValue(), "4");
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "max");
+  await slider.press("ArrowRight");
+  await slider.press("ArrowRight");
+  assert.equal(await slider.inputValue(), "5");
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "ultra");
+  await slider.blur();
+  await ultraPanel.screenshot({ path: resolve(screenshots, "astra-ultra.png") });
+
+  await page.goto("http://127.0.0.1:" + server.address().port + "/?astra&legacy");
+  await ultraTrigger.click();
+  assert.equal(await slider.getAttribute("aria-valuetext"), "持续执行");
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "persistent");
+  await slider.press("End");
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "ultra");
+
+  await page.goto("http://127.0.0.1:" + server.address().port + "/?astra&form&legacy");
+  const effortSelect = page.getByRole("combobox", { name: "选择思考深度" });
+  await effortSelect.click();
+  assert.equal(await page.getByRole("option", { name: "持续执行（已保存）" }).isDisabled(), true);
+  assert.equal(await page.getByRole("option").last().innerText(), "Ultra");
+  await page.getByRole("option", { name: "Ultra", exact: true }).click();
+  await effortSelect.click();
+  assert.equal(await page.getByRole("option", { name: /持续执行|自定义/ }).count(), 0);
   assert.deepEqual(errors, []);
   console.log(
     "PASS 原生与自定义模型思考深度、键盘与拖动调节、默认重置、表单选择、空模型列表、不支持的 Agent 隐藏设置",

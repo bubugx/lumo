@@ -20,9 +20,13 @@ export function visibleModelReasoningEfforts(
   modelId: string | undefined,
   efforts: ReasoningEffort[],
 ) {
+  if (!efforts.some((effort) => effort.reasoningEffort === "ultra")) return efforts;
+
   // The Codex client omits max from the Sol picker when Ultra is available.
-  // Keep the original catalog for validation and previously saved selections.
-  if (modelId === "gpt-6.2-sol" && efforts.some((effort) => effort.reasoningEffort === "ultra"))
-    return efforts.filter((effort) => effort.reasoningEffort !== "max");
-  return efforts;
+  // Persistent mode is for long-running work, separate from the depth scale.
+  const visible = efforts.filter(
+    ({ reasoningEffort }) =>
+      reasoningEffort !== "persistent" && (modelId !== "gpt-6.2-sol" || reasoningEffort !== "max"),
+  );
+  return visible.length === efforts.length ? efforts : visible;
 }

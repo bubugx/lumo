@@ -1,7 +1,7 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import type { LumoSettingsView } from "@lumo/protocol/lumo";
 import type { MobileSession } from "@lumo/protocol/remote-types";
-import { lumoActivity } from "@lumo/protocol/lumo";
+import { isLumoAppearanceImage, lumoActivity } from "@lumo/protocol/lumo";
 import { mobileLumoWork } from "../../mobile/lumo-state";
 
 const mock = vi.hoisted(() => ({ call: vi.fn() }));
@@ -17,6 +17,7 @@ import { dispatchRemote, useRemote } from "../src/lib/remote";
 import { computerSessionIndex } from "../src/lib/computer-session-index";
 import { emptyInboxPage, useTaskInbox } from "../src/lib/task-inbox";
 import { invalidateModelCatalogs } from "../src/lib/agent-models";
+import { lumoAppearances } from "../src/lib/lumo-appearance";
 
 const seed = useHub.getState();
 const request = (method: string, args = {}) => dispatchRemote({ type: "request", method, args });
@@ -143,6 +144,40 @@ test("work receipts include pending tasks without sessions and preserve durable 
   await expect(request("lumo_work_list", { parentId: "missing" })).rejects.toThrow("已移除");
 });
 
+test("appearance versions update without putting built-in or uploaded images in snapshots", async () => {
+  const entries = new Set<string>();
+  let previous: string | undefined;
+  for (const { id, image } of lumoAppearances) {
+    useHub.setState({ lumoAppearance: id });
+    const snapshot = await request("snapshot");
+    const version = snapshot.lumoAppearanceVersion;
+    expect(version).toBeTruthy();
+    expect(version).not.toBe(previous);
+    expect((await request("snapshot")).lumoAppearanceVersion).toBe(version);
+    expect(JSON.stringify(snapshot)).not.toContain("data:image");
+    const view = await request("lumo_appearance_get", { version });
+    expect(view).toEqual({ version, image });
+    expect(isLumoAppearanceImage(view.image)).toBe(true);
+    entries.add(view.image);
+    previous = version;
+  }
+  expect(entries.size).toBe(lumoAppearances.length);
+
+  const upload = lumoAppearances[0].image;
+  useHub.setState({ lumoAppearance: upload });
+  const { lumoAppearanceVersion: version } = await request("snapshot");
+  await expect(request("lumo_appearance_get", { version: previous })).rejects.toThrow("已更新");
+  await expect(request("lumo_appearance_get", { version })).resolves.toEqual({
+    version,
+    image: upload,
+  });
+
+  useHub.setState({ lumoAppearance: "https://example.com/remote.png" });
+  const fallback = (await request("snapshot")).lumoAppearanceVersion;
+  const view = await request("lumo_appearance_get", { version: fallback });
+  expect(view.image).toBe(lumoAppearances[0].image);
+});
+
 test("settings are shared with the computer and clear previous account, model and native context", async () => {
   const { id } = await request("lumo_open");
   patchSession(id, (s) => ({
@@ -203,7 +238,13 @@ test.each([
 
 test("revoked connections cannot read or mutate concierge state", async () => {
   useRemote.setState({ approved: false });
-  for (const method of ["lumo_open", "lumo_work_list", "lumo_settings_get", "lumo_settings_save"])
+  for (const method of [
+    "lumo_open",
+    "lumo_work_list",
+    "lumo_appearance_get",
+    "lumo_settings_get",
+    "lumo_settings_save",
+  ])
     await expect(request(method)).rejects.toThrow("确认连接");
   expect(useHub.getState().sessions).toHaveLength(0);
 });

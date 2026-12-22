@@ -4,7 +4,7 @@ import { ArtifactTextLink } from "./ArtifactViewer";
 import { splitMessageMentions, visibleAssistantText } from "@lumo/protocol/message-text";
 import React, { useMemo } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View, type TextStyle } from "react-native";
-import { lexer, type Token } from "marked";
+import { lexer, Parser, walkTokens, type Token } from "marked";
 import { palette as c } from "@lumo/design-tokens";
 
 const mentionFlow =
@@ -16,6 +16,20 @@ const mentionFlow =
         verticalAlign: "baseline",
       } as unknown as TextStyle)
     : undefined;
+
+export function markdownExcerpt(text: string) {
+  const parser = new Parser();
+  const parts: string[] = [];
+  walkTokens(lexer(text), (token) => {
+    if (
+      (token.type === "paragraph" || token.type === "heading" || token.type === "text") &&
+      token.tokens?.length
+    )
+      parts.push(parser.parseInline(token.tokens, parser.textRenderer));
+    else if (token.type === "code") parts.push(token.text);
+  });
+  return (parts.join(" ") || text).replace(/\s+/g, " ").trim();
+}
 
 // Parse Markdown into native text and views. HTML is always plain text, never executed.
 function inline(tokens: Token[] = [], mentionNames?: readonly string[]): React.ReactNode {
@@ -68,6 +82,7 @@ function blocks(
   depth = 0,
   mentionNames?: readonly string[],
   readingId?: string,
+  compact = false,
 ): React.ReactNode {
   if (depth > 12) return null;
   return tokens.map((t, i) => {
@@ -76,10 +91,10 @@ function blocks(
     const nativeID = readingId ? `conversation-reading-${readingId}-${i}` : undefined;
     if (t.type === "list")
       return (
-        <View key={i} nativeID={nativeID} style={styles.list}>
+        <View key={i} nativeID={nativeID} style={[styles.list, compact && styles.compactList]}>
           {token.items.map((item: any, n: number) => (
             <View key={n} style={styles.listRow}>
-              <Text style={styles.bullet}>
+              <Text style={[styles.bullet, compact && styles.compactBullet]}>
                 {token.ordered
                   ? `${Number(token.start || 1) + n}.`
                   : item.task
@@ -88,7 +103,9 @@ function blocks(
                       : "☐"
                     : "•"}
               </Text>
-              <View style={styles.listBody}>{blocks(item.tokens, depth + 1, mentionNames)}</View>
+              <View style={[styles.listBody, compact && styles.compactList]}>
+                {blocks(item.tokens, depth + 1, mentionNames, undefined, compact)}
+              </View>
             </View>
           ))}
         </View>
@@ -111,8 +128,8 @@ function blocks(
       );
     if (t.type === "blockquote")
       return (
-        <View key={i} nativeID={nativeID} style={styles.quote}>
-          {blocks(token.tokens, depth + 1, mentionNames)}
+        <View key={i} nativeID={nativeID} style={[styles.quote, compact && styles.compactQuote]}>
+          {blocks(token.tokens, depth + 1, mentionNames, undefined, compact)}
         </View>
       );
     if (t.type === "hr") return <View key={i} nativeID={nativeID} style={styles.hr} />;
@@ -139,10 +156,11 @@ function blocks(
         selectable
         style={[
           styles.paragraph,
+          compact && styles.compactText,
           t.type === "heading" && {
-            fontSize: token.depth === 1 ? 22 : 18,
+            fontSize: compact ? 15 : token.depth === 1 ? 22 : 18,
             fontWeight: "600",
-            lineHeight: 30,
+            lineHeight: compact ? 21 : 30,
           },
         ]}
       >
@@ -156,25 +174,32 @@ export function MarkdownMessage({
   assistant = false,
   mentionNames,
   readingId,
+  compact = false,
 }: {
   text: string;
   assistant?: boolean;
   mentionNames?: readonly string[];
   readingId?: string;
+  compact?: boolean;
 }) {
   const tokens = useMemo(
     () => lexer(assistant ? visibleAssistantText(text) : text),
     [text, assistant],
   );
   return (
-    <View style={styles.root}>
-      {blocks(tokens, 0, mentionNames, Platform.OS === "web" ? readingId : undefined)}
+    <View style={[styles.root, compact && styles.compact]}>
+      {blocks(tokens, 0, mentionNames, Platform.OS === "web" ? readingId : undefined, compact)}
     </View>
   );
 }
 const styles = StyleSheet.create({
   root: { gap: 10, flexShrink: 1 },
   paragraph: { fontSize: 16, lineHeight: 25, color: c.text },
+  compact: { gap: 6 },
+  compactText: { fontSize: 15, lineHeight: 23 },
+  compactList: { gap: 3 },
+  compactBullet: { fontSize: 15, lineHeight: 23, minWidth: 12 },
+  compactQuote: { paddingLeft: 8, gap: 4 },
   strong: { fontWeight: "600" },
   mention: {
     color: c.brand,

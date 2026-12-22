@@ -31,6 +31,9 @@ export const composer: typeof Contract.composer = {
 export const notifications: typeof Contract.notifications = {
   send: (args) => request("notifications.send", args),
 };
+export const concierge: typeof Contract.concierge = {
+  push: (args) => request("concierge.push", args),
+};
 export const figma: typeof Contract.figma = {
   status: () => request("figma.status"),
   connect: (token) => request("figma.connect", { token }),

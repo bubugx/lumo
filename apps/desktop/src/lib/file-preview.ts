@@ -168,7 +168,26 @@ export function previewKind(path: string) {
   if (["html", "htm"].includes(extension)) return "html";
   if (["mp4", "webm", "mov"].includes(extension)) return "video";
   if (["mp3", "wav", "ogg", "m4a"].includes(extension)) return "audio";
-  if (["ppt", "doc", "xls", "ods", "zip", "exe", "dmg", "woff", "ttf"].includes(extension))
+  if (
+    [
+      "ppt",
+      "doc",
+      "xls",
+      "odp",
+      "odt",
+      "ods",
+      "rtf",
+      "docm",
+      "pptm",
+      "xlsm",
+      "xlsb",
+      "zip",
+      "exe",
+      "dmg",
+      "woff",
+      "ttf",
+    ].includes(extension)
+  )
     return "unsupported";
   return "code";
 }

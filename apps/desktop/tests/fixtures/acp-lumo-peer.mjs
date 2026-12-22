@@ -125,7 +125,27 @@ async function run(params) {
         .split(/(?:^|\n)(?:你|Lumo): /)
         .at(-1) || prompt;
     let output;
-    if (current.startsWith("PERSONAL_TOOLS_QA ")) {
+    assert.doesNotMatch(prompt, /PLUGIN_PUSH_MUST_NOT_RUN/);
+    if (prompt.includes("PLUGIN_PUSH_NATIVE_QA")) {
+      const event = prompt
+        .split("\n")
+        .filter((line) => line.startsWith("{"))
+        .map((line) => {
+          try {
+            return JSON.parse(line);
+          } catch {
+            return null;
+          }
+        })
+        .find((value) => value?.body === "PLUGIN_PUSH_NATIVE_QA");
+      assert.equal(event?.pluginId, "qa.concierge-push");
+      assert.match(prompt, /本次待处理的外部插件事件/);
+      assert.doesNotMatch(prompt, /最后一条用户请求/);
+      const state = await read("lumo_state");
+      assert.match(state.objective, /外部插件事件/);
+      await call("lumo_goal", { action: "complete", revision: state.revision });
+      output = "PLUGIN_PUSH_NATIVE_OK";
+    } else if (current.startsWith("PERSONAL_TOOLS_QA ")) {
       output = await verifyPersonalTools({
         tool,
         raw,

@@ -53,6 +53,7 @@ export const REMOTE_METHODS = [
   "new_session",
   "lumo_open",
   "lumo_work_list",
+  "lumo_appearance_get",
   "lumo_settings_get",
   "lumo_settings_save",
   "send_message",

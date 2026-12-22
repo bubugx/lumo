@@ -1,5 +1,5 @@
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Loader2, RotateCcw, ShieldCheck } from "lucide-react";
 import type { CheckpointRestoreView } from "@lumo/protocol/native-wire";
 import { call, errorText, uid } from "../lib/bridge";
@@ -24,12 +24,14 @@ export function CheckpointRestore({
   runId,
   fingerprint,
   ready,
+  check,
   onPrepare,
 }: {
   sessionId: string;
   runId: string;
   fingerprint?: string;
   ready: boolean;
+  check?: { onClick: () => void; pending: boolean; feedback: ReactNode };
   onPrepare: () => void;
 }) {
   const [records, setRecords] = useState<CheckpointRestoreView[]>([]);
@@ -121,19 +123,33 @@ export function CheckpointRestore({
   return (
     <section className="checkpoint-restore" aria-label="恢复文件与会话">
       <div className="checkpoint-restore-heading">
-        <ShieldCheck size={15} />
-        <strong>恢复文件与会话</strong>
+        {check ? (
+          <UiButton
+            loading={check.pending}
+            className="checkpoint-check"
+            disabled={!!busy || check.pending}
+            onClick={check.onClick}
+          >
+            检查恢复条件
+          </UiButton>
+        ) : (
+          <>
+            <ShieldCheck size={15} aria-hidden="true" />
+            <strong>恢复文件与会话</strong>
+          </>
+        )}
         <UiButton
           loading={busy === "restore"}
           className="checkpoint-check"
           disabled={!!busy || loading || !ready || !fingerprint || unresolved}
           onClick={() => setConfirm({ action: "restore" })}
         >
-          <RotateCcw size={13} />
+          <RotateCcw size={13} aria-hidden="true" />
           恢复到本轮之前
         </UiButton>
       </div>
-      {!ready && !unresolved && (
+      {check?.feedback}
+      {!check && !ready && !unresolved && (
         <p>先检查恢复条件；需结束同一工作区的任务和终端，并处理待执行消息。</p>
       )}
       {busy && (

@@ -64,14 +64,16 @@ export async function verifyMobileModelSettings({ page, useHub, smoke, output, s
     assert.equal(await settings.getByRole("button", { name: "QA Model", exact: true }).count(), 0);
     await click("账号专属模型");
     await click("思考深度");
-    await settings
-      .getByText("当前模型未提供可选择的思考深度，使用模型默认设置。", { exact: true })
-      .waitFor();
+    for (const name of ["低", "中", "高", "极高"])
+      await settings.getByRole("button", { name: `思考深度：${name}`, exact: true }).waitFor();
     assert.equal(
-      await settings.getByRole("button", { name: "思考深度：高", exact: true }).count(),
+      await settings
+        .getByText("当前模型未提供可选择的思考深度，使用模型默认设置。", { exact: true })
+        .count(),
       0,
     );
-    await capture("mobile-model-without-reasoning");
+    await capture("mobile-model-agent-reasoning");
+    pass("账号专属模型未声明深度时，使用 Codex 适配器支持的四档思考深度");
     await back();
     await click("选择账号实例");
     await click("默认账号");

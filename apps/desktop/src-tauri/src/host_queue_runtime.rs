@@ -194,7 +194,16 @@ fn claim_candidate(db: &rusqlite::Connection, session: &str) -> Result<Result<St
     }
     Ok(Ok(id))
 }
+#[cfg(test)]
 fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
+    claim_next_for_workspace(store, session, std::path::Path::new(""))
+}
+
+fn claim_next_for_workspace(
+    store: &HostStore,
+    session: &str,
+    workspace_file: &std::path::Path,
+) -> Result<Step, String> {
     let mut db = store.connection()?;
     // Checking an active or idle queue only needs WAL reads. Recheck readiness
     // inside the write transaction to serialize actual claims.
@@ -214,10 +223,16 @@ fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
     };
     if !crate::task_inbox::automation::can_claim_on(&tx, session)? { return Ok(Step::Wait); }
     let mut next = job(&tx, &id)?;
-    if crate::task_inbox::concierge::runtime::closed_run(&tx, &next.spec.request.run_id)?.is_some() {
+    let push = &next.entry.message["pluginPush"];
+    let revoked = push["mode"] == "wake"
+        && match push["pluginId"].as_str() {
+            Some(plugin) => !crate::task_inbox::concierge::plugin_push::wake_allowed(workspace_file, plugin)?,
+            None => true,
+        };
+    if revoked || crate::task_inbox::concierge::runtime::closed_run(&tx, &next.spec.request.run_id)?.is_some() {
         let (_, records) = crate::host_queue::mutate_on(
             &tx,
-            &format!("queue:lumo-closed:{}", fingerprint(&json!([session, id]))),
+            &format!("queue:discard:{}", fingerprint(&json!([session, id]))),
             session,
             crate::host_queue::Mutation::Remove { message_id: id, revision: next.entry.revision },
         )?;
@@ -838,7 +853,12 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         // Share task capacity checks with launches that bypass the queue.
         let automation = app.state::<Arc<crate::task_inbox::automation::Runtime>>();
         let admission = automation.gate.lock().await;
-        let next = tauri::async_runtime::spawn_blocking(move || retry_storage(|| claim_next(&db, &key)))
+        let claim_app = app.clone();
+        let next = tauri::async_runtime::spawn_blocking(move || {
+            let hub = claim_app.state::<crate::Hub>();
+            let _save = hub.save_lock.blocking_lock();
+            retry_storage(|| claim_next_for_workspace(&db, &key, &hub.file))
+        })
             .await
             .map_err(database)?;
         drop(admission);
@@ -1088,7 +1108,10 @@ fn control_prepared(
             value.spec.assistant["id"] = json!(uuid::Uuid::new_v4().to_string());
             value.spec.assistant["runId"] = json!(value.spec.request.run_id);
         }
-        if action == "send" && !value.spec.resume_prompt.starts_with("[执行中补充引导]") {
+        if action == "send"
+            && value.entry.message["pluginPush"].is_null()
+            && !value.spec.resume_prompt.starts_with("[执行中补充引导]")
+        {
             // This also covers a queued message promoted to immediate later.
             let prior: Option<String> = tx.query_row(
                 "SELECT j.document FROM host_queue_jobs j JOIN host_queue q ON q.message_id=j.message_id WHERE q.session_id=?1 AND j.state='running' ORDER BY j.dispatch_sequence DESC LIMIT 1",
@@ -1336,6 +1359,50 @@ mod tests {
             text: text.into(),
             thread: Some("new-thread".into()),
             goal: None,
+        }
+    }
+    #[test]
+    fn plugin_push_rechecks_persisted_authorization_and_keeps_the_queue_moving() {
+        for (allow, enabled, permission) in [
+            (true, true, true),
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let f = Fixture::new();
+            let file = f.root.join("workspace.json");
+            let snapshot = |allow, enabled, permission| json!({
+                "lumoSettings":{"allowPluginWake":allow},
+                "plugins":[{"id":"example.plugin","enabled":enabled,"manifest":{
+                    "permissions":if permission { vec!["concierge.push"] } else { vec![] }
+                }}]
+            });
+            crate::storage::save(&file, &snapshot(true, true, true)).unwrap();
+            control(&f.store, "pause-empty", "s", "pause", None, None).unwrap();
+            mutate(&f.store, "schedule-plugin", "s", Mutation::Schedule {
+                message: json!({"id":"plugin","role":"user","blocks":[{"id":"body","type":"text","text":"检查构建结果"}],"pluginPush":{"mode":"wake","pluginId":"example.plugin"}}),
+                spec: spec("plugin"),
+            }).unwrap();
+            assert!(matches!(claim_next_for_workspace(&f.store, "s", &file).unwrap(), Step::Paused(_)));
+            let edited = mutate(&f.store, "edit-plugin", "s", Mutation::Edit {
+                message_id: "plugin".into(),
+                revision: 0,
+                text: "修改来源内容".into(),
+                spec: None,
+            });
+            assert!(edited.unwrap_err().contains("插件事件保留原始内容"));
+            add(&f.store, "user-request", spec("user-request"));
+            crate::storage::save(&file, &snapshot(allow, enabled, permission)).unwrap();
+            control(&f.store, "resume-plugin", "s", "resume", Some("plugin"), Some(0)).unwrap();
+
+            let result = claim_next_for_workspace(&f.store, "s", &file).unwrap();
+            if allow && enabled && permission {
+                assert!(matches!(result, Step::Launch(job, _) if job.entry.message_id == "plugin"));
+            } else {
+                assert!(matches!(result, Step::Removed(events) if events.iter().any(|e| e.kind == "queue.removed")));
+                let result = claim_next_for_workspace(&f.store, "s", &file).unwrap();
+                assert!(matches!(result, Step::Launch(job, _) if job.entry.message_id == "user-request"));
+            }
         }
     }
     #[test]

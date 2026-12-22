@@ -36,7 +36,7 @@ import { RemoteUploads } from "./remoteUploads";
 import { RemoteMedia } from "./remoteMedia";
 import { manageRemoteQueue } from "./remote-queue";
 import { manageTaskCenter } from "./task-center";
-import { manageRemoteLumo } from "./remote-lumo";
+import { manageRemoteLumo, remoteLumoAppearance } from "./remote-lumo";
 import { remoteContentVersion, remoteSessionVersion } from "./remote-session-version";
 import { useTaskInbox } from "./task-inbox";
 import { syncPluginState } from "./plugin-state-sync";
@@ -151,6 +151,7 @@ export function createRemote(channel: string) {
         detections: unknown;
         providerInstances: unknown;
         defaultPermissionMode: unknown;
+        lumoAppearance?: string;
         inboxPage: unknown;
         selectedSession: string;
         sideSession: string;
@@ -369,6 +370,7 @@ export function createRemote(channel: string) {
       snapshotCache.detections === hub.detections &&
       snapshotCache.providerInstances === hub.providerInstances &&
       snapshotCache.defaultPermissionMode === hub.defaultPermissionMode &&
+      snapshotCache.lumoAppearance === hub.lumoAppearance &&
       snapshotCache.inboxPage === inboxPage &&
       snapshotCache.selectedSession === selectedSession &&
       snapshotCache.sideSession === sideSession &&
@@ -558,6 +560,13 @@ export function createRemote(channel: string) {
             lumoReplyTo: m.lumoReplyTo,
             lumoRelatedMessageId: m.lumoRelatedMessageId,
             lumoProgress: m.lumoProgress,
+            pluginPush: m.pluginPush && {
+              pluginId: m.pluginPush.pluginId,
+              pluginName: m.pluginPush.pluginName,
+              mode: m.pluginPush.mode,
+              title: m.pluginPush.title,
+              sourceRef: m.pluginPush.sourceRef,
+            },
             runId: m.runId,
             agentId: m.agentId,
             roleId: m.roleId,
@@ -688,6 +697,7 @@ export function createRemote(channel: string) {
             customModels: a.protocol !== "acp",
           })),
         device: deviceInfo,
+        lumoAppearanceVersion: remoteLumoAppearance(hub.lumoAppearance).version,
         workspaces: hub.workspaces
           .filter((workspace) => !workspace.hidden)
           .slice(0, 100)
@@ -760,6 +770,7 @@ export function createRemote(channel: string) {
         detections: hub.detections,
         providerInstances: hub.providerInstances,
         defaultPermissionMode: hub.defaultPermissionMode,
+        lumoAppearance: hub.lumoAppearance,
         inboxPage,
         selectedSession,
         sideSession,
@@ -1875,7 +1886,8 @@ export function createRemote(channel: string) {
       return snapshot();
     }
     if (request.method === "get_project_git") {
-      const cwd = hub.workspaces.find((w) => w.id === session.workspaceId)?.path;
+      const cwd =
+        session.directory || hub.workspaces.find((w) => w.id === session.workspaceId)?.path;
       return cwd ? call("project_git_info", { cwd }) : { repository: false };
     }
     if (request.method === "set_session_agent") {
@@ -2427,7 +2439,8 @@ export function createRemote(channel: string) {
         state.agents !== previous.agents ||
         state.detections !== previous.detections ||
         state.providerInstances !== previous.providerInstances ||
-        state.defaultPermissionMode !== previous.defaultPermissionMode
+        state.defaultPermissionMode !== previous.defaultPermissionMode ||
+        state.lumoAppearance !== previous.lumoAppearance
       ) {
         snapshotCache = undefined;
         broadcast.schedule();

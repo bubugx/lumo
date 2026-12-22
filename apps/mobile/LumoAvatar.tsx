@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Animated, AppState, Easing, Image, View } from "react-native";
-import type { LumoMotionState } from "@lumo/protocol/lumo";
+import type { LumoAppearanceView, LumoMotionState } from "@lumo/protocol/lumo";
 
 export function LumoAvatar({
+  appearance,
   state,
   size = 30,
   reducedMotion = false,
   testID,
 }: {
+  appearance?: LumoAppearanceView;
   state: LumoMotionState;
   size?: number;
   reducedMotion?: boolean;
@@ -15,6 +17,8 @@ export function LumoAvatar({
 }) {
   const phase = useRef(new Animated.Value(0)).current;
   const [foreground, setForeground] = useState(AppState.currentState !== "background");
+  const [failedVersion, setFailedVersion] = useState<string>();
+  const image = appearance?.version === failedVersion ? undefined : appearance;
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (next) =>
       setForeground(next === "active"),
@@ -83,7 +87,9 @@ export function LumoAvatar({
         }}
       >
         <Image
-          source={require("./assets/lumo.png")}
+          key={image?.version ?? "default"}
+          source={image ? { uri: image.image } : require("./assets/lumo.png")}
+          onError={image && (() => setFailedVersion(image.version))}
           resizeMode="contain"
           style={{ width: size, height: size }}
         />

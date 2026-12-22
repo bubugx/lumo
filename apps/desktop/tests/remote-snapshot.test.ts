@@ -162,3 +162,43 @@ test("a single reply with many short tool summaries fits without losing tool ide
   expect(result.sessions[0].messages[0].blocks).toHaveLength(900);
   expect(result.sessions[0].messages[0].blocks.at(-1)?.id).toBe("b-899");
 });
+
+test("tool-heavy replies keep the current user turn and its attachment in the selected snapshot", () => {
+  const user = {
+    id: "queued-user",
+    role: "user",
+    text: "继续检查启动问题",
+    attachments: [{ id: "image", name: "截图.png" }],
+  };
+  const reply = (id: string) => ({
+    id,
+    role: "assistant",
+    text: "收到",
+    blocks: Array.from({ length: 130 }, (_, index) => ({
+      id: `${id}-${index}`,
+      text: "排查记录".repeat(131),
+    })),
+  });
+  const first = reply("first-reply");
+  const second = reply("second-reply");
+  const result = limitSnapshot(
+    {
+      sessions: [
+        {
+          id: "selected",
+          messages: [{ id: "earlier", role: "user", text: "旧消息" }, user, first, second],
+        },
+      ],
+    },
+    "selected",
+  );
+  const messages = result.sessions[0].messages;
+  expect(messages.map((message) => message.id)).toEqual([user.id, first.id, second.id]);
+  expect(messages[0]).toEqual(user);
+  expect(
+    messages.slice(1).flatMap((message) => ("blocks" in message ? message.blocks : [])),
+  ).toHaveLength(260);
+  expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(
+    SNAPSHOT_BYTES + 30,
+  );
+});

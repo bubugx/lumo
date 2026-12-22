@@ -101,6 +101,7 @@ type QueueMessage = {
   queuePending?: boolean;
   queuePreparing?: boolean;
   teamRequested?: boolean;
+  pluginPush?: Message["pluginPush"];
 };
 
 export function QueueTray<T extends QueueMessage>({
@@ -205,8 +206,8 @@ export function QueueTray<T extends QueueMessage>({
               <UiButton
                 className="queue-task-text"
                 type="button"
-                title={editTitle}
-                disabled={disabled || !!m.queuePending}
+                title={m.pluginPush ? m.pluginPush.pluginName : editTitle}
+                disabled={disabled || !!m.queuePending || !!m.pluginPush}
                 onClick={() => void onEdit(m)}
               >
                 <span>
@@ -225,6 +226,7 @@ export function QueueTray<T extends QueueMessage>({
                       <small>完成当前任务后启动团队</small>{" "}
                     </>
                   )}
+                  {m.pluginPush && <small>插件事件 · {m.pluginPush.pluginName} </small>}
                   {m.text || "附件任务"}
                 </span>
               </UiButton>
@@ -256,7 +258,7 @@ export function QueueTray<T extends QueueMessage>({
                   type="button"
                   aria-label="编辑任务"
                   title={editTitle}
-                  disabled={disabled || !!m.queuePending}
+                  disabled={disabled || !!m.queuePending || !!m.pluginPush}
                   onClick={() => void onEdit(m)}
                 >
                   <Pencil size={13} />
@@ -265,7 +267,7 @@ export function QueueTray<T extends QueueMessage>({
                   className="icon-button"
                   type="button"
                   aria-label="立即发送"
-                  title="立即发送为引导消息"
+                  title={m.pluginPush ? "优先处理插件事件" : "立即发送为引导消息"}
                   disabled={disabled || !!m.queuePending}
                   onClick={() => void onSend(m)}
                 >

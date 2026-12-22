@@ -1,6 +1,7 @@
 import type { ProjectDefinition } from "@lumo/protocol/projects";
 import type * as NativeWire from "@lumo/protocol/native-wire";
 import type { ToolBlock as ProtocolToolBlock } from "@lumo/protocol/activity";
+import type { LumoPluginSource } from "@lumo/protocol/lumo";
 export type Page =
   | "workbench"
   | "team"
@@ -267,6 +268,10 @@ export interface Message {
   lumoRelatedMessageId?: string;
   lumoProgress?: boolean;
   lumoWorkIds?: string[];
+  pluginPush?: LumoPluginSource & {
+    idempotencyKey?: string;
+    workspaceIds?: string[];
+  };
   roleExecution?: {
     configurationVersion: number;
     allowedDeviceIds?: string[];
@@ -519,6 +524,7 @@ export interface PluginContribution {
   description?: string;
 }
 export interface Snapshot {
+  lumoAppearance?: string;
   lumoSettings?: import("./lumo-settings").LumoSettings;
   roleRecords?: import("./role-records").RoleRecordsState;
   roleCatalogVersion?: number;

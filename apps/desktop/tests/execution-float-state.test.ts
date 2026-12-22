@@ -4,6 +4,17 @@ import { executionFloatVisible, useExecutionFloat } from "../src/lib/execution-f
 beforeEach(() => useExecutionFloat.setState({ compact: true, manualOpen: false }));
 
 describe("responsive execution overview", () => {
+  it("allows manually opening an empty overview in either layout", () => {
+    for (const compact of [false, true]) {
+      useExecutionFloat.getState().setCompact(compact);
+      expect(executionFloatVisible(useExecutionFloat.getState(), true, false)).toBe(false);
+      useExecutionFloat.setState({ manualOpen: true });
+      expect(executionFloatVisible(useExecutionFloat.getState(), true, false)).toBe(true);
+      useExecutionFloat.getState().reset();
+      expect(executionFloatVisible(useExecutionFloat.getState(), true, false)).toBe(false);
+    }
+  });
+
   it("starts collapsed in compact layouts and allows explicit opening even if desktop preference is off", () => {
     expect(executionFloatVisible(useExecutionFloat.getState(), true)).toBe(false);
     useExecutionFloat.setState({ manualOpen: true });
@@ -53,7 +64,7 @@ const assistant = (fields: Partial<Message> = {}): Message => ({
   blocks: [],
   ...fields,
 });
-it("hides the execution overview in drafts and source-only conversations, then shows it once execution starts", () => {
+it("does not count drafts and source-only conversations as started executions", () => {
   expect(executionStarted()).toBe(false);
   expect(executionStarted({ messages: [] })).toBe(false);
   expect(

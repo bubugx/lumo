@@ -113,6 +113,14 @@ export function createMobileMessageStatusFixture(useHub) {
         message("ui-edge-answer", "Agent 正文中的 @assistant 保持原样。"),
         message("ui-long", "长引用 @" + longName, "user"),
       ]),
+      base(
+        "ui-queue-delivery",
+        "验证排队消息交接",
+        "thinking",
+        Array.from({ length: 25 }, (_, index) =>
+          message(`ui-queue-history-${index}`, `已有会话消息 ${index}`),
+        ),
+      ),
     ],
   });
   return { failure, message, longName };
@@ -308,6 +316,66 @@ export async function verifyMobileMessageStatus({
     await page.reload();
     await tag("架构 说明").waitFor();
     pass("刷新重连后，引用标签保留");
+
+    await open("验证排队消息交接");
+    const text = "请继续核对刚才的启动问题。";
+    await page.getByRole("textbox", { name: "任务消息", exact: true }).fill(text);
+    await button("发送消息").click();
+    await button("待执行任务队列").click();
+    await button(`编辑待执行任务：${text}`).waitFor();
+    const session = useHub.getState().sessions.find(({ id }) => id === "ui-queue-delivery");
+    const [user] = session.queuedMessages;
+    assert.equal(user.blocks[0].text, text);
+    const reply = (id, body) => {
+      const message = fixture.message(id, body);
+      return {
+        ...message,
+        blocks: [
+          ...message.blocks,
+          ...Array.from({ length: 130 }, (_, index) => ({
+            id: `${id}-tool-${index}`,
+            type: "tool",
+            status: "completed",
+            text: "排查记录".repeat(131),
+          })),
+        ],
+      };
+    };
+    const first = reply("ui-queue-first", "已收到刚才排队的消息。");
+    const second = reply("ui-queue-second", "已完成本轮排查。");
+    useHub.setState({
+      sessions: useHub.getState().sessions.map((item) =>
+        item.id === session.id
+          ? {
+              ...item,
+              status: "completed",
+              queuedMessages: [],
+              messages: [...item.messages, user, first, second],
+            }
+          : item,
+      ),
+    });
+    send({
+      type: "snapshot",
+      result: await dispatch({
+        type: "request",
+        method: "snapshot",
+        args: { sessionId: session.id },
+      }),
+    });
+    const history = page.getByTestId("conversation-message-history");
+    await history.getByText(second.blocks[0].text, { exact: true }).waitFor();
+    assert.equal(
+      await history.getByText(text, { exact: true }).count(),
+      1,
+      "用户消息应存在于会话中",
+    );
+    const order = await history
+      .locator('[id^="conversation-message-"]')
+      .evaluateAll((rows) => rows.map((row) => row.id.slice("conversation-message-".length)));
+    assert.deepEqual(order.slice(-3), [user.id, first.id, second.id]);
+    await shot("mobile-user-message-with-tool-heavy-replies");
+    pass("排队消息开始执行后，在大体量工具回执下仍与两条回复按顺序显示");
     result.passed = true;
   } catch (error) {
     await shot("mobile-message-status-failure");

@@ -95,6 +95,8 @@ jobs:
         run: node scripts/verify-native.mjs host_preparation::tests
       - name: Verify task persistence
         run: node scripts/verify-native.mjs task_inbox::tests
+      - name: Verify concierge plugin delivery and wake authorization
+        run: node scripts/verify-native.mjs plugin_push
       - name: Verify Git operations
         run: node scripts/verify-native.mjs 'plugin_git::'
       - name: Verify Agent installation lifecycle

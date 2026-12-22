@@ -2239,6 +2239,8 @@ async fn git_change_baseline(cwd: String) -> Result<Value, String> {
 }
 async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
     let status = Command::new("git")
+        // A read-only changes view must not race checkpoint capture for the index.
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .args([
             "status",
             "--porcelain=v1",
@@ -2338,6 +2340,7 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
         .to_string();
     let stats = if details {
         Command::new("git")
+            .args(["-c", "diff.autoRefreshIndex=false"])
             .args(["diff", "--numstat", "-z", "HEAD", "--", "."])
             .current_dir(&cwd)
             .output()
@@ -3090,6 +3093,7 @@ pub fn run() {
             host_queue::host_queue_list,
             task_inbox::task_inbox_list,
             task_inbox::concierge::lumo_work_list,
+            task_inbox::concierge::plugin_push::plugin_concierge_push,
             task_inbox::automation::task_automation_settings,
             task_inbox::automation::task_automation_save,
             task_inbox::defaults::task_defaults_settings,
@@ -3197,6 +3201,7 @@ pub fn run() {
             session_deliveries::session_deliveries,
             deployment::plugin_deploy,
             plugin_git::plugin_git,
+            plugin_git::project_git_info,
             plugin_git::project_git_branch,
             document_editor::plugin_editor,
             plugin_api::plugin_knowledge,
@@ -3387,6 +3392,8 @@ mod git_tests {
         let repo = root.join("project");
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::write(repo.join("src/a.txt"), "one\n").unwrap();
+        let unchanged = repo.join("src/unchanged.txt");
+        std::fs::write(&unchanged, "unchanged\n").unwrap();
         for args in [
             vec!["init"],
             vec!["config", "user.name", "Fixture"],
@@ -3406,7 +3413,18 @@ mod git_tests {
         std::fs::write(repo.join("src/a.txt"), "two\nthree\n").unwrap();
         std::fs::create_dir_all(repo.join("new-folder")).unwrap();
         std::fs::write(repo.join("new-folder/new.txt"), "new\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&unchanged)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(3600),
+            ))
+            .unwrap();
+        let index = repo.join(".git/index");
+        let index_before = std::fs::read(&index).unwrap();
         let changes = git_changes(root.to_string_lossy().into()).await.unwrap();
+        assert_eq!(std::fs::read(&index).unwrap(), index_before);
         let files = changes["files"].as_array().unwrap();
         let changed = files
             .iter()

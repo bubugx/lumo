@@ -395,6 +395,15 @@ mod collaboration_scope_tests {
     }
 }
 
+/// Read-only project Git state for the remote conversation menu.
+#[tauri::command]
+pub async fn project_git_info(view: tauri::Webview, cwd: String) -> Result<Value, String> {
+    if view.label() != "main" {
+        return Err("此操作仅供主工作台使用".into());
+    }
+    repository::project_info(Path::new(&cwd)).await
+}
+
 /// Minimal branch picker for the conversation header, including when the plugin is absent.
 #[tauri::command]
 pub async fn project_git_branch(

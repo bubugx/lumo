@@ -4,7 +4,33 @@ import {
   lumoWorkState,
   type LumoWork,
 } from "@lumo/protocol/lumo";
+import {
+  earlierLumoReplies,
+  lumoDiscussions,
+  lumoMessageTime,
+} from "@lumo/protocol/lumo-discussion";
 import type { MobileSession } from "./connection-types";
+
+type Message = MobileSession["messages"][number];
+
+export function mobileLumoConversation(sessionId: string, history: Message[], work: LumoWork[]) {
+  const earlier = earlierLumoReplies(history);
+  const runs = new Map<string, Message[]>();
+  for (const message of history) {
+    if (message.role !== "assistant" || !message.runId) continue;
+    const segments = runs.get(message.runId);
+    if (segments) segments.push(message);
+    else runs.set(message.runId, [message]);
+  }
+  return {
+    messages: history
+      .filter((message) => !earlier.has(message.id))
+      .sort((left, right) => lumoMessageTime(left) - lumoMessageTime(right)),
+    earlier,
+    runs,
+    related: lumoDiscussions(sessionId, history, work),
+  };
+}
 
 export function mobileLumoWork(parentId: string, sessions: MobileSession[], receipts: LumoWork[]) {
   const items = new Map<string, LumoWork>();

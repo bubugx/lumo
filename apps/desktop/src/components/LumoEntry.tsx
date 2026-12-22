@@ -3,7 +3,7 @@ import { Clock3, Loader2, Pause, ShieldAlert } from "lucide-react";
 import { Button } from "@lumo/ui";
 import { lumoActivity } from "@lumo/protocol/lumo";
 import type { Snapshot } from "@lumo/protocol/remote-types";
-import conciergeIcon from "../../assets/lumo-concierge-icon.png";
+import { LumoAppearanceImage } from "./LumoAppearanceImage";
 import { openLumo } from "../lib/lumo";
 import { lumoActivity as localLumoActivity, useLumoWork } from "../lib/lumo-work";
 import { watchLumoWork } from "../lib/lumo-work-host";
@@ -24,11 +24,17 @@ export function LumoEntry({ active, deviceId }: { active: boolean; deviceId?: st
     state.sessions.find((item) => item.kind === "lumo" && !item.archivedAt),
   );
   const work = useLumoWork(session?.id || "");
+  const appearance = useHub((state) => state.lumoAppearance);
   useEffect(() => (session ? watchLumoWork(session.id) : undefined), [session?.id]);
   return deviceId ? (
     <RemoteLumoEntry key={deviceId} deviceId={deviceId} />
   ) : (
-    <Entry active={active} activity={localLumoActivity(session, work)} onOpen={openLumo} />
+    <Entry
+      active={active}
+      activity={localLumoActivity(session, work)}
+      onOpen={openLumo}
+      appearance={appearance}
+    />
   );
 }
 
@@ -91,6 +97,7 @@ function Entry({
   disabled,
   busy,
   title,
+  appearance,
 }: {
   active: boolean;
   activity: ReturnType<typeof lumoActivity>;
@@ -98,6 +105,7 @@ function Entry({
   disabled?: boolean;
   busy?: boolean;
   title?: string;
+  appearance?: string;
 }) {
   const Indicator =
     activity?.state === "approval"
@@ -116,7 +124,7 @@ function Entry({
       loading={busy}
       onClick={onOpen}
     >
-      {!busy && <img className="lumo-entry-icon" src={conciergeIcon} alt="" draggable={false} />}
+      {!busy && <LumoAppearanceImage className="lumo-entry-icon" appearance={appearance} />}
       <span className="lumo-entry-name">Lumo</span>
       {activity && (
         <span

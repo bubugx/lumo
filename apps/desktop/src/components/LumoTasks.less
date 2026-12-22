@@ -9,7 +9,7 @@
   object-fit: contain;
   transition: filter var(--motion-fast) var(--motion-ease-out);
 }
-.lumo-entry:not(:disabled):is(:hover, :focus-visible) > .lumo-entry-icon {
+.lumo-entry:not(:disabled):is(:hover, :focus-visible) .lumo-entry-icon {
   filter: drop-shadow(0 0 3px color-mix(in srgb, var(--lumo-brand) 50%, transparent));
 }
 .sidebar-actions .lumo-entry-name {
@@ -87,6 +87,104 @@
   align-items: center;
   gap: 6px;
 }
+.lumo-settings-group {
+  display: grid;
+  gap: 4px;
+}
+.lumo-settings-hint {
+  margin: 0;
+  padding-inline-start: 24px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.lumo-appearance {
+  min-width: 0;
+  margin: 0;
+  padding: 0 0 16px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+
+  legend {
+    margin-bottom: 10px;
+    padding: 0;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+  }
+}
+.lumo-appearance-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  gap: 8px;
+}
+.lumo-appearance-option.lumo-button {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  min-height: 100px;
+  padding: 9px 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+
+  img {
+    width: 56px;
+    height: 56px;
+    object-fit: contain;
+  }
+
+  > svg {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    color: var(--accent);
+  }
+
+  &:hover {
+    background: var(--hover);
+  }
+
+  &[aria-pressed="true"] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+}
+.lumo-appearance-upload {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+
+  .form-hint {
+    margin: 0;
+  }
+}
+.lumo-appearance-upload-row,
+.lumo-appearance-upload-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lumo-appearance-upload-details {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+.lumo-appearance-upload-actions {
+  flex-wrap: wrap;
+}
+.lumo-appearance-custom-preview {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  background: var(--soft);
+  object-fit: cover;
+}
+
 .lumo-settings-title {
   display: flex;
   align-items: baseline;

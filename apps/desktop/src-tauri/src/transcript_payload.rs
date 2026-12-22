@@ -149,31 +149,35 @@ fn prune_duplicate(file: &Path, hash: &str, now: std::time::SystemTime) -> std::
     if temp.get_ref().try_lock().is_err() {
         return Ok(());
     }
-    let published = file.with_file_name(format!("{hash}.txt"));
-    let stored = open_payload(&published)?;
-    if stored.get_ref().metadata()?.len() != meta.len() {
-        return Ok(());
-    }
-    let text = decode_bounded(stored, LIMIT + 1)?;
-    if text.len() as u64 > LIMIT || key(&text) != hash {
-        return Ok(());
-    }
-    let mut candidate = Vec::new();
-    let mut confirmed = Vec::new();
-    (&mut temp).take(LIMIT + 1).read_to_end(&mut candidate)?;
-    open_payload(&published)?
-        .take(LIMIT + 1)
-        .read_to_end(&mut confirmed)?;
-    let current = fs::symlink_metadata(file)?;
-    if candidate.len() as u64 == meta.len()
-        && candidate == confirmed
-        && current.is_file()
-        && current.len() == meta.len()
-        && current.modified()? == meta.modified()?
-    {
-        fs::remove_file(file)?;
-    }
-    Ok(())
+    let result = (|| {
+        let published = file.with_file_name(format!("{hash}.txt"));
+        let stored = open_payload(&published)?;
+        if stored.get_ref().metadata()?.len() != meta.len() {
+            return Ok(());
+        }
+        let text = decode_bounded(stored, LIMIT + 1)?;
+        if text.len() as u64 > LIMIT || key(&text) != hash {
+            return Ok(());
+        }
+        let mut candidate = Vec::new();
+        let mut confirmed = Vec::new();
+        (&mut temp).take(LIMIT + 1).read_to_end(&mut candidate)?;
+        open_payload(&published)?
+            .take(LIMIT + 1)
+            .read_to_end(&mut confirmed)?;
+        let current = fs::symlink_metadata(file)?;
+        if candidate.len() as u64 == meta.len()
+            && candidate == confirmed
+            && current.is_file()
+            && current.len() == meta.len()
+            && current.modified()? == meta.modified()?
+        {
+            fs::remove_file(file)?;
+        }
+        Ok(())
+    })();
+    // Close alone can leave the lock held briefly by a process spawned concurrently.
+    result.and(temp.get_ref().unlock())
 }
 
 fn temporary_key(name: &str) -> Option<&str> {
@@ -443,6 +447,7 @@ mod tests {
         held.lock().unwrap();
         prune_duplicate(&temp, &hash, later).unwrap();
         assert!(temp.exists());
+        held.unlock().unwrap();
         drop(held);
         fs::remove_file(&published).unwrap();
         assert!(prune_duplicate(&temp, &hash, later).is_err());

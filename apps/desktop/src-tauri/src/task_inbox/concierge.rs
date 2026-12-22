@@ -1,8 +1,9 @@
 //! Lumo coordinates through the existing durable task and execution stores.
 mod followup;
-mod progress;
 mod organize;
+pub(crate) mod plugin_push;
 pub(super) mod policy;
+mod progress;
 mod project_work;
 pub(crate) mod runtime;
 mod sessions;
@@ -403,7 +404,8 @@ pub(crate) fn dispatch<'a>(
                     if !text.to_lowercase().contains(&query)||input["messageId"].as_str().is_some_and(|id|message["id"]!=id){continue;}
                     let from=input["textOffset"].as_u64().unwrap_or(0) as usize;
                     let total=text.chars().count();
-                    messages.push(json!({"id":message["id"],"role":message["role"],"text":text.chars().skip(from).take(4000).collect::<String>(),"truncated":total>from+4000,"totalChars":total,"nextTextOffset":if total>from+4000 {Some(from+4000)}else{None}}));
+                    let role = if message["pluginPush"].is_object() { json!("plugin") } else { message["role"].clone() };
+                    messages.push(json!({"id":message["id"],"role":role,"text":text.chars().skip(from).take(4000).collect::<String>(),"truncated":total>from+4000,"totalChars":total,"nextTextOffset":if total>from+4000 {Some(from+4000)}else{None}}));
                 }
                 let total=messages.len();
                 Ok(json!({"items":messages.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"total":total}))

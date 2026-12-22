@@ -32,8 +32,11 @@ import { ApprovalRemote } from "./ApprovalRemote";
 import { TaskQueue } from "./TaskQueue";
 import { TaskCenter } from "./TaskCenter";
 import { useLumo } from "./use-lumo";
-import { LumoPanel } from "./LumoPanel";
+import { LumoPanel, type LumoMessagePanel } from "./LumoPanel";
+import { LumoMessage } from "./LumoMessage";
 import { LumoAvatar } from "./LumoAvatar";
+import { mobileLumoConversation } from "./lumo-state";
+import { lumoWorkState, type LumoWork } from "@lumo/protocol/lumo";
 import { TeamTasks } from "./TeamTasks";
 import { colors, navigationColors as nav, warn } from "./mobile-theme";
 import { styles } from "./mobile-styles";
@@ -91,8 +94,8 @@ import { parsePairingLink } from "@lumo/protocol";
 import * as Linking from "expo-linking";
 import { connection, type MobileSession, type MobileAttachment } from "./connection";
 import { pickAttachments } from "./attachments";
-import { MessageContent } from "./MessageContent";
-import { MessageImage } from "./MessageImage";
+import { MessageContent, MessageAttachments } from "./MessageContent";
+import { markdownExcerpt } from "./MarkdownMessage";
 import { conversationCache, type ConversationPosition } from "./conversation-cache";
 import { messageImageCache } from "./message-image-cache";
 import { createConversationScroll } from "@lumo/ui/conversation-scroll";
@@ -105,6 +108,17 @@ const statusLabel = (s: string) =>
     cancelled: "已暂停",
     idle: "就绪",
   })[s] || s;
+
+type LumoMessageTool = {
+  kind: LumoMessagePanel;
+  deviceId?: string;
+  sessionId: string;
+  messageId: string;
+  discussionId?: string;
+};
+
+type LumoReply = { id: string; sessionId: string; messageId: string; text: string };
+
 function ConversationMessageRow({
   message,
   children,
@@ -241,6 +255,7 @@ function Mobile() {
   const { tab, setTab, sessionId, setSessionId, back, navigate } = useMobileNavigation();
   const lumo = useLumo(state);
   const [lumoPanel, setLumoPanel] = useState<"work" | "settings">();
+  const [lumoMessageTool, setLumoMessageTool] = useState<LumoMessageTool>();
   const [lumoOpening, setLumoOpening] = useState(false);
   const [lumoError, setLumoError] = useState("");
   const [lumoRetry, setLumoRetry] = useState(0);
@@ -319,6 +334,11 @@ function Mobile() {
   const [draft, setDraftText] = useState("");
   const [mentions, setMentions] = useState<DeviceMention[]>([]);
   const [references, setReferences] = useState<RemoteComposerItem[]>([]);
+  const [lumoReply, setLumoReply] = useState<{ deviceId?: string; reference: LumoReply }>();
+  const activeLumoReply =
+    lumoReply?.deviceId === state.activeDeviceId && lumoReply?.reference.sessionId === sessionId
+      ? lumoReply.reference
+      : undefined;
   const [dismissedSuggestion, setDismissedSuggestion] = useState("");
   const [background, setBackground] = useState(false);
   const [caret, setCaret] = useState(0);
@@ -327,6 +347,7 @@ function Mobile() {
     if (typeof text === "string") {
       setMentions([]);
       setReferences([]);
+      setLumoReply(undefined);
       setDismissedSuggestion("");
       setBackground(false);
       setCaret(text.length);
@@ -377,6 +398,7 @@ function Mobile() {
       setSearch("");
       setPicker(null);
       setLumoPanel(undefined);
+      setLumoMessageTool(undefined);
       setOpenTaskId("");
       setLumoError("");
     }
@@ -618,6 +640,36 @@ function Mobile() {
       ),
     [current?.messageView, current?.messages],
   );
+  const lumoConversation = useMemo(
+    () =>
+      current?.kind === "lumo"
+        ? mobileLumoConversation(current.id, currentMessages, lumo.work)
+        : undefined,
+    [current?.id, current?.kind, currentMessages, lumo.work],
+  );
+  const history = lumoConversation?.messages ?? currentMessages;
+  const messageTool =
+    !utilityPage &&
+    current?.kind === "lumo" &&
+    lumoMessageTool?.deviceId === deviceId &&
+    lumoMessageTool?.sessionId === current.id
+      ? lumoMessageTool
+      : undefined;
+  useEffect(() => {
+    if (
+      lumoMessageTool &&
+      (utilityPage ||
+        lumoMessageTool.sessionId !== sessionId ||
+        lumoMessageTool.deviceId !== deviceId)
+    )
+      setLumoMessageTool(undefined);
+  }, [deviceId, lumoMessageTool, sessionId, utilityPage]);
+  const toolMessageId =
+    messageTool && (lumoConversation?.earlier.get(messageTool.messageId) ?? messageTool.messageId);
+  const toolMessage = toolMessageId
+    ? history.find((message) => message.id === toolMessageId)
+    : undefined;
+  const relatedMessages = toolMessageId ? lumoConversation?.related.get(toolMessageId) : undefined;
   const savingStoppedRun =
     !!current?.messages.some(stoppedPendingRecord) &&
     !current.messages.some(
@@ -630,8 +682,8 @@ function Mobile() {
         return position < 0
           ? [...rows, turn]
           : [...rows.slice(0, position), turn, ...rows.slice(position)];
-      }, currentMessages)
-    : currentMessages;
+      }, history)
+    : history;
   const scrollReady = current?.messageView !== "preview" && messages.length > 0;
   const lumoUnavailable = lumoPage && (!lumo.supported || lumoOpening || lumoError);
   const hasEarlierMessages =
@@ -1038,6 +1090,7 @@ function Mobile() {
     !sourceMessageId &&
     !background &&
     !references.length &&
+    !activeLumoReply &&
     !files.length;
   const supportsComposer =
     !!state.snapshot.capabilities?.includes("composer_catalog") &&
@@ -1484,6 +1537,7 @@ function Mobile() {
           sourceMessageId,
           attachmentIds,
           references.map((item) => item.id),
+          activeLumoReply?.id,
         ]);
         if (pendingSend.current?.key !== key)
           pendingSend.current = { key, id: Crypto.randomUUID() };
@@ -1519,6 +1573,7 @@ function Mobile() {
             text: input,
             sourceMessageId: sourceMessageId || undefined,
             attachmentIds,
+            ...(activeLumoReply ? { textReferences: [activeLumoReply] } : {}),
             ...(references.length ? { mentionIds: references.map((item) => item.id) } : {}),
           });
         } catch (error) {
@@ -1617,6 +1672,101 @@ function Mobile() {
     } else {
       void original.then(({ text }) => Clipboard.setStringAsync(text)).catch(failed);
     }
+  };
+  const closeLumoPanels = () => {
+    setLumoPanel(undefined);
+    setLumoMessageTool(undefined);
+  };
+  const openLumoSession = (id: string) => {
+    closeLumoPanels();
+    clearFiles();
+    setDraft("");
+    navigate("new", id);
+  };
+  const openLumoTask = (id: string) => {
+    closeLumoPanels();
+    setOpenTaskId(id);
+    setTab("tasks");
+  };
+  const openLumoWork = (item: LumoWork) => {
+    const status = lumoWorkState(item);
+    if (!connected || status === "deleted") return;
+    if (
+      item.sessionId &&
+      (item.kind !== "task" ||
+        ["question", "permission", "approval", "thinking", "running", "accepted"].includes(status))
+    )
+      openLumoSession(item.sessionId);
+    else if (item.kind === "task") openLumoTask(item.taskId || item.id);
+    else if (item.taskId) openLumoTask(item.taskId);
+  };
+  const renderLumoMessage = (message: MobileSession["messages"][number], inPanel = false) => {
+    if (!current || !lumoConversation) return null;
+    const related = lumoConversation.related.get(message.id);
+    const open = (kind: LumoMessagePanel) => {
+      Keyboard.dismiss();
+      setLumoMessageTool({
+        kind,
+        deviceId,
+        sessionId: current.id,
+        messageId: message.id,
+        discussionId:
+          inPanel && messageTool?.kind === "discussion" ? messageTool.messageId : undefined,
+      });
+    };
+    const canReply =
+      showComposer &&
+      connected &&
+      !busy &&
+      !sending &&
+      !current.archivedAt &&
+      !background &&
+      !!state.snapshot.capabilities?.includes("text_references");
+    return (
+      <LumoMessage
+        key={message.id}
+        message={message}
+        sessionId={current.id}
+        segments={message.runId ? lumoConversation.runs.get(message.runId) : undefined}
+        relatedCount={related?.length}
+        work={lumo.work}
+        catalog={state.snapshot}
+        reducedMotion={reduceMotion}
+        onRelated={!inPanel && related ? () => open("discussion") : undefined}
+        onExecution={() => open("execution")}
+        onReply={
+          canReply
+            ? (text) => {
+                closeLumoPanels();
+                setMentions([]);
+                setLumoReply({
+                  deviceId,
+                  reference: {
+                    id: Crypto.randomUUID(),
+                    sessionId: current.id,
+                    messageId: message.id,
+                    text: text.slice(0, 4000),
+                  },
+                });
+                requestAnimationFrame(() => composerInput.current?.focus());
+              }
+            : undefined
+        }
+        onCopy={(text) => {
+          if (
+            text === undefined &&
+            connected &&
+            desktopSession?.messages.some((item) => item.id === message.id)
+          )
+            copyMessage(current.id, message.id, false);
+          else
+            void Clipboard.setStringAsync(text ?? message.text).catch((error: Error) =>
+              warn(error.message),
+            );
+        }}
+        onOpenWork={connected ? openLumoWork : undefined}
+      />
+    );
   };
   const messageAction = (message: MobileSession["messages"][number], retry: boolean) =>
     void run(async () => {
@@ -1847,12 +1997,17 @@ function Mobile() {
                   onPress={() => setLumoPanel("work")}
                   style={styles.lumoWorkEntry}
                 >
-                  <LumoAvatar
-                    state={connected ? lumo.motion : "paused"}
-                    reducedMotion={reduceMotion}
-                    size={32}
-                    testID="mobile-lumo-work-avatar"
-                  />
+                  {history.length ? (
+                    <LumoAvatar
+                      appearance={lumo.appearance}
+                      state={connected ? lumo.motion : "paused"}
+                      reducedMotion={reduceMotion}
+                      size={30}
+                      testID="mobile-lumo-work-avatar"
+                    />
+                  ) : (
+                    <Ionicons name="list-outline" size={20} color={nav.accent} />
+                  )}
                   <Text style={styles.lumoToolbarText}>已安排 {lumo.work.length} 项工作</Text>
                   {!!lumo.activity && (
                     <Text style={styles.lumoToolbarMeta}>{lumo.activity.label}</Text>
@@ -1919,6 +2074,7 @@ function Mobile() {
                 style={{ flex: 1 }}
                 contentContainerStyle={[
                   styles.messages,
+                  lumoConversation && styles.lumoMessages,
                   composerOverlap > 0 && { paddingBottom: composerOverlap + 18 },
                   !messages.length &&
                     !currentOldRun &&
@@ -2088,70 +2244,45 @@ function Mobile() {
                     {messages.map((m) => (
                       <React.Fragment key={`${state.activeDeviceId}:${current.id}:${m.id}`}>
                         <ConversationMessageRow message={m}>
-                          <View
-                            style={
-                              m.role === "user" &&
-                              (m.text.trim() ||
-                                m.blocks?.some((b) => b.type !== "text" || b.text.trim()))
-                                ? styles.userMessage
-                                : undefined
-                            }
-                          >
-                            {m.role !== "user" && (
-                              <View style={styles.messageBy}>
-                                <View style={styles.messageAvatar}>
-                                  <Ionicons
-                                    name={
-                                      current.mode === "team"
-                                        ? "person-outline"
-                                        : "sparkles-outline"
-                                    }
-                                    size={16}
-                                    color={colors.accent}
-                                  />
-                                </View>
-                                <Text numberOfLines={1} style={styles.messageName}>
-                                  {m.name || "Agent"}
-                                </Text>
-                              </View>
-                            )}
-                            <MessageContent
-                              message={m}
-                              sessionId={current.id}
-                              fallback={statusLabel(m.status || current.status)}
-                            />
-                            {!!m.attachments?.length && (
-                              <View style={{ gap: 6, marginTop: 8 }}>
-                                {m.attachments.map((file) =>
-                                  file.mime.startsWith("image/") ? (
-                                    <MessageImage
-                                      key={file.id}
-                                      sessionId={current.id}
-                                      messageId={m.id}
-                                      reference={file.id}
-                                      attachment
-                                      name={file.name}
+                          {lumoConversation && (m.role === "assistant" || m.role === "user") ? (
+                            renderLumoMessage(m)
+                          ) : (
+                            <View
+                              style={
+                                m.role === "user" &&
+                                (m.text.trim() ||
+                                  m.blocks?.some((b) => b.type !== "text" || b.text.trim()))
+                                  ? styles.userMessage
+                                  : undefined
+                              }
+                            >
+                              {m.role !== "user" && (
+                                <View style={styles.messageBy}>
+                                  <View style={styles.messageAvatar}>
+                                    <Ionicons
+                                      name={
+                                        current.mode === "team"
+                                          ? "person-outline"
+                                          : "sparkles-outline"
+                                      }
+                                      size={16}
+                                      color={colors.accent}
                                     />
-                                  ) : (
-                                    <View key={file.id} style={styles.attachmentChip}>
-                                      <Ionicons
-                                        name="document-outline"
-                                        size={16}
-                                        color={colors.accent}
-                                      />
-                                      <Text
-                                        numberOfLines={2}
-                                        style={[styles.smallMuted, { flexShrink: 1 }]}
-                                      >
-                                        {file.name} · {Math.ceil(file.size / 1024)} KB
-                                      </Text>
-                                    </View>
-                                  ),
-                                )}
-                              </View>
-                            )}
-                          </View>
-                          {m.role === "user" && (
+                                  </View>
+                                  <Text numberOfLines={1} style={styles.messageName}>
+                                    {m.name || "Agent"}
+                                  </Text>
+                                </View>
+                              )}
+                              <MessageContent
+                                message={m}
+                                sessionId={current.id}
+                                fallback={statusLabel(m.status || current.status)}
+                              />
+                              <MessageAttachments message={m} sessionId={current.id} />
+                            </View>
+                          )}
+                          {m.role === "user" && (!lumoConversation || m.failed) && (
                             <View
                               style={{
                                 flexDirection: "row",
@@ -2161,25 +2292,28 @@ function Mobile() {
                                 marginTop: 8,
                               }}
                             >
-                              <Text style={styles.smallMuted}>
-                                {new Date(m.time).toLocaleTimeString([], {
-                                  hour: "2-digit",
-                                  minute: "2-digit",
-                                  hour12: false,
-                                })}
-                              </Text>
-                              {desktopSession?.messages.some((message) => message.id === m.id) && (
-                                <Pressable
-                                  accessibilityRole="button"
-                                  accessibilityLabel="复制消息"
-                                  hitSlop={8}
-                                  onPress={() =>
-                                    copyMessage(current.id, m.id, m.role === "assistant")
-                                  }
-                                >
-                                  <Ionicons name="copy-outline" size={15} color={colors.muted} />
-                                </Pressable>
+                              {!lumoConversation && (
+                                <Text style={styles.smallMuted}>
+                                  {new Date(m.time).toLocaleTimeString([], {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                    hour12: false,
+                                  })}
+                                </Text>
                               )}
+                              {!lumoConversation &&
+                                desktopSession?.messages.some((message) => message.id === m.id) && (
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel="复制消息"
+                                    hitSlop={8}
+                                    onPress={() =>
+                                      copyMessage(current.id, m.id, m.role === "assistant")
+                                    }
+                                  >
+                                    <Ionicons name="copy-outline" size={15} color={colors.muted} />
+                                  </Pressable>
+                                )}
                               {m.failed && (
                                 <>
                                   <Pressable
@@ -2239,30 +2373,37 @@ function Mobile() {
                   !currentOldRun &&
                   !visibleOutgoing.length ? (
                   <View style={styles.emptyChat}>
-                    <View
-                      style={[
-                        styles.emptyChatIcon,
-                        lumoPage && { width: 72, height: 72, backgroundColor: "transparent" },
-                      ]}
-                    >
-                      {lumoPage ? (
-                        <LumoAvatar state={lumo.motion} reducedMotion={reduceMotion} size={56} />
-                      ) : (
+                    {lumoPage ? (
+                      <View style={styles.lumoEmptyArtwork}>
+                        <LumoAvatar
+                          appearance={lumo.appearance}
+                          state="idle"
+                          size={72}
+                          testID="mobile-lumo-empty-avatar"
+                        />
+                      </View>
+                    ) : (
+                      <View style={styles.emptyChatIcon}>
                         <Ionicons name="sparkles-outline" size={22} color={colors.accent} />
-                      )}
-                    </View>
-                    <Text style={styles.emptyChatTitle}>
+                      </View>
+                    )}
+                    <Text
+                      accessibilityRole={lumoPage ? "header" : undefined}
+                      style={styles.emptyChatTitle}
+                    >
                       {current?.archivedAt
                         ? "会话已归档"
                         : lumoPage
                           ? "交给 Lumo 管家"
                           : "想一起完成什么？"}
                     </Text>
-                    <Text style={styles.emptyChatBody}>
+                    <Text
+                      style={[styles.emptyChatBody, lumoPage && connected && styles.lumoEmptyBody]}
+                    >
                       {current?.archivedAt
                         ? "恢复会话后可继续工作。"
                         : lumoPage && connected
-                          ? "告诉我目标和项目，我会安排执行，并持续跟进结果。"
+                          ? "说说你想完成什么。"
                           : connected
                             ? selectedMode === "team"
                               ? "描述任务，电脑上的角色会自动分工。"
@@ -2414,7 +2555,9 @@ function Mobile() {
                             : "连接未同步 · 上次显示执行中"
                           : current.status === "approval"
                             ? "等待你的确认"
-                            : "Agent 正在执行"}
+                            : lumoPage
+                              ? "管家正在执行"
+                              : "Agent 正在执行"}
                       </Text>
                       <Pressable
                         accessibilityRole="button"
@@ -2656,6 +2799,20 @@ function Mobile() {
                       ))}
                     </ScrollView>
                   )}
+                  {activeLumoReply && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="移除管家回复引用"
+                      onPress={() => setLumoReply(undefined)}
+                      style={styles.lumoReplyReference}
+                    >
+                      <Ionicons name="arrow-undo-outline" size={15} color={colors.secondary} />
+                      <Text numberOfLines={1} style={[styles.smallMuted, { flex: 1 }]}>
+                        {markdownExcerpt(activeLumoReply.text)}
+                      </Text>
+                      <Ionicons name="close" size={15} color={colors.muted} />
+                    </Pressable>
+                  )}
                   {!!(
                     sendError ||
                     (background && backgroundCatalogError) ||
@@ -2856,6 +3013,7 @@ function Mobile() {
             >
               {entry.page === "lumo" ? (
                 <LumoAvatar
+                  appearance={lumo.appearance}
                   state={connected ? lumo.motion : "paused"}
                   reducedMotion={reduceMotion}
                   size={28}
@@ -2866,6 +3024,23 @@ function Mobile() {
                   name={entry.icon as never}
                   size={18}
                   color={contentTab === entry.page ? nav.accent : colors.muted}
+                />
+              )}
+              {entry.page === "lumo" && lumo.activity && (
+                <View
+                  testID="lumo-activity-badge"
+                  aria-hidden
+                  style={[
+                    styles.lumoTabBadge,
+                    {
+                      backgroundColor:
+                        lumo.activity.state === "approval"
+                          ? colors.warning
+                          : lumo.activity.state === "running"
+                            ? nav.accent
+                            : colors.muted,
+                    },
+                  ]}
                 />
               )}
               {entry.page === "tasks" && !!state.snapshot.taskInboxCounts?.pending && (
@@ -2909,32 +3084,89 @@ function Mobile() {
                 color: contentTab === entry.page ? nav.accent : colors.muted,
               }}
             >
-              {entry.page === "lumo" && lumo.activity
-                ? `管家 · ${lumo.activity.label}`
-                : entry.title}
+              {entry.title}
             </Text>
           </Pressable>
         ))}
       </View>
       <LumoPanel
         key={deviceId}
-        panel={lumoPanel}
-        onPanel={setLumoPanel}
+        panel={messageTool?.kind ?? lumoPanel}
+        onPanel={(panel) => {
+          setLumoMessageTool(undefined);
+          setLumoPanel(panel);
+        }}
         state={state}
         work={lumo.work}
         error={lumo.error}
         onRefresh={lumo.refresh}
-        onOpenSession={(id) => {
-          setLumoPanel(undefined);
-          clearFiles();
-          setDraft("");
-          navigate("new", id);
-        }}
-        onOpenTask={(id) => {
-          setLumoPanel(undefined);
-          setOpenTaskId(id);
-          setTab("tasks");
-        }}
+        onOpenSession={openLumoSession}
+        onOpenTask={openLumoTask}
+        messageKey={messageTool && `${messageTool.kind}:${messageTool.messageId}`}
+        onBackToDiscussion={
+          messageTool?.discussionId
+            ? () =>
+                setLumoMessageTool({
+                  ...messageTool,
+                  kind: "discussion",
+                  messageId: messageTool.discussionId!,
+                  discussionId: undefined,
+                })
+            : undefined
+        }
+        messageContent={
+          messageTool &&
+          current && (
+            <>
+              {hasEarlierMessages && connected && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="加载更早的消息"
+                  disabled={historyBusy}
+                  onPress={() => loadHistory("manual")}
+                  style={styles.lumoEarlierMessages}
+                >
+                  <Text style={styles.smallMuted}>
+                    {historyBusy ? "正在加载历史消息…" : "加载更早的消息"}
+                  </Text>
+                </Pressable>
+              )}
+              {!!historyLoadError && (
+                <Text role="alert" style={styles.smallMuted}>
+                  {historyLoadError}
+                </Text>
+              )}
+              {messageTool.kind === "discussion"
+                ? (relatedMessages || []).map((message) => renderLumoMessage(message, true))
+                : toolMessage &&
+                  (toolMessage.runId
+                    ? (lumoConversation?.runs.get(toolMessage.runId) ?? [toolMessage])
+                    : [toolMessage]
+                  ).map((message) => (
+                    <View key={message.id}>
+                      <MessageContent
+                        message={message}
+                        sessionId={current.id}
+                        fallback={statusLabel(message.status || current.status)}
+                      />
+                      {message.approval && !stoppedPendingRecord(message) && (
+                        <ApprovalRemote
+                          sessionId={current.id}
+                          messageId={message.id}
+                          approval={message.approval}
+                          connected={connected}
+                        />
+                      )}
+                    </View>
+                  ))}
+              {(!toolMessage || (messageTool.kind === "discussion" && !relatedMessages)) && (
+                <Text style={styles.smallMuted}>
+                  {messageTool.kind === "discussion" ? "这组相关对话暂不可用" : "这条消息暂不可用"}
+                </Text>
+              )}
+            </>
+          )
+        }
       />
       {(picker !== null || scanning || searchPresented) && (
         <Modal
@@ -3045,7 +3277,7 @@ function Mobile() {
                       onPress={enterLumo}
                       style={styles.lumoToolbar}
                     >
-                      <Ionicons name="sparkles-outline" size={18} color={nav.accent} />
+                      <LumoAvatar appearance={lumo.appearance} state="idle" size={26} />
                       <Text style={styles.lumoToolbarText}>Lumo 管家</Text>
                       <Text style={styles.lumoToolbarMeta}>{lumo.activity?.label || ""}</Text>
                     </Pressable>

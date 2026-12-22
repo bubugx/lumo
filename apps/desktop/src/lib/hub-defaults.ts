@@ -147,6 +147,7 @@ export const initial: Snapshot = {
   activeSession: "",
   defaultPermissionMode: "auto",
   lumoSettings: {},
+  lumoAppearance: "jellyfish",
   petEnabled: false,
   activityFloatEnabled: true,
   usageRecords: {},

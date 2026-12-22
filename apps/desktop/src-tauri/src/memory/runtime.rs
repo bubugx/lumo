@@ -12,39 +12,23 @@ pub fn prepare_with_host(
     request: &mut RunRequest,
     mut snapshot: Value,
 ) -> Result<(), String> {
-    if let Some(reference) = &request.logical_turn {
+    if request.logical_turn.is_some() {
         let db = host.connection()?;
-        let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='host_queue')",[],|r|r.get(0)).map_err(err)?;
-        if exists {
-            let raw: Option<String> = db
-                .query_row(
-                    "SELECT message FROM host_queue WHERE message_id=?1 AND session_id=?2",
-                    params![reference.user_message_id, request.session_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(err)?;
-            if let Some(raw) = raw {
-                let message: Value = serde_json::from_str(&raw).map_err(err)?;
-                let semantic = crate::checkpoints::turns::semantic(&message)?;
-                if crate::host_store::fingerprint(&semantic) != reference.user_digest {
-                    return Err("当前队列消息与记忆来源摘要不一致".into());
-                }
-                if !snapshot["sessions"].is_array() {
-                    snapshot["sessions"] = json!([]);
-                }
-                if let Some(sessions) = snapshot["sessions"].as_array_mut() {
-                    if let Some(session) = sessions
-                        .iter_mut()
-                        .find(|session| session["id"] == request.session_id)
-                    {
-                        if let Some(messages) = session["messages"].as_array_mut() {
-                            messages.retain(|m| m["id"] != reference.user_message_id);
-                            messages.push(message);
-                        }
-                    } else {
-                        sessions.push(json!({"id":request.session_id,"messages":[message]}));
+        if let Some(message) = crate::host_queue::logical_user(&db, request)? {
+            if !snapshot["sessions"].is_array() {
+                snapshot["sessions"] = json!([]);
+            }
+            if let Some(sessions) = snapshot["sessions"].as_array_mut() {
+                if let Some(session) = sessions
+                    .iter_mut()
+                    .find(|session| session["id"] == request.session_id)
+                {
+                    if let Some(messages) = session["messages"].as_array_mut() {
+                        messages.retain(|m| m["id"] != message["id"]);
+                        messages.push(message);
                     }
+                } else {
+                    sessions.push(json!({"id":request.session_id,"messages":[message]}));
                 }
             }
         }
@@ -69,7 +53,7 @@ pub fn prepare(root: &Path, request: &mut RunRequest, snapshot: &Value) -> Resul
                 ms.iter().rev().find(|m| m["role"] == "user")
             }
         })
-        .filter(|message| message["lumoGoalId"].is_null());
+        .filter(|message| message["lumoGoalId"].is_null() && message["pluginPush"].is_null());
     let text = source.unwrap_or(&Value::Null)["blocks"]
         .as_array()
         .into_iter()

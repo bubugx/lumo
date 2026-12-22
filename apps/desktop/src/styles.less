@@ -331,7 +331,8 @@ kbd {
   justify-content: flex-start;
   gap: 6px;
 }
-.sidebar-actions > button > :is(svg, .lumo-entry-icon) {
+.sidebar-actions > button > svg,
+.sidebar-actions > .lumo-entry .lumo-entry-icon {
   flex: none;
   width: 20px;
   height: 20px;
@@ -1734,6 +1735,20 @@ kbd {
 .markdown p {
   margin: 0 0 12px;
 }
+.message .markdown a[href] {
+  color: var(--message-link);
+  text-decoration: underline;
+  text-decoration-thickness: 0.08em;
+  text-underline-offset: 0.16em;
+}
+.message .markdown a[href]:is(:hover, :focus-visible) {
+  color: var(--message-link-hover);
+}
+.message .markdown a[href]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
 .markdown img {
   max-inline-size: 100%;
   block-size: auto;
@@ -1840,15 +1855,29 @@ kbd {
 .markdown ol {
   padding-left: 22px;
 }
-.message.user .markdown {
+.message.user .message-main > .markdown,
+.lumo-reply-bubble {
+  padding: 11px 16px;
+}
+.message.user .message-main > .markdown {
   background: var(--hover);
   display: inline-block;
   max-inline-size: 100%;
-  padding: 10px 16px;
-  border-radius: 2px 13px 13px 13px;
+  border-radius: 16px 16px 4px;
+  text-align: left;
 }
-.message.user .markdown p:last-child {
-  margin: 0;
+:is(.message.user .message-main, .lumo-reply-bubble) > .markdown {
+  > :first-child,
+  :is(blockquote, li:first-child) > :first-child {
+    margin-block-start: 0;
+  }
+
+  // The empty streaming fallback follows the last rendered Markdown block.
+  > :last-child,
+  > :has(+ .markdown-pending:empty),
+  :is(blockquote, li) > :last-child {
+    margin-block-end: 0;
+  }
 }
 .tool-event {
   border: 1px solid var(--border);
@@ -3242,12 +3271,6 @@ html.is-dragging-float iframe {
 }
 .message.user .message-avatar {
   display: none;
-}
-.message.user .markdown {
-  border-radius: 16px 16px 4px;
-  padding: 11px 16px;
-  text-align: left;
-  background: var(--hover);
 }
 .message.user .message-attachments {
   justify-content: flex-end;

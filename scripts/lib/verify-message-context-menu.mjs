@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 
+function contrast(first, second) {
+  const luminance = (color) =>
+    color
+      .match(/\d+/g)
+      .slice(0, 3)
+      .map((value) => Number(value) / 255)
+      .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))
+      .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+  const [dark, light] = [luminance(first), luminance(second)].sort((a, b) => a - b);
+  return (light + 0.05) / (dark + 0.05);
+}
+
 export async function verifyMessageContextMenu(page, output) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.evaluate(() => {
@@ -48,6 +60,30 @@ export async function verifyMessageContextMenu(page, output) {
   const file = page.getByRole("link", { name: "项目文档" });
   const reply = page.locator("#message-menu-reply");
   const excerpt = reply.getByText("可以选中这段文字并添加到聊天。");
+  const selectionText = "可以选中这段文字并添加到聊天。";
+  const highlight = () =>
+    page.evaluate(() =>
+      [...(CSS.highlights?.get("lumo-message-selection") ?? [])]
+        .map((range) => range.toString())
+        .join(""),
+    );
+  const verifyColors = async () => {
+    const colors = await excerpt.evaluate((element) => {
+      const selection = getComputedStyle(element, "::selection");
+      const surface = getComputedStyle(document.documentElement).backgroundColor;
+      return { selection: selection.backgroundColor, text: selection.color, surface };
+    });
+    assert(contrast(colors.text, colors.selection) >= 4.5);
+    assert(contrast(colors.selection, colors.surface) >= 1.5);
+    for (const link of [web, file]) {
+      const { color, textDecorationLine } = await link.evaluate((element) => {
+        const styles = getComputedStyle(element);
+        return { color: styles.color, textDecorationLine: styles.textDecorationLine };
+      });
+      assert(contrast(color, colors.surface) >= 4.5);
+      assert(textDecorationLine.includes("underline"));
+    }
+  };
   const selectExcerpt = () =>
     excerpt.evaluate((element) => {
       document.activeElement?.blur();
@@ -57,7 +93,7 @@ export async function verifyMessageContextMenu(page, output) {
       selection.removeAllRanges();
       selection.addRange(range);
       const rect = range.getClientRects()[0];
-      return { x: rect.left + 8, y: rect.top + rect.height / 2 };
+      return { x: rect.right - 8, y: rect.top + rect.height / 2 };
     });
   const openSelection = async () => {
     await excerpt.scrollIntoViewIfNeeded();
@@ -78,11 +114,15 @@ export async function verifyMessageContextMenu(page, output) {
   };
   const expectCopied = (text) =>
     page.waitForFunction((expected) => window.__menuClipboard === expected, text);
+  await verifyColors();
   await openSelection();
   assert.equal(await menu.getByRole("menuitem").count(), 3);
+  await page.evaluate(() => getSelection().removeAllRanges());
+  assert.equal(await highlight(), selectionText);
   await page.screenshot({ path: join(output, "message-menu-text-light.png") });
   await item("复制所选文字").click();
-  await expectCopied("可以选中这段文字并添加到聊天。");
+  await expectCopied(selectionText);
+  assert.equal(await highlight(), "");
   await openSelection();
   await item("添加到对话").click();
   await page
@@ -128,6 +168,13 @@ export async function verifyMessageContextMenu(page, output) {
     window.__qa.hub.getState().update({ tool: null });
     window.__qa.theme.getState().set({ mode: "dark" });
   });
+  await verifyColors();
+  await openSelection();
+  await page.evaluate(() => getSelection().removeAllRanges());
+  assert.equal(await highlight(), selectionText);
+  await page.screenshot({ path: join(output, "message-menu-text-dark.png") });
+  await close();
+  assert.equal(await highlight(), "");
   await file.click({ button: "right" });
   await item("在文件查看器中预览").waitFor();
   const dark = await menu.evaluate((element) => getComputedStyle(element).backgroundColor);

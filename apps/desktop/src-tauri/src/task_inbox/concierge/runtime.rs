@@ -5,6 +5,7 @@ use crate::types::{RunRequest, SingleTurnPreparation};
 pub(crate) fn schema(db: &rusqlite::Connection) -> Result<(), String> {
     super::sessions::schema(db)?;
     super::followup::schema(db)?;
+    super::plugin_push::schema(db)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS lumo_goals(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,document TEXT NOT NULL,created_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS lumo_goal_session ON lumo_goals(session_id,created_at);
       CREATE TABLE IF NOT EXISTS lumo_runs(run_id TEXT PRIMARY KEY,goal_id TEXT NOT NULL,task_id TEXT,tokens INTEGER NOT NULL DEFAULT 0,cost REAL NOT NULL DEFAULT 0,cost_known INTEGER NOT NULL DEFAULT 0,tool_calls INTEGER NOT NULL DEFAULT 0);
@@ -175,12 +176,18 @@ pub(crate) fn prepare(
         .into_iter()
         .flatten()
         .find(|s| s["id"] == request.session_id);
-    let user = session.and_then(|session| match &request.logical_turn {
+    let saved_user = session.and_then(|session| match &request.logical_turn {
         Some(turn) => session["messages"].as_array()?.iter().find(|message| {
             message["id"] == turn.user_message_id && message["role"] == "user"
         }),
         None => latest_user(session),
     });
+    let queued = if saved_user.is_none() && session.is_some_and(is_lumo_turn) {
+        crate::host_queue::logical_user(&db, request)?
+    } else {
+        None
+    };
+    let user = saved_user.or(queued.as_ref());
     let mut goal = goal_for_run(&db, &request.run_id)?;
     // A new user-initiated task turn can reuse its execution session after the
     // dispatch goal closes. Only still-active goals own further child turns.
@@ -215,7 +222,12 @@ pub(crate) fn prepare(
                     host_store::fingerprint(&json!(["run", request.session_id, request.run_id]))
                 );
                 let created = host_store::now();
-                let objective = visible(user);
+                let text = visible(user);
+                let objective = if user["pluginPush"]["mode"] == "wake" {
+                    format!("外部插件事件：{text}")
+                } else {
+                    text
+                };
                 let value = json!({"id":id,"sessionId":request.session_id,"rootMessageId":user["id"],"cwd":request.cwd,"objective":excerpt(&objective,12000),"sourceMessageIds":[user["id"]],"summary":{"constraints":[],"decisions":[],"pending":[excerpt(&objective,1000)],"nextActions":[]},"recent":[],"continuations":0,"createdAt":created});
                 tx.execute(
                     "INSERT INTO lumo_goals VALUES(?1,?2,'active',1,?3,?4)",
@@ -246,7 +258,7 @@ pub(crate) fn prepare(
             if let Some(user) = user {
                 if !journal.iter().any(|m| m["id"] == user["id"]) && user["lumoGoalId"].is_null() {
                     journal.push(
-                        json!({"id":user["id"],"role":"user","text":excerpt(&visible(user),1500)}),
+                        json!({"id":user["id"],"role":if user["pluginPush"].is_object() {"plugin"} else {"user"},"text":excerpt(&visible(user),1500)}),
                     );
                 }
             }

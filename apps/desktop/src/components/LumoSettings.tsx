@@ -1,8 +1,16 @@
-import { useId, useState, type ReactNode } from "react";
-import { Button, Checkbox, Textarea } from "@lumo/ui";
-import { Info } from "lucide-react";
+import { useId, useRef, useState, type ReactNode } from "react";
+import { Button, Checkbox, MessageFeedback, Textarea } from "@lumo/ui";
+import { Check, Info, Upload } from "lucide-react";
 import { useHub } from "../lib/store";
 import { lumoSelection, normalizeLumoSettings, type LumoSettings } from "../lib/lumo-settings";
+import {
+  isCustomLumoAppearance,
+  lumoAppearances,
+  normalizeLumoAppearance,
+} from "../lib/lumo-appearance";
+import { errorText } from "../lib/bridge";
+import { avatarFromFile } from "./Avatar";
+import { LumoAppearanceImage } from "./LumoAppearanceImage";
 import { ModelPicker } from "./ModelPicker";
 import { ProviderInstancePicker } from "./ProviderAccounts";
 import { Select, SelectField } from "./Select";
@@ -27,6 +35,32 @@ export function LumoSettingsPanel() {
   const hub = useHub();
   const formId = useId();
   const [form, setForm] = useState<LumoSettings>(() => normalizeLumoSettings(hub.lumoSettings));
+  const [appearance, setAppearance] = useState(() => normalizeLumoAppearance(hub.lumoAppearance));
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const appearanceChanged = appearance !== normalizeLumoAppearance(hub.lumoAppearance);
+  const customAppearance = isCustomLumoAppearance(appearance);
+  const customAppearanceHeading = `${formId}-custom-appearance`;
+  const chooseAppearance = (value: string) => {
+    setAppearance(value);
+    setUploadError("");
+  };
+  const upload = async (file: File) => {
+    setUploading(true);
+    setUploadError("");
+    try {
+      const image = await avatarFromFile(file);
+      if (!isCustomLumoAppearance(image)) throw Error("图片无法用作管家形象");
+      setAppearance(image);
+    } catch (error) {
+      setUploadError(
+        error instanceof DOMException ? "无法读取图片，请选择有效的图片文件" : errorText(error),
+      );
+    } finally {
+      setUploading(false);
+    }
+  };
   const patch = (next: Partial<LumoSettings>) => {
     setForm((v) => ({ ...v, ...next }));
   };
@@ -38,6 +72,12 @@ export function LumoSettingsPanel() {
   const agent = installedAgents.find((a) => a.id === requestedAgentId);
   const selected = agent?.id || "";
   const roles = hub.roles.filter((r) => !r.archivedAt);
+  const pushPlugins = hub.plugins.filter(
+    (plugin) => plugin.enabled && plugin.manifest.permissions.includes("concierge.push"),
+  );
+  const wakeChanged = !!form.allowPluginWake !== !!hub.lumoSettings?.allowPluginWake;
+  const canSave =
+    !uploading && (!!agent || appearanceChanged || (wakeChanged && !form.allowPluginWake));
   return (
     <section className="lumo-settings-panel">
       <div className="settings-heading">
@@ -48,27 +88,128 @@ export function LumoSettingsPanel() {
           </SettingsHelp>
         </div>
         <div className="heading-actions lumo-settings-save">
-          <Button className="primary" type="submit" form={formId} disabled={!agent}>
+          <Button className="primary" type="submit" form={formId} disabled={!canSave}>
             保存管家设置
           </Button>
         </div>
       </div>
       <form
         id={formId}
-        onSubmit={(event) => {
+        onSubmit={async (event) => {
           event.preventDefault();
-          if (!agent) return;
+          if (!canSave) return;
+          const saved = normalizeLumoSettings(hub.lumoSettings);
+          if (!agent && wakeChanged && !form.allowPluginWake) {
+            const settings = { ...saved, allowPluginWake: false };
+            hub.update({ lumoAppearance: appearance, lumoSettings: settings });
+            setForm(settings);
+            try {
+              await hub.save();
+              hub.notify("已关闭插件唤醒");
+            } catch (error) {
+              hub.notify(errorText(error));
+            }
+            return;
+          }
+          if (
+            !agent ||
+            (appearanceChanged &&
+              JSON.stringify(normalizeLumoSettings(form)) === JSON.stringify(saved))
+          ) {
+            hub.update({ lumoAppearance: appearance });
+            try {
+              await hub.save();
+              hub.notify("已保存管家形象");
+            } catch (error) {
+              hub.notify(errorText(error));
+            }
+            return;
+          }
+          const next = { ...form, agentId: selected };
+          const settings = normalizeLumoSettings(next);
+          const selection = lumoSelection(next);
+          const changed =
+            JSON.stringify(lumoSelection(settings)) !== JSON.stringify(lumoSelection(saved));
           hub.update({
-            lumoSettings: normalizeLumoSettings({ ...form, agentId: selected }),
-            sessions: hub.sessions.map((s) =>
-              s.kind === "lumo"
-                ? { ...s, ...lumoSelection({ ...form, agentId: selected }), nativeIds: {} }
-                : s,
-            ),
+            lumoAppearance: appearance,
+            lumoSettings: settings,
+            ...(changed && {
+              sessions: hub.sessions.map((s) =>
+                s.kind === "lumo" ? { ...s, ...selection, nativeIds: {} } : s,
+              ),
+            }),
           });
-          useHub.getState().notify("已保存，下次执行生效");
+          setForm(settings);
+          try {
+            await hub.save();
+            hub.notify("已保存，下次执行生效");
+          } catch (error) {
+            hub.notify(errorText(error));
+          }
         }}
       >
+        <fieldset className="lumo-appearance" disabled={uploading}>
+          <legend>管家形象</legend>
+          <div className="lumo-appearance-options">
+            {lumoAppearances.map(({ id, label }) => (
+              <Button
+                key={id}
+                type="button"
+                className="lumo-appearance-option"
+                aria-pressed={appearance === id}
+                onClick={() => chooseAppearance(id)}
+              >
+                <LumoAppearanceImage appearance={id} />
+                <span>{label}</span>
+                {appearance === id && <Check size={13} aria-hidden="true" />}
+              </Button>
+            ))}
+          </div>
+          <section className="lumo-appearance-upload" aria-labelledby={customAppearanceHeading}>
+            <h3 id={customAppearanceHeading}>自定义形象</h3>
+            <div className="lumo-appearance-upload-row">
+              {customAppearance && (
+                <img
+                  className="lumo-appearance-custom-preview"
+                  src={appearance}
+                  alt="自定义形象预览"
+                />
+              )}
+              <div className="lumo-appearance-upload-details">
+                <div className="lumo-appearance-upload-actions">
+                  <Button
+                    type="button"
+                    className="secondary"
+                    loading={uploading}
+                    onClick={() => fileInput.current?.click()}
+                  >
+                    <Upload size={14} aria-hidden="true" />
+                    {customAppearance ? "更换图片" : "上传图片"}
+                  </Button>
+                  {customAppearance && (
+                    <span className="form-hint" role="status">
+                      {appearanceChanged ? "保存后生效" : "当前使用"}
+                    </span>
+                  )}
+                </div>
+                <span className="form-hint">PNG、JPEG、WebP 或 GIF，最大 5 MB</span>
+              </div>
+            </div>
+          </section>
+          <input
+            ref={fileInput}
+            hidden
+            type="file"
+            aria-label="上传管家形象"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              if (file) void upload(file);
+            }}
+          />
+          {uploadError && <MessageFeedback>{uploadError}</MessageFeedback>}
+        </fieldset>
         <label>
           管家使用的 Agent
           <Select
@@ -104,7 +245,7 @@ export function LumoSettingsPanel() {
           执行权限
           <SelectField
             aria-label="管家执行权限"
-            value={form.permissionMode || "auto"}
+            value={form.permissionMode || hub.defaultPermissionMode || "auto"}
             onChange={(event) =>
               patch({ permissionMode: event.target.value as LumoSettings["permissionMode"] })
             }
@@ -125,6 +266,27 @@ export function LumoSettingsPanel() {
           <SettingsHelp label="派发确认说明">
             开启后，创建并启动任务或独立执行会话前会请你确认。执行权限为「逐次询问」时，派发和继续工作也会按权限弹出审批。
           </SettingsHelp>
+        </div>
+        <div className="lumo-settings-group">
+          <div className="lumo-settings-label">
+            <label className="lumo-checkbox-row">
+              <Checkbox
+                checked={!!form.allowPluginWake}
+                disabled={!agent && !form.allowPluginWake}
+                onChange={(event) => patch({ allowPluginWake: event.target.checked })}
+              />
+              允许插件唤醒 Lumo 管家自动处理事件
+            </label>
+            <SettingsHelp label="插件唤醒说明">
+              已授权插件可以推送静默卡片。开启后允许插件唤醒管家；关闭后，尚未开始的插件唤醒会从队列移除。
+            </SettingsHelp>
+          </div>
+          {pushPlugins.length > 0 && (
+            <p className="lumo-settings-hint">
+              已授权插件：
+              {pushPlugins.map((plugin) => plugin.manifest.name || plugin.id).join("、")}
+            </p>
+          )}
         </div>
         <label>
           管家的工作偏好

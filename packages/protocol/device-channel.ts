@@ -75,6 +75,7 @@ const replayableReads = new Set([
   "workspace_search",
   "browse_projects",
   "session_environment",
+  "lumo_appearance_get",
   "message_receipt",
   "execution_state",
   "device_task_state",

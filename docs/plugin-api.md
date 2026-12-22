@@ -15,6 +15,7 @@
 | 读取项目文件 | `workspace.read` | 读取当前关联项目的 `AGENTS.md` 或说明文档 |
 | 填写任务草稿 | `composer.write` | 追加需求、设计标注和截图附件，交给用户确认发送 |
 | 发送桌面系统通知 | `notifications.send` | 提示同步完成或导出失败 |
+| 向 Lumo 管家推送消息 | `concierge.push` | 静默汇报动态卡片，或在用户开启开关后唤醒管家自动处理外部事件 |
 | 同步设计稿 | `figma.*` | 在右侧读取 Figma 页面、完整节点和 PNG / SVG |
 | 保存插件数据 | `storage.get` / `storage.set` | 保存目标、偏好设置或上次编辑的草稿 |
 | 知识库管理与检索 | `knowledge.*` | 导入文档、目录、站点，使用本地全文 + Embedding 检索 |
@@ -169,6 +170,7 @@ const result = await window.lumo.invoke(method, args);
 | `composer.write` | `{ text: string, mode?: "append" 或 "replace", files?: {name, data}[] }` | `{ ok: true }` | `composer.write` |
 | `tasks.propose` | `{ idempotencyKey, draft, stage?, evidence?, projectRequired?, requiredParameters?, clarificationRequired?, clarificationNote? }` | 已登记的收件箱任务，含 `id`、`state` 和 `stage` | `tasks.propose` |
 | `notifications.send` | `{ title: string, text: string }` | 桌面宿主接受发送请求后返回 `null` | `notifications.send` |
+| `concierge.push` | `{ idempotencyKey, mode: "notify" \| "wake", text, title?, sourceRef?, workspaceIds?, desktopNotify? }` | `{ sessionId, messageId, mode, runId?, deduplicated, status }` | `concierge.push` |
 | `storage.get` | `{ key: string }` | JSON 值；不存在时为 `null` | `storage` |
 | `storage.set` | `{ key: string, value: JSON值 }` | `{ ok: true }` | `storage` |
 | `knowledge.list` | `{}` | 共享知识库资源数组（全局与当前项目） | `knowledge.read` |
@@ -255,6 +257,38 @@ window.lumo.invoke('notifications.send', {
 两个字段都必填，标题去掉首尾空白后必须有内容。宿主用「插件名 · 标题」作为通知标题，组合后最多 1,024 个 UTF-8 字节。正文输入最多 64 KiB。超出输入上限时调用失败。系统通知正文最多 500 个 UTF-8 字节，超过时沿字符边界截断并加上省略号。
 
 接口的投递目标为桌面客户端所在设备的系统通知中心。桌面宿主接受发送请求后返回 `null`，横幅展示由操作系统设置决定。浏览器预览会返回桌面专用错误。客户端版本需要支持 `notifications.send` 权限，可在「设置 → 应用更新」查看更新。
+
+### 向 Lumo 管家推送消息或唤醒处理
+
+在插件清单的 `permissions` 中加入 `concierge.push`，由用户启用插件。支持两种投递模式：
+
+- `mode: "notify"`（默认推荐）：向 Lumo 管家会话（`kind: "lumo"`）追加一条带插件来源标识的动态卡片，**不触发模型执行（零 Token）**。适合同步状态、构建完成汇报与监控摘要。
+- `mode: "wake"`：向 Lumo 管家会话入队一条保留插件来源的事件消息并唤醒管家处理（可由管家按当前权限自动派发子任务并回收结果）。**需要用户在「设置 → Lumo 管家」中显式开启「允许插件唤醒 Lumo 管家自动处理事件」**，未开启时宿主拒绝新的唤醒。关闭开关、停用插件或撤回权限后，宿主会在启动前移除待执行的唤醒。
+
+```js
+const receipt = await window.lumo.invoke('concierge.push', {
+  idempotencyKey: 'wecom-msg-20261222-001',
+  mode: 'notify',
+  title: '企微新需求提醒',
+  text: '收到来自产品群的新需求：**优化导出 CSV 性能**。',
+  sourceRef: {
+    label: '查看原始会话',
+    url: 'https://example.com/threads/001',
+  },
+  desktopNotify: true,
+});
+console.log(receipt.sessionId, receipt.messageId, receipt.deduplicated);
+```
+
+使用 SDK 时可从 `@lumo/plugin-sdk` 导入 `concierge`，调用 `concierge.push(request)`。
+
+约束与安全边界：
+
+- `idempotencyKey` 必填且在插件内唯一，重试必须复用原键；相同请求（含桌面通知选项）返回历史受理回执（`deduplicated: true`），不同内容复用同一键会报错。
+- `title` 最多 160 个字符，`text` 最多 32 KiB；`sourceRef.url` 若填写必须为 `http://` 或 `https://` 链接。
+- 宿主按插件与模式做 60 秒滑窗限流：`notify` 每分钟最多 10 次，`wake` 每分钟最多 3 次。
+- 唤醒回执的 `queued` 表示接受入队。模型收到带插件身份的外部事件数据，后续操作遵循管家现有权限与派发审批。外部事件不会被 Lumo 记忆系统当作用户长期偏好收录。
+- 由 `plugin.command` 启动的后台工具实例需要在有写入授权的工具调用期间调用。
 
 ## 6. 读取当前项目文件
 
@@ -659,7 +693,7 @@ if (tools.isRuntime) {
 
 `tools.handle` 的第二个回调参数是宿主提供的 `{ scope, reference, sessionId, commandId }`。会话工具的 `reference` 为空字符串，`scope` 包含 `sessionId`、`toolScope: "session"` 和 `access`。引用工具使用真实引用及其授权范围。需要为自有资源登记引用时，可在用户确认后调用 `agent.attachContext`，传入 `scope: { kind: "plugin", resourceId, access: "read" }`、`label` 和 `dataKey`。需要写引用时将 `access` 设为 `"write"`。
 
-`input` 支持嵌套对象、数组、标量类型、枚举、必填字段、额外字段限制、数值范围和长度限制。后台工具通过授权宿主 API 访问文件和其他能力。只读工具无法调用写 API。使用 `notifications.send` 时，还需声明同名权限，并在有写入授权的活跃调用中发送。Design API 仍限定在此次授权的项目内。
+`input` 支持嵌套对象、数组、标量类型、枚举、必填字段、额外字段限制、数值范围和长度限制。后台工具通过授权宿主 API 访问文件和其他能力。只读工具无法调用写 API。使用 `notifications.send` 或 `concierge.push` 时，还需声明同名权限，并在有写入授权的活跃调用中发送。Design API 仍限定在此次授权的项目内。
 
 工具请求与结果保存在客户端统一数据库的 `plugin_jobs` 表，旧 `plugin-tools.sqlite` 会自动迁移。45 秒内未接纳的请求被标记过期，不会延迟执行；已接纳但没有回执的请求显示结果待核对，相同 commandId 与相同参数只查询原请求，不再次执行。超过期限的后台沙箱会重新初始化，以继续处理其他调用。插件卸载、进程退出或已提交的宿主操作可能使执行结果保持未知，不能承诺严格执行一次。结果最大 8 MB；保留已完成回执 7 天，存储总数最多 1,000 项（不会静默清除待核对调用）。
 

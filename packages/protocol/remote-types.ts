@@ -172,6 +172,7 @@ export type MobileSession = {
     lumoReplyTo?: string;
     lumoRelatedMessageId?: string;
     lumoProgress?: boolean;
+    pluginPush?: import("./lumo").LumoPluginSource;
     runId?: string;
     agentId?: string;
     roleId?: string;
@@ -188,7 +189,11 @@ export type MobileSession = {
     name: string;
     role: string;
     text: string;
-    blocks?: (import("./activity").ToolBlock & { truncated?: boolean; contentVersion?: string })[];
+    blocks?: (import("./activity").ToolBlock & {
+      truncated?: boolean;
+      contentVersion?: string;
+      textReference?: { sessionId: string; messageId?: string };
+    })[];
     time: number;
     status?: string;
     sendError?: string;
@@ -221,6 +226,7 @@ export type RemoteApproval = {
 };
 export type Snapshot = {
   selectedSessionId?: string;
+  lumoAppearanceVersion?: string;
   sessionIndexVersion?: string;
   sessionIndexTotal?: number;
   taskInboxCounts?: Record<"pending" | "started" | "dismissed", number>;

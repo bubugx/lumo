@@ -96,6 +96,39 @@ fn branch_labels_read_head_for_nested_unborn_detached_and_linked_worktrees() {
     assert_eq!(repository::branch_label(&other.0), None);
 }
 
+#[tokio::test]
+async fn project_info_returns_the_session_branch_and_linked_worktree() {
+    let fixture = Fixture::new();
+    let cwd = &fixture.0;
+    git(cwd, &["init", "-b", "main"]);
+    assert_eq!(
+        repository::project_info(cwd).await.unwrap(),
+        json!({"repository": true, "branch": "main", "worktree": null})
+    );
+    setup(cwd);
+    git(cwd, &["tag", "main"]);
+    assert_eq!(
+        repository::project_info(&cwd.join("src")).await.unwrap(),
+        json!({"repository": true, "branch": "main", "worktree": null})
+    );
+    let linked = Fixture::new();
+    git(cwd, &["worktree", "add", "-b", "feature/mobile", linked.0.to_str().unwrap()]);
+    assert_eq!(
+        repository::project_info(&linked.0.join("src")).await.unwrap(),
+        json!({"repository": true, "branch": "feature/mobile", "worktree": repository::name(&linked.0)})
+    );
+    git(&linked.0, &["switch", "--detach"]);
+    assert_eq!(
+        repository::project_info(&linked.0).await.unwrap()["branch"],
+        git(&linked.0, &["rev-parse", "--short", "HEAD"])
+    );
+    let other = Fixture::new();
+    assert_eq!(
+        repository::project_info(&other.0).await.unwrap(),
+        json!({"repository": false})
+    );
+}
+
 async fn perform(cwd: &Path, store: &HostStore, op: &str, fields: Value) -> Value {
     let repo = repository::summary(cwd).await.unwrap();
     let mut args = json!({

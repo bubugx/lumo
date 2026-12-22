@@ -39,6 +39,44 @@ pub(crate) fn valid(value: &str, label: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A queue turn can start before its renderer projection is saved. Bind the
+/// persisted source to the same message, session and semantic turn digest.
+pub(crate) fn logical_user(
+    db: &rusqlite::Connection,
+    request: &crate::types::RunRequest,
+) -> Result<Option<Value>, String> {
+    let Some(reference) = &request.logical_turn else {
+        return Ok(None);
+    };
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='host_queue')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(database)?;
+    if !exists {
+        return Ok(None);
+    }
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT message FROM host_queue WHERE message_id=?1 AND session_id=?2",
+            params![reference.user_message_id, request.session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database)?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let message: Value = serde_json::from_str(&raw).map_err(database)?;
+    if fingerprint(&crate::checkpoints::turns::semantic(&message)?) != reference.user_digest {
+        return Err("当前队列消息与执行来源摘要不一致".into());
+    }
+    Ok(Some(message))
+}
+
 fn validate_message(message: &Value, message_id: &str) -> Result<(), String> {
     valid(message_id, "队列消息标识")?;
     if message["id"].as_str() != Some(message_id)
@@ -324,6 +362,9 @@ pub(crate) fn mutate_on(
             }
             let mut message = entry.message.clone();
             if let Mutation::Edit { text, .. } = &mutation {
+                if message["pluginPush"].is_object() {
+                    return Err("插件事件保留原始内容，可以从队列移除".into());
+                }
                 let mut blocks = vec![json!({"id":uuid::Uuid::new_v4().to_string(),"type":"text","text":text})];
                 blocks.extend(message["blocks"].as_array().into_iter().flatten()
                     .filter(|block| block["textReference"].is_object()).cloned());
@@ -350,13 +391,15 @@ pub(crate) fn mutate_on(
         time,
     )?];
     if before.is_none() {
-        let cleared = tx.execute(
-            "UPDATE host_queue_sessions SET paused=0,reason=NULL WHERE session_id=?1
+        if message["pluginPush"]["mode"] != "wake" {
+            let cleared = tx.execute(
+                "UPDATE host_queue_sessions SET paused=0,reason=NULL WHERE session_id=?1
               AND NOT EXISTS(SELECT 1 FROM host_queue WHERE session_id=?1 AND status IN ('queued','running'))",
-            [session],
-        ).map_err(database)?;
-        if cleared > 0 {
-            records.push(event(&tx, command, session, "queue.resumed", json!({"paused":false}), time)?);
+                [session],
+            ).map_err(database)?;
+            if cleared > 0 {
+                records.push(event(&tx, command, session, "queue.resumed", json!({"paused":false}), time)?);
+            }
         }
         tx.execute("INSERT INTO host_queue(message_id,session_id,revision,status,message,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)",params![id,session,revision as i64,status,message.to_string(),time as i64]).map_err(database)?;
     } else if event_kind.is_some() {

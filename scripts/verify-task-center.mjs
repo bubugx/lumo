@@ -1,7 +1,7 @@
 // Production desktop UI + SQLite scheduler + encrypted relay + production Expo UI.
 import { build } from "vite";
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, writeFile, rm, realpath } from "node:fs/promises";
 import { resolve, join, extname } from "node:path";
 import { tmpdir, homedir } from "node:os";
@@ -16,6 +16,24 @@ const output = resolve(process.env.LUMO_QA_OUTPUT || "work/qa/task-center"),
 await mkdir(output, { recursive: true });
 await mkdir(join(temp, "project"));
 const project = await realpath(join(temp, "project"));
+for (const args of [
+  ["init", "-b", "qa/mobile-git"],
+  [
+    "-c",
+    "user.name=Lumo QA",
+    "-c",
+    "user.email=qa@lumo.test",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "Initialize the mobile Git fixture",
+  ],
+])
+  execFileSync("git", args, { cwd: project, stdio: "ignore" });
 await mkdir(join(project, ".agents/skills/mobile-qa"), { recursive: true });
 await mkdir(join(project, ".agents/commands"), { recursive: true });
 await writeFile(
@@ -407,6 +425,13 @@ try {
   assert.match(launched.note, /只处理连接反馈/);
   checks.push("移动端生产页面通过真实加密中继读取任务、补充项目和说明，原生执行器完成运行");
   await page.getByRole("button", { name: "查看执行会话", exact: true }).click();
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await page.getByRole("button", { name: "项目 Git", exact: true }).click();
+  await page.getByText("分支 · qa/mobile-git", { exact: true }).waitFor();
+  await page
+    .getByRole("button", { name: "关闭选择", exact: true })
+    .click({ position: { x: 15, y: 100 } });
+  checks.push("移动端项目 Git 通过中继读取执行电脑上真实仓库的当前分支");
   await page.getByText("NATIVE_QUEUE_RESULT_TASK_MOBILE", { exact: false }).first().waitFor();
   await page.getByRole("img", { name: "Mermaid 流程图" }).locator("svg").waitFor();
   assert.equal(

@@ -250,3 +250,19 @@ test("Sol displays five choices and retains max in the model capability catalog"
   const withoutUltra = efforts.filter((item) => item.reasoningEffort !== "ultra");
   expect(visibleModelReasoningEfforts("gpt-6.2-sol", withoutUltra)).toBe(withoutUltra);
 });
+
+test("Astra ends the depth scale at Ultra and retains persistent mode in the catalog", () => {
+  const efforts = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map(
+    (reasoningEffort) => ({ reasoningEffort }),
+  );
+  const visible = visibleModelReasoningEfforts("gpt-6.3-astra", efforts);
+  expect(visible.map((effort) => effort.reasoningEffort)).toEqual([
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+  ]);
+  expect(efforts.at(-1)?.reasoningEffort).toBe("persistent");
+});

@@ -19,6 +19,7 @@ await mkdir(organizeAmbiguous);
 const continuationOnly = process.argv.includes("--continuation-only");
 const organizeOnly = process.argv.includes("--organize-only");
 const personalOnly = process.argv.includes("--personal-only");
+const pluginPushOnly = process.argv.includes("--plugin-push-only");
 const pluginDirs = ["1.0.0", "2.0.0"].map((version) => join(temp, "plugin-" + version));
 if (personalOnly) {
   for (const [index, directory] of pluginDirs.entries()) {
@@ -47,7 +48,7 @@ if (continuationOnly) {
 const identifier = "studio.lumo.qa.concierge." + Date.now();
 const stateRoot = join(homedir(), ".lumo/instances", identifier);
 let finish;
-const largeCatalog = process.env.LUMO_CONCIERGE_LARGE_CATALOG_QA === "1";
+const largeCatalog = !pluginPushOnly && process.env.LUMO_CONCIERGE_LARGE_CATALOG_QA === "1";
 const closureOnly = process.argv.includes("--closure-only");
 const a2aRequests = [];
 const personalNotices = [];
@@ -134,7 +135,7 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const endpoint = `http://127.0.0.1:${server.address().port}/result`;
-const realModel = process.env.LUMO_CONCIERGE_REAL_MODEL === "1";
+const realModel = !pluginPushOnly && process.env.LUMO_CONCIERGE_REAL_MODEL === "1";
 const reuseOnly = realModel && process.env.LUMO_CONCIERGE_REUSE_EVAL === "1";
 const routingOnly = realModel && process.env.LUMO_CONCIERGE_ROUTING_EVAL === "1";
 const implementationOnly = realModel && process.env.LUMO_CONCIERGE_IMPLEMENTATION_EVAL === "1";
@@ -150,7 +151,7 @@ const agent = {
   color: "#777",
 };
 let source = `
-import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent}from'./lib/store';import{call}from'./lib/bridge';import{listen}from'@tauri-apps/api/event';import{createHostStream}from'./lib/host-stream';import{initializeTheme}from'./lib/theme';import{openLumo}from'./lib/lumo';import{refreshTaskInbox}from'./lib/task-inbox';import{projectQueue}from'./lib/host-queue';import{projectTeam}from'./lib/host-team';import{projectHostSessions}from'./lib/host-sessions';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';import'./motion.less';import'@lumo/ui/style.less';
+import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub,handleEvent}from'./lib/store';import{call}from'./lib/bridge';import{listen}from'@tauri-apps/api/event';import{createHostStream}from'./lib/host-stream';import{initializeTheme}from'./lib/theme';import{openLumo}from'./lib/lumo';import{PluginDispatcher}from'./lib/plugins/dispatcher';import{refreshTaskInbox}from'./lib/task-inbox';import{projectQueue}from'./lib/host-queue';import{projectTeam}from'./lib/host-team';import{projectHostSessions}from'./lib/host-sessions';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';import'./motion.less';import'@lumo/ui/style.less';
 localStorage.setItem('lumo.telemetry','false');initializeTheme();
 const state=()=>useHub.getState(),wait=ms=>new Promise(r=>setTimeout(r,ms)),check=(v,m)=>{if(!v)throw Error(m)};
 const until=async(fn,label)=>{const started=Date.now();while(Date.now()-started<180000){if(await fn())return;const s=state().sessions.find(s=>s.id===state().activeSession);const last=s?.messages.filter(m=>m.role==='assistant').at(-1);if(last?.status==='error')throw Error(label+': '+JSON.stringify(last));await wait(80)}throw Error('等待超时：'+label)};
@@ -172,7 +173,73 @@ const report=data=>fetch(${JSON.stringify(endpoint)},{method:'POST',body:JSON.st
      {id:'qa.session-reader',enabled:true,manifest:{id:'qa.session-reader',apiVersion:1,version:'1.0.0',name:'会话网关验收',permissions:['tools.read','session.read']}},
    );
  }
+ if (${pluginPushOnly}) {
+   workspace.defaultPermissionMode='ask';
+   workspace.plugins.push({id:'qa.concierge-push',enabled:true,manifest:{id:'qa.concierge-push',name:'构建集成',version:'1.0.0',apiVersion:1,permissions:['concierge.push']}});
+ }
  await call('save_state',{snapshot:workspace});useHub.setState({...workspace,ready:true,init:async()=>{},detections:[{id:'codex',installed:true}]});
+ if (${pluginPushOnly}) {
+   createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
+   const dispatcher = new PluginDispatcher('qa.concierge-push',false,{
+     call,getState:state,syncState:async()=>state().save(),activeJob:()=>null,
+   });
+   const push = (mode,key,text,extra={})=>dispatcher.invoke('concierge.push',{
+     idempotencyKey:key,mode,text,desktopNotify:false,...extra,
+   });
+   const rejected = await push('wake','wake','PLUGIN_PUSH_NATIVE_QA').then(()=>'',String);
+   check(rejected.includes('允许插件唤醒'),'插件唤醒默认应关闭：'+rejected);
+   const first=await push('notify','build','**构建成功**',{
+     title:'流水线状态',sourceRef:{label:'查看构建',url:'https://example.com/build/qa'},
+   });
+   check(first.status==='delivered' && !first.runId,'静默卡片触发了执行');
+   await until(()=>state().sessions.some(s=>s.id===first.sessionId && s.messages.some(m=>m.id===first.messageId)),'宿主推送卡片');
+   openLumo();
+   const card=()=>document.querySelector('[data-message-id="'+first.messageId+'"]');
+   await until(()=>card()?.textContent.includes('构建成功'),'渲染静默推送');
+   check(card().textContent.includes('构建集成') && card().textContent.includes('流水线状态') && card().textContent.includes('插件推送'),'插件卡片缺少来源、标题或标签');
+   check(card().querySelector('a.plugin-push-source')?.href==='https://example.com/build/qa','来源链接缺失');
+   check(card().querySelector('strong') && state().sessions.find(s=>s.id===first.sessionId).permissionMode==='ask','默认权限未继承');
+   const replay=await push('notify','build','**构建成功**',{
+     title:'流水线状态',sourceRef:{label:'查看构建',url:'https://example.com/build/qa'},
+   });
+   check(replay.deduplicated && replay.messageId===first.messageId,'静默推送没有去重');
+   document.querySelector('nav[aria-label="主导航"] button[aria-label="设置"]')?.click();
+   const category=()=>Array.from(document.querySelectorAll('nav[aria-label="设置分类"] button')).find(button=>button.textContent.trim()==='Lumo 管家');
+   await until(category,'管家设置入口');
+   category().click();
+   const toggle=()=>Array.from(document.querySelectorAll('.lumo-settings-panel label')).find(label=>label.textContent.includes('允许插件唤醒'))?.querySelector('input');
+   await until(toggle,'插件唤醒开关');
+   check(!toggle().checked,'设置开关默认应关闭');
+   check(document.querySelector('.lumo-settings-panel').textContent.includes('已授权插件：构建集成'),'设置未显示获授权插件');
+   toggle().click();
+   document.querySelector('.lumo-settings-save button[type="submit"]').click();
+   await until(async()=>(await call('load_state')).lumoSettings?.allowPluginWake===true,'保存唤醒授权');
+   openLumo();
+   const wake=await push('wake','wake','PLUGIN_PUSH_NATIVE_QA');
+   check(wake.status==='queued' && wake.runId && wake.sessionId===first.sessionId,'插件唤醒未在同一管家会话排队');
+   await until(()=>state().sessions.find(s=>s.id===wake.sessionId)?.messages.some(m=>m.runId===wake.runId && m.status==='completed' && m.blocks.some(b=>b.text?.includes('PLUGIN_PUSH_NATIVE_OK'))),'原生队列完成插件唤醒');
+   await until(()=>document.querySelector('[data-message-id="'+wake.messageId+'"]')?.textContent.includes('事件唤醒'),'渲染唤醒卡片');
+   check(document.querySelector('[data-message-id="'+wake.messageId+'"]').textContent.includes('PLUGIN_PUSH_NATIVE_QA'),'唤醒卡片缺少原始正文');
+   const persisted=await call('load_state');
+   check(persisted.sessions.find(s=>s.id===wake.sessionId).messages.filter(m=>m.id===first.messageId).length===1,'重载后出现重复推送');
+   await call('host_queue_control',{commandId:'qa-pause-push',sessionId:wake.sessionId,action:'pause'});
+   const revoked=await push('wake','revoked','PLUGIN_PUSH_MUST_NOT_RUN');
+   const queued=(await call('host_queue_snapshot')).entries.find(entry=>entry.messageId===revoked.messageId && entry.status==='queued');
+   check(queued,'暂停期间插件事件应保持排队');
+   document.querySelector('nav[aria-label="主导航"] button[aria-label="设置"]').click();
+   await until(category,'重新打开管家设置');
+   category().click();
+   await until(toggle,'读取已授权状态');
+   check(toggle().checked,'唤醒开关没有保存');
+   toggle().click();
+   document.querySelector('.lumo-settings-save button[type="submit"]').click();
+   await until(async()=>(await call('load_state')).lumoSettings?.allowPluginWake===false,'关闭插件唤醒');
+   await call('host_queue_control',{commandId:'qa-resume-push',sessionId:wake.sessionId,action:'resume',messageId:queued.messageId,revision:queued.revision});
+   await until(async()=>(await call('host_queue_snapshot')).entries.some(entry=>entry.messageId===revoked.messageId && entry.status==='removed'),'撤回授权后取消待执行唤醒');
+   dispatcher.dispose();
+   await report({passed:true,notifyId:first.messageId,wakeRunId:wake.runId,revokedRunId:revoked.runId,defaultOff:true,settingsSaved:true,cardsRendered:true,nativeQueue:true});
+   return;
+ }
  if (${personalOnly}) {
    openLumo();
    const id=state().activeSession;
@@ -473,7 +540,8 @@ try {
     child.on("error", reject);
     child.on("exit", (code) => (code === 0 ? done() : reject(Error("native build " + code))));
   });
-  native = spawn(resolve("apps/desktop/src-tauri/target/debug/lumo"), [], {
+  const target = process.env.CARGO_TARGET_DIR || "apps/desktop/src-tauri/target";
+  native = spawn(resolve(target, "debug/lumo"), [], {
     stdio: "inherit",
     env: {
       ...process.env,
@@ -492,7 +560,26 @@ try {
     }),
   ]).finally(() => clearTimeout(timer));
   receivedReport = report;
-  if (report.passed && personalOnly) {
+  if (report.passed && pluginPushOnly) {
+    const db = new DatabaseSync(join(stateRoot, "host-runtime/host.sqlite"), { readOnly: true });
+    try {
+      assert.equal(db.prepare("SELECT count(*) AS n FROM lumo_plugin_pushes").get().n, 3);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM host_queue").get().n, 2);
+      assert.equal(
+        db.prepare("SELECT status FROM host_commands WHERE command_id=?").get(report.revokedRunId),
+        undefined,
+        "撤回授权的插件事件进入了 Agent 运行",
+      );
+      assert.equal(
+        db.prepare("SELECT status FROM host_commands WHERE command_id=?").get(report.wakeRunId)
+          ?.status,
+        "succeeded",
+      );
+      report.checkedFromHostDatabase = true;
+    } finally {
+      db.close();
+    }
+  } else if (report.passed && personalOnly) {
     assert.equal(personalNotices.length, 2, "测试和发送各投递一次");
     assert.match(JSON.stringify(personalNotices[1]), /真实回执/);
     const db = new DatabaseSync(join(stateRoot, "host-runtime/host.sqlite"), { readOnly: true });
@@ -851,13 +938,15 @@ try {
   await writeFile(
     join(
       output,
-      personalOnly
-        ? "personal-native-result.json"
-        : organizeOnly
-          ? "organize-native-result.json"
-          : realModel
-            ? "real-model-result.json"
-            : "native-result.json",
+      pluginPushOnly
+        ? "plugin-push-native-result.json"
+        : personalOnly
+          ? "personal-native-result.json"
+          : organizeOnly
+            ? "organize-native-result.json"
+            : realModel
+              ? "real-model-result.json"
+              : "native-result.json",
     ),
     JSON.stringify({ ...report, checkedAt: new Date().toISOString() }, null, 2),
   );
@@ -880,13 +969,15 @@ try {
   await writeFile(
     join(
       output,
-      personalOnly
-        ? "personal-native-result.json"
-        : organizeOnly
-          ? "organize-native-result.json"
-          : realModel
-            ? "real-model-result.json"
-            : "native-result.json",
+      pluginPushOnly
+        ? "plugin-push-native-result.json"
+        : personalOnly
+          ? "personal-native-result.json"
+          : organizeOnly
+            ? "organize-native-result.json"
+            : realModel
+              ? "real-model-result.json"
+              : "native-result.json",
     ),
     JSON.stringify(
       {

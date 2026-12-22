@@ -395,7 +395,18 @@ fn now() -> u64 {
 fn system(app: &AppHandle, notice: &Notice) -> Result<(), String> {
     show_system(app, &notice.title, &providers::truncate(&notice.text, 500))
 }
-fn show_system(app: &AppHandle, title: &str, text: &str) -> Result<(), String> {
+pub(crate) fn show_system(app: &AppHandle, title: &str, text: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if tauri::is_dev() {
+        static SENDER: std::sync::Once = std::sync::Once::new();
+        SENDER.call_once(|| {
+            // The backend accepts the sender once per process. Set it before Tauri's
+            // development-mode Terminal default so macOS uses the registered Lumo icon.
+            if let Err(error) = notify_rust::set_application(&app.config().identifier) {
+                eprintln!("无法设置 Lumo 系统通知发送者：{error}");
+            }
+        });
+    }
     app.notification()
         .builder()
         .title(title)

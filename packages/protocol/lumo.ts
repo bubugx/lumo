@@ -9,6 +9,8 @@ export interface LumoSettings {
   reasoningEffort?: string;
   permissionMode?: PermissionMode;
   confirmDispatch?: boolean;
+  /** Allow enabled plugins with concierge.push permission to wake Lumo concierge. */
+  allowPluginWake?: boolean;
   instructions?: string;
   /** Omitted means all available roles; an empty array disables role selection. */
   roleIds?: string[];
@@ -44,6 +46,24 @@ export type LumoSettingsView = {
   revision: string;
   agentIds: string[];
 };
+
+export type LumoAppearanceView = { version: string; image: string };
+
+export type LumoPluginSource = {
+  pluginId: string;
+  pluginName: string;
+  mode: "notify" | "wake";
+  title?: string;
+  sourceRef?: { label: string; url?: string };
+};
+
+export function isLumoAppearanceImage(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 100_000 &&
+    /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(value)
+  );
+}
 
 export type LumoMotionState =
   | "idle"

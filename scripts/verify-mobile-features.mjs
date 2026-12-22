@@ -83,15 +83,17 @@ await build({
     import {dispatchRemote,useRemote} from './apps/desktop/src/lib/remote';
     import {taskInbox,createTaskInboxClient,refreshTaskInbox,useTaskInbox} from './apps/desktop/src/lib/task-inbox';
     import {call} from './apps/desktop/src/lib/bridge';
+    import {referenceBlock} from './apps/desktop/src/lib/text-references';
     if(${process.argv.includes("--task-models-only") || taskStatesOnly || lumoOnly})Object.assign(taskInbox,createTaskInboxClient({request:call,refresh:refreshTaskInbox,synchronize:async()=>{}}));
     useRemote.setState({approved:true});
     useHub.setState({sessions:[],detections:[{id:'codex',installed:true}],roles:[{id:'writer',name:'写作成员',agentId:'codex'},{id:'reviewer',name:'审阅成员',agentId:'codex'}],save:async()=>{},send:async(text,files,options)=>{
-      globalThis.__mobileSmoke.sent={text,files,sessionId:options.sessionId};
+      globalThis.__mobileSmoke.sent={text,files,sessionId:options.sessionId,textReferences:options.textReferences};
       const current=useHub.getState().sessions.find(s=>s.id===options.sessionId);
+      const blocks=[{id:'sent-text',type:'text',text},...(options.textReferences||[]).map(referenceBlock)];
       if(current?.status==='thinking'){
-        patchSession(options.sessionId,s=>({...s,queuedMessages:[...(s.queuedMessages||[]),{id:options.clientMessageId || crypto.randomUUID(),hostQueued:true,queueRevision:0,role:'user',name:'手机',time:Date.now(),blocks:[{id:'queued-text',type:'text',text}],attachments:files}]}));return;
+        patchSession(options.sessionId,s=>({...s,queuedMessages:[...(s.queuedMessages||[]),{id:options.clientMessageId || crypto.randomUUID(),hostQueued:true,queueRevision:0,role:'user',name:'手机',time:Date.now(),blocks,attachments:files}]}));return;
       }
-      patchSession(options.sessionId,s=>({...s,status:'completed',messages:[...s.messages,{id:options.clientMessageId || crypto.randomUUID(),role:'user',name:'手机',blocks:[{type:'text',text}],attachments:files,time:Date.now()}]}));
+      patchSession(options.sessionId,s=>({...s,status:'completed',messages:[...s.messages,{id:options.clientMessageId || crypto.randomUUID(),role:'user',name:'手机',blocks,attachments:files,time:Date.now()}]}));
     }});
     export {dispatchRemote as dispatch,useHub,useTaskInbox};
   `,
@@ -293,6 +295,8 @@ verification: try {
   };
   let chain = Promise.resolve();
   let delayedSnapshot;
+  let sendProjection;
+  let releaseSendProjection;
   let firstSendId;
   const getSnapshot = async () =>
     delayedSnapshot ?? (await dispatch({ type: "request", method: "snapshot" }));
@@ -343,6 +347,7 @@ verification: try {
           if (
             !process.argv.includes("--models-only") &&
             !lumoOnly &&
+            !messageStatusOnly &&
             !process.argv.includes("--voice-only") &&
             request.method === "send_message" &&
             !globalThis.__mobileSmoke.sent
@@ -353,12 +358,12 @@ verification: try {
             }
             assert.equal(request.args.clientMessageId, firstSendId);
             delayedSnapshot = await getSnapshot();
-            setTimeout(() => {
-              delayedSnapshot = undefined;
-              void getSnapshot().then((result) => send({ type: "snapshot", result }));
-            }, 1600);
+            sendProjection = new Promise((done) => {
+              releaseSendProjection = done;
+            });
             await new Promise((resolve) => setTimeout(resolve, 500));
           }
+          if (request.method === "view_session" && sendProjection) await sendProjection;
           const fixtures = {
             availability_status: availability,
             native_catalog: {
@@ -898,13 +903,20 @@ verification: try {
   await page.getByText("电脑已接收 · 正在同步", { exact: true }).waitFor();
   await page.getByText("手机附件.txt", { exact: true }).waitFor();
   await page.screenshot({ path: capture("mobile-message-delivery") });
+  assert.ok(releaseSendProjection);
+  delayedSnapshot = undefined;
+  sendProjection = undefined;
+  releaseSendProjection();
+  send({ type: "snapshot", result: await getSnapshot() });
   await page.getByText("电脑已接收 · 正在同步", { exact: true }).waitFor({ state: "hidden" });
   assert.equal(await page.getByText(/^手机附件.txt ·/).count(), 1);
   console.log(
     "PASS: failed send retains attachment and receipt ID for retry; delayed acknowledgement and snapshot keep one visible message",
   );
   await page.getByRole("button", { name: "更多", exact: true }).waitFor();
-  assert.equal(await page.getByRole("tab").count(), 0);
+  const chatNavigation = page.getByTestId("mobile-bottom-navigation");
+  await chatNavigation.getByRole("tab", { name: /^Lumo 管家/ }).waitFor();
+  assert.equal(await chatNavigation.getByRole("tab").count(), 4);
   assert.equal(await page.getByText("桌面已连接", { exact: true }).count(), 0);
   await page.screenshot({
     path: capture("mobile-chat-header"),
@@ -2152,7 +2164,7 @@ verification: try {
   await privacy.goto(page.url().split("#")[0]);
   await privacy.getByRole("button", { name: "连接电脑", exact: true }).waitFor();
   assert.equal(await privacy.getByRole("textbox", { name: "任务消息", exact: true }).count(), 0);
-  assert.equal(await privacy.getByRole("tab").count(), 0);
+  assert.equal(await privacy.getByTestId("mobile-bottom-navigation").getByRole("tab").count(), 4);
   await privacy.screenshot({
     path: capture("mobile-connect-home"),
   });

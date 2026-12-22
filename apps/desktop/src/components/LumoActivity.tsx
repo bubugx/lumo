@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { Button } from "@lumo/ui";
 import { lumoWorkState, lumoWorkStatus, type LumoWork } from "@lumo/protocol/lumo";
-import conciergeIcon from "../../assets/lumo-concierge-icon.png";
+import { LumoAppearanceImage } from "./LumoAppearanceImage";
 import { useHub } from "../lib/store";
 import { deletedLumoTaskNotice, useLumoWork, openLumoWork } from "../lib/lumo-work";
 import { useLumoReceipts } from "../lib/lumo-work-host";
@@ -156,6 +156,7 @@ function ActivityRow({
 }
 
 function LumoConciergeButton({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const appearance = useHub((state) => state.lumoAppearance);
   const [position, setPosition] = useState(readConciergePosition);
   const dragging = useRef(false);
   const moved = useRef(false);
@@ -204,7 +205,7 @@ function LumoConciergeButton({ open, onToggle }: { open: boolean; onToggle: () =
         onToggle();
       }}
     >
-      <img src={conciergeIcon} alt="" draggable={false} />
+      <LumoAppearanceImage appearance={appearance} />
     </Button>
   );
 }

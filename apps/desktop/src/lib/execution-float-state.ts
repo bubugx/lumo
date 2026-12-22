@@ -18,6 +18,7 @@ export const useExecutionFloat = create<{
 export function executionFloatVisible(
   state: { compact: boolean; manualOpen: boolean },
   enabled: boolean,
+  hasContent = true,
 ) {
-  return state.compact ? state.manualOpen : enabled;
+  return state.compact ? state.manualOpen : enabled && (state.manualOpen || hasContent);
 }

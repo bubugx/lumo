@@ -15,6 +15,31 @@ import { Menu } from "./Select";
 import { executionStarted, sessionBusy } from "../lib/sessions";
 import { executionFloatVisible, useExecutionFloat } from "../lib/execution-float-state";
 import { useTaskSummaries } from "../lib/task-summaries";
+import { useShallow } from "zustand/react/shallow";
+
+export function useExecutionFloatVisibility() {
+  const { activeSession, page, enabled, hasHistory } = useHub(
+    useShallow((s) => {
+      const session = s.sessions.find((item) => item.id === s.activeSession);
+      return {
+        activeSession: s.activeSession,
+        page: s.page,
+        enabled: s.activityFloatEnabled !== false,
+        hasHistory:
+          session?.kind === "lumo"
+            ? session.messages.some(
+                (message) => message.role === "user" || message.role === "assistant",
+              )
+            : executionStarted(session),
+      };
+    }),
+  );
+  const hasDraft = useTaskSummaries((s) => s.jobs.some((job) => job.sessionId === activeSession));
+  return useExecutionFloat(
+    (state) =>
+      page === "workbench" && executionFloatVisible(state, enabled, hasHistory || hasDraft),
+  );
+}
 
 function createArtifact(kind: string) {
   const hub = useHub.getState();
@@ -54,10 +79,8 @@ export function ActivityFloat() {
     () => (concierge && session ? watchLumoWork(session.id) : undefined),
     [concierge, session?.id],
   );
-  const enabled = useHub((s) => s.activityFloatEnabled !== false);
   const page = useHub((s) => s.page);
-  const hasDraft = useTaskSummaries((s) => s.jobs.some((job) => job.sessionId === session?.id));
-  const floatState = useExecutionFloat();
+  const visible = useExecutionFloatVisibility();
   const terminals = useTerminals((s) => s.items);
   const terminalError = useTerminals((s) => s.error);
   const overview = useMemo(() => executionOverview(session), [session?.messages]);
@@ -118,12 +141,6 @@ export function ActivityFloat() {
     useExecutionFloat.getState().reset();
     return () => useExecutionFloat.getState().reset();
   }, [session?.id, page]);
-  const visible =
-    page === "workbench" &&
-    (concierge
-      ? session?.messages.some((message) => message.role === "user" || message.role === "assistant")
-      : executionStarted(session) || hasDraft) &&
-    executionFloatVisible(floatState, enabled);
   useEffect(() => {
     const element = ref.current;
     let frame = 0;
@@ -147,12 +164,7 @@ export function ActivityFloat() {
   }, [visible]);
   const processes = terminals.filter((t) => t.running && t.sessionId === session?.id);
   return (
-    <aside
-      ref={ref}
-      className="execution-float"
-      hidden={!visible || concierge}
-      aria-label="会话执行概览"
-    >
+    <aside ref={ref} className="execution-float" hidden={!visible} aria-label="会话执行概览">
       {concierge && session ? (
         <LumoTasks sessionId={session.id} variant="panel" />
       ) : (

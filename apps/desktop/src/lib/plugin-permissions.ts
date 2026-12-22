@@ -19,6 +19,7 @@ export const permissionNames: Record<string, string> = {
   "composer.write": "填写对话草稿",
   "tasks.propose": "向任务收件箱提交提案或登记任务进度和交付",
   "notifications.send": "以插件名义发送本机系统通知",
+  "concierge.push": "向 Lumo 管家推送消息或唤醒管家处理事件（仍受管家派发确认与执行权限约束）",
   "design.read": "读取本机设计项目、图层与设计系统",
   "design.write": "创建、修改本机设计项目并导出设计文件",
   "requirements.read": "查看需求文档、评论和处理活动",

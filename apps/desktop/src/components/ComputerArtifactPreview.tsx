@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, MessageFeedback } from "@lumo/ui";
 import { Download } from "lucide-react";
 import { Modal } from "./Modal";
@@ -7,8 +7,7 @@ import { ImageCopyMenu } from "./ImageCopyMenu";
 import { computerName, computerRequest, useComputerWorkspace } from "../lib/computer-workspace";
 import { errorText } from "../lib/bridge";
 import { isDelimitedSpreadsheet, previewKind } from "../lib/file-preview";
-
-const SpreadsheetPreview = lazy(() => import("./SpreadsheetPreview"));
+import { ArtifactPreview } from "./ArtifactPreview";
 
 export type ComputerArtifact = {
   path: string;
@@ -27,9 +26,17 @@ type Preview = {
   head?: string;
 };
 const cache = new Map<string, Preview>();
+const remoteFileLimit = 128 * 1024 * 1024;
 function remember(key: string, value: Preview) {
-  if (cache.size >= 12) cache.delete(cache.keys().next().value!);
+  cache.delete(key);
   cache.set(key, value);
+  let binaryBytes = 0;
+  for (const item of cache.values()) binaryBytes += item.data?.byteLength ?? 0;
+  for (const [id, item] of cache) {
+    if (cache.size <= 12 && binaryBytes <= remoteFileLimit) break;
+    binaryBytes -= item.data?.byteLength ?? 0;
+    cache.delete(id);
+  }
 }
 const imageMime: Record<string, string> = {
   png: "image/png",
@@ -67,7 +74,8 @@ export function ComputerArtifactPreview({
   const [retry, setRetry] = useState(0);
   const extension = artifact.path.split(".").at(-1)?.toLowerCase() || "";
   const kind = previewKind(artifact.path);
-  const spreadsheet = isDelimitedSpreadsheet(kind);
+  const office = isDelimitedSpreadsheet(kind) || ["docx", "pptx", "xlsx"].includes(kind);
+  const sharedPreview = office || kind === "pdf";
   const mime =
     imageMime[extension] || (extension === "pdf" ? "application/pdf" : "application/octet-stream");
   const textFile =
@@ -113,8 +121,8 @@ export function ComputerArtifactPreview({
           at: Date.now(),
         };
       }
-      if (!spreadsheet && !imageMime[extension] && extension !== "pdf") return { at: Date.now() };
-      return readBinary(spreadsheet ? 50 : 128);
+      if (!sharedPreview && !imageMime[extension]) return { at: Date.now() };
+      return readBinary(office ? 50 * 1024 * 1024 : remoteFileLimit, () => active);
     })()
       .then(
         (value) => {
@@ -135,7 +143,7 @@ export function ComputerArtifactPreview({
     };
   }, [key, retry, known]);
   useEffect(() => {
-    if (!known || !preview.data || spreadsheet) {
+    if (!known || !preview.data || sharedPreview) {
       setUrl("");
       return;
     }
@@ -144,12 +152,11 @@ export function ComputerArtifactPreview({
     );
     setUrl(objectUrl);
     return () => URL.revokeObjectURL(objectUrl);
-  }, [preview, known, spreadsheet]);
-  const readBinary = async (limit = 128): Promise<Preview> => {
-    const parts: Uint8Array[] = [];
+  }, [preview, known, sharedPreview]);
+  const readBinary = async (limit = remoteFileLimit, active = () => true): Promise<Preview> => {
+    let data: Uint8Array | undefined;
     let offset = 0,
-      revision: string | undefined,
-      bytes: number | undefined;
+      revision: string | undefined;
     for (;;) {
       const page = await computerRequest<ArtifactPage>(deviceId, "get_message_artifact", {
         sessionId,
@@ -158,23 +165,26 @@ export function ComputerArtifactPreview({
         offset,
         format: "binary",
       });
-      if (page.bytes > limit * 1024 * 1024) throw Error("文件超过远程取回上限，请在执行电脑处理。");
-      if (bytes !== undefined && (bytes !== page.bytes || revision !== page.revision))
+      if (!active()) throw Error("预览已关闭");
+      if (!Number.isSafeInteger(page.bytes) || page.bytes < 0)
+        throw Error("文件大小无效，请重新读取。");
+      if (page.bytes > limit) throw Error("文件超过远程取回上限，请在执行电脑处理。");
+      if (data && (data.length !== page.bytes || revision !== page.revision))
         throw Error("文件已变化，请重新读取。");
-      bytes = page.bytes;
+      data ??= new Uint8Array(page.bytes);
       revision = page.revision;
-      parts.push(Uint8Array.from(atob(page.data), (character) => character.charCodeAt(0)));
-      if (page.nextOffset === null) break;
-      if (page.nextOffset <= offset) throw Error("文件传输未完成，请重新读取。");
-      offset = page.nextOffset;
+      const chunk = atob(page.data);
+      const end = offset + chunk.length;
+      if (
+        end > data.length ||
+        (page.nextOffset === null ? end !== data.length : end <= offset || end !== page.nextOffset)
+      )
+        throw Error("文件传输未完成，请重新读取。");
+      for (let index = 0; index < chunk.length; index++)
+        data[offset + index] = chunk.charCodeAt(index);
+      if (page.nextOffset === null) return { data, mime, at: Date.now() };
+      offset = end;
     }
-    const data = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
-    let position = 0;
-    for (const part of parts) {
-      data.set(part, position);
-      position += part.length;
-    }
-    return { data, mime, at: Date.now() };
   };
   const more = async () => {
     if (loading || !known || preview.nextOffset == null) return;
@@ -257,14 +267,14 @@ export function ComputerArtifactPreview({
         <>
           {error && <MessageFeedback>{error}</MessageFeedback>}
           {loading && <p role="status">正在从执行电脑读取…</p>}
-          {spreadsheet && preview.data && (
-            <Suspense fallback={<p role="status">正在加载表格查看器…</p>}>
-              <SpreadsheetPreview
-                data={preview.data}
-                delimiter={kind === "tsv" ? "\t" : kind === "csv" ? "," : undefined}
-                sheetName={artifact.name}
-              />
-            </Suspense>
+          {sharedPreview && preview.data && (
+            <ArtifactPreview
+              cwd=""
+              path={artifact.path}
+              content=""
+              assetData={preview.data}
+              revision={preview.at}
+            />
           )}
           {preview.text !== undefined &&
             (extension === "md" && artifact.type !== "change" ? (
@@ -279,23 +289,11 @@ export function ComputerArtifactPreview({
               加载后续内容
             </Button>
           )}
-          {url &&
-            (mime.startsWith("image/") ? (
-              <ImageCopyMenu>
-                <img
-                  tabIndex={0}
-                  className="computer-artifact-image"
-                  src={url}
-                  alt={artifact.name}
-                />
-              </ImageCopyMenu>
-            ) : (
-              <iframe
-                title={artifact.name}
-                src={url}
-                style={{ width: "100%", height: "60vh", border: 0 }}
-              />
-            ))}
+          {url && (
+            <ImageCopyMenu>
+              <img tabIndex={0} className="computer-artifact-image" src={url} alt={artifact.name} />
+            </ImageCopyMenu>
+          )}
           {!loading && !error && preview.text === undefined && !preview.data && !url && (
             <p>此文件可取回到当前电脑查看。</p>
           )}

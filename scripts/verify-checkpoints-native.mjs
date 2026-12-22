@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 const output = resolve("work/deploy/checkpoints-native");
+await mkdir(resolve("work/agent-install-research"), { recursive: true });
 await rm(join(homedir(), ".lumo/instances/studio.lumo.qa.checkpoints"), {
   recursive: true,
   force: true,
@@ -117,6 +118,9 @@ const until=async(fn,label)=>{for(let i=0;i<400;i++){const r=await fn();if(r)ret
 const state=()=>useHub.getState();
 (async()=>{try{
  useHub.setState({detect:async()=>{},scan:async()=>{},petEnabled:false});await state().init();
+ // Keep the replay fixture free of the independently configured local memory service.
+ await call('memory_configure',{settings:{enabled:false,recallEnabled:false}});
+ check(!(await call('project_git_info',{cwd:${JSON.stringify(temp)}})).repository,'普通目录不应被视为 Git 工作区');
  useHub.setState({ready:true,init:async()=>{},agents:[${JSON.stringify(agent)}],detections:[{id:'codex',installed:true}],resources:[],roles:[],profiles:[],plugins:[],providerInstances:[{id:${JSON.stringify(instanceId)},agentId:'codex',name:'隔离身份验收账号',createdAt:Date.now()}],workspaces:[{id:'project',name:'检查点项目',path:${JSON.stringify(project)}}],sessions:[{id:'qa',name:'文件检查点原生验收',workspaceId:'project',agentId:'codex',providerInstanceId:${JSON.stringify(instanceId)},mode:'single',roleIds:[],profileId:'',nativeIds:{},messages:[],status:'idle',permissionMode:'full',created:Date.now()}],activeSession:'qa',activeWorkspace:'project',petEnabled:false,activityFloatEnabled:false,sidebarCollapsed:true,tool:null});
  createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
  const started=performance.now();await state().send('执行检查点验收');const elapsedMs=performance.now()-started;
@@ -146,11 +150,12 @@ const state=()=>useHub.getState();
  await until(()=>document.querySelector('.checkpoint-modal nav button[title="notes.md"]'),'原生检查点列表');
  document.querySelector('.checkpoint-modal nav button[title="notes.md"]').click();
  await until(()=>document.querySelector('.checkpoint-code .editor.original .view-lines')?.textContent.includes('用户未暂存'),'只读原始差异');
- check([...document.querySelectorAll('.checkpoint-code .inputarea')].every(input=>input.getAttribute('aria-readonly')==='true'),'检查点差异不应可编辑');
+ const editorInputs=[...document.querySelectorAll('.checkpoint-code .inputarea')];
+ check(editorInputs.length===2&&editorInputs.every(input=>input.getAttribute('aria-autocomplete')==='none'),'检查点的前后差异都应为只读');
  document.querySelector('.checkpoint-check').click();await until(()=>document.querySelector('.checkpoint-preflight')?.textContent.includes('未发现冲突'),'当前文件与暂存区检查');
  await post('/later-edit',{});document.querySelector('.checkpoint-check').click();
  await until(()=>document.querySelector('.checkpoint-preflight li')?.textContent.includes('notes.md'),'后续文件编辑冲突展示');
- check([...document.querySelectorAll('.checkpoint-code .editor.modified .view-line')].some(line=>line.textContent.includes('Agent 更新')),'当前编辑不应覆盖历史差异');
+ check([...document.querySelectorAll('.checkpoint-code .editor.modified .view-line')].some(line=>line.textContent.replaceAll(String.fromCharCode(160),' ').includes('Agent 更新')),'当前编辑不应覆盖历史差异');
  check(document.querySelector('.checkpoint-modal').scrollWidth<=document.querySelector('.checkpoint-modal').clientWidth,'冲突检查界面出现横向溢出');
  check(!document.querySelector('.checkpoint-modal')?.textContent.includes('SECRET'),'私密索引泄漏到界面');
  document.documentElement.dataset.theme='dark';await until(()=>document.querySelector('.checkpoint-code .workspace-code-shell')?.getAttribute('data-color-mode')==='dark','检查点差异跟随深色主题');

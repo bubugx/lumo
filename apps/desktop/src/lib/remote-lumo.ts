@@ -1,11 +1,29 @@
-import type { LumoSettings, LumoSettingsView, LumoWork } from "@lumo/protocol/lumo";
+import type {
+  LumoAppearanceView,
+  LumoSettings,
+  LumoSettingsView,
+  LumoWork,
+} from "@lumo/protocol/lumo";
 import type { RemoteAgentSelection } from "@lumo/protocol/remote-types";
 import { call } from "./bridge";
+import { lumoAppearanceMedia } from "./lumo-appearance";
 import { lumoSelection, normalizeLumoSettings } from "./lumo-settings";
 import { lumoWork } from "./lumo-work";
 import { remoteContentVersion } from "./remote-session-version";
 import { patchSession, useHub } from "./store";
 import { useTaskInbox } from "./task-inbox";
+
+let appearance: { selection?: string; view: LumoAppearanceView } | undefined;
+
+export function remoteLumoAppearance(selection?: string): LumoAppearanceView {
+  if (!appearance || appearance.selection !== selection) {
+    appearance = {
+      selection,
+      view: { version: crypto.randomUUID(), image: lumoAppearanceMedia(selection).image },
+    };
+  }
+  return appearance.view;
+}
 
 const revision = () => {
   const settings = useHub.getState().lumoSettings;
@@ -34,6 +52,11 @@ export async function manageRemoteLumo(
   selection: (value: Record<string, unknown>) => Promise<RemoteAgentSelection>,
 ) {
   const hub = useHub.getState();
+  if (method === "lumo_appearance_get") {
+    const view = remoteLumoAppearance(hub.lumoAppearance);
+    if (args.version !== view.version) throw Error("管家形象已更新，请重新同步");
+    return view;
+  }
   if (method === "lumo_open") {
     let session = hub.sessions.find((s) => s.kind === "lumo");
     if (!session) {
@@ -81,6 +104,8 @@ export async function manageRemoteLumo(
     throw Error("工作偏好不能超过 4000 字");
   if (value.confirmDispatch !== undefined && typeof value.confirmDispatch !== "boolean")
     throw Error("派发确认设置无效");
+  if (value.allowPluginWake !== undefined && typeof value.allowPluginWake !== "boolean")
+    throw Error("插件唤醒设置无效");
   if (value.permissionMode !== undefined && !["auto", "ask", "full"].includes(value.permissionMode))
     throw Error("执行权限无效");
   if (

@@ -5,7 +5,7 @@ import { MousePointer2 } from "lucide-react";
 import { ArtifactImagePreview } from "./ArtifactImagePreview";
 import { useArtifactMedia } from "../lib/use-artifact-media";
 import { useHub } from "../lib/store";
-import { ErrorState, MessageFeedback, Button as UiButton } from "@lumo/ui";
+import { ErrorState, Button as UiButton } from "@lumo/ui";
 import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { ConversationSessionScope } from "../lib/conversation-scope";
 import ReactMarkdown from "react-markdown";
@@ -118,7 +118,15 @@ export function ArtifactLink({
     </a>
   );
 }
-function PDFPreview({ data, url }: { data?: Uint8Array; url?: string }) {
+function PDFPreview({
+  data,
+  url,
+  openInSystem,
+}: {
+  data?: Uint8Array;
+  url?: string;
+  openInSystem?: () => Promise<unknown>;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState(1),
     [count, setCount] = useState(0),
@@ -130,10 +138,12 @@ function PDFPreview({ data, url }: { data?: Uint8Array; url?: string }) {
     let active = true;
     let loading: import("pdfjs-dist").PDFDocumentLoadingTask | undefined;
     void (async () => {
-      const library = await import("pdfjs-dist");
+      // The generic build requires iterator helpers older desktop WebKit lacks.
+      const library = await import("pdfjs-dist/legacy/build/pdf.mjs");
       library.GlobalWorkerOptions.workerSrc = (
-        await import("pdfjs-dist/build/pdf.worker.min.mjs?url")
+        await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")
       ).default;
+      if (!active) return;
       loading = library.getDocument(
         url
           ? { url, disableStream: true, disableAutoFetch: true, rangeChunkSize: 256 * 1024 }
@@ -150,7 +160,7 @@ function PDFPreview({ data, url }: { data?: Uint8Array; url?: string }) {
     return () => {
       active = false;
       pdf.current = undefined;
-      void loading?.destroy();
+      void loading?.destroy().catch(() => {});
     };
   }, [data, url]);
   useEffect(() => {
@@ -217,6 +227,20 @@ function PDFPreview({ data, url }: { data?: Uint8Array; url?: string }) {
       textLayer?.cancel();
     };
   }, [ready, page]);
+  if (error)
+    return (
+      <ErrorState error={error} title="无法预览 PDF">
+        {openInSystem && (
+          <UiButton
+            onClick={() =>
+              void openInSystem().catch((reason) => useHub.getState().notify(errorText(reason)))
+            }
+          >
+            使用系统应用打开
+          </UiButton>
+        )}
+      </ErrorState>
+    );
   return (
     <div className="pdf-preview">
       <div className="preview-pagination">
@@ -230,7 +254,11 @@ function PDFPreview({ data, url }: { data?: Uint8Array; url?: string }) {
           下一页
         </UiButton>
       </div>
-      {error && <MessageFeedback>{error}</MessageFeedback>}
+      {!count && (
+        <div className="tool-empty" role="status">
+          正在加载 PDF…
+        </div>
+      )}
       <div className="pdf-page" ref={host} />
     </div>
   );
@@ -627,6 +655,7 @@ export function ArtifactPreview({
   path,
   content,
   spreadsheetText,
+  assetData,
   readAsset,
   openImage,
   openImageInSystem,
@@ -639,6 +668,7 @@ export function ArtifactPreview({
   path: string;
   content: string;
   spreadsheetText?: string;
+  assetData?: Uint8Array;
   readAsset?: () => Promise<{ data: string }>;
   openImage?: () => Promise<{ id: string; url: string }>;
   openImageInSystem?: () => Promise<unknown>;
@@ -656,14 +686,20 @@ export function ArtifactPreview({
   readAsset = readAsset || (source ? remoteAsset : undefined);
   const kind = previewKind(path);
   const delimited = isDelimitedSpreadsheet(kind);
-  const { data, url, error, setError } = useArtifactMedia({
+  const {
+    data: fetchedData,
+    url,
+    error,
+    setError,
+  } = useArtifactMedia({
     cwd,
     path,
     readAsset,
     openImage,
     revision,
-    enabled: !delimited || spreadsheetText === undefined,
+    enabled: assetData === undefined && (!delimited || spreadsheetText === undefined),
   });
+  const data = assetData ?? fetchedData;
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!data || !host.current || !["docx", "pptx"].includes(kind)) return;
@@ -722,7 +758,7 @@ export function ArtifactPreview({
   if (error)
     return (
       <ErrorState error={error} title="无法预览此文件">
-        {!readAsset && desktop && (
+        {!readAsset && !assetData && desktop && (
           <UiButton
             onClick={() =>
               void call("open_preview_in_system", { cwd, path }).catch((reason) =>
@@ -785,8 +821,7 @@ export function ArtifactPreview({
   if (kind === "unsupported")
     return (
       <div className="tool-empty">
-        此格式暂不支持内嵌预览。旧版 .ppt / .doc 可另存为 .pptx / .docx，.xls / .ods 可另存为 .xlsx
-        后查看。
+        此格式暂不支持内嵌预览。文档、演示文稿和表格可以分别另存为 .docx、.pptx 和 .xlsx 后查看。
         {!readAsset && desktop && (
           <UiButton
             onClick={() =>
@@ -835,7 +870,19 @@ export function ArtifactPreview({
         正在加载文件预览…
       </div>
     );
-  if (kind === "pdf") return <PDFPreview data={data} url={url || undefined} />;
+  if (kind === "pdf")
+    return (
+      <PDFPreview
+        key={JSON.stringify([path, revision, url])}
+        data={data}
+        url={url || undefined}
+        openInSystem={
+          !readAsset && !assetData && desktop
+            ? () => call("open_preview_in_system", { cwd, path })
+            : undefined
+        }
+      />
+    );
   if (kind === "video")
     return (
       <VideoPreview

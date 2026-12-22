@@ -8,7 +8,7 @@ import {
   activityRunning,
   activityFailed,
 } from "@lumo/protocol/activity";
-import { MarkdownMessage } from "./MarkdownMessage";
+import { MarkdownMessage, markdownExcerpt } from "./MarkdownMessage";
 import { styles } from "./mobile-styles";
 import { colors } from "./mobile-theme";
 import { connection, type MobileSession } from "./connection";
@@ -27,6 +27,7 @@ function ProcessItem({
   messageStatus,
   messageStopped = false,
   mentionNames,
+  compact,
 }: {
   block: MessageBlock;
   sessionId: string;
@@ -35,6 +36,7 @@ function ProcessItem({
   messageStatus?: string;
   messageStopped?: boolean;
   mentionNames?: readonly string[];
+  compact?: boolean;
 }) {
   const deviceId = connection.state.activeDeviceId || "";
   const view = conversationCache.view(deviceId, sessionId);
@@ -130,15 +132,39 @@ function ProcessItem({
     )
       void expand(true);
   }, [sessionId, messageId, block.id, block.text, block.status, messageStatus, full, busy, error]);
-  if (block.type === "text")
+  if (block.type === "text") {
+    const excerpt =
+      compact && !assistant && current.textReference?.messageId
+        ? markdownExcerpt(
+            current.text
+              .split("\n")
+              .filter((line) => line.startsWith("> "))
+              .map((line) => line.slice(2))
+              .join("\n"),
+          )
+        : "";
     return (
       <View>
-        <MarkdownMessage
-          text={current.text}
-          assistant={assistant}
-          mentionNames={mentionNames}
-          readingId={JSON.stringify([messageId, block.id])}
-        />
+        {excerpt ? (
+          <View style={styles.lumoQuotedReply}>
+            <Ionicons name="arrow-undo-outline" size={13} color={colors.secondary} />
+            <Text
+              accessibilityLabel={`引用：${excerpt}`}
+              numberOfLines={2}
+              style={[styles.smallMuted, { flex: 1 }]}
+            >
+              {excerpt}
+            </Text>
+          </View>
+        ) : (
+          <MarkdownMessage
+            text={current.text}
+            assistant={assistant}
+            mentionNames={mentionNames}
+            readingId={JSON.stringify([messageId, block.id])}
+            compact={compact}
+          />
+        )}
         {!!error && (
           <Pressable accessibilityRole="button" onPress={() => void expand(true)}>
             <Text style={styles.smallMuted}>{error} · 重试</Text>
@@ -151,6 +177,7 @@ function ProcessItem({
         )}
       </View>
     );
+  }
   return (
     <View
       style={{
@@ -246,10 +273,12 @@ export function MessageContent({
   message,
   sessionId,
   fallback,
+  compact,
 }: {
   message: MobileSession["messages"][number];
   sessionId: string;
   fallback: string;
+  compact?: boolean;
 }) {
   const failure = messageFailureText(message);
   const stopped = stoppedPendingRecord(message);
@@ -281,6 +310,7 @@ export function MessageContent({
               assistant={message.role === "assistant"}
               mentionNames={mentionNames}
               readingId={JSON.stringify([message.id])}
+              compact={compact}
             />
           )}
         {groupBlocks(blocks).map((blocks) =>
@@ -294,6 +324,7 @@ export function MessageContent({
               messageStatus={message.status}
               messageStopped={processStopped}
               mentionNames={mentionNames}
+              compact={compact}
             />
           ) : (
             <ProcessGroup
@@ -334,6 +365,40 @@ export function MessageContent({
     </ArtifactScope>
   );
 }
+
+export function MessageAttachments({
+  message,
+  sessionId,
+}: {
+  message: MobileSession["messages"][number];
+  sessionId: string;
+}) {
+  if (!message.attachments?.length) return null;
+  return (
+    <View style={{ gap: 6, marginTop: 8 }}>
+      {message.attachments.map((file) =>
+        file.mime.startsWith("image/") ? (
+          <MessageImage
+            key={file.id}
+            sessionId={sessionId}
+            messageId={message.id}
+            reference={file.id}
+            attachment
+            name={file.name}
+          />
+        ) : (
+          <View key={file.id} style={styles.attachmentChip}>
+            <Ionicons name="document-outline" size={16} color={colors.accent} />
+            <Text numberOfLines={2} style={[styles.smallMuted, { flexShrink: 1 }]}>
+              {file.name} · {Math.ceil(file.size / 1024)} KB
+            </Text>
+          </View>
+        ),
+      )}
+    </View>
+  );
+}
+
 function groupBlocks(blocks: MessageBlock[]) {
   const groups: MessageBlock[][] = [];
   for (const block of blocks) {

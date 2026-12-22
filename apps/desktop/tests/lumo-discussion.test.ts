@@ -74,6 +74,17 @@ it("reconciles a reply split by a user message with its full final snapshot", ()
   expect(lumoSummary(finished, [earlier, finished])).toBe("筛选验证已通过。");
 });
 
+it("uses the saved text of a completed remote reply even when it has no blocks", () => {
+  const message = {
+    id: "remote-reply",
+    role: "assistant",
+    time: 1,
+    text: "已核对交付文件。<lumo-related>original</lumo-related>",
+  };
+  expect(lumoSummary(message)).toBe("已核对交付文件。");
+  expect(lumoSummary(message, undefined, true)).toBe("");
+});
+
 it("collects quoted replies, child work and explicit same-topic links across interleaved turns", () => {
   const messages = [
     row("original", "user", "请帮我跑验收"),

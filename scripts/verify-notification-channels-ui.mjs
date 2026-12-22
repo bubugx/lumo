@@ -69,6 +69,10 @@ const page = await browser.newPage({ viewport: { width: 1360, height: 1000 } }),
   checks = [];
 page.on("pageerror", (e) => errors.push(e.message));
 const dialog = () => page.getByRole("dialog").last();
+const editScheduleNotifications = async () => {
+  await page.getByRole("button", { name: "编辑 通知链路验收" }).click();
+  await dialog().getByText("高级选项", { exact: true }).click();
+};
 async function select(label, option) {
   await dialog().getByRole("combobox", { name: label, exact: true }).click();
   await page.getByRole("option", { name: option, exact: true }).click();
@@ -185,9 +189,13 @@ try {
   await page.setViewportSize({ width: 1360, height: 1000 });
   await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
   await page.getByRole("button", { name: "定时任务验收", exact: true }).click();
-  await page.getByRole("button", { name: "编辑 通知链路验收" }).click();
-  await dialog().getByLabel("飞书日报群", { exact: false }).check();
-  await dialog().getByLabel("微信个人提醒", { exact: false }).check();
+  await editScheduleNotifications();
+  await dialog()
+    .getByRole("checkbox", { name: /飞书日报群/ })
+    .check();
+  await dialog()
+    .getByRole("checkbox", { name: /微信个人提醒/ })
+    .check();
   await page.screenshot({ path: join(output, "schedule-bindings.png") });
   await dialog().getByRole("button", { name: "保存任务", exact: true }).click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
@@ -200,7 +208,7 @@ try {
   assert.match(first.notice.notice.text, /日报已完成/);
   assert.equal(first.run.notification.state, "sent");
   checks.push("生产 runScheduledTask 到通知派发：微信和飞书绑定快照、真实最终答复、发送回执");
-  await page.getByRole("button", { name: "编辑 通知链路验收" }).click();
+  await editScheduleNotifications();
   await dialog().getByRole("button", { name: "管理通知渠道", exact: true }).click();
   await dialog().getByText("微信个人提醒", { exact: true }).waitFor();
   await dialog().getByRole("button", { name: "关闭弹窗", exact: true }).click();
@@ -216,16 +224,19 @@ try {
     "system",
   );
   checks.push("任务表单内管理通知渠道、恢复系统默认通知");
-  await page.getByRole("button", { name: "编辑 通知链路验收" }).click();
-  await dialog().getByLabel("飞书日报群", { exact: false }).check();
+  await editScheduleNotifications();
+  await dialog()
+    .getByRole("checkbox", { name: /飞书日报群/ })
+    .check();
   await dialog().getByRole("button", { name: "保存任务", exact: true }).click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   await page.evaluate(() => window.__qa.setFailure(true));
   await run();
+  await page.getByRole("button", { name: "查看 通知链路验收 详情", exact: true }).click();
   await page
-    .locator("tbody tr")
-    .first()
+    .getByRole("list", { name: "通知链路验收执行记录" })
     .getByRole("button", { name: /执行详情/ })
+    .first()
     .click();
   await dialog().getByRole("heading", { name: "消息通知 · 发送失败或未确认" }).waitFor();
   await dialog().getByText("系统通知 · 已提交发送", { exact: true }).waitFor();

@@ -26,3 +26,14 @@
 body:has(.message-context-menu[data-state="open"]) .message-selection-actions {
   visibility: hidden;
 }
+
+.message ::selection,
+.message::selection {
+  background-color: var(--message-selection);
+  color: var(--message-selection-text);
+}
+
+::highlight(lumo-message-selection) {
+  background-color: var(--message-selection);
+  color: var(--message-selection-text);
+}

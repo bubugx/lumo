@@ -2,7 +2,6 @@
 use super::*;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
-use tauri_plugin_notification::NotificationExt;
 use tokio::sync::watch;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -381,12 +380,11 @@ fn update_job(app: &AppHandle, file: &Path, id: &str, update: impl FnOnce(&mut E
             .get_webview_window("main")
             .is_some_and(|window| window.is_focused().unwrap_or(false))
     {
-        let _ = app
-            .notification()
-            .builder()
-            .title("任务草稿已就绪")
-            .body("返回 Lumo 审查任务名称和说明，确认后创建任务。")
-            .show();
+        let _ = crate::notifications::show_system(
+            app,
+            "任务草稿已就绪",
+            "返回 Lumo 审查任务名称和说明，确认后创建任务。",
+        );
     }
 }
 fn slots() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
