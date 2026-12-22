@@ -346,6 +346,104 @@ describe("plugin application service", () => {
     });
   });
 
+  describe("concierge push", () => {
+    const pushArgs = {
+      idempotencyKey: "push-1",
+      mode: "notify",
+      title: "构建完成",
+      text: "桌面端构建已通过。",
+      sourceRef: { label: "查看流水线", url: "https://example.com/ci/1" },
+      workspaceIds: ["workspace-1"],
+      desktopNotify: true,
+    };
+
+    test("forwards sanitized payload with authenticated plugin identity", async () => {
+      const f = fixture();
+      f.state().plugins[0].manifest.permissions.push("concierge.push");
+      const receipt = {
+        sessionId: "manager",
+        messageId: "lumo-plugin-push-1",
+        mode: "notify",
+        deduplicated: false,
+        status: "delivered",
+      };
+      f.call.mockResolvedValueOnce(receipt as never);
+      await expect(
+        f.dispatcher.invoke("concierge.push", {
+          ...pushArgs,
+          pluginId: "forged.plugin",
+          extra: "ignored",
+        }),
+      ).resolves.toEqual(receipt);
+      expect(f.call).toHaveBeenCalledExactlyOnceWith("plugin_concierge_push", {
+        pluginId: "test.plugin",
+        request: pushArgs,
+      });
+    });
+
+    test("requires concierge.push permission and enabled plugin status", async () => {
+      const f = fixture();
+      await expect(f.dispatcher.invoke("concierge.push", pushArgs)).rejects.toThrow(
+        "插件缺少 concierge.push 权限",
+      );
+      const plugin = f.state().plugins[0];
+      plugin.manifest.permissions.push("concierge.push");
+      plugin.enabled = false;
+      await expect(f.dispatcher.invoke("concierge.push", pushArgs)).rejects.toThrow("已停用");
+      expect(f.call).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      [{ ...pushArgs, idempotencyKey: "  " }, "idempotencyKey"],
+      [{ ...pushArgs, mode: "invalid" }, "mode"],
+      [{ ...pushArgs, text: "   " }, "正文"],
+      [{ ...pushArgs, title: 123 }, "标题"],
+      [{ ...pushArgs, sourceRef: { label: 123 } }, "sourceRef"],
+      [{ ...pushArgs, workspaceIds: [123] }, "workspaceIds"],
+      [{ ...pushArgs, desktopNotify: "yes" }, "desktopNotify"],
+    ])("rejects invalid concierge.push fields before native IPC (%j)", async (args, pattern) => {
+      const f = fixture();
+      f.state().plugins[0].manifest.permissions.push("concierge.push");
+      await expect(f.dispatcher.invoke("concierge.push", args)).rejects.toThrow(pattern);
+      expect(f.call).not.toHaveBeenCalled();
+    });
+
+    test.each([undefined, true])(
+      "rejects background tool pushes without a writable job (readOnly: %s)",
+      async (readOnly) => {
+        const f = fixture(true, readOnly);
+        f.state().plugins[0].manifest.permissions.push("concierge.push");
+        await expect(f.dispatcher.invoke("concierge.push", pushArgs)).rejects.toThrow(
+          "没有写入授权",
+        );
+        expect(f.call).not.toHaveBeenCalled();
+      },
+    );
+
+    test("reauthorizes active writable background tool job before pushing", async () => {
+      const f = fixture(true, false);
+      f.state().plugins[0].manifest.permissions.push("concierge.push");
+      await f.dispatcher.invoke("concierge.push", {
+        idempotencyKey: "push-bg",
+        mode: "wake",
+        text: "触发后台巡检事件",
+      });
+      expect(f.call).toHaveBeenNthCalledWith(1, "plugin_tool_runtime", {
+        pluginId: "test.plugin",
+        action: "authorize",
+        args: f.dependencies.activeJob(),
+      });
+      expect(f.call).toHaveBeenNthCalledWith(2, "plugin_concierge_push", {
+        pluginId: "test.plugin",
+        request: {
+          idempotencyKey: "push-bg",
+          mode: "wake",
+          text: "触发后台巡检事件",
+        },
+      });
+    });
+  });
+
   test.each([false, true])(
     "workflow generation keeps its source scope when navigation changes (source moved: %s)",
     async (moved) => {

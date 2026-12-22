@@ -9,6 +9,8 @@ export interface LumoSettings {
   reasoningEffort?: string;
   permissionMode?: PermissionMode;
   confirmDispatch?: boolean;
+  /** Allow enabled plugins with concierge.push permission to wake Lumo concierge. */
+  allowPluginWake?: boolean;
   instructions?: string;
   /** Omitted means all available roles; an empty array disables role selection. */
   roleIds?: string[];

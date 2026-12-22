@@ -267,6 +267,15 @@ export interface Message {
   lumoRelatedMessageId?: string;
   lumoProgress?: boolean;
   lumoWorkIds?: string[];
+  pluginPush?: {
+    pluginId: string;
+    pluginName: string;
+    mode: "notify" | "wake";
+    title?: string;
+    idempotencyKey: string;
+    sourceRef?: { label: string; url?: string };
+    workspaceIds?: string[];
+  };
   roleExecution?: {
     configurationVersion: number;
     allowedDeviceIds?: string[];

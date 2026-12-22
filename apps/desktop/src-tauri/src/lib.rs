@@ -3090,6 +3090,7 @@ pub fn run() {
             host_queue::host_queue_list,
             task_inbox::task_inbox_list,
             task_inbox::concierge::lumo_work_list,
+            task_inbox::concierge::plugin_push::plugin_concierge_push,
             task_inbox::automation::task_automation_settings,
             task_inbox::automation::task_automation_save,
             task_inbox::defaults::task_defaults_settings,

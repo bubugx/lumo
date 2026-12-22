@@ -69,7 +69,7 @@ pub fn prepare(root: &Path, request: &mut RunRequest, snapshot: &Value) -> Resul
                 ms.iter().rev().find(|m| m["role"] == "user")
             }
         })
-        .filter(|message| message["lumoGoalId"].is_null());
+        .filter(|message| message["lumoGoalId"].is_null() && message["pluginPush"].is_null());
     let text = source.unwrap_or(&Value::Null)["blocks"]
         .as_array()
         .into_iter()

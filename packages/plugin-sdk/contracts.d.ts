@@ -38,7 +38,42 @@ export type NotificationRequest = {
   title: string;
   text: string;
 };
+export type ConciergePushMode = "notify" | "wake";
+export type ConciergePushSourceRef = {
+  label: string;
+  url?: string;
+};
+export type ConciergePushRequest = {
+  /** Stable idempotency key unique within the plugin; retries must reuse it. */
+  idempotencyKey: string;
+  /** notify: write to Lumo concierge stream (zero tokens); wake: enqueue to wake Lumo concierge. */
+  mode: ConciergePushMode;
+  /** Optional short title (max 160 chars) for card header and system notification title. */
+  title?: string;
+  /** Markdown message body (max 32 KiB). */
+  text: string;
+  /** Optional external source summary/link displayed in the card metadata area. */
+  sourceRef?: ConciergePushSourceRef;
+  /** Optional suggested project workspaceIds (hint only; does not expand authorization). */
+  workspaceIds?: string[];
+  /** Whether to show a desktop notification when user is not viewing concierge (default true). */
+  desktopNotify?: boolean;
+};
+export type ConciergePushReceipt = {
+  sessionId: string;
+  messageId: string;
+  mode: ConciergePushMode;
+  /** Enqueued runId (present only in wake mode). */
+  runId?: string;
+  /** True when replaying an existing idempotent push. */
+  deduplicated: boolean;
+  status: "delivered" | "queued";
+};
 export function invoke(method: "notifications.send", args: NotificationRequest): Promise<null>;
+export function invoke(
+  method: "concierge.push",
+  args: ConciergePushRequest,
+): Promise<ConciergePushReceipt>;
 export function invoke(method: "tasks.propose", args: TaskProposalRequest): Promise<TaskInboxItem>;
 export function invoke<T = unknown>(method: string, args?: Record<string, unknown>): Promise<T>;
 export const knowledge: {
@@ -102,6 +137,10 @@ export const composer: {
 export const notifications: {
   /** Submit a desktop system notification. Requires notifications.send permission. */
   send(args: NotificationRequest): Promise<null>;
+};
+export const concierge: {
+  /** Push a message to Lumo concierge or wake concierge to process an event. Requires concierge.push permission. */
+  push(args: ConciergePushRequest): Promise<ConciergePushReceipt>;
 };
 export const figma: {
   status(): Promise<{ connected: boolean; name?: string }>;

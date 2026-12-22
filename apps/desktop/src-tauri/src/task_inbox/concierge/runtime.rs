@@ -5,6 +5,7 @@ use crate::types::{RunRequest, SingleTurnPreparation};
 pub(crate) fn schema(db: &rusqlite::Connection) -> Result<(), String> {
     super::sessions::schema(db)?;
     super::followup::schema(db)?;
+    super::plugin_push::schema(db)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS lumo_goals(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,document TEXT NOT NULL,created_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS lumo_goal_session ON lumo_goals(session_id,created_at);
       CREATE TABLE IF NOT EXISTS lumo_runs(run_id TEXT PRIMARY KEY,goal_id TEXT NOT NULL,task_id TEXT,tokens INTEGER NOT NULL DEFAULT 0,cost REAL NOT NULL DEFAULT 0,cost_known INTEGER NOT NULL DEFAULT 0,tool_calls INTEGER NOT NULL DEFAULT 0);
