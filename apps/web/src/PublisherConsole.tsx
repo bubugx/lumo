@@ -1,12 +1,16 @@
-import { MessageFeedback } from "@lumo/ui";
-import { Button as UiButton, Input as UiInput, Textarea as UiTextarea } from "@lumo/ui";
+import {
+  Button as UiButton,
+  Input as UiInput,
+  MessageFeedback,
+  SearchInput,
+  Textarea as UiTextarea,
+} from "@lumo/ui";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Plus,
   ArrowUpRight,
   RefreshCw,
-  Search,
   Puzzle,
   LogOut,
   Copy,
@@ -168,15 +172,13 @@ export default function PublisherConsole() {
         </div>
       </header>
       <div className="publisher-toolbar">
-        <label className="publisher-search">
-          <Search size={17} aria-hidden="true" />
-          <UiInput
-            aria-label="搜索我的插件"
-            placeholder="搜索名称或 npm 包名…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
+        <SearchInput
+          className="site-search publisher-search"
+          aria-label="搜索我的插件"
+          placeholder="搜索名称或 npm 包名…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
         <div className="toolbar">
           <Link to="/docs/plugins" className="text-link">
             开发文档 <ArrowUpRight size={14} />

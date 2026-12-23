@@ -14,7 +14,7 @@ import { lazyView } from "./lazy-view";
 import { Button as UiButton } from "@lumo/ui";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 export { TerminalPane } from "./TerminalPane";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Browser } from "./Browser";
 import { ToolSurface } from "./ToolSurface";
 import {
@@ -53,6 +53,8 @@ export function ToolPanel({
   sessionId: requestedSessionId,
   visible: panelVisible = true,
   floating = false,
+  dockWidth,
+  viewportHeight,
   maximized,
   onToggleMaximize,
   onCollapse,
@@ -61,6 +63,8 @@ export function ToolPanel({
   visible?: boolean;
   activeTab: "changes" | "terminal" | "browser" | "files" | "activity";
   floating?: boolean;
+  dockWidth: number;
+  viewportHeight: number;
   maximized: boolean;
   onToggleMaximize: () => void;
   onCollapse: () => void;
@@ -104,22 +108,15 @@ export function ToolPanel({
         pluginSurface: active.kind === "plugin" ? "tool" : "",
       });
   }, [sessionId]);
-  const mirrorHost = useRef<HTMLDivElement>(null);
   const mirrors = mirrorTabs(tabs, sessionId, activeId, terminals);
-  const [surfaceSize, setSurfaceSize] = useState({ width: 960, height: 640 });
-  useEffect(() => {
-    const host = mirrorHost.current?.closest(".app-tools");
-    if (!host || floating || !tool) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (!floating && entry.contentRect.width > 0 && mirrorHost.current?.clientHeight)
-        setSurfaceSize({
-          width: entry.contentRect.width,
-          height: mirrorHost.current.clientHeight,
-        });
-    });
-    observer.observe(host);
-    return () => observer.disconnect();
-  }, [floating, tool]);
+  const surfaceSize = useMemo(() => {
+    const style = getComputedStyle(document.documentElement);
+    const size = (property: string) => parseFloat(style.getPropertyValue(property));
+    return {
+      width: Math.max(1, dockWidth - size("--tool-dock-border") - size("--tool-dock-padding")),
+      height: Math.max(1, viewportHeight - size("--tool-dock-header-height")),
+    };
+  }, [dockWidth, viewportHeight]);
   const [cwd, setCwd] = useState("");
   const [directoryReady, setDirectoryReady] = useState(false);
   const [directorySessionId, setDirectorySessionId] = useState("");
@@ -463,7 +460,7 @@ export function ToolPanel({
           </ToolIconButton>
         </div>
       </div>
-      <div className="tool-content" ref={mirrorHost}>
+      <div className="tool-content">
         {allTabs.map((tab) => {
           const active = activeId === tab.id && tab.sessionId === sessionId;
           const mirrored = floating && mirrors.some((t) => t.id === tab.id);

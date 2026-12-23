@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { createNavigationSelector } from "../src/lib/navigation-sessions";
+import { computerSessionSummaries } from "../src/lib/computer-session-index";
 import type { Session } from "../src/lib/types";
 
 it("isolates navigation from background tokens but publishes status, activity and title changes", () => {
@@ -53,4 +54,22 @@ it("isolates navigation from background tokens but publishes status, activity an
     }),
   ).not.toBe(initial);
   expect(select({ sessions: [] })).toEqual([]);
+});
+
+it("uses completion time in both navigation and remote indexes, including earlier transcript turns", () => {
+  const select = createNavigationSelector();
+  const session = {
+    id: "resumed",
+    created: 1,
+    name: "resumed task",
+    status: "completed",
+    messages: [
+      { id: "earlier-turn", role: "assistant", time: 5, finishedAt: 50, blocks: [] },
+      { id: "later-turn", role: "assistant", time: 20, finishedAt: 30, blocks: [] },
+    ],
+  } as Session;
+  expect(select({ sessions: [session] })[0]).toMatchObject({ activity: 50, completedAt: 50 });
+  expect(computerSessionSummaries([session])[0]).toMatchObject({ activity: 50, completedAt: 50 });
+  expect(select({ sessions: [{ ...session, status: "error" }] })[0].completedAt).toBeUndefined();
+  expect(select({ sessions: [{ ...session, status: "thinking" }] })[0].completedAt).toBeUndefined();
 });

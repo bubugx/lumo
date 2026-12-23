@@ -1,6 +1,7 @@
 {
   "new": "CmdOrCtrl+N",
   "search": "CmdOrCtrl+K",
+  "findMessage": "CmdOrCtrl+F",
   "project": "CmdOrCtrl+O",
   "settings": "CmdOrCtrl+Comma",
   "sidebar": "CmdOrCtrl+B",

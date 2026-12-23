@@ -178,6 +178,228 @@ acceptance: try {
         .computers.map((computer) => [computer.computerId.slice(-1), computer.id]),
     ),
   );
+  const verifyFullMessage = async () => {
+    const host = hostPages.B;
+    const shortenPreview = async (role, length, olderCount = 0) => {
+      const shorter = await host.evaluate(
+        ({ role, length, olderCount }) =>
+          window.__computerQA.pushShorterPreview(role, length, olderCount),
+        { role, length, olderCount },
+      );
+      await page.waitForFunction(
+        ({ deviceId, id, text }) =>
+          window.__computerQA.devices
+            .snapshotFor(deviceId)
+            ?.snapshot.sessions.find((session) => session.id === "long-session")
+            ?.messages.find((message) => message.id === id)?.blocks?.[0]?.text === text,
+        { deviceId: ids.B, ...shorter },
+      );
+    };
+    await page.evaluate((id) => window.__computerQA.open(id, "long-session"), ids.B);
+    const remote = page.locator('.computer-remote-conversation[data-session-id="long-session"]');
+    const user = remote.locator("article.message.user");
+    const lastItem = user.locator(".markdown ol > li").last();
+    const loadUser = lastItem.getByRole("button", { name: "加载完整消息", exact: true });
+    await loadUser.waitFor();
+    assert.equal(await user.getByText("[内容已截取]", { exact: false }).count(), 0);
+    assert.equal(await user.locator(".changes-expand").count(), 0);
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await loadUser.scrollIntoViewIfNeeded();
+    await loadUser.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "复制消息", exact: true }).press("Enter");
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assert(copied.includes("保留编号列表") && !copied.includes("加载完整消息"));
+    await host.evaluate(() => (window.__computerQA.holdMessage = true));
+    await loadUser.press("Enter");
+    const loading = lastItem.getByRole("button", { name: "正在加载…", exact: true });
+    await loading.waitFor();
+    assert.equal(await loading.getAttribute("aria-busy"), "true");
+    await host.waitForFunction(() => !!window.__computerQA.releaseMessage);
+    await shortenPreview("user", 15990);
+    assert.equal(await loading.count(), 1);
+    await host.evaluate(() => window.__computerQA.releaseMessage("本次读取中断"));
+    await lastItem.getByRole("alert").filter({ hasText: "本次读取中断" }).waitFor();
+    await lastItem.getByRole("button", { name: "重试加载完整消息", exact: true }).click();
+    await user.getByText("用户完整消息末尾", { exact: true }).waitFor();
+    assert.equal(await user.locator(".message-load-full").count(), 0);
+    assert.equal(await user.locator(".markdown ol > li").count(), 2);
+    checks.push(
+      "remote user continuation stays in the final list item during loading, errors and retry",
+    );
+
+    const assistant = remote.locator('article.message[data-message-id="reply-long-session"]');
+    await assistant
+      .locator(".markdown")
+      .getByRole("button", { name: "加载完整消息", exact: true })
+      .click();
+    await assistant.getByText("记录末尾已取回", { exact: false }).waitFor();
+    assert.equal(await assistant.locator(".message-load-full").count(), 0);
+    const loadedOffsets = () =>
+      host.evaluate(() =>
+        window.__computerQA.calls
+          .filter(
+            (call) => call.method === "get_message" && call.args.messageId === "reply-long-session",
+          )
+          .map((call) => call.args.offset),
+      );
+    assert.deepEqual(await loadedOffsets(), [0, 32000, 64000]);
+    await shortenPreview("assistant", 500, 110);
+    await assistant.getByText("记录末尾已取回", { exact: false }).waitFor();
+    assert.equal(await assistant.locator(".message-load-full").count(), 0);
+    const scroll = remote.locator(".conversation-scroll");
+    await scroll.evaluate((element) => element.scrollTo(0, 0));
+    await assistant.waitFor({ state: "detached" });
+    await scroll.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+    await assistant.getByText("记录末尾已取回", { exact: false }).waitFor();
+    assert.equal(await assistant.locator(".message-load-full").count(), 0);
+    assert.deepEqual(await loadedOffsets(), [0, 32000, 64000]);
+    checks.push(
+      "long source transcript expands in revision-checked pages and stays open after a shorter snapshot and history row remount",
+    );
+  };
+  if (process.argv.includes("--message-preview")) {
+    await verifyFullMessage();
+    await report();
+    break acceptance;
+  }
+  if (process.argv.includes("--conversation-find")) {
+    await page.evaluate(() => window.__computerQA.seedFind());
+    const local = page.locator('.workbench .conversation[data-session-id="find-session"]');
+    const first = local.locator('[data-message-id="find-message-0"]');
+    const last = local.locator('[data-message-id="find-message-1199"]');
+    const mac = await page.evaluate(() => /Mac/.test(navigator.platform));
+    const activeMark = "[data-conversation-find-active]";
+    const field = page.getByRole("searchbox", { name: "查找会话消息", exact: true });
+    const counter = page.locator(".conversation-find-count");
+    const waitCount = (value) => counter.getByText(value, { exact: true }).waitFor();
+    const assertInView = async (locator) => {
+      await locator.first().waitFor();
+      await page.waitForFunction(
+        (selector) => {
+          const match = document.querySelector(selector);
+          const visible = match?.closest(".conversation-scroll")?.getBoundingClientRect();
+          const rect = match?.getBoundingClientRect();
+          return !!(visible && rect && rect.top >= visible.top && rect.bottom <= visible.bottom);
+        },
+        await locator.first().evaluate((mark) => {
+          const row = mark.closest("[data-message-id]");
+          const history = row.closest(".conversation");
+          const deviceId = history.dataset.computerId;
+          return `.workbench .conversation[data-session-id="${history.dataset.sessionId}"]${deviceId ? `[data-computer-id="${deviceId}"]` : ":not([data-computer-id])"} [data-message-id="${row.dataset.messageId}"] [data-conversation-find-active]`;
+        }),
+      );
+    };
+    await last.waitFor();
+    assert.equal(await first.count(), 0);
+    const editor = local.locator(".tiptap");
+    await editor.fill("查找时保留草稿");
+    await page.keyboard.press("Control+f");
+    await field.waitFor();
+    assert(await field.evaluate((node) => node === document.activeElement));
+    const searchWorker = page.waitForEvent("worker", {
+      predicate: (worker) => worker.url().includes("conversation-find.worker"),
+    });
+    await field.fill("会话词条");
+    await searchWorker;
+    await waitCount("1 / 3");
+    await assertInView(first.locator(activeMark));
+    assert.equal(await first.locator(activeMark).count(), 2);
+    assert((await local.locator("article.message").count()) < 120);
+    await field.press("Enter");
+    await waitCount("2 / 3");
+    await assertInView(last.locator(activeMark));
+    await field.press("Enter");
+    await waitCount("3 / 3");
+    assert.equal(
+      await last.locator(activeMark).evaluate((mark) => mark.previousSibling?.textContent),
+      "。还有一个",
+    );
+    await field.press("Enter");
+    await waitCount("1 / 3");
+    await assertInView(first.locator(activeMark));
+    await shot("local-conversation-find");
+    await page.getByRole("button", { name: "上一个匹配", exact: true }).click();
+    await waitCount("3 / 3");
+    await assertInView(last.locator(activeMark));
+    await field.fill("不存在词条");
+    await waitCount("无匹配");
+    assert.equal(await local.locator("mark.conversation-find-match").count(), 0);
+    await field.press("Escape");
+    await field.waitFor({ state: "detached" });
+    assert.equal(await editor.innerText(), "查找时保留草稿");
+    assert(await editor.evaluate((node) => node === document.activeElement));
+    if (mac) {
+      await page.keyboard.press("Meta+f");
+      await field.waitFor();
+      await field.press("Escape");
+      await field.waitFor({ state: "detached" });
+    }
+    checks.push(
+      "local find searches 1,200 virtualized messages, highlights across Markdown and wraps in both directions",
+    );
+
+    await page.evaluate(() => window.__computerQA.hub.getState().update({ page: "settings" }));
+    await page.getByRole("button", { name: "键盘快捷键", exact: true }).click();
+    await page.getByRole("searchbox", { name: "搜索快捷键", exact: true }).fill("查找消息");
+    await page.getByRole("button", { name: /^编辑在当前会话查找消息快捷键/ }).click();
+    const dialog = page.getByRole("dialog", { name: /编辑快捷键/ });
+    await dialog.waitFor();
+    await page.keyboard.press(mac ? "Meta+k" : "Control+k");
+    await dialog.getByRole("alert").filter({ hasText: "全局搜索" }).waitFor();
+    await page.keyboard.press("Control+Alt+f");
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(
+      await page.evaluate(() => JSON.parse(localStorage.getItem("lumo.shortcuts")).findMessage),
+      "Ctrl+Alt+F",
+    );
+    await page.getByRole("button", { name: "返回聊天", exact: true }).click();
+    await editor.focus();
+    await page.keyboard.press("Control+Alt+f");
+    await field.waitFor();
+    await field.press("Escape");
+    checks.push("find shortcut can be reassigned in settings with conflict detection");
+
+    await hostPages.B.evaluate(() => window.__computerQA.seedFind());
+    await page.evaluate((id) => window.__computerQA.open(id, "find-session"), ids.B);
+    const remote = page.locator('.computer-remote-conversation[data-session-id="find-session"]');
+    await remote
+      .getByText("最后一条消息里的会话词条。还有一个会话词条。", { exact: true })
+      .waitFor();
+    await remote.getByRole("textbox", { name: "发给 工作电脑 B 的消息" }).focus();
+    await page.keyboard.press("Control+Alt+f");
+    await field.fill("跨机隐藏词");
+    await waitCount("1 / 1");
+    await assertInView(remote.locator('[data-message-id="find-message-10"]').locator(activeMark));
+    assert(
+      await hostPages.B.evaluate(() =>
+        window.__computerQA.calls.some(
+          (call) => call.method === "message_history" && call.args.sessionId === "find-session",
+        ),
+      ),
+    );
+    const reads = () =>
+      hostPages.B.evaluate(() =>
+        window.__computerQA.calls
+          .filter(
+            (call) => call.method === "get_message" && call.args.messageId === "find-message-10",
+          )
+          .map((call) => call.args.offset),
+      );
+    assert.deepEqual(await reads(), [0, 32000, 64000]);
+    await field.fill("会话词条");
+    await waitCount("1 / 4");
+    await field.press("Enter");
+    await waitCount("2 / 4");
+    await assertInView(remote.locator('[data-message-id="find-message-10"]').locator(activeMark));
+    assert.deepEqual(await reads(), [0, 32000, 64000]);
+    await shot("remote-conversation-find");
+    checks.push(
+      "remote find pages backwards, reveals truncated text, and reuses the same three reads when revisiting a deep hit",
+    );
+    await report();
+    break acceptance;
+  }
   if (process.argv.includes("--remote-send-feedback")) {
     const host = hostPages.B;
     await host.evaluate(() => {
@@ -873,19 +1095,50 @@ acceptance: try {
   checks.push(
     "A reply reaches B original session through encrypted relay and production source dispatcher, C unchanged",
   );
-  await page.evaluate((id) => window.__computerQA.open(id, "long-session"), ids.B);
-  await page.getByRole("button", { name: "读取完整内容", exact: true }).click();
-  await page.getByText("记录末尾已取回", { exact: false }).waitFor();
-  assert.deepEqual(
-    await hostPages.B.evaluate(() =>
-      window.__computerQA.calls
-        .filter((call) => call.method === "get_message" && call.args.sessionId === "long-session")
-        .map((call) => call.args.offset),
-    ),
-    [0, 32000, 64000],
+  await verifyFullMessage();
+  await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.B);
+  const sourceConversation = page.locator(".computer-remote-conversation");
+  await sourceConversation.getByRole("link", { name: "查看来源任务", exact: true }).click();
+  const sourceTask = page.getByRole("textbox", { name: "任务名称", exact: true });
+  await sourceTask.waitFor();
+  assert.equal(await sourceTask.inputValue(), "B 的待跟进任务");
+  await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.B);
+  await sourceConversation.getByRole("link", { name: "查看来源计划", exact: true }).click();
+  const sourceSchedule = page.getByRole("textbox", { name: "任务名称", exact: true });
+  await sourceSchedule.waitFor();
+  assert.equal(await sourceSchedule.inputValue(), "B 的每日检查");
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  checks.push("message links open the source computer's task and plan even when IDs match locally");
+  await hostPages.B.evaluate(async () => {
+    window.__computerQA.omitCapability = "task_defaults_v1";
+    await window.__computerQA.push();
+  });
+  await page.waitForFunction((id) => {
+    const snapshot = window.__computerQA.devices.snapshotFor(id)?.snapshot;
+    return snapshot?.capabilities && !snapshot.capabilities.includes("task_defaults_v1");
+  }, ids.B);
+  await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.B);
+  await sourceConversation.getByRole("link", { name: "来源任务默认设置", exact: true }).click();
+  await page.getByText("来源电脑的版本不支持全局任务默认设置。", { exact: true }).first().waitFor();
+  assert(await sourceConversation.isVisible());
+  await hostPages.B.evaluate(async () => {
+    window.__computerQA.omitCapability = undefined;
+    await window.__computerQA.push();
+    window.__computerQA.holdSchedule = true;
+  });
+  await sourceConversation.getByRole("link", { name: "查看来源计划", exact: true }).click();
+  await hostPages.B.waitForFunction(() => !!window.__computerQA.releaseSchedule);
+  await page.evaluate((id) => window.__computerQA.setScope("schedules", id), ids.C);
+  const currentSchedule = page.getByTitle("删除 C 的每日检查", { exact: true });
+  await currentSchedule.waitFor();
+  assert(await currentSchedule.isDisabled());
+  await hostPages.B.evaluate(() => window.__computerQA.releaseSchedule());
+  await page.waitForFunction(
+    () => !document.querySelector('[title="删除 C 的每日检查"]')?.disabled,
   );
+  assert.equal(await sourceSchedule.count(), 0);
   checks.push(
-    "long source transcript expands in revision-checked pages beyond the live snapshot excerpt",
+    "old hosts cannot open unsupported defaults and delayed schedule details respect the selected computer",
   );
   await page.evaluate((id) => window.__computerQA.open(id, "approval"), ids.B);
   await page.getByText("请选择下一步", { exact: true }).waitFor();
@@ -1090,7 +1343,7 @@ acceptance: try {
       .getState()
       .update({ page: "settings", settingsTarget: { tab: "archive" } });
   }, ids.B);
-  await page.getByText("阅读完整执行记录", { exact: true }).waitFor();
+  await page.locator(".archive-session").getByText("阅读完整执行记录", { exact: true }).waitFor();
   const archiveSearch = page.getByRole("searchbox", { name: "搜索归档会话" });
   for (const theme of ["light", "dark"]) {
     await page.evaluate((theme) => window.__computerQA.setTheme(theme), theme);

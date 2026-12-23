@@ -28,7 +28,7 @@ fn revision(resource: &Resource) -> String {
     crate::host_store::fingerprint(&json!(resource.content))
 }
 fn summary(resource: &Resource) -> Value {
-    json!({"path":resource.path,"name":resource.name,"kind":resource.kind,"revision":revision(resource)})
+    json!({"id":resource.id,"path":resource.path,"name":resource.name,"kind":resource.kind,"revision":revision(resource)})
 }
 fn selected(root: &str, args: &Value) -> Result<Resource, String> {
     let path = storage::within(root, args["path"].as_str().ok_or("缺少资源路径")?)?;

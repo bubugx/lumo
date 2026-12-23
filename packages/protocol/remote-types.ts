@@ -271,6 +271,7 @@ export type SavedDevice = {
 
 export type RemoteSessionSummary = Omit<MobileSession, "messages"> & {
   activity: number;
+  completedAt?: number;
   messages?: never;
 };
 export type RemoteSessionIndex = {

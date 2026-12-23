@@ -47,6 +47,7 @@ import {
   type ShortcutId,
 } from "./lib/app-shortcuts";
 import { listenForSearchShortcut } from "./lib/search-shortcut";
+import { openConversationFind } from "./lib/conversation-find-context";
 import { openSearchTarget } from "./lib/search-navigation";
 import type { SearchTarget } from "./lib/global-search";
 const Feedback = lazyView(
@@ -318,16 +319,19 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const sidebarPlugins = s.plugins.filter(
     (p) => p.enabled && pluginContributions(p)?.sidebar && p.manifest.panel,
   );
-  const [viewportWidth, setViewportWidth] = useState(window.innerWidth);
+  const [viewport, setViewport] = useState(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+  }));
   useEffect(() => {
-    const resize = () => setViewportWidth(window.innerWidth);
+    const resize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, []);
   // Keep the visible session sidebar outside the tool panel's resize range.
   const sidebarVisible = chatPage && !s.sidebarCollapsed;
   const navigationWidth = 52 + (sidebarVisible ? s.sidebarWidth || 260 : 0);
-  const maxToolWidth = Math.max(240, viewportWidth - navigationWidth);
+  const maxToolWidth = Math.max(240, viewport.width - navigationWidth);
   const [toolMaximized, setToolMaximized] = useState(false);
   const previousToolWidth = useRef(s.toolWidth || 480);
   const toolWidth = toolMaximized ? maxToolWidth : Math.min(s.toolWidth || 480, maxToolWidth);
@@ -362,6 +366,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           break;
         case "search":
           openSearch();
+          break;
+        case "findMessage":
+          openConversationFind();
           break;
         case "settings":
           hub.update({ page: "settings" });
@@ -516,6 +523,15 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       if (recording || !binding) return;
       const id = shortcutCommand(binding, bindings);
       if (!id) return;
+      if (id === "findMessage") {
+        if (
+          event.target instanceof Element &&
+          event.target.closest(".app-tools, .monaco-editor, [role=dialog], [role=menu]")
+        )
+          return;
+        if (!event.repeat && openConversationFind()) event.preventDefault();
+        return;
+      }
       event.preventDefault();
       if (!event.repeat) runShortcut(id);
     };
@@ -957,6 +973,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 visible={toolsPage}
                 activeTab={s.tool || lastTool.current}
                 floating={!dockVisible}
+                dockWidth={toolWidth}
+                viewportHeight={viewport.height}
                 maximized={toolsExpanded}
                 onToggleMaximize={toggleToolMaximize}
                 onCollapse={() => s.update({ tool: null })}

@@ -38,7 +38,7 @@ const sessions=[make('history-a','历史任务一'),make('history-b','历史任�
 let saved;try{saved=JSON.parse(localStorage.getItem('lumo-preview'))}catch{}
 useHub.setState({...initial,...saved,workspaces:saved?.workspaces||workspaces,sessions:saved?.sessions||sessions,activeSession:'history-b',ready:true});
 const navigation=createNavigationSelector();
-window.__qa={hub:useHub,status(changes){const hub=useHub.getState();hub.update({sessions:hub.sessions.map(session=>changes[session.id]?{...session,status:changes[session.id]}:session)});},save:()=>useHub.getState().save()};
+window.__qa={hub:useHub,status(changes){const hub=useHub.getState();hub.update({sessions:hub.sessions.map(session=>changes[session.id]?{...session,status:changes[session.id]}:session)});},finish(id,time,finishedAt){const hub=useHub.getState();hub.update({sessions:hub.sessions.map(session=>session.id===id?{...session,status:'completed',messages:[{id:id+'-'+finishedAt,role:'assistant',time,finishedAt,status:'completed',blocks:[]}]}:session)});},save:()=>useHub.getState().save()};
 function Fixture(){const state=useHub();const [version,remount]=useState(0);window.__qa.remount=()=>remount(value=>value+1);return <div style={{display:'flex',height:'100vh',background:'var(--bg)'}}><aside className='sidebar' style={{width:340,flex:'0 0 340px',position:'relative',padding:12,overflowY:'auto'}}><SessionList key={version} sessions={navigation(state)} workspaces={state.workspaces} activeId={state.activeSession} onSelect={id=>state.update({activeSession:id})} onAddProject={()=>{}}/></aside><main style={{padding:32}}><h1>项目内会话排序验收</h1><p>原始组件与状态投影；执行状态使用隔离数据。</p></main></div>}
 createRoot(document.getElementById('root')).render(<Fixture/>);
 `;
@@ -148,7 +148,9 @@ try {
     const promoted = ["run-a", "run-b", "run-c", "history-a", "history-b"];
     await waitOrder("lumo", promoted);
     await capture("running-first");
-    const selected = await page.locator(".chat-open[aria-current=page] .chat-name").textContent();
+    const selected = await rows("lumo")
+      .locator(".chat-open[aria-current=page] .chat-name")
+      .textContent();
     assert.equal(selected, "历史任务二");
     pass("旧手动顺序下，三个执行或待审批任务移到前面，原先被折叠的执行任务进入首屏");
     await status({ "run-a": "completed", "run-b": "completed", "run-c": "completed" });
@@ -212,6 +214,71 @@ try {
     await page.getByRole("button", { name: "Lumo", exact: true }).click();
     await waitOrder("lumo", ["run-c", "run-b", "history-c", "run-a", "history-a"]);
     pass("组件重建、页面重载及折叠展开后顺序保持，固定分组和归档过滤保留");
+
+    const recent = page.getByRole("region", { name: "最近会话" });
+    const recentRows = recent.locator('[data-sort-scope="recentChats"]');
+    const recentOrder = () =>
+      recentRows.evaluateAll((elements) => elements.map((element) => element.dataset.sortId));
+    const copies = page.locator('[data-sort-id="run-a"] .chat-open');
+    const dots = copies.locator(".session-completed");
+    const finishAt = await page.evaluate(() => {
+      const { since } = JSON.parse(localStorage.getItem("lumo.sidebar-completions.v1"));
+      window.__qa.finish("history-a", since - 20, since - 10);
+      window.__qa.finish("recent", since + 100, since + 120);
+      window.__qa.finish("run-a", since - 50, since + 200);
+      window.__qa.finish("computer/qa/run", since + 50, since + 160);
+      return since + 200;
+    });
+    assert.deepEqual((await recentOrder()).slice(0, 3), ["run-a", "computer/qa/run", "recent"]);
+    assert.equal(await recentRows.count(), 10);
+    assert.equal(await dots.count(), 2);
+    assert.equal(await page.locator('[data-sort-id="history-a"] .session-completed').count(), 0);
+    assert.equal(await copies.first().getAttribute("aria-description"), "执行完成，未查看");
+    await copies.first().hover();
+    const dotAppearance = () =>
+      dots.first().evaluate((dot) => {
+        const style = getComputedStyle(dot, "::after");
+        const actions = dot.closest(".chat-item").querySelector(".session-row-actions");
+        return {
+          size: style.width,
+          color: style.backgroundColor,
+          separated: actions.getBoundingClientRect().right <= dot.getBoundingClientRect().left,
+        };
+      });
+    assert.deepEqual(await dotAppearance(), {
+      size: "6px",
+      color: "rgb(40, 120, 72)",
+      separated: true,
+    });
+    await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
+    assert.equal((await dotAppearance()).color, "rgb(109, 204, 138)");
+    await page.evaluate(() => delete document.documentElement.dataset.theme);
+    await recent.getByRole("button", { name: "展开最近会话" }).click();
+    assert.ok((await recentRows.count()) > 10);
+    await recent.getByRole("button", { name: "收起最近会话" }).click();
+    pass("最近会话按完成时间纳入项目任务、本机和远程会话，并可展开较早的记录");
+
+    await recent.locator('[data-sort-id="run-a"] .chat-open').click();
+    assert.equal(await dots.count(), 0);
+    await page.evaluate(() => window.__qa.save());
+    await page.reload();
+    await copies.first().waitFor();
+    assert.equal(await dots.count(), 0);
+    assert.equal(
+      await recent.locator('[data-sort-id="computer/qa/run"] .session-completed').count(),
+      1,
+    );
+    await status({ "run-a": "thinking" });
+    assert.equal(await copies.locator(".session-loading").count(), 2);
+    await page.evaluate((at) => window.__qa.finish("run-a", at + 100, at + 200), finishAt);
+    assert.equal(await dots.count(), 2);
+    await rows("lumo")
+      .filter({ has: page.getByRole("button", { name: "自动化任务闭环方案设计", exact: true }) })
+      .locator(".chat-open")
+      .press("Enter");
+    assert.equal(await dots.count(), 0);
+    assert.equal(await page.locator('[data-sort-id="run-c"] .session-completed').count(), 0);
+    pass("项目和最近共用完成绿点，点击或按 Enter 即清除，重载保留已读，再执行完成可重新提示");
     assert.deepEqual(evidence.errors, []);
     evidence.passed = true;
   }

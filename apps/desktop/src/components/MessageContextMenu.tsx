@@ -49,7 +49,13 @@ function selectionAt(host: HTMLElement, x: number, y: number) {
 
 function messageBodyText(article: Element) {
   return Array.from(article.querySelectorAll<HTMLElement>("[data-message-body]"))
-    .map((body) => body.innerText.trim())
+    .map((body) => {
+      const content = body.innerText.trim();
+      const controls = body.querySelector<HTMLElement>(".message-load-controls")?.innerText.trim();
+      return controls && content.endsWith(controls)
+        ? content.slice(0, -controls.length).trimEnd()
+        : content;
+    })
     .filter(Boolean)
     .join("\n\n");
 }

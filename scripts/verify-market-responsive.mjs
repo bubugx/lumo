@@ -1,25 +1,37 @@
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const results = [];
+const origin = process.env.LUMO_WEB_URL || "http://127.0.0.1:1430";
+const output = resolve(process.env.LUMO_WEB_QA_OUTPUT || "work/deploy");
+const platformFeatures = process.argv.includes("--platform-features");
+await mkdir(join(output, "screenshots"), { recursive: true });
 try {
   const page = await browser.newPage();
+  const generalPlugin = {
+    id: "lumo.knowledge-studio",
+    official: true,
+    author: "管理员",
+    version: "0.1.3",
+    packageName: "@lumo-app/knowledge-studio",
+    manifest: {
+      name: "知识空间",
+      description:
+        "把文档、网页和想法连接起来。导入知识、混合检索、追溯来源，并整理成可交给 Agent 的笔记。",
+    },
+  };
   await page.route("**/v1/plugins**", (route) =>
     route.fulfill({
       json: {
         plugins: [
+          generalPlugin,
           {
-            id: "knowledge-studio",
-            official: true,
-            author: "管理员",
-            version: "0.1.3",
-            packageName: "@lumo-app/knowledge-studio",
-            manifest: {
-              name: "知识空间",
-              description:
-                "把文档、网页和想法连接起来。导入知识、混合检索、追溯来源，并整理成可交给 Agent 的笔记。",
-            },
+            ...generalPlugin,
+            id: "lumo.team-console",
+            packageName: "@lumo-app/team-console",
+            manifest: { name: "协作控制台" },
           },
         ],
       },
@@ -27,7 +39,14 @@ try {
   );
   for (const width of [320, 393, 430, 600, 768, 1280]) {
     await page.setViewportSize({ width, height: 852 });
-    await page.goto((process.env.LUMO_WEB_URL || "http://127.0.0.1:1430") + "/plugins");
+    await page.goto(origin + "/plugins");
+    const search = page.getByRole("searchbox", { name: "搜索插件" });
+    await page.getByRole("heading", { name: "知识空间", exact: true }).waitFor();
+    assert.equal(
+      await page.getByRole("heading", { name: "协作控制台", exact: true }).count(),
+      Number(platformFeatures),
+    );
+    await search.fill("  KNOWLEDGE-STUDIO  ");
     await page.locator(".market-card").waitFor();
     const metrics = await page.evaluate(() => {
       const r = (s) => document.querySelector(s).getBoundingClientRect();
@@ -65,13 +84,59 @@ try {
     assert.ok(text.x + text.width <= link.x + 1 || text.y + text.height <= link.y + 1);
     await page.locator("summary").click();
     assert.ok(await page.getByText("@lumo-app/knowledge-studio", { exact: true }).isVisible());
-    await mkdir("work/deploy/screenshots", { recursive: true });
-    await page.screenshot({ path: `work/deploy/screenshots/market-${width}.png`, fullPage: true });
+    await page.screenshot({
+      path: join(output, "screenshots", `market-${width}.png`),
+      fullPage: true,
+    });
+    await search.fill("没有这个插件");
+    await page.getByText("没有匹配的插件", { exact: true }).waitFor();
+    await search.fill("");
+    assert.equal(await page.locator(".market-card").count(), platformFeatures ? 2 : 1);
+    assert.equal(
+      await page.getByRole("link", { name: "发布插件", exact: true }).count(),
+      Number(platformFeatures),
+    );
     results.push({ width, ...metrics });
   }
+  for (const path of ["/", "/download", "/connect", "/plugins", "/docs/guide"]) {
+    await page.goto(origin + path);
+    const footer = page.locator("footer.site-footer");
+    await footer.getByRole("link", { name: "蜀ICP备2026068073号-1", exact: true }).waitFor();
+    assert.equal(await footer.count(), 1);
+  }
+  await page.goto(origin + "/docs/plugins");
+  await page.waitForURL(origin + (platformFeatures ? "/docs/plugins" : "/docs/guide"));
+  await page
+    .getByRole("heading", {
+      name: platformFeatures ? "插件开发指南" : "使用指南",
+      exact: true,
+    })
+    .first()
+    .waitFor();
+  if (!platformFeatures) {
+    assert.equal(await page.getByRole("heading", { name: "角色模式与自动协作" }).count(), 0);
+    await page.goto(origin + "/console");
+    await page.waitForURL(origin + "/plugins");
+  } else {
+    await page.route("**/v1/auth/me", (route) =>
+      route.fulfill({ json: { user: { id: "qa", name: "验收用户", role: "publisher" } } }),
+    );
+    await page.route("**/v1/publisher/plugins", (route) =>
+      route.fulfill({ json: { plugins: [{ ...generalPlugin, releaseStatus: "published" }] } }),
+    );
+    await page.goto(origin + "/console");
+    await page.getByRole("heading", { name: "我的插件", exact: true }).waitFor();
+    const search = page.getByRole("searchbox", { name: "搜索我的插件" });
+    const plugins = page.getByRole("region", { name: "我的插件列表" });
+    await plugins.waitFor();
+    await search.fill("没有这个插件");
+    await page.getByRole("heading", { name: "没有匹配的插件" }).waitFor();
+    await search.fill("knowledge-studio");
+    await plugins.waitFor();
+  }
   await writeFile(
-    "work/deploy/market-responsive-result.json",
-    JSON.stringify({ passed: true, results }, null, 2),
+    join(output, "market-responsive-result.json"),
+    JSON.stringify({ passed: true, platformFeatures, results }, null, 2),
   );
   console.log(
     "PASS plugin market at 320/393/430/600/768/1280px: single-column mobile cards, usable search, metadata wrapping, top-right badges without overlap, no horizontal overflow",

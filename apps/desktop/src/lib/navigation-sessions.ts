@@ -1,5 +1,5 @@
 import type { Session } from "./types";
-import { executionStarted, sessionBusy } from "./sessions";
+import { executionStarted, sessionActivity, sessionBusy } from "./sessions";
 import { shallow } from "zustand/shallow";
 
 export type NavigationSession = Pick<
@@ -15,6 +15,7 @@ export type NavigationSession = Pick<
   | "created"
 > & {
   activity: number;
+  completedAt?: number;
   busy: boolean;
   approval: boolean;
   started: boolean;
@@ -35,6 +36,7 @@ export function createNavigationSelector() {
       const cached = projections.get(session);
       if (cached) return cached;
       const old = byId.get(session.id);
+      const busy = sessionBusy(session);
       const projection: NavigationSession = {
         id: session.id,
         kind: session.kind,
@@ -45,8 +47,8 @@ export function createNavigationSelector() {
         scheduleId: session.scheduleId,
         pinnedAt: session.pinnedAt,
         created: session.created,
-        activity: session.messages.at(-1)?.time || session.created,
-        busy: sessionBusy(session),
+        ...sessionActivity(session, session.messages, busy),
+        busy,
         started: executionStarted(session),
         approval:
           session.status === "approval" ||

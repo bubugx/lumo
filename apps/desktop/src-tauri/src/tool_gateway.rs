@@ -260,6 +260,7 @@ pub(crate) fn execute<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>> {
     Box::pin(async move {
         let name = spec["name"].as_str().ok_or("工具没有名称")?;
+        let tool_result = |value| crate::task_inbox::concierge::links::tool_result(name, value);
         let write = !read_only(spec);
         if write && id.is_null() {
             return Err("工具写操作缺少请求标识".into());
@@ -308,7 +309,7 @@ pub(crate) fn execute<'a>(
             Err(error) if write => {
                 let store = &context.app.state::<crate::Hub>().host;
                 if let Some(saved) = crate::personal_tools::receipt(store, &call_id, &request)? {
-                    let result = Ok(crate::browser_tools::tool_result(saved));
+                    let result = Ok(tool_result(saved));
                     finish(&root, &call_id, &result, cache_result)?;
                     return result;
                 }
@@ -328,11 +329,11 @@ pub(crate) fn execute<'a>(
         if module=="gateway" {return Ok(crate::browser_tools::tool_result(graph(&root,&context.lineage.session_id,args)?));}
         if crate::personal_tools::handles(module) {
             let value = crate::personal_tools::dispatch(&next,module,name,args,write).await?;
-            return Ok(crate::browser_tools::tool_result(value));
+            return Ok(tool_result(value));
         }
         if matches!(name,"task_inbox_defaults_get"|"task_inbox_defaults_save") {
             let value = crate::task_inbox::defaults::dispatch(&next,name,args).await?;
-            return Ok(crate::browser_tools::tool_result(value));
+            return Ok(tool_result(value));
         }
         if name == "task_inbox_summary" {
             let value = crate::task_inbox::summary::dispatch(&next,args).await?;
@@ -343,11 +344,11 @@ pub(crate) fn execute<'a>(
         }
         if name.starts_with("resource_") {
             let value=crate::resource_tools::dispatch_context(&next,name,args).await?;
-            return Ok(crate::browser_tools::tool_result(value));
+            return Ok(tool_result(value));
         }
         if name == "task_inbox_propose" {
             let value = crate::task_inbox::propose_from_context(&next, args).await?;
-            return Ok(crate::browser_tools::tool_result(value));
+            return Ok(tool_result(value));
         }
         if matches!(name, "session_send" | "session_assignment_get") {
             let run = context.run().await?;
@@ -356,11 +357,11 @@ pub(crate) fn execute<'a>(
         }
         if name=="session_search" {
             let value=crate::session_tools::search::dispatch(&next,args).await?;
-            return Ok(crate::browser_tools::tool_result(value));
+            return Ok(tool_result(value));
         }
         if crate::management_tools::handles_native(name) {
             let value = crate::management_tools::dispatch_context(&next,name,args,write).await?;
-            return Ok(crate::browser_tools::tool_result(value));
+            return Ok(tool_result(value));
         }
         if context.lineage.run_id.is_none() {
             if module=="a2a" {
@@ -376,7 +377,7 @@ pub(crate) fn execute<'a>(
                 else {crate::knowledge::rpc(&req,Path::new(a[1].as_str().ok_or("知识范围无效")?),&serde_json::from_str::<Vec<String>>(a[2].as_str().unwrap_or("[]")).map_err(|_|"知识范围无效")?)};
                 Ok(reply.ok_or("工具没有回执")?["result"].clone())
             }
-            _=>{let value=crate::browser_tools::dispatch(&next.app,next.lineage.run_id.as_deref().unwrap(),&json!(name),args).await?;Ok(crate::browser_tools::tool_result(value))}
+            _=>{let value=crate::browser_tools::dispatch(&next.app,next.lineage.run_id.as_deref().unwrap(),&json!(name),args).await?;Ok(tool_result(value))}
         }
     }.await;
         let result = result.and_then(|value| crate::task_inbox::concierge::runtime::bound_output(

@@ -1,6 +1,6 @@
 import type { RemoteSessionIndex, RemoteSessionSummary } from "@lumo/protocol/remote-types";
 import type { Session } from "./types";
-import { sessionBusy, sessionModeBlockReason } from "./sessions";
+import { sessionActivity, sessionBusy, sessionModeBlockReason } from "./sessions";
 
 const summaries = new WeakMap<Session, RemoteSessionSummary>();
 const indexCache = new WeakMap<Session[], { items: RemoteSessionSummary[]; version: string }>();
@@ -21,6 +21,7 @@ export function computerSessionSummaries(sessions: Session[]) {
   return sessions.map((session) => {
     const cached = summaries.get(session);
     if (cached) return cached;
+    const busy = sessionBusy(session);
     const item: RemoteSessionSummary = {
       id: session.id,
       kind: session.kind,
@@ -35,9 +36,9 @@ export function computerSessionSummaries(sessions: Session[]) {
       mode: session.mode,
       modeLocked: !!sessionModeBlockReason(session),
       status: session.status,
-      busy: sessionBusy(session),
+      busy,
       created: session.created,
-      activity: session.messages.at(-1)?.time || session.created,
+      ...sessionActivity(session, session.messages, busy),
       pinnedAt: session.pinnedAt,
       archivedAt: session.archivedAt,
       scheduleId: session.scheduleId,

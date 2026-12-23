@@ -44,7 +44,7 @@ import {
   useComputerSchedulePage,
 } from "../lib/computer-schedules";
 import { computerObjectId, computerReference } from "../lib/computer-identity";
-import { computerName, computerRequest } from "../lib/computer-workspace";
+import { computerName, computerRequest, useComputerWorkspace } from "../lib/computer-workspace";
 import { computerTaskCatalog, computerTaskDraft } from "../lib/computer-tasks";
 import {
   ComputerPageStatus,
@@ -248,20 +248,22 @@ export function SchedulesPage() {
   };
   const [editing, setEditing] = useState<ScheduledTask | null>(null);
   useEffect(() => {
-    if (!s.scheduleTargetId) return;
-    const task = s.schedules?.find((item) => item.id === s.scheduleTargetId);
-    if (task) openEditor(task);
+    if (!s.scheduleTargetId || pending) return;
+    openEditor(s.scheduleTargetId);
     s.update({ scheduleTargetId: undefined });
-  }, [s.scheduleTargetId]);
-  const openEditor = (task: ScheduledTask) => {
-    if (!computerReference(task.id)) {
-      setEditing(task);
+  }, [s.scheduleTargetId, pending]);
+  const openEditor = (id: string) => {
+    if (!computerReference(id)) {
+      const task = localHub.schedules?.find((item) => item.id === id);
+      if (task) setEditing(task);
+      else s.notify("这个定时任务可能已被移除。");
       return;
     }
+    const scope = computerPage.scope;
     void perform(async () => {
-      const full = await readComputerSchedule(task.id);
-      if (full) setEditing(full);
-    }, `edit:${task.id}`);
+      const full = await readComputerSchedule(id);
+      if (full && useComputerWorkspace.getState().scopes.schedules === scope) setEditing(full);
+    }, `edit:${id}`);
   };
   const showDetail = (task: ScheduledTask) => {
     if (!computerReference(task.id)) {
@@ -420,7 +422,7 @@ export function SchedulesPage() {
               <UiButton
                 className="icon-button"
                 title={`编辑 ${t.name}`}
-                onClick={() => openEditor(t)}
+                onClick={() => openEditor(t.id)}
               >
                 <Pencil size={15} />
               </UiButton>
@@ -791,7 +793,7 @@ export function SchedulesPage() {
               <UiButton className="secondary" onClick={() => setDetailTaskId(null)}>
                 关闭
               </UiButton>
-              <UiButton className="primary" onClick={() => openEditor(t)}>
+              <UiButton className="primary" onClick={() => openEditor(t.id)}>
                 <Pencil size={14} />
                 编辑任务
               </UiButton>

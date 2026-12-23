@@ -17,6 +17,7 @@ import {
 } from "../../apps/desktop/src/lib/computer-workspace";
 import { initializeTheme, useTheme } from "../../apps/desktop/src/lib/theme";
 import { pairingLink, encryptPacket, decryptPacket } from "@lumo/protocol";
+import type { Snapshot } from "@lumo/protocol/remote-types";
 import "../../apps/desktop/src/styles.less";
 import "../../apps/desktop/src/theme.less";
 import "../../packages/ui/style.less";
@@ -74,7 +75,7 @@ const session = (id: string, name: string, approval = false) => ({
         {
           id: "reply",
           type: "text",
-          text: `已完成 ${role} 的检查。隐藏正文关键词：跨机索引验证。\n\n- 会话保留在原电脑\n- 跟进消息与审批在原会话处理\n- [验收说明](result.md)`,
+          text: `已完成 ${role} 的检查。隐藏正文关键词：跨机索引验证。\n\n- 会话保留在原电脑\n- 跟进消息与审批在原会话处理\n- [验收说明](result.md)\n- [查看来源任务](lumo://open/task/same-task)\n- [查看来源计划](lumo://open/schedule/same-schedule)\n- [来源任务默认设置](lumo://open/task-defaults)`,
         },
       ],
       artifacts: [{ name: "验收说明.md", path: "result.md" }],
@@ -299,6 +300,11 @@ useHub.setState({
 } as any);
 if (role === "B") {
   const long = session("long-session", "阅读完整执行记录");
+  long.messages[0].blocks[0].text =
+    "1. 检查远程会话。" +
+    "示例内容".repeat(3990) +
+    "\n2. 保留编号列表。".padEnd(80, "补") +
+    "\n\n用户完整消息末尾";
   long.messages[1].blocks[0].text =
     "完整执行记录\n" + "分页内容\n".repeat(14000) + "记录末尾已取回";
   useHub.setState({ sessions: [...useHub.getState().sessions, long as any] });
@@ -311,6 +317,32 @@ const qa: any = {
   computers: useComputerWorkspace,
   calls,
   role,
+  seedFind() {
+    const base = session("find-session", "长会话查找");
+    const count = role === "A" ? 1200 : 85;
+    const messages = Array.from({ length: count }, (_, index) => {
+      const text =
+        index === 0
+          ? "第一条消息里的会话**词条**。"
+          : index === count - 1
+            ? "最后一条消息里的会话词条。还有一个会话词条。"
+            : role === "B" && index === 10
+              ? "长回复正文\n\n" + "远程分段内容。\n".repeat(10000) + "\n\n跨机隐藏词 会话词条"
+              : `历史记录 ${index}\n\n` + "用于核对大批历史记录的查找性能。\n".repeat(20);
+      return {
+        ...base.messages[1],
+        id: `find-message-${index}`,
+        time: now + index,
+        runId: undefined,
+        artifacts: undefined,
+        blocks: [{ id: "text", type: "text", text }],
+      };
+    });
+    useHub.setState({
+      sessions: [...useHub.getState().sessions, { ...base, messages }] as any,
+      activeSession: "find-session",
+    });
+  },
   seedParity() {
     const base = session("parity-session", "会话交互对照");
     const messages = Array.from({ length: 96 }, (_, index) => ({
@@ -384,10 +416,15 @@ if (role === "A") {
         ),
       }),
     );
-  const sourceSnapshot = async () => ({
-    ...(await remote.dispatchRemote({ type: "request", method: "snapshot", args: {} })),
+  const asSourceSnapshot = (snapshot: Snapshot) => ({
+    ...snapshot,
+    capabilities: snapshot.capabilities?.filter((value) => value !== qa.omitCapability),
     device: { id: `qa-computer-${role}`, name: `工作电脑 ${role}` },
   });
+  const sourceSnapshot = async () =>
+    asSourceSnapshot(
+      (await remote.dispatchRemote({ type: "request", method: "snapshot", args: {} })) as Snapshot,
+    );
   socket.onopen = () =>
     socket.send(
       JSON.stringify({
@@ -424,9 +461,22 @@ if (role === "A") {
           qa.releaseSend = undefined;
           if (error) throw Error(error);
         }
+        if (request.method === "get_message" && qa.holdMessage) {
+          qa.holdMessage = false;
+          const error = await new Promise<string | undefined>((resolve) => {
+            qa.releaseMessage = resolve;
+          });
+          qa.releaseMessage = undefined;
+          if (error) throw Error(error);
+        }
+        if (request.method === "schedule_get" && qa.holdSchedule) {
+          qa.holdSchedule = false;
+          await new Promise<void>((resolve) => {
+            qa.releaseSchedule = resolve;
+          });
+        }
         let result = await remote.dispatchRemote(request as any);
-        if (request.method === "snapshot")
-          result = { ...result, device: { id: `qa-computer-${role}`, name: `工作电脑 ${role}` } };
+        if (request.method === "snapshot") result = asSourceSnapshot(result as Snapshot);
         send({ type: "response", id: request.id, result });
       } catch (error) {
         send({ type: "response", id: request.id, error: String(error) });
@@ -434,6 +484,25 @@ if (role === "A") {
     }
   };
   qa.push = async () => send({ type: "snapshot", result: await sourceSnapshot() });
+  qa.pushShorterPreview = async (role: string, length: number, olderCount: number) => {
+    const snapshot = structuredClone(await sourceSnapshot());
+    const session = snapshot.sessions.find((session) => session.id === "long-session");
+    const message = session?.messages.find((message) => message.role === role);
+    const block = message?.blocks?.[0];
+    if (!session || !message || !block) throw Error("未找到验收消息");
+    block.text = block.text.slice(0, length) + "…[内容已截取]";
+    const older = Array.from({ length: olderCount }, (_, index) => ({
+      id: "earlier-" + index,
+      name: "Codex",
+      role: "assistant",
+      time: now - 100000 + index,
+      text: "较早的远程消息 " + (index + 1),
+    }));
+    session.messages = [...older, ...session.messages];
+    session.messageTotal = session.messages.length;
+    send({ type: "snapshot", result: snapshot });
+    return { id: message.id, text: block.text };
+  };
   qa.revoke = () => send({ type: "consent", allowed: false });
   document.body.textContent = `Isolated source ${role} — controlled agent and native storage fixture`;
 }

@@ -9,6 +9,7 @@ import { verifyMobileLumoAvatar } from "./verify-mobile-icons.mjs";
 // Native persistence/execution are isolated so no personal task or Agent is touched.
 export function createMobileLumoFixture({ useHub, useTaskInbox }) {
   const fixture = createMobileTaskStateFixture({ useHub, useTaskInbox });
+  fixture.plan = useHub.getState().schedules[0];
   useHub.setState({
     sessions: [],
     schedules: [],
@@ -736,6 +737,21 @@ export async function verifyMobileLumo({
     await event.getByText("已生成预览文件。", { exact: true }).waitFor();
     assert.equal(await event.getByText("你", { exact: true }).count(), 0);
     pass("插件唤醒同步到手机后保留插件身份、标题和来源");
+    useHub.setState({ schedules: [fixture.plan] });
+    fixture.streamReply(
+      `我核对了 [任务归属](lumo://open/task/lumo-review) 和 [定时计划](lumo://open/schedule/${fixture.plan.id})。`,
+      true,
+    );
+    await reply.getByRole("link", { name: "任务归属", exact: true }).click();
+    await page.getByText("验收管家任务归属", { exact: true }).waitFor();
+    await button("管理任务").waitFor();
+    await tab().click();
+    await reply.getByRole("link", { name: "定时计划", exact: true }).click();
+    const planName = page.getByRole("textbox", { name: "计划名称", exact: true });
+    await planName.waitFor();
+    assert.equal(await planName.inputValue(), fixture.plan.name);
+    await tab().click();
+    pass("点管家回复内的链接直达来源电脑的任务和定时计划详情");
     const coldOpen = Promise.withResolvers();
     fixture.holdOpen = coldOpen.promise;
     const previousReads = fixture.conversationReads.length;

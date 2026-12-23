@@ -135,6 +135,12 @@ export function TaskAutomationToolbar({
   const remoteDefaultsValue = useRef(remoteDefaults);
   const [error, setError] = useState("");
   const [open, setOpen] = useState<"settings" | "defaults" | "create-queue" | "queues">();
+  const showDefaults = useHub((state) => state.inboxShowDefaults);
+  useEffect(() => {
+    if (!showDefaults) return;
+    useHub.getState().update({ inboxShowDefaults: undefined });
+    setOpen("defaults");
+  }, [showDefaults]);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const readVersion = useRef(0);
@@ -306,7 +312,7 @@ export function TaskAutomationToolbar({
           },
         ]}
       />
-      {open === "defaults" && defaults && (
+      {open === "defaults" && supportsDefaults && defaults && (
         <TaskDefaultsSettingsDialog
           key={deviceId || "local"}
           value={defaults}

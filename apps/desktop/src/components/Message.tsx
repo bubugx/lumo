@@ -48,14 +48,18 @@ import { agentFailureGuidance, agentFailureText } from "../lib/agent-health";
 import { ExecutionTrace } from "./ExecutionTrace";
 import { AgentRunStatus } from "./AgentRunStatus";
 import { visibleTeamBlocks } from "../lib/team";
-import { messageText } from "../lib/message-text";
+import {
+  canReadFullMessage,
+  messageMarkdownText,
+  messageText,
+  truncatedMessageSuffix,
+} from "../lib/message-text";
 import { openArtifact } from "../lib/file-preview";
 import { openSearchTarget } from "../lib/search-navigation";
 import { MessageAttachment } from "./MessageAttachment";
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { useConversationSource } from "../lib/conversation-source";
+import { lazy, memo, Suspense, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useConversationSource, type ConversationTextBlock } from "../lib/conversation-source";
 import { computerObjectId } from "../lib/computer-identity";
-import type { ToolBlock } from "../lib/types";
 import { useShallow } from "zustand/react/shallow";
 import { TaskCheckpoints } from "./TaskCheckpoints";
 import { openWorkflowArtifact } from "../lib/workflow-conversation";
@@ -117,6 +121,8 @@ function SessionAssignmentLinks({
   );
 }
 
+const noMessageTextSubscription = () => () => {};
+
 const MessageText = memo(function MessageText({
   text,
   assistant,
@@ -132,64 +138,59 @@ const MessageText = memo(function MessageText({
   remote?: boolean;
   streaming?: boolean;
   mentionNames?: readonly string[];
-  block?: ToolBlock & { truncated?: boolean };
+  block?: ConversationTextBlock;
   messageId?: string;
   sessionId?: string;
 }) {
   const source = useConversationSource();
-  const [expanded, setExpanded] = useState<string>();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const generation = useRef(0);
-  useEffect(() => {
-    generation.current++;
-    setExpanded(undefined);
-    setError("");
-    setLoading(false);
-    return () => {
-      generation.current++;
-    };
-  }, [block]);
-  const read = async () => {
-    if (!source || !block || !messageId || loading) return;
-    const current = generation.current;
-    setLoading(true);
-    setError("");
-    try {
-      const full = await source.readBlock(messageId, block);
-      if (generation.current === current) setExpanded(full.text);
-    } catch (error) {
-      if (generation.current === current) setError(errorText(error));
-    } finally {
-      if (generation.current === current) setLoading(false);
-    }
-  };
-  text = expanded ?? text;
+  const reader = messageId && block && canReadFullMessage(block) ? source?.messageText : undefined;
+  const read = useSyncExternalStore(
+    reader?.subscribe ?? noMessageTextSubscription,
+    () => (reader && block && messageId ? reader.get(messageId, block) : undefined),
+    () => undefined,
+  );
+  const { text: expanded, loading, error } = read ?? {};
+  const hasMore = !!reader && expanded === undefined;
+  const body = expanded ?? (hasMore ? text.replace(truncatedMessageSuffix, "") : text);
   return (
-    <>
-      <MessageMarkdown
-        messageBody
-        remote={remote}
-        streaming={streaming}
-        mentionNames={mentionNames}
-        sessionId={sessionId}
-        text={(assistant
-          ? messageText(visibleAssistantText(text))
-          : executionMessage(text)?.objective || text
-        ).replace(/\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/, "")}
-      />
-      {source && block?.truncated && expanded === undefined && (
-        <UiButton
-          className="changes-expand"
-          disabled={!source.online || loading}
-          loading={loading}
-          onClick={() => void read()}
-        >
-          读取完整内容
-        </UiButton>
-      )}
-      {error && <p className="message-error">{error}</p>}
-    </>
+    <MessageMarkdown
+      messageBody
+      appLinks={assistant}
+      remote={remote}
+      streaming={streaming && expanded === undefined}
+      mentionNames={mentionNames}
+      sessionId={sessionId}
+      text={messageMarkdownText(body, assistant)}
+      messageId={messageId}
+      blockId={block?.id}
+      tail={
+        hasMore && (
+          <>
+            <span aria-hidden="true">…</span>
+            <span className="message-load-controls">
+              <UiButton
+                type="button"
+                className="message-load-full"
+                disabled={!source?.online}
+                aria-disabled={loading || undefined}
+                aria-busy={loading || undefined}
+                title={!source?.online ? "连接执行电脑后可加载完整消息" : undefined}
+                onClick={() => {
+                  if (source?.online && block && messageId) void reader?.load(messageId, block);
+                }}
+              >
+                {loading ? "正在加载…" : error ? "重试加载完整消息" : "加载完整消息"}
+              </UiButton>
+              {error && (
+                <span className="message-load-error" role="alert">
+                  {error}
+                </span>
+              )}
+            </span>
+          </>
+        )
+      }
+    />
   );
 });
 
@@ -798,6 +799,7 @@ export const MessageView = memo(function MessageView({
                   remote={!!m.deviceExecution}
                   streaming={streamingReply}
                   sessionId={ownerId}
+                  messageId={m.id}
                 />
               ) : streamingReply ? (
                 <p className="lumo-reply-state lumo-reply-loading" role="status">

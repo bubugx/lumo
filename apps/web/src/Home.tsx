@@ -18,6 +18,7 @@ import {
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import shots from "./product-shots.json";
+import { publicPlatformFeatures } from "./site-settings";
 import "./home.less";
 const OrbitScene = lazy(() => import("./OrbitScene"));
 gsap.registerPlugin(ScrollTrigger);
@@ -121,7 +122,7 @@ export default function Home() {
             </svg>
           </h1>
           <p>
-            把灵感交给你和你的 AI 团队。
+            把灵感带进你的个人 AI 工作台。
             <br />
             连接 Agent、知识与工具，
             <br className="mobile-break" />
@@ -140,10 +141,7 @@ export default function Home() {
             你的工作，由你掌握
           </div>
         </div>
-        <div
-          className="lh-art"
-          aria-label="戴着紫色魔法帽、手持魔杖的 Lumo 3D 吉祥物，与多个 Agent 一起协作"
-        >
+        <div className="lh-art" aria-label="戴着紫色魔法帽、手持魔杖的 Lumo 3D 吉祥物">
           <div className="art-grid" />
           <div className="art-glow" />
           <Suspense fallback={<div className="scene-loading" />}>
@@ -168,7 +166,7 @@ export default function Home() {
           </div>
           <div className="agent-float float-context">
             <Layers size={17} />
-            <span>共享上下文，协作向前</span>
+            <span>随时接续当前任务</span>
           </div>
           <span className="art-coordinate">LUMO / YOUR AI COMPANION</span>
           <span className="scene-hint">拖动转一转 · 轻点打招呼</span>
@@ -185,7 +183,7 @@ export default function Home() {
         <p>
           你喜欢的 Agent，
           <br />
-          <strong>现在是一个团队。</strong>
+          <strong>在同一个工作台使用。</strong>
         </p>
         <div className="agent-names">
           <span>
@@ -239,7 +237,7 @@ export default function Home() {
             <h2>
               专注创造，
               <br />
-              其余交给你的团队。
+              随时接续手头的任务。
             </h2>
           </div>
           <p>
@@ -247,7 +245,7 @@ export default function Home() {
             <br />
             在一个空间自然流动。
             <br />
-            从「我有个想法」，到「我们做到了」。
+            让想法一步步成为成果。
           </p>
         </div>
         <div className="workspace-perspective">
@@ -284,8 +282,10 @@ export default function Home() {
               [
                 Layers,
                 "02",
-                "不同的视角，同一个目标。",
-                "为不同角色安排任务，在右侧工作流查看依赖、实时执行与复核返工。",
+                publicPlatformFeatures ? "不同的视角，同一个目标。" : "任务进展，一目了然。",
+                publicPlatformFeatures
+                  ? "为不同角色安排任务，在右侧工作流查看依赖、实时执行与复核返工。"
+                  : "在任务列表查看执行进度，回到对应会话继续处理。",
               ],
               [
                 BookOpen,
@@ -323,9 +323,11 @@ export default function Home() {
             <Link to="/plugins" className="lh-button light">
               探索插件市场 <Puzzle size={17} />
             </Link>
-            <Link to="/docs/plugins" className="extension-doc">
-              也可以，亲手创造一种可能 <ArrowUpRight size={14} />
-            </Link>
+            {publicPlatformFeatures && (
+              <Link to="/docs/plugins" className="extension-doc">
+                也可以，亲手创造一种可能 <ArrowUpRight size={14} />
+              </Link>
+            )}
             <div className="extension-tags">
               <span>知识管理</span>
               <span>工具集成</span>
@@ -393,20 +395,6 @@ export default function Home() {
         </div>
         <span className="cta-signature">Made for your next idea.</span>
       </section>
-      <footer className="lh-footer lh-container">
-        <Link to="/" className="brand-word">
-          ✳ Lumo
-        </Link>
-        <span>为想法留一盏灯。</span>
-        <nav>
-          <Link to="/download">下载客户端</Link>
-          <Link to="/plugins">插件市场</Link>
-          <Link to="/docs/plugins">开发文档</Link>
-          <Link to="/console">开发者控制台</Link>
-          <a href={import.meta.env.VITE_LUMO_ADMIN_URL || "/admin/"}>管理中心</a>
-        </nav>
-        <small>© {new Date().getFullYear()} Lumo</small>
-      </footer>
     </main>
   );
 }

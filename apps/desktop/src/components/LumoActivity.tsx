@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type PointerEvent } from "react";
 import {
   CalendarClock,
   CheckCircle2,
@@ -31,13 +31,21 @@ type ActivityItem = {
 };
 
 type ConciergePosition = { x: number; y: number };
+type ConciergeDrag = {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  offsetX: number;
+  offsetY: number;
+  position?: ConciergePosition;
+};
 const conciergePositionKey = "lumo.concierge.position.v1";
 
 function readConciergePosition(): ConciergePosition | undefined {
   try {
     const value = JSON.parse(localStorage.getItem(conciergePositionKey) || "null");
     if (value && Number.isFinite(value.x) && Number.isFinite(value.y))
-      return { x: Math.min(96, Math.max(4, value.x)), y: Math.min(86, Math.max(4, value.y)) };
+      return { x: Math.min(100, Math.max(0, value.x)), y: Math.min(100, Math.max(0, value.y)) };
   } catch {}
   return undefined;
 }
@@ -158,20 +166,51 @@ function ActivityRow({
 function LumoConciergeButton({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const appearance = useHub((state) => state.lumoAppearance);
   const [position, setPosition] = useState(readConciergePosition);
-  const dragging = useRef(false);
-  const moved = useRef(false);
-  const updatePosition = (event: React.PointerEvent<HTMLButtonElement>) => {
-    if (!dragging.current) return;
-    const conversation = event.currentTarget.closest<HTMLElement>(".conversation");
-    if (!conversation) return;
+  const drag = useRef<ConciergeDrag>(undefined);
+  const suppressClick = useRef(false);
+  const updatePosition = (event: PointerEvent<HTMLButtonElement>) => {
+    const gesture = drag.current;
+    if (gesture?.pointerId !== event.pointerId) return;
+    const { clientX, clientY, currentTarget: button } = event;
+    if (!gesture.position && Math.hypot(clientX - gesture.startX, clientY - gesture.startY) < 4)
+      return;
+    const conversation = button.closest<HTMLElement>(".conversation");
+    if (!conversation?.clientWidth || !conversation.clientHeight) return;
     const bounds = conversation.getBoundingClientRect();
-    const next = {
-      x: Math.min(96, Math.max(4, ((event.clientX - bounds.left) / bounds.width) * 100)),
-      y: Math.min(86, Math.max(4, ((event.clientY - bounds.top) / bounds.height) * 100)),
+    const { clientWidth: width, clientHeight: height } = conversation;
+    const left = Math.max(
+      0,
+      Math.min(
+        width - button.offsetWidth,
+        clientX - bounds.left - conversation.clientLeft - gesture.offsetX,
+      ),
+    );
+    const top = Math.max(
+      0,
+      Math.min(
+        height - button.offsetHeight,
+        clientY - bounds.top - conversation.clientTop - gesture.offsetY,
+      ),
+    );
+    // Keep the stored horizontal center and vertical top compatible with saved positions.
+    gesture.position = {
+      x: ((left + button.offsetWidth / 2) / width) * 100,
+      y: (top / height) * 100,
     };
-    moved.current = true;
-    setPosition(next);
-    localStorage.setItem(conciergePositionKey, JSON.stringify(next));
+    suppressClick.current = true;
+    setPosition(gesture.position);
+  };
+  const endDrag = (event: PointerEvent<HTMLButtonElement>) => {
+    const gesture = drag.current;
+    if (gesture?.pointerId !== event.pointerId) return;
+    drag.current = undefined;
+    if (gesture.position) {
+      try {
+        localStorage.setItem(conciergePositionKey, JSON.stringify(gesture.position));
+      } catch {
+        // The gesture still works when storage is unavailable.
+      }
+    }
   };
   return (
     <Button
@@ -181,28 +220,30 @@ function LumoConciergeButton({ open, onToggle }: { open: boolean; onToggle: () =
       style={
         position && {
           left: `clamp(0px, calc(${position.x}% - var(--concierge-size) / 2), calc(100% - var(--concierge-size)))`,
-          top: `min(${position.y}%, calc(100% - var(--concierge-size)))`,
+          top: `clamp(0px, ${position.y}%, calc(100% - var(--concierge-size)))`,
         }
       }
       onPointerDown={(event) => {
-        dragging.current = true;
-        moved.current = false;
-        event.currentTarget.setPointerCapture(event.pointerId);
+        if (!event.isPrimary || event.button !== 0 || drag.current) return;
+        const { currentTarget: button, clientX, clientY, pointerId } = event;
+        const bounds = button.getBoundingClientRect();
+        drag.current = {
+          pointerId,
+          startX: clientX,
+          startY: clientY,
+          offsetX: clientX - bounds.left,
+          offsetY: clientY - bounds.top,
+        };
+        suppressClick.current = false;
+        button.setPointerCapture(pointerId);
       }}
       onPointerMove={updatePosition}
-      onPointerUp={(event) => {
-        dragging.current = false;
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      }}
-      onPointerCancel={() => {
-        dragging.current = false;
-      }}
-      onClick={() => {
-        if (moved.current) {
-          moved.current = false;
-          return;
-        }
-        onToggle();
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onLostPointerCapture={endDrag}
+      onClick={(event) => {
+        if (!suppressClick.current || event.detail === 0) onToggle();
+        suppressClick.current = false;
       }}
     >
       <LumoAppearanceImage appearance={appearance} />

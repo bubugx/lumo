@@ -2,7 +2,8 @@ import { MermaidDiagram } from "./MermaidDiagram";
 import { isMermaid } from "@lumo/protocol/mermaid";
 import { ArtifactTextLink } from "./ArtifactViewer";
 import { splitMessageMentions, visibleAssistantText } from "@lumo/protocol/message-text";
-import React, { useMemo } from "react";
+import { parseLumoLink, type LumoLinkTarget } from "@lumo/protocol/lumo-links";
+import React, { createContext, useContext, useMemo } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View, type TextStyle } from "react-native";
 import { lexer, Parser, walkTokens, type Token } from "marked";
 import { palette as c } from "@lumo/design-tokens";
@@ -31,6 +32,23 @@ export function markdownExcerpt(text: string) {
   return (parts.join(" ") || text).replace(/\s+/g, " ").trim();
 }
 
+export const LumoLinkNavigation = createContext<((target: LumoLinkTarget) => void) | undefined>(
+  undefined,
+);
+
+function MarkdownLink({ href, children }: { href: string; children: React.ReactNode }) {
+  const open = useContext(LumoLinkNavigation);
+  if (!/^lumo:/i.test(href)) return <ArtifactTextLink href={href}>{children}</ArtifactTextLink>;
+  const target = parseLumoLink(href);
+  return open && target ? (
+    <Text accessibilityRole="link" style={styles.appLink} onPress={() => open(target)}>
+      {children}
+    </Text>
+  ) : (
+    <Text>{children}</Text>
+  );
+}
+
 // Parse Markdown into native text and views. HTML is always plain text, never executed.
 function inline(tokens: Token[] = [], mentionNames?: readonly string[]): React.ReactNode {
   return tokens.map((t, i) => {
@@ -54,9 +72,9 @@ function inline(tokens: Token[] = [], mentionNames?: readonly string[]): React.R
     if (t.type === "image") return token.text || "图片";
     if (t.type === "link")
       return (
-        <ArtifactTextLink key={i} href={token.href}>
+        <MarkdownLink key={i} href={token.href}>
           {inline(token.tokens)}
-        </ArtifactTextLink>
+        </MarkdownLink>
       );
     if (token.tokens) return inline(token.tokens, mentionNames);
     const text = token.text || token.raw || "";
@@ -222,6 +240,7 @@ const styles = StyleSheet.create({
     color: c.text,
   },
   link: { color: c.brand },
+  appLink: { color: c.brand, textDecorationLine: "underline" },
   list: { gap: 10 },
   listRow: { flexDirection: "row", gap: 8 },
   bullet: { fontSize: 16, lineHeight: 25, color: c.secondary, minWidth: 18 },

@@ -30,7 +30,7 @@ import { SessionList, SessionFilters, filterSessions, type SessionFilter } from 
 import { Glass, GlassMaterial, Action, Pressable } from "./MobileControls";
 import { ApprovalRemote } from "./ApprovalRemote";
 import { TaskQueue } from "./TaskQueue";
-import { TaskCenter } from "./TaskCenter";
+import { TaskCenter, type TaskCenterTarget } from "./TaskCenter";
 import { useLumo } from "./use-lumo";
 import { LumoPanel, type LumoMessagePanel } from "./LumoPanel";
 import { LumoMessage } from "./LumoMessage";
@@ -91,6 +91,7 @@ import Ionicons from "./MobileIcon";
 import { StatusBar } from "expo-status-bar";
 import PairingScanner from "./PairingScanner";
 import { parsePairingLink } from "@lumo/protocol";
+import type { LumoLinkTarget } from "@lumo/protocol/lumo-links";
 import * as Linking from "expo-linking";
 import { connection, type MobileSession, type MobileAttachment } from "./connection";
 import { pickAttachments } from "./attachments";
@@ -264,7 +265,10 @@ function Mobile() {
   } = useMobileNavigation();
   const [lumoPanel, setLumoPanel] = useState<"work" | "settings">();
   const [lumoMessageTool, setLumoMessageTool] = useState<LumoMessageTool>();
-  const [openTaskId, setOpenTaskId] = useState("");
+  const [taskCenterTarget, setTaskCenterTarget] = useState<{
+    deviceId: string | undefined;
+    target: TaskCenterTarget;
+  }>();
   const previousTab = useRef(tab === "search" ? "new" : tab);
   if (tab !== "search") previousTab.current = tab;
   const contentTab = tab === "search" ? previousTab.current : tab;
@@ -407,7 +411,7 @@ function Mobile() {
       setPicker(null);
       setLumoPanel(undefined);
       setLumoMessageTool(undefined);
-      setOpenTaskId("");
+      setTaskCenterTarget(undefined);
     }
     previousDevice.current = state.activeDeviceId;
   }, [state.activeDeviceId]);
@@ -1745,10 +1749,26 @@ function Mobile() {
     setDraft("");
     navigate("new", id);
   };
-  const openLumoTask = (id: string) => {
+  const openLumoTaskCenter = (target: TaskCenterTarget) => {
     closeLumoPanels();
-    setOpenTaskId(id);
+    setTaskCenterTarget({ deviceId, target });
     setTab("tasks");
+  };
+  const openLumoLink = (target: LumoLinkTarget) => {
+    if (!connected) {
+      warn("请连接来源电脑后再打开这条链接。");
+      return;
+    }
+    if (target.kind === "task" || target.kind === "schedule") {
+      openLumoTaskCenter({ kind: target.kind, id: target.id });
+    } else if (target.kind === "session") {
+      openLumoSession(target.id);
+    } else if (target.kind === "settings" && target.tab === "lumo") {
+      closeLumoPanels();
+      setLumoPanel("settings");
+    } else {
+      warn("请在来源电脑上的 Lumo 查看这项内容。");
+    }
   };
   const openLumoWork = (item: LumoWork) => {
     const status = lumoWorkState(item);
@@ -1759,8 +1779,8 @@ function Mobile() {
         ["question", "permission", "approval", "thinking", "running", "accepted"].includes(status))
     )
       openLumoSession(item.sessionId);
-    else if (item.kind === "task") openLumoTask(item.taskId || item.id);
-    else if (item.taskId) openLumoTask(item.taskId);
+    else if (item.kind === "task" || item.taskId)
+      openLumoTaskCenter({ kind: "task", id: item.taskId || item.id });
   };
   const renderLumoMessage = (message: MobileSession["messages"][number], inPanel = false) => {
     if (!current || !lumoConversation) return null;
@@ -1827,6 +1847,7 @@ function Mobile() {
             );
         }}
         onOpenWork={connected ? openLumoWork : undefined}
+        onOpenLink={openLumoLink}
       />
     );
   };
@@ -2110,8 +2131,8 @@ function Mobile() {
             snapshot={state.snapshot}
             connected={connected}
             authorized={state.authorization !== "revoked"}
-            openTaskId={openTaskId}
-            onTaskOpened={() => setOpenTaskId("")}
+            target={taskCenterTarget?.deviceId === deviceId ? taskCenterTarget?.target : undefined}
+            onTargetOpened={() => setTaskCenterTarget(undefined)}
             onOpenSession={(id) => {
               setSessionId(id);
               setTab("new");
@@ -3178,7 +3199,7 @@ function Mobile() {
         error={lumo.error}
         onRefresh={lumo.refresh}
         onOpenSession={openLumoSession}
-        onOpenTask={openLumoTask}
+        onOpenTask={(id) => openLumoTaskCenter({ kind: "task", id })}
         messageKey={messageTool && `${messageTool.kind}:${messageTool.messageId}`}
         onBackToDiscussion={
           messageTool?.discussionId

@@ -14,6 +14,7 @@ export const defaultShortcuts = Object.fromEntries(
 export const shortcutLabels: Record<ShortcutId, string> = {
   new: "新建会话",
   search: "全局搜索",
+  findMessage: "在当前会话查找消息",
   project: "添加项目",
   settings: "打开设置",
   sidebar: "展开或收起会话列表",
@@ -103,9 +104,12 @@ function validBinding(binding: string) {
   );
 }
 
-// Cmd/Ctrl+N and Cmd/Ctrl+K both worked in the macOS main view before customization.
 function controlAlias(id: ShortcutId, binding: string) {
-  if (macShortcuts && (id === "new" || id === "search") && binding === defaultShortcuts[id])
+  if (
+    macShortcuts &&
+    (id === "new" || id === "search" || id === "findMessage") &&
+    binding === defaultShortcuts[id]
+  )
     return binding.replace("Cmd+", "Ctrl+");
 }
 
@@ -135,6 +139,16 @@ function readShortcuts(): ShortcutBindings {
     const bindings = { ...defaultShortcuts };
     for (const id of shortcutIds) {
       if (typeof saved?.[id] === "string" && validBinding(saved[id])) bindings[id] = saved[id];
+    }
+    // Older versions could assign the new default to a different command.
+    if (!saved?.findMessage && shortcutConflict("findMessage", bindings.findMessage, bindings)) {
+      const alternatives = [
+        `${primary}+Shift+F`,
+        ...Array.from({ length: 12 }, (_, index) => `${primary}+Shift+F${index + 1}`),
+      ];
+      bindings.findMessage =
+        alternatives.find((binding) => !shortcutConflict("findMessage", binding, bindings)) ??
+        defaultShortcuts.findMessage;
     }
     if (shortcutIds.every((id) => !shortcutConflict(id, bindings[id], bindings))) return bindings;
   } catch {

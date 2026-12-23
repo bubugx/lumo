@@ -16,6 +16,8 @@ import type { TextReference } from "../lib/text-references";
 import type { Message, Session } from "../lib/types";
 import { computerObjectId, computerReference } from "../lib/computer-identity";
 import { useConversationSource } from "../lib/conversation-source";
+import { ConversationFindContext } from "../lib/conversation-find-context";
+import { useConversationFind } from "./ConversationFind";
 import { MessageView } from "./Message";
 import { MessageSelection } from "./MessageSelection";
 import { MessageContextMenu } from "./MessageContextMenu";
@@ -67,12 +69,14 @@ export const MessageHistory = memo(function MessageHistory({
   onSideReference,
   sideDisabled,
   footer,
+  readOlderForFind,
 }: {
   session: Session;
   onReference: (reference: TextReference) => void;
   onSideReference?: (reference: TextReference) => void;
   sideDisabled?: boolean;
   footer?: ReactNode;
+  readOlderForFind?: (signal: AbortSignal) => Promise<boolean>;
 }) {
   const source = useConversationSource();
   const remote = !!source;
@@ -82,6 +86,8 @@ export const MessageHistory = memo(function MessageHistory({
     [session.kind, session.messages, remote],
   );
   const host = useRef<HTMLDivElement>(null);
+  const findHistory = useMemo(() => ({ session, messages, source }), [session, messages, source]);
+  const find = useConversationFind(findHistory, host, readOlderForFind);
   const topSpacer = useRef<HTMLDivElement>(null);
   const bottomSpacer = useRef<HTMLDivElement>(null);
   const measured = useRef(new Map<string, number>());
@@ -173,8 +179,11 @@ export const MessageHistory = memo(function MessageHistory({
     // Spacer bounds and offsets belong to the same committed layout.
     const estimate = offsets[first] + viewportTop - before.bottom;
     const index = visible ?? historyIndexAt(offsets, estimate);
+    // A freshly expanded row can be taller than its estimate until ResizeObserver runs.
     const position =
-      visible === undefined ? estimate : offsets[index] + viewportTop - rowBounds!.top;
+      visible === undefined
+        ? estimate
+        : Math.min(offsets[index + 1] - 1, offsets[index] + viewportTop - rowBounds!.top);
     let next = historyViewportRange(offsets, position, height);
     if (atEnd) next = { first: Math.min(next.first, historyWindowStart(messages)), end: Infinity };
 
@@ -335,26 +344,31 @@ export const MessageHistory = memo(function MessageHistory({
     );
   }
   return (
-    <MessageContextMenu
-      sessionId={session.id}
-      onReference={session.archivedAt ? undefined : onReference}
-      onSideReference={onSideReference}
-      sideDisabled={sideDisabled}
-    >
-      <div className="messages message-history" ref={host}>
-        <MessageSelection
-          host={host}
-          sessionId={session.id}
-          source={source ? session.name : undefined}
-          onReference={onReference}
-          onSideReference={onSideReference}
-          sideDisabled={sideDisabled}
-        />
-        {rows}
-        {footer}
-        {!source && <TeamPreparation session={session} />}
-      </div>
-    </MessageContextMenu>
+    <>
+      {find.toolbar}
+      <MessageContextMenu
+        sessionId={session.id}
+        onReference={session.archivedAt ? undefined : onReference}
+        onSideReference={onSideReference}
+        sideDisabled={sideDisabled}
+      >
+        <div className="messages message-history" ref={host}>
+          <MessageSelection
+            host={host}
+            sessionId={session.id}
+            source={source ? session.name : undefined}
+            onReference={onReference}
+            onSideReference={onSideReference}
+            sideDisabled={sideDisabled}
+          />
+          <ConversationFindContext.Provider value={find.decoration}>
+            {rows}
+          </ConversationFindContext.Provider>
+          {footer}
+          {!source && <TeamPreparation session={session} />}
+        </div>
+      </MessageContextMenu>
+    </>
   );
 });
 

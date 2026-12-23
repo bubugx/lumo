@@ -114,17 +114,17 @@ fn from_work(
             "在等你授权。可以打开下方工作，核对请求后决定是否允许。",
         ),
         ("approval", _, _) => ("approval", "需要你确认才能继续。请打开下方工作查看。"),
-        (_, "clarify", _) => ("clarify", "需要你补充说明。可以在下方任务里补充要求。"),
-        (_, "review", _) => ("review", "已交付，等你验收。可以打开下方任务查看结果。"),
+        (_, "clarify", _) => ("clarify", "我还需要一点信息。请在下方任务里补充。"),
+        (_, "review", _) => ("review", "已交付，等你验收。结果就在下方任务里。"),
         (_, "done", _) | ("succeeded" | "completed", _, _) => {
-            ("completed", "已经完成，可以打开下方工作查看结果。")
+            ("completed", "已经完成，结果可以在下方打开。")
         }
         ("failed" | "error" | "interrupted", _, _) => (
             "failed",
             "遇到了问题，执行未完成。可以打开下方工作查看详情。",
         ),
         ("cancelled", _, _) => ("stopped", "已经停止。"),
-        ("running" | "thinking", _, _) => ("started", "已经开始执行，我会继续跟进。"),
+        ("running" | "thinking", _, _) => ("started", "已经开工，我会跟进结果。"),
         _ => return Ok(None),
     };
     let run = work["runId"].as_str().unwrap_or("");

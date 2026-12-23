@@ -410,15 +410,15 @@ try {
   assert.deepEqual(await activityOffset(), { left: 28, top: 34 }, "窄窗口保持左上角位置");
   await page.setViewportSize({ width: 1440, height: 940 });
   const activityButtonBox = await activityButton.boundingBox();
-  await page.mouse.move(
-    activityButtonBox.x + activityButtonBox.width / 2,
-    activityButtonBox.y + activityButtonBox.height / 2,
-  );
+  const grab = { x: activityButtonBox.x + 11, y: activityButtonBox.y + 28 };
+  const beforeDrag = await activityOffset();
+  await page.mouse.move(grab.x, grab.y);
   await page.mouse.down();
-  await page.mouse.move(
-    activityButtonBox.x + activityButtonBox.width / 2 + 80,
-    activityButtonBox.y + activityButtonBox.height / 2 + 40,
-  );
+  await page.mouse.move(grab.x + 1, grab.y + 1);
+  assert.deepEqual(await activityOffset(), beforeDrag, "轻微抖动不应改变浮标位置");
+  await page.mouse.move(grab.x + 8, grab.y + 5);
+  assert.deepEqual(await activityOffset(), { left: beforeDrag.left + 8, top: beforeDrag.top + 5 });
+  await page.mouse.move(grab.x + 80, grab.y + 40);
   await page.mouse.up();
   const activityDrawer = conversation.locator(".lumo-activity-drawer");
   assert.equal(await activityDrawer.getAttribute("aria-hidden"), "true", "拖动不应打开活动抽屉");
@@ -431,6 +431,15 @@ try {
   await lumoEntry.click();
   await activityButton.waitFor();
   assert.deepEqual(await activityOffset(), draggedOffset, "重新进入会话应恢复拖动位置");
+  const restoredBox = await activityButton.boundingBox();
+  await page.mouse.move(restoredBox.x + 38, restoredBox.y + 7);
+  await page.mouse.down();
+  await page.mouse.move(restoredBox.x + 32, restoredBox.y + 15);
+  assert.deepEqual(await activityOffset(), {
+    left: draggedOffset.left - 6,
+    top: draggedOffset.top + 8,
+  });
+  await page.mouse.up();
   await page.setViewportSize({ width: 680, height: 760 });
   const narrowConversation = await conversation.boundingBox();
   const narrowActivityButton = await activityButton.boundingBox();

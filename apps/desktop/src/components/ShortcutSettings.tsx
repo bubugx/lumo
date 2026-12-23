@@ -24,7 +24,7 @@ import { Modal } from "./Modal";
 import "./ShortcutSettings.less";
 
 const groups: { title: string; ids: ShortcutId[] }[] = [
-  { title: "通用", ids: ["new", "search", "project", "settings"] },
+  { title: "通用", ids: ["new", "search", "findMessage", "project", "settings"] },
   { title: "视图", ids: ["sidebar", "tools"] },
 ];
 

@@ -478,6 +478,9 @@ export function Browser({
         await setNativeLayout(hiddenBounds, false);
       } else if (desktop) {
         const r = host.current?.getBoundingClientRect();
+        const toolbarHeight = parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue("--browser-toolbar-height"),
+        );
         setLoading(true);
         await browserOperation(tabId, () => {
           if (requestId !== navigationId.current) return Promise.resolve();
@@ -488,7 +491,8 @@ export function Browser({
               x: 0,
               y: 0,
               width: mirror || !r?.width ? surfaceSize.width : r.width,
-              height: mirror || !r?.height ? surfaceSize.height : r.height,
+              height:
+                mirror || !r?.height ? Math.max(1, surfaceSize.height - toolbarHeight) : r.height,
             },
             mirror,
             visible: false,

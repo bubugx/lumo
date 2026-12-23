@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import {
   createContext,
   memo,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -47,6 +48,22 @@ const activity = (s: NavigationSession) => s.activity;
 const sessionBusy = (s: NavigationSession) => s.busy;
 
 const orderKey = "lumo.sidebar-order.v1";
+const completionKey = "lumo.sidebar-completions.v1";
+const recentLimit = 10;
+
+type CompletionViews = { since: number; viewed: Record<string, number> };
+
+function readCompletionViews(): CompletionViews {
+  try {
+    const saved = JSON.parse(localStorage.getItem(completionKey) || "null");
+    if (typeof saved?.since === "number" && saved.viewed && typeof saved.viewed === "object")
+      return saved;
+  } catch {
+    /* storage unavailable */
+  }
+  return { since: Date.now(), viewed: {} };
+}
+
 function readOrders(): SidebarOrders {
   try {
     const value = JSON.parse(localStorage.getItem(orderKey) || "{}");
@@ -92,6 +109,7 @@ function SortableRow({
   children: ReactNode;
 }) {
   const { source, target, moveAdjacent } = useContext(SortContext);
+  const reorderable = scope !== "recentChats";
   const row = useRef<HTMLDivElement>(null);
   const edge =
     target?.id === id && target.scope === scope
@@ -106,9 +124,9 @@ function SortableRow({
       data-sort-id={id}
       data-sort-scope={scope}
       data-sort-label={label}
-      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+      aria-keyshortcuts={reorderable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
       onKeyDown={(event) => {
-        if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+        if (!reorderable || !event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
         if ((event.target as Element).closest("input,textarea,[contenteditable=true]")) return;
         event.preventDefault();
         moveAdjacent(scope, id, event.key === "ArrowDown");
@@ -120,6 +138,7 @@ function SortableRow({
 }
 
 function dropTarget(list: HTMLElement, gesture: SortGesture): SortTarget | null {
+  if (gesture.scope === "recentChats") return null;
   const bounds = list.getBoundingClientRect();
   if (
     gesture.x < bounds.left ||
@@ -179,9 +198,24 @@ export const SessionList = memo(function SessionList({
 }) {
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [showAll, setShowAll] = useState<string[]>([]);
+  const [showAllRecent, setShowAllRecent] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(true);
   const projectsId = useId();
   const [orders, setOrders] = useState(readOrders);
+  const [completionViews, setCompletionViews] = useState(readCompletionViews);
+  const viewCompletion = useCallback((id: string, completedAt: number) => {
+    setCompletionViews((current) => ({
+      ...current,
+      viewed: { ...current.viewed, [id]: completedAt },
+    }));
+  }, []);
+  useEffect(() => {
+    try {
+      localStorage.setItem(completionKey, JSON.stringify(completionViews));
+    } catch {
+      /* storage unavailable */
+    }
+  }, [completionViews]);
   const previousRunningProjects = useRef(new Set<string>());
   const listRef = useRef<HTMLDivElement>(null);
   const gesture = useRef<SortGesture | null>(null);
@@ -207,21 +241,17 @@ export const SessionList = memo(function SessionList({
       /* storage unavailable */
     }
   };
-  const { visible, projects, unassigned, projectSessions } = useMemo(() => {
+  const { visible, projects, recent, projectSessions } = useMemo(() => {
     const visible = sessions.filter((t) => !t.archivedAt && !t.scheduleId && t.kind !== "lumo");
-    const { groups: projects, unassigned } = projectGroups(
-      workspaces,
-      visible,
-      sessionBusy,
-      activity,
-    );
+    const { groups: projects } = projectGroups(workspaces, visible, sessionBusy, activity);
     const projectSessions = new Map(
       projects.map(({ workspace, sessions }) => [
         "workspace:" + workspace.id,
         sessions.filter((session) => !session.pinnedAt),
       ]),
     );
-    return { visible, projects, unassigned, projectSessions };
+    const recent = [...visible].sort((a, b) => activity(b) - activity(a));
+    return { visible, projects, recent, projectSessions };
   }, [sessions, workspaces]);
   const pinned = manualOrder(
     visible.filter((t) => t.pinnedAt).sort((a, b) => b.pinnedAt! - a.pinnedAt!),
@@ -303,11 +333,6 @@ export const SessionList = memo(function SessionList({
       .filter(({ workspace }) => !workspace.pinnedAt)
       .map((p) => p.workspace.id),
   };
-  const recent = manualOrder(
-    unassigned.filter((t) => !t.pinnedAt),
-    (chat) => chat.id,
-    orders.recentChats,
-  );
   const workspaceById = useMemo(
     () => new Map(workspaces.map((workspace) => [workspace.id, workspace])),
     [workspaces],
@@ -319,12 +344,18 @@ export const SessionList = memo(function SessionList({
       project={workspaceById.get(session.workspaceId)}
       active={activeId === session.id}
       onSelect={onSelect}
+      unseenCompletion={
+        !session.approval &&
+        !!session.completedAt &&
+        session.completedAt >
+          Math.max(completionViews.since, completionViews.viewed[session.id] || 0)
+      }
+      onViewCompletion={viewCompletion}
     />
   );
   const orderForScope = (scope: string) => {
     if (scope === "pinnedProjects" || scope === "projects") return projectOrders[scope];
     if (scope === "pinnedChats") return pinned.map((chat) => chat.id);
-    if (scope === "recentChats") return recent.map((chat) => chat.id);
     return orderProjectSessions(projectSessions.get(scope) || [], orders[scope]).map(
       (chat) => chat.id,
     );
@@ -590,11 +621,20 @@ export const SessionList = memo(function SessionList({
         {recent.length > 0 && (
           <section aria-label="最近会话">
             <div className="list-caption">最近</div>
-            {recent.map((chat) => (
+            {(showAllRecent ? recent : recent.slice(0, recentLimit)).map((chat) => (
               <SortableRow key={chat.id} id={chat.id} scope="recentChats" label={chat.name}>
                 {row(chat)}
               </SortableRow>
             ))}
+            {recent.length > recentLimit && (
+              <UiButton
+                className="project-show-more recent-show-more"
+                aria-expanded={showAllRecent}
+                onClick={() => setShowAllRecent((value) => !value)}
+              >
+                {showAllRecent ? "收起最近会话" : "展开最近会话"}
+              </UiButton>
+            )}
           </section>
         )}
       </div>
@@ -623,11 +663,15 @@ const SessionRow = memo(function SessionRow({
   project,
   active,
   onSelect,
+  unseenCompletion,
+  onViewCompletion,
 }: {
   session: NavigationSession;
   project?: Workspace;
   active: boolean;
   onSelect: (id: string) => void;
+  unseenCompletion: boolean;
+  onViewCompletion: (id: string, completedAt: number) => void;
 }) {
   const approval = t.approval;
   const busy = !approval && t.busy;
@@ -638,7 +682,12 @@ const SessionRow = memo(function SessionRow({
         <UiButton
           className="chat-open"
           aria-current={active ? "page" : undefined}
-          onClick={() => onSelect(t.id)}
+          aria-description={unseenCompletion ? "执行完成，未查看" : undefined}
+          title={unseenCompletion ? "执行完成，未查看" : undefined}
+          onClick={() => {
+            if (unseenCompletion && t.completedAt) onViewCompletion(t.id, t.completedAt);
+            onSelect(t.id);
+          }}
         >
           <span className="chat-name">{t.name}</span>
           {t.computerName && (
@@ -646,12 +695,16 @@ const SessionRow = memo(function SessionRow({
               {t.computerName}
             </span>
           )}
-          {Indicator && (
-            <Indicator
-              size={14}
-              className={`session-status ${approval ? "session-approval" : busy ? "spin session-loading" : ""}`}
-              aria-label={approval ? "等待授权" : busy ? "任务执行中" : "团队协作"}
-            />
+          {unseenCompletion ? (
+            <span className="session-status session-completed" aria-hidden />
+          ) : (
+            Indicator && (
+              <Indicator
+                size={14}
+                className={`session-status ${approval ? "session-approval" : busy ? "spin session-loading" : ""}`}
+                aria-label={approval ? "等待授权" : busy ? "任务执行中" : "团队协作"}
+              />
+            )
           )}
         </UiButton>
         <div className="session-row-actions">

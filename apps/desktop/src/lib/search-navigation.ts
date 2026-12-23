@@ -30,7 +30,7 @@ export function openSearchTarget(target: SearchTarget) {
     });
     if (hub.activeWorkspace !== session.workspaceId) void hub.scan();
   } else if (target.kind === "inbox") {
-    hub.update({ page: "inbox" });
+    hub.update({ page: "inbox", inboxTargetId: target.id });
   } else if (target.kind === "schedule") {
     const remote = computerReference(target.id);
     if (remote) setComputerScope("schedules", remote.deviceId);

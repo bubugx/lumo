@@ -79,6 +79,31 @@ it("adds a visible copy action to fenced, unlabelled and indented code while kee
   expect(remote).toContain('aria-label="复制代码"');
 });
 
+it("keeps the continuation action in the last list item and outside links and code", () => {
+  const tail = createElement("button", { type: "button" }, "加载完整消息");
+  const render = (text: string) =>
+    renderToStaticMarkup(createElement(MessageMarkdown, { text, remote: true, tail }));
+  const button = '<button type="button">加载完整消息</button>';
+  expect(render("1. 第一项\n2. [第二项](https://example.com)")).toContain(`</a>${button}</li>`);
+  expect(render("```sh\necho still-in-fence")).toContain(`</pre></div>${button}`);
+  expect(render("段落末尾")).toContain(`段落末尾${button}</p>`);
+  expect(renderToStaticMarkup(createElement(MessageMarkdown, { text: "段落末尾" }))).not.toContain(
+    button,
+  );
+});
+
+it("renders app destinations as links only in assistant Markdown and keeps invalid destinations inert", () => {
+  const tree = parseMarkdown(
+    "[任务](lumo://open/task/example) [未知入口](lumo://open/unknown/example)",
+  );
+  expect(renderToStaticMarkup(renderParsedMarkdown(tree, false))).toBe(
+    "<p><span>任务</span> <span>未知入口</span></p>",
+  );
+  expect(renderToStaticMarkup(renderParsedMarkdown(tree, false, undefined, true))).toBe(
+    '<p><a href="lumo://open/task/example">任务</a> <span>未知入口</span></p>',
+  );
+});
+
 const workers: FakeWorker[] = [];
 class FakeWorker {
   onmessage?: (event: { data: unknown }) => void;

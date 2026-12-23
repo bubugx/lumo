@@ -1,0 +1,84 @@
+:root[data-conversation-find] {
+  --conversation-find-height: 52px;
+}
+
+.conversation-find-slot {
+  display: none;
+}
+
+.conversation-find-slot.is-open {
+  display: flex;
+  justify-content: flex-end;
+  flex: none;
+  block-size: var(--conversation-find-height, 52px);
+  padding-inline: 12px;
+  padding-block-start: 5px;
+}
+
+.conversation-find {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  align-self: flex-start;
+  width: min(100%, 385px);
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius, 8px);
+  background: var(--surface);
+  box-shadow: 0 4px 18px #0002;
+}
+
+.conversation-find-field {
+  flex: 1;
+  min-height: 28px;
+}
+
+.conversation-find-field input {
+  font-size: 12px;
+}
+
+.conversation-find-field input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.conversation-find-count {
+  min-inline-size: 44px;
+  margin-inline: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+
+  small {
+    display: block;
+    font-size: 9px;
+  }
+}
+
+.conversation-find > .icon-button {
+  flex: none;
+  inline-size: 25px;
+  block-size: 27px;
+}
+
+.conversation-find-match {
+  padding: 0;
+  border-radius: 2px;
+  color: inherit;
+  background: #f2cb5c69;
+}
+
+.conversation-find-match[data-conversation-find-active] {
+  outline: 1px solid #b96b26;
+  background: #eda052b3;
+}
+
+:root[data-theme="dark"] .conversation-find-match {
+  background: #b38b385e;
+}
+
+:root[data-theme="dark"] .conversation-find-match[data-conversation-find-active] {
+  outline-color: #ecaf60;
+  background: #b66d30a6;
+}

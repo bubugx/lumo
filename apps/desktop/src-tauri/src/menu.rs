@@ -45,7 +45,8 @@ pub fn set_app_shortcuts(app: AppHandle, view: Webview, bindings: Bindings) -> R
     let previous = menu.bindings.lock().unwrap().clone();
     let changed = bindings
         .iter()
-        .filter(|(id, binding)| previous[*id] != **binding);
+        // The renderer routes Find according to focus, so Monaco keeps its shortcut.
+        .filter(|(id, binding)| id.as_str() != "findMessage" && previous[*id] != **binding);
     for (id, binding) in changed.clone() {
         if let Err(error) = menu.items[id].set_accelerator(Some(binding.as_str())) {
             for (id, _) in changed {
@@ -154,6 +155,8 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             &Native::copy(app, Some("复制"))?,
             &Native::paste(app, Some("粘贴"))?,
             &select_all,
+            &separator()?,
+            &item("findMessage", "在当前会话查找消息…", None)?,
         ],
     )?;
     let view = Submenu::with_items(
@@ -189,7 +192,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
     let mut items = BTreeMap::new();
-    for submenu in [&application, &file, &view] {
+    for submenu in [&application, &file, &edit, &view] {
         for item in submenu.items()? {
             if let MenuItemKind::MenuItem(item) = item {
                 let id = item.id().as_ref();

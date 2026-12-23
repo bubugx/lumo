@@ -16,6 +16,7 @@ await rm(join(homedir(), ".lumo/instances/studio.lumo.qa.execution-float"), {
 });
 const visual = process.env.LUMO_QA_VISUAL === "1";
 const overviewOnly = process.argv.includes("--overview-only");
+const mirrorsOnly = process.argv.includes("--mirrors-only");
 const productName = visual ? "Lumo Execution QA" : "Lumo";
 const visualDuration = Math.min(
   300000,
@@ -189,6 +190,67 @@ const state=()=>useHub.getState();
  await toggleFloat(true,'窄窗口也能手动打开管家空浮窗');
  check(state().activityFloatEnabled===false,'窄窗口修改了宽窗口偏好');
  await toggleFloat(false,'窄窗口也能收起管家空浮窗');
+ if (${mirrorsOnly}) {
+   state().update({activityFloatEnabled:true,sessions:[{...originalSession,status:'completed',messages:[
+     {id:'find-native',role:'assistant',name:'Agent',time:Date.now(),status:'completed',blocks:[{id:'text',type:'text',text:'原生浮窗搜索验收词'}]}
+   ]}]});
+   await getCurrentWindow().setSize(new LogicalSize(1600,940));
+   await until(()=>shown(float()),'展开原生执行概览');
+   const browser=useToolDock.getState().open('browser',{url:${JSON.stringify(endpoint + "/page")},sessionId:'qa'});
+   const metrics=()=>fetch(${JSON.stringify(endpoint)}+'/metrics').then(r=>r.json());
+   const snapshot=()=>document.querySelector('.tool-mirror-card .browser-pixel-mirror');
+   await until(async()=>snapshot()?.naturalWidth>0&&(await metrics()).viewport,'首次在浮窗打开网页');
+   const firstMirror=await metrics();
+   const floatingTop=()=>document.querySelector('.app-tools.is-floating').getBoundingClientRect().top;
+   const overviewTop=()=>float().getBoundingClientRect().top-document.querySelector('.workbench').getBoundingClientRect().top;
+   const beforeSearch={overview:overviewTop(),tool:floatingTop()};
+   const openFind=()=>{
+     const composer=document.querySelector('.workbench .tiptap');
+     composer.focus();
+     composer.dispatchEvent(new KeyboardEvent('keydown',{key:'f',code:'KeyF',metaKey:true,bubbles:true,cancelable:true}));
+   };
+   openFind();
+   await until(()=>shown(document.querySelector('.conversation-find')),'原生会话查找');
+   const search=document.querySelector('.conversation-find input');
+   const bottom=document.querySelector('.conversation-find').getBoundingClientRect().bottom;
+   check(float().getBoundingClientRect().top>=bottom&&floatingTop()>=bottom,'查找条与浮窗重叠');
+   search.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+   await until(()=>!document.querySelector('.conversation-find'),'关闭会话查找');
+   check(Math.abs(overviewTop()-beforeSearch.overview)<1&&Math.abs(floatingTop()-beforeSearch.tool)<1,'关闭查找后浮窗没有复位');
+   openFind();
+   await until(()=>shown(document.querySelector('.conversation-find')),'再次打开会话查找');
+   state().update({page:'settings'});
+   await until(()=>!document.documentElement.hasAttribute('data-conversation-find'),'离开会话后清除浮窗偏移');
+   state().update({page:'workbench'});
+   await until(()=>shown(snapshot()),'回到会话后恢复原浮窗');
+   restoreToolTab(browser);
+   await until(()=>!document.querySelector('.app-tools.is-floating'),'第一次从浮窗停靠在右侧');
+   await wait(600);
+   const normal=await metrics();
+   const pane=document.querySelector('.tool-pane:not([hidden]) .browser-surface').getBoundingClientRect();
+   check(Math.abs(normal.viewport.width-pane.width)<2&&Math.abs(normal.viewport.height-pane.height)<2,'停靠视口未应用右侧布局');
+   check(Math.abs(firstMirror.viewport.width-normal.viewport.width)<2&&Math.abs(firstMirror.viewport.height-normal.viewport.height)<2,'冷启动浮窗与停靠尺寸不一致：'+JSON.stringify({firstMirror,normal}));
+   state().update({tool:null});
+   await until(()=>snapshot()?.naturalWidth>0,'再次收起时保留网页画面');
+   check((await metrics()).pageLoads===1,'浮窗或停靠重复加载网页');
+   check(useToolDock.getState().activeId===browser.id,'浮窗切换后工具实例变化');
+   const plugin=await call('install_plugin',{directory:${JSON.stringify(pluginFixture)}});
+   state().update({plugins:[{...plugin,enabled:true}]});
+   const pluginTab=useToolDock.getState().open('plugin',{pluginId:plugin.id,title:'设计预览验收',sessionId:'qa'});
+   restoreToolTab(pluginTab);
+   const pluginPane=()=>document.getElementById('pane-'+pluginTab.id);
+   const pluginHost=()=>pluginPane()?.querySelector('[data-plugin-instance]');
+   await until(()=>shown(pluginHost())&&!pluginPane().querySelector('.plugin-runtime-loading'),'停靠原生插件');
+   const instance=pluginHost().dataset.pluginInstance;
+   state().update({tool:null});
+   await until(()=>pluginPane()?.matches('.tool-mirror-card')&&pluginPane().querySelector('.plugin-native-backdrop img')?.naturalWidth>0,'原生插件浮窗取到像素');
+   restoreToolTab(pluginTab);
+   await until(()=>!pluginPane()?.matches('.tool-mirror-card')&&!pluginPane()?.querySelector('.plugin-native-backdrop img'),'恢复停靠插件');
+   check(pluginHost().dataset.pluginInstance===instance,'恢复插件后实例变化');
+   stream.stop();
+   await post('/result',{passed:true,engine:'actual macOS WebKit',firstMirror,normal,beforeSearch,clearsOffsetOnCloseAndNavigation:true,pluginMirror:true,retainsInstances:true});
+   return;
+ }
  if (${overviewOnly}) {
    stream.stop();
    await post('/result',{passed:true,engine:'actual macOS WebKit',emptyConversation:true,emptyConcierge:true,activeConcierge:true,compactEmptyConcierge:true,buttonStateMatchesPanel:true});

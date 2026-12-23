@@ -1,7 +1,9 @@
 import {
   memo,
   Children,
+  createContext,
   isValidElement,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -14,7 +16,8 @@ import {
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { urlAttributes } from "html-url-attributes";
-import type { Root, RootContent } from "hast";
+import type { Element, Root, RootContent } from "hast";
+import { parseLumoLink } from "@lumo/protocol/lumo-links";
 import { MermaidDiagram, isMermaid } from "@lumo/ui/mermaid";
 import { markdownCache } from "../lib/markdown-cache";
 import { artifactUrlTransform } from "../lib/file-preview";
@@ -25,6 +28,10 @@ import { Check, Copy } from "lucide-react";
 import { useHub } from "../lib/store";
 import { errorText } from "../lib/bridge";
 import { highlightMessageMentions } from "../lib/message-mentions";
+import { useConversationSource } from "../lib/conversation-source";
+import { ConversationFindContext, findBlockKey } from "../lib/conversation-find-context";
+import { markConversationMatches } from "../lib/conversation-find-markdown";
+import { openLumoLink } from "../lib/lumo-navigation";
 import "../message-mentions.less";
 
 export function MarkdownCodeBlock({ children, className }: ComponentProps<"pre">) {
@@ -91,13 +98,25 @@ function MarkdownTable({ children }: ComponentProps<"table">) {
   );
 }
 
-function safeTree(root: Root, remote: boolean): Root {
+function safeTree(root: Root, remote: boolean, appLinks: boolean): Root {
   const visit = (node: RootContent): RootContent => {
     if (node.type !== "element") return node;
     const properties = { ...node.properties };
     for (const [key, tags] of Object.entries(urlAttributes)) {
       if (!(key in properties) || (tags && !tags.includes(node.tagName))) continue;
       const value = String(properties[key] || "");
+      if (/^lumo:/i.test(value)) {
+        const allowed = node.tagName === "a" && key === "href" && appLinks && parseLumoLink(value);
+        if (node.tagName === "a" && key === "href" && !allowed)
+          return {
+            ...node,
+            tagName: "span",
+            properties: {},
+            children: node.children.map(visit) as typeof node.children,
+          };
+        properties[key] = allowed ? value : undefined;
+        continue;
+      }
       properties[key] = remote
         ? /^https?:\/\//i.test(value)
           ? value
@@ -118,28 +137,83 @@ function RemoteLink({ href, children }: { href?: string; children?: React.ReactN
   );
 }
 
-const rendered = new WeakMap<Root, { local?: ReactNode; remote?: ReactNode }>();
+const RemoteMarkdown = createContext(false);
+const MarkdownTail = createContext<ReactNode>(null);
+const tailTag = "lumo-message-tail";
+const tailContainers = new Set(["p", "ol", "ul", "li", "blockquote"]);
+
+function MessageTail() {
+  return useContext(MarkdownTail);
+}
+
+function appendMarkdownTail<T extends Root | Element>(parent: T): T {
+  const children = [...parent.children];
+  const end = children.findLastIndex((node) => node.type !== "text" || !!node.value.trim());
+  const last = children[end];
+  if (last?.type === "element" && tailContainers.has(last.tagName))
+    children[end] = appendMarkdownTail(last);
+  else
+    children.splice(end + 1, 0, {
+      type: "element",
+      tagName: tailTag,
+      properties: {},
+      children: [],
+    });
+  return { ...parent, children };
+}
+
+function AppMarkdownLink({ href = "", children }: ComponentProps<"a">) {
+  const remote = useContext(RemoteMarkdown);
+  const source = useConversationSource();
+  const target = parseLumoLink(href);
+  if (!href) return <span>{children}</span>;
+  if (!target)
+    return remote ? (
+      <RemoteLink href={href}>{children}</RemoteLink>
+    ) : (
+      <ArtifactLink href={href}>{children}</ArtifactLink>
+    );
+  return (
+    <a
+      href={href}
+      onClick={(event) => {
+        event.preventDefault();
+        if (remote && !source) useHub.getState().notify("请在来源电脑上的 Lumo 查看这项内容。");
+        else openLumoLink(target, source?.deviceId);
+      }}
+      onAuxClick={(event) => event.preventDefault()}
+    >
+      {children}
+    </a>
+  );
+}
+
+type RenderMode = "local" | "remote" | "local-app" | "remote-app";
+const rendered = new WeakMap<Root, Partial<Record<RenderMode, ReactNode>>>();
 export function renderParsedMarkdown(
   tree: Root,
   remote: boolean,
   mentionNames?: readonly string[],
+  appLinks = false,
 ): ReactNode {
-  const key = remote ? "remote" : "local";
+  const key: RenderMode = `${remote ? "remote" : "local"}${appLinks ? "-app" : ""}`;
   let cache = rendered.get(tree);
   if (mentionNames === undefined && cache?.[key]) return cache[key];
-  const safe = safeTree(tree, remote);
+  const safe = safeTree(tree, remote, appLinks);
+  const components = {
+    a: appLinks ? AppMarkdownLink : remote ? RemoteLink : ArtifactLink,
+    pre: MarkdownCodeBlock,
+    img: MarkdownImage,
+    table: MarkdownTable,
+    [tailTag]: MessageTail,
+  };
   const content = toJsxRuntime(
     mentionNames === undefined ? safe : highlightMessageMentions(safe, mentionNames),
     {
       Fragment,
       jsx,
       jsxs,
-      components: {
-        a: remote ? RemoteLink : ArtifactLink,
-        pre: MarkdownCodeBlock,
-        img: MarkdownImage,
-        table: MarkdownTable,
-      },
+      components,
       ignoreInvalidStyle: true,
       passKeys: true,
     },
@@ -160,6 +234,10 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   mentionNames,
   sessionId,
   messageBody,
+  appLinks = false,
+  tail,
+  messageId,
+  blockId,
 }: {
   text: string;
   remote?: boolean;
@@ -167,6 +245,10 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   mentionNames?: readonly string[];
   sessionId?: string;
   messageBody?: boolean;
+  appLinks?: boolean;
+  tail?: ReactNode;
+  messageId?: string;
+  blockId?: string;
 }) {
   const container = useRef<HTMLDivElement>(null);
   // Completed history must be formatted on its first paint, including device switches.
@@ -199,10 +281,21 @@ export const MessageMarkdown = memo(function MessageMarkdown({
     () => complete ?? markdownCache.readLatest(text),
     () => complete,
   );
-  const content = useMemo(
-    () => (parsed ? renderParsedMarkdown(parsed.tree, remote, mentionNames) : null),
-    [parsed, remote, mentionNames],
-  );
+  const hasTail = !!tail;
+  const find = useContext(ConversationFindContext);
+  const findKey = find && messageId ? findBlockKey(messageId, blockId) : undefined;
+  const query = findKey && find?.blocks.has(findKey) ? find.query : "";
+  const occurrence = findKey && find?.active?.key === findKey ? find.active.occurrence : undefined;
+  const content = useMemo(() => {
+    if (!parsed) return null;
+    const tree = query ? markConversationMatches(parsed.tree, query, occurrence) : parsed.tree;
+    return renderParsedMarkdown(
+      hasTail ? appendMarkdownTail(tree) : tree,
+      remote,
+      mentionNames,
+      appLinks,
+    );
+  }, [parsed, remote, mentionNames, appLinks, hasTail, query, occurrence]);
   // Retain the latest parsed revision while the worker catches up. Appending
   // raw table/code tails and replacing them a frame later changes height twice
   // per token. The first unparsed text remains readable if workers are absent.
@@ -213,10 +306,19 @@ export const MessageMarkdown = memo(function MessageMarkdown({
       data-message-body={messageBody || undefined}
     >
       <MarkdownImageSession.Provider key="formatted" value={sessionId}>
-        {content}
+        <RemoteMarkdown.Provider value={remote}>
+          <MarkdownTail.Provider value={tail}>{content}</MarkdownTail.Provider>
+        </RemoteMarkdown.Provider>
       </MarkdownImageSession.Provider>
       <span key="pending" className="markdown-pending">
-        {content ? "" : text}
+        {content ? (
+          ""
+        ) : (
+          <>
+            {text}
+            {tail}
+          </>
+        )}
       </span>
     </div>
   );

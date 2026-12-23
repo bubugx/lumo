@@ -461,7 +461,8 @@
   padding: 35px 5%;
   display: flex;
   align-items: center;
-  gap: 24px;
+  flex-wrap: wrap;
+  gap: 14px 24px;
 }
 .site-footer > .brand-word {
   font-size: 20px;
@@ -477,10 +478,15 @@
   font-size: 9px;
   color: #a69aaf;
 }
-.site-footer small {
-  font-size: 8px;
-  color: #b6acbf;
-  margin-left: 15px;
+.site-footer-legal {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.site-footer-legal a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .page-heading {
   text-align: center;
@@ -502,21 +508,31 @@
 }
 .market-toolbar {
   display: flex;
-  gap: 15px;
+  gap: 12px;
   align-items: center;
-  padding: 10px 14px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
   margin-bottom: 35px;
 }
-.market-toolbar > svg {
-  color: #b1a5bf;
-}
-.market-toolbar input {
-  border: 0;
-  background: none;
+.market-search {
   flex: 1;
-  outline: 0;
+}
+.site-search.lumo-composite-field {
+  --ui-field-border: var(--border);
+  --ui-field-background: var(--surface);
+  --ui-field-hover: var(--surface);
+  min-height: 40px;
+  gap: 10px;
+  padding-inline-start: 12px;
+  border-radius: 10px;
+}
+.site-search.lumo-composite-field:focus-within {
+  border-color: var(--accent);
+}
+.site-search > input.lumo-composite-input {
+  align-self: stretch;
+  font-size: 14px;
+}
+.site-search.market-search > input.lumo-composite-input {
+  font-size: 15px;
 }
 .market-cards {
   display: grid;
@@ -866,9 +882,6 @@
   color: var(--muted);
   font-size: 15px;
 }
-.market-toolbar input {
-  font-size: 15px;
-}
 .market-card p,
 .market-card details,
 .market-card-meta {
@@ -1125,7 +1138,6 @@
   .site-footer nav {
     width: 100%;
     margin-left: 0;
-    order: 4;
     gap: 20px;
     flex-wrap: wrap;
   }
@@ -1182,17 +1194,6 @@
   }
   .market-cards {
     grid-template-columns: 1fr;
-  }
-  .market-toolbar {
-    flex-wrap: wrap;
-  }
-  .market-toolbar input {
-    flex: 1;
-    width: 0;
-    font-size: 16px;
-  }
-  .market-toolbar .button {
-    font-size: 12px;
   }
   .console-heading {
     flex-wrap: wrap;
@@ -1358,21 +1359,7 @@
   margin-bottom: 22px;
 }
 .publisher-search {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding-inline: 12px;
-  color: var(--muted);
   width: min(100%, 380px);
-}
-.publisher-search input {
-  border: 0;
-  background: none;
-  width: 100%;
-  padding-left: 0;
-  font-size: 14px;
 }
 .publisher-toolbar .text-link {
   display: inline-flex;
@@ -1656,16 +1643,11 @@
     font-size: 12px;
   }
   .market-toolbar {
-    display: grid;
-    grid-template-columns: 18px minmax(0, 1fr) auto;
     gap: 8px;
-    padding: 8px 10px;
     margin-bottom: 20px;
   }
-  .market-toolbar input {
-    width: 100%;
-    min-width: 0;
-    padding-inline: 4px;
+  .site-search > input.lumo-composite-input,
+  .site-search.market-search > input.lumo-composite-input {
     font-size: 16px;
   }
   .market-toolbar .button {

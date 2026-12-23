@@ -1,8 +1,9 @@
-import type { ReactNode, RefObject } from "react";
+import { useRef, type ReactNode, type RefObject } from "react";
 import { ArrowDown } from "lucide-react";
 import { Button } from "@lumo/ui";
 import type { useConversationScroll } from "../lib/use-conversation-scroll";
 import type { Session } from "../lib/types";
+import { ConversationFindSlot } from "../lib/conversation-find-context";
 import { Companion } from "./Companion";
 import { QuickStarts } from "./QuickStarts";
 import { Select } from "./Select";
@@ -69,12 +70,16 @@ export function ConversationTimeline({
   loading?: boolean;
   children: ReactNode;
 }) {
+  const findSlot = useRef<HTMLDivElement>(null);
   return (
-    <div className={`conversation-scroll${loading ? " is-loading" : ""}`} ref={layout.scroll}>
-      <div className="conversation-content" ref={layout.content}>
-        {children}
+    <ConversationFindSlot.Provider value={findSlot}>
+      <div className="conversation-find-slot" ref={findSlot} />
+      <div className={`conversation-scroll${loading ? " is-loading" : ""}`} ref={layout.scroll}>
+        <div className="conversation-content" ref={layout.content}>
+          {children}
+        </div>
       </div>
-    </div>
+    </ConversationFindSlot.Provider>
   );
 }
 

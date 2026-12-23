@@ -183,7 +183,7 @@ export function ComputerConversation({
   });
   const [historyLoading, setHistoryLoading] = useState(false);
   const historyTop = useRef<HTMLDivElement>(null);
-  const historyRequest = useRef(false);
+  const historyRequest = useRef<Promise<boolean> | undefined>(undefined);
   const [loading, setLoading] = useState(!!target.sessionId);
   const [queueEdit, setQueueEdit] = useState<{ id: string; revision: number; text: string }>();
   const operating = useRef(false);
@@ -598,49 +598,75 @@ export function ComputerConversation({
     !loading && (session?.messageTotal ?? 0) > messages.length ? messages[0]?.id : undefined;
   const { pause, scroll } = layout;
   const sessionId = target.sessionId;
-  useEffect(() => {
-    const top = historyTop.current;
-    const viewport = scroll.current;
-    if (!online || !before || !top || !viewport) return;
-    const load = async () => {
-      if (historyRequest.current) return;
-      historyRequest.current = true;
-      // A short initial page can be at both ends of the viewport.
-      pause();
-      setHistoryLoading(true);
-      try {
-        const previous = await computerRequest<MobileSession>(deviceId, "message_history", {
-          sessionId,
-          before,
-        });
+  const readOlder = useCallback(() => {
+    if (historyRequest.current) return historyRequest.current;
+    const snapshot = devices.snapshotFor(deviceId)?.snapshot;
+    const current = snapshot?.sessions.find((item) => item.id === sessionId);
+    const oldest = current?.messages[0]?.id;
+    if (!oldest || !current || (current.messageTotal ?? 0) <= current.messages.length)
+      return Promise.resolve(false);
+    // A short initial page can be at both ends of the viewport.
+    pause();
+    setHistoryLoading(true);
+    const request = computerRequest<MobileSession>(deviceId, "message_history", {
+      sessionId,
+      before: oldest,
+    })
+      .then((previous) => {
         const snapshot = devices.snapshotFor(deviceId)?.snapshot;
         const current = snapshot?.sessions.find((item) => item.id === sessionId);
-        if (!snapshot || !current || current.messages[0]?.id !== before) return;
+        if (!snapshot || !current) return false;
+        if (current.messages[0]?.id !== oldest) return true;
         const ids = new Set(current.messages.map(({ id }) => id));
         const older = previous.messages.filter(({ id }) => !ids.has(id));
-        if (!older.length) return;
+        if (!older.length) return false;
         devices.updateSnapshotFor(deviceId, {
           ...snapshot,
           sessions: snapshot.sessions.map((item) =>
             item === current ? { ...item, messages: [...older, ...item.messages] } : item,
           ),
         });
-      } catch (error) {
-        message(errorText(error), "error");
-      } finally {
-        historyRequest.current = false;
+        return true;
+      })
+      .finally(() => {
+        historyRequest.current = undefined;
         setHistoryLoading(false);
+      });
+    historyRequest.current = request;
+    return request;
+  }, [deviceId, pause, sessionId]);
+  const readOlderForFind = useCallback(
+    async (signal: AbortSignal) => {
+      while (!signal.aborted) {
+        const connection = devices.snapshotFor(deviceId);
+        const current = connection?.snapshot.sessions.find((item) => item.id === sessionId);
+        if (!current) return false;
+        if ((current.messageTotal ?? 0) <= current.messages.length) return true;
+        if (connection?.status !== "connected") return false;
+        try {
+          if (!(await readOlder())) return false;
+        } catch {
+          return false;
+        }
       }
-    };
+      return false;
+    },
+    [deviceId, readOlder, sessionId],
+  );
+  useEffect(() => {
+    const top = historyTop.current;
+    const viewport = scroll.current;
+    if (!online || !before || !top || !viewport) return;
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry.isIntersecting) void load();
+        if (entry.isIntersecting && !historyRequest.current)
+          void readOlder().catch((error) => message(errorText(error), "error"));
       },
       { root: viewport },
     );
     observer.observe(top);
     return () => observer.disconnect();
-  }, [before, deviceId, online, pause, scroll, sessionId]);
+  }, [before, online, readOlder, scroll]);
   const team = session?.teamRun;
   const welcome =
     online &&
@@ -825,6 +851,7 @@ export function ComputerConversation({
                     onReference={addReference}
                     onSideReference={askInSideChat}
                     sideDisabled={!online || !capable || !!pending}
+                    readOlderForFind={readOlderForFind}
                     footer={pendingApprovals
                       .filter(
                         ({ messageId }) =>

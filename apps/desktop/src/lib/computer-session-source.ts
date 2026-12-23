@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { createStore } from "zustand/vanilla";
 import type { MobileSession, Snapshot } from "@lumo/protocol/remote-types";
 import { computerObjectId } from "./computer-identity";
 import {
@@ -9,7 +10,12 @@ import {
 } from "./computer-workspace";
 import { refreshComputerConversation } from "./computer-conversation";
 import { devices } from "./devices";
-import type { ConversationSource } from "./conversation-source";
+import { errorText } from "./bridge";
+import type {
+  ConversationSource,
+  ConversationTextBlock,
+  ConversationTextReader,
+} from "./conversation-source";
 import type { Message, Session, ToolBlock } from "./types";
 
 export function computerSessionView(deviceId: string, session: MobileSession): Session {
@@ -87,6 +93,82 @@ export async function readComputerBlock(
   }
 }
 
+function createComputerTextReader(deviceId: string, sessionId: string): ConversationTextReader {
+  type Read = { version: string; loading: boolean; text?: string; error?: string };
+  const reads = createStore<Record<string, Read>>(() => ({}));
+  const key = (messageId: string, block: ConversationTextBlock) =>
+    JSON.stringify([messageId, block.id]);
+  // The same source revision can have several excerpts, depending on snapshot size.
+  const version = (block: ConversationTextBlock) =>
+    block.contentVersion ?? JSON.stringify([block.textSource, block.text]);
+  const inFlight = new Map<string, Promise<string>>();
+  const cachedText = new Map<string, string>();
+  const cacheLimit = 4 * 1024 * 1024;
+  let cachedCharacters = 0;
+  const get = (messageId: string, block: ConversationTextBlock) => {
+    const entry = reads.getState()[key(messageId, block)];
+    return entry?.version === version(block) ? entry : undefined;
+  };
+  const textKey = (messageId: string, block: ConversationTextBlock) =>
+    JSON.stringify([messageId, block.id, version(block)]);
+  const cached = (messageId: string, block: ConversationTextBlock) =>
+    get(messageId, block)?.text ?? cachedText.get(textKey(messageId, block));
+  const read = async (messageId: string, block: ConversationTextBlock) => {
+    const cacheKey = textKey(messageId, block);
+    const text = cached(messageId, block);
+    if (text !== undefined) return text;
+    const existing = inFlight.get(cacheKey);
+    if (existing) return existing;
+    const job = readComputerBlock(deviceId, sessionId, messageId, block)
+      .then(({ text }) => {
+        const size = cacheKey.length + text.length;
+        // Keep at most one oversized response so a long matched block can still open.
+        while (cachedText.size && cachedCharacters + size > cacheLimit) {
+          const oldest = cachedText.keys().next().value!;
+          cachedCharacters -= oldest.length + cachedText.get(oldest)!.length;
+          cachedText.delete(oldest);
+        }
+        cachedText.set(cacheKey, text);
+        cachedCharacters += size;
+        return text;
+      })
+      .finally(() => inFlight.delete(cacheKey));
+    inFlight.set(cacheKey, job);
+    return job;
+  };
+  return {
+    subscribe: reads.subscribe,
+    get,
+    cached,
+    read,
+    async load(messageId, block) {
+      const id = key(messageId, block);
+      const revision = version(block);
+      const previous = reads.getState()[id];
+      if (previous?.version === revision && previous.loading) {
+        await read(messageId, block).catch(() => undefined);
+        return;
+      }
+      const text = cached(messageId, block);
+      if (text !== undefined) {
+        if (previous?.version !== revision || previous.text !== text)
+          reads.setState({ [id]: { version: revision, loading: false, text } });
+        return;
+      }
+      const pending = { version: revision, loading: true };
+      reads.setState({ [id]: pending });
+      try {
+        const text = await read(messageId, block);
+        if (reads.getState()[id] === pending)
+          reads.setState({ [id]: { version: revision, loading: false, text } });
+      } catch (error) {
+        if (reads.getState()[id] === pending)
+          reads.setState({ [id]: { version: revision, loading: false, error: errorText(error) } });
+      }
+    },
+  };
+}
+
 export async function readComputerFile<T>(
   deviceId: string,
   sessionId: string,
@@ -161,8 +243,13 @@ export function useComputerSessionSource(
       ? connection?.snapshot.sessions.find((item) => item.id === sessionId)
       : undefined;
   const online = known && connection?.status === "connected";
+  // History rows can unmount as the viewport moves. Keep loaded text with the source view.
+  const messageText = useMemo(
+    () => createComputerTextReader(deviceId, sessionId),
+    [deviceId, sessionId],
+  );
   const actions = useMemo<
-    Omit<ConversationSource, "session" | "online" | "failed" | "artifacts">
+    Omit<ConversationSource, "session" | "online" | "failed" | "artifacts" | "messageText">
   >(() => {
     const request = <T>(method: string, args: Record<string, unknown>) =>
       computerRequest<T>(deviceId, method, { sessionId, ...args });
@@ -262,6 +349,7 @@ export function useComputerSessionSource(
       session
         ? {
             ...actions,
+            messageText,
             session: computerSessionView(deviceId, session),
             online,
             failed: new Set(
@@ -272,6 +360,6 @@ export function useComputerSessionSource(
             ),
           }
         : undefined,
-    [actions, session, online],
+    [actions, messageText, session, online],
   );
 }

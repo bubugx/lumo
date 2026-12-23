@@ -161,22 +161,24 @@ function Field({
     </View>
   );
 }
+export type TaskCenterTarget = { kind: "task" | "schedule"; id?: string };
+
 export function TaskCenter({
   snapshot,
   connected,
   authorized = true,
   deviceId,
   onOpenSession,
-  openTaskId,
-  onTaskOpened,
+  target,
+  onTargetOpened,
 }: {
   snapshot: Snapshot;
   connected: boolean;
   authorized?: boolean;
   deviceId: string;
   onOpenSession: (id: string) => void;
-  openTaskId?: string;
-  onTaskOpened?: () => void;
+  target?: TaskCenterTarget;
+  onTargetOpened?: () => void;
 }) {
   const [section, setSection] = useState<"inbox" | "schedules">("inbox"),
     [state, setState] = useState<TaskFilter>("all");
@@ -346,7 +348,7 @@ export function TaskCenter({
         : "ask",
     parameters: { ...entry?.parameters },
   });
-  const openTask = (entry: TaskInboxItem) =>
+  const openTask = (entry: Pick<TaskInboxItem, "id">) =>
     perform(async () => {
       const full = await request<TaskInboxItem>("task_inbox_get", { id: entry.id });
       if (!mounted.current) return;
@@ -356,13 +358,7 @@ export function TaskCenter({
       setSettings(false);
       setNotice("");
     });
-  useEffect(() => {
-    if (!openTaskId || !connected || !authorized || !supported) return;
-    setSection("inbox");
-    void openTask({ id: openTaskId } as TaskInboxItem);
-    onTaskOpened?.();
-  }, [openTaskId, connected, authorized, supported]);
-  const openSchedule = (entry: RemoteSchedule) =>
+  const openSchedule = (entry: Pick<RemoteSchedule, "id">) =>
     perform(async () => {
       const full = await request<RemoteSchedule>("schedule_get", { id: entry.id });
       if (!mounted.current) return;
@@ -372,6 +368,13 @@ export function TaskCenter({
       setSettings(false);
       setNotice("");
     });
+  useEffect(() => {
+    if (!target || !connected || !authorized || !supported || busy) return;
+    const { kind, id } = target;
+    setSection(kind === "task" ? "inbox" : "schedules");
+    if (id) void (kind === "task" ? openTask({ id }) : openSchedule({ id }));
+    onTargetOpened?.();
+  }, [target, connected, authorized, supported, busy]);
   const taskAction = (entry: TaskInboxItem, action: string, value?: TaskInboxDraft) =>
     request<TaskInboxItem>("task_inbox_action", {
       id: entry.id,

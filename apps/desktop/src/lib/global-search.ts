@@ -17,7 +17,7 @@ export type SearchTarget =
   | { kind: "settings"; target: SettingsTarget }
   | { kind: "plugin"; id: string }
   | { kind: "schedule"; id?: string }
-  | { kind: "inbox" }
+  | { kind: "inbox"; id?: string }
   | { kind: "tool"; tool: "browser" | "files" | "terminal" | "activity" | "changes" }
   | { kind: "new-chat" };
 export type SearchEntry = {

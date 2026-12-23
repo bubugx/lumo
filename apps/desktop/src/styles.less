@@ -147,18 +147,24 @@ kbd {
   min-width: 0;
   min-height: 0;
 }
+:root {
+  --tool-dock-border: 1px;
+  --tool-dock-padding: 3px;
+  --tool-dock-header-height: 48px;
+  --browser-toolbar-height: 47px;
+}
 .app-tools {
   display: flex;
   flex-shrink: 0;
   height: 100%;
   min-height: 0;
-  border-left: 1px solid var(--border);
+  border-left: var(--tool-dock-border) solid var(--border);
 }
 .app-tools .tool-slot {
   max-width: calc(100vw - 52px);
 }
 .app-tools:not(.is-floating) > .tool-slot {
-  padding-left: 3px;
+  padding-left: var(--tool-dock-padding);
 }
 .tools-expanded .main-shell {
   opacity: 0;
@@ -193,7 +199,7 @@ kbd {
   overflow: hidden;
 }
 .app-tools .dock-header {
-  height: 48px;
+  height: var(--tool-dock-header-height);
   flex-shrink: 0;
   background: var(--workbench-chrome);
 }
@@ -434,6 +440,9 @@ kbd {
 }
 .project-show-more:hover {
   color: var(--text);
+}
+.recent-show-more {
+  padding-inline-start: 10px;
 }
 .chat-item {
   display: flex;
@@ -1743,19 +1752,38 @@ kbd {
 .markdown p {
   margin: 0 0 12px;
 }
-.message .markdown a[href] {
+.message .markdown :is(a[href], .message-load-full) {
   color: var(--message-link);
   text-decoration: underline;
   text-decoration-thickness: 0.08em;
   text-underline-offset: 0.16em;
 }
-.message .markdown a[href]:is(:hover, :focus-visible) {
+.message .markdown :is(a[href], .message-load-full):is(:hover, :focus-visible) {
   color: var(--message-link-hover);
 }
-.message .markdown a[href]:focus-visible {
+.message .markdown :is(a[href], .message-load-full):focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
   border-radius: 2px;
+}
+.message-load-controls {
+  -webkit-user-select: none;
+  user-select: none;
+}
+.message-load-full {
+  margin-inline-start: 0.4em;
+  padding: 0;
+  font-weight: 500;
+  vertical-align: baseline;
+}
+.message .markdown .message-load-full[aria-busy="true"] {
+  cursor: wait;
+  color: var(--muted);
+  text-decoration: none;
+}
+.message-load-error {
+  margin-inline-start: 0.6em;
+  color: var(--danger);
 }
 .markdown img {
   max-inline-size: 100%;
@@ -3907,6 +3935,8 @@ html.is-dragging-float iframe {
 .browser-bar {
   gap: 4px;
   padding: 8px;
+  height: var(--browser-toolbar-height);
+  flex-shrink: 0;
   border-bottom: 1px solid var(--border);
 }
 .browser-history {
@@ -5142,7 +5172,7 @@ html.is-dragging-float iframe {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 48px;
+  min-height: var(--tool-dock-header-height);
   padding: 5px 8px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
@@ -5313,7 +5343,7 @@ html.is-dragging-float iframe {
 /* Session summaries and existing tool instances float without taking a chat column. */
 .execution-float {
   position: absolute;
-  top: 18px;
+  top: calc(18px + var(--conversation-find-height, 0px));
   right: 16px;
   z-index: 18;
   width: min(var(--execution-float-width, 292px), calc(100% - 32px));
@@ -5436,7 +5466,7 @@ html.is-dragging-float iframe {
 .app-tools.is-floating {
   position: fixed;
   right: 16px;
-  top: calc(62px + var(--execution-float-height, 0px));
+  top: calc(62px + var(--execution-float-height, 0px) + var(--conversation-find-height, 0px));
   bottom: 20px;
   height: auto;
   width: min(var(--tool-mirror-width, 292px), calc(100vw - 32px));
@@ -6475,6 +6505,21 @@ html.is-dragging-float iframe {
   position: absolute;
   inset-inline-end: calc(var(--list-trailing-inset) + (var(--list-trailing-size) - 14px) / 2);
   pointer-events: none;
+}
+.session-completed {
+  display: grid;
+  place-items: center;
+  color: #287848;
+}
+:root[data-theme="dark"] .session-completed {
+  color: #6dcc8a;
+}
+.session-completed::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 .message-artifacts {
   display: grid;

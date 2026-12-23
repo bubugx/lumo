@@ -19,6 +19,7 @@ import {
   type ComputerScope,
 } from "./computer-identity";
 import type { NavigationSession } from "./navigation-sessions";
+import { sessionActivity } from "./sessions";
 import type { Workspace } from "./types";
 
 export type ComputerSection = "sessions" | "tasks" | "schedules";
@@ -248,7 +249,7 @@ export function refreshComputerIndex(deviceId: string, force = false): Promise<v
       if (!connection.snapshot.capabilities?.includes("desktop_workspace_v1")) {
         const items = connection.snapshot.sessions.map(({ messages, ...session }) => ({
           ...session,
-          activity: messages.at(-1)?.time || session.created,
+          ...sessionActivity(session, messages, !!session.busy),
         }));
         updateIndex(deviceId, {
           items,
@@ -421,6 +422,10 @@ export function computerNavigation(
         busy: computer.status === "connected" && !!session.busy,
         approval: session.status === "approval",
         started: session.status !== "idle",
+        completedAt:
+          session.status === "completed" && !session.busy
+            ? (session.completedAt ?? session.activity)
+            : undefined,
         computerName: scope === "all" && !session.workspaceId ? computer.name : undefined,
       });
   }

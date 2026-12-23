@@ -12,6 +12,25 @@ export const sessionBusy = (session: Session) =>
   session.execution?.status === "active" ||
   session.teamRun?.status === "active";
 
+export function sessionActivity(
+  session: { created: number; status: string },
+  messages: readonly { time: number; finishedAt?: number; role: string }[],
+  busy: boolean,
+) {
+  let activity = 0;
+  let latestReplyAt = 0;
+  for (const message of messages) {
+    const at = Math.max(message.time, message.finishedAt || 0);
+    activity = Math.max(activity, at);
+    if (message.role === "assistant") latestReplyAt = Math.max(latestReplyAt, at);
+  }
+  return {
+    activity: activity || session.created,
+    completedAt:
+      !busy && session.status === "completed" && latestReplyAt ? latestReplyAt : undefined,
+  };
+}
+
 export function sessionModeBlockReason(session?: Session) {
   if (!session) return;
   if (session.archivedAt) return "请先恢复归档会话";

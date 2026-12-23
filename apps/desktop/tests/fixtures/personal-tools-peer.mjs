@@ -102,6 +102,7 @@ export async function verifyPersonalTools({ tool, raw, info }) {
       archived: true,
     });
     assert.ok(roleUpdated.role.archivedAt);
+    assert.equal(roleUpdated.openUrl, "lumo://open/role/personal-role");
     assert.equal(
       (await read("roles", "role_get", { id: "personal-role" })).revision,
       roleUpdated.revision,
@@ -218,6 +219,7 @@ export async function verifyPersonalTools({ tool, raw, info }) {
       workspaceId: "qa-project",
     });
     assert.equal(search.items[0].messageId, "personal-history-message");
+    assert.equal(search.items[0].openUrl, "lumo://open/session/personal-history");
     assert.equal(
       (await read("sessions", "session_search", { query: "NEVER_RETURN_PRIVATE_BLOCK" })).total,
       0,
@@ -255,8 +257,11 @@ export async function verifyPersonalTools({ tool, raw, info }) {
     const schedule = await write("schedules", "schedule_create", scheduleRequest);
     assert.ok(schedule.nextRun > Date.now());
     assert.equal(schedule.permissionMode, "ask");
-    assert.ok(
-      (await read("schedules", "schedule_list")).items.some(({ id }) => id === schedule.id),
+    const schedules = await read("schedules", "schedule_list");
+    assert.equal(schedules.openUrl, "lumo://open/schedule");
+    assert.equal(
+      schedules.items.find(({ id }) => id === schedule.id)?.openUrl,
+      `lumo://open/schedule/${schedule.id}`,
     );
     const stopped = await write("schedules", "schedule_update", {
       id: schedule.id,
@@ -277,6 +282,7 @@ export async function verifyPersonalTools({ tool, raw, info }) {
     ]);
     const defaults = await read("task_inbox", "task_inbox_defaults_get");
     assert.equal(defaults.revision, 0);
+    assert.equal(defaults.openUrl, "lumo://open/task-defaults");
     const saved = await write("task_inbox", "task_inbox_defaults_save", defaultSettings);
     assert.equal(saved.revision, defaults.revision + 1);
     assert.equal(saved.agentId, "codex");
@@ -296,6 +302,10 @@ export async function verifyPersonalTools({ tool, raw, info }) {
       instruction: draft.draft.instruction,
     });
     const pending = await read("task_inbox", "task_inbox_get", { id: proposal.id });
+    const tasks = await read("task_inbox", "task_inbox_list");
+    assert.equal(tasks.openUrl, "lumo://open/task");
+    assert.equal(tasks.items.find(({ id }) => id === pending.id)?.openUrl, pending.openUrl);
+    assert.equal(pending.openUrl, `lumo://open/task/${pending.id}`);
     const edit = {
       id: pending.id,
       revision: pending.revision,

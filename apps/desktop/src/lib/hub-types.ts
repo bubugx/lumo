@@ -18,6 +18,7 @@ export interface Hub extends Snapshot {
   settingsTarget?: import("./settings-navigation").SettingsTarget;
   scheduleTargetId?: string;
   inboxTargetId?: string;
+  inboxShowDefaults?: boolean;
   inboxShowSources?: boolean;
   ready: boolean;
   libraryRoot: string;
