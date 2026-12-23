@@ -135,12 +135,14 @@ export const Conversation = memo(function Conversation({
   sessionId,
   embedded = false,
   hidden = false,
+  inert = false,
   textReferences = [],
   onRemoveTextReferences,
 }: {
   sessionId?: string;
   embedded?: boolean;
   hidden?: boolean;
+  inert?: boolean;
   textReferences?: DraftReference[];
   onRemoveTextReferences?: (ids: string[]) => void;
 } = {}) {
@@ -766,7 +768,7 @@ export const Conversation = memo(function Conversation({
   return (
     <section
       hidden={hidden}
-      inert={hidden}
+      inert={hidden || inert}
       style={hidden ? { display: "none" } : undefined}
       className={`conversation ${!session?.messages.length ? "is-empty" : ""}${session?.kind === "lumo" ? " lumo-conversation" : ""}${embedded ? " embedded-conversation" : ""}`}
       data-session-id={session?.id}

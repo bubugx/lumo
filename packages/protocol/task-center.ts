@@ -60,6 +60,7 @@ export type RemoteSchedule = ScheduleSettings & {
     status: string;
     detail?: string;
     dispatchState?: string;
+    clearable?: boolean;
     resultAvailable: boolean;
   }[];
 };

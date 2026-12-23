@@ -1691,7 +1691,7 @@ test.each(["claude", "cursor", "opencode", "codebuddy", "dsh", "kimi"])(
   async (agentId) => {
     useHub.setState({ detections: [{ id: agentId, installed: true }] as any });
     const capability = { reasoningEffort: "high", label: "Deep", description: "Provider setting" };
-    const independentCatalog = agentId === "claude" || agentId === "cursor";
+    const independentCatalog = agentId === "claude";
     mock.call.mockImplementation(async (command, args) =>
       command === "discover_agent_models"
         ? [

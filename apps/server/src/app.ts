@@ -19,6 +19,7 @@ import { registerFeedback } from "./feedback.ts";
 import { registerClientUpdates } from "./client-updates.ts";
 import { registerDownloadRedirects } from "./downloads.ts";
 import { proxyTrust } from "./proxy-trust.ts";
+import { registerConversationShares } from "./conversation-shares.ts";
 
 interface RequestData {
   Body: Record<string, any>;
@@ -235,6 +236,7 @@ export async function createApp(options: AppOptions = {}) {
   }
   // Existing pairing capabilities remain valid until explicitly revoked.
   db.prepare("UPDATE rooms SET expires=0 WHERE expires<>0").run();
+  registerConversationShares(app, db, secret, (request) => user(request, true));
   function sweep() {
     db.prepare("DELETE FROM sessions WHERE expires<?").run(now());
     db.prepare("DELETE FROM rooms WHERE expires>0 AND expires<?").run(now());

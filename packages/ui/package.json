@@ -9,6 +9,8 @@
     "./plugin-icon": "./plugin-icon.tsx",
     "./dom": "./dom.ts",
     "./conversation-scroll": "./conversation-scroll.ts",
+    "./conversation-share": "./conversation-share.ts",
+    "./share-selection": "./share-selection.tsx",
     "./style.less": "./style.less",
     "./visual-annotation": "./visual-annotation.tsx",
     "./select": "./select.tsx",

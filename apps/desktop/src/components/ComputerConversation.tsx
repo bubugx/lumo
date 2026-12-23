@@ -108,10 +108,12 @@ export function ComputerConversation({
   target,
   embedded = false,
   sideChat = false,
+  inert = false,
 }: {
   target: ComputerSessionTarget;
   embedded?: boolean;
   sideChat?: boolean;
+  inert?: boolean;
 }) {
   const { deviceId } = target;
   const draftSessionId = target.sessionId || `new:${target.workspaceId || ""}`;
@@ -678,6 +680,7 @@ export function ComputerConversation({
       <ConversationSourceScope.Provider value={source}>
         <section
           ref={conversationRef}
+          inert={inert}
           {...fileDropHandlers}
           className={`conversation computer-remote-conversation${isLumo ? " lumo-conversation" : ""}${embedded ? " embedded-conversation" : ""}${welcome ? " is-empty" : ""}`}
           data-computer-id={deviceId}

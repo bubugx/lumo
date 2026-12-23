@@ -30,6 +30,7 @@ import {
   taskTimelineReferenceSources,
 } from "./task-timeline-references";
 import {
+  canClearScheduledRun,
   clearScheduledRuns,
   refreshScheduledRuns,
   resolveUnacceptedScheduledRun,
@@ -76,6 +77,7 @@ export function remoteSchedule(task: ScheduledTask, detail = false, runOffset = 
         status: state.status,
         dispatchState: state.dispatchState,
         detail: state.detail?.slice(0, 2000),
+        clearable: canClearScheduledRun(run, session),
         resultAvailable: !!(run.result || scheduledRunResult(session)),
       };
     }),
@@ -423,6 +425,37 @@ export async function manageTaskCenter(
       await runScheduledTask(task.id, true);
     } else if (args.action === "clear") {
       await clearScheduledRuns(task.id);
+    } else if (args.action === "clear-selected") {
+      let removed: number;
+      if (
+        Array.isArray(args.runIds) &&
+        args.runIds.length &&
+        args.runIds.every((id) => typeof id === "string" && id.length > 0) &&
+        args.beforeRunId === undefined
+      ) {
+        removed = await clearScheduledRuns(task.id, { runIds: args.runIds });
+      } else if (
+        args.runIds === undefined &&
+        typeof args.beforeRunId === "string" &&
+        args.beforeRunId &&
+        typeof args.expectedCount === "number" &&
+        Number.isSafeInteger(args.expectedCount) &&
+        args.expectedCount > 0
+      ) {
+        if (args.viewRevision !== scheduleViewRevision(task))
+          throw Error("执行记录已变化，请重新打开详情。");
+        removed = await clearScheduledRuns(task.id, {
+          beforeRunId: args.beforeRunId,
+          expectedCount: args.expectedCount,
+        });
+      } else throw Error("请选择要清理的执行记录。");
+      return {
+        ...remoteSchedule(
+          useHub.getState().schedules!.find((item) => item.id === task.id)!,
+          true,
+        ),
+        clearedRuns: removed,
+      };
     } else if (args.action === "resolve") {
       if (typeof args.runId !== "string") throw Error("请选择需要核对的运行记录。");
       await resolveUnacceptedScheduledRun(task.id, args.runId);

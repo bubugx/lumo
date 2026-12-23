@@ -3,6 +3,8 @@ import { resourceInScope } from "./mention-suggestions";
 import { computerSessionIndex, computerExecutionToken } from "./computer-session-index";
 import { approvalDetails, lumoApproval } from "@lumo/protocol/approval-details";
 import { isLumoReceiptMessage } from "@lumo/protocol/message-text";
+import { messageTextRevision } from "./message-text";
+import { createShareUpload, shareUploadCapability } from "@lumo/protocol/conversation-share";
 import {
   agentReasoningEfforts,
   isReasoningEffort,
@@ -122,6 +124,7 @@ export function createRemote(channel: string) {
   const sendReceipts = new Map<string, Promise<{ ok: true }>>();
   const artifacts = new RemoteArtifacts();
   const uploads = new RemoteUploads((name, data) => call("import_attachment", { name, data }));
+  const shareUpload = createShareUpload();
   const useRemote = create<{
     config?: RemoteConfig;
     status: string;
@@ -200,6 +203,7 @@ export function createRemote(channel: string) {
     stopped = false;
     broadcast.cancel();
     peerEpoch++;
+    shareUpload.reset();
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
     connectionId = crypto.randomUUID();
@@ -252,6 +256,7 @@ export function createRemote(channel: string) {
     lastSearch = undefined;
     broadcast.cancel();
     peerEpoch++;
+    shareUpload.reset();
     sendReceipts.clear();
     connectionId = "";
     clearTimeout(reconnectTimer);
@@ -302,6 +307,7 @@ export function createRemote(channel: string) {
     reconnectTimer = undefined;
     broadcast.cancel();
     peerEpoch++;
+    shareUpload.reset();
     useRemote.setState({ approved: false, pending: false, status: "disconnected" });
     await call("remote_disconnect", { channel });
   }
@@ -745,6 +751,8 @@ export function createRemote(channel: string) {
           "session_branch",
           "send_receipt",
           "text_references",
+          "conversation_share_v1",
+          shareUploadCapability,
           "desktop_ping",
           "host_queue",
           "task_center",
@@ -1183,6 +1191,19 @@ export function createRemote(channel: string) {
     if (!useRemote.getState().approved) throw new Error("请在桌面端确认连接");
     const hub = useHub.getState();
     const args = request.args || {};
+    if (request.method?.startsWith("share_")) {
+      const epoch = peerEpoch;
+      const { dispatchConversationShare } = await import("./conversation-share");
+      if (epoch !== peerEpoch || !useRemote.getState().approved)
+        throw Error("电脑授权已失效，请重新连接");
+      if (request.method === "share_create_part") {
+        const payload = shareUpload.accept(args);
+        return payload
+          ? dispatchConversationShare("share_create", { payload }, hub.sessions)
+          : null;
+      }
+      return dispatchConversationShare(request.method, args, useHub.getState().sessions);
+    }
     if (request.method?.startsWith("pairing_")) {
       if (channel !== "mobile" || !useRemote.getState().config?.trusted)
         throw Error("只有已授权的手机可以协助其他电脑配对");
@@ -2073,10 +2094,7 @@ export function createRemote(channel: string) {
         const stored = message.blocks.find((b) => b.id === args.blockId);
         if (!stored) throw new Error("执行记录不存在");
         const block = await readTranscriptBlock(stored);
-        let hash = 2166136261;
-        for (let i = 0; i < block.text.length; i++)
-          hash = Math.imul(hash ^ block.text.charCodeAt(i), 16777619);
-        const revision = `${block.text.length}:${hash >>> 0}`;
+        const revision = messageTextRevision(block.text);
         if (args.revision !== undefined && args.revision !== revision)
           throw Error("内容已变化，请重新读取。");
         const offset = Number(args.offset || 0),
@@ -2349,6 +2367,7 @@ export function createRemote(channel: string) {
       if (["disconnected", "peer_disconnected"].includes(message.type)) {
         broadcast.cancel();
         peerEpoch++;
+        shareUpload.reset();
         useRemote.setState({
           status: message.type === "disconnected" ? "disconnected" : "connected",
           approved: false,

@@ -79,6 +79,13 @@ pub(super) fn current_model(state: &Value) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
+fn session_effort<'a>(id: &str, initial: &'a Value, selected: &'a Value) -> Option<&'a Value> {
+    [selected, initial]
+        .into_iter()
+        .find(|state| current_model(state) == Some(id))
+        .and_then(|state| effort_option(&state["configOptions"]))
+}
+
 fn model_id(model: &Value) -> Option<&str> {
     model["value"]
         .as_str()
@@ -135,15 +142,7 @@ pub(super) fn catalog(agent: &str, initial: &Value, selected: &Value) -> Vec<Val
     for model in &mut models {
         let id = model_id(model).unwrap_or_default();
         let is_default = Some(id) == default;
-        let state = if Some(id) == current_model(selected) {
-            selected
-        } else {
-            initial
-        };
-        let option = (Some(id) == current_model(state))
-            .then(|| effort_option(&state["configOptions"]))
-            .flatten();
-        if let Some(option) = option {
+        if let Some(option) = session_effort(id, initial, selected) {
             set_efforts(model, option);
         } else if let Some(options) = model["_meta"]["effortOptions"].as_array() {
             let option = json!({"options":options});
@@ -177,15 +176,17 @@ pub(super) fn catalog(agent: &str, initial: &Value, selected: &Value) -> Vec<Val
     }).collect()
 }
 
-pub(super) fn cursor_catalog(result: &Value, default: Option<&str>) -> Vec<Value> {
+pub(super) fn cursor_catalog(result: &Value, initial: &Value, selected: &Value) -> Vec<Value> {
     result["models"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|model| {
             let id = model_id(model)?;
-            let mut row = json!({"id":id, "name":model["name"], "isDefault":Some(id) == default});
-            if let Some(option) = effort_option(&model["configOptions"]) {
+            let mut row = json!({"id":id, "name":model["name"], "isDefault":Some(id) == current_model(initial)});
+            if let Some(option) = session_effort(id, initial, selected)
+                .or_else(|| effort_option(&model["configOptions"]))
+            {
                 set_efforts(&mut row, option);
             }
             Some(row)

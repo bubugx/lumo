@@ -1,29 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import { BackHandler, Platform } from "react-native";
-type Tab = "tasks" | "new" | "device" | "settings" | "search" | "lumo";
+const paths = {
+  tasks: "/tasks",
+  device: "/device",
+  settings: "/settings",
+  shares: "/settings/shares",
+  search: "/search",
+  lumo: "/lumo",
+} as const;
+type Tab = "new" | keyof typeof paths;
 type Route = { tab: Tab; sessionId: string };
 const home: Route = { tab: "new", sessionId: "" };
 function readRoute(): Route {
   if (Platform.OS !== "web") return home;
   const [hash, query = ""] = location.hash.slice(1).split("?");
-  if (
-    hash === "/tasks" ||
-    hash === "/device" ||
-    hash === "/settings" ||
-    hash === "/search" ||
-    hash === "/lumo"
-  )
+  const tab = (Object.keys(paths) as (keyof typeof paths)[]).find((page) => paths[page] === hash);
+  if (tab)
     return {
-      tab:
-        hash === "/tasks"
-          ? "tasks"
-          : hash === "/lumo"
-            ? "lumo"
-            : hash === "/search"
-              ? "search"
-              : hash === "/settings"
-                ? "settings"
-                : "device",
+      tab,
       sessionId: new URLSearchParams(query).get("chat") || "",
     };
   if (hash.startsWith("/chat/")) {
@@ -33,21 +27,14 @@ function readRoute(): Route {
       return home;
     }
   }
-  return {
-    tab: hash === "/device" ? "device" : "new",
-    sessionId: "",
-  };
+  return home;
 }
 const key = (route: Route) =>
-  route.tab === "tasks" ||
-  route.tab === "lumo" ||
-  route.tab === "device" ||
-  route.tab === "settings" ||
-  route.tab === "search"
-    ? `/${route.tab}${route.sessionId ? `?chat=${encodeURIComponent(route.sessionId)}` : ""}`
+  route.tab !== "new"
+    ? `${paths[route.tab]}${route.sessionId ? `?chat=${encodeURIComponent(route.sessionId)}` : ""}`
     : route.sessionId
       ? `/chat/${encodeURIComponent(route.sessionId)}`
-      : `/${route.tab}`;
+      : "/new";
 export function useMobileNavigation() {
   const [route, setRoute] = useState(readRoute);
   const current = useRef(route);

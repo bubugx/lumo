@@ -6,6 +6,7 @@ export type SettingsTab =
   | "updates"
   | "storage"
   | "archive"
+  | "shares"
   | "remote"
   | "agents"
   | "models"
@@ -56,6 +57,12 @@ export const settingsGroups: {
         label: "归档会话",
         description: "查看和恢复已归档的会话",
         keywords: "归档聊天 archive",
+      },
+      {
+        id: "shares",
+        label: "分享管理",
+        description: "查看分享链接、调整到期时间或删除分享",
+        keywords: "会话分享 分享链接 到期 share link",
       },
       {
         id: "remote",

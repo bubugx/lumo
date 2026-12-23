@@ -48,6 +48,11 @@ import { BackgroundTaskReply, RemoteAvailabilityCard } from "./RemoteAvailabilit
 import { deviceCoordinator } from "./device-coordination";
 import { useUsageMetrics } from "./usage";
 import * as Clipboard from "expo-clipboard";
+import {
+  ConversationShare,
+  ConversationShareManager,
+  type ConversationShareTarget,
+} from "./ConversationShare";
 import { useAndroidUpdate } from "./client-updates";
 import { useMobileNavigation } from "./navigation";
 import { MobileSearch } from "./MobileSearch";
@@ -142,6 +147,7 @@ function ConversationMessageRow({
 }
 
 function Mobile() {
+  const [conversationShare, setConversationShare] = useState<ConversationShareTarget>();
   const appUpdate = useAndroidUpdate();
   const inset = useSafeAreaInsets();
   const { width, height: windowHeight } = useWindowDimensions();
@@ -276,7 +282,19 @@ function Mobile() {
   const lumo = useLumo(state, lumoPage);
   const sessionId = lumoPage ? lumo.parent?.id || "" : routeSessionId;
   const utilityPage =
-    contentTab === "device" || contentTab === "settings" || contentTab === "tasks";
+    contentTab === "device" ||
+    contentTab === "settings" ||
+    contentTab === "shares" ||
+    contentTab === "tasks";
+  const activeShare =
+    !utilityPage &&
+    conversationShare?.sessionId === sessionId &&
+    conversationShare?.deviceId === state.activeDeviceId
+      ? conversationShare
+      : undefined;
+  useEffect(() => {
+    if (!activeShare) setConversationShare(undefined);
+  }, [activeShare]);
   const scrollKey = JSON.stringify([state.activeDeviceId || "", sessionId]);
   const scrollViewScope = utilityPage ? "" : scrollKey;
   if (scrollScope.current !== scrollViewScope) {
@@ -1120,6 +1138,11 @@ function Mobile() {
     : canReuseModel && canConfigureReasoning
       ? preferences.reasoningEffort
       : "";
+  const reasoningTarget =
+    selectedModel.startsWith("native:") &&
+    state.snapshot.agents.find((agent) => agent.id === agentId)?.customModels === false
+      ? selectedModel.slice(7)
+      : undefined;
   const {
     catalog: models,
     loading: modelLoading,
@@ -1133,16 +1156,11 @@ function Mobile() {
           providerInstanceId: accountId,
           workspaceId,
           sessionId: current?.id,
-          reasoningModel:
-            agentId !== "cursor" &&
-            selectedModel.startsWith("native:") &&
-            state.snapshot.agents.find((agent) => agent.id === agentId)?.customModels === false
-              ? selectedModel.slice(7)
-              : undefined,
+          reasoningModel: reasoningTarget,
         }
       : undefined,
     connected,
-    picker === "model" || picker === "effort" || picker === "composer",
+    !!reasoningTarget || picker === "model" || picker === "effort" || picker === "composer",
     state.authorization !== "revoked",
     deviceId,
   );
@@ -1914,8 +1932,27 @@ function Mobile() {
       }}
     />
   );
+  const deviceNameLabel = state.devices?.find((device) => device.id === deviceId)?.name || "电脑";
+  const shareDeviceId =
+    contentTab === "shares" &&
+    connected &&
+    state.snapshot.capabilities?.includes("conversation_share_v1")
+      ? deviceId
+      : undefined;
   const settingsContent = (
     <View>
+      <Glass style={[styles.settingsCard, { marginBottom: 16 }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="分享管理"
+          style={styles.settingsRow}
+          onPress={() => setTab("shares")}
+        >
+          <Ionicons name="link-outline" size={21} color={colors.secondary} />
+          <Text style={[styles.sheetOptionText, { flex: 1 }]}>分享管理</Text>
+          <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+        </Pressable>
+      </Glass>
       <Text style={styles.utilitySection}>隐私</Text>
       <Glass style={styles.settingsCard}>
         <Pressable
@@ -1957,7 +1994,6 @@ function Mobile() {
       )}
     </View>
   );
-  const deviceNameLabel = state.devices?.find((device) => device.id === deviceId)?.name || "电脑";
   const connectionLabel = connected
     ? deviceNameLabel
     : state.status === "waiting"
@@ -1994,83 +2030,87 @@ function Mobile() {
           },
         ]}
       >
-        <View style={styles.header}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={utilityPage ? "返回" : "切换会话"}
-            accessibilityState={{ expanded: picker === "sessions" }}
-            style={styles.iconButton}
-            onPress={() => (utilityPage ? back() : setPicker("sessions"))}
-          >
-            <Ionicons
-              name={utilityPage ? "chevron-back" : "menu-outline"}
-              size={19}
-              color={colors.text}
-            />
-          </Pressable>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text accessibilityRole="header" numberOfLines={1} style={styles.chatTitle}>
-              {contentTab === "device"
-                ? "连接管理"
-                : contentTab === "tasks"
-                  ? "任务中心"
-                  : contentTab === "settings"
-                    ? "设置"
-                    : lumoPage
-                      ? "Lumo 管家"
-                      : current?.name || (sessionId ? "会话" : "新对话")}
-            </Text>
-            {!utilityPage && (
-              <View
-                aria-hidden={lumoLoading || undefined}
-                importantForAccessibility={lumoLoading ? "no-hide-descendants" : undefined}
-                style={[styles.headerMeta, lumoLoading && styles.lumoLoadingMeta]}
-              >
+        {!shareDeviceId && (
+          <View style={styles.header}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={utilityPage ? "返回" : "切换会话"}
+              accessibilityState={{ expanded: picker === "sessions" }}
+              style={styles.iconButton}
+              onPress={() => (utilityPage ? back() : setPicker("sessions"))}
+            >
+              <Ionicons
+                name={utilityPage ? "chevron-back" : "menu-outline"}
+                size={19}
+                color={colors.text}
+              />
+            </Pressable>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text accessibilityRole="header" numberOfLines={1} style={styles.chatTitle}>
+                {contentTab === "device"
+                  ? "连接管理"
+                  : contentTab === "tasks"
+                    ? "任务中心"
+                    : contentTab === "settings"
+                      ? "设置"
+                      : contentTab === "shares"
+                        ? "分享管理"
+                        : lumoPage
+                          ? "Lumo 管家"
+                          : current?.name || (sessionId ? "会话" : "新对话")}
+              </Text>
+              {!utilityPage && (
                 <View
-                  style={[
-                    styles.statusDot,
-                    { backgroundColor: connected ? colors.mint : colors.warning },
-                  ]}
-                />
-                <Text numberOfLines={1} style={styles.chatSubtitle}>
-                  {lumoPage
-                    ? !connected
-                      ? connectionLabel
-                      : lumo.activity?.description || "随时交办，持续跟进"
-                    : connected && current
-                      ? `${workspaceName} · ${modeName} · ${savingStoppedRun ? "保存记录中" : statusLabel(current.status)}`
-                      : connectionLabel}
-                </Text>
+                  aria-hidden={lumoLoading || undefined}
+                  importantForAccessibility={lumoLoading ? "no-hide-descendants" : undefined}
+                  style={[styles.headerMeta, lumoLoading && styles.lumoLoadingMeta]}
+                >
+                  <View
+                    style={[
+                      styles.statusDot,
+                      { backgroundColor: connected ? colors.mint : colors.warning },
+                    ]}
+                  />
+                  <Text numberOfLines={1} style={styles.chatSubtitle}>
+                    {lumoPage
+                      ? !connected
+                        ? connectionLabel
+                        : lumo.activity?.description || "随时交办，持续跟进"
+                      : connected && current
+                        ? `${workspaceName} · ${modeName} · ${savingStoppedRun ? "保存记录中" : statusLabel(current.status)}`
+                        : connectionLabel}
+                  </Text>
+                </View>
+              )}
+            </View>
+            {!utilityPage && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="新建会话"
+                style={styles.iconButton}
+                onPress={() => newConversation()}
+              >
+                <Ionicons name="create-outline" size={18} color={nav.accent} />
+              </Pressable>
+            )}
+            {!utilityPage && (
+              <View ref={moreAnchor} collapsable={false}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="更多"
+                  accessibilityState={{ expanded: picker === "more" }}
+                  style={styles.iconButton}
+                  onPress={() => {
+                    measureMore();
+                    setPicker("more");
+                  }}
+                >
+                  <Ionicons name="ellipsis-horizontal" size={19} color={colors.text} />
+                </Pressable>
               </View>
             )}
           </View>
-          {!utilityPage && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="新建会话"
-              style={styles.iconButton}
-              onPress={() => newConversation()}
-            >
-              <Ionicons name="create-outline" size={18} color={nav.accent} />
-            </Pressable>
-          )}
-          {!utilityPage && (
-            <View ref={moreAnchor} collapsable={false}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="更多"
-                accessibilityState={{ expanded: picker === "more" }}
-                style={styles.iconButton}
-                onPress={() => {
-                  measureMore();
-                  setPicker("more");
-                }}
-              >
-                <Ionicons name="ellipsis-horizontal" size={19} color={colors.text} />
-              </Pressable>
-            </View>
-          )}
-        </View>
+        )}
         {!utilityPage && (lumoPage || current?.lumoDelegation) && (
           <View style={styles.lumoToolbar}>
             {lumoPage ? (
@@ -2138,13 +2178,25 @@ function Mobile() {
               setTab("new");
             }}
           />
+        ) : shareDeviceId ? (
+          <ConversationShareManager key={shareDeviceId} deviceId={shareDeviceId} onBack={back} />
         ) : utilityPage ? (
           <ScrollView
             style={{ flex: 1 }}
             contentContainerStyle={styles.utilityContent}
             keyboardShouldPersistTaps="handled"
           >
-            {contentTab === "device" ? connectionsContent : settingsContent}
+            {contentTab === "device" ? (
+              connectionsContent
+            ) : contentTab === "shares" ? (
+              <Text style={styles.smallMuted}>
+                {connected && deviceId
+                  ? "更新电脑端后即可管理分享。"
+                  : "连接电脑后即可管理这台电脑的分享。"}
+              </Text>
+            ) : (
+              settingsContent
+            )}
           </ScrollView>
         ) : (
           <KeyboardAvoidingView
@@ -2154,6 +2206,8 @@ function Mobile() {
             <View style={styles.messageViewport}>
               <ScrollView
                 testID="conversation-message-history"
+                importantForAccessibility={activeShare ? "no-hide-descendants" : "auto"}
+                aria-hidden={activeShare ? true : undefined}
                 key={scrollKey}
                 ref={messageScroll}
                 style={{ flex: 1 }}
@@ -3055,6 +3109,12 @@ function Mobile() {
                 <Ionicons name="chevron-forward" size={16} color={colors.muted} />
               </Pressable>
             )}
+            {activeShare && (
+              <ConversationShare
+                target={activeShare}
+                onClose={() => setConversationShare(undefined)}
+              />
+            )}
           </KeyboardAvoidingView>
         )}
       </View>
@@ -3268,7 +3328,7 @@ function Mobile() {
       />
       {(picker !== null || scanning || searchPresented) && (
         <Modal
-          visible={picker !== null || scanning || searchPresented}
+          visible
           transparent
           animationType={reduceMotion || presentedPicker === "sessions" ? "none" : "fade"}
           onRequestClose={() => {
@@ -3589,6 +3649,42 @@ function Mobile() {
                     <ScrollView key={presentedPicker} keyboardShouldPersistTaps="handled">
                       {presentedPicker === "more" ? (
                         <View>
+                          {connected &&
+                            deviceId &&
+                            current &&
+                            state.snapshot.capabilities?.includes("conversation_share_v1") && (
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel="分享当前会话"
+                                style={styles.sheetOption}
+                                onPress={() => {
+                                  const position = conversationCache.view(
+                                    deviceId,
+                                    current.id,
+                                  ).position;
+                                  const row =
+                                    Platform.OS === "web" && !position?.follow && position?.anchorId
+                                      ? document
+                                          .getElementById(position.anchorId)
+                                          ?.closest<HTMLElement>("[id^='conversation-message-']")
+                                      : undefined;
+                                  setPicker(null);
+                                  setConversationShare({
+                                    deviceId,
+                                    sessionId: current.id,
+                                    title: current.name,
+                                    anchorId: row?.id.slice("conversation-message-".length),
+                                  });
+                                }}
+                              >
+                                <Ionicons
+                                  name="share-social-outline"
+                                  size={20}
+                                  color={colors.secondary}
+                                />
+                                <Text style={styles.sheetOptionText}>分享当前会话</Text>
+                              </Pressable>
+                            )}
                           {current?.workspaceId &&
                             state.snapshot.capabilities?.includes("project_git") && (
                               <ProjectGit sessionId={current.id} deviceId={state.activeDeviceId} />
@@ -3634,6 +3730,7 @@ function Mobile() {
                           )}
                           <Pressable
                             accessibilityRole="button"
+                            accessibilityLabel="设置"
                             style={styles.sheetOption}
                             onPress={() => openPage("settings")}
                           >

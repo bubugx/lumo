@@ -28,6 +28,9 @@ const NotificationSettings = lazy(() =>
   import("./NotificationSettings").then((m) => ({ default: m.NotificationSettings })),
 );
 const StorageSettings = lazy(() => import("./StorageSettings"));
+const ConversationShareManager = lazy(() =>
+  import("./ConversationShare").then((module) => ({ default: module.ConversationShareManager })),
+);
 import { AgentMark as SharedAgentMark } from "./AgentMark";
 import {
   Check,
@@ -50,6 +53,7 @@ import {
   RefreshCw,
   Save,
   Settings2,
+  Share2,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -104,6 +108,7 @@ const settingsIcons = {
   updates: RefreshCw,
   storage: HardDrive,
   archive: Archive,
+  shares: Share2,
   remote: Link2,
   agents: Sparkles,
   models: Layers3,
@@ -193,6 +198,13 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
             </Suspense>
           ) : tab === "archive" ? (
             <ArchivedSessions />
+          ) : tab === "shares" ? (
+            <section>
+              <Heading title="分享管理" />
+              <Suspense fallback={<p role="status">正在加载分享…</p>}>
+                <ConversationShareManager />
+              </Suspense>
+            </section>
           ) : tab === "remote" ? (
             <DevicesSettings target={target?.tab === "remote" ? target.itemId : undefined} />
           ) : tab === "lumo" ? (

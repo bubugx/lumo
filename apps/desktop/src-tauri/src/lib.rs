@@ -3217,6 +3217,7 @@ pub fn run() {
             remote_availability::remote_availability_status,
             remote_availability::remote_availability_update,
             remote::remote_credentials,
+            remote::remote_conversation_share,
             remote::remote_pair,
             remote::remote_open_mobile_download,
             remote::device_controller_storage,

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { useHub } from "../src/lib/store";
 import { manageTaskCenter, remoteSchedule, scheduleRevision } from "../src/lib/task-center";
-import { saveScheduledTask, runScheduledTask } from "../src/lib/schedules";
+import { clearScheduledRuns, saveScheduledTask, runScheduledTask } from "../src/lib/schedules";
 import type { ScheduledTask } from "../src/lib/types";
 import { taskInbox } from "../src/lib/task-inbox";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
@@ -9,6 +9,8 @@ vi.mock("../src/lib/schedules", () => ({
   isScheduledTaskBusy: () => false,
   scheduledRunResult: () => undefined,
   scheduledRunState: (run: { status: string }) => ({ status: run.status }),
+  canClearScheduledRun: () => true,
+  clearScheduledRuns: vi.fn(async () => 1),
   saveScheduledTask: vi.fn(async (task: ScheduledTask) => {
     const hub = useHub.getState();
     hub.update({ schedules: [...(hub.schedules || []).filter((t) => t.id !== task.id), task] });
@@ -269,6 +271,46 @@ describe("remote task center trust boundary", () => {
     expect(remoteSchedule(task).revision).toBe("");
     expect(remoteSchedule(task, true).prompt).toBe(settings.prompt);
     expect(remoteSchedule(task, true).revision).toBe(scheduleRevision(task));
+  });
+  test("scoped cleanup rejects missing scope or stale history without falling back to clear-all", async () => {
+    const task: ScheduledTask = {
+      ...settings,
+      id: "schedule",
+      enabled: true,
+      nextRun: 1,
+      runs: [{ id: "boundary", sessionId: "session", started: 10, status: "completed" }],
+    };
+    useHub.getState().update({ schedules: [task] });
+    const base = { id: task.id, revision: scheduleRevision(task), action: "clear-selected" };
+    await expect(manageTaskCenter("schedule_action", base)).rejects.toThrow("请选择");
+    await expect(manageTaskCenter("schedule_action", { ...base, runIds: [] })).rejects.toThrow(
+      "请选择",
+    );
+    await expect(
+      manageTaskCenter("schedule_action", {
+        ...base,
+        beforeRunId: "boundary",
+        expectedCount: 1,
+        viewRevision: "stale",
+      }),
+    ).rejects.toThrow("记录已变化");
+    expect(clearScheduledRuns).not.toHaveBeenCalled();
+    const detail = remoteSchedule(task, true);
+    expect(detail.runs[0].clearable).toBe(true);
+    expect(
+      await manageTaskCenter("schedule_action", { ...base, runIds: ["chosen"] }),
+    ).toMatchObject({ clearedRuns: 1 });
+    expect(clearScheduledRuns).toHaveBeenLastCalledWith(task.id, { runIds: ["chosen"] });
+    await manageTaskCenter("schedule_action", {
+      ...base,
+      beforeRunId: "boundary",
+      expectedCount: 1,
+      viewRevision: detail.viewRevision,
+    });
+    expect(clearScheduledRuns).toHaveBeenLastCalledWith(task.id, {
+      beforeRunId: "boundary",
+      expectedCount: 1,
+    });
   });
   test("invalid project and missing stable proposal identity are rejected", async () => {
     await expect(

@@ -33,8 +33,7 @@ export function TaskModelSettings({
           deviceId,
           agentId: value.agentId,
           workspaceId: value.workspaceId,
-          reasoningModel:
-            !customModels && value.agentId !== "cursor" ? value.nativeModel : undefined,
+          reasoningModel: !customModels ? value.nativeModel : undefined,
         }
       : undefined,
     connected,

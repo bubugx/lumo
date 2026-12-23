@@ -4,6 +4,12 @@ import { executionMessage } from "./execution";
 
 export const truncatedMessageSuffix = /(?:…|\.\.\.)?\[(?:内容|消息)已截取\]\s*$/;
 
+export function messageTextRevision(text: string) {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  return `${text.length}:${hash >>> 0}`;
+}
+
 export function canReadFullMessage(block: ConversationTextBlock) {
   return !!(
     block.truncated ||

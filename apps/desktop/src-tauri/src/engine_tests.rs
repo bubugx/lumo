@@ -2057,6 +2057,7 @@ async fn provider_reasoning_discovery_and_execution_use_the_selected_model() {
     for (id, protocol, mode, model, effort, resume) in [
         ("fixture", "acp", "reasoning-runtime", "fixture-second", Some("extra.high"), None),
         ("fixture", "acp", "reasoning-reset", "fixture-second", None, Some("acp1")),
+        ("cursor", "acp", "reasoning-cursor-runtime", "fixture-second", Some("extra.high"), None),
         ("claude", "claude", "reasoning-runtime", "fixture-second", Some("high"), None),
         ("antigravity", "acp", "reasoning-antigravity", "family", Some("high"), None),
         ("opencode", "acp", "reasoning-opencode", "vendor/deep", Some("high"), None),
@@ -2073,6 +2074,34 @@ async fn provider_reasoning_discovery_and_execution_use_the_selected_model() {
         execute(process.clone()).await.unwrap();
         let events = collect(&process, rx, true).await;
         assert_eq!(events.last().unwrap().data["status"], "completed", "{protocol} {mode}: {events:?}");
+    }
+}
+
+#[tokio::test]
+async fn cursor_discovery_reads_the_selected_model_with_or_without_the_extended_catalog() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture = root.join("tests/fixtures/agent.py");
+    for mode in ["reasoning-cursor", "reasoning-cursor-no-catalog"] {
+        let models = discover_models(
+            serde_json::from_value(json!({
+                "id":"cursor", "name":"Cursor", "protocol":"acp", "command":"python3",
+                "args":[fixture,"acp",mode], "env":{}
+            })).unwrap(),
+            root.to_string_lossy().into(),
+            std::env::var("PATH").unwrap(),
+            None,
+            Some("fixture-second".into()),
+        ).await.unwrap();
+        assert_eq!(models[0]["isDefault"], true);
+        assert_eq!(models[0]["defaultReasoningEffort"], "low");
+        assert_eq!(models[1]["defaultReasoningEffort"], "off");
+        assert_eq!(models[1]["supportedReasoningEfforts"][1]["reasoningEffort"], "extra.high");
+        assert_eq!(models[2]["id"], "fixture-plain");
+        assert_eq!(models[2]["supportedReasoningEfforts"], json!([]));
+        if mode == "reasoning-cursor" {
+            assert_eq!(models[3]["id"], "fixture-catalog-only");
+            assert_eq!(models[3]["supportedReasoningEfforts"][1]["reasoningEffort"], "high");
+        }
     }
 }
 

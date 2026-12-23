@@ -1,6 +1,6 @@
 import { Empty } from "@lumo/ui";
-import { Button as UiButton, Input as UiInput, MessageFeedback, confirmAction } from "@lumo/ui";
-import { useState, useEffect, lazy, Suspense } from "react";
+import { Button as UiButton, Checkbox, Input as UiInput, MessageFeedback } from "@lumo/ui";
+import { useState, useEffect, useId, lazy, Suspense } from "react";
 import {
   Clock3,
   Bell,
@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { useHub } from "../lib/store";
 import { uid, errorText } from "../lib/bridge";
-import type { ScheduledTask } from "../lib/types";
+import type { ScheduledTask, Session } from "../lib/types";
 import {
   scheduledRunState,
   scheduledRunResult,
@@ -183,6 +183,172 @@ const statusLabels: Record<string, string> = {
   cancelled: "已停止",
   idle: "待执行",
 };
+function clearableScheduleRuns(task: ScheduledTask, sessions: Session[]) {
+  const remote = computerScheduleSource(task);
+  const byId = new Map(sessions.map((session) => [session.id, session]));
+  return new Set(
+    task.runs.flatMap((run, index) =>
+      (remote?.runs[index]?.clearable ?? canClearScheduledRun(run, byId.get(run.sessionId)))
+        ? [run.id]
+        : [],
+    ),
+  );
+}
+function ScheduleRunCleanup({
+  task,
+  initialPage,
+  onClose,
+}: {
+  task: ScheduledTask;
+  initialPage: number;
+  onClose: () => void;
+}) {
+  const sessions = useHub((state) => state.sessions);
+  const [mode, setMode] = useState<"selected" | "before">("selected");
+  const [page, setPage] = useState(initialPage);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [boundaryId, setBoundaryId] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const boundaryGroup = useId();
+  const clearable = clearableScheduleRuns(task, sessions);
+  const boundaryIndex = task.runs.findIndex((run) => run.id === boundaryId);
+  const ids = new Set(selected);
+  const selectedIds = selected.filter((id) => clearable.has(id));
+  const count =
+    mode === "selected"
+      ? selectedIds.length
+      : boundaryIndex < 0
+        ? 0
+        : task.runs.slice(boundaryIndex + 1).filter((run) => clearable.has(run.id)).length;
+  const boundary = task.runs[boundaryIndex];
+  const submit = async () => {
+    if (!count || pending) return;
+    setError("");
+    setPending(true);
+    try {
+      const { removed, historyComplete } = await clearScheduledRuns(
+        task,
+        mode === "selected"
+          ? { runIds: selectedIds }
+          : { beforeRunId: boundaryId, expectedCount: count },
+      );
+      const message = removed ? `已清理 ${removed} 条执行记录` : "选中的执行记录已变化";
+      useHub
+        .getState()
+        .notify(historyComplete ? message : `${message}，请重新打开详情加载剩余记录。`);
+      onClose();
+    } catch (error) {
+      setError(errorText(error));
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <Modal
+      title="清理执行记录"
+      className="schedule-cleanup-modal"
+      onClose={() => {
+        if (!pending) onClose();
+      }}
+    >
+      <div className="schedule-cleanup-modes" role="group" aria-label="清理方式">
+        {(["selected", "before"] as const).map((value) => (
+          <UiButton
+            className="secondary"
+            key={value}
+            aria-pressed={mode === value}
+            disabled={pending}
+            onClick={() => {
+              setMode(value);
+              setError("");
+            }}
+          >
+            {value === "selected" ? "勾选记录" : "按位置清理"}
+          </UiButton>
+        ))}
+      </div>
+      <p className="form-hint">
+        {mode === "selected"
+          ? "可跨页勾选。关联会话和文件会保留。"
+          : "选择一条记录作为分界，清理它之前已结束的记录。分界记录、关联会话和文件会保留。"}
+      </p>
+      <ol className="schedule-cleanup-list" aria-label="选择执行记录">
+        {task.runs.slice(page * 5, page * 5 + 5).map((run, index) => {
+          const available = clearable.has(run.id);
+          const includes =
+            mode === "selected"
+              ? ids.has(run.id)
+              : boundaryIndex >= 0 && page * 5 + index > boundaryIndex;
+          const date = new Date(run.started).toLocaleString("zh-CN", { hour12: false });
+          const status =
+            run.dispatchState === "unknown"
+              ? "派发待核对"
+              : run.dispatchState === "not-started"
+                ? "未启动"
+                : statusLabels[run.status] || "状态未知";
+          return (
+            <li key={run.id} className={includes && available ? "is-selected" : undefined}>
+              <label>
+                {mode === "selected" ? (
+                  <Checkbox
+                    aria-label={`选择 ${date} 的执行记录`}
+                    checked={includes && available}
+                    disabled={pending || !available}
+                    onChange={(event) =>
+                      setSelected(
+                        event.target.checked
+                          ? [...selected, run.id]
+                          : selected.filter((id) => id !== run.id),
+                      )
+                    }
+                  />
+                ) : (
+                  <input
+                    type="radio"
+                    name={boundaryGroup}
+                    aria-label={`以 ${date} 的执行记录为分界`}
+                    checked={run.id === boundaryId}
+                    disabled={pending}
+                    onChange={() => setBoundaryId(run.id)}
+                  />
+                )}
+                <time dateTime={new Date(run.started).toISOString()}>{date}</time>
+                <span>{available ? status : `${status} · 保留`}</span>
+              </label>
+            </li>
+          );
+        })}
+      </ol>
+      <Pagination page={page} total={task.runs.length} onChange={setPage} label="清理记录分页" />
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="modal-actions schedule-cleanup-actions">
+        <span role="status">
+          {mode === "selected"
+            ? `已选 ${count} 条`
+            : boundary
+              ? `分界 ${new Date(boundary.started).toLocaleString("zh-CN", { hour12: false })} · 可清理 ${count} 条`
+              : "请选择分界记录"}
+        </span>
+        <UiButton className="secondary" disabled={pending} onClick={onClose}>
+          取消
+        </UiButton>
+        <UiButton
+          className="primary danger"
+          disabled={!count || pending}
+          loading={pending}
+          onClick={() => void submit()}
+        >
+          {count ? `清理 ${count} 条记录` : "清理记录"}
+        </UiButton>
+      </div>
+    </Modal>
+  );
+}
 function scheduleFrequency(task: ScheduledTask) {
   switch (task.frequency) {
     case "once":
@@ -219,6 +385,7 @@ export function SchedulesPage() {
   const [notificationIds, setNotificationIds] = useState<string[]>([]);
   const [notificationError, setNotificationError] = useState("");
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
+  const [cleanup, setCleanup] = useState<{ task: ScheduledTask; page: number } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [taskPage, setTaskPage] = useState(0);
   const [historyPages, setHistoryPages] = useState<Record<string, number>>({});
@@ -232,7 +399,7 @@ export function SchedulesPage() {
   } | null>(null);
   const selectedTask = s.schedules?.find((t) => t.id === selectedRun?.taskId);
   const selectedRecord = selectedTask?.runs.find((r) => r.id === selectedRun?.runId);
-  const perform = async (action: () => Promise<void>, key = "action") => {
+  const perform = async (action: () => Promise<unknown>, key = "action") => {
     if (pending) return;
     setPending(true);
     setPendingAction(key);
@@ -570,21 +737,28 @@ export function SchedulesPage() {
                     <div className="schedule-history-actions">
                       <UiButton
                         className="secondary schedule-clear-runs"
-                        disabled={pending || !t.runs.some((run) => canClearScheduledRun(run))}
+                        disabled={
+                          pending ||
+                          ((computerScheduleSource(t)?.runsTotal ?? t.runs.length) <=
+                            t.runs.length &&
+                            !clearableScheduleRuns(t, s.sessions).size)
+                        }
                         loading={pendingAction === `clear:${t.id}`}
-                        onClick={async () => {
-                          if (
-                            !(await confirmAction(
-                              `清理「${t.name}」已结束的执行记录？关联会话与文件会保留。`,
-                              { title: "清理执行记录", confirmText: "清理记录", danger: true },
-                            ))
-                          )
-                            return;
-                          await perform(async () => {
-                            await clearScheduledRuns(t.id, t);
-                            setHistoryPages((pages) => ({ ...pages, [t.id]: 0 }));
-                          }, `clear:${t.id}`);
-                        }}
+                        onClick={() =>
+                          void perform(async () => {
+                            const task = computerReference(t.id)
+                              ? await readComputerSchedule(t.id)
+                              : t;
+                            if (task?.runs.length)
+                              setCleanup({
+                                task,
+                                page: Math.min(
+                                  historyPages[t.id] || 0,
+                                  Math.ceil(task.runs.length / 5) - 1,
+                                ),
+                              });
+                          }, `clear:${t.id}`)
+                        }
                       >
                         <Trash2 size={13} />
                         清理记录
@@ -806,6 +980,13 @@ export function SchedulesPage() {
         label="定时任务分页"
         onChange={setTaskPage}
       />
+      {cleanup && (
+        <ScheduleRunCleanup
+          task={cleanup.task}
+          initialPage={cleanup.page}
+          onClose={() => setCleanup(null)}
+        />
+      )}
       {notificationTask && (
         <Modal
           title="通知方式"

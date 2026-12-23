@@ -1,5 +1,5 @@
 import { Button as UiButton } from "@lumo/ui";
-import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
 import { Popover } from "./Popover";
 import { Select } from "./Select";
@@ -18,6 +18,7 @@ export function DateTimePicker({
   disabled,
   min,
   max,
+  triggerIcon,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -25,6 +26,7 @@ export function DateTimePicker({
   disabled?: boolean;
   min?: Date;
   max?: Date;
+  triggerIcon?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(() => new Date(value));
@@ -137,16 +139,21 @@ export function DateTimePicker({
       onOpenChange={changeOpen}
       side="bottom"
       className="date-time-popover"
+      tooltip={triggerIcon ? label : undefined}
       trigger={
         <UiButton
           type="button"
-          className="date-time-trigger lumo-field-trigger"
+          className={triggerIcon ? "icon-button" : "date-time-trigger lumo-field-trigger"}
           aria-label={label}
           disabled={disabled}
         >
-          <CalendarDays size={15} />
-          <span>{value.replaceAll("-", "/").replace("T", " ") || "选择日期和时间"}</span>
-          <ChevronDown size={13} />
+          {triggerIcon ?? (
+            <>
+              <CalendarDays size={15} />
+              <span>{value.replaceAll("-", "/").replace("T", " ") || "选择日期和时间"}</span>
+              <ChevronDown size={13} />
+            </>
+          )}
         </UiButton>
       }
     >

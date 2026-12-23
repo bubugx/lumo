@@ -178,6 +178,64 @@ acceptance: try {
         .computers.map((computer) => [computer.computerId.slice(-1), computer.id]),
     ),
   );
+  if (process.argv.includes("--schedule-cleanup")) {
+    await hostPages.B.evaluate(() => {
+      const hub = window.__computerQA.hub;
+      const state = hub.getState();
+      hub.setState({
+        schedules: state.schedules.map((task) => ({
+          ...task,
+          runs: Array.from({ length: 7 }, (_, index) => ({
+            id: "cleanup-" + index,
+            sessionId: "run-session-" + index,
+            started: Date.now() - index * 60_000,
+            status: index === 2 ? "approval" : "completed",
+          })),
+        })),
+      });
+    });
+    await page.evaluate((id) => {
+      window.__computerQA.setScope("schedules", id);
+      window.__computerQA.hub.getState().update({ page: "schedules" });
+    }, ids.B);
+    await page.getByRole("button", { name: "查看 B 的每日检查 详情", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "清理执行记录", exact: true });
+    const open = () => page.getByRole("button", { name: "清理记录", exact: true }).click();
+    const confirm = (count) =>
+      dialog.getByRole("button", { name: `清理 ${count} 条记录`, exact: true }).click();
+    const sourceRuns = () =>
+      hostPages.B.evaluate(() =>
+        window.__computerQA.hub.getState().schedules[0].runs.map((run) => run.id),
+      );
+    await open();
+    const checkboxes = dialog.getByRole("checkbox");
+    await checkboxes.nth(0).check();
+    assert(await checkboxes.nth(2).isDisabled());
+    await dialog.getByRole("button", { name: "第 2 页", exact: true }).click();
+    await checkboxes.nth(1).check();
+    await dialog.getByRole("status").getByText("已选 2 条", { exact: true }).waitFor();
+    await confirm(2);
+    await dialog.waitFor({ state: "hidden" });
+    assert.deepEqual(await sourceRuns(), [
+      "cleanup-1",
+      "cleanup-2",
+      "cleanup-3",
+      "cleanup-4",
+      "cleanup-5",
+    ]);
+    await open();
+    await dialog.getByRole("button", { name: "按位置清理", exact: true }).click();
+    await dialog.getByRole("radio").nth(0).check();
+    await shot("remote-schedule-cleanup");
+    await confirm(3);
+    await dialog.waitFor({ state: "hidden" });
+    assert.deepEqual(await sourceRuns(), ["cleanup-1", "cleanup-2"]);
+    checks.push(
+      "remote schedule UI clears selected records across pages or before a boundary and preserves pending approvals",
+    );
+    await report();
+    break acceptance;
+  }
   const verifyFullMessage = async () => {
     const host = hostPages.B;
     const shortenPreview = async (role, length, olderCount = 0) => {

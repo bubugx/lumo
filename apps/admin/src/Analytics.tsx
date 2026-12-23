@@ -10,6 +10,7 @@ import {
   type DistributionView,
 } from "./AnalyticsDistribution";
 import { PluginAnalytics } from "./PluginAnalytics";
+import { ShareAnalytics } from "./ShareAnalytics";
 import "./analytics.less";
 
 const platforms = {
@@ -486,6 +487,7 @@ export default function Analytics({
         </p>
       </section>
       <PluginAnalytics request={request} days={days} platform={platform} revision={stats} />
+      <ShareAnalytics request={request} days={days} revision={stats} />
       <section className="card pending-summary">
         <div>
           <h2>插件与发布者</h2>

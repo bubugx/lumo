@@ -69,7 +69,17 @@ export function createMobileTaskModelFixture({ useHub, useTaskInbox }) {
         handled: true,
         value:
           args.agent.protocol === "acp"
-            ? [{ id: "cursor-model", name: "Cursor 原生模型", isDefault: true }]
+            ? [
+                { id: "cursor-model", name: "Cursor 原生模型", isDefault: true },
+                {
+                  id: "cursor-thinking",
+                  name: "Cursor 可调深度模型",
+                  supportedReasoningEfforts:
+                    args.reasoningModel === "cursor-thinking"
+                      ? [{ reasoningEffort: "low" }, { reasoningEffort: "high" }]
+                      : [],
+                },
+              ]
             : [
                 {
                   id: "qa-model",
@@ -210,10 +220,25 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
     await click("返回列表");
     await click("查看任务：修复旧任务的模型配置");
     await button("选择模型").getByText("Cursor 原生模型", { exact: true }).waitFor();
+    await chooseModel("Cursor 可调深度模型");
+    await click("思考深度");
+    await click("思考深度：高");
+    await click("保存");
+    await until(() => fixture.items[0].reasoningEffort === "high");
+    await chooseModel("Cursor 原生模型");
+    await click("保存");
+    await until(
+      () =>
+        fixture.items[0].nativeModel === "cursor-model" &&
+        fixture.items[0].reasoningEffort === undefined,
+    );
+    assert.equal(await button("思考深度").count(), 0);
+    pass("选择 Cursor 模型后读取该模型的档位，切换到无档位模型时清除深度");
+
     await chooseAgent("Codex");
     await button("选择模型").getByText("跟随 CLI 默认", { exact: true }).waitFor();
     await chooseModel("QA 自定义模型");
-    assert.equal(await button("思考深度").count(), 0);
+    await button("思考深度").getByText("自动", { exact: true }).waitFor();
     await click("保存");
     await until(() => fixture.items[0].profileId === "custom-model");
     assert.equal(fixture.items[0].nativeModel, undefined);
@@ -223,7 +248,7 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
     await click("思考深度");
     await click("思考深度：高");
     await chooseModel("普通模型");
-    assert.equal(await button("思考深度").count(), 0);
+    await button("思考深度").getByText("自动", { exact: true }).waitFor();
     await chooseModel("QA Model");
     await button("思考深度").getByText("自动", { exact: true }).waitFor();
     await click("思考深度");

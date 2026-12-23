@@ -138,6 +138,69 @@ describe("schedule permission and trigger contract", () => {
     expect(task().runs.map((run) => run.id)).toEqual(["unknown", "active"]);
     expect(fixture.state.sessions[0].id).toBe("active-session");
   });
+  it("clears selected IDs or the eligible records after a boundary in history order", async () => {
+    fixture.state.schedules = [
+      plan({
+        runs: [
+          { id: "new", sessionId: "new-session", started: 10, status: "completed" },
+          { id: "picked", sessionId: "picked-session", started: 9, status: "error" },
+          { id: "boundary", sessionId: "boundary-session", started: 8, status: "completed" },
+          { id: "same-time", sessionId: "same-time-session", started: 8, status: "cancelled" },
+          { id: "approval", sessionId: "approval-session", started: 7, status: "approval" },
+          {
+            id: "unknown",
+            sessionId: "unknown-session",
+            started: 6,
+            status: "idle",
+            dispatchState: "unknown",
+          },
+          { id: "busy", sessionId: "busy-session", started: 5, status: "completed" },
+          {
+            id: "not-started",
+            sessionId: "not-started-session",
+            started: 4,
+            status: "idle",
+            dispatchState: "not-started",
+          },
+        ],
+      }),
+      plan({
+        id: "other",
+        runs: [{ id: "picked", sessionId: "other", started: 9, status: "completed" }],
+      }),
+    ];
+    const sessions = [
+      { id: "picked-session", status: "completed", messages: [] },
+      { id: "busy-session", status: "thinking", messages: [] },
+    ];
+    fixture.state.sessions = sessions;
+    const ids = () => task().runs.map((run) => run.id);
+    expect(await clearScheduledRuns("plan", { runIds: ["picked", "unknown", "busy"] })).toBe(1);
+    expect(fixture.state.schedules[1].runs).toHaveLength(1);
+    expect(ids()).toEqual([
+      "new",
+      "boundary",
+      "same-time",
+      "approval",
+      "unknown",
+      "busy",
+      "not-started",
+    ]);
+    await expect(
+      clearScheduledRuns("plan", { beforeRunId: "boundary", expectedCount: 3 }),
+    ).rejects.toThrow("已变化");
+    await expect(
+      clearScheduledRuns("plan", { beforeRunId: "picked", expectedCount: 2 }),
+    ).rejects.toThrow("已移除");
+    fixture.state.save.mockRejectedValueOnce(Error("write failed"));
+    await expect(
+      clearScheduledRuns("plan", { beforeRunId: "boundary", expectedCount: 2 }),
+    ).rejects.toThrow("write failed");
+    expect(ids()).toContain("same-time");
+    expect(await clearScheduledRuns("plan", { beforeRunId: "boundary", expectedCount: 2 })).toBe(2);
+    expect(ids()).toEqual(["new", "boundary", "approval", "unknown", "busy"]);
+    expect(fixture.state.sessions).toBe(sessions);
+  });
   it("routes selected check output through the proposal tool instructions while preserving the saved prompt", async () => {
     fixture.state.schedules = [plan({ outputTarget: "task-inbox" })];
     await runScheduledTask("plan");

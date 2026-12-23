@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { build } from "vite";
 import { chromium } from "playwright";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -48,6 +49,19 @@ const origin = `http://127.0.0.1:${app.server.address().port}`;
 origins.push(origin);
 const db = database(dbFile);
 const owner = db.prepare("SELECT id FROM users WHERE role='admin'").get().id;
+const share = await app.inject({
+  method: "POST",
+  url: "/v1/shares",
+  headers: { authorization: "Bearer " + "a".repeat(64) },
+  payload: {
+    title: "分享统计验收标题",
+    messages: [{ role: "user", text: "分享统计验收正文" }],
+    lifetime: 3600,
+    requestId: randomUUID(),
+  },
+});
+assert.equal(share.statusCode, 201);
+assert.equal((await app.inject(share.json().share.url)).statusCode, 200);
 const plugins = [
   ["lumo.pdf", "PDF 文档"],
   ["lumo.figma", "Figma 设计"],
@@ -138,7 +152,8 @@ try {
   await page.goto(`${origin}/qa/enter`);
   await page.getByRole("heading", { name: "Agent 使用分布", exact: true }).waitFor();
   const agent = page.locator(".agent-distribution");
-  const plugin = page.locator(".plugin-analytics");
+  const plugin = page.getByRole("region", { name: "插件使用分析", exact: true });
+  const shares = page.getByRole("region", { name: "会话分享", exact: true });
   const agentViews = page.getByRole("group", { name: "Agent 使用分布展示方式", exact: true });
   const pluginViews = page.getByRole("group", { name: "插件使用分布展示方式", exact: true });
   const pluginMetrics = page.getByRole("group", { name: "插件分布指标", exact: true });
@@ -146,7 +161,9 @@ try {
     await page.waitForFunction(
       () =>
         document.querySelector(".analytics-content")?.getAttribute("aria-busy") === "false" &&
-        document.querySelector(".plugin-analytics")?.getAttribute("aria-busy") === "false",
+        document
+          .querySelector('[aria-labelledby="plugin-analytics-title"]')
+          ?.getAttribute("aria-busy") === "false",
     );
   };
   const rows = async (locator) => locator.locator("tbody tr").allTextContents();
@@ -159,6 +176,16 @@ try {
     await ready();
   };
   await ready();
+  await shares.getByText(/当前 1 条可访问/).waitFor();
+  await shares.getByLabel("分享统计指标").selectOption("viewed");
+  const shareChart = shares.getByRole("img", { name: "成功打开日趋势", exact: true });
+  await shareChart.locator("svg").waitFor();
+  assert((await shareChart.boundingBox()).height >= 200);
+  assert.equal(await shares.locator("strong").innerText(), "1");
+  assert.doesNotMatch(await shares.innerText(), /分享统计验收标题|分享统计验收正文/);
+  checks.push(
+    "Share analytics renders aggregate publish and view counts without displaying snapshot data",
+  );
   assert.equal(
     await agentViews.getByRole("button", { name: "图表" }).getAttribute("aria-pressed"),
     "true",

@@ -38,11 +38,18 @@ export function database(path) {
     CREATE TABLE IF NOT EXISTS plugin_daily_stats(day TEXT NOT NULL,plugin TEXT NOT NULL,platform TEXT NOT NULL,opens INTEGER NOT NULL DEFAULT 0,tool_completed INTEGER NOT NULL DEFAULT 0,tool_failed INTEGER NOT NULL DEFAULT 0,last_used_at INTEGER NOT NULL,PRIMARY KEY(day,plugin,platform));
     CREATE TABLE IF NOT EXISTS plugin_daily_sketches(day TEXT NOT NULL,plugin TEXT NOT NULL,platform TEXT NOT NULL,registers BLOB NOT NULL,PRIMARY KEY(day,plugin,platform));
     CREATE TABLE IF NOT EXISTS telemetry_receipts(hash TEXT PRIMARY KEY,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS conversation_shares(id TEXT PRIMARY KEY,owner TEXT NOT NULL,request_id TEXT NOT NULL,title TEXT NOT NULL,content TEXT NOT NULL,bytes INTEGER NOT NULL,message_count INTEGER NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,closed INTEGER NOT NULL DEFAULT 0,UNIQUE(owner,request_id));
+    CREATE TABLE IF NOT EXISTS share_receipts(owner TEXT NOT NULL,request_id TEXT NOT NULL,network TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(owner,request_id));
+    CREATE TABLE IF NOT EXISTS share_daily(day TEXT NOT NULL,metric TEXT NOT NULL,value INTEGER NOT NULL,PRIMARY KEY(day,metric));
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires);
     CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS audit_created ON audit(created);
     CREATE INDEX IF NOT EXISTS telemetry_receipts_created ON telemetry_receipts(created);
+    CREATE INDEX IF NOT EXISTS conversation_shares_expires ON conversation_shares(expires);
+    CREATE INDEX IF NOT EXISTS share_receipts_created ON share_receipts(created);
+    CREATE INDEX IF NOT EXISTS share_receipts_owner ON share_receipts(owner,created);
+    CREATE INDEX IF NOT EXISTS share_receipts_network ON share_receipts(network,created);
     CREATE INDEX IF NOT EXISTS releases_latest ON releases(plugin_id,created DESC);`);
     // Preserve release notes while adding a separate moderation decision to old databases.
     const releaseColumns = new Set(

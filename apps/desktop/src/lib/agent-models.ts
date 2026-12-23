@@ -93,13 +93,13 @@ export const modelCacheKey = (agent: Agent, cwd?: string, reasoningModel?: strin
     agent.env,
     agent.protocol,
     agent.id === "cursor" && agent.protocol === "acp" ? undefined : cwd,
-    agent.protocol === "acp" && agent.id !== "cursor" ? reasoningModel : undefined,
+    agent.protocol === "acp" ? reasoningModel : undefined,
   ]);
 export function cachedModels(key: string) {
   return cache.get(key)?.items;
 }
 export function discoverModels(agent: Agent, cwd?: string, force = false, reasoningModel?: string) {
-  const target = agent.protocol === "acp" && agent.id !== "cursor" ? reasoningModel : undefined;
+  const target = agent.protocol === "acp" ? reasoningModel : undefined;
   const key = modelCacheKey(agent, cwd, target);
   const running = pending.get(key);
   if (running) return running;

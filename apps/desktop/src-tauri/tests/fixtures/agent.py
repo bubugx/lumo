@@ -21,6 +21,13 @@ def reasoning_options():
         {'id':'thinking','category':'thought_level','type':'select','currentValue':reasoning_level,
          'defaultValue':levels[0],'options':[{'value':level,'name':level} for level in levels]}
     ]
+def cursor_reasoning_options():
+    model, effort = reasoning_options()
+    model['options'][0]['options'].append({'value':'fixture-plain','name':'Fixture Plain'})
+    if reasoning_model=='fixture-plain':
+        return [model, {'id':'fast','category':'model_config','type':'select',
+                        'currentValue':'false','options':[{'value':'false'},{'value':'true'}]}]
+    return [model, effort]
 if mode=='isolation':
     from pathlib import Path
     variable='CODEX_HOME' if protocol=='codex' else 'CLAUDE_CONFIG_DIR'
@@ -163,6 +170,18 @@ for line in sys.stdin:
     elif method=='session/subscribe':reply(v,{})
     elif method=='session/read':
         reply(v,{'messages':[{'info':{'messageId':'answer','role':'assistant'},'parts':[{'type':'text','text':'allowed' if mode!='deny' else 'denied'}]}]});sys.exit(0)
+    elif method=='cursor/list_available_models' and mode.startswith('reasoning-cursor'):
+        if mode=='reasoning-cursor-no-catalog':
+            send({'jsonrpc':'2.0','id':v['id'],'error':{'code':-32601,'message':'Method not found'}})
+        else:
+            time.sleep(4.2)
+            reply(v,{'models':[
+                {'value':'fixture-model','name':'Fixture Model','configOptions':[]},
+                {'value':'fixture-second','name':'Fixture Second','configOptions':[]},
+                {'value':'fixture-plain','name':'Fixture Plain','configOptions':[]},
+                {'value':'fixture-catalog-only','name':'Fixture Catalog Only',
+                 'configOptions':[reasoning_options()[1]]},
+            ]})
     elif method in ('session/new','session/load'):
         acp_session_id=v['params'].get('sessionId','acp1')
         if mode=='cursor-auth' and not authenticated:
@@ -173,6 +192,8 @@ for line in sys.stdin:
         if mode=='reasoning-opencode':
             reply(v,{'sessionId':acp_session_id,'models':{'currentModelId':'vendor/plain',
                 'availableModels':[{'modelId':model,'name':model} for model in ['vendor/plain','vendor/deep']]}});continue
+        if mode.startswith('reasoning-cursor'):
+            reply(v,{'sessionId':acp_session_id,'configOptions':cursor_reasoning_options()});continue
         if mode.startswith('reasoning-'):
             if method=='session/load':
                 reasoning_model,reasoning_level='fixture-second','extra.high'
@@ -182,12 +203,12 @@ for line in sys.stdin:
         option,value=v['params']['configId'],v['params']['value']
         assert v['params']['sessionId']==acp_session_id
         if option=='agent-model':
-            assert value in ('fixture-model','fixture-second')
+            assert value in ('fixture-model','fixture-second') or (mode.startswith('reasoning-cursor') and value=='fixture-plain')
             reasoning_model,reasoning_level=value,'off' if value=='fixture-second' else 'low'
         else:
             assert option=='thinking' and value in [c['value'] for c in reasoning_options()[1]['options']]
             reasoning_level=value
-        reply(v,{'configOptions':reasoning_options()})
+        reply(v,{'configOptions':cursor_reasoning_options() if mode.startswith('reasoning-cursor') else reasoning_options()})
     elif method=='session/set_model':
         reasoning_model=v['params']['modelId']
         reply(v,{})
@@ -197,6 +218,9 @@ for line in sys.stdin:
         if mode in ('reasoning-runtime','reasoning-reset'):
             assert reasoning_model=='fixture-second'
             assert reasoning_level==('extra.high' if mode=='reasoning-runtime' else 'off')
+        if mode.startswith('reasoning-cursor'):
+            assert mode=='reasoning-cursor-runtime'
+            assert reasoning_model=='fixture-second' and reasoning_level=='extra.high'
         if mode=='reasoning-antigravity':
             assert reasoning_model=='family:high'
         if mode=='reasoning-opencode':

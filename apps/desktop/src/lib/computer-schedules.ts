@@ -147,11 +147,14 @@ async function action(
   if (!task || !rawSchedules.get(task)?.revision) task = await readComputerSchedule(id);
   const source = task && rawSchedules.get(task);
   if (!source) throw Error("计划已变化，请重新打开。");
-  const result = await computerRequest<RemoteSchedule | { deleted: boolean }>(
-    reference.deviceId,
-    "schedule_action",
-    { id: reference.id, revision: source.revision, action: kind, ...extra },
-  );
+  const result = await computerRequest<
+    (RemoteSchedule & { clearedRuns?: number }) | { deleted: boolean }
+  >(reference.deviceId, "schedule_action", {
+    id: reference.id,
+    revision: source.revision,
+    action: kind,
+    ...extra,
+  });
   if ("deleted" in result) {
     fullDetails.delete(id);
     const page = useComputerSchedules.getState().pages[reference.deviceId];
@@ -163,6 +166,7 @@ async function action(
         },
       }));
   } else publishSchedule(reference.deviceId, mapSchedule(reference.deviceId, result));
+  return result;
 }
 export async function saveComputerScheduledTask(task: ScheduledTask, original?: ScheduledTask) {
   const reference = computerReference(task.id);
@@ -193,8 +197,40 @@ export const setComputerScheduledTaskEnabled = async (
     : local.setScheduledTaskEnabled(id, enabled);
 export const deleteComputerScheduledTask = async (id: string, original?: ScheduledTask) =>
   computerReference(id) ? action(id, "delete", {}, original) : local.deleteScheduledTask(id);
-export const clearComputerScheduledRuns = async (id: string, original?: ScheduledTask) =>
-  computerReference(id) ? action(id, "clear", {}, original) : local.clearScheduledRuns(id);
+export async function clearComputerScheduledRuns(
+  task: ScheduledTask,
+  scope: local.ScheduleRunCleanup,
+) {
+  const reference = computerReference(task.id);
+  if (!reference) {
+    if (
+      "beforeRunId" in scope &&
+      useHub.getState().schedules?.find((entry) => entry.id === task.id)?.runs !== task.runs
+    )
+      throw Error("执行记录已变化，请重新打开详情。");
+    return { removed: await local.clearScheduledRuns(task.id, scope), historyComplete: true };
+  }
+  const args =
+    "runIds" in scope
+      ? { runIds: scope.runIds.map((id) => sourceObjectId(id, reference.deviceId)) }
+      : {
+          ...scope,
+          beforeRunId: sourceObjectId(scope.beforeRunId, reference.deviceId),
+          viewRevision: rawSchedules.get(task)?.viewRevision,
+        };
+  // Older hosts reject this action instead of interpreting a scoped request as clear-all.
+  const result = await action(task.id, "clear-selected", args, task);
+  if ("deleted" in result || typeof result.clearedRuns !== "number")
+    throw Error("执行电脑未确认清理结果，请重新打开详情。");
+  if ((result.runsTotal || 0) > result.runs.length) {
+    try {
+      await readComputerSchedule(task.id);
+    } catch {
+      return { removed: result.clearedRuns, historyComplete: false };
+    }
+  }
+  return { removed: result.clearedRuns, historyComplete: true };
+}
 export const resolveComputerScheduledRun = async (
   id: string,
   runId: string,

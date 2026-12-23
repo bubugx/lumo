@@ -58,6 +58,9 @@ const messageStatusOnly = process.argv.includes("--message-status-only");
 const imagePipelineOnly = process.argv.includes("--image-pipeline-only");
 const sessionPinsOnly = process.argv.includes("--session-pins-only");
 const keyboardOnly = process.argv.includes("--keyboard-only");
+const sharesOnly = process.argv.includes("--shares-only");
+if (sharesOnly && process.env.LUMO_LOCAL_RELAY !== "1")
+  throw Error("--shares-only requires LUMO_LOCAL_RELAY=1");
 const temp = await mkdtemp(
   join(process.env.LUMO_QA_TEMP_ROOT || tmpdir(), "lumo-mobile-features-"),
 );
@@ -123,7 +126,8 @@ await build({
           contents: `
       import {writeFile} from 'node:fs/promises';import {join} from 'node:path';
       export const desktop=false;export const uid=()=>crypto.randomUUID();export const chooseDirectory=async()=>null;export const chooseFile=async()=>null;export const errorText=e=>e.message||String(e);
-      export async function call(command,args){if(globalThis.__mobileSmoke.taskModels){const result=await globalThis.__mobileSmoke.taskModels.native(command,args);if(result.handled)return result.value;}if(command==='discover_agent_models'){
+      export async function call(command,args){if(command==='remote_conversation_share')return globalThis.__mobileSmoke.shareRequest(args);
+      if(globalThis.__mobileSmoke.taskModels){const result=await globalThis.__mobileSmoke.taskModels.native(command,args);if(result.handled)return result.value;}if(command==='discover_agent_models'){
         globalThis.__mobileSmoke.modelDiscoveries.push(args.agent.instanceId||'default');
         await new Promise(resolve=>setTimeout(resolve,250));
         if(globalThis.__mobileSmoke.failModels)throw Error('fixture model discovery unavailable');
@@ -163,6 +167,61 @@ globalThis.__mobileSmoke = {
 };
 const { dispatch, useHub, useTaskInbox } = await import(pathToFileURL(harnessPath));
 globalThis.__mobileSmoke.hub = useHub;
+if (sharesOnly) {
+  globalThis.__mobileSmoke.shareRequest = async ({ action, id, payload }) => {
+    const response = await fetch(origin + "/v1/shares" + (id ? "/" + id : ""), {
+      method: { list: "GET", create: "POST", update: "PATCH", delete: "DELETE" }[action],
+      headers: {
+        authorization: "Bearer " + "a".repeat(64),
+        ...(payload === undefined ? {} : { "content-type": "application/json" }),
+      },
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+    });
+    if (response.status === 204) return null;
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error);
+    return result;
+  };
+  useHub.setState({
+    sessions: [
+      {
+        id: "share-qa",
+        name: "移动端会话分享验收",
+        agentId: "codex",
+        mode: "single",
+        status: "completed",
+        created: Date.now() - 1000,
+        roleIds: [],
+        messages: [
+          ...Array.from({ length: 3 }, (_, i) => ({
+            id: "public-" + i,
+            role: "user",
+            time: Date.now() + i,
+            blocks: [{ id: "text", type: "text", text: "公开内容。".repeat(4000) }],
+          })),
+          {
+            id: "reviewed",
+            role: "user",
+            time: Date.now() + 3,
+            blocks: [
+              {
+                id: "text",
+                type: "text",
+                text: "分享验收可见正文 · 内部项目代号 · qa-share@example.test",
+              },
+            ],
+          },
+          {
+            id: "excluded",
+            role: "assistant",
+            time: Date.now() + 4,
+            blocks: [{ id: "text", type: "text", text: "这条回复不会公开" }],
+          },
+        ],
+      },
+    ],
+  });
+}
 if (process.argv.includes("--task-models-only"))
   globalThis.__mobileSmoke.taskModels = createMobileTaskModelFixture({ useHub, useTaskInbox });
 if (taskStatesOnly)
@@ -552,7 +611,67 @@ verification: try {
     await page.waitForTimeout(320);
     await page.screenshot({ path: capture(name) });
   };
-  await page.goto(address);
+  await page.goto(sharesOnly ? address + "/#/chat/share-qa" : address);
+  if (sharesOnly) {
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    await more();
+    await button("分享当前会话").click();
+    const reviewed = page.locator('[data-share-text="reviewed"]');
+    await reviewed.waitFor();
+    assert.match(await reviewed.innerText(), /【邮箱】/);
+    await page.getByRole("switch", { name: "全选消息", exact: true }).click();
+    await page.getByRole("checkbox", { name: "选择这条助手消息", exact: true }).click();
+    await button("预览分享").click();
+    await reviewed.evaluate((node) => {
+      const text = node.firstChild;
+      const selection = window.getSelection();
+      const range = document.createRange();
+      const start = text.textContent.indexOf("内部项目代号");
+      range.setStart(text, start);
+      range.setEnd(text, start + "内部项目代号".length);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      node.scrollIntoView({ block: "center" });
+    });
+    await button("遮盖").click();
+    await reviewed.getByText("【已遮盖】", { exact: true }).waitFor();
+    await page.screenshot({ path: capture("mobile-share-preview") });
+    await button("发布分享").click();
+    await page.getByText("分享链接已生成", { exact: true }).waitFor();
+    const url = await page.getByText(new RegExp("^" + origin + "/share/")).innerText();
+    const viewed = await fetch(url);
+    assert.equal(viewed.status, 200);
+    const body = await viewed.text();
+    assert.match(body, /分享验收可见正文/);
+    assert.match(body, /【已遮盖】/);
+    assert.doesNotMatch(body, /内部项目代号|qa-share@example.test|这条回复不会公开/);
+    assert.equal((body.match(/<article /g) || []).length, 4);
+    await button("完成").click();
+    await more();
+    await button("设置").click();
+    await button("分享管理").click();
+    await page.getByText("移动端会话分享验收", { exact: true }).last().waitFor();
+    const beforeExpiry = await page.getByText(/^到期 \d/).innerText();
+    await button("编辑到期时间").click();
+    const minute = page.getByRole("textbox", { name: "分钟", exact: true });
+    await minute.fill(String((Number(await minute.inputValue()) + 1) % 60).padStart(2, "0"));
+    await button("确定到期时间").click();
+    await page
+      .getByText(/^到期 \d/)
+      .filter({ hasNotText: beforeExpiry })
+      .waitFor();
+    await button("删除分享").click();
+    await page.getByText("暂无分享链接", { exact: true }).waitFor();
+    assert.equal((await fetch(url)).status, 404);
+    await page.goBack();
+    await button("分享管理").waitFor();
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    console.log(
+      "PASS mobile paired share: multipart publish, preview masking, excluded rows, expiry edit, deletion, and settings navigation",
+    );
+    break verification;
+  }
   if (lumoOnly) {
     await verifyMobileLumo({
       page,

@@ -26,10 +26,11 @@ import {
   PanelRight,
   Search,
   Settings,
+  Share2,
   SlidersHorizontal,
   SquarePen,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ActivityFloat, useExecutionFloatVisibility } from "./components/ActivityFloat";
 import { CheckpointRecovery } from "./components/CheckpointRecovery";
@@ -71,6 +72,7 @@ const TaskInboxPage = lazyView(() =>
 import { initTaskInbox } from "./lib/task-inbox";
 import { taskInboxNeedsAttention } from "./lib/task-inbox-attention";
 import { SessionDialogs } from "./components/SessionDialogs";
+import type { ConversationShareTarget } from "./components/ConversationShare";
 import { SessionTaskDialog } from "./components/ConversationTask";
 import { SessionList } from "./components/SessionList";
 import { ToolPanel } from "./components/Tools";
@@ -95,6 +97,7 @@ const ComputerConversation = lazyView(() =>
     default: module.ComputerConversation,
   })),
 );
+const ConversationShare = lazyView(() => import("./components/ConversationShare"));
 import { useExecutionFloat } from "./lib/execution-float-state";
 import { openArtifact } from "./lib/file-preview";
 import { initRemote } from "./lib/remote";
@@ -210,6 +213,15 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   );
   const computers = useComputerWorkspace();
   const remoteTarget = computers.active;
+  const remoteCanShare = useSyncExternalStore(devices.subscribe, () => {
+    const source = remoteTarget && devices.snapshotFor(remoteTarget.deviceId);
+    return (
+      source?.status === "connected" &&
+      !!source.snapshot.capabilities?.includes("conversation_share_v1")
+    );
+  });
+  const [shareTarget, setShareTarget] = useState<ConversationShareTarget>();
+  const workbench = useRef<HTMLDivElement>(null);
   const visibleNavigation = useMemo(
     () => computerNavigation(computers.scopes.sessions, s.sessions, s.workspaces, computers),
     [computers, s.sessions, s.workspaces],
@@ -280,6 +292,15 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       s.update({ page: "workbench", pluginSurface: "tool", tool: "files" });
   }, [s.page, s.pluginSurface, s.pluginId, s.plugins]);
   const chatPage = s.page === "workbench";
+  const activeShare =
+    chatPage &&
+    shareTarget?.sessionId === (remoteTarget ? remoteTarget.sessionId : s.activeSession) &&
+    shareTarget?.deviceId === remoteTarget?.deviceId
+      ? shareTarget
+      : undefined;
+  useEffect(() => {
+    if (!activeShare) setShareTarget(undefined);
+  }, [activeShare]);
   const taskBrowserSessionId = useTaskBrowser((state) => state.sessionId);
   const toolsPage = chatPage || (s.page === "inbox" && taskBrowserSessionId !== undefined);
   const toolSessionId =
@@ -712,6 +733,42 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           </div>
           <div className="header-tools">
             {chatPage && !sidebarVisible && <ComputerScopePicker section="sessions" />}
+            {desktop &&
+              chatPage &&
+              (remoteTarget ? remoteTarget.sessionId && remoteCanShare : s.activeSession) && (
+                <UiButton
+                  className="icon-button"
+                  title="分享会话"
+                  aria-label="分享会话"
+                  onClick={() => {
+                    if (activeShare) return setShareTarget(undefined);
+                    const sessionId = remoteTarget ? remoteTarget.sessionId : s.activeSession;
+                    if (!sessionId) return;
+                    const scroll = Array.from(
+                      workbench.current?.querySelectorAll<HTMLElement>(".conversation-scroll") ||
+                        [],
+                    ).find((node) => node.getClientRects().length > 0);
+                    const top = scroll?.getBoundingClientRect().top ?? 0;
+                    const anchorId =
+                      scroll && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight > 48
+                        ? Array.from(
+                            scroll.querySelectorAll<HTMLElement>("article[data-message-id]"),
+                          ).find((node) => node.getBoundingClientRect().bottom > top)?.dataset
+                            .messageId
+                        : undefined;
+                    setShareTarget({
+                      sessionId,
+                      deviceId: remoteTarget?.deviceId,
+                      title: remoteTarget
+                        ? remoteTitle
+                        : s.sessions.find((entry) => entry.id === sessionId)?.name,
+                      anchorId,
+                    });
+                  }}
+                >
+                  <Share2 size={16} />
+                </UiButton>
+              )}
             {!sidebarVisible && (
               <UiButton
                 className="icon-button global-search-trigger"
@@ -925,9 +982,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {s.page === "schedules" && <SchedulesPage />}
             {s.page === "inbox" && <TaskInboxPage />}
             <PluginPages plugins={s.plugins} activeId={s.page === "plugin" ? s.pluginId : ""} />
-            <div className="workbench" hidden={s.page !== "workbench"}>
-              <Conversation hidden={!!remoteTarget} />
-              {!remoteTarget && <ActivityFloat />}
+            <div ref={workbench} className="workbench" hidden={s.page !== "workbench"}>
+              <Conversation hidden={!!remoteTarget} inert={!!activeShare} />
+              {!remoteTarget && <ActivityFloat inert={!!activeShare} />}
               {remoteTarget && chatPage && (
                 <ComputerConversation
                   key={computerObjectId(
@@ -935,7 +992,11 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                     remoteTarget.sessionId || `new:${remoteTarget.workspaceId || ""}`,
                   )}
                   target={remoteTarget}
+                  inert={!!activeShare}
                 />
+              )}
+              {activeShare && (
+                <ConversationShare target={activeShare} onClose={() => setShareTarget(undefined)} />
               )}
             </div>
           </div>

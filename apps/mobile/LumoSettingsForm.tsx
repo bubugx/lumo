@@ -70,7 +70,6 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
           providerInstanceId: form.providerInstanceId,
           workspaceId: "",
           reasoningModel:
-            form.agentId !== "cursor" &&
             agents.find((agent) => agent.id === form.agentId)?.customModels === false
               ? form.nativeModel
               : undefined,

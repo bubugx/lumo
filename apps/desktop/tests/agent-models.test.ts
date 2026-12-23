@@ -163,4 +163,17 @@ it("reuses Cursor's account catalog across projects without mixing credentials o
   expect(mock.call).toHaveBeenCalledTimes(2);
   await discoverModels({ ...agent, env: { ACCOUNT: "other" } }, "/project-b");
   expect(mock.call).toHaveBeenCalledTimes(3);
+  const target = [
+    { id: "target", name: "Target", supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
+  ];
+  mock.call.mockResolvedValueOnce(target);
+  expect(await discoverModels(agent, "/project-a", false, "target")).toEqual(target);
+  expect(await discoverModels(agent, "/project-b", false, "target")).toEqual(target);
+  expect(await discoverModels(agent, "/project-b")).toEqual(models);
+  expect(mock.call).toHaveBeenCalledTimes(4);
+  expect(mock.call).toHaveBeenLastCalledWith("discover_agent_models", {
+    agent,
+    cwd: "/project-a",
+    reasoningModel: "target",
+  });
 });

@@ -7,27 +7,55 @@ impl ProviderAdapter for Acp {
             let cursor = crate::cursor_models::is_cursor(&p.request.agent);
             let init = p.initialize_acp().await?;
             let params = json!({"cwd":p.request.cwd,"mcpServers":[]});
-            if cursor {
-                if let Ok(list) = p.rpc_wait("cursor/list_available_models", json!({}), Some(4)).await {
-                    let session = timeout(Duration::from_secs(4), acp_session(&p, &init, "session/new", params.clone()))
-                        .await.ok().and_then(Result::ok);
-                    let models = acp_models::cursor_catalog(&list, session.as_ref().and_then(acp_models::current_model));
-                    if !models.is_empty() {
-                        return Ok(models);
-                    }
-                }
-            }
-            let initial = acp_session(&p, &init, "session/new", params).await?;
+            let (session, list) = if cursor {
+                // The catalog can take several seconds on a fresh CLI process.
+                // Fetch it alongside the session so either response can supply model options.
+                let (session, list) = tokio::join!(
+                    timeout(
+                        Duration::from_secs(8),
+                        acp_session(&p, &init, "session/new", params)
+                    ),
+                    p.rpc_wait("cursor/list_available_models", json!({}), Some(8))
+                );
+                (
+                    session.unwrap_or_else(|_| Err("Cursor 模型会话创建超时".into())),
+                    list.ok(),
+                )
+            } else {
+                (acp_session(&p, &init, "session/new", params).await, None)
+            };
+            let initial = session.as_ref().unwrap_or(&Value::Null);
             let mut selected = initial.clone();
-            if let (Some(model), Some(session)) = (p.request.native_model.as_deref(), initial["sessionId"].as_str()) {
-                if Some(model) != acp_models::current_model(&initial) {
+            let model = p.request.native_model.as_deref().map(|model| {
+                if cursor && model == "auto" {
+                    "default"
+                } else {
+                    model
+                }
+            });
+            if let (Some(model), Some(session)) = (model, initial["sessionId"].as_str()) {
+                if Some(model) != acp_models::current_model(initial) {
                     // The model switch can replace the reasoning menu. Probe it without a prompt.
-                    if acp_models::set_model(&p, session, &mut selected, model).await.is_err() {
+                    let probe = acp_models::set_model(&p, session, &mut selected, model);
+                    let result = if cursor {
+                        timeout(Duration::from_secs(4), probe)
+                            .await
+                            .unwrap_or_else(|_| Err("Cursor 模型选项读取超时".into()))
+                    } else {
+                        probe.await
+                    };
+                    if result.is_err() {
                         selected = initial.clone();
                     }
                 }
             }
-            Ok(acp_models::catalog(&p.request.agent.id, &initial, &selected))
+            if let Some(list) = list {
+                let models = acp_models::cursor_catalog(&list, initial, &selected);
+                if !models.is_empty() {
+                    return Ok(models);
+                }
+            }
+            session.map(|initial| acp_models::catalog(&p.request.agent.id, &initial, &selected))
         })
     }
 

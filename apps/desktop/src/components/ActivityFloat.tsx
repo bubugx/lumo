@@ -71,7 +71,7 @@ function createArtifact(kind: string) {
     }),
   );
 }
-export function ActivityFloat() {
+export function ActivityFloat({ inert = false }: { inert?: boolean }) {
   const session = useHub((s) => s.sessions.find((t) => t.id === s.activeSession));
   const lumoWork = useLumoWork(session?.id || "");
   const concierge = session?.kind === "lumo" || lumoWork.length > 0;
@@ -164,7 +164,13 @@ export function ActivityFloat() {
   }, [visible]);
   const processes = terminals.filter((t) => t.running && t.sessionId === session?.id);
   return (
-    <aside ref={ref} className="execution-float" hidden={!visible} aria-label="会话执行概览">
+    <aside
+      ref={ref}
+      className="execution-float"
+      hidden={!visible}
+      inert={inert}
+      aria-label="会话执行概览"
+    >
       {concierge && session ? (
         <LumoTasks sessionId={session.id} variant="panel" />
       ) : (

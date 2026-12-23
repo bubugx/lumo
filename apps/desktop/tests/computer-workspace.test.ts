@@ -70,6 +70,7 @@ import {
   reconcileComputerMessage,
 } from "../src/lib/computer-conversation";
 import {
+  clearComputerScheduledRuns,
   readComputerSchedule,
   setComputerScheduledTaskEnabled,
   useComputerSchedules,
@@ -465,6 +466,86 @@ test("scheduled action uses displayed source revision and explicit desired enabl
     "schedule_action",
     expect.objectContaining({ id: "same", revision: "old", enabled: true }),
   );
+});
+
+test("schedule cleanup sends scoped source IDs and reloads remaining history beyond the first page", async () => {
+  const runs = Array.from({ length: 55 }, (_, i) => ({
+    id: `record-${i}`,
+    sessionId: `chat-${i}`,
+    started: 100 - i,
+    status: "completed",
+    clearable: true,
+    resultAvailable: false,
+  }));
+  const base = {
+    id: "plan",
+    name: "远程定时计划",
+    runsTotal: runs.length,
+    revision: "plan-revision",
+    viewRevision: "initial-history",
+    runs: runs.slice(0, 50),
+  };
+  let remaining = runs;
+  let revision = base.viewRevision;
+  const detail = () => ({
+    ...base,
+    viewRevision: revision,
+    runsTotal: remaining.length,
+    runs: remaining.slice(0, 50),
+  });
+  mock.request.mockImplementation(async (_device, method, args) => {
+    if (method === "schedule_get") return detail();
+    if (method === "schedule_runs")
+      return {
+        items: remaining.slice(args.offset),
+        total: remaining.length,
+        viewRevision: revision,
+      };
+    if (method === "schedule_action") {
+      remaining = remaining.filter((run) => !args.runIds.includes(run.id));
+      revision = "updated-history";
+      return { ...detail(), clearedRuns: 2 };
+    }
+    throw Error(method);
+  });
+  const task = (await readComputerSchedule(computerObjectId("B", "plan")))!;
+  await expect(
+    clearComputerScheduledRuns(task, { runIds: [computerObjectId("C", "record-53")] }),
+  ).rejects.toThrow("另一台电脑");
+  expect(mock.request.mock.calls.filter(([, method]) => method === "schedule_action")).toEqual([]);
+  await expect(
+    clearComputerScheduledRuns(task, { runIds: [task.runs[2].id, task.runs[53].id] }),
+  ).resolves.toEqual({ removed: 2, historyComplete: true });
+  expect(mock.request).toHaveBeenCalledWith("B", "schedule_action", {
+    id: "plan",
+    revision: "plan-revision",
+    action: "clear-selected",
+    runIds: ["record-2", "record-53"],
+  });
+  const refreshed = useComputerSchedules.getState().pages.B.items[0];
+  expect(refreshed.runs).toHaveLength(53);
+  expect(refreshed.runs.at(-1)?.id).toBe(computerObjectId("B", "record-54"));
+});
+
+test("local range cleanup rejects a stale history even when the number of eligible records is unchanged", async () => {
+  const record = (id: string) => ({
+    id,
+    sessionId: id,
+    started: 1,
+    status: "completed" as const,
+  });
+  const reviewed = {
+    id: "plan",
+    runs: [record("boundary"), record("reviewed")],
+  } as ScheduledTask;
+  const current = { ...reviewed, runs: [record("boundary"), record("replacement")] };
+  useHub.setState({ schedules: [current] });
+
+  await expect(
+    clearComputerScheduledRuns(reviewed, { beforeRunId: "boundary", expectedCount: 1 }),
+  ).rejects.toThrow("执行记录已变化");
+  expect(useHub.getState().schedules).toEqual([current]);
+  expect(useHub.getState().save).not.toHaveBeenCalled();
 });
 
 test("aggregate board movement never sends another host's reorder ID, and removal erases source caches", async () => {

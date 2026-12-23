@@ -40,8 +40,7 @@ export function ComputerModelPicker({
   const connection = useComputerConnection(deviceId);
   const online = connection?.status === "connected" && connection.authorization !== "revoked";
   const reasoningModel =
-    connection?.snapshot.agents.find((agent) => agent.id === agentId)?.customModels === false &&
-    agentId !== "cursor"
+    connection?.snapshot.agents.find((agent) => agent.id === agentId)?.customModels === false
       ? nativeModel || inherited?.nativeModel
       : undefined;
   const [models, setModels] = useState<RemoteModelOptions>();

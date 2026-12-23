@@ -84,6 +84,8 @@ export function nextOccurrence(task: ScheduleTiming, after = Date.now()): number
 }
 const running = new Set<string>();
 type Run = ScheduledTask["runs"][number];
+export type ScheduleRunCleanup =
+  { runIds: readonly string[] } | { beforeRunId: string; expectedCount: number };
 const terminal = (status: string) => ["completed", "error", "cancelled"].includes(status);
 // finishedAt comes from the done event; runId and renderer-side errors alone
 // cannot prove native acceptance or termination after an ambiguous IPC failure.
@@ -311,8 +313,7 @@ export async function deleteScheduledTask(id: string) {
   s.update({ schedules: (s.schedules || []).filter((t) => t.id !== id) });
   await persistPlan();
 }
-export function canClearScheduledRun(run: Run, sessions = useHub.getState().sessions) {
-  const session = sessions.find((session) => session.id === run.sessionId);
+export function canClearScheduledRun(run: Run, session?: Session) {
   if (
     session &&
     (sessionBusy(session) || session.queuedMessages?.some((message) => message.hostQueued))
@@ -324,16 +325,46 @@ export function canClearScheduledRun(run: Run, sessions = useHub.getState().sess
     (terminal(state.status) || state.dispatchState === "not-started")
   );
 }
-export async function clearScheduledRuns(id: string, before = Infinity) {
+export async function clearScheduledRuns(
+  id: string,
+  scope: number | ScheduleRunCleanup = Infinity,
+) {
   const s = useHub.getState();
   const task = s.schedules?.find((task) => task.id === id);
   if (!task) throw Error("计划不存在");
-  const runs = task.runs.filter(
-    (run) => run.started >= before || !canClearScheduledRun(run, s.sessions),
-  );
-  if (runs.length === task.runs.length) return;
-  s.update({ schedules: s.schedules!.map((task) => (task.id === id ? { ...task, runs } : task)) });
-  await persistPlan();
+  const sessions = new Map(s.sessions.map((session) => [session.id, session]));
+  const range = typeof scope !== "number" && "beforeRunId" in scope ? scope : undefined;
+  const boundary = range ? task.runs.findIndex((run) => run.id === range.beforeRunId) : 0;
+  if (boundary === -1) throw Error("分界记录已移除，请重新选择。");
+  const selected = typeof scope !== "number" && "runIds" in scope ? new Set(scope.runIds) : null;
+  const runs = task.runs.filter((run, index) => {
+    const matches =
+      typeof scope === "number" ? run.started < scope : (selected?.has(run.id) ?? index > boundary);
+    return !matches || !canClearScheduledRun(run, sessions.get(run.sessionId));
+  });
+  const removed = task.runs.length - runs.length;
+  if (range && removed !== range.expectedCount) throw Error("可清理的记录已变化，请重新选择范围。");
+  if (removed)
+    s.update({
+      schedules: s.schedules!.map((task) => (task.id === id ? { ...task, runs } : task)),
+    });
+  if (removed || typeof scope !== "number") {
+    try {
+      await persistPlan();
+    } catch (error) {
+      // Restore the selection for retry if no other writer has changed its record list.
+      const latest = useHub.getState();
+      if (removed && typeof scope !== "number" && latest.schedules) {
+        latest.update({
+          schedules: latest.schedules.map((entry) =>
+            entry.id === id && entry.runs === runs ? { ...entry, runs: task.runs } : entry,
+          ),
+        });
+      }
+      throw error;
+    }
+  }
+  return removed;
 }
 let lastRetentionCleanup = 0;
 export async function cleanExpiredScheduledRuns(now = Date.now()) {
@@ -341,10 +372,11 @@ export async function cleanExpiredScheduledRuns(now = Date.now()) {
   const days = s.scheduleRunRetentionDays ?? 30;
   if (!days || now - lastRetentionCleanup < 3600000) return;
   const before = now - days * 86400000;
+  const sessions = new Map(s.sessions.map((session) => [session.id, session]));
   const schedules = (s.schedules || []).map((task) => ({
     ...task,
     runs: task.runs.filter(
-      (run) => run.started >= before || !canClearScheduledRun(run, s.sessions),
+      (run) => run.started >= before || !canClearScheduledRun(run, sessions.get(run.sessionId)),
     ),
   }));
   if (schedules.some((task, index) => task.runs.length !== s.schedules![index].runs.length)) {

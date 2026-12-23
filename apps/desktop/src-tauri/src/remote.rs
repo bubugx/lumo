@@ -81,6 +81,93 @@ pub(crate) fn configured_service() -> &'static str {
 }
 
 #[tauri::command]
+pub async fn remote_conversation_share(
+    window: Webview,
+    state: State<'_, crate::Hub>,
+    action: String,
+    id: Option<String>,
+    payload: Option<Value>,
+) -> Result<Value, String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    static OWNER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    const OWNER_KEY: &str = "conversation-share-owner";
+    if window.label() != "main" || window.window().label() != "main" {
+        return Err("请在主窗口中管理会话分享".into());
+    }
+    let (method, path) = match (action.as_str(), id.as_deref(), payload.is_some()) {
+        ("list", None, false) => (reqwest::Method::GET, "/v1/shares".to_string()),
+        ("create", None, true) => (reqwest::Method::POST, "/v1/shares".to_string()),
+        ("update" | "delete", Some(id), has_body)
+            if has_body == (action == "update")
+                && id.len() == 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') =>
+        {
+            let method = if has_body {
+                reqwest::Method::PATCH
+            } else {
+                reqwest::Method::DELETE
+            };
+            (method, format!("/v1/shares/{id}"))
+        }
+        _ => return Err("会话分享操作无效".into()),
+    };
+    let url = base(configured_service())?
+        .join(&path)
+        .map_err(|e| e.to_string())?;
+    let root = state.file.parent().ok_or("应用目录不可用")?;
+    let token = {
+        let _lock = OWNER.lock().map_err(|_| "分享设备凭据暂时不可用")?;
+        match crate::credentials::read(root, OWNER_KEY)? {
+            Some(token) => token,
+            None => {
+                let mut bytes = [0u8; 32];
+                SystemRandom::new()
+                    .fill(&mut bytes)
+                    .map_err(|_| "无法生成分享设备凭据")?;
+                let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+                crate::credentials::write(root, OWNER_KEY, Some(&token))?;
+                token
+            }
+        }
+    };
+    let client = crate::network::builder(&url)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|_| "分享服务连接初始化失败")?;
+    let mut request = client.request(method, url).bearer_auth(token);
+    if let Some(payload) = payload {
+        request = request.json(&payload);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| crate::network::request_error(&error))?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NO_CONTENT {
+        return Ok(Value::Null);
+    }
+    let value = response.json::<Value>().await;
+    if status.is_success() {
+        return value.map_err(|_| "分享服务返回的数据无效".into());
+    }
+    let server_message = value
+        .ok()
+        .and_then(|value| value["error"].as_str().map(str::to_owned));
+    Err(match status.as_u16() {
+        400 | 409 | 429 | 503 => {
+            server_message.unwrap_or_else(|| "分享服务繁忙，请稍后重试。".into())
+        }
+        404 if id.is_some() => "该分享已失效，请刷新列表。".into(),
+        404 => "当前中继服务还未启用会话分享。".into(),
+        413 => "分享内容超过当前中继的上传上限，请缩小选择范围。".into(),
+        _ => "分享服务暂时不可用，请稍后重试。".into(),
+    })
+}
+
+#[tauri::command]
 pub fn remote_open_mobile_download(
     window: Webview,
     app: AppHandle,
