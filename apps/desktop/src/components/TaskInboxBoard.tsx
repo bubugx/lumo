@@ -21,6 +21,7 @@ import {
   taskInboxStage,
   taskInboxStatus,
   taskInboxCanMove,
+  taskInboxMissing,
   taskInboxWorkspaceIds,
 } from "@lumo/protocol/task-inbox";
 import { Menu } from "./Select";
@@ -96,15 +97,38 @@ function StageIcon({ stage }: { stage: InboxBoardStage }) {
   );
 }
 
+function followsGlobalScheduler(item: TaskInboxItem, stage: InboxBoardStage) {
+  const { management } = item;
+  if (
+    item.recordedStage ||
+    item.controlPending ||
+    item.clarificationRequired ||
+    management?.archivedAt ||
+    management?.error ||
+    management?.workspaceCleanupRequested ||
+    (management?.workspace && management.workspace.status !== "ready") ||
+    ["error", "interrupted", "cancelled"].includes(item.executionStatus || "") ||
+    taskInboxMissing(item)
+  )
+    return false;
+  if (item.state === "pending") return stage === "ready" && !item.sessionId && !item.runId;
+  return (
+    item.state === "started" &&
+    !!item.executionLinked &&
+    !!management?.workspace &&
+    ["ready", "running", "review"].includes(stage)
+  );
+}
+
 function TaskCardContent({
   item,
-  board: { agentName, projectName, automationEnabled, columns, workflowOwner },
+  board: { agentName, projectName, automationEnabled, columns, workflowOwner, isReadOnly },
   moving,
 }: {
   item: TaskInboxItem;
   board: Pick<
     BoardProps,
-    "agentName" | "projectName" | "automationEnabled" | "columns" | "workflowOwner"
+    "agentName" | "projectName" | "automationEnabled" | "columns" | "workflowOwner" | "isReadOnly"
   >;
   moving?: boolean;
 }) {
@@ -113,12 +137,7 @@ function TaskCardContent({
   const queueId = item.automation?.columnId;
   const queue = ownsWorkflow ? columns?.find((column) => column.id === queueId) : undefined;
   const showAutomation =
-    automationEnabled &&
-    ownsWorkflow &&
-    item.automation?.enabled === true &&
-    (!queueId || queue?.automatic === true) &&
-    !item.management?.archivedAt &&
-    ["ready", "running", "review"].includes(stage);
+    automationEnabled && ownsWorkflow && !isReadOnly?.(item) && followsGlobalScheduler(item, stage);
   return (
     <>
       <span className="inbox-task-title">{item.title || "未命名任务"}</span>

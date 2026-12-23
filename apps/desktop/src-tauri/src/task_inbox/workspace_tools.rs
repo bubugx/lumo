@@ -31,10 +31,6 @@ pub(super) fn request_on(store: &HostStore, request: &board::Action) -> Result<I
             } else {
                 item.management.workspace_cleanup_requested = None;
             }
-            item.draft
-                .automation
-                .get_or_insert_with(Default::default)
-                .enabled = false;
         }
         "cancel-cleanup" => item.management.workspace_cleanup_requested = None,
         _ => return Err("未知工作区操作".into()),
@@ -62,6 +58,7 @@ pub(crate) async fn dispatch(app: &AppHandle, args: &Value) -> Result<Value, Str
         note: None,
         before_id: None,
         run_id: None,
+        draft: None,
     };
     let id = request.id.clone();
     if request.action == "restore-workspace" {
@@ -170,6 +167,7 @@ pub(super) fn drain_on(store: &HostStore, file: &Path, active: &[String]) -> Res
             note: None,
             before_id: None,
             run_id: item.run_id.clone(),
+            draft: None,
         };
         // apply records failures in workspace.error and clears the request.
         // A failed ownership or backup check must never be retried blindly.

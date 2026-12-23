@@ -88,6 +88,8 @@ export function SessionList({
   connected,
   onOpen,
   onManage,
+  onCreateInProject,
+  showEmptyProjects = false,
   empty = "还没有会话",
 }: {
   sessions: MobileSession[];
@@ -96,6 +98,8 @@ export function SessionList({
   connected: boolean;
   onOpen: (session: MobileSession) => void;
   onManage?: (session: MobileSession) => void;
+  onCreateInProject?: (projectId: string) => void;
+  showEmptyProjects?: boolean;
   empty?: string;
 }) {
   const listId = useId();
@@ -109,32 +113,63 @@ export function SessionList({
     (session) => session.messages.at(-1)?.time || session.created,
   );
   const all = [
-    ...(pinned.length ? [{ key: "pinned", name: "置顶会话", pinned: true, sessions: pinned }] : []),
+    ...(pinned.length
+      ? [{ key: "pinned", name: "置顶会话", pinned: true, sessions: pinned, projectId: undefined }]
+      : []),
     ...groups
-      .filter((group) => group.sessions.length)
+      .filter((group) => showEmptyProjects || group.sessions.length)
       .map(({ workspace, sessions }) => ({
         key: `project:${workspace.id}`,
         name: workspace.name,
         pinned: false,
         sessions,
+        projectId: workspace.id,
       })),
     ...(unassigned.length
-      ? [{ key: "unassigned", name: "未关联项目", pinned: false, sessions: unassigned }]
+      ? [
+          {
+            key: "unassigned",
+            name: "未关联项目",
+            pinned: false,
+            sessions: unassigned,
+            projectId: undefined,
+          },
+        ]
       : []),
   ];
   return (
     <View>
-      {all.map((group) => (
+      {all.map(({ projectId, ...group }) => (
         <View key={group.key}>
-          <View style={styles.sessionGroupHeading}>
+          <View
+            style={[
+              styles.sessionGroupHeading,
+              projectId && onCreateInProject ? styles.sessionProjectHeading : undefined,
+            ]}
+          >
             <Ionicons
               name={group.pinned ? "pin" : "folder-outline"}
               size={14}
               color={nav.secondary}
             />
-            <Text accessibilityRole="header" numberOfLines={2} style={styles.sessionGroup}>
+            <Text
+              accessibilityRole="header"
+              numberOfLines={projectId && onCreateInProject ? 1 : 2}
+              style={styles.sessionGroup}
+            >
               {group.name}
             </Text>
+            {projectId && onCreateInProject && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`在项目 ${group.name} 中新建会话`}
+                disabled={!connected}
+                style={[styles.iconButton, styles.sessionProjectAction]}
+                onPress={() => onCreateInProject(projectId)}
+              >
+                <Ionicons name="add" size={19} color={nav.accent} />
+              </Pressable>
+            )}
           </View>
           {group.sessions.map((session, index) => {
             const approval = session.status === "approval" || !!session.pendingApprovals?.length;
@@ -228,7 +263,7 @@ export function SessionList({
           })}
         </View>
       ))}
-      {!sessions.length && <Text style={styles.empty}>{empty}</Text>}
+      {!all.length && <Text style={styles.empty}>{empty}</Text>}
     </View>
   );
 }

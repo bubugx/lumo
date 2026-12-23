@@ -118,6 +118,45 @@ fn history_prepared_write_and_corrupt_delta_leave_committed_state_readable() {
 }
 
 #[test]
+fn settings_delta_moves_verified_histories_and_preserves_message_headers() {
+    let f = Fixture::new();
+    let mut initial = f.snapshot.clone();
+    initial["sessions"][0]["messages"][0]["executionId"] = json!("goal");
+    initial["sessions"][0]["messages"][0]["runId"] = json!("goal-run");
+    f.write(initial.clone());
+    let mut expected = initial.clone();
+    expected["settings"] = json!("updated");
+    expected["sessions"].as_array_mut().unwrap().reverse();
+    expected["sessions"][0]["name"] = json!("renamed");
+    let mut delta = expected.clone();
+    delta["sessions"][0]["messages"] = json!([]);
+    delta["sessions"][1]["messages"] = json!([]);
+    delta["_historyDelta"] = json!({
+        "base": f.disk()["_historyGeneration"], "reuse": [], "histories": [[0, 1], [1, 0]]
+    });
+    let original = fs::read(&f.file).unwrap();
+    for invalid in [json!([[0, 0]]), json!([[0, 1], [0, 1]]), json!([[1, 10]])] {
+        let mut bad = delta.clone();
+        bad["_historyDelta"]["histories"] = invalid;
+        assert!(prepare(&f.file, &bad).is_err());
+        assert_eq!(fs::read(&f.file).unwrap(), original);
+    }
+    let mut conflicting = delta.clone();
+    conflicting["sessions"][0]["messages"] = initial["sessions"][1]["messages"].clone();
+    assert!(prepare(&f.file, &conflicting).is_err());
+
+    let prepared = host_snapshot::prepare_save(&f.file, &mut delta).unwrap();
+    let projection = host_snapshot::commit_save(&f.file, &f.host, &delta, prepared)
+        .unwrap()
+        .unwrap();
+    assert_eq!(projection["sessions"][1]["messages"][0]["executionId"], "goal");
+    assert_eq!(projection["sessions"][1]["messages"][0]["runId"], "goal-run");
+    assert_eq!(f.load(), expected);
+    assert_eq!(f.count(), 1);
+    assert!(prepare(&f.file, &delta).is_err());
+}
+
+#[test]
 fn history_large_stream_appends_one_page_and_reuses_completed_prefixes() {
     let f = Fixture::new();
     let mut next = f.snapshot.clone();

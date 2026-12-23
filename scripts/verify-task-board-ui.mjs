@@ -602,7 +602,7 @@ try {
         "-cmd",
         ".timeout 5000",
         join(instance, "host-runtime", "host.sqlite"),
-        `UPDATE task_inbox SET document=json_set(document,'$.automation.enabled',json('true'))
+        `UPDATE task_inbox SET document=json_set(document,'$.clarificationRequired',json('false'))
           WHERE id='${recovery.idle}';`,
       ]);
       await new Promise((done) => setTimeout(done, 2600));
@@ -650,7 +650,7 @@ try {
             : "看板列折叠、展开、实时数量、筛选、偏好与布局"
           : process.argv.includes("--admission-only")
             ? "保存并执行、同目录真实并行、返工与自动调度、总并发限制"
-            : "业务队列创建、空队列可见、排序保存、确认门禁、自动接续与原生界面",
+            : "业务队列创建、空队列可见、排序保存、全局派发、自动接续与原生界面",
         await rpc(
           columnsOnly
             ? columnsDragOnly
@@ -822,7 +822,7 @@ try {
         );
         const management = await rpc("automationManagement", {}, 150000);
         await assert.rejects(access(management.deletedPath));
-        pass("批量预检、自定义队列门禁、归档恢复与清理", management);
+        pass("批量预检、自定义队列归属、归档恢复与清理", management);
       }
       pass("并发预设、自定义输入校验与原生保存", await rpc("automationConcurrencySettings"));
       for (const scenario of [

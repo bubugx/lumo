@@ -7,7 +7,7 @@ import {
   type SessionSyncIssue,
 } from "./session-sync";
 import { useVoiceInput } from "./use-voice-input";
-import type { PermissionMode } from "@lumo/protocol/native-wire";
+import { useNewConversationPreferences } from "./use-new-conversation-preferences";
 import { ComposerSuggestions, useComposerCatalog } from "./ComposerSuggestions";
 import { composerToken } from "./composer-catalog";
 import { ModelOptions, useModelCatalog } from "./ModelOptions";
@@ -249,20 +249,28 @@ function Mobile() {
   const nativeScrollLayout = useRef({ viewportHeight: 0, contentHeight: 0 });
   const nativeScrollFrame = useRef<number | undefined>(undefined);
   const nativeScrollGesture = useRef(false);
+  const nativeHistoryCommit = useRef<{ settle: () => void; defer: () => void }>(undefined);
   const [showLatest, setShowLatest] = useState(false);
 
   const [state, setState] = useState(connection.state);
-  const { tab, setTab, sessionId, setSessionId, back, navigate } = useMobileNavigation();
-  const lumo = useLumo(state);
+  const [devicesRestored, setDevicesRestored] = useState(false);
+  const {
+    tab,
+    setTab,
+    sessionId: routeSessionId,
+    setSessionId,
+    back,
+    navigate,
+  } = useMobileNavigation();
   const [lumoPanel, setLumoPanel] = useState<"work" | "settings">();
   const [lumoMessageTool, setLumoMessageTool] = useState<LumoMessageTool>();
-  const [lumoOpening, setLumoOpening] = useState(false);
-  const [lumoError, setLumoError] = useState("");
-  const [lumoRetry, setLumoRetry] = useState(0);
   const [openTaskId, setOpenTaskId] = useState("");
   const previousTab = useRef(tab === "search" ? "new" : tab);
   if (tab !== "search") previousTab.current = tab;
   const contentTab = tab === "search" ? previousTab.current : tab;
+  const lumoPage = contentTab === "lumo";
+  const lumo = useLumo(state, lumoPage);
+  const sessionId = lumoPage ? lumo.parent?.id || "" : routeSessionId;
   const utilityPage =
     contentTab === "device" || contentTab === "settings" || contentTab === "tasks";
   const scrollKey = JSON.stringify([state.activeDeviceId || "", sessionId]);
@@ -356,18 +364,21 @@ function Mobile() {
   const [sourceMessageId, setSourceMessageId] = useState("");
   const requestInFlight = useRef(false);
   const composerInput = useRef<TextInput>(null);
-  const [agent, setAgent] = useState("");
-  const [providerInstanceId, setProviderInstanceId] = useState("");
-  const [model, setModel] = useState("");
-  const [reasoningEffort, setReasoningEffort] = useState("");
+  const newConversationPreferences = useNewConversationPreferences(state.activeDeviceId);
+  const { preferences } = newConversationPreferences;
+  const [backgroundAgentId, setBackgroundAgentId] = useState("");
   const pendingSend = useRef<{ key: string; id: string } | null>(null);
-  const [workspace, setWorkspace] = useState("");
+  const [workspace, setDefaultWorkspace] = useState("");
+  const [projectWorkspace, setProjectWorkspace] = useState<string>();
+  const setWorkspace = (id: string) => {
+    setDefaultWorkspace(id);
+    setProjectWorkspace(undefined);
+  };
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [outgoing, setOutgoing] = useState<OutgoingMessage[]>([]);
   const [sendError, setSendError] = useState("");
   const [filter, setFilter] = useState<"all" | "active" | "archived">("all");
-  const [draftPermission, setDraftPermission] = useState<PermissionMode>("ask");
   const [mode, setMode] = useState<"single" | "team">("single");
   const [files, setFiles] = useState<MobileAttachment[]>([]);
   const [uploading, setUploading] = useState("");
@@ -386,10 +397,7 @@ function Mobile() {
       setDraft("");
       setFiles([]);
       setSourceMessageId("");
-      setAgent("");
-      setProviderInstanceId("");
-      setModel("");
-      setReasoningEffort("");
+      setBackgroundAgentId("");
       pendingSend.current = null;
       setWorkspace("");
       setMode("single");
@@ -400,7 +408,6 @@ function Mobile() {
       setLumoPanel(undefined);
       setLumoMessageTool(undefined);
       setOpenTaskId("");
-      setLumoError("");
     }
     previousDevice.current = state.activeDeviceId;
   }, [state.activeDeviceId]);
@@ -475,6 +482,7 @@ function Mobile() {
     });
     void connection
       .restore()
+      .finally(() => setDevicesRestored(true))
       .then(() => deviceCoordinator.restore().catch(() => {}))
       .then(() => Linking.getInitialURL())
       .then((url) => {
@@ -518,6 +526,7 @@ function Mobile() {
   syncReads.select(syncScope);
   const liveSyncScope = () =>
     sessionSyncScope(connection.state, sessionRef.current, navigationVersion.current);
+  useLayoutEffect(() => () => nativeHistoryCommit.current?.settle(), [scrollViewScope, syncScope]);
   const [historyRead, setHistoryRead] = useState<{ scope: string; busy: boolean }>();
   const historyBusy = historyRead?.scope === syncScope && historyRead.busy;
   const [historyIssue, setHistoryIssue] = useState<SessionSyncIssue>();
@@ -543,44 +552,6 @@ function Mobile() {
   }
   const deviceId = state.activeDeviceId;
   const connected = state.status === "connected";
-  const lumoPage = contentTab === "lumo";
-  useEffect(() => {
-    if (
-      !lumoPage ||
-      !connected ||
-      !lumo.supported ||
-      !deviceId ||
-      state.authorization === "revoked"
-    )
-      return;
-    let cancelled = false;
-    setLumoOpening(true);
-    setLumoError("");
-    void connection
-      .requestToDevice<{ id: string; snapshot: Snapshot }>(deviceId, "lumo_open")
-      .then((result) => {
-        if (cancelled) return;
-        connection.update({ snapshot: result.snapshot });
-        navigate("lumo", result.id);
-      })
-      .catch((error: Error) => {
-        if (!cancelled) setLumoError(error.message);
-      })
-      .finally(() => {
-        if (!cancelled) setLumoOpening(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    lumoPage,
-    connected,
-    lumo.supported,
-    deviceId,
-    state.connectionEpoch,
-    state.authorization,
-    lumoRetry,
-  ]);
   const supportsBackground = !!state.availability?.nativeTasks;
   const { catalog: backgroundCatalog, error: backgroundCatalogError } = useBackgroundCatalog(
     deviceId,
@@ -598,6 +569,30 @@ function Mobile() {
   const currentOldRun = oldRuns.find((run) => run.id === sessionId);
   const current =
     desktopSession ?? (backgroundTask ? backgroundSession(backgroundTask) : undefined);
+  const lumoHistoryReady =
+    lumoPage &&
+    state.authorization !== "revoked" &&
+    current?.kind === "lumo" &&
+    current.messageView !== "preview" &&
+    (!current.archivedAt || !connected);
+  const lumoNeedsView =
+    lumoPage &&
+    !!lumo.parent &&
+    !lumo.parent.archivedAt &&
+    (!lumoHistoryReady ||
+      state.snapshot.selectedSessionId !== sessionId ||
+      current?.historyVersion !== current?.detailVersion);
+  const lumoLoadError = lumo.openError || sessionLoadError;
+  const lumoLoading =
+    lumoPage &&
+    !lumoHistoryReady &&
+    !lumoLoadError &&
+    state.authorization !== "revoked" &&
+    (!devicesRestored ||
+      state.status === "connecting" ||
+      (state.status === "waiting" && !state.error) ||
+      (connected && (!state.snapshot.updated || lumo.supported)));
+  const lumoUnavailable = lumoPage && !lumoHistoryReady && !lumoLoading;
   const displaySessions = [
     ...state.snapshot.sessions.filter((session) => !session.scheduleId && session.kind !== "lumo"),
     ...backgroundTasks
@@ -684,11 +679,11 @@ function Mobile() {
           : [...rows.slice(0, position), turn, ...rows.slice(position)];
       }, history)
     : history;
-  const scrollReady = current?.messageView !== "preview" && messages.length > 0;
-  const lumoUnavailable = lumoPage && (!lumo.supported || lumoOpening || lumoError);
+  const scrollReady =
+    (!lumoPage || lumoHistoryReady) && messages.length > 0 && current?.messageView !== "preview";
   const hasEarlierMessages =
     !!current?.messages.length && (current.messageTotal || 0) > current.messages.length;
-  const showHistoryControls = !lumoUnavailable && !!current && !!messages.length;
+  const showHistoryControls = !lumoUnavailable && !lumoLoading && !!current && !!messages.length;
   useLayoutEffect(() => {
     if (Platform.OS !== "web" || utilityPage || !scrollReady) return;
     const viewport = messageScroll.current?.getScrollableNode() as HTMLElement | undefined;
@@ -748,6 +743,7 @@ function Mobile() {
       return;
     }
     nativeScrollGesture.current = false;
+    nativeHistoryCommit.current?.settle();
     restorePosition.current = undefined;
     setMessageFollow(true);
     reconcileNativeScroll();
@@ -810,6 +806,7 @@ function Mobile() {
       !deviceId ||
       !connected ||
       utilityPage ||
+      (lumoPage && !lumoNeedsView) ||
       currentOldRun ||
       (backgroundTask && !desktopSession)
     )
@@ -840,6 +837,8 @@ function Mobile() {
     connected,
     state.connectionEpoch,
     utilityPage,
+    lumoPage,
+    lumoNeedsView,
     backgroundTask?.sessionId,
     desktopSession?.id,
     currentOldRun?.id,
@@ -863,6 +862,28 @@ function Mobile() {
     }, sessionSyncRetryDelay(historyAttempts.current++));
     return () => clearTimeout(timer);
   }, [connected, utilityPage, syncScope, historyIssue, historyRetry]);
+  const waitForHistoryScroll = async () => {
+    if (Platform.OS === "web") {
+      webMessageScroll.current?.reconcile();
+    } else if (nativeScrollGesture.current) {
+      // Prepending during a native fling changes its scroll offsets while it is still settling.
+      await new Promise<void>((resolve) => {
+        let idle: ReturnType<typeof setTimeout>;
+        const settle = () => {
+          clearTimeout(idle);
+          nativeHistoryCommit.current = undefined;
+          resolve();
+        };
+        const defer = () => {
+          clearTimeout(idle);
+          // A cancelled gesture may have no end event.
+          idle = setTimeout(settle, 180);
+        };
+        nativeHistoryCommit.current = { settle, defer };
+        defer();
+      });
+    }
+  };
   const loadHistory = (source: "auto" | "scroll" | "manual" = "scroll") => {
     if (!deviceId || !connected || connection.state.status !== "connected") return;
     if (source !== "manual" && historyIssue?.scope === syncScope && historyIssue.recoverable)
@@ -877,6 +898,7 @@ function Mobile() {
       return;
     const token = syncReads.begin("history", syncScope);
     if (!token) return;
+    const owns = () => syncReads.owns(token, liveSyncScope());
     const id = latest.id,
       before = latest.messages[0].id,
       version = latest.detailVersion;
@@ -893,7 +915,9 @@ function Mobile() {
     void connection
       .request<MobileSession>("message_history", { sessionId: id, before })
       .then(async (page) => {
-        if (!syncReads.owns(token, liveSyncScope())) return;
+        if (!owns()) return;
+        if (page?.messages?.length) await waitForHistoryScroll();
+        if (!owns() || connection.state.status !== "connected") return;
         const snapshot = connection.state.snapshot;
         const current = snapshot.sessions.find((session) => session.id === id);
         const disposition = historyPageDisposition(current, id, version, page);
@@ -909,8 +933,12 @@ function Mobile() {
           const repair = `${navigationScope}:${version || "legacy"}`;
           if (historyReset.current === repair)
             throw Error("历史消息位置与电脑记录不一致，请重新同步会话。");
-          const applied = await connection.viewSession(deviceId, id, true);
-          if (syncReads.owns(token, liveSyncScope())) {
+          const applied = await connection.viewSession(deviceId, id, {
+            throughMessageId: before,
+            isCurrent: owns,
+            waitForScroll: waitForHistoryScroll,
+          });
+          if (owns()) {
             if (!applied) {
               setHistoryIssue({
                 scope: syncScope,
@@ -927,6 +955,7 @@ function Mobile() {
         }
         historyWanted.current = "";
         historyAttempts.current = 0;
+        const olderIds = new Set(page.messages.map(({ id }) => id));
         connection.update({
           snapshot: {
             ...snapshot,
@@ -936,9 +965,7 @@ function Mobile() {
                     ...session,
                     messages: [
                       ...page.messages,
-                      ...session.messages.filter(
-                        (message) => !page.messages.some((old) => old.id === message.id),
-                      ),
+                      ...session.messages.filter((message) => !olderIds.has(message.id)),
                     ],
                   }
                 : session,
@@ -947,7 +974,7 @@ function Mobile() {
         });
       })
       .catch((error: Error) => {
-        if (!syncReads.owns(token, liveSyncScope())) return;
+        if (!owns()) return;
         const recoverable = isRecoverableConnectionError(error);
         if (!recoverable) historyWanted.current = "";
         setHistoryIssue({ scope: syncScope, message: error.message, recoverable });
@@ -967,9 +994,10 @@ function Mobile() {
     const y = Math.max(0, Math.min(contentOffset.y, end));
     if (finished) {
       nativeScrollGesture.current = false;
+      nativeHistoryCommit.current?.settle();
       setMessageFollow(end - y <= 2);
       reconcileNativeScroll();
-    }
+    } else nativeHistoryCommit.current?.defer();
     conversationCache.view(deviceId || "", sessionId).position = {
       y,
       height: contentSize.height,
@@ -1007,7 +1035,7 @@ function Mobile() {
 
   const selectedMode = current?.mode || mode;
   const managed = state.snapshot.sessions.find((s) => s.id === manageId);
-  const activePermission = current?.permissionMode || draftPermission;
+  const activePermission = current ? current.permissionMode || "ask" : preferences.permissionMode;
   const permissions = [
     { id: "ask", name: "请求批准", detail: "按 Agent 的严格审批模式执行" },
     { id: "auto", name: "自动审批", detail: "常规项目操作自动通过，越界操作请求批准" },
@@ -1022,7 +1050,7 @@ function Mobile() {
     ) ??
     [];
   const showComposer =
-    (!lumoPage || (current?.kind === "lumo" && lumo.supported && !lumoOpening)) &&
+    (!lumoPage || (lumoHistoryReady && lumo.supported)) &&
     !current?.archivedAt &&
     (desktopSession || (connected && !sessionId));
   const composerOverlap =
@@ -1032,11 +1060,10 @@ function Mobile() {
   const availableWorkspaces = background
     ? backgroundCatalog?.workspaces || []
     : state.snapshot.workspaces;
-  const agentId =
-    current?.agentId ||
-    availableAgents.find((item) => item.id === agent)?.id ||
-    availableAgents[0]?.id;
-  const workspaceId = current?.workspaceId ?? workspace;
+  const draftAgentId = background ? backgroundAgentId || preferences.agentId : preferences.agentId;
+  const draftAgent = availableAgents.find((item) => item.id === draftAgentId) || availableAgents[0];
+  const agentId = current?.agentId || draftAgent?.id;
+  const workspaceId = current?.workspaceId ?? projectWorkspace ?? workspace;
   const workspaceName =
     availableWorkspaces.find((item) => item.id === workspaceId)?.name || "无项目";
   const agentName = availableAgents.find((item) => item.id === agentId)?.name || "选择 Agent";
@@ -1059,17 +1086,36 @@ function Mobile() {
           : current && !state.snapshot.capabilities?.includes("session_mode")
             ? "更新电脑端 Lumo 后可切换模式"
             : "";
-  const accountId = current ? current.providerInstanceId || "" : providerInstanceId;
+  const draftAccountId =
+    !background &&
+    draftAgent?.id === preferences.agentId &&
+    state.snapshot.providerInstances?.some(
+      (item) => item.id === preferences.providerInstanceId && item.agentId === preferences.agentId,
+    )
+      ? preferences.providerInstanceId
+      : "";
+  const canReuseModel =
+    !background &&
+    draftAgent?.id === preferences.agentId &&
+    draftAccountId === preferences.providerInstanceId &&
+    (draftAgent?.customModels !== false || !preferences.model.startsWith("custom:"));
+  const accountId = current ? current.providerInstanceId || "" : draftAccountId;
   const selectedModel = current
     ? current.profileId
       ? "custom:" + current.profileId
       : current.nativeModel
         ? "native:" + current.nativeModel
         : ""
-    : model;
+    : canReuseModel
+      ? preferences.model
+      : "";
   const canConfigureAgent = !!state.snapshot.capabilities?.includes("session_agent");
   const canConfigureReasoning = !!state.snapshot.capabilities?.includes("session_reasoning");
-  const selectedEffort = current ? current.reasoningEffort || "" : reasoningEffort;
+  const selectedEffort = current
+    ? current.reasoningEffort || ""
+    : canReuseModel && canConfigureReasoning
+      ? preferences.reasoningEffort
+      : "";
   const {
     catalog: models,
     loading: modelLoading,
@@ -1077,13 +1123,26 @@ function Mobile() {
     refresh: refreshModels,
   } = useModelCatalog(
     deviceId && agentId
-      ? { deviceId, agentId, providerInstanceId: accountId, workspaceId, sessionId: current?.id }
+      ? {
+          deviceId,
+          agentId,
+          providerInstanceId: accountId,
+          workspaceId,
+          sessionId: current?.id,
+          reasoningModel:
+            agentId !== "cursor" &&
+            selectedModel.startsWith("native:") &&
+            state.snapshot.agents.find((agent) => agent.id === agentId)?.customModels === false
+              ? selectedModel.slice(7)
+              : undefined,
+        }
       : undefined,
     connected,
     picker === "model" || picker === "effort" || picker === "composer",
     state.authorization !== "revoked",
     deviceId,
   );
+  const reasoningModel = selectedReasoningModel(models, selectedModel);
   const canMention =
     !!state.devices?.length &&
     !current?.deviceTask &&
@@ -1166,14 +1225,12 @@ function Mobile() {
     selectedMode === "single" &&
     !mentions.length &&
     !references.length &&
-    !files.length &&
-    !providerInstanceId &&
-    !model &&
-    !reasoningEffort &&
-    draftPermission === "ask";
+    !files.length;
   const backgroundReady =
     backgroundEnabled && availableWorkspaces.some((item) => item.id === workspaceId);
-  const agentSettingsDisabled = busy || !connected || !!current?.archivedAt;
+  const waitingForPreferences = !sessionId && !background && !newConversationPreferences.ready;
+  const agentSettingsDisabled =
+    busy || !connected || !!current?.archivedAt || waitingForPreferences;
   const modelName = selectedModel.startsWith("native:")
     ? models?.native.find((item) => item.id === selectedModel.slice(7))?.name ||
       selectedModel.slice(7)
@@ -1220,10 +1277,14 @@ function Mobile() {
         ? selectedEffort
         : "");
     if (!current) {
-      setAgent(nextAgent);
-      setProviderInstanceId(nextAccount);
-      setModel(nextModel);
-      setReasoningEffort(effort);
+      if (background) setBackgroundAgentId(nextAgent);
+      else
+        newConversationPreferences.remember({
+          agentId: nextAgent,
+          providerInstanceId: nextAccount,
+          model: nextModel,
+          reasoningEffort: effort,
+        });
       finishConfiguration();
       return;
     }
@@ -1366,12 +1427,13 @@ function Mobile() {
         setUploading("");
       }
     });
-  const newConversation = () => {
+  const newConversation = (projectId?: string) => {
     if (requestInFlight.current) return;
     clearFiles();
     setSessionId("");
     setTab("new");
     setDraft("");
+    setProjectWorkspace(projectId);
     pendingSend.current = null;
     setSourceMessageId("");
     setMode("single");
@@ -1407,13 +1469,13 @@ function Mobile() {
   const openSearch = () => setTab("search");
   const enterLumo = () => {
     if (requestInFlight.current) return;
+    setPicker(null);
+    if (tab === "lumo") return;
     clearFiles();
     setDraft("");
     setBackground(false);
     setSourceMessageId("");
-    setPicker(null);
     navigate("lumo", lumo.parent?.id || "");
-    if (lumoPage) setLumoRetry((value) => value + 1);
   };
   const open = (session: MobileSession) => {
     if (busy) return;
@@ -1443,7 +1505,7 @@ function Mobile() {
       return;
     }
     return run(async () => {
-      if ((!input.trim() && !files.length) || !deviceId) return;
+      if ((!input.trim() && !files.length) || !deviceId || waitingForPreferences) return;
       setSending(true);
       setSendError("");
       let turn: OutgoingMessage | undefined;
@@ -1493,14 +1555,14 @@ function Mobile() {
         let id = sessionId;
         if (!id) {
           const result = await connection.request<{ id: string }>("new_session", {
-            agentId: agent || state.snapshot.agents[0]?.id,
-            providerInstanceId: providerInstanceId || undefined,
-            ...(model.startsWith("native:") ? { nativeModel: model.slice(7) } : {}),
-            ...(model.startsWith("custom:") ? { profileId: model.slice(7) } : {}),
-            ...(reasoningEffort ? { reasoningEffort } : {}),
-            workspaceId: workspace,
+            agentId,
+            providerInstanceId: accountId || undefined,
+            ...(selectedModel.startsWith("native:") ? { nativeModel: selectedModel.slice(7) } : {}),
+            ...(selectedModel.startsWith("custom:") ? { profileId: selectedModel.slice(7) } : {}),
+            ...(selectedEffort ? { reasoningEffort: selectedEffort } : {}),
+            workspaceId,
             mode,
-            permissionMode: draftPermission,
+            permissionMode: activePermission,
           });
           if (connection.state.activeDeviceId !== deviceId || sessionRef.current !== sessionId)
             return;
@@ -1938,7 +2000,11 @@ function Mobile() {
                       : current?.name || (sessionId ? "会话" : "新对话")}
             </Text>
             {!utilityPage && (
-              <View style={styles.headerMeta}>
+              <View
+                aria-hidden={lumoLoading || undefined}
+                importantForAccessibility={lumoLoading ? "no-hide-descendants" : undefined}
+                style={[styles.headerMeta, lumoLoading && styles.lumoLoadingMeta]}
+              >
                 <View
                   style={[
                     styles.statusDot,
@@ -1949,9 +2015,7 @@ function Mobile() {
                   {lumoPage
                     ? !connected
                       ? connectionLabel
-                      : lumoOpening
-                        ? "正在打开管家…"
-                        : lumo.activity?.description || "随时交办，持续跟进"
+                      : lumo.activity?.description || "随时交办，持续跟进"
                     : connected && current
                       ? `${workspaceName} · ${modeName} · ${savingStoppedRun ? "保存记录中" : statusLabel(current.status)}`
                       : connectionLabel}
@@ -1964,7 +2028,7 @@ function Mobile() {
               accessibilityRole="button"
               accessibilityLabel="新建会话"
               style={styles.iconButton}
-              onPress={newConversation}
+              onPress={() => newConversation()}
             >
               <Ionicons name="create-outline" size={18} color={nav.accent} />
             </Pressable>
@@ -2217,24 +2281,27 @@ function Mobile() {
                     </Pressable>
                   )}
                 </View>
-                {lumoUnavailable ? (
+                {lumoLoading ? null : lumoUnavailable ? (
                   <View style={styles.emptyChat}>
-                    {lumoOpening ? (
-                      <ActivityIndicator color={nav.accent} accessibilityLabel="正在打开管家" />
-                    ) : (
-                      <Ionicons name="sparkles-outline" size={28} color={nav.accent} />
-                    )}
-                    <Text style={styles.emptyChatTitle}>
-                      {lumoOpening ? "正在打开管家" : "Lumo 管家"}
+                    <Text role="status" style={styles.emptyChatBody}>
+                      {lumoLoadError ||
+                        (state.authorization === "revoked"
+                          ? "电脑连接授权已失效，请重新连接设备。"
+                          : connected && state.snapshot.updated && !lumo.supported
+                            ? "请更新电脑端后使用 Lumo 管家。"
+                            : "连接电脑后即可使用 Lumo 管家。")}
                     </Text>
-                    <Text accessibilityLiveRegion="polite" style={styles.emptyChatBody}>
-                      {lumoError ||
-                        (connected
-                          ? "请更新电脑端，开启手机上的管家对话和工作管理。"
-                          : "连接电脑后，可向管家交办工作、查看执行进度和处理任务。")}
-                    </Text>
-                    {!!lumoError && (
-                      <Action title="重试打开管家" onPress={() => setLumoRetry((v) => v + 1)} />
+                    {!!lumoLoadError && connected && (
+                      <Action
+                        title="重试打开管家"
+                        onPress={() => {
+                          if (lumo.openError) lumo.retryOpen();
+                          else {
+                            setSessionIssue(undefined);
+                            setSyncRetry((value) => value + 1);
+                          }
+                        }}
+                      />
                     )}
                     {!connected && <Action title="连接电脑" onPress={() => setTab("device")} />}
                   </View>
@@ -2456,12 +2523,21 @@ function Mobile() {
                   )}
                 {!messages.length && renderOutgoing(visibleOutgoing)}
               </ScrollView>
+              {lumoLoading && (
+                <View pointerEvents="none" style={styles.lumoInitialLoading}>
+                  <ActivityIndicator
+                    testID="mobile-lumo-initial-loading"
+                    color={nav.accent}
+                    accessibilityLabel="正在加载管家"
+                  />
+                </View>
+              )}
               <LinearGradient
                 pointerEvents="none"
                 colors={["#ffffff00", composerOverlap ? "#ffffff66" : colors.surface]}
                 style={styles.messageFade}
               />
-              {showLatest && (
+              {showLatest && !lumoLoading && (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="回到最新消息"
@@ -2915,6 +2991,7 @@ function Mobile() {
                       accessibilityLabel="发送消息"
                       disabled={
                         busy ||
+                        waitingForPreferences ||
                         (!draft.trim() && !files.length) ||
                         (selectedMode === "team" && !roles.length && !current?.busy) ||
                         !connected ||
@@ -3243,7 +3320,7 @@ function Mobile() {
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel="新对话"
-                        onPress={newConversation}
+                        onPress={() => newConversation()}
                         style={styles.iconButton}
                       >
                         <Ionicons name="create-outline" size={19} color={nav.accent} />
@@ -3294,6 +3371,8 @@ function Mobile() {
                         onManage={(session) => {
                           if (canManageSession(session)) manage(session, "sessions");
                         }}
+                        onCreateInProject={newConversation}
+                        showEmptyProjects={filter === "all"}
                         empty={connected ? "暂无符合条件的会话" : "连接电脑后查看会话"}
                       />
                     </ScrollView>
@@ -3590,14 +3669,17 @@ function Mobile() {
                             ...(!background &&
                             canConfigureReasoning &&
                             agentId &&
-                            !!selectedReasoningModel(models, selectedModel)
-                              ?.supportedReasoningEfforts?.length
+                            (!!reasoningModel?.supportedReasoningEfforts?.length ||
+                              !!selectedEffort)
                               ? [
                                   {
                                     id: "effort",
                                     label: "思考深度",
                                     value: selectedEffort
-                                      ? reasoningEffortLabel(selectedEffort)
+                                      ? reasoningEffortLabel(
+                                          selectedEffort,
+                                          reasoningModel?.supportedReasoningEfforts,
+                                        )
                                       : "自动",
                                     icon: "sparkles-outline",
                                   } as const,
@@ -3727,10 +3809,11 @@ function Mobile() {
                               key={item.id}
                               accessibilityRole="button"
                               accessibilityState={{ selected: item.id === activePermission }}
+                              disabled={agentSettingsDisabled}
                               style={styles.sheetOption}
                               onPress={() => {
                                 if (!current) {
-                                  setDraftPermission(item.id);
+                                  newConversationPreferences.remember({ permissionMode: item.id });
                                   finishConfiguration();
                                   return;
                                 }
@@ -3814,10 +3897,7 @@ function Mobile() {
                               style={[styles.modeOption, background && styles.teamContext]}
                               onPress={() => {
                                 setMode("single");
-                                setDraftPermission("ask");
-                                setProviderInstanceId("");
-                                setModel("");
-                                setReasoningEffort("");
+                                setBackgroundAgentId("");
                                 setBackground(true);
                                 setPicker(null);
                               }}

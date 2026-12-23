@@ -324,13 +324,12 @@ else {
         );
         checks.push("model-assisted memory displays its external-data and cost notice, and saves");
         await open("remote");
-        await page.locator(".remote-telemetry-details > summary").click();
         const disclosure = await page
-          .locator(".remote-telemetry-details p")
+          .getByText("上报功能计数、执行结果与插件标识，不含对话或文件内容。", { exact: true })
           .evaluate((el) => ({ client: el.clientHeight, scroll: el.scrollHeight }));
         assert(disclosure.client >= disclosure.scroll - 1);
         await shot("telemetry-details");
-        checks.push("expanded telemetry disclosure remains fully readable without line clamping");
+        checks.push("telemetry disclosure remains fully readable without line clamping");
         await open("roles");
         await page.getByRole("button", { name: "添加角色", exact: true }).click();
         await page.getByRole("dialog").waitFor();

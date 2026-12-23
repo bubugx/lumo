@@ -10,6 +10,29 @@ fn stream_scope(value: &Value) -> &str {
     value["parent_tool_use_id"].as_str().unwrap_or_default()
 }
 
+fn catalog_model(mut model: Value) -> Option<Value> {
+    if !model.is_object() {
+        return Some(model);
+    }
+    if model["disabled"] == true {
+        return None;
+    }
+    if model["value"] == "default" {
+        model["isDefault"] = json!(true);
+    }
+    if model["supportsEffort"] == true {
+        model["supportedReasoningEfforts"] = json!(model["supportedEffortLevels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|value| valid_effort(value))
+            .map(|value| json!({"reasoningEffort":value}))
+            .collect::<Vec<_>>());
+    }
+    Some(model)
+}
+
 impl ProviderAdapter for Claude {
     fn reusable(&self) -> bool {
         true
@@ -35,7 +58,7 @@ impl ProviderAdapter for Claude {
                         .unwrap_or_default()
                 }
             };
-            Ok(models)
+            Ok(models.into_iter().filter_map(catalog_model).collect())
         })
     }
     fn read_quota(&self, p: Arc<Process>) -> QuotaFuture {
@@ -102,6 +125,12 @@ impl ProviderAdapter for Claude {
             "stdio",
         ]);
         cmd.args(["--permission-mode", req.permission_mode.claude()]);
+        if let Some(effort) = req.reasoning_effort.as_deref() {
+            if !valid_effort(effort) {
+                return Err("Claude 思考深度标识无效".into());
+            }
+            cmd.args(["--effort", effort]);
+        }
         if req.action.as_deref() != Some("textDraft") {
             for directory in &req.additional_directories { cmd.args(["--add-dir", directory]); }
         }

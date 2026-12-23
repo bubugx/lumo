@@ -70,7 +70,6 @@ fn linking_an_existing_task_preserves_its_identity_and_source_without_dispatchin
     assert!(linked.execution_linked && !linked.clarification_required);
     assert_eq!(linked.draft.workspace_id, "project");
     assert_eq!(linked.draft.permission_mode, "full");
-    assert!(!linked.draft.automation.as_ref().unwrap().enabled);
     assert!(linked.management.workspace.is_none());
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM task_inbox", [], |row| row
@@ -110,6 +109,30 @@ fn linking_an_existing_task_preserves_its_identity_and_source_without_dispatchin
             .unwrap()
             .execution_linked
     );
+}
+
+#[test]
+fn linking_saves_the_edited_draft_atomically_with_the_session_reference() {
+    let (dir, store) = store();
+    let (_file, snapshot) = snapshot_with_session(&dir, &store);
+    let pending = submit(&store, ready_proposal("link-with-edited-draft"), source()).unwrap();
+    let mut draft = pending.draft.clone();
+    draft.title = "补写后的关联任务".into();
+    let mut request = action(&pending, "link-with-draft", "link-session");
+    request.note = Some("missing-session".into());
+    request.draft = Some(draft);
+    assert!(board::apply_with_snapshot(&store, &request, Some(&snapshot)).is_err());
+    let db = store.connection().unwrap();
+    let unchanged = get_on(&db, &pending.id).unwrap();
+    assert_eq!(unchanged.draft.title, pending.draft.title);
+    assert_eq!(unchanged.revision, pending.revision);
+
+    request.note = Some("existing-chat".into());
+    let (linked, events) = board::apply_with_snapshot(&store, &request, Some(&snapshot)).unwrap();
+    assert_eq!(linked.session_id.as_deref(), Some("existing-chat"));
+    assert_eq!(linked.draft.title, "补写后的关联任务");
+    assert_eq!(linked.revision, pending.revision + 1);
+    assert!(events.is_empty());
 }
 
 #[test]

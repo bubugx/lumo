@@ -85,6 +85,7 @@ export const MessageHistory = memo(function MessageHistory({
   const topSpacer = useRef<HTMLDivElement>(null);
   const bottomSpacer = useRef<HTMLDivElement>(null);
   const measured = useRef(new Map<string, number>());
+  const geometryFrame = useRef(0);
   const [geometryRevision, setGeometryRevision] = useState(0);
   const [width, setWidth] = useState(850);
   const [range, setRange] = useState<{
@@ -130,11 +131,19 @@ export const MessageHistory = memo(function MessageHistory({
     `message-${source ? computerObjectId(source.deviceId, messages[index].id) : messages[index].id}`;
 
   updateRange.current = () => {
+    const geometryChanged = !!geometryFrame.current;
+    const refreshGeometry = () => setGeometryRevision((revision) => revision + 1);
+    if (geometryChanged) {
+      cancelAnimationFrame(geometryFrame.current);
+      geometryFrame.current = 0;
+    }
     const top = topSpacer.current;
     const bottom = bottomSpacer.current;
     const viewport = host.current?.closest<HTMLElement>(".conversation-scroll");
-    if (!last || !top || !bottom || !viewport || !viewport.clientHeight || !viewport.clientWidth)
+    if (!last || !top || !bottom || !viewport || !viewport.clientHeight || !viewport.clientWidth) {
+      if (geometryChanged) flushSync(refreshGeometry);
       return;
+    }
     const viewportTop = viewport.getBoundingClientRect().top;
     const before = top.getBoundingClientRect();
     const after = bottom.getBoundingClientRect();
@@ -145,9 +154,11 @@ export const MessageHistory = memo(function MessageHistory({
     const active = indexOf(document.activeElement);
     const retainedId =
       active !== undefined && (active < first || active >= end) ? messages[active].id : undefined;
-    if (!forward && !backward && end - first < 96 && range.retainedId === retainedId) return;
+    if (!forward && !backward && end - first < 96 && range.retainedId === retainedId) {
+      if (geometryChanged) flushSync(refreshGeometry);
+      return;
+    }
 
-    const currentOffsets = historyOffsets(messages, measured.current, width);
     const rows = host.current!.querySelectorAll<HTMLElement>(":scope > article.message");
     let low = 0;
     let high = rows.length;
@@ -159,11 +170,12 @@ export const MessageHistory = memo(function MessageHistory({
     const row = rows[low];
     const rowBounds = row?.getBoundingClientRect();
     const visible = rowBounds && rowBounds.top < viewportTop + height ? indexOf(row) : undefined;
-    const estimate = currentOffsets[first] + viewportTop - before.bottom;
-    const index = visible ?? historyIndexAt(currentOffsets, estimate);
+    // Spacer bounds and offsets belong to the same committed layout.
+    const estimate = offsets[first] + viewportTop - before.bottom;
+    const index = visible ?? historyIndexAt(offsets, estimate);
     const position =
-      visible === undefined ? estimate : currentOffsets[index] + viewportTop - rowBounds!.top;
-    let next = historyViewportRange(currentOffsets, position, height);
+      visible === undefined ? estimate : offsets[index] + viewportTop - rowBounds!.top;
+    let next = historyViewportRange(offsets, position, height);
     if (atEnd) next = { first: Math.min(next.first, historyWindowStart(messages)), end: Infinity };
 
     // Rows spanning a DOM selection need to stay mounted for native copy and references.
@@ -186,8 +198,10 @@ export const MessageHistory = memo(function MessageHistory({
       first === next.first &&
       end === Math.min(last, next.end) &&
       range.retainedId === nextRetainedId
-    )
+    ) {
+      if (geometryChanged) flushSync(refreshGeometry);
       return;
+    }
     preserveConversationScroll(
       viewport,
       atEnd
@@ -195,13 +209,14 @@ export const MessageHistory = memo(function MessageHistory({
         : {
             id: rowId(index),
             offset:
-              visible === undefined
-                ? currentOffsets[index] - position
-                : rowBounds!.top - viewportTop,
+              visible === undefined ? offsets[index] - position : rowBounds!.top - viewportTop,
           },
     );
     const started = performance.now();
-    flushSync(() => setRange({ ...next, firstId: messages[0]?.id, retainedId: nextRetainedId }));
+    flushSync(() => {
+      if (geometryChanged) refreshGeometry();
+      setRange({ ...next, firstId: messages[0]?.id, retainedId: nextRetainedId });
+    });
     const elapsed = performance.now() - started;
     if (elapsed > 50 && started - lastSlowCommit.current > 30_000) {
       lastSlowCommit.current = started;
@@ -236,6 +251,8 @@ export const MessageHistory = memo(function MessageHistory({
     window.addEventListener("pointercancel", stopSelection);
     return () => {
       resize.disconnect();
+      cancelAnimationFrame(geometryFrame.current);
+      geometryFrame.current = 0;
       viewport.removeEventListener("scroll", scroll);
       node.removeEventListener("pointerdown", startSelection);
       window.removeEventListener("pointerup", stopSelection);
@@ -249,40 +266,21 @@ export const MessageHistory = memo(function MessageHistory({
 
   useLayoutEffect(() => {
     const node = host.current;
-    const viewport = node?.closest<HTMLElement>(".conversation-scroll");
-    if (!node || !viewport) return;
-    const rows = Array.from(node.querySelectorAll<HTMLElement>(":scope > .message"));
-    let frame = 0;
-    const refresh = () => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        // Height changes do not necessarily emit scroll events. Recompute the
-        // spacers and visible range together, outside ResizeObserver delivery.
-        flushSync(() => setGeometryRevision((revision) => revision + 1));
-        updateRange.current();
-      });
-    };
-    const measure = (row: HTMLElement) => {
-      const height = row.getBoundingClientRect().height;
-      const id = row.dataset.messageId;
-      if (!id) return;
-      if (height > 0 && Math.abs((measured.current.get(id) || 0) - height - 30) > 0.5) {
+    if (!node) return;
+    const resize = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const row = entry.target as HTMLElement;
+        const height = entry.borderBoxSize?.[0]?.blockSize ?? row.getBoundingClientRect().height;
+        const id = row.dataset.messageId;
+        if (!id || height <= 0 || Math.abs((measured.current.get(id) || 0) - height - 30) <= 0.5)
+          continue;
         measured.current.set(id, height + 30);
-        refresh();
+        if (!geometryFrame.current)
+          geometryFrame.current = requestAnimationFrame(() => updateRange.current());
       }
-    };
-    const resize = new ResizeObserver((entries) =>
-      entries.forEach((entry) => measure(entry.target as HTMLElement)),
-    );
-    for (const row of rows) {
-      measure(row);
-      resize.observe(row);
-    }
-    return () => {
-      resize.disconnect();
-      cancelAnimationFrame(frame);
-    };
+    });
+    for (const row of node.querySelectorAll(":scope > .message")) resize.observe(row);
+    return () => resize.disconnect();
   }, [messages[first]?.id, messages[end - 1]?.id, first, end, retained]);
 
   useLayoutEffect(() => {

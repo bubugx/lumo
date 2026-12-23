@@ -42,6 +42,8 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
+  type ComponentProps,
   type SetStateAction,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -86,6 +88,49 @@ import { devices } from "../lib/devices";
 import { projectTeam, type TeamView } from "../lib/host-team";
 import { referenceBlock } from "../lib/text-references";
 const RoleForm = lazyView(() => import("./Management").then((m) => ({ default: m.RoleForm })));
+
+function ConversationDraftEditor({
+  draft,
+  sessionId,
+  pendingDesignReferences,
+  onRemoveDesignReference,
+  ...props
+}: Omit<ComponentProps<typeof RichEditor>, "value" | "onChange"> & {
+  draft: ReturnType<typeof useComposerDraft>;
+  sessionId?: string;
+  pendingDesignReferences: string[];
+  onRemoveDesignReference: (id: string) => void;
+}) {
+  const { text, mentionIds } = useSyncExternalStore(draft.subscribe, draft.getDraft);
+  return (
+    <>
+      {sessionId && (
+        <DesignReferences
+          sessionId={sessionId}
+          mentions={mentionIds}
+          pending={pendingDesignReferences}
+          onRemove={onRemoveDesignReference}
+        />
+      )}
+      <RichEditor
+        {...props}
+        value={text}
+        onChange={(value, ids) => {
+          draft.updateDraft((previous) => ({
+            text: value,
+            mentionIds: [
+              ...new Set([
+                ...previous.mentionIds.filter((id) => id.startsWith("design:")),
+                ...ids.filter((id) => !id.startsWith("design:")),
+              ]),
+            ],
+          }));
+        }}
+      />
+    </>
+  );
+}
+
 export const Conversation = memo(function Conversation({
   sessionId,
   embedded = false,
@@ -178,8 +223,10 @@ export const Conversation = memo(function Conversation({
     (session?.mode === "team" &&
       (session.teamRun?.status === "active" ||
         (session.teamRun?.hostManaged && session.teamRun.status === "waiting")));
-  const { draft, updateDraft } = useComposerDraft(workspaceId, session?.id);
-  const { text, mentionIds } = draft;
+  const draftStore = useComposerDraft(workspaceId, session?.id);
+  const { getDraft, subscribe, updateDraft } = draftStore;
+  // The timeline and toolbar care about whether the draft can be sent.
+  const hasText = useSyncExternalStore(subscribe, () => !!getDraft().text.trim());
   const setText = useCallback(
     (value: SetStateAction<string>) => {
       updateDraft((draft) => ({
@@ -302,7 +349,7 @@ export const Conversation = memo(function Conversation({
       return next;
     });
   };
-  const hasInput = !!text.trim() || hasAttachments || references.length > 0;
+  const hasInput = hasText || hasAttachments || references.length > 0;
   const canSubmit = hasInput && !submitting && !importing && !pendingDesignReferences.length;
   const showStop = busy && !canSubmit && !submitting;
   const actionLabel = showStop
@@ -487,7 +534,9 @@ export const Conversation = memo(function Conversation({
   };
   const submitDraft = async (override?: string, voiceSubmission = false) => {
     if (sendingDrafts.current.has(draftOwner)) return;
-    const input = override ?? text;
+    const draft = getDraft();
+    const input = override ?? draft.text;
+    const { mentionIds } = draft;
     if (
       (!input.trim() && !hasAttachments && !references.length) ||
       importing ||
@@ -688,6 +737,7 @@ export const Conversation = memo(function Conversation({
   voiceSubmitRef.current = async (value) => {
     if (sendingDrafts.current.has(draftOwner) || importing || pendingDesignReferences.length)
       throw new Error("输入内容仍在处理中，请稍后发送。");
+    const { mentionIds } = getDraft();
     if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE))
       throw new Error("请先配置可用的 Agent。文字已保留。");
     if (/^\/(?:new|status|goal|loop)(?:\s|$)/.test(value.trim()))
@@ -900,29 +950,15 @@ export const Conversation = memo(function Conversation({
                   setAttachments((current) => current.filter((item) => item.id !== id))
                 }
               />
-              {session && (
-                <DesignReferences
-                  sessionId={session.id}
-                  mentions={mentionIds}
-                  pending={pendingDesignReferences}
-                  onRemove={(id) => setMentionIds((ids) => ids.filter((value) => value !== id))}
-                />
-              )}
-              <RichEditor
-                key={session?.id || "new"}
+              <ConversationDraftEditor
+                key={`draft:${session?.id || "new"}`}
                 ref={editorRef}
-                value={text}
-                onChange={(v, ids) => {
-                  updateDraft((previous) => ({
-                    text: v,
-                    mentionIds: [
-                      ...new Set([
-                        ...previous.mentionIds.filter((id) => id.startsWith("design:")),
-                        ...ids.filter((id) => !id.startsWith("design:")),
-                      ]),
-                    ],
-                  }));
-                }}
+                draft={draftStore}
+                sessionId={session?.id}
+                pendingDesignReferences={pendingDesignReferences}
+                onRemoveDesignReference={(id) =>
+                  setMentionIds((ids) => ids.filter((value) => value !== id))
+                }
                 resources={[
                   lumoMention,
                   ...a2aSuggestions.map((item) =>

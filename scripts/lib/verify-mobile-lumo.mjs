@@ -55,6 +55,14 @@ export function createMobileLumoFixture({ useHub, useTaskInbox }) {
   fixture.parentId = root;
   fixture.childId = "lumo-execution";
   fixture.approvals = [];
+  fixture.conversationReads = [];
+  fixture.beforeRequest = async (request) => {
+    if (request.method === "lumo_open" || request.method === "view_session") {
+      fixture.conversationReads.push(request);
+      if (request.method === "lumo_open") await fixture.holdOpen;
+      if (request.args?.sessionId === root) await fixture.holdParentView;
+    }
+  };
   const running = {
     ...structuredClone(fixture.items.find((i) => i.id === "waiting")),
     id: "lumo-running",
@@ -280,6 +288,32 @@ export function createMobileLumoFixture({ useHub, useTaskInbox }) {
         ),
       };
     });
+  fixture.addStoppedSummary = () =>
+    updateParent((session) => ({
+      ...session,
+      status: "cancelled",
+      messages: [
+        ...session.messages,
+        {
+          id: "lumo-result-qa-stopped-summary",
+          role: "user",
+          name: "Lumo 任务回执",
+          time: Date.now(),
+          blocks: [{ id: "qa-result", type: "text", text: "子任务完成。" }],
+        },
+        {
+          id: "lumo-answer-qa-stopped-summary",
+          runId: "lumo-resume-qa-stopped-summary",
+          role: "assistant",
+          name: "Lumo",
+          status: "cancelled",
+          time: Date.now(),
+          lumoReplyTo: session.messages[0].id,
+          lumoWorkIds: [running.id],
+          blocks: [],
+        },
+      ],
+    }));
   publish();
   return fixture;
 }
@@ -322,15 +356,50 @@ export async function verifyMobileLumo({
     evidence.screenshots.push(file);
   };
   const close = () => button("关闭管家面板").last().click();
+  const waitForRead = async (condition) => {
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const read = fixture.conversationReads.find(condition);
+      if (read) return read;
+      await page.waitForTimeout(25);
+    }
+    throw Error("未收到预期的管家会话请求");
+  };
+  const loader = page.getByTestId("mobile-lumo-initial-loading");
+  const assertLoaderCentered = () =>
+    loader.evaluate((indicator) => {
+      const center = indicator.getBoundingClientRect();
+      const viewport = indicator.parentElement.parentElement.getBoundingClientRect();
+      return (
+        Math.abs(center.top + center.height / 2 - (viewport.top + viewport.height / 2)) <= 1 &&
+        Math.abs(center.left + center.width / 2 - (viewport.left + viewport.width / 2)) <= 1
+      );
+    });
   try {
+    const loadingView = Promise.withResolvers();
+    fixture.holdParentView = loadingView.promise;
     await tab().click();
     await page.getByRole("heading", { name: "Lumo 管家", exact: true }).waitFor();
     await button("已安排的工作").waitFor();
+    try {
+      await loader.waitFor();
+      assert(await assertLoaderCentered(), "首次加载图标应在会话区域居中");
+      assert.equal(await page.getByText(/正在打开管家|正在同步会话|请更新电脑端/).count(), 0);
+      await capture("initial-loading");
+    } finally {
+      loadingView.resolve();
+      fixture.holdParentView = undefined;
+    }
     await showActivity("待你处理");
     await verifyMobileLumoAvatar(page);
     await verifyMobileLumoAvatar(page, "mobile-lumo-empty-avatar");
     const welcomePrompt = page.getByText("说说你想完成什么。", { exact: true });
     await welcomePrompt.waitFor();
+    await loader.waitFor({ state: "hidden" });
+    assert.deepEqual(
+      fixture.conversationReads.map((request) => request.method),
+      ["view_session"],
+    );
+    pass("初始化只显示居中的加载图标；已有管家只需一次读取");
     const attentionColor = await badge().evaluate((node) => getComputedStyle(node).backgroundColor);
     assert.equal(
       await page.getByTestId("mobile-lumo-work-avatar").count(),
@@ -450,6 +519,18 @@ export async function verifyMobileLumo({
     assert.deepEqual(actions, ["查看执行详情", "回复管家", "复制回复"]);
     await capture("conversation");
     pass("管家气泡在执行结束前流式更新，分开显示执行过程，相关对话实时同步，回复携带原消息引用");
+    // Switching bottom tabs leaves the desktop subscribed to the same conversation.
+    const readsBefore = fixture.conversationReads.length;
+    for (const next of ["任务", "设备"]) {
+      await page.getByRole("tab", { name: next, exact: true }).click();
+      await tab().click();
+      await reply.getByText(first, { exact: true }).waitFor();
+      assert.equal(await loader.count(), 0);
+    }
+    await tab().click();
+    await page.waitForTimeout(100);
+    assert.equal(fixture.conversationReads.length, readsBefore);
+    pass("在底部标签间往返时立即显示已缓存的消息，反复进入不发会话读取请求");
     await button("已安排的工作").click();
     await button("查看执行：修复 Lumo 移动端管家入口").waitFor();
     await button("管理任务：补充手机布局验证").waitFor();
@@ -470,10 +551,27 @@ export async function verifyMobileLumo({
     await showActivity("执行中");
     await capture("execution");
     pass("从管家进入真实项目执行会话，离开管家后仍显示执行状态，提供返回管家入口");
+    const readsBeforeBack = fixture.conversationReads.length;
+    const returnView = Promise.withResolvers();
+    fixture.holdParentView = returnView.promise;
     await page.goBack();
     await button("已安排的工作").waitFor();
+    try {
+      await reply.getByText(first, { exact: true }).waitFor();
+      assert.equal(await loader.count(), 0);
+      const read = await waitForRead(
+        (request, index) =>
+          index >= readsBeforeBack && request.args?.sessionId === fixture.parentId,
+      );
+      assert(read.args.version, "从其他会话返回应使用缓存版本校验");
+    } finally {
+      returnView.resolve();
+      fixture.holdParentView = undefined;
+    }
     await page.reload();
     await button("已安排的工作").waitFor();
+    await reply.getByText(first, { exact: true }).waitFor();
+    assert(!fixture.conversationReads.some((request) => request.method === "lumo_open"));
     assert.equal(useHub.getState().sessions.filter((s) => s.kind === "lumo").length, 1);
     pass("浏览器返回与刷新恢复管家路由，不重复创建会话");
     fixture.waitForApproval();
@@ -578,6 +676,16 @@ export async function verifyMobileLumo({
     await reply.scrollIntoViewIfNeeded();
     await capture("completed");
     pass("全部工作结束后清除执行状态提示");
+    fixture.addStoppedSummary();
+    const stoppedSummary = page.getByText("结果汇总已停止。", { exact: true });
+    await stoppedSummary.waitFor();
+    const stoppedCard = history.getByTestId("mobile-lumo-reply").filter({ has: stoppedSummary });
+    await stoppedCard.getByRole("button", { name: "查看执行详情", exact: true }).waitFor();
+    const stoppedWork = stoppedCard.getByTestId("mobile-lumo-message-work");
+    await stoppedWork.getByText("已完成", { exact: true }).waitFor();
+    await stoppedWork.scrollIntoViewIfNeeded();
+    await capture("stopped-summary");
+    pass("宿主的结果汇总取消独立显示，已完成的子会话和查看执行详情入口仍可用");
     await page.emulateMedia({ reducedMotion: "reduce" });
     fixture.items[0].executionStatus = "running";
     fixture.items[0].stage = "running";
@@ -628,6 +736,31 @@ export async function verifyMobileLumo({
     await event.getByText("已生成预览文件。", { exact: true }).waitFor();
     assert.equal(await event.getByText("你", { exact: true }).count(), 0);
     pass("插件唤醒同步到手机后保留插件身份、标题和来源");
+    const coldOpen = Promise.withResolvers();
+    fixture.holdOpen = coldOpen.promise;
+    const previousReads = fixture.conversationReads.length;
+    useHub.setState({ sessions: useHub.getState().sessions.filter((s) => s.kind !== "lumo") });
+    try {
+      await page.reload();
+      await loader.waitFor();
+      await waitForRead((read) => read.method === "lumo_open");
+      assert(await assertLoaderCentered());
+      await page.getByRole("tab", { name: "设备", exact: true }).click();
+      await tab().click();
+      await loader.waitFor();
+      assert(await assertLoaderCentered());
+    } finally {
+      coldOpen.resolve();
+      fixture.holdOpen = undefined;
+    }
+    await welcomePrompt.waitFor();
+    await loader.waitFor({ state: "hidden" });
+    assert.equal(useHub.getState().sessions.filter((s) => s.kind === "lumo").length, 1);
+    assert.deepEqual(
+      fixture.conversationReads.slice(previousReads).map((read) => read.method),
+      ["lumo_open"],
+    );
+    pass("首次创建管家时往返标签仍共用同一个请求，加载图标保持居中");
     assert.deepEqual(errors, []);
     assert.deepEqual(alerts, []);
     evidence.passed = true;

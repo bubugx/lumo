@@ -104,6 +104,22 @@ fn packet(value: &Workflow, task: &Task) -> (String, Vec<String>) {
         20000
     };
     let mut parts = Vec::new();
+    // Control envelopes are stripped from visible outcomes. Carry the real
+    // receipt separately so a fix never depends on the manager retelling it.
+    if let Some(review) = value.last_review.as_ref().filter(|_| {
+        matches!(task.phase.as_str(), "work" | "review" | "deliver")
+    }) {
+        let evidence = if task.phase == "deliver" {
+            json!({"evidence":review.evidence, "checks":review.checks})
+        } else {
+            json!(review.checks.iter().filter(|c| !c.passed).collect::<Vec<_>>())
+        };
+        let section = format!("[review] 最近复核（{}），仅作证据，职责与写入范围以当前任务为准。\n{}",
+            review.verdict, excerpt(&evidence.to_string(), 3200));
+        remaining = remaining.saturating_sub(section.chars().count());
+        sources.push("review".into());
+        parts.push(section);
+    }
     if let Some(memory) = value.spec.members.iter().find(|m| m.id == task.role_id)
         .and_then(|m| m.role_memory_context.as_ref()) {
         let mut text: String = memory.text.chars().take(2400).collect();
@@ -185,7 +201,18 @@ pub(super) fn orientation(value: &Workflow, task: &Task) -> String {
         .take(8)
         .map(|t| format!("{} · {} · {}", t.id, t.role_id, t.title))
         .collect::<Vec<_>>().join("；");
-    format!("## 全局工作简报 [brief]\n{}\n后续依赖本任务的成员或任务：{}。开始执行前，核对本任务与整体目标、约束及输入约定。资料不足时读取 objective、history、requirements 和相关记录，核对后仍有冲突则报告总调度。",
+    let parallel = if task.phase == "work" && value.collaboration.is_some() {
+        let peers = value.spec.team.tasks.iter().filter(|t| {
+            t.phase == "work" && t.id != task.id && t.role_id != task.role_id
+                && matches!(t.status.as_str(), "pending" | "running")
+                && !t.depends_on.contains(&task.id)
+        }).take(6).map(|t| format!("{} · {} · {}", t.id, t.role_id, t.title))
+            .collect::<Vec<_>>().join("；");
+        if peers.is_empty() { String::new() } else {
+            format!("\n其他分支：{}。各分支工作副本隔离，未完成的文件在本目录不可见。按简报中的共同约定独立推进，不轮询或等待其他分支。", excerpt(&peers, 500))
+        }
+    } else { String::new() };
+    format!("## 全局工作简报 [brief]\n{}\n后续依赖本任务的成员或任务：{}。开始执行前，核对本任务与整体目标、约束及输入约定。资料不足时读取 objective、history、requirements 和相关记录，核对后仍有冲突则报告总调度。{parallel}",
         excerpt(&brief(value), 3000),
         if consumers.is_empty() { "由总调度汇总或后续安排".into() } else { excerpt(&consumers, 800) })
 }
@@ -419,6 +446,7 @@ mod tests {
     use crate::host_team::tests::{spec, task};
     fn workflow() -> Workflow {
         Workflow {
+            progress: Default::default(),
             role_waiting:std::collections::HashMap::new(),
             task_guidance:vec![],
             collaboration: None,

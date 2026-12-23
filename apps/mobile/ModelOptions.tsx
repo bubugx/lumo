@@ -120,12 +120,12 @@ export function ModelOptions({
           {
             id: "",
             name: model?.defaultReasoningEffort
-              ? `自动（默认：${reasoningEffortLabel(model.defaultReasoningEffort)}）`
+              ? `自动（默认：${reasoningEffortLabel(model.defaultReasoningEffort, efforts)}）`
               : "自动（模型默认）",
           },
           ...efforts.map((item) => ({
             id: item.reasoningEffort,
-            name: reasoningEffortLabel(item.reasoningEffort),
+            name: reasoningEffortLabel(item.reasoningEffort, efforts),
           })),
         ];
   return (

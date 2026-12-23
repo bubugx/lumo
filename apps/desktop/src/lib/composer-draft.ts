@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { createStore } from "zustand/vanilla";
 
 export function composerDraftKey(workspaceId: string, sessionId?: string) {
   return "lumo.composer.draft.v1:" + (sessionId ? "chat:" + sessionId : "project:" + workspaceId);
@@ -21,8 +22,7 @@ type ComposerDraft = { text: string; mentionIds: string[] };
 const emptyDraft: ComposerDraft = { text: "", mentionIds: [] };
 
 export function useComposerDraft(workspaceId: string, sessionId?: string) {
-  const key =
-    "lumo.composer.draft.v1:" + (sessionId ? "chat:" + sessionId : "project:" + workspaceId);
+  const key = composerDraftKey(workspaceId, sessionId);
   const storedDraft = useMemo<ComposerDraft>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(key) || "null");
@@ -38,25 +38,24 @@ export function useComposerDraft(workspaceId: string, sessionId?: string) {
     }
     return emptyDraft;
   }, [key]);
-  const drafts = useRef(new Map<string, ComposerDraft>());
-  const [, redraw] = useReducer((revision: number) => revision + 1, 0);
+  const [drafts] = useState(() => createStore<Record<string, ComposerDraft>>(() => ({})));
+  const getDraft = useCallback(
+    () => drafts.getState()[key] ?? storedDraft,
+    [drafts, key, storedDraft],
+  );
   useEffect(() => {
     const receive = (event: Event) => {
       const detail = (event as CustomEvent<{ key: string; draft: ComposerDraft }>).detail;
-      if (detail.key === key) {
-        drafts.current.set(key, detail.draft);
-        redraw();
-      }
+      if (detail.key === key) drafts.setState({ [key]: detail.draft });
     };
     window.addEventListener("lumo:draft-updated", receive);
     return () => window.removeEventListener("lumo:draft-updated", receive);
-  }, [key]);
+  }, [drafts, key]);
   const updateDraft = useCallback(
     (update: (current: ComposerDraft) => ComposerDraft) => {
-      const previous = drafts.current.get(key) ?? storedDraft;
+      const previous = getDraft();
       const next = update(previous);
       if (next === previous) return;
-      drafts.current.set(key, next);
       // Persist each committed edit before the next render, since a dying
       // renderer may never run a delayed save or pagehide callback.
       try {
@@ -65,10 +64,10 @@ export function useComposerDraft(workspaceId: string, sessionId?: string) {
       } catch {
         /* The current draft remains editable in memory. */
       }
-      redraw();
+      drafts.setState({ [key]: next });
     },
-    [key, storedDraft],
+    [drafts, getDraft, key],
   );
 
-  return { draft: drafts.current.get(key) ?? storedDraft, updateDraft };
+  return { getDraft, subscribe: drafts.subscribe, updateDraft };
 }

@@ -2266,7 +2266,7 @@
 .inbox-workflow-row,
 .inbox-workflow-heading {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 64px 64px 32px;
+  grid-template-columns: minmax(0, 1fr) 64px 32px;
   gap: 8px;
   align-items: center;
 }
@@ -2286,14 +2286,10 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.inbox-workflow-row > .toggle {
-  justify-self: center;
-}
 .inbox-workflow-heading {
   color: var(--text-secondary);
   font-size: 12px;
-  > span:nth-child(2),
-  > span:nth-child(3) {
+  > span:nth-child(2) {
     text-align: center;
   }
 }

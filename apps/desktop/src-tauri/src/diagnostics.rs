@@ -12,10 +12,11 @@ use std::{
 use tauri::{AppHandle, Manager, State};
 const DAY: u64 = 86_400_000;
 const LIMIT: usize = 512 * 1024;
+const SEGMENT_LIMIT: u64 = 2 * 1024 * 1024;
 #[derive(Clone)]
 pub struct Diagnostics {
     root: PathBuf,
-    lock: Arc<Mutex<Option<u64>>>,
+    segment: Arc<Mutex<Option<(u64, PathBuf)>>>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -45,17 +46,18 @@ impl Diagnostics {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root: root.join("logs"),
-            lock: Arc::new(Mutex::new(None)),
+            segment: Arc::new(Mutex::new(None)),
         }
     }
     pub fn phase(&self, operation: &str, started: std::time::Instant) {
         self.outcome(operation, started, true);
     }
     pub(crate) fn clear(&self, report: &mut crate::storage_maintenance::Report) -> Result<(), String> {
-        let _guard = self.lock.lock().map_err(|_| "日志忙碌")?;
+        let mut segment = self.segment.lock().map_err(|_| "日志忙碌")?;
         crate::storage_cleanup::clear_files(&self.root, |path| {
             path.extension().is_none_or(|ext| ext != "jsonl")
         }, report);
+        *segment = None;
         Ok(())
     }
     pub fn outcome(&self, operation: &str, started: std::time::Instant, success: bool) {
@@ -77,10 +79,13 @@ impl Diagnostics {
         {
             return Err("诊断事件无效".into());
         }
-        let mut maintenance_day = self.lock.lock().map_err(|_| "日志忙碌")?;
+        let mut segment = self.segment.lock().map_err(|_| "日志忙碌")?;
         let time = now();
         let day = time / DAY;
-        if *maintenance_day != Some(day) {
+        let new_day = segment
+            .as_ref()
+            .is_none_or(|(previous, _)| *previous != day);
+        if new_day {
             fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
             #[cfg(unix)]
             {
@@ -109,9 +114,18 @@ impl Diagnostics {
                     }
                 }
             }
-            *maintenance_day = Some(day);
         }
-        let path = crate::storage_maintenance::diagnostic_segment(&self.root, day, 2 * 1024 * 1024);
+        if new_day
+            || segment.as_ref().is_some_and(|(_, path)| {
+                !fs::metadata(path).is_ok_and(|meta| meta.len() < SEGMENT_LIMIT)
+            })
+        {
+            *segment = Some((
+                day,
+                crate::storage_maintenance::diagnostic_segment(&self.root, day, SEGMENT_LIMIT),
+            ));
+        }
+        let (_, path) = segment.as_ref().expect("diagnostic segment selected");
         let mut options = OpenOptions::new();
         options.create(true).append(true);
         #[cfg(unix)]
@@ -120,23 +134,27 @@ impl Diagnostics {
             options.mode(0o600);
         }
         let mut file = options.open(path).map_err(|e| {
-            *maintenance_day = None;
+            *segment = None;
             e.to_string()
         })?;
-        writeln!(file, "{}", json!({"timestamp":time,"event":event.event,"operation":event.operation,"durationMs":event.duration,"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS})).map_err(|e|e.to_string())
+        let line = format!(
+            "{}\n",
+            json!({"timestamp":time,"event":event.event,"operation":event.operation,"durationMs":event.duration,"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS})
+        );
+        file.write_all(line.as_bytes()).map_err(|e| e.to_string())
     }
     fn collect(&self, start: u64, end: u64) -> Result<Logs, String> {
         if start > end || end > now() + 60000 || end - start > 7 * DAY {
             return Err("请选择有效的日志时间范围（最多 7 天）".into());
         }
-        let _guard = self.lock.lock().map_err(|_| "日志忙碌")?;
+        let _guard = self.segment.lock().map_err(|_| "日志忙碌")?;
         let mut lines: VecDeque<String> = VecDeque::new();
         let mut bytes = 0;
         let mut truncated = start / DAY + 6 < now() / DAY;
         for day in start / DAY..=end / DAY {
             for path in crate::storage_maintenance::diagnostic_files(&self.root, day) {
                 if fs::metadata(&path)
-                    .map(|m| m.len() >= 2 * 1024 * 1024)
+                    .map(|m| m.len() >= SEGMENT_LIMIT)
                     .unwrap_or(false)
                 {
                     truncated = true;
@@ -367,7 +385,6 @@ mod tests {
         assert!(!log.root.join(format!("{old}-1.jsonl")).exists());
         assert!(log.root.join(format!("{day}-1.jsonl")).exists());
         assert!(log.root.join(format!("{old}-notes.jsonl")).exists());
-        assert_eq!(*log.lock.lock().unwrap(), Some(day));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -384,7 +401,6 @@ mod tests {
                 duration: 0
             })
             .is_err());
-        assert_eq!(*log.lock.lock().unwrap(), None);
         log.append(Event {
             event: "app_start".into(),
             operation: "startup".into(),
@@ -538,6 +554,38 @@ mod tests {
         assert!(got.truncated);
         assert!(got.bytes <= LIMIT);
         assert!(got.entries > 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cached_segment_rolls_at_the_size_limit_and_restarts_after_clear() {
+        let root = std::env::temp_dir().join(format!("lumo-logs-{}", uuid::Uuid::new_v4()));
+        let log = Diagnostics::new(root.clone());
+        let day = now() / DAY;
+        log.startup();
+        let first = log.root.join(format!("{day}.jsonl"));
+        OpenOptions::new()
+            .write(true)
+            .open(&first)
+            .unwrap()
+            .set_len(SEGMENT_LIMIT)
+            .unwrap();
+        log.startup();
+        log.startup();
+        let second = log.root.join(format!("{day}-1.jsonl"));
+        let lines = fs::read_to_string(&second).unwrap();
+        assert_eq!(lines.lines().count(), 2);
+        for line in lines.lines() {
+            assert_eq!(
+                serde_json::from_str::<Value>(line).unwrap()["operation"],
+                "startup"
+            );
+        }
+        let mut report = crate::storage_maintenance::Report::default();
+        log.clear(&mut report).unwrap();
+        log.startup();
+        assert!(first.is_file());
+        assert!(!second.exists());
         fs::remove_dir_all(root).unwrap();
     }
 }

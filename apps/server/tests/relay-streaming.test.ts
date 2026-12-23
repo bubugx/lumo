@@ -366,18 +366,24 @@ test("a stalled sender queue retains hard count and byte limits and closes with 
     const h = await fixture(new StalledRouter());
     try {
       const desktop = await h.connect("desktop");
-      const ended = new Promise<{ code: number; reason: string }>((resolve) =>
-        desktop.once("close", (code, reason) => resolve({ code, reason: reason.toString() })),
-      );
-      const frame =
+      let ended: { code: number; reason: string } | undefined;
+      desktop.once("close", (code, reason) => (ended = { code, reason: reason.toString() }));
+      const frame = Buffer.from(
         kind === "count"
           ? envelope
           : JSON.stringify({
               type: "packet",
               payload: { v: 1, nonce: "AAAAAAAAAAAAAAAA", data: "A".repeat(512 * 1024) },
-            });
-      for (let index = 0; index < (kind === "count" ? 160 : 20); index++) desktop.send(frame);
-      assert.deepEqual(await ended, { code: 1013, reason: "relay inbound backpressure" }, kind);
+            }),
+      );
+      // Exercise frames already parsed in a single read. Separate TCP reads
+      // can stop at the soft limit before either hard limit is reached.
+      const serverDesktop = [...h.app.websocketServer.clients][0];
+      for (let index = 0; index < (kind === "count" ? 129 : 16); index++) {
+        serverDesktop.emit("message", frame, false);
+      }
+      await until(() => ended !== undefined);
+      assert.deepEqual(ended, { code: 1013, reason: "relay inbound backpressure" }, kind);
       release();
       const replacement = await h.connect("desktop");
       assert.equal(replacement.readyState, WebSocket.OPEN, "original credentials remain usable");

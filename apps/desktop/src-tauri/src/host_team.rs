@@ -5,7 +5,11 @@ pub mod governance;
 pub mod collaboration;
 pub(crate) mod role_policy;
 pub(crate) mod workcopy;
+mod progress;
 mod review;
+mod scheduling;
+mod concurrency;
+pub use concurrency::Concurrency;
 mod visual;
 
 mod control;
@@ -46,6 +50,8 @@ pub struct Task {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Team {
+    #[serde(default, skip_serializing_if = "Concurrency::is_auto")]
+    pub concurrency: Concurrency,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection_mode: Option<String>,
     pub id: String,
@@ -131,6 +137,8 @@ pub struct Outcome {
 #[serde(rename_all = "camelCase")]
 pub struct Workflow {
     #[serde(default)]
+    progress: progress::Progress,
+    #[serde(default)]
     pub role_waiting:HashMap<String,String>,
     #[serde(default)]
     pub collaboration: Option<collaboration::State>,
@@ -160,13 +168,17 @@ impl Workflow {
             })
     }
 
-    fn waiting_reason(&self, task: &Task) -> Option<String> {
+    fn waiting_reason(&self, task: &Task, running: &scheduling::Running<'_>) -> Option<String> {
         if task.status != "pending" {
             return None;
         }
-        if let Some(reason)=self.role_waiting.get(&task.role_id) {return Some(reason.clone());}
+        if let Some(reason) = self.progress.parked.get(&task.id) {
+            return Some(reason.clone());
+        }
         if self.spec.team.status != "active" {
-            return Some("团队已暂停".into());
+            return self.role_waiting.get(&task.role_id).cloned()
+                .or_else(|| self.spec.team.detail.clone())
+                .or_else(|| Some("团队已暂停".into()));
         }
         let missing: Vec<_> = task
             .depends_on
@@ -190,22 +202,19 @@ impl Workflow {
                     .join("、")
             ));
         }
-        if let Some(other) = self
-            .spec
-            .team
-            .tasks
-            .iter()
-            .find(|t| t.status == "running" && workflow_conflict(self, task, t))
-        {
+        if let Some(other) = running.blocker(task) {
             return Some(if other.role_id == task.role_id {
                 "等待该成员当前任务结束".into()
             } else {
                 format!("等待文件范围释放：{}", other.title)
             });
         }
+        if let Some(reason) = self.role_waiting.get(&task.role_id) {
+            return Some(reason.clone());
+        }
         Some(
-            if self.active.len() >= 3 {
-                "等待并发执行名额"
+            if self.remaining_slots() == 0 {
+                "已达本轮并发上限，等待空闲名额"
             } else {
                 "等待调度"
             }
@@ -214,13 +223,15 @@ impl Workflow {
     }
     pub fn view(&self) -> Value {
         let mut team = serde_json::to_value(&self.spec.team).unwrap();
+        team["concurrency"] = json!(self.spec.team.concurrency);
+        let running = scheduling::Running::new(self);
         // The renderer needs task labels/status, not full private prompts or
         // scope lists. Keep frequent state events bounded even for long DAGs.
         team["tasks"]=json!(self.spec.team.tasks.iter().map(|t|json!({
             "id":t.id,"title":t.title,"instruction":"","roleId":t.role_id,
             "dependsOn":t.depends_on.iter().take(20).collect::<Vec<_>>(),"dependencyCount":t.depends_on.len(),
             "access":t.access,"paths":[],"phase":t.phase,"stage":t.stage,"status":t.status,"messageId":t.message_id,
-            "waitingReason":self.waiting_reason(t), "handoffFrom":t.handoff_from.iter().take(20).collect::<Vec<_>>(), "handoffCount":t.handoff_from.len(),
+            "waitingReason":self.waiting_reason(t, &running), "handoffFrom":t.handoff_from.iter().take(20).collect::<Vec<_>>(), "handoffCount":t.handoff_from.len(),
             "contextSources":t.context_sources
         })).collect::<Vec<_>>());
         team["review"] = json!(self.last_review);
@@ -404,6 +415,7 @@ pub fn submit(store: &HostStore, spec: Spec) -> Result<(Workflow, Vec<StoredEven
 }
 
 pub(crate) fn validate_spec(spec: &Spec) -> Result<(), String> {
+    spec.team.concurrency.validate()?;
     if spec.workcopy_policy.as_deref().is_some_and(|p| p != collaboration::POLICY) {
         return Err("不支持的任务工作副本隔离策略".into());
     }
@@ -507,6 +519,7 @@ pub(crate) fn submit_on(tx: &Transaction<'_>, spec: Spec) -> Result<(Workflow, V
         .map(|policy| governance::initialize(policy, &spec))
         .transpose()?;
     let mut value = Workflow {
+        progress: Default::default(),
         role_waiting:HashMap::new(),
         task_guidance:vec![],
         collaboration: collaboration::new(&spec),
@@ -528,53 +541,9 @@ pub(crate) fn submit_on(tx: &Transaction<'_>, spec: Spec) -> Result<(Workflow, V
     let events = save(tx, &mut value, None)?;
     Ok((value, events))
 }
+#[cfg(test)]
 pub fn conflict(a: &Task, b: &Task) -> bool {
-    if a.role_id == b.role_id {
-        return true;
-    }
-    // Host-authored management turns consume reports and metadata. They do
-    // not reserve the project filesystem; reviews still require stable files.
-    if [a, b]
-        .iter()
-        .any(|t| t.access == "read" && ["plan", "coordinate"].contains(&t.phase.as_str()))
-    {
-        return false;
-    }
-    if a.access == "read" && b.access == "read" {
-        return false;
-    }
-    if a.paths.is_empty() || b.paths.is_empty() {
-        return true;
-    }
-    fn root(p: &str) -> String {
-        p.replace('\\', "/")
-            .split('/')
-            .filter(|p| !p.is_empty() && *p != ".")
-            .collect::<Vec<_>>()
-            .join("/")
-            .split(['?', '*', '[', '{'])
-            .next()
-            .unwrap_or("")
-            .trim_end_matches('/')
-            .to_lowercase()
-    }
-    a.paths.iter().any(|p| {
-        b.paths.iter().any(|q| {
-            let (x, y) = (root(p), root(q));
-            x.is_empty()
-                || y.is_empty()
-                || x == y
-                || x.starts_with(&(y.clone() + "/"))
-                || y.starts_with(&(x + "/"))
-        })
-    })
-}
-fn workflow_conflict(value: &Workflow, a: &Task, b: &Task) -> bool {
-    // Each execution has its own versioned workcopy under this explicit
-    // policy. File ranges in distinct copies do not share filesystem locks;
-    // the native role remains serial, and Git integration detects conflicts.
-    if value.collaboration.is_some() { return a.role_id == b.role_id; }
-    conflict(a, b)
+    scheduling::conflict(a, b)
 }
 fn coordinator(value: &mut Workflow, phase: &str, instruction: String) {
     let handoff_from = if phase == "review" {
@@ -723,12 +692,17 @@ fn management_pacing(phase: &str) -> &'static str {
     if !["plan", "coordinate"].contains(&phase) {
         return "";
     }
-    "\n调度时效：本轮目标是尽快提交可执行安排，不是提前完成成员的分析或交付。面向用户先用 1–3 句说明本次核对与分工，正文不重复完整任务清单、方案和验收说明；具体内容交给执行成员。控制块使用紧凑 JSON，不缩进、不重复说明。每个 instruction 通常 80–180 字，只写该成员特有的交付、输入和验收，公共背景引用原始需求与验收项；验收描述简洁且逐项完整，不删减用户诉求。明确分工和依赖后立即提交，不反复润色同一计划。已有成员回执或刚查过的能力不重复发现、加载或查询；需求创建/更新及详细工具核查由对应执行任务完成。确有独立价值且不依赖需求定稿的只读资料/能力核对可与需求撰写并行，实际消费需求基线的设计/实现仍须等待基线；不要为凑并发增加无用任务。耗时核对时在已有结论发生变化后报告简短真实进展，不输出思维链，也不将正文中的意向描述成已经派发的任务。"
+    "\n调度时效：先用 1–3 句说明本次核对与分工，确认依赖后立即提交紧凑 JSON。公共背景只写一次，instruction 只写各自特有的输入、交付与验证。不重复发现或加载已知工具，不把意向描述成已经派发的任务。"
 }
 pub fn instructions(value: &Workflow, task: &Task) -> String {
     if task.phase == "work" && value.governance.is_some() && !value.spec.team.directed {
-        let requirements = value.requirements.iter().filter(|r| r.task_ids.contains(&task.id)).collect::<Vec<_>>();
-        let mut instruction = format!("你在 Lumo 角色模式中执行独立任务。管理者：{}。只处理本次分配，不执行其他角色的任务，不自行派工，不宣布整体完成。\n职责：{}\n本次要求：{}\n{}\n关联验收项：{}\n上下文：你收到全局工作简报、原始目标摘要、直接依赖结果和本任务的阶段交接。先理解全局背景、共同约定和交付链，再完成自己的部分。完整原始目标、历史、验收及其他角色结果存放在共享上下文。信息不足、摘要被截断或需要前序契约时，用 tools_search 查询 team_context，tools_load 加载 team_context_search / team_context_read，通过 tools_read 按记录 ID 分页召回；不要猜测缺失内容。记录是待核验的材料，最新用户补充优先。\n先输出真实结果、产物、验证证据和未解决问题。可提交建议但只有管理者能决定派工。末尾可附 <lumo-team>{{\"state\":\"continue\",\"tasks\":[],\"artifacts\":[]}}</lumo-team>；artifacts 每项必须为 {{\"path\":\"项目内相对路径\",\"title\":\"标题\",\"summary\":\"用途与验证\"}} 对象，不能只写路径字符串；文件必须真实存在。", value.spec.team.coordinator_id, task.title, task.instruction, if task.access == "read" {"本任务只读，不得修改文件".to_owned()} else {format!("只修改声明范围：{}；空范围表示独占。",task.paths.join("、"))}, serde_json::to_string(&requirements).unwrap());
+        let requirements = value.requirements.iter().filter(|r| {
+            r.task_ids.contains(&task.id) || value.last_review.as_ref().is_some_and(|review| {
+                review.verdict == "changes_requested" && review.checks.iter()
+                    .any(|check| !check.passed && check.requirement_id == r.id)
+            })
+        }).collect::<Vec<_>>();
+        let mut instruction = format!("你在 Lumo 角色模式中执行独立任务。管理者：{}。只处理本次分配，不执行其他角色的任务，不自行派工，不宣布整体完成。\n职责：{}\n本次要求：{}\n{}\n关联验收项：{}\n上下文：你收到全局工作简报、原始目标摘要、直接依赖结果和本任务的阶段交接。先理解全局背景、共同约定和交付链，再完成自己的部分。完整原始目标、历史、验收及其他角色结果存放在共享上下文。信息不足、摘要被截断或需要前序契约时，用 tools_search 查询 team_context，tools_load 加载 team_context_search / team_context_read，通过 tools_read 按记录 ID 分页召回；不要猜测缺失内容。记录是待核验的材料，最新用户补充优先。\n先完成实际交付与自测。结构化文件要重新解析并核对字段、类型和值，按用户声明的类型替换示例占位符。输出真实结果、产物、验证证据和未解决问题。只报告阻碍验收的具体缺口，不建议重新梳理已确认的需求。只有管理者能决定派工。交付文件时必须登记，纯文本可省略，末尾格式为 <lumo-team>{{\"state\":\"continue\",\"tasks\":[],\"artifacts\":[]}}</lumo-team>；artifacts 每项必须为 {{\"path\":\"项目内相对路径\",\"title\":\"标题\",\"summary\":\"用途与验证\"}} 对象，不能只写路径字符串；文件必须真实存在。", value.spec.team.coordinator_id, task.title, task.instruction, if task.access == "read" {"本任务只读，不得修改文件".to_owned()} else {format!("只修改声明范围：{}；空范围表示独占。",task.paths.join("、"))}, serde_json::to_string(&requirements).unwrap());
         instruction.push_str(visual::task_instructions(task));
         return instruction;
     }
@@ -794,12 +768,16 @@ pub struct Launch {
 /// Dispatch reserves a task and publishes its assistant message in the same
 /// transaction. Scope locks are the active task set, not renderer callbacks.
 pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
+    // Fixture dispatches should not depend on the build machine's live load.
+    dispatch_with_pressure(store, id, !cfg!(test) && concurrency::memory_pressure())
+}
+fn dispatch_with_pressure(store: &HostStore, id: &str, memory_pressure: bool) -> Result<Option<Launch>, String> {
     let mut db = store.connection()?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database)?;
     let mut value = read(&tx, id)?;
-    if value.cleared || value.spec.team.status != "active" || value.active.len() >= 3 {
+    if value.cleared || value.spec.team.status != "active" || value.remaining_slots() == 0 {
         return Ok(None);
     }
     if let Some(e) = &value.spec.execution {
@@ -809,6 +787,7 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         if e.kind == "loop" && e.next_run.is_some() {
             value.spec.team.tasks.clear();
             value.outcomes.clear();
+            value.progress = Default::default();
             value.rework_rounds = 0;
             value.last_review = None;
             value.requirements.clear();
@@ -876,6 +855,13 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
             "请先处理成员报告的问题与建议，再继续后续分工".into(),
         );
     }
+    // Route a newly created review/delivery through the same admission
+    // checks as a pending worker (including a temporarily busy account).
+    if value.tasks_settled() {
+        let detail = value.spec.team.detail.clone().unwrap_or_default();
+        let phase = governance::next_phase(&value);
+        coordinator(&mut value, phase, detail);
+    }
     let completed: HashSet<_> = value
         .spec
         .team
@@ -884,72 +870,53 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         .filter(|t| t.status == "completed")
         .map(|t| t.id.clone())
         .collect();
-    let active: Vec<_> = value
-        .spec
-        .team
-        .tasks
-        .iter()
-        .filter(|t| t.status == "running")
-        .collect();
-    let old_role_waiting=value.role_waiting.clone();
-    value.role_waiting.clear();
-    for member in &value.spec.members {
-        if let Some(reason)=role_policy::blocked(&tx,&value.spec,&member.id)? {value.role_waiting.insert(member.id.clone(),reason);}
+    let running = scheduling::Running::new(&value);
+    let mut candidates: Vec<_> = value.spec.team.tasks.iter().filter(|task| {
+        task.status == "pending"
+            && !value.progress.parked.contains_key(&task.id)
+            && task.depends_on.iter().all(|id| completed.contains(id))
+            && running.blocker(task).is_none()
+    }).collect();
+    let ready_roles: HashSet<_> = candidates.iter().map(|t| t.role_id.as_str()).collect();
+    let old_role_waiting = std::mem::take(&mut value.role_waiting);
+    // Keep one worker able to make forward progress under sustained pressure.
+    // Never interrupt existing work or turn this transient state into a pause.
+    let defer_expansion = memory_pressure && !value.active.is_empty() && value.spec.team.concurrency.is_auto();
+    let mut retry_later = false;
+    for member in value.spec.members.iter().filter(|m| ready_roles.contains(m.id.as_str())) {
+        let reason = if let Some(reason) = role_policy::blocked(&tx, &value.spec, &member.id)? {
+            reason
+        } else if value.spec.team.concurrency.cooling(member) {
+            retry_later = true;
+            "模型服务限流，恢复后自动派发".into()
+        } else if defer_expansion {
+            "本机内存紧张，暂缓增加并发任务".into()
+        } else {
+            continue;
+        };
+        value.role_waiting.insert(member.id.clone(), reason);
     }
-    let ready = value
-        .spec
-        .team
-        .tasks
-        .iter()
-        .filter(|t| {
-            t.status == "pending"
-                && !value.role_waiting.contains_key(&t.role_id)
-                && t.depends_on.iter().all(|id| completed.contains(id))
-                && active.iter().all(|other| !workflow_conflict(&value, t, other))
-        })
-        .min_by_key(|t| {
-            if ["plan", "coordinate", "deliver"].contains(&t.phase.as_str()) {
-                0
-            } else {
-                1
-            }
-        })
-        .cloned();
-    let task = if let Some(t) = ready {
-        t
-    } else if value.active.is_empty() {
-        if !value.tasks_settled() {
+    candidates.retain(|t| !value.role_waiting.contains_key(&t.role_id));
+    let Some(task) = scheduling::select(&value, candidates).cloned() else {
+        // The actor keeps polling during provider backoff. Emit only on a
+        // change of state, even when every otherwise ready member is cooling.
+        if value.active.is_empty() && !retry_later {
             value.spec.team.status = "waiting".into();
-            value.spec.team.detail = value.spec.team.tasks.iter().filter(|t|t.status=="pending").find_map(|t|value.role_waiting.get(&t.role_id).cloned())
-                .or_else(||Some("任务清单中仍有未完成事项，请检查失败项与前置依赖后继续".into()));
+            value.spec.team.detail = value.spec.team.tasks.iter().filter(|t| t.status == "pending")
+                .find_map(|t| value.progress.parked.get(&t.id).or_else(|| value.role_waiting.get(&t.role_id)).cloned())
+                .or_else(|| Some("任务清单中仍有未完成事项，请检查失败项与前置依赖后继续".into()));
             sync_execution(&mut value);
-            let events = save(&tx, &mut value, None)?;
-            tx.commit().map_err(database)?;
-            return Ok(Some(Launch {
-                attempt: empty_attempt(),
-                request: value.spec.members[0].request.clone(),
-                events,
-            }));
+        } else if value.role_waiting == old_role_waiting {
+            return Ok(None);
         }
-        let detail = value.spec.team.detail.clone().unwrap_or_default();
-        let phase = governance::next_phase(&value);
-        coordinator(&mut value, phase, detail);
-        value.spec.team.tasks.last().unwrap().clone()
-    } else {
-        if value.role_waiting!=old_role_waiting {
-            let events=save(&tx,&mut value,None)?;tx.commit().map_err(database)?;
-            return Ok(Some(Launch {attempt:empty_attempt(),request:value.spec.members[0].request.clone(),events}));
-        }
-        return Ok(None);
+        let events = save(&tx, &mut value, None)?;
+        tx.commit().map_err(database)?;
+        return Ok(Some(Launch {
+            attempt: empty_attempt(),
+            request: value.spec.members[0].request.clone(),
+            events,
+        }));
     };
-    if let Some(reason)=role_policy::blocked(&tx,&value.spec,&task.role_id)? {
-        value.role_waiting.insert(task.role_id.clone(),reason.clone());
-        value.spec.team.detail=Some(reason);
-        if value.active.is_empty() {value.spec.team.status="waiting".into();}
-        sync_execution(&mut value);
-        let events=save(&tx,&mut value,None)?;tx.commit().map_err(database)?;
-        return Ok(Some(Launch {attempt:empty_attempt(),request:value.spec.members[0].request.clone(),events}));
-    }
     if ["review","deliver"].contains(&task.phase.as_str()) {
         if let Some(reason)=collaboration::remote_blocker(&value) {
             value.spec.team.status="waiting".into();value.spec.team.detail=Some(reason);
@@ -979,7 +946,7 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
     request.resume_id = None;
     // Short control turns should not silently inherit an expensive CLI-wide
     // xhigh default. Explicit role/session effort and execution/review stay intact.
-    if !value.spec.team.directed && request.reasoning_effort.is_none()
+    if !value.spec.team.directed && request.agent.protocol == "codex" && request.reasoning_effort.is_none()
         && ["plan", "coordinate", "deliver"].contains(&task.phase.as_str()) {
         request.reasoning_effort = Some("medium".into());
     }
@@ -1029,6 +996,9 @@ pub fn dispatch(store: &HostStore, id: &str) -> Result<Option<Launch>, String> {
         format!("## 执行目录\n以 {} 解析相对路径。跨角色交接时提供产物的准确绝对路径。", request.cwd),
         "## 共享上下文\n通过 tools_search 查找 team_context，用 tools_load 加载工具，再用 tools_read 调用 team_context_search 或 team_context_read。可按记录 ID 读取 objective、brief、history、requirements、tasks、artifacts、outcome:N 和 guidance:N。使用记录核对背景和依赖，以最新用户补充为准。".into(),
     ]);
+    if let Some(continuation) = value.continuation(&task) {
+        sections.push(continuation);
+    }
     for guidance in value.task_guidance.iter().filter(|g|g.task_id==task.id) {
         sections.push(format!("## 本任务专属补充 [task-guidance:{}]\n{}",guidance.id,collaboration::guidance_text(&guidance.message)));
         for attachment in guidance.message["attachments"].as_array().into_iter().flatten() {
@@ -1235,7 +1205,19 @@ pub fn finish(
     }
     .into();
     let active = v.spec.team.status == "active" && !v.cleared;
-    if !success && active {
+    let limited = active && result.status == "failed"
+        && attempt.revision == v.spec.team.revision
+        && v.spec.members.iter().find(|member| member.id == task_copy.role_id)
+            .map(|member| concurrency::rate_limited(&tx, run, member))
+            .transpose()?.unwrap_or(false);
+    if limited {
+        // The executor may already have performed writes. Do not replay a
+        // failed turn or cancel unrelated roles. An explicit resume is safe.
+        task.status = "pending".into();
+        let reason = format!("{}遇到模型限流，已保留现场，请检查后继续", task_copy.title);
+        v.progress.parked.insert(task_copy.id.clone(), reason.clone());
+        v.spec.team.detail = Some(reason);
+    } else if !success && active {
         v.spec.team.status = if result.status == "failed" {
             "error"
         } else {
@@ -1247,7 +1229,7 @@ pub fn finish(
             task_copy.title
         ));
     }
-    if checkpoint && active {
+    if checkpoint && !v.cleared {
         if attempt.revision != v.spec.team.revision {
             // The new plan needs the handoff, not a false completion of old work.
             v.spec
@@ -1267,52 +1249,14 @@ pub fn finish(
             }
             v.spec.team.detail = Some("成员已保存阶段交接，正在按最新补充重新规划".into());
         } else {
-            let count = v
-                .outcomes
-                .iter()
-                .filter(|o| o.task_id == attempt.task_id && o.checkpoint)
-                .count();
-            let t = v
-                .spec
-                .team
-                .tasks
-                .iter_mut()
-                .find(|t| t.id == attempt.task_id)
-                .unwrap();
+            let t = v.spec.team.tasks.iter_mut().find(|t| t.id == attempt.task_id).unwrap();
             t.status = "pending".into();
             t.message_id = None;
-            v.spec.team.detail = Some("已保存阶段交接，使用精简上下文接续未完成任务".into());
-            if count >= 2 && !scoped_guidance_pending {
-                let repeated = v
-                    .outcomes
-                    .iter()
-                    .rev()
-                    .filter(|o| o.task_id == attempt.task_id && o.checkpoint)
-                    .take(2)
-                    .all(|o| visible(&o.text).trim() == visible(&result.text).trim());
-                if repeated {
-                    v.spec.team.status = "waiting".into();
-                    v.spec.team.detail=Some("连续 3 次阶段交接没有新增进展，请检查阻塞原因后继续；产物和未完成事项均已保留".into());
-                } else if !v.spec.team.directed {
-                    // Productive but oversized work belongs back with the
-                    // manager for smaller assignments, not an arbitrary stop.
-                    for t in &mut v.spec.team.tasks {
-                        if t.status == "pending" {
-                            t.status = "superseded".into();
-                        }
-                    }
-                    v.spec.team.revision += 1;
-                    v.last_review = None;
-                    if let Some(g) = &mut v.governance {
-                        g.coordinated_through = None;
-                        g.proposals.clear();
-                    }
-                    coordinator(&mut v,"plan",format!("长任务 {} 已完成多段交接但仍有剩余工作。保留已有产物与验证，按交接把未完成部分拆成更小的可验收任务，禁止重做已完成写入，完整覆盖原始需求和最新补充。",task_copy.title));
-                    v.spec.team.tasks.last_mut().unwrap().depends_on =
-                        v.active.iter().map(|a| a.task_id.clone()).collect();
-                    v.spec.team.detail =
-                        Some("长任务已有阶段进展，负责人正在细化剩余工作并继续分配".into());
-                }
+            // A paused turn may finish its handoff after the stop request.
+            if active && scoped_guidance_pending {
+                v.spec.team.detail = Some("已保存阶段交接，将按任务补充继续执行".into());
+            } else if active {
+                v.checkpoint_progress(&task_copy, &result.text);
             }
         }
     } else if success
@@ -1366,8 +1310,12 @@ pub fn finish(
             }
         } else if task_copy.phase == "coordinate" {
             let g = v.governance.as_mut().unwrap();
-            if let Some(late) = late_proposals {
-                g.proposals.extend(late);
+            // A waiting decision retains its original queue including later
+            // arrivals. Only restore proposals after a successful drain.
+            if g.proposals.is_empty() {
+                if let Some(late) = late_proposals {
+                    g.proposals = late;
+                }
             }
             // Work completed during this management turn was not part of its
             // input. Keep that handoff pending for the next coordination turn.
@@ -1568,6 +1516,7 @@ pub fn control(
             v.spec.team.detail = None;
             v.stalled = 0;
             v.rework_rounds = 0;
+            v.progress = Default::default();
             // A supplement was already waiting when the user paused the old
             // writer. Resume the new plan using partial evidence; do not rerun
             // that obsolete writer just to satisfy a now-stale dependency.
@@ -1696,6 +1645,7 @@ pub fn control(
             v.spec.team.revision += 1;
             v.stalled = 0;
             v.rework_rounds = 0;
+            v.progress = Default::default();
             v.last_review = None;
             v.requirements.clear();
             for task in &mut v.spec.team.tasks {
@@ -1815,6 +1765,7 @@ pub fn permission(
 
 #[cfg(test)]
 mod tests {
+    mod concurrency_cases;
     mod governance_cases;
     use super::*;
     struct Fixture {
@@ -1975,7 +1926,7 @@ mod tests {
         assert!(dispatch(&f.store, "team").unwrap().is_none());
     }
     #[test]
-    fn productive_long_work_is_replanned_instead_of_stopping_at_a_checkpoint_limit() {
+    fn productive_long_work_keeps_its_identity_and_checkpoint_inputs() {
         let f = Fixture::new();
         let mut s = spec();
         s.team.tasks = vec![task("long", "role1", "write", &[], &[])];
@@ -1987,8 +1938,10 @@ mod tests {
         }
         let v = get(&f.store, "team").unwrap();
         assert_eq!(v.spec.team.status, "active");
-        assert_eq!(v.spec.team.tasks[0].status, "superseded");
+        assert_eq!(v.spec.team.tasks[0].status, "pending");
+        assert_eq!(v.spec.team.revision, 0);
         let next = launch(&f);
+        assert_eq!(next.attempt.task_id, "long");
         assert!(next.request.prompt.contains("拆成更小"));
         assert!(next.request.prompt.contains("docs/2.md"));
         assert!(v.outcomes.iter().all(|o| !o.succeeded));

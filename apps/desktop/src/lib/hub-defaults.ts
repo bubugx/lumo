@@ -146,6 +146,7 @@ export const initial: Snapshot = {
   activeWorkspace: "",
   activeSession: "",
   defaultPermissionMode: "auto",
+  teamConcurrency: { mode: "auto" },
   lumoSettings: {},
   lumoAppearance: "jellyfish",
   petEnabled: false,

@@ -140,6 +140,13 @@ describe("team control protocol", () => {
     expect(teamTasksConflict(task("a"), task("x", { roleId: "a" }))).toBe(true);
     expect(teamTasksConflict(task("a"), task("b"))).toBe(false);
     expect(teamTasksConflict(task("a", { access: "write" }), task("b"))).toBe(true);
+    const file = task("b", { paths: ["src/ui2.ts"] });
+    for (const path of ["src/ui*.ts", "src/ui?.ts", "src/ui[12].ts", "src/ui{1,2}.ts"]) {
+      const writer = task("a", { access: "write", paths: [path] });
+      expect(teamTasksConflict(writer, file)).toBe(true);
+      expect(teamTasksConflict(file, writer)).toBe(true);
+    }
+    expect(teamTasksConflict(task("a", { access: "write", paths: ["src/ui"] }), file)).toBe(false);
     expect(
       teamTasksConflict(
         task("a", { access: "write", paths: ["src/api"] }),
@@ -155,7 +162,40 @@ describe("team control protocol", () => {
   });
 });
 describe("team scheduler", () => {
-  it("runs up to three independent tasks and starts dependants as soon as ready", async () => {
+  it.each(["auto", "unlimited"] as const)(
+    "fills every ready role in %s mode before a broad writer",
+    async (mode) => {
+      const ids = ["a", "b", "c", "d"];
+      const h = harness([
+        task("lead", { access: "write", paths: ["SRC"] }),
+        ...ids.map((id) => task(id, { access: "write", paths: ["src/" + id] })),
+      ]);
+      h.run = { ...h.run, directed: true, concurrency: { mode } };
+      const job = h.start();
+      expect(h.started).toEqual(ids);
+      for (const id of ids) h.finish(id);
+      await h.waitStarted("lead");
+      h.finish("lead");
+      await job;
+      expect(h.run.status).toBe("complete");
+    },
+  );
+  it("starts a newly ready dependant at the custom limit while the other member is running", async () => {
+    const h = harness([task("a"), task("b"), task("c", { dependsOn: ["a"] }), task("d")]);
+    h.run = { ...h.run, directed: true, concurrency: { mode: "custom", limit: 2 } };
+    const job = h.start();
+    expect(h.started).toEqual(["a", "b"]);
+    h.finish("a");
+    await h.waitStarted("c");
+    expect([...h.pending.keys()]).toEqual(["b", "c"]);
+    h.finish("c");
+    await h.waitStarted("d");
+    h.finish("b");
+    h.finish("d");
+    await job;
+    expect(h.run.status).toBe("complete");
+  });
+  it("starts dependants as soon as ready on older teams without a policy", async () => {
     const h = harness([task("a"), task("b"), task("c"), task("d", { dependsOn: ["a"] })]);
     const job = h.start();
     expect(h.started).toEqual(["a", "b", "c"]);

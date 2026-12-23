@@ -16,6 +16,7 @@ import { Select } from "./Select";
 import { shouldShowSelectSearch } from "@lumo/ui/select";
 import {
   modelReasoningEfforts,
+  reasoningEffortLabel,
   visibleModelReasoningEfforts,
   type ReasoningEffort,
 } from "@lumo/protocol/reasoning-effort";
@@ -70,6 +71,7 @@ function LocalModelPicker({
   catalog?: {
     models: AgentModel[];
     reasoningEfforts?: ReasoningEffort[];
+    allowReasoning?: boolean;
     profiles: { id: string; name: string }[];
     agentName?: string;
     loading: boolean;
@@ -115,7 +117,14 @@ function LocalModelPicker({
       accountError = errorText(error);
     }
   }
-  const key = agent ? modelCacheKey(agent, cwd) : "";
+  const value = session?.profileId
+    ? `custom:${session.profileId}`
+    : session?.nativeModel
+      ? `native:${session.nativeModel}`
+      : "";
+  const modelSelection = value ? session : inherited;
+  const reasoningModel = modelSelection?.nativeModel;
+  const key = agent ? modelCacheKey(agent, cwd, reasoningModel) : "";
   const installedKey = JSON.stringify(
     s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed)),
   );
@@ -156,7 +165,7 @@ function LocalModelPicker({
     });
     const force = refreshSeen.current !== refresh;
     refreshSeen.current = refresh;
-    void discoverModels(agent, cwd, force)
+    void discoverModels(agent, cwd, force, reasoningModel)
       .then((items) => {
         if (alive) setModels(items);
       })
@@ -170,39 +179,23 @@ function LocalModelPicker({
       alive = false;
     };
   }, [key, refresh, accountError, suppliedCatalog]);
-  const value = session?.profileId
-    ? `custom:${session.profileId}`
-    : session?.nativeModel
-      ? `native:${session.nativeModel}`
-      : "";
   const defaultModel = models.find((m) => m.isDefault);
   const findModel = (id?: string) => (id ? models.find((model) => model.id === id) : defaultModel);
-  const modelSelection = value ? session : inherited;
   const selectedModel = modelSelection?.profileId
     ? undefined
     : findModel(modelSelection?.nativeModel);
   const remoteEfforts = catalog?.reasoningEfforts || [];
   const supportedEfforts = catalog
-    ? remoteEfforts.length && selectedModel?.supportedReasoningEfforts?.length
-      ? selectedModel.supportedReasoningEfforts
-      : remoteEfforts
+    ? catalog.allowReasoning === false
+      ? []
+      : selectedModel?.supportedReasoningEfforts?.length
+        ? selectedModel.supportedReasoningEfforts
+        : remoteEfforts
     : modelReasoningEfforts(agent?.protocol, selectedModel);
   const efforts = visibleModelReasoningEfforts(selectedModel?.id, supportedEfforts);
-  const effortLabels: Record<string, string> = {
-    none: "不使用",
-    minimal: "最低",
-    low: "低",
-    medium: "中",
-    high: "高",
-    xhigh: "极高",
-    max: "最高",
-    ultra: "Ultra",
-    persistent: "持续执行",
-  };
-  // CLI descriptions may be English; keep presentation local while sending
-  // the original advertised identifiers back to the CLI.
-  const effortLabel = (id: string) => effortLabels[id] || "自定义";
-  const hasEffort = efforts.length > 0;
+  const effortLabel = (id: string) => reasoningEffortLabel(id, supportedEfforts);
+  const hasEffort =
+    efforts.length > 0 || (!!session?.reasoningEffort && catalog?.allowReasoning !== false);
   const form = variant === "form";
   const compactEffort = hasEffort && !form;
   const currentEffort = session?.reasoningEffort || selectedModel?.defaultReasoningEffort;
@@ -351,62 +344,74 @@ function LocalModelPicker({
                 <span>{modelName}</span>
                 <ChevronRight size={13} />
               </UiButton>
-              <div
-                className="model-effort-steps"
-                style={
-                  {
-                    "--effort-position": `${efforts.length > 1 ? (effortIndex / (efforts.length - 1)) * 100 : 0}%`,
-                  } as CSSProperties
-                }
-              >
-                <div className="model-effort-rail" aria-hidden="true">
-                  <div className="model-effort-fill" />
-                  {efforts.map((effort, index) => (
-                    <span
-                      key={effort.reasoningEffort}
-                      className={`model-effort-dot${index <= effortIndex ? " is-selected" : ""}`}
-                      style={{
-                        left: `${efforts.length > 1 ? (index / (efforts.length - 1)) * 100 : 0}%`,
-                      }}
-                    />
-                  ))}
-                  <span className="model-effort-thumb" />
-                </div>
-                <input
-                  type="range"
-                  className="model-effort-slider"
-                  aria-label="思考深度"
-                  aria-valuetext={
-                    session?.reasoningEffort
-                      ? effortLabel(session.reasoningEffort)
-                      : `自动（${currentEffort ? effortLabel(currentEffort) : "模型默认"}）`
+              {efforts.length === 1 && (
+                <UiButton
+                  type="button"
+                  className="model-effort-model"
+                  disabled={disabled || session?.reasoningEffort === efforts[0].reasoningEffort}
+                  onClick={() => patch({ reasoningEffort: efforts[0].reasoningEffort })}
+                >
+                  {effortLabel(efforts[0].reasoningEffort)}
+                </UiButton>
+              )}
+              {efforts.length > 1 && (
+                <div
+                  className="model-effort-steps"
+                  style={
+                    {
+                      "--effort-position": `${efforts.length > 1 ? (effortIndex / (efforts.length - 1)) * 100 : 0}%`,
+                    } as CSSProperties
                   }
-                  min={0}
-                  max={Math.max(0, efforts.length - 1)}
-                  step={1}
-                  value={effortIndex}
-                  disabled={disabled || efforts.length < 2}
-                  onPointerDown={() => {
-                    // A remote drag saves once after the desired step is selected.
-                    draggingEffort.current = suppliedCatalog;
-                  }}
-                  onPointerUp={() => {
-                    draggingEffort.current = false;
-                    setDraggedEffort(undefined);
-                    if (draggedEffort !== undefined && efforts[draggedEffort])
-                      patch({ reasoningEffort: efforts[draggedEffort].reasoningEffort });
-                  }}
-                  onPointerCancel={() => {
-                    draggingEffort.current = false;
-                    setDraggedEffort(undefined);
-                  }}
-                  onChange={(event) => {
-                    const index = Number(event.currentTarget.value);
-                    if (draggingEffort.current) setDraggedEffort(index);
-                    else patch({ reasoningEffort: efforts[index].reasoningEffort });
-                  }}
-                />
-              </div>
+                >
+                  <div className="model-effort-rail" aria-hidden="true">
+                    <div className="model-effort-fill" />
+                    {efforts.map((effort, index) => (
+                      <span
+                        key={effort.reasoningEffort}
+                        className={`model-effort-dot${index <= effortIndex ? " is-selected" : ""}`}
+                        style={{
+                          left: `${efforts.length > 1 ? (index / (efforts.length - 1)) * 100 : 0}%`,
+                        }}
+                      />
+                    ))}
+                    <span className="model-effort-thumb" />
+                  </div>
+                  <input
+                    type="range"
+                    className="model-effort-slider"
+                    aria-label="思考深度"
+                    aria-valuetext={
+                      session?.reasoningEffort
+                        ? effortLabel(session.reasoningEffort)
+                        : `自动（${currentEffort ? effortLabel(currentEffort) : "模型默认"}）`
+                    }
+                    min={0}
+                    max={Math.max(0, efforts.length - 1)}
+                    step={1}
+                    value={effortIndex}
+                    disabled={disabled || efforts.length < 2}
+                    onPointerDown={() => {
+                      // A remote drag saves once after the desired step is selected.
+                      draggingEffort.current = suppliedCatalog;
+                    }}
+                    onPointerUp={() => {
+                      draggingEffort.current = false;
+                      setDraggedEffort(undefined);
+                      if (draggedEffort !== undefined && efforts[draggedEffort])
+                        patch({ reasoningEffort: efforts[draggedEffort].reasoningEffort });
+                    }}
+                    onPointerCancel={() => {
+                      draggingEffort.current = false;
+                      setDraggedEffort(undefined);
+                    }}
+                    onChange={(event) => {
+                      const index = Number(event.currentTarget.value);
+                      if (draggingEffort.current) setDraggedEffort(index);
+                      else patch({ reasoningEffort: efforts[index].reasoningEffort });
+                    }}
+                  />
+                </div>
+              )}
             </div>
           ) : (
             <div className="model-selection-panel">

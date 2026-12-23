@@ -1686,6 +1686,50 @@ test("mobile explicit model refresh bypasses the host model cache", async () => 
   expect(mock.call.mock.calls.filter(([name]) => name === "discover_agent_models")).toHaveLength(2);
 });
 
+test.each(["claude", "cursor", "opencode", "codebuddy", "dsh", "kimi"])(
+  "remote sessions use the model-specific reasoning options for %s",
+  async (agentId) => {
+    useHub.setState({ detections: [{ id: agentId, installed: true }] as any });
+    const capability = { reasoningEffort: "high", label: "Deep", description: "Provider setting" };
+    const independentCatalog = agentId === "claude" || agentId === "cursor";
+    mock.call.mockImplementation(async (command, args) =>
+      command === "discover_agent_models"
+        ? [
+            {
+              id: "deep",
+              name: "Deep Model",
+              supportedReasoningEfforts:
+                independentCatalog || args.reasoningModel === "deep" ? [capability] : [],
+            },
+            { id: "plain", name: "Plain model" },
+          ]
+        : null,
+    );
+    const catalog = await request("agent_models", { agentId, reasoningModel: "deep" });
+    expect(catalog.native[0].supportedReasoningEfforts).toEqual([capability]);
+    const { id } = await request("new_session", {
+      agentId,
+      nativeModel: "deep",
+      reasoningEffort: "high",
+    });
+    expect(useHub.getState().sessions.find((session) => session.id === id)?.reasoningEffort).toBe(
+      "high",
+    );
+    await expect(
+      request("new_session", { agentId, nativeModel: "plain", reasoningEffort: "high" }),
+    ).rejects.toThrow("不支持选择思考深度");
+    await request("set_session_agent", {
+      sessionId: id,
+      agentId,
+      nativeModel: "deep",
+      reasoningEffort: "",
+    });
+    expect(
+      useHub.getState().sessions.find((session) => session.id === id)?.reasoningEffort,
+    ).toBeUndefined();
+  },
+);
+
 test("ACP catalogs expose native models without offering unsupported custom providers", async () => {
   useHub.setState({
     detections: [{ id: "cursor", installed: true }] as any,

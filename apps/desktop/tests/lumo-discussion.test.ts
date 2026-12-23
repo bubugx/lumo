@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { earlierLumoReplies, lumoDiscussions, lumoSummary } from "../src/lib/lumo-discussion";
+import {
+  earlierLumoReplies,
+  lumoDiscussions,
+  lumoStoppedReplyText,
+  lumoSummary,
+} from "../src/lib/lumo-discussion";
 import type { Message } from "../src/lib/types";
 
 const row = (
@@ -83,6 +88,16 @@ it("uses the saved text of a completed remote reply even when it has no blocks",
   };
   expect(lumoSummary(message)).toBe("已核对交付文件。");
   expect(lumoSummary(message, undefined, true)).toBe("");
+});
+
+it("labels a stopped automatic summary separately from a stopped conversation turn", () => {
+  expect(lumoStoppedReplyText({ id: "lumo-answer-saved" })).toBe("结果汇总已停止。");
+  expect(lumoStoppedReplyText({ id: "segment", runId: "lumo-resume-result" })).toBe(
+    "结果汇总已停止。",
+  );
+  expect(lumoStoppedReplyText({ id: "ordinary-reply", runId: "manual-run" })).toBe(
+    "这次处理已停止。",
+  );
 });
 
 it("collects quoted replies, child work and explicit same-topic links across interleaved turns", () => {

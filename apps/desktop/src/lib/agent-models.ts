@@ -84,7 +84,7 @@ async function persist(key: string, catalog: { items: AgentModel[]; at: number }
     /* Private browsing / full storage must not block Agent use. */
   }
 }
-export const modelCacheKey = (agent: Agent, cwd?: string) =>
+export const modelCacheKey = (agent: Agent, cwd?: string, reasoningModel?: string) =>
   JSON.stringify([
     agent.id,
     agent.instanceId,
@@ -93,12 +93,14 @@ export const modelCacheKey = (agent: Agent, cwd?: string) =>
     agent.env,
     agent.protocol,
     agent.id === "cursor" && agent.protocol === "acp" ? undefined : cwd,
+    agent.protocol === "acp" && agent.id !== "cursor" ? reasoningModel : undefined,
   ]);
 export function cachedModels(key: string) {
   return cache.get(key)?.items;
 }
-export function discoverModels(agent: Agent, cwd?: string, force = false) {
-  const key = modelCacheKey(agent, cwd);
+export function discoverModels(agent: Agent, cwd?: string, force = false, reasoningModel?: string) {
+  const target = agent.protocol === "acp" && agent.id !== "cursor" ? reasoningModel : undefined;
+  const key = modelCacheKey(agent, cwd, target);
   const running = pending.get(key);
   if (running) return running;
   const current = generation;
@@ -106,7 +108,7 @@ export function discoverModels(agent: Agent, cwd?: string, force = false) {
     .then(() => {
       const previous = cache.get(key);
       if (!force && previous && Date.now() - previous.at < 300000) return previous.items;
-      return call<AgentModel[]>("discover_agent_models", { agent, cwd });
+      return call<AgentModel[]>("discover_agent_models", { agent, cwd, reasoningModel: target });
     })
     .then((items) => {
       if (current !== generation) return items;

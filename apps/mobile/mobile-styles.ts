@@ -94,6 +94,7 @@ export const styles = StyleSheet.create({
   chatTitle: { fontSize: 16, fontWeight: "600", color: nav.text },
   chatSubtitle: { fontSize: 11, color: nav.secondary, flexShrink: 1 },
   headerMeta: { marginTop: 2, flexDirection: "row", alignItems: "center", gap: 5 },
+  lumoLoadingMeta: { opacity: 0 },
   emptyChatScroll: { flexGrow: 1, justifyContent: "center" },
   emptyChat: {
     alignItems: "center",
@@ -135,6 +136,11 @@ export const styles = StyleSheet.create({
   },
   lumoEmptyBody: { marginBottom: 0 },
   messageViewport: { flex: 1, minHeight: 0, position: "relative" },
+  lumoInitialLoading: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   messageFade: {
     position: "absolute",
     bottom: 0,
@@ -253,6 +259,8 @@ export const styles = StyleSheet.create({
     paddingTop: 15,
     paddingBottom: 5,
   },
+  sessionProjectHeading: { paddingTop: 0, paddingBottom: 0, paddingRight: 0 },
+  sessionProjectAction: { marginLeft: "auto" },
   sessionRow: {
     flexDirection: "row",
     alignItems: "center",

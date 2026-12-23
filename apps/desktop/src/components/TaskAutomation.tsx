@@ -32,7 +32,6 @@ import { useComputerConnection } from "./ComputerConversation";
 import { taskInboxAgentOptions } from "../lib/task-inbox-availability";
 
 export const defaultTaskAutomation = (): TaskAutomation => ({
-  enabled: false,
   roleMode: "auto",
   dependencies: [],
   rules: "",
@@ -152,6 +151,8 @@ export function TaskAutomationToolbar({
     : localDefaults;
   const supportsDefaults =
     !deviceId || connection?.snapshot.capabilities?.includes("task_defaults_v1") === true;
+  const supportsGlobalAutomation =
+    !deviceId || connection?.snapshot.capabilities?.includes("task_global_automation_v1") === true;
   const acceptRemote = (owner: string, value: TaskAutomationSettings) => {
     const previous = remoteValue.current;
     const next =
@@ -213,9 +214,20 @@ export function TaskAutomationToolbar({
     pending.current = true;
     setBusy(true);
     try {
+      const wireSettings = supportsGlobalAutomation
+        ? value
+        : {
+            ...value,
+            columns: value.columns.map((column) => ({
+              ...column,
+              // An older execution host still enforces each queue's confirmation gate.
+              automatic:
+                settings?.columns.find((previous) => previous.id === column.id)?.automatic ?? false,
+            })),
+          };
       const saved = deviceId
-        ? await request<TaskAutomationSettings>("task_automation_save", { settings: value })
-        : await saveTaskAutomation(value);
+        ? await request<TaskAutomationSettings>("task_automation_save", { settings: wireSettings })
+        : await saveTaskAutomation(wireSettings);
       const result = deviceId ? acceptRemote(deviceId, saved) : saved;
       readVersion.current++;
       onSettings(result);
@@ -721,14 +733,13 @@ function TaskWorkflowDialog({
   const [draft, setDraft] = useState(() => {
     const draft = structuredClone(value);
     if (creating && draft.columns.length < 20)
-      draft.columns.push({ id: `queue-${uid()}`, name: "", automatic: false });
+      draft.columns.push({ id: `queue-${uid()}`, name: "" });
     return draft;
   });
   const existingIds = useRef(new Set(value.columns.map((column) => column.id)));
   const queues = creating
     ? draft.columns.filter((column) => !existingIds.current.has(column.id))
     : draft.columns;
-  const hintId = useId();
   const [orderNotice, setOrderNotice] = useState("");
   const moveQueue = (id: string, direction: number) => {
     const index = queues.findIndex((column) => column.id === id);
@@ -759,24 +770,17 @@ function TaskWorkflowDialog({
           if (!busy)
             void onSave({
               ...draft,
-              columns: draft.columns.map(({ id, name, automatic }) => ({
-                id,
-                name: name.trim(),
-                automatic,
-              })),
+              columns: draft.columns.map(({ id, name }) => ({ id, name: name.trim() })),
             }).catch(() => {});
         }}
       >
         <div className="task-automation-settings-fields">
           <fieldset className="inbox-settings-section" disabled={busy}>
             <div className="inbox-settings-section-body">
-              <p className="inbox-muted" id={hintId}>
-                按业务归组，任务流转时保留队列。开启“需要确认”后，需手动开始或接续；关闭后，待执行任务参与执行电脑的自动调度。
-              </p>
+              <p className="inbox-muted">队列用于按业务归组，任务流转时保留所属队列。</p>
               {!!queues.length && (
                 <div className="inbox-workflow-heading" aria-hidden="true">
                   <span>队列名称</span>
-                  <span>需要确认</span>
                   <span>顺序</span>
                   <span />
                 </div>
@@ -798,27 +802,6 @@ function TaskWorkflowDialog({
                       })
                     }
                   />
-                  <Button
-                    type="button"
-                    role="switch"
-                    aria-label={`队列 ${index + 1}需要确认`}
-                    aria-describedby={hintId}
-                    aria-checked={!column.automatic}
-                    className={`toggle${column.automatic ? "" : " on"}`}
-                    disabled={busy}
-                    onClick={() =>
-                      setDraft({
-                        ...draft,
-                        columns: draft.columns.map((entry) =>
-                          entry.id === column.id
-                            ? { ...entry, automatic: !entry.automatic }
-                            : entry,
-                        ),
-                      })
-                    }
-                  >
-                    <span />
-                  </Button>
                   <div
                     className="inbox-workflow-order"
                     role="group"
@@ -877,7 +860,6 @@ function TaskWorkflowDialog({
                       {
                         id: `queue-${uid()}`,
                         name: "",
-                        automatic: false,
                       },
                     ],
                   })

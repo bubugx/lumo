@@ -516,9 +516,10 @@ async fn save_workspace(
         if saved.is_err() || started.elapsed() >= std::time::Duration::from_secs(1) {
             log.outcome("snapshot_save_persist", started, saved.is_ok());
         }
-        saved?;
-        let projections = host_team::role_policy::publish(&host, &snapshot)
-            .and_then(|_| host.execution_reconcile_completed(&snapshot));
+        let projection = saved?;
+        let snapshot = projection.as_ref().unwrap_or(&snapshot);
+        let projections = host_team::role_policy::publish(&host, snapshot)
+            .and_then(|_| host.execution_reconcile_completed(snapshot));
         let post_commit_error = match projections {
             Ok(events) => {
                 if !events.is_empty() { host_execution::publish(&app, events); }
@@ -757,7 +758,13 @@ async fn discover_agent_models(
     state: State<'_, Hub>,
     mut agent: Agent,
     cwd: Option<String>,
+    reasoning_model: Option<String>,
 ) -> Result<Vec<Value>, String> {
+    if reasoning_model.as_ref().is_some_and(|model| {
+        model.is_empty() || model.len() > 200 || model.chars().any(char::is_control)
+    }) {
+        return Err("模型标识无效".into());
+    }
     let usage = state.installations.use_cli(&agent.id)?;
     let path = cli_install::managed_path(state.file.parent().ok_or("应用目录不存在")?, &state.path);
     let (command, search) = agent_launch_path(&agent.command, &path).await?;
@@ -783,6 +790,7 @@ async fn discover_agent_models(
                 cwd.to_string_lossy().into(),
                 search,
                 Some(state_root),
+                reasoning_model,
             )
             .await
         })

@@ -156,7 +156,7 @@ try {
   );
   await page.locator(".schedule-advanced > summary").click();
   await page.getByRole("combobox", { name: "定时任务输出目标", exact: true }).click();
-  await page.getByRole("option", { name: "任务收件箱 · 确认后实施", exact: true }).click();
+  await page.getByRole("option", { name: "任务收件箱", exact: true }).click();
   await page
     .getByRole("combobox", { name: "定时任务输出目标", exact: true })
     .scrollIntoViewIfNeeded();

@@ -233,8 +233,36 @@ test("reasoning capabilities respect advertised model choices and the selected A
     catalog.native[0].supportedReasoningEfforts,
   );
   expect(modelReasoningEfforts("codex")).toEqual(agentReasoningEfforts("codex"));
-  for (const protocol of ["claude", "acp", "zcode", undefined])
+  for (const protocol of ["claude", "acp"]) {
+    expect(modelReasoningEfforts(protocol, catalog.native[0])).toEqual(
+      catalog.native[0].supportedReasoningEfforts,
+    );
+    expect(modelReasoningEfforts(protocol)).toEqual([]);
+  }
+  for (const protocol of ["zcode", "a2a", undefined])
     expect(modelReasoningEfforts(protocol, catalog.native[0])).toEqual([]);
+});
+
+test("a model-specific ACP catalog keeps its advertised values and scope after reload", async () => {
+  const saved = storage();
+  const selected = { ...scope, agentId: "codebuddy", reasoningModel: "fixture" };
+  const other = { ...selected, reasoningModel: "other" };
+  const capability = { reasoningEffort: "extra.high", label: "Extra High" };
+  const cache = createModelCatalogCache(
+    async () => ({
+      profiles: [],
+      native: [{ id: "fixture", name: "Fixture", supportedReasoningEfforts: [capability] }],
+    }),
+    saved,
+  );
+  await cache.load(selected);
+  await vi.waitFor(() => expect(saved.setItem).toHaveBeenCalled());
+  const restarted = createModelCatalogCache(vi.fn(), saved);
+  await restarted.restore();
+  expect(
+    selectedReasoningModel(restarted.peek(selected), "native:fixture")?.supportedReasoningEfforts,
+  ).toEqual([capability]);
+  expect(restarted.peek(other)).toBeUndefined();
 });
 
 test("Sol displays five choices and retains max in the model capability catalog", () => {
@@ -265,4 +293,5 @@ test("Astra ends the depth scale at Ultra and retains persistent mode in the cat
     "ultra",
   ]);
   expect(efforts.at(-1)?.reasoningEffort).toBe("persistent");
+  expect(visibleModelReasoningEfforts("other-provider-model", efforts)).toBe(efforts);
 });

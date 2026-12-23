@@ -43,10 +43,7 @@ export interface AgentModel {
   description?: string;
   isDefault?: boolean;
   defaultSource?: string;
-  supportedReasoningEfforts?: {
-    reasoningEffort: string;
-    description?: string;
-  }[];
+  supportedReasoningEfforts?: import("@lumo/protocol/reasoning-effort").ReasoningEffort[];
   defaultReasoningEffort?: string;
 }
 export interface TaskExecution {
@@ -115,7 +112,10 @@ export interface TeamTask {
   status: "pending" | "running" | "completed" | "error" | "cancelled" | "superseded";
   messageId?: string;
 }
+export type TeamConcurrency =
+  { mode: "auto" } | { mode: "unlimited" } | { mode: "custom"; limit: number };
 export interface TeamRun {
+  concurrency?: TeamConcurrency;
   collaboration?: import("./collaboration-data").NativeCollaboration;
   selectionMode?: "auto";
   availableRoleIds?: string[];
@@ -429,6 +429,7 @@ export interface Session {
   execution?: TaskExecution;
   mode: "single" | "team";
   roleIds: string[];
+  teamConcurrency?: TeamConcurrency;
   teamRun?: TeamRun;
   teamVersions?: Record<string, number>;
   teamStateSequence?: number;
@@ -524,6 +525,7 @@ export interface PluginContribution {
   description?: string;
 }
 export interface Snapshot {
+  teamConcurrency?: TeamConcurrency;
   lumoAppearance?: string;
   lumoSettings?: import("./lumo-settings").LumoSettings;
   roleRecords?: import("./role-records").RoleRecordsState;

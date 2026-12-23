@@ -11,6 +11,17 @@ export async function verifyMobileModelSettings({ page, useHub, smoke, output, s
   const settings = page.getByRole("dialog", { name: "选择面板", exact: true });
   const click = (name) => settings.getByRole("button", { name, exact: true }).click();
   const back = () => click("返回任务配置");
+  const composer = page.getByRole("textbox", { name: "任务消息", exact: true });
+  const newInProject = async (name) => {
+    await page.getByRole("button", { name: "切换会话", exact: true }).click();
+    const drawer = page.getByRole("dialog", { name: "会话列表", exact: true });
+    await drawer.getByRole("button", { name: `在项目 ${name} 中新建会话`, exact: true }).click();
+    await drawer.waitFor({ state: "hidden" });
+    await page
+      .getByRole("button", { name: "选择项目", exact: true })
+      .getByText(name, { exact: true })
+      .waitFor();
+  };
   const capture = async (name) => {
     await page.waitForTimeout(250);
     await page.screenshot({ path: join(output, name + ".png") });
@@ -20,10 +31,22 @@ export async function verifyMobileModelSettings({ page, useHub, smoke, output, s
   const until = async (check) => {
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
-      if (check()) return;
+      if (await check()) return;
       await page.waitForTimeout(50);
     }
     throw Error("model setting assertion timed out");
+  };
+  const sendMessage = async (text) => {
+    await composer.fill(text);
+    await page.getByRole("button", { name: "发送消息", exact: true }).click();
+    await until(() => smoke.sent?.text === text);
+    await page.waitForURL(`**/#/chat/${smoke.sent.sessionId}`);
+    await page
+      .getByTestId("conversation-message-history")
+      .getByText(text, { exact: true })
+      .waitFor();
+    await until(async () => (await composer.inputValue()) === "");
+    return useHub.getState().sessions.find((item) => item.id === smoke.sent.sessionId);
   };
   try {
     await page.getByRole("button", { name: "任务配置", exact: true }).click();
@@ -103,15 +126,17 @@ export async function verifyMobileModelSettings({ page, useHub, smoke, output, s
       .getByText("高", { exact: true })
       .waitFor();
     await capture("mobile-reasoning-selected");
+    await click("访问权限");
+    await settings.getByText("自动审批", { exact: true }).click();
     await page.mouse.click(8, 65);
-    const composer = page.getByRole("textbox", { name: "任务消息", exact: true });
-    await composer.fill("验证移动端模型与思考深度");
-    await page.getByRole("button", { name: "发送消息", exact: true }).click();
-    await until(() => !!smoke.sent);
-    const session = useHub.getState().sessions.find((item) => item.id === smoke.sent.sessionId);
+    await newInProject("移动测试项目 A");
+    await capture("mobile-project-conversation");
+    const session = await sendMessage("验证从空项目创建会话");
+    assert.equal(session.workspaceId, "mobile-project-a");
     assert.equal(session.nativeModel, "qa-model");
     assert.equal(session.reasoningEffort, "high");
-    pass("新会话通过真实加密协议保存所选模型和高思考深度");
+    assert.equal(session.permissionMode, "auto");
+    pass("从空项目发起会话，电脑端收到项目、模型、思考深度和访问权限");
 
     await page.getByRole("button", { name: "任务配置", exact: true }).click();
     await click("思考深度");
@@ -132,7 +157,51 @@ export async function verifyMobileModelSettings({ page, useHub, smoke, output, s
       .getByRole("button", { name: "思考深度", exact: true })
       .getByText("自动", { exact: true })
       .waitFor();
-    pass("现有会话切换思考深度并恢复自动，电脑状态与手机显示一致");
+    await click("访问权限");
+    await settings.getByText("请求批准", { exact: true }).click();
+    await until(
+      () =>
+        useHub.getState().sessions.find((item) => item.id === session.id)?.permissionMode === "ask",
+    );
+    pass("现有会话切换思考深度和访问权限，电脑状态与手机显示一致");
+
+    await page.mouse.click(8, 65);
+    await page.getByRole("button", { name: "新建会话", exact: true }).click();
+    const next = await sendMessage("验证连续创建会话沿用设置");
+    assert.equal(next.workspaceId, "");
+    assert.equal(next.nativeModel, "qa-model");
+    assert.equal(next.reasoningEffort, "high");
+    assert.equal(next.permissionMode, "auto");
+    pass("通用新建会话沿用上次新建设置，项目入口只为对应草稿指定项目");
+
+    await page.reload();
+    await newInProject("移动测试项目 B");
+    const restored = await sendMessage("验证重新载入后从另一个项目创建");
+    assert.equal(restored.workspaceId, "mobile-project-b");
+    assert.equal(restored.nativeModel, "qa-model");
+    assert.equal(restored.reasoningEffort, "high");
+    assert.equal(restored.permissionMode, "auto");
+    pass("重新载入后，从另一个项目创建会话仍沿用三项设置");
+
+    await page.getByRole("button", { name: "新建会话", exact: true }).click();
+    await page.getByRole("button", { name: "任务配置", exact: true }).click();
+    await click("选择 Agent");
+    await settings.getByText("Claude Code", { exact: true }).click();
+    await click("选择模型");
+    await click("Claude Sonnet");
+    await click("思考深度");
+    await click("思考深度：最高");
+    await settings
+      .getByRole("button", { name: "思考深度", exact: true })
+      .getByText("最高", { exact: true })
+      .waitFor();
+    await page.mouse.click(8, 65);
+    const claude = await sendMessage("验证 Claude Code 的模型专属思考深度");
+    assert.equal(claude.agentId, "claude");
+    assert.equal(claude.nativeModel, "sonnet");
+    assert.equal(claude.reasoningEffort, "max");
+    pass("移动端可选择 Claude Code 的模型档位，电脑端收到最高思考深度");
+
     send({ type: "consent", allowed: false });
     await page.waitForFunction(
       () => localStorage.getItem("lumo.remote-model-catalogs.v1") === "[]",

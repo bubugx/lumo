@@ -54,16 +54,17 @@ it("keeps unopened pages cold across a metadata save and preserves the materiali
   expect(pendingBlocks(first)).toBeDefined();
   await transfer.save(state);
   expect(pendingBlocks(first)).toBeDefined();
-  expect(writes[0]).toMatchObject({ _historyDelta: { reuse: [[0, 0, 0, 0]] } });
-  expect((writes[0] as Snapshot).sessions[0].messages[0]).not.toHaveProperty("blocks");
+  expect(writes[0]).toMatchObject({ _historyDelta: { histories: [[0, 0]], reuse: [] } });
+  expect((writes[0] as Snapshot).sessions[0].messages).toEqual([]);
   expect(first.blocks).toEqual(body.flat());
   expect(pendingBlocks(first)).toBeUndefined();
   expect(JSON.parse(JSON.stringify(state)).sessions[0].messages[0].blocks).toEqual(body.flat());
   await transfer.save(state);
-  expect(writes[1]).toMatchObject({ _historyDelta: { reuse: [[0, 0, 0, 0]] } });
+  expect(writes[1]).toMatchObject({ _historyDelta: { histories: [[0, 0]], reuse: [] } });
   first.blocks = [];
   await transfer.save(state);
   expect(writes[2]).toMatchObject({ _historyDelta: { reuse: [] } });
+  expect((writes[2] as Snapshot).sessions[0].messages[0].blocks).toEqual([]);
 });
 it("preserves edits to an unread message and serializes cold pages on a full replacement", async () => {
   let payload: Snapshot | undefined;

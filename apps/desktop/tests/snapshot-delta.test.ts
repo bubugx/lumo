@@ -100,8 +100,15 @@ it("sends empty blocks and records without stable identifiers in full", async ()
   Reflect.deleteProperty(state.sessions[0].messages[1], "id");
   state.sessions.push({ id: "", messages: [message("no-session")] });
   await save(state);
-  await save(state);
-  expect(wire(1)).toEqual({ ...state, _historyDelta: { base: "g1", reuse: [] } });
+  const next = {
+    ...state,
+    sessions: [
+      { ...state.sessions[0], messages: state.sessions[0].messages.map((row) => ({ ...row })) },
+      state.sessions[1],
+    ],
+  };
+  await save(next);
+  expect(wire(1)).toEqual({ ...next, _historyDelta: { base: "g1", reuse: [] } });
 });
 
 function stream(length: number) {
@@ -170,7 +177,7 @@ it("stops at the first changed page and only advances on an acknowledged save", 
     expect(wire(i)._historyDelta.prefixes).toEqual([[0, 0, 0, 0, 1]]);
     expect(wire(i).sessions[0].messages[0].blocks).toEqual(edited.blocks.slice(64));
   }
-  await save(workspace(edited));
+  await save(workspace({ ...edited, name: "updated header" }));
   expect(wire(3)._historyDelta.prefixes).toEqual([[0, 0, 0, 0, 3]]);
 });
 
@@ -297,9 +304,38 @@ it("avoids re-encoding a multi-megabyte history for an unrelated edit", async ()
   const full = native.mock.calls[0][1].byteLength;
   const delta = native.mock.calls[1][1].byteLength;
   expect(wire(0)).toEqual(state);
-  expect(wire(1)._historyDelta.reuse).toHaveLength(256);
+  expect(wire(1).sessions).toEqual([{ id: "a", messages: [] }]);
+  expect(wire(1)._historyDelta).toEqual({ base: "g1", reuse: [], histories: [[0, 0]] });
   expect(full).toBeGreaterThan(250_000);
-  expect(delta).toBeLessThan(full / 10);
+  expect(delta).toBeLessThan(500);
+});
+
+it("reuses an unchanged history across session reorder and tracks subsequent message edits", async () => {
+  const first = { id: "a", messages: [message("first")] };
+  const second = { id: "b", messages: [message("second")] };
+  const state = { ...workspace(), sessions: [first, second] };
+  await save(state);
+  const reordered = { ...state, sessions: [{ ...second, name: "renamed" }, first] };
+  await save(reordered);
+  expect(wire(1).sessions).toEqual([
+    { id: "b", name: "renamed", messages: [] },
+    { id: "a", messages: [] },
+  ]);
+  expect(wire(1)._historyDelta.histories).toEqual([
+    [0, 1],
+    [1, 0],
+  ]);
+
+  const edit = { ...first.messages[0], name: "edited message" };
+  await save({ ...reordered, sessions: [second, { ...first, messages: [edit] }] });
+  expect(wire(2)._historyDelta).toEqual({
+    base: "g1",
+    histories: [[0, 0]],
+    reuse: [[1, 0, 1, 0]],
+  });
+  expect(wire(2).sessions[1].messages).toEqual([
+    { id: "first", status: "completed", name: "edited message" },
+  ]);
 });
 
 it("seeds a reload from the native receipt without leaking it into application state", async () => {
@@ -322,5 +358,5 @@ it("reports post-commit failures while using the already published generation on
   native.mockResolvedValueOnce({ generation: "g2", postCommitError: "projection unavailable" });
   await expect(save(state)).rejects.toThrow("projection unavailable");
   await save(state);
-  expect(wire(2)._historyDelta).toEqual({ base: "g2", reuse: [[0, 0, 0, 0]] });
+  expect(wire(2)._historyDelta).toEqual({ base: "g2", reuse: [], histories: [[0, 0]] });
 });

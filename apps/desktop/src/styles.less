@@ -824,11 +824,19 @@ kbd {
 }
 .role-directory-summary {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
   margin: 0 4px 12px;
   color: var(--muted);
   font-size: 11px;
+}
+.role-directory-summary > .plain {
+  flex: none;
+  gap: 4px;
+  padding: 3px 5px;
+  font-size: inherit;
+  color: var(--text-secondary);
 }
 .role-directory-row {
   display: flex;

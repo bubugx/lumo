@@ -2,41 +2,32 @@ use super::*;
 pub(super) struct Acp;
 impl ProviderAdapter for Acp {
     fn reusable(&self) -> bool { true }
-    fn direct_models(&self, agent: &Agent, cwd: &str, path: &str) -> Option<ModelFuture> {
-        if !crate::cursor_models::is_cursor(agent) {
-            return None;
-        }
-        let agent = agent.clone();
-        let cwd = cwd.to_string();
-        let path = path.to_string();
-        Some(Box::pin(async move {
-            crate::cursor_models::discover(&agent, &cwd, &path).await
-        }))
-    }
     fn models(&self, p: Arc<Process>) -> ModelFuture {
         Box::pin(async move {
-            let models = {
-                let init=p.rpc("initialize",json!({"protocolVersion":1,"clientInfo":{"name":"lumo","version":"0.1.0"},"clientCapabilities":{}})).await?;
-                let response = acp_session(
-                    &p,
-                    &init,
-                    "session/new",
-                    json!({"cwd":p.request.cwd,"mcpServers":[]}),
-                )
-                .await?;
-                if let Some(models) = response["models"]["availableModels"].as_array() {
-                    models.clone()
-                } else {
-                    response["configOptions"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|o| o["category"] == "model" || o["id"] == "model")
-                        .flat_map(|o| o["options"].as_array().cloned().unwrap_or_default())
-                        .collect()
+            let cursor = crate::cursor_models::is_cursor(&p.request.agent);
+            let init = p.initialize_acp().await?;
+            let params = json!({"cwd":p.request.cwd,"mcpServers":[]});
+            if cursor {
+                if let Ok(list) = p.rpc_wait("cursor/list_available_models", json!({}), Some(4)).await {
+                    let session = timeout(Duration::from_secs(4), acp_session(&p, &init, "session/new", params.clone()))
+                        .await.ok().and_then(Result::ok);
+                    let models = acp_models::cursor_catalog(&list, session.as_ref().and_then(acp_models::current_model));
+                    if !models.is_empty() {
+                        return Ok(models);
+                    }
                 }
-            };
-            Ok(models)
+            }
+            let initial = acp_session(&p, &init, "session/new", params).await?;
+            let mut selected = initial.clone();
+            if let (Some(model), Some(session)) = (p.request.native_model.as_deref(), initial["sessionId"].as_str()) {
+                if Some(model) != acp_models::current_model(&initial) {
+                    // The model switch can replace the reasoning menu. Probe it without a prompt.
+                    if acp_models::set_model(&p, session, &mut selected, model).await.is_err() {
+                        selected = initial.clone();
+                    }
+                }
+            }
+            Ok(acp_models::catalog(&p.request.agent.id, &initial, &selected))
         })
     }
 
@@ -113,17 +104,13 @@ impl ProviderAdapter for Acp {
                 .ok_or("ACP 未返回 sessionId")?;
             p.bind_native_thread(&id).await?;
             p.emit("session", json!({"id":id}));
-            if let Some(model) = r
-                .profile
-                .as_ref()
-                .map(|p| &p.model)
-                .or(r.native_model.as_ref())
-            {
-                if !crate::cursor_models::is_cursor(&r.agent) {
-                    p.rpc("session/set_model", json!({"sessionId":id,"modelId":model}))
-                        .await?;
-                }
-            }
+            let mut options = if p.reused_thread.is_some() {
+                p.connection.acp_options.lock().await.clone()
+            } else {
+                result
+            };
+            acp_models::apply(&p, &id, &mut options).await?;
+            *p.connection.acp_options.lock().await = options;
             p.authorize_dispatch().await?;
             // session/load replays the native transcript through session/update.
             // Lumo already owns that history; only this prompt's output belongs
@@ -150,8 +137,11 @@ impl ProviderAdapter for Acp {
     }
 
     fn configure_prefix(&self, cmd: &mut Command, req: &RunRequest) -> Result<(), String> {
-        if crate::cursor_models::is_cursor(&req.agent) {
+        if crate::cursor_models::is_cursor(&req.agent)
+            && req.reasoning_effort.is_none() && req.session_id != "model-discovery"
+        {
             if let Some(model) = &req.native_model {
+                let model = if model == "default" { "auto" } else { model };
                 cmd.args(["--model", model]);
             }
         }
@@ -172,6 +162,10 @@ impl ProviderAdapter for Acp {
                     let thread = p.thread.lock().await.clone();
                     let expected = (!thread.is_empty()).then_some(thread.as_str()).or(p.reused_thread.as_deref());
                     if expected.is_some_and(|id| data["sessionId"].as_str() != Some(id)) {
+                        return;
+                    }
+                    if update == "config_option_update" && expected.is_some() {
+                        acp_models::adopt_options(&mut *p.connection.acp_options.lock().await, u);
                         return;
                     }
                     if update == "available_commands_update" && p.connection_reused && expected.is_none() {

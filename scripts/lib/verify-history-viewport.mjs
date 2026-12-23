@@ -6,7 +6,7 @@ import { join } from "node:path";
  * makes geometry change after scroll intent, without depending on network speed. */
 export async function verifyHistoryViewport(page, output) {
   const checks = [];
-  await page.evaluate(() => {
+  await page.addInitScript(() => {
     window.__viewportErrors = [];
     addEventListener("error", (event) => window.__viewportErrors.push(event.message));
     addEventListener("unhandledrejection", (event) =>
@@ -56,6 +56,8 @@ export async function verifyHistoryViewport(page, output) {
       };
     };
   });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => window.__qa?.hub.getState().ready);
   for (const immediate of [false, true]) {
     await page.evaluate((immediate) => {
       const hub = window.__qa.hub;
@@ -64,10 +66,10 @@ export async function verifyHistoryViewport(page, output) {
       const seed = immediate ? "race" : "settled";
       const messages = Array.from({ length: 24 }, (_, index) => ({
         id: seed + "-" + index,
-        role: index % 2 ? "assistant" : "user",
-        name: index % 2 ? "Codex" : "你",
+        role: index === 0 || index % 2 ? "assistant" : "user",
+        name: index === 0 || index % 2 ? "Codex" : "你",
         time: 1,
-        status: "completed",
+        status: index === 0 ? "thinking" : "completed",
         blocks:
           index % 2
             ? Array.from({ length: 203 }, (_, block) => ({

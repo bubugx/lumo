@@ -45,7 +45,6 @@ function check(value: unknown, message: string): asserts value {
 }
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const policy = (patch: Partial<TaskAutomation> = {}): TaskAutomation => ({
-  enabled: true,
   roleMode: "direct",
   rules: "TASK_RULE_CHECK",
   dependencies: [],
@@ -58,6 +57,7 @@ async function create(
   mode = "QUICK",
   options: Partial<TaskAutomation> = {},
   project = "project-a",
+  stage: "ready" | "clarify" = "ready",
 ) {
   return taskInbox.create(
     {
@@ -72,7 +72,7 @@ async function create(
       parameters: {},
       automation: policy(options),
     },
-    "ready",
+    stage,
     uid(),
   );
 }
@@ -145,7 +145,11 @@ export function taskAutomationChecks(qa: QA) {
       await taskInbox.review(continued, "approve");
       const dependent = await waitStage(qa, second.id, "review");
       check(dependent.runId && dependent.management?.attempt === 1, "Expected one dependent run");
-      const idle = await create("空闲调度与重启恢复验收", "QUICK", { enabled: false });
+      const idle = await create("空闲调度与重启恢复验收", "QUICK", {}, "project-a", "clarify");
+      check(
+        taskInboxStage(idle) === "clarify" && !idle.runId,
+        "Idle fixture must require clarification",
+      );
       return { continued: continued.id, dependent: dependent.id, idle: idle.id };
     },
     async automationIdleDispatch({ id, afterRestart }: { id: string; afterRestart: boolean }) {
@@ -157,8 +161,8 @@ export function taskAutomationChecks(qa: QA) {
       } else {
         const item = await get(id);
         check(
-          item.automation?.enabled && !item.runId,
-          "Idle scheduler dispatched without an event",
+          taskInboxStage(item) === "ready" && !item.runId,
+          "Idle scheduler must leave newly ready work untouched until it wakes",
         );
       }
       return { id };
@@ -255,7 +259,7 @@ export function taskAutomationChecks(qa: QA) {
       useTheme.getState().set({ mode: "light" });
       await qa.record("start", "save-and-start-admission");
       try {
-        let queued = await create("同项目排队任务 · 尚未领取", "QUICK", { enabled: false });
+        let queued = await create("同项目排队任务 · 尚未领取");
         queued = await taskInbox.update(queued, "edit", {
           ...inboxDraft(queued),
           workspaceMode: undefined,
@@ -284,7 +288,7 @@ export function taskAutomationChecks(qa: QA) {
           "Fixture task must wait without an Agent reservation",
         );
 
-        let candidate = await create("保存并执行 · 原名称", "QUICK", { enabled: false });
+        let candidate = await create("保存并执行 · 原名称");
         candidate = await taskInbox.update(candidate, "edit", {
           ...inboxDraft(candidate),
           workspaceMode: undefined,
@@ -324,7 +328,7 @@ export function taskAutomationChecks(qa: QA) {
         });
         await waitStage(qa, queued.id, "review");
 
-        let writer = await create("同项目原目录 · 批量并行验收 A", "HOLD", { enabled: false });
+        let writer = await create("同项目原目录 · 批量并行验收 A", "HOLD");
         writer = await taskInbox.update(writer, "edit", {
           ...inboxDraft(writer),
           workspaceMode: undefined,
@@ -334,7 +338,7 @@ export function taskAutomationChecks(qa: QA) {
           async () => (await get(writer.id)).executionStatus === "running",
           "a real writer running in the project directory",
         );
-        let parallel = await create("同目录并行 · 原名称", "HOLD", { enabled: false });
+        let parallel = await create("同目录并行 · 原名称", "HOLD");
         parallel = await taskInbox.update(parallel, "edit", {
           ...inboxDraft(parallel),
           workspaceMode: undefined,
@@ -386,7 +390,7 @@ export function taskAutomationChecks(qa: QA) {
         await saveTaskAutomation({ ...(await settings()), enabled: false, concurrency: 1 });
         check((await get(writer.id)).executionStatus === "running", "Writer A remains active");
 
-        let limited = await create("总并发已满 · 保存的任务", "QUICK", { enabled: false });
+        let limited = await create("总并发已满 · 保存的任务");
         limited = await taskInbox.update(limited, "edit", {
           ...inboxDraft(limited),
           workspaceMode: undefined,
@@ -480,19 +484,15 @@ export function taskAutomationChecks(qa: QA) {
           getComputedStyle(add).borderTopStyle === "dashed" && !add.textContent?.trim(),
           "Add queue must be an icon-only dashed button",
         );
-        check(
-          dialog.querySelector('[role="switch"]')?.getAttribute("aria-checked") === "true",
-          "New queues require confirmation by default",
-        );
+        check(!dialog.querySelector('[role="switch"]'), "Queues only configure grouping");
         await qa.click("添加任务队列");
         await qa.fill("队列名称 2", "内容制作");
-        await qa.click("队列 2需要确认");
         await qa.capture("queues-create-light");
         await saveQueues();
         const [release, content] = (await settings()).columns;
         check(
-          release && content && !release.automatic && content.automatic,
-          "Queue switches must persist",
+          release?.name === "版本发布" && content?.name === "内容制作",
+          "Queue names must persist",
         );
         check(
           (await settings()).columns.every((column) => !column.stage),
@@ -562,7 +562,7 @@ export function taskAutomationChecks(qa: QA) {
         check(
           JSON.stringify((await settings()).columns) ===
             JSON.stringify([acceptance, release, content]),
-          "Order must persist without changing queue identities or confirmation switches",
+          "Order must persist with the queue identities intact",
         );
         await qa.click("管理任务队列");
         await qa.until(
@@ -580,22 +580,29 @@ export function taskAutomationChecks(qa: QA) {
           (await settings()).columns[0].id === acceptance.id,
           "Cancel must discard order changes",
         );
-        const gated = await create("版本发布 · 人工确认后开始", "CONTINUE", {
+        const releaseTask = await create("版本发布 · 全局开启后继续", "CONTINUE", {
           columnId: release.id,
         });
-        await saveTaskAutomation({ ...(await settings()), enabled: true });
-        await sleep(2200);
-        check(
-          !(await get(gated.id)).runId &&
-            (await get(gated.id)).management?.queueConfirmationRequired,
-          "Queue confirmation must hold automatic starts",
+        const legacy = await create(
+          "内容制作 · 旧版关闭字段也参与全局派发",
+          "QUICK",
+          { columnId: content.id, enabled: false },
+          "project-b",
         );
-        const manual = await taskInbox.start(await get(gated.id), inboxDraft(await get(gated.id)));
+        await sleep(1500);
+        for (const task of [releaseTask, legacy]) {
+          const pending = await get(task.id);
+          check(
+            taskInboxStage(pending) === "ready" && !pending.runId,
+            "Global pause must hold automatic starts in all queues",
+          );
+        }
+        const manual = await taskInbox.start(await get(releaseTask.id), inboxDraft(releaseTask));
         await waitStage(qa, manual.id, "review");
         await sleep(2200);
         check(
           (await get(manual.id)).management?.attempt === 1,
-          "Queue confirmation must hold automatic continuation",
+          "Global pause must hold automatic continuation",
         );
         check(
           (await get(manual.id)).automation?.columnId === release.id,
@@ -604,14 +611,15 @@ export function taskAutomationChecks(qa: QA) {
         const current = await settings();
         await saveTaskAutomation({
           ...current,
-          columns: current.columns.map((column) => ({ ...column, automatic: true })),
+          enabled: true,
+          columns: current.columns.map((column) => ({ ...column, automatic: false })),
         });
         await qa.until(
           async () => {
             const item = await get(manual.id);
             return item.management?.attempt === 2 && taskInboxStage(item) === "review";
           },
-          "automatic continuation after queue confirmation is disabled",
+          "automatic continuation after the global scheduler is enabled",
           45000,
         );
         const accepted = await taskInbox.review(await get(manual.id), "approve");
@@ -619,16 +627,11 @@ export function taskAutomationChecks(qa: QA) {
           accepted.automation?.columnId === release.id && taskInboxStage(accepted) === "done",
           "Acceptance must preserve the queue and require human review",
         );
-        const paused = await create(
-          "内容制作 · 仅开启队列不会派发",
-          "QUICK",
-          { columnId: content.id, enabled: false },
-          "project-b",
+        const scheduled = await waitStage(qa, legacy.id, "review");
+        check(
+          scheduled.automation?.enabled === false && scheduled.automation.columnId === content.id,
+          "Global dispatch must preserve legacy storage and queue membership",
         );
-        await sleep(1500);
-        check(!(await get(paused.id)).runId, "Open queue must still respect task auto permission");
-        await taskInbox.action(await get(paused.id), { action: "enable-auto" });
-        await waitStage(qa, paused.id, "review");
         document.querySelector<HTMLButtonElement>('[aria-label="关闭任务详情"]')?.click();
         await refreshTaskInbox();
         await qa.click("查看队列：版本发布");
@@ -671,21 +674,21 @@ export function taskAutomationChecks(qa: QA) {
         );
         check(qa.errors.length === 0, qa.errors.join("; "));
         return {
-          confirmation: true,
+          globalPause: true,
           manualStart: true,
           continuation: true,
-          taskPermission: true,
+          legacyFlagsFollowGlobal: true,
           emptyQueuesVisible: true,
           collapsedNavigationRevealed: true,
           createdQueueSelected: true,
           reorder: true,
           orderPersistsOnReopen: true,
           cancelDiscardsOrder: true,
-          queueIdentityAndConfirmationPreserved: true,
+          queueIdentityPreserved: true,
           stages: 5,
           preservedMembership: true,
           releaseTask: accepted.id,
-          automaticTask: paused.id,
+          automaticTask: scheduled.id,
         };
       } finally {
         await qa.record("stop", "business-queues");
@@ -931,7 +934,7 @@ export function taskAutomationChecks(qa: QA) {
       useTheme.getState().set({ mode: "light" });
       await getCurrentWindow().setSize(new LogicalSize(1440, 940));
       await saveTaskAutomation({ ...(await settings()), enabled: false, retentionDays: undefined });
-      const automatic = await create("留空自动建立独立工作目录", "QUICK", { enabled: false }, "");
+      const automatic = await create("留空自动建立独立工作目录", "QUICK", {}, "");
       await taskInbox.start(automatic, inboxDraft(automatic));
       const auto = await waitStage(qa, automatic.id, "review");
       check(
@@ -1038,7 +1041,7 @@ export function taskAutomationChecks(qa: QA) {
         workspaceId: "project-a",
         workspaceMode: "custom" as const,
         workspacePath: projectPath,
-        automation: policy({ enabled: false }),
+        automation: policy(),
       };
       const project = await taskInbox.create(projectDraft, "ready", uid());
       await taskInbox.start(project, inboxDraft(project));
@@ -1425,18 +1428,17 @@ export function taskAutomationChecks(qa: QA) {
     },
     async automationManagement() {
       await saveTaskAutomation({ ...(await settings()), enabled: false });
-      const gated = await create("自定义队列等待业务确认", "QUICK", { enabled: false });
+      const pending = await create("自定义队列跟随全局调度", "QUICK");
       document.querySelector<HTMLButtonElement>('[aria-label="关闭任务详情"]')?.click();
       await qa.click("创建任务队列");
-      await qa.fill("队列名称 1", "待业务确认");
+      await qa.fill("队列名称 1", "业务验收");
       await qa.click("保存任务队列");
-      const column = (await settings()).columns[0];
-      check(column && !column.automatic, "Queue gate not persisted");
-      let target = await taskInbox.action(gated, { action: "queue", note: column.id });
-      target = await taskInbox.action(target, { action: "enable-auto" });
-      await saveTaskAutomation({ ...(await settings()), enabled: true });
-      await sleep(3000);
-      check(!(await get(target.id)).runId, "Custom gate failed");
+      const column = await qa.until(
+        async () => (await settings()).columns.find((column) => column.name === "业务验收"),
+        "business queue saved",
+      );
+      const target = await taskInbox.action(pending, { action: "queue", note: column.id });
+      check(taskInboxStage(target) === "ready" && !target.runId, "Global scheduler is off");
       await refreshTaskInbox();
       await qa.click(`查看队列：${column.name}`);
       await qa.until(
@@ -1462,11 +1464,7 @@ export function taskAutomationChecks(qa: QA) {
       allTasks.click();
       await open(qa, target.id, "任务");
       await qa.capture("automation-custom-queue");
-      const config = await settings();
-      await saveTaskAutomation({
-        ...config,
-        columns: config.columns.map((value) => ({ ...value, automatic: true })),
-      });
+      await saveTaskAutomation({ ...(await settings()), enabled: true });
       await waitStage(qa, target.id, "review");
       await open(qa, target.id, "任务");
       await qa.click("任务队列");
@@ -1487,7 +1485,12 @@ export function taskAutomationChecks(qa: QA) {
       await waitCheckpoint(qa, done.id);
       const archived = await taskInbox.action(await get(done.id), { action: "archive" });
       const restored = await taskInbox.action(archived, { action: "unarchive" });
-      check(!restored.automation?.enabled, "Restore unexpectedly enables execution");
+      check(
+        !restored.management?.archivedAt &&
+          taskInboxStage(restored) === "done" &&
+          restored.runId === done.runId,
+        "Restoring an archived delivery must preserve its completed run",
+      );
       const released = await afterExecutorExit(qa, async () =>
         taskInbox.action(await get(restored.id), { action: "release" }),
       );
@@ -1497,13 +1500,16 @@ export function taskAutomationChecks(qa: QA) {
       );
       const restoredWork = await taskInbox.action(released, { action: "restore-workspace" });
       check(
-        restoredWork.management?.workspace?.status === "ready" && !restoredWork.automation?.enabled,
-        "Workspace restoration unexpectedly started execution",
+        restoredWork.management?.workspace?.status === "ready" &&
+          taskInboxStage(restoredWork) === "done" &&
+          restoredWork.runId === done.runId,
+        "Restoring a workspace must preserve the completed run",
       );
       await taskInbox.action(restoredWork, { action: "release" });
       const held = await create("批量归档需跳过运行中任务", "HOLD");
-      await waitStage(qa, held.id, "running");
-      const ready = await create("批量归档保留恢复能力", "QUICK", { enabled: false });
+      await qa.until(async () => (await get(held.id)).executionStatus === "running", "active run");
+      await saveTaskAutomation({ ...(await settings()), enabled: false });
+      const ready = await create("批量归档保留恢复能力");
       document.querySelector<HTMLButtonElement>('[aria-label="关闭任务详情"]')?.click();
       await qa.until(
         () => !document.querySelector(".inbox-task-detail"),
@@ -1549,13 +1555,13 @@ export function taskAutomationChecks(qa: QA) {
       const dismiss = modal.querySelector<HTMLButtonElement>('[title="关闭弹窗"]');
       dismiss?.click();
       await taskInbox.action(await get(held.id), { action: "stop" });
-      const deleted = await create("删除同步清理现场", "QUICK", { enabled: false });
+      const deleted = await create("删除同步清理现场");
       const started = await taskInbox.start(deleted, inboxDraft(deleted));
       await waitStage(qa, started.id, "review");
       const directory = (await get(started.id)).management!.workspace!.path;
       await afterExecutorExit(qa, async () => taskInbox.remove([await get(started.id)]));
       check(!(await qa.all()).some((item) => item.id === deleted.id), "Task delete failed");
-      pass("自定义业务确认门禁、归档恢复默认暂停、已验收现场安全释放");
+      pass("业务归组随全局调度、恢复保留已完成执行记录、已验收现场安全释放");
       pass("生产批量选择与预检跳过运行中任务，永久删除保存成果并清理现场");
       return { checks: checks.slice(-2), released: released.id, deletedPath: directory };
     },

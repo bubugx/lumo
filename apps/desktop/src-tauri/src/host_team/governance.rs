@@ -165,15 +165,62 @@ pub fn next_phase(value: &Workflow) -> &'static str {
     {
         return "deliver";
     }
-    if !g.proposals.is_empty() || g.coordinated_through.as_deref() != Some(&work_snapshot(value)) {
-        "coordinate"
-    } else {
+    if !g.proposals.is_empty() {
+        return "coordinate";
+    }
+    // A staged investigation may still need a specialist. Skip a receipt-only
+    // meeting when the plan has produced real files, or when repairs came back.
+    let current = value.spec.team.tasks.iter().rev().take_while(|t| t.phase != "plan")
+        .filter(|t| t.phase == "work" && t.status == "completed");
+    let writes: Vec<_> = current.filter(|t| t.access == "write").collect();
+    let delivered = value.spec.team.selection_mode.as_deref() == Some("auto")
+        && !writes.is_empty()
+        && writes.iter().all(|t| g.artifacts.iter().any(|a| a.task_id == t.id)
+            || value.collaboration.as_ref().is_some_and(|c| c.manifests.iter().any(|m| {
+                m.task_id == t.id && m.succeeded && !m.checkpoint && !m.files.is_empty()
+            })));
+    if delivered || value.progress.extensions >= progress::MAX_EXTENSIONS
+        || value.last_review.is_some()
+        || g.coordinated_through.as_deref() == Some(&work_snapshot(value))
+    {
         "review"
+    } else {
+        "coordinate"
     }
 }
-fn report(text: &str) -> Result<Report, String> {
-    let raw = control_block(text)?;
-    serde_json::from_value(raw).map_err(|_| "团队交接不是有效 JSON".into())
+
+// Repair work starts from the combination actually reviewed. In isolated Git
+// workcopies, handoff_from alone does not transfer any files. Only depend on
+// already completed work, never on sibling fixes or a management task.
+fn bind_repairs(value: &Workflow, tasks: &mut [Task]) {
+    let inputs: Vec<_> = value.spec.team.tasks.iter()
+        .filter(|t| t.phase == "work" && t.status == "completed")
+        .map(|t| &t.id).collect();
+    for task in tasks {
+        for id in &inputs {
+            if !task.depends_on.contains(id) {
+                task.depends_on.push((*id).clone());
+            }
+        }
+    }
+}
+
+fn report(text: &str, registered: &[Artifact]) -> Result<Report, String> {
+    let mut raw = control_block(text)?;
+    // A reviewer may reference an existing file by path. Restore only its
+    // display title, never a path, version, manifest or acceptance evidence.
+    if let Some(items) = raw.get_mut("artifacts").and_then(Value::as_array_mut) {
+        for item in items {
+            if item.get("title").is_none() {
+                if let Some(known) = registered.iter().rev().find(|a| item["path"] == a.path) {
+                    item["title"] = json!(known.title);
+                }
+            }
+        }
+    }
+    serde_json::from_value(raw).map_err(|_| {
+        "团队交接字段无效，artifacts 每项需包含 path、title 的对象，无新增文件时可用空数组".into()
+    })
 }
 fn validate_interaction(
     value: &Workflow,
@@ -336,6 +383,27 @@ fn predecessor(tasks: &[Task], task: &Task, target: &str) -> bool {
     }
     false
 }
+// Detect a pre-booked author → final reviewer → same author rewrite.
+// Specialist tests, design feedback and separate outputs remain schedulable.
+// A real review failure goes through the receipt and manager instead.
+fn validate_review_boundaries(tasks: &[Task], reviewer: &str) -> Result<(), String> {
+    for gate in tasks.iter().filter(|t| {
+        t.role_id == reviewer && t.access == "read"
+            && !matches!(t.stage.as_str(), "technical_review" | "testing" | "visual_review" | "validation" | "code_review")
+    }) {
+        for writer in tasks.iter().filter(|t| t.access == "write" && predecessor(tasks, gate, &t.id)) {
+            if tasks.iter().any(|later| {
+                later.access == "write" && later.role_id == writer.role_id
+                    && later.paths.iter().any(|path| writer.paths.contains(path))
+                    && predecessor(tasks, later, &gate.id)
+            }) {
+                return Err(format!("不要预排复核返工循环。保留 {} 的首版交付和其他独立分支，移除 {} 及预排的修复、复查。由宿主自动调度最终复核，收到真实未通过项后才安排返工。", writer.id, gate.id));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_pipeline(value: &Workflow, tasks: &[Task], p: &Plan) -> Result<(), String> {
     if p.complexity.as_deref().is_some_and(|level| !["simple", "standard", "complex"].contains(&level))
         || p.brief.chars().count() > 3000
@@ -374,6 +442,9 @@ fn validate_pipeline(value: &Workflow, tasks: &[Task], p: &Plan) -> Result<(), S
         }
         if value.spec.members.len() > 1 && tasks.iter().any(|t| t.role_id == p.reviewer_id && t.access == "write") {
             return Err("独立复核者不能同时承担本轮写入任务，请选择其他可用角色复核".into());
+        }
+        if value.spec.members.len() > 1 {
+            validate_review_boundaries(tasks, &p.reviewer_id)?;
         }
         return Ok(());
     }
@@ -473,7 +544,12 @@ pub fn finish(value: &mut Workflow, task: &Task, text: &str, active: bool) -> Re
             brief: None,
         }
     } else {
-        report(text)?
+        let registered = if task.phase == "review" {
+            value.governance.as_ref().unwrap().artifacts.as_slice()
+        } else {
+            &[]
+        };
+        report(text, registered)?
     };
     if r.brief.as_ref().is_some_and(|brief| brief.trim().is_empty() || brief.chars().count() > 3000) {
         return Err("全局简报需要非空内容且不超过 3000 字".into());
@@ -515,8 +591,27 @@ pub fn finish(value: &mut Workflow, task: &Task, text: &str, active: bool) -> Re
         add_artifacts(value, produced);
         return Ok(());
     }
-    let (state, mut tasks, reason, receipt, requirements) = directive(text, value)?;
-    if state == "waiting" {
+    // A review is a receipt, not an allocation. Older reviewers also send
+    // suggested tasks. Keep well-formed suggestions, but do not discard a
+    // verified failure because a non-executable hint had a bad role or scope.
+    let (state, mut tasks, reason, receipt, requirements) = if task.phase == "review" {
+        let d: Directive = serde_json::from_value(control_block(text)?)
+            .map_err(|_| "复核需提供有效的 state、tasks 和 review")?;
+        if d.tasks.len() > 32 || (!d.tasks.is_empty()
+            && d.review.as_ref().is_none_or(|r| r.verdict != "changes_requested"))
+        {
+            return Err("复核通过或阻塞时 tasks 必须为空，返工建议不能超过 32 项".into());
+        }
+        let suggestions = if d.tasks.is_empty() {
+            vec![]
+        } else {
+            directive(text, value).map(|(_, tasks, ..)| tasks).unwrap_or_default()
+        };
+        (d.state, suggestions, d.reason.map(|s| tail(&s, 2000)), d.review, d.requirements)
+    } else {
+        directive(text, value)?
+    };
+    if state == "waiting" && task.phase != "review" {
         return Err("需要用户参与时请提供可回答的问题或明确的角色加入请求，而非只停止执行".into());
     }
     if task.phase == "plan" {
@@ -535,39 +630,68 @@ pub fn finish(value: &mut Workflow, task: &Task, text: &str, active: bool) -> Re
         g.reason = p.reason;
         value.requirements = requirements;
         value.last_review = None;
+        if active {
+            value.spec.team.detail = None;
+        }
     } else if task.phase == "review" {
         review::validate(value, task, &state, &tasks, receipt.as_ref())?;
         let r = receipt.as_ref().unwrap();
-        if r.verdict == "changes_requested" {
-            if value.rework_rounds >= review::MAX_REWORK_ROUNDS {
+        if active {
+            value.spec.team.detail = None;
+        }
+        if r.verdict == "blocked" {
+            let detail = reason.filter(|s| !s.trim().is_empty())
+                .ok_or("外部阻塞需要说明具体原因和解除条件")?;
+            if active {
+                value.spec.team.status = "waiting".into();
+                value.spec.team.detail = Some(detail);
+            }
+        } else if r.verdict == "changes_requested" {
+            let stop = value.review_stop(r);
+            // At the limit preserve the repair request for explicit resume,
+            // without scheduling anything while the team is waiting.
+            value.governance.as_mut().unwrap().proposals.push(
+                json!({"from":task.role_id,"review":r,"suggestedTasks":tasks})
+            );
+            if let Some(stop) = stop {
                 if active {
                     value.spec.team.status = "waiting".into();
-                    value.spec.team.detail =
-                        Some("自动返工已达五轮，未通过的验收项已保留，请调整要求后继续".into());
+                    value.spec.team.detail = Some(format!("{stop}。已保留失败证据与成果，请检查后继续或补充要求"));
                 }
-                tasks.clear();
             } else {
                 value.rework_rounds += 1;
-                value
-                    .governance
-                    .as_mut()
-                    .unwrap()
-                    .proposals
-                    .push(json!({"from":task.role_id,"review":r,"suggestedTasks":tasks}));
-                tasks = vec![];
             }
+            tasks.clear();
         }
         value.last_review = receipt;
     } else if task.phase == "coordinate" {
+        let g = value.governance.as_ref().unwrap();
+        let repairing = g.proposals.iter().any(|p| p["review"]["verdict"] == "changes_requested");
+        if value.spec.members.len() > 1 && tasks.iter().any(|t| t.role_id == g.reviewer_id && t.access == "write") {
+            return Err("独立复核者不能承担增派或返工写入，请指派原作者或其他执行者".into());
+        }
+        if value.spec.members.len() > 1 {
+            validate_review_boundaries(&tasks, &g.reviewer_id)?;
+        }
+        if repairing {
+            if tasks.is_empty() {
+                return Err("复核尚未通过，管理者需要安排具体返工任务".into());
+            }
+            bind_repairs(value, &mut tasks);
+        }
         super::visual::validate(value, &tasks)?;
-        if tasks.is_empty()
-            && !value.governance.as_ref().unwrap().proposals.is_empty()
-            && value
-                .last_review
-                .as_ref()
-                .is_some_and(|r| r.verdict == "changes_requested")
-        {
-            return Err("复核尚未通过，管理者需要安排具体返工任务".into());
+        if !repairing && !tasks.is_empty() {
+            if value.progress.extensions >= progress::MAX_EXTENSIONS {
+                if active {
+                    value.spec.team.status = "waiting".into();
+                    value.spec.team.detail = Some(format!(
+                        "已追加 {} 批分工，仍有成员报告新缺口。保留待处理建议及成果，请检查后继续",
+                        progress::MAX_EXTENSIONS
+                    ));
+                }
+                return Ok(());
+            }
+            value.progress.extensions += 1;
         }
         let through = if tasks.is_empty() {
             Some(work_snapshot(value))
@@ -575,18 +699,31 @@ pub fn finish(value: &mut Workflow, task: &Task, text: &str, active: bool) -> Re
             None
         };
         let g = value.governance.as_mut().unwrap();
-        if let Some(brief) = r.brief {
-            g.brief = brief;
+        if !repairing {
+            // The plan is the baseline. Coordination can add execution facts,
+            // never silently replace agreed scope or acceptance criteria.
+            if let Some(note) = r.brief.filter(|b| !g.brief.contains(b.trim())) {
+                let addition = format!("\n执行补充（不改变原始约定）：{}", note.trim());
+                let room = 3000usize.saturating_sub(g.brief.chars().count());
+                if addition.chars().count() <= room {
+                    g.brief.push_str(&addition);
+                }
+            }
         }
         g.proposals.clear();
         g.coordinated_through = through;
+        if active {
+            value.spec.team.detail = None;
+        }
     } else if task.phase == "deliver" {
         if !value.tasks_settled() || !value.governance.as_ref().unwrap().proposals.is_empty() {
             return Err("成员仍有未完成任务或待处理的建议，需收齐回执并处理后才能交付".into());
         }
+        if visible(text).trim().is_empty() {
+            return Err("请在控制块之前写出用户可见的交付结果、文件和验证依据，无需重跑验证".into());
+        }
         if state != "complete"
             || !tasks.is_empty()
-            || visible(text).trim().is_empty()
             || value
                 .last_review
                 .as_ref()
@@ -633,54 +770,38 @@ pub fn instructions(value: &Workflow, task: &Task, roles: &str, tasks: &str, dut
     let g = value.governance.as_ref().unwrap();
     if ["coordinate","review","deliver"].contains(&task.phase.as_str()) {
         let phase=match task.phase.as_str() {
-            "coordinate"=>"只汇总实际交付、已登记产物、验收覆盖和未解决问题。tasks 只包含尚未完成的新缺口或返工，使用新编号；不要重新列出已完成的任务，不改写 workflow 或 requirements。没有新工作时返回 state=continue、tasks=[]，宿主自动安排独立复核。需要真正修改或整合文件时另派明确的 work 任务，本轮不修改文件。",
+            "coordinate"=>"只按回执处理阻碍验收的具体缺口，同批安排所有独立修正。沿用原始需求、已通过项和共同契约，拒绝纯润色、重复分析或互评建议。收到复核退回时仅分配未通过项，优先原负责人，注明对应编号、失败证据和复验方法，宿主提供被复核的组合版本，复核者不可写入。tasks 只包含尚未完成的新缺口或返工，使用新编号；不要重新列出已完成的任务，不改写 workflow 或 requirements。没有新工作时返回 state=continue、tasks=[]，宿主自动安排独立复核。需要真正修改或整合文件时另派明确的 work 任务，本轮不修改文件。",
             "review" if value.spec.members.len()==1=>"当前只有一个可用角色，本轮属于自查，必须明确说明不具备独立复核。逐项检查实际组合版本，不得将自报完成当证据。通过后由宿主安排交付，不重新规划工作流。",
             "review"=>"只复核实际组合版本，逐项检查当前验收；不得将成员自报完成当证据。通过后宿主安排正式交付，本轮不要重新规划工作流或重复已完成任务。",
-            _=>"当前组合版本已通过复核。只汇总最终结果、实际成果、使用方法、验证证据和限制，不重新派工，不重列已完成任务，不输出 workflow、requirements 或新review。必须 state=complete 且 tasks=[]，artifacts 必须列出真实最终文件对象；没有文件的纯回答才可为空。",
+            _=>"当前组合版本已通过复核。依据随附的复核证据与已登记产物直接交付，不重复运行已通过的检查。只汇总最终结果、实际成果、使用方法、验证证据和限制，不重新派工，不重列已完成任务，不输出 workflow、requirements 或新review。必须 state=complete 且 tasks=[]，artifacts 必须列出真实最终文件对象；没有文件的纯回答才可为空。",
         };
         let schema=match task.phase.as_str() {
             "review"=>review::prompt(value),
-            "deliver"=>"最终仅一个完整控制块：<lumo-team>{\"state\":\"complete\",\"tasks\":[],\"artifacts\":[{\"path\":\"实际成果的项目内相对路径\",\"title\":\"成果标题\",\"summary\":\"用途与验证\"}]}</lumo-team>。tasks字段必须存在且为空，artifacts逐项必须为对象，绝不把完成的任务放入tasks。".into(),
-            _=>"最终仅一个完整控制块：<lumo-team>{\"state\":\"continue\",\"tasks\":[],\"artifacts\":[]}</lumo-team>。确有新缺口时 tasks 才填新任务对象：{\"id\":\"全新编号\",\"roleId\":\"可用角色ID\",\"title\":\"新工作\",\"instruction\":\"输入、交付与验收\",\"dependsOn\":[],\"access\":\"read或write\",\"paths\":[]}。只能从当前目录选角色；brief可在共同约定变化时精简更新。".into(),
+            "deliver"=>"先写给用户看的交付正文，列出结果、文件和验证。控制块会被隐藏，不能充当正文。正文结束后仅附一个完整控制块：<lumo-team>{\"state\":\"complete\",\"tasks\":[],\"artifacts\":[{\"path\":\"实际成果的项目内相对路径\",\"title\":\"成果标题\",\"summary\":\"用途与验证\"}]}</lumo-team>。tasks字段必须存在且为空，artifacts逐项必须为对象，绝不把完成的任务放入tasks。".into(),
+            _=>"最终仅一个完整控制块：<lumo-team>{\"state\":\"continue\",\"tasks\":[],\"artifacts\":[]}</lumo-team>。确有新缺口时 tasks 才填新任务对象：{\"id\":\"全新编号\",\"roleId\":\"可用角色ID\",\"title\":\"新工作\",\"instruction\":\"输入、交付与验收\",\"dependsOn\":[],\"access\":\"read或write\",\"paths\":[]}。只能从当前目录选角色；brief 只能补充新发现的执行事实，不能覆盖已确认的约定，返工时省略。".into(),
         };
         return format!("你在 Lumo 团队中执行独立上下文任务。管理者：{}；复核者：{}。\n你的阶段：{}\n{phase}\n本次要求：{}\n当前公开任务与状态：\n{tasks}\n可用角色职责摘要：\n{roles}\n当前验收：{}\n待处理建议：{}\n已登记成果：{}\n完整资料按需用team_context召回；用户最新要求优先。所有调度字段只能放在同一个<lumo-team> JSON对象中，不输出其他阶段的schema或草稿。\n{schema}",value.spec.team.coordinator_id,g.reviewer_id,task.phase,task.instruction,serde_json::to_string(&value.requirements).unwrap(),serde_json::to_string(&g.proposals).unwrap(),serde_json::to_string(&g.artifacts).unwrap());
     }
     if value.spec.team.selection_mode.as_deref() == Some("auto") {
-        let phase = match task.phase.as_str() {
-            "plan" => "先评估任务类型、复杂度、交付风险和角色职责/能力匹配度，再从用户的完整可用角色目录选择足够完成工作的角色。角色都是用户的员工，不是需要先加入群聊的发言者。简单任务可只指派一个执行角色；复杂任务应调用足够的专家，不能为了少用角色漏掉必要能力，也不能让无关角色凑数。按实际交付需要拆分任务，不强制固定人数、阶段数或讨论轮次；每项验收关联实际执行任务。像工作流水线一样明确输入、产出、消费者和依赖，无冲突、无依赖的任务可并行。先建立精简全局简报，说明业务背景、整体目标、范围约束和跨角色共同遵循的约定。规划只读成员回执，不修改文件、不读取其他角色正在变更的文件；需要文件调查时派给相应角色。先简述选人依据，尽快提交可执行计划。",
-            "coordinate" => "作为总调度汇总已完成工作和成员建议，核对各部分是否能组成完整交付，处理接口冲突，保持最新用户要求和验收覆盖。可继续向整个可用目录派工，后续需要的新专家不必在首轮参与，也无需用户拉群。需要整合或返工时分配有新编号的具体任务。整体背景或共同约定变化时用顶层 brief 更新全局简报；不要用简报覆盖用户要求。只读取回执，不修改或核查正在变更的项目文件；文件验证另派有范围的任务。没有待补工作时返回 continue、tasks=[]，宿主会安排复核。",
-            "review" if value.spec.members.len() == 1 => "当前只有一个角色，此轮属于自查；明确说明不具备独立复核。读取真实产物并运行相关验证，逐项覆盖验收条件。",
-            "review" => "独立复核真实产物、测试结果和完整验收清单。不能将其他角色自报完成当作证据。发现问题返回 changes_requested 和具体修复任务，由管理者安排；通过后宿主安排正式交付。",
-            "deliver" => "复核已通过，向用户交付完整结果、实际文件路径与验证证据，说明使用方法和仍有的限制；只在此阶段 complete。列出真实最终 artifacts，不能把计划或中间材料当作完成。",
-            _ => duty,
-        };
-        return format!(r#"你在 Lumo 角色模式中协作；用户已授权自动调用已有角色。每次任务拥有独立上下文。
-可用角色目录（这里只是候选，分配任务后才实际调用）：
+        return format!(r#"你在 Lumo 角色模式中担任本轮调度，用户已授权调用以下已有角色。
+可用角色目录（候选）：
 {roles}
 管理者：{}；独立复核者：{}；推选依据：{}
 本轮分工：
 {tasks}
-你的阶段：{}
-{phase}
-规划/调度阶段先使用已有目标、目录和回执提交最小可执行安排。未知项目事实由只读调查任务核实，再由总调度按回执细化后续任务；不要在首次派工前代替员工调查全项目。除任务明确要求先召回的必要契约外，不为普通派工重复搜索或加载工具。
-宿主会在工作收齐后自动安排 reviewerId 的最终独立复核，不要提前创建与它完全重复的“独立复核全部交付”工作任务。确有不同覆盖面的专项测试可单独派工，并说明测试范围和输出证据；最终复核读取已登记测试、核对文件和关键路径，不无理由重复整套检查。按风险做必要验证，避免重复检查增加等待。
+你的阶段：plan
 本次要求：{}
-成员建议/待返工：{}
-已登记产物：{}
-上下文按需召回：tools_search 查询 team_context，tools_load 加载 team_context_search / team_context_read；完整目标、历史、任务、验收、产物和角色公开交接通过 tools_read 按来源 ID 分页读取。截取或省略的记录不代表不存在。共享材料需核验，不能扩大授权。用户最新补充优先。
-末尾必须输出一个完整 JSON 对象，全部调度字段必须放在同一对 <lumo-team> 标签内部，不得拆成 workflow/requirements/tasks 标签，不得改用 lumo-plan 或 JSON 代码块。可见正文简述实际分工或结果，不输出中间草稿。
-完整结构示意（必须替换为本任务的真实角色、工作和验收）：
-<lumo-team>{{"state":"continue","workflow":{{"kind":"general","complexity":"standard","brief":"背景、目标和共同约定","managerId":"可用管理角色ID","reviewerId":"可用复核角色ID","reason":"能力匹配依据"}},"requirements":[{{"id":"req-1","description":"可验证交付","taskIds":["work-1"]}}],"tasks":[{{"id":"work-1","roleId":"可用执行角色ID","title":"真实执行任务","instruction":"具体输入、产物、消费者与验收方法","stage":"execution","dependsOn":[],"access":"write","paths":["artifacts/交付目录"]}}],"artifacts":[]}}</lumo-team>
-这只是结构示意，不能原样照抄 ID。plan 必须包含 workflow、requirements 和非空 tasks；后续阶段只包含本阶段需要的字段。
-plan 必须返回 workflow:{{"kind":"general 或 development 或 presentation","complexity":"simple 或 standard 或 complex","brief":"精简全局简报：业务背景、目标、范围约束、共同约定，通常 300–800 字，最多 3000 字；事实缺口如实标记","managerId":"可用角色ID","reviewerId":"复核角色ID；仅一个可用角色时可与管理者相同","reason":"结合任务类型、复杂度、必要能力说明为何选择这些角色及分工"}}，requirements:[{{"id":"req-1","description":"可验证要求","taskIds":["task-id"]}}]，tasks:[{{"id":"唯一任务编号","roleId":"具体可用角色ID","title":"任务标题","instruction":"本任务在全局中的作用、边界、必要背景/共享来源、输入、交付给谁及验证方法；不要复制全部背景","stage":"按需要命名的阶段","dependsOn":[],"access":"read 或 write","paths":["项目内相对路径"]}}]。只给真正消费前序产出的任务设置 dependsOn；写入范围未知时 paths=[] 将独占文件范围。只能向目录中可用角色派工。多个可用角色时，复核者不得承担本轮写入任务；只有一个可用角色时允许自查并如实说明。
-artifacts 为 [{{"path":"真实存在的项目内相对文件路径","title":"标题","summary":"用途与验证"}}]。presentation 最终交付真实 PPTX；development 最终交付实际代码与运行文档；general 按用户请求交付。角色数量和任务阶段由你根据具体工作决定，无需固定讨论轮次。
-只有确实缺少必要用户信息才返回 state=waiting,tasks=[],interaction:{{"kind":"question","question":"明确问题","options":[]}}。可用目录没有合适能力时，可请求 create_role 并提供 draft:{{"name":"角色名称","identity":"职责与边界"}} 和 question；新建配置由用户决定。已有可用角色无需加入确认。
-{}"#,value.spec.team.coordinator_id,g.reviewer_id,g.reason,task.phase,task.instruction,serde_json::to_string(&g.proposals).unwrap(),serde_json::to_string(&g.artifacts).unwrap(),if task.phase=="review"{review::prompt(value)}else{format!("当前必须逐项覆盖的验收清单：{}",serde_json::to_string(&value.requirements).unwrap())});
+评估任务类型、复杂度和能力匹配，直接提交覆盖全部交付的可执行计划。用户已明确的目标、约束、验收口径写进简短 brief，作为共同基线。并行成员共用的接口、字段类型、路径和样例先在 brief 一次约定，避免各自猜测对方输出。验收项保留用户明确的字段类型和异常语义。示例占位符与明确类型不同时按明确类型写真实样例。无须另派角色重述、互评需求。除非缺少用户指定的必要契约，本轮不用工具调查文件、检查环境或实施，核查工作并入实际负责人的任务。
+按最终产物反推输入和职责，每项交付只有一个写入负责人。首批一次列全可独立开工的分支和后续依赖。宿主会按可用资源和本轮设置自动安排并发，不要分批等待或为限制并发添加依赖。多份独立成果优先交给不同合适角色，各项 dependsOn 均为空，paths 精确到独立文件或目录。只给必须读取前序成果的任务填写依赖，例如整合依赖两个输入。只读检查用 read，写文件用 write，未知范围 paths=[] 在共享目录独占。确实不可分或缺合适角色时允许单人执行，不为凑数派工。若复杂任务只有一个起点，在 reason 说明真正的前置约束。
+每个验收项关联实际工作，开发要有实现和自测，整合与专项验证按需要安排。宿主收齐首版后自动进行独立复核。计划只写首版交付与必要的专项测试。即使用户要求复核、发现缺陷后修正再验收，也禁止在 tasks 预排复核、返工、再复核链，只有收到真实失败回执才能派修复。多个角色时 reviewerId 与 managerId 不同，复核者不得写入；仅一人时明确自查。
+简述分工，末尾只输出一个完整控制块。替换示例中的全部占位符，按交付数量扩展数组，不输出草稿。
+<lumo-team>{{"state":"continue","workflow":{{"kind":"general","complexity":"standard","brief":"目标、范围、共享输入与约定","managerId":"管理者ID","reviewerId":"复核者ID","reason":"分工依据"}},"requirements":[{{"id":"r1","description":"可验证的用户诉求","taskIds":["a"]}}],"tasks":[{{"id":"a","roleId":"执行者ID","title":"交付名称","instruction":"输入、边界、产出及验证方法","stage":"execution","dependsOn":[],"access":"write","paths":["相对路径"]}}],"artifacts":[]}}</lumo-team>
+kind 取 general、development（代码和运行文档）或 presentation（真实 PPTX）；complexity 取 simple、standard 或 complex。任务 id 仅用字母数字、横线及下划线。只有缺少无法自行获得的必要信息才用 state=waiting、tasks=[] 和 interaction:{{"kind":"question","question":"明确问题","options":[]}}。确无可用能力时使用 kind=create_role、question 和 draft:{{"name":"角色名称","identity":"职责与边界"}}，新建配置由用户决定。"#,value.spec.team.coordinator_id,g.reviewer_id,g.reason,task.instruction);
     }
     let catalog = "以上成员列表即当前可用目录；直接按 roleId 指派，其他角色不会自动发言。";
     let phase=match task.phase.as_str(){
         "plan"=>"你是临时统筹者。先理解原始要求；必要的偏好、范围、交付格式不清楚时向用户提问确认，不要擅自假定，也不要为了普通实现决策反复询问。按成员身份推选真正适合的管理者与不同的独立复核者；按任务需要从可用目录直接选择最少必要角色，无需用户拉群或确认已有角色加入；确实没有可用能力时再说明缺口。规划所有分工和依赖，之后成员可在不冲突的范围并发执行。先用简短可见文本说明正在核对什么、准备交给谁；及时报告真实进展。优先产出最小完整且可执行的计划，避免长篇重复解释；验收项与任务说明保持简洁。控制块只在最终答复输出一次，不在中途输出草稿。规划只使用需求和成员回执，不读取正在变更的工作区文件；必要的文件核查另派任务。",
-        "coordinate"=>"你是管理者。汇总实际成员交付与建议，核对需求覆盖和待复核问题。协调期间只读取成员回执和需求/设计记录，不读取正在变更的工作区文件，也不修改项目文件；需要核对文件则另派有明确范围的复核任务。只有你可分配下一批任务或返工；需要整合则指派整合角色（也可自己承担）。有返工意见必须安排具体补齐，不得将错就错。若已有产物完整整合且无待解决问题，返回 continue 且 tasks=[]，宿主自动安排独立复核。",
+        "coordinate"=>"你是管理者。汇总实际成员交付与建议，核对需求覆盖和待复核问题。协调期间只读取成员回执和需求/设计记录，不读取正在变更的工作区文件，也不修改项目文件；需要核对文件则另派有明确范围的复核任务。只有你可分配下一批任务或返工。若已有产物完整整合且无待解决问题，返回 continue 且 tasks=[]，宿主自动安排独立复核。",
         "review" if value.spec.members.len() == 1 => "当前只有你一个角色，本轮属于自查，不能宣称独立复核。按原始要求执行真实验证，清晰说明验证范围。",
         "review"=>"你是独立复核者。对照原始需求、当前完整清单与真实文件/测试证据复核；不能只相信自报完成。不足时提出具体返工建议，宿主交管理者安排。通过后宿主还会安排管理者正式交付，不能替代最终交付。",
         "deliver"=>"你是管理者。独立复核已通过。给用户总结完整结果、实际产物、验证和使用/运行/部署方法；列出最终 artifacts。仅此阶段才可 complete。不得把中间资料冒充用户要的 PPT 或代码交付。",
@@ -791,6 +912,7 @@ pub fn respond(
     let user = json!({"id":format!("team-answer-{}",response.interaction_id),"role":"user","name":"你","time":now(),"blocks":[{"id":"answer","type":"text","text":answer}]});
     v.guidance.push(user.clone());
     v.governance.as_mut().unwrap().interaction = None;
+    v.progress.extensions = 0;
     v.spec.team.status = "active".into();
     v.spec.team.detail = None;
     v.stalled = 0;

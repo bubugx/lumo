@@ -10,6 +10,7 @@ import {
   FilePlus2,
   Plus,
   Pencil,
+  Settings2,
   Sparkles,
   MessageCircle,
   History,
@@ -25,6 +26,8 @@ import { availableRoles, roleReadiness } from "../lib/role-mode";
 import { call, errorText } from "../lib/bridge";
 import type { PermissionMode, Resource, Role, Session } from "../lib/types";
 import { openRoleConversation } from "../lib/role-record-actions";
+import { resolveTeamConcurrency, useNextTeamConcurrency } from "../lib/team-concurrency";
+import { concurrencyLabel, TeamConcurrencyDialog } from "./TeamConcurrencyDialog";
 export const permissionModes = [
   {
     id: "ask" as const,
@@ -115,9 +118,12 @@ export function RoleDirectory({
       agents: state.agents,
       detections: state.detections,
       roles: state.roles,
+      teamConcurrency: state.teamConcurrency,
     })),
   );
   const [query, setQuery] = useState("");
+  const [showConcurrency, setShowConcurrency] = useState(false);
+  const pending = useNextTeamConcurrency((s) => s.get(session.id));
   const [open, setOpen] = useState(false);
   const available = s.roles.filter((r) => !r.archivedAt);
   const automatic = availableRoles(s.roles, s.detections);
@@ -128,7 +134,7 @@ export function RoleDirectory({
   const roles = available.filter(
     (role) => !searchable || role.name.toLowerCase().includes(query.toLowerCase()),
   );
-  return (
+  const directory = (
     <Popover
       label="角色目录"
       className="role-directory-popover"
@@ -139,8 +145,8 @@ export function RoleDirectory({
         <UiButton
           type="button"
           className="plain role-directory-trigger"
-          aria-label={`查看角色目录，${automatic.length} 个角色可自动调用`}
-          title="查看角色目录 · 按任务自动分工"
+          aria-label={`查看角色目录，${automatic.length} 个角色可自动调用${pending ? `，下轮并发${concurrencyLabel(pending)}` : ""}`}
+          title="查看角色目录与并发设置"
         >
           {previews.length ? (
             <span className="role-directory-avatars" aria-hidden="true">
@@ -153,10 +159,16 @@ export function RoleDirectory({
           ) : (
             <Sparkles size={14} aria-hidden="true" />
           )}
-          <span className="role-directory-label">自动协作</span>
-          <span className="role-directory-count" aria-hidden="true">
-            {automatic.length}
+          <span className="role-directory-label">
+            {pending
+              ? `下轮并发 · ${pending.mode === "custom" ? pending.limit : concurrencyLabel(pending)}`
+              : "自动协作"}
           </span>
+          {!pending && (
+            <span className="role-directory-count" aria-hidden="true">
+              {automatic.length}
+            </span>
+          )}
         </UiButton>
       }
     >
@@ -176,7 +188,19 @@ export function RoleDirectory({
         </UiButton>
       </div>
       <div className="role-directory-summary">
-        <span>按任务自动分工</span>
+        <UiButton
+          className="plain"
+          type="button"
+          aria-label="当前会话并发设置"
+          onClick={() => {
+            setOpen(false);
+            setShowConcurrency(true);
+          }}
+        >
+          <Settings2 size={13} />
+          {pending ? "下轮并发" : "并发"} ·{" "}
+          {concurrencyLabel(pending ?? resolveTeamConcurrency(s, session))}
+        </UiButton>
         <span>
           {automatic.length} 个可自动调用{active.length ? ` · ${active.length} 个已参与` : ""}
         </span>
@@ -268,6 +292,18 @@ export function RoleDirectory({
       </div>
       <small className="popover-footnote">Agent 自动调用角色；输入 @ 可直接指派。</small>
     </Popover>
+  );
+  return (
+    <>
+      {directory}
+      {showConcurrency && (
+        <TeamConcurrencyDialog
+          key={session.id}
+          session={session}
+          onClose={() => setShowConcurrency(false)}
+        />
+      )}
+    </>
   );
 }
 import { knowledgeExtensions } from "./KnowledgeLibrary";

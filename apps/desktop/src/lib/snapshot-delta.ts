@@ -2,17 +2,18 @@ import { pendingBlocks } from "./snapshot-pages";
 import type { Message, Snapshot } from "./types";
 
 type Position = {
-  sessionIndex: number;
   messageIndex: number;
-  sessionId: string;
   messageId: string;
 };
 type Blocks = Message["blocks"];
-type BlockIndex = {
+type SessionHistory = {
+  sessionIndex: number;
+  messageCount: number;
+  positions: WeakMap<Message, { messageIndex: number; blocks: Blocks }>;
   settled: WeakMap<Blocks, Position>;
   streaming: WeakMap<Blocks[number], Position & { blocks: Blocks }>;
 };
-type Base = { generation: string; revision: number; index: BlockIndex };
+type Base = { generation: string; revision: number; index: Map<string, SessionHistory> };
 export type SnapshotReceipt = { generation: string | null; postCommitError?: string } | null;
 
 // Matches PAGE_BLOCKS in workspace_history.rs. Leave both final pages out:
@@ -28,41 +29,69 @@ function commonPages(blocks: Blocks, previous: Blocks) {
 // Only settled, immutable block arrays are reusable in full. Streaming updates
 // copy the array and replace edited blocks, so verify each shared block by identity.
 function prepare(snapshot: Snapshot, base?: Base) {
-  const index: BlockIndex = { settled: new WeakMap(), streaming: new WeakMap() };
+  const index = new Map<string, SessionHistory>();
+  const histories: [number, number][] = [];
   const reuse: [number, number, number, number][] = [];
   const prefixes: [number, number, number, number, number][] = [];
   const sessions = snapshot.sessions.map((session, sessionIndex) => {
     if (!session?.id || typeof session.id !== "string" || !Array.isArray(session.messages))
       return session;
+    const previous = base?.index.get(session.id);
+    // Keep message state out of a settings save when the renderer still has
+    // the same immutable rows as the acknowledged workspace generation.
+    if (
+      previous &&
+      !index.has(session.id) &&
+      session.messages.length > 0 &&
+      session.messages.length === previous.messageCount &&
+      session.messages.findIndex((message, i) => {
+        const row = previous.positions.get(message);
+        return row?.messageIndex !== i || row.blocks !== (pendingBlocks(message) ?? message.blocks);
+      }) === -1
+    ) {
+      histories.push([sessionIndex, previous.sessionIndex]);
+      index.set(session.id, { ...previous, sessionIndex });
+      return { ...session, messages: [] };
+    }
+    const history: SessionHistory = {
+      sessionIndex,
+      messageCount: session.messages.length,
+      positions: new WeakMap(),
+      settled: new WeakMap(),
+      streaming: new WeakMap(),
+    };
+    index.set(session.id, history);
     let changed = false;
     const messages = session.messages.map((message, messageIndex) => {
-      if (!message?.id || typeof message.id !== "string") return message;
-      const position = { sessionIndex, messageIndex, sessionId: session.id, messageId: message.id };
+      if (!message || typeof message !== "object") return message;
       const deferred = pendingBlocks(message);
       const blocks = deferred ?? message.blocks;
+      history.positions.set(message, { messageIndex, blocks });
+      if (!message.id || typeof message.id !== "string") return message;
+      const position = { messageIndex, messageId: message.id };
       if (!deferred && (!Array.isArray(blocks) || !blocks.length)) return message;
       if (message.status === "thinking" || message.status === "approval") {
         if (blocks.length <= pageBlocks || !blocks[0] || typeof blocks[0] !== "object")
           return message;
-        const previous = base?.index.streaming.get(blocks[0]);
-        index.streaming.set(blocks[0], { ...position, blocks });
-        if (previous?.sessionId !== session.id || previous.messageId !== message.id) return message;
-        const pages = commonPages(blocks, previous.blocks);
+        const streamed = previous?.streaming.get(blocks[0]);
+        history.streaming.set(blocks[0], { ...position, blocks });
+        if (!previous || streamed?.messageId !== message.id) return message;
+        const pages = commonPages(blocks, streamed.blocks);
         if (!pages) return message;
         prefixes.push([
           sessionIndex,
           messageIndex,
           previous.sessionIndex,
-          previous.messageIndex,
+          streamed.messageIndex,
           pages,
         ]);
         changed = true;
         return { ...message, blocks: blocks.slice(pages * pageBlocks) };
       }
-      const previous = base?.index.settled.get(blocks);
-      index.settled.set(blocks, position);
-      if (previous?.sessionId !== session.id || previous.messageId !== message.id) return message;
-      reuse.push([sessionIndex, messageIndex, previous.sessionIndex, previous.messageIndex]);
+      const settled = previous?.settled.get(blocks);
+      history.settled.set(blocks, position);
+      if (!previous || settled?.messageId !== message.id) return message;
+      reuse.push([sessionIndex, messageIndex, previous.sessionIndex, settled.messageIndex]);
       changed = true;
       // Object rest destructuring would invoke the getter on a cold message.
       return Object.fromEntries(
@@ -81,6 +110,7 @@ function prepare(snapshot: Snapshot, base?: Base) {
         _historyDelta: {
           base: base.generation,
           reuse,
+          ...(histories.length ? { histories } : {}),
           ...(prefixes.length ? { prefixes } : {}),
         },
       }

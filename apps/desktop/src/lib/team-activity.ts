@@ -1,5 +1,5 @@
 import { activityLabel } from "@lumo/protocol/activity";
-import { teamControlProgress } from "./team";
+import { teamControlProgress, teamTasksConflict } from "./team";
 import type { Message, Role, Session, TeamRun, TeamTask } from "./types";
 
 export type TeamRoleActivity = {
@@ -34,7 +34,8 @@ export const teamTaskStates: Record<TeamTask["status"], string> = {
 };
 export function taskWaitReason(task: TeamTask, run: TeamRun): string {
   if (task.status !== "pending") return "";
-  if (run.status !== "active") return run.status === "waiting" ? "等待补充要求" : "团队已暂停";
+  if (run.status === "waiting") return task.waitingReason || run.detail || "等待补充要求";
+  if (run.status !== "active") return "团队已暂停";
   if (task.waitingReason) return task.waitingReason;
   const pending = task.dependsOn.filter(
     (id) => run.tasks.find((t) => t.id === id)?.status !== "completed",
@@ -46,6 +47,13 @@ export function taskWaitReason(task: TeamTask, run: TeamRun): string {
       .join("、")}`;
   if (run.tasks.some((t) => t.roleId === task.roleId && t.status === "running"))
     return "等待该成员当前任务结束";
+  const running = run.tasks.filter((t) => t.status === "running");
+  if (!run.hostManaged) {
+    const blocked = running.find((other) => teamTasksConflict(task, other));
+    if (blocked) return `等待文件范围释放：${blocked.title}`;
+  }
+  if (run.concurrency?.mode === "custom" && running.length >= run.concurrency.limit)
+    return "已达本轮并发上限，等待空闲名额";
   return "等待调度";
 }
 

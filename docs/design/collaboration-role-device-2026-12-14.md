@@ -53,7 +53,7 @@
 | 团队执行台有任务图、上下文来源、故障定位、真实计时、验收和成果导航 | [team-console](../../plugins/team-console/src/app.tsx)、[team-view](../../packages/team-view/src/Pipeline.tsx)                                                                                                     | 保留成熟能力，重组为角色／电脑／交接三个视角                           |
 | 执行台目前只读，快照仅覆盖 team 会话                               | [plugin-collaboration](../../apps/desktop/src/lib/plugin-collaboration.ts)、[plugin-sdk](../../packages/plugin-sdk/index.ts)、[插件声明](../../plugins/team-console/lumo.plugin.json)                              | 单聊中的设备任务也需进入统一投影；操作由宿主托管，不能暗中扩大插件权限 |
 
-当前本地团队执行并发上限为 3，同角色串行；设备派发有自己的容量限制。不能把“三台电脑”直接换算成“原有并发乘三”，也不能在没有新增遥测时展示 CPU、内存或模型吞吐量。
+本地团队按[并发策略](../architecture/role-mode.md#并发策略)调度，默认按就绪任务和资源状态并行。同角色串行，设备派发有自己的容量限制。不能把“三台电脑”直接换算成“原有并发乘三”，也不能在没有新增遥测时展示 CPU、内存或模型吞吐量。
 
 ### Orca 当前 Bots 的真实设计
 

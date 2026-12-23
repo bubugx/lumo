@@ -41,23 +41,25 @@ try {
   await add.click();
   assert.equal((await page.evaluate(() => window.taskManagementQA.settings())).columns.length, 0);
   await dialog.getByRole("textbox", { name: "队列名称 2", exact: true }).fill("内容制作");
-  const toggle = dialog.getByRole("switch", { name: "队列 2需要确认", exact: true });
-  assert.equal(await toggle.getAttribute("aria-checked"), "true");
-  await toggle.focus();
-  await page.keyboard.press("Space");
-  assert.equal(await toggle.getAttribute("aria-checked"), "false");
+  assert.equal(await dialog.getByRole("switch").count(), 0);
   await capture("queues-create-light");
   await dialog.getByRole("button", { name: "保存任务队列", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
   const [release, content] = (await page.evaluate(() => window.taskManagementQA.settings()))
     .columns;
-  assert.equal(release.automatic, false);
-  assert.equal(content.automatic, true);
+  assert.equal(release.name, "版本发布");
+  assert.equal(content.name, "内容制作");
+  assert.equal("automatic" in release, false);
+  assert.equal("automatic" in content, false);
   assert.equal("stage" in release, false);
   checks.push(
-    "Queue form has no stage field; icon-only dashed add spans the row and never submits; confirmation switch supports Space and persists",
+    "Queue form saves group names without stage or automatic settings; icon-only dashed add spans the row and never submits",
   );
 
+  await page
+    .getByRole("navigation", { name: "任务视图" })
+    .getByRole("button", { name: /全部任务/ })
+    .click();
   const original = await page.evaluate(() => window.taskManagementQA.items());
   for (const item of original) {
     await page.getByRole("button", { name: `管理任务：${item.title}`, exact: true }).click();
@@ -76,6 +78,17 @@ try {
   await page.getByRole("button", { name: "查看队列：版本发布", exact: true }).click();
   assert.equal(await page.locator("[data-board-column]").count(), 5);
   assert.equal(await page.locator("[data-task-id]").count(), 5);
+  const readyBadge = page.locator('[data-task-id="delete-task"] .inbox-task-automation-badge');
+  assert.equal(await readyBadge.count(), 0);
+  await page.getByRole("button", { name: "开启自动调度", exact: true }).click();
+  await readyBadge.waitFor();
+  assert.equal(await readyBadge.textContent(), "全局调度");
+  assert.equal(
+    await page.locator('[data-task-id="clarify-task"] .inbox-task-automation-badge').count(),
+    0,
+  );
+  await page.getByRole("button", { name: "暂停自动调度", exact: true }).click();
+  await readyBadge.waitFor({ state: "detached" });
   await capture("queues-board-light");
   await page.locator(".inbox-sidebar-new").click();
   const create = page.getByRole("dialog", { name: "新建任务", exact: true });
@@ -86,7 +99,7 @@ try {
   );
   await create.getByRole("button", { name: "取消", exact: true }).click();
   checks.push(
-    "Card menus assign queues in all five stages without changing state; sidebar filters retain five stages; new tasks inherit the selected queue",
+    "Assigning and filtering groups preserves all five stages; only ready tasks show the global badge when enabled; new tasks inherit the selected queue",
   );
 
   await page.getByRole("button", { name: "查看任务：移动端任务详情调整", exact: true }).click();

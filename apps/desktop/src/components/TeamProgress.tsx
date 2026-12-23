@@ -1,21 +1,31 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { teamActivities } from "../lib/team-activity";
 import { teamPhases } from "../lib/team-workflow";
 import { useHub } from "../lib/store";
 import { Button as UiButton } from "@lumo/ui";
 import { Check, Loader2, Workflow, Pause, Play } from "lucide-react";
 import { teamRunLabels } from "../lib/team-workflow";
-import type { Role, Session } from "../lib/types";
+import type { Role, Session, TeamRun } from "../lib/types";
 import { conversationTeamRun } from "../lib/team-governance";
 import "../team-status.less";
 import { openTeamConsole } from "../lib/collaboration-actions";
 import { patchSession } from "../lib/store";
+
+function rateLimitWait(run?: TeamRun) {
+  if (!run || run.tasks.some((task) => task.status === "running")) return;
+  return run.tasks.find(
+    (task) => task.status === "pending" && task.waitingReason?.startsWith("模型服务限流"),
+  )?.waitingReason;
+}
+
 /** Execution status and controls remain available without a visualization plugin. */
 export function TeamProgress({ session }: { session?: Session }) {
   const roles = useHub((state) => state.roles);
   const run = conversationTeamRun(session);
   if (!session || !run) return null;
   const tasks = run.tasks.filter((t) => t.status !== "superseded" && t.phase === "work");
+  const running = tasks.filter((t) => t.status === "running").length;
+  const completed = tasks.filter((t) => t.status === "completed").length;
   const active = run.status === "active";
   const awaitingNextRun =
     active &&
@@ -24,11 +34,14 @@ export function TeamProgress({ session }: { session?: Session }) {
     session.execution.nextRun != null;
   const current =
     run.tasks.find((t) => t.status === "running") || run.tasks.find((t) => t.status === "pending");
+  const rateLimit = active ? rateLimitWait(run) : undefined;
   const label = awaitingNextRun
     ? "等待下一轮"
-    : active && current
-      ? teamPhases[current.phase]
-      : teamRunLabels[run.status];
+    : rateLimit
+      ? "等待模型恢复"
+      : active && current
+        ? teamPhases[current.phase]
+        : teamRunLabels[run.status];
   return (
     <div className={`team-workflow ${run.status}`}>
       <div className="team-progress-summary" role="status">
@@ -41,10 +54,16 @@ export function TeamProgress({ session }: { session?: Session }) {
         )}
         <strong>团队协作</strong>
         <span>{label}</span>
-        <span className="team-progress-count">
-          {tasks.length
-            ? `成员任务 ${tasks.filter((t) => t.status === "completed").length} / ${tasks.length}`
-            : "尚未派工"}
+        <span
+          className="team-progress-count"
+          title={
+            run.concurrency?.mode === "custom"
+              ? `本轮并发上限为 ${run.concurrency.limit} 项`
+              : undefined
+          }
+        >
+          {tasks.length ? `已完成 ${completed} / ${tasks.length}` : "尚未派工"}
+          {active && running > 0 && ` · ${running} 项执行中`}
         </span>
       </div>
       <UiButton
@@ -81,12 +100,22 @@ export function TeamProgress({ session }: { session?: Session }) {
           {run.status === "active" ? <Pause size={14} /> : <Play size={14} />}
         </UiButton>
       )}
-      {active && !awaitingNextRun && <TeamLiveStatus session={session} roles={roles} />}
+      {active && !awaitingNextRun && (
+        <TeamLiveStatus session={session} roles={roles} rateLimit={rateLimit} />
+      )}
     </div>
   );
 }
 
-function TeamLiveStatus({ session, roles }: { session: Session; roles: Role[] }) {
+function TeamLiveStatus({
+  session,
+  roles,
+  rateLimit,
+}: {
+  session: Session;
+  roles: Role[];
+  rateLimit?: string;
+}) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -95,11 +124,15 @@ function TeamLiveStatus({ session, roles }: { session: Session; roles: Role[] })
   const current = teamActivities(session, roles, now).filter((a) =>
     ["connecting", "thinking", "working", "approval"].includes(a.state),
   );
+  const messages = useMemo(
+    () => new Map(session.messages.map((m) => [m.id, m])),
+    [session.messages],
+  );
   return (
     <div className="team-live-status" role="status">
       {current.length > 1 && <strong>{current.length} 位成员正在协作</strong>}
       {current.map((activity) => {
-        const message = session.messages.find((m) => m.id === activity.messageId);
+        const message = activity.messageId ? messages.get(activity.messageId) : undefined;
         const at = message?.agentVisibleProgressAt ?? message?.time;
         return (
           <div key={activity.roleId}>
@@ -116,7 +149,7 @@ function TeamLiveStatus({ session, roles }: { session: Session; roles: Role[] })
           </div>
         );
       })}
-      {!current.length && (session.teamRun?.detail || "正在检查可执行分工与前置依赖…")}
+      {!current.length && (rateLimit || session.teamRun?.detail || "正在检查可执行分工与前置依赖…")}
     </div>
   );
 }
@@ -133,6 +166,7 @@ export function TeamPreparation({ session }: { session?: Session }) {
   );
   const visible =
     run?.status === "active" &&
+    !rateLimitWait(run) &&
     !(
       session?.execution?.kind === "loop" &&
       session.execution.status === "active" &&

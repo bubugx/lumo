@@ -227,8 +227,8 @@ pub(crate) fn publish_save(
     snapshot: &Value,
     prepared: PreparedSnapshot,
 ) -> Result<(), String> {
-    commit_save(file, store, snapshot, prepared)?;
-    crate::host_team::role_policy::publish(store,snapshot)
+    let projection = commit_save(file, store, snapshot, prepared)?;
+    crate::host_team::role_policy::publish(store, projection.as_ref().unwrap_or(snapshot))
 }
 
 // Successful return is the publication boundary. Subsequent host projections
@@ -238,7 +238,7 @@ pub(crate) fn commit_save(
     store: &HostStore,
     snapshot: &Value,
     prepared: PreparedSnapshot,
-) -> Result<(), String> {
+) -> Result<Option<Value>, String> {
     store.validate_projection(snapshot)?;
     // An obsolete WebView must not roll back an already saved projection,
     // even before it reaches the compaction horizon.

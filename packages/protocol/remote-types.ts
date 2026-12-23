@@ -41,7 +41,7 @@ export type RemoteModelOptions = {
     id: string;
     name: string;
     isDefault?: boolean;
-    supportedReasoningEfforts?: { reasoningEffort: string; description?: string }[];
+    supportedReasoningEfforts?: import("./reasoning-effort").ReasoningEffort[];
     defaultReasoningEffort?: string;
   }[];
   profiles: { id: string; name: string }[];

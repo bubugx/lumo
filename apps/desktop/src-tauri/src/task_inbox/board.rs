@@ -1,5 +1,4 @@
 //! Task lifecycle is a projection of real host receipts plus explicit review.
-//! Local board commands never turn external proposal permission into execution.
 use super::*;
 use crate::host_store::StoredEvent;
 use rusqlite::{Connection, Transaction};
@@ -17,6 +16,8 @@ pub struct Action {
     pub before_id: Option<String>,
     #[serde(default)]
     pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Draft>,
 }
 
 pub(super) fn schema(store: &HostStore) -> Result<(), String> {
@@ -323,6 +324,7 @@ fn validate_action(request: &Action) -> Result<(), String> {
         "request-cleanup", "cancel-cleanup", "link-session",
     ]
     .contains(&request.action.as_str())
+        || (request.draft.is_some() && request.action != "link-session")
         || request
             .note
             .as_ref()
@@ -401,6 +403,11 @@ fn apply_on(tx: Transaction<'_>, request: &Action, snapshot: Option<&Value>) -> 
     let mut item = current(&tx, request)?;
     match request.action.as_str() {
         "link-session" => {
+            if let Some(draft) = &request.draft {
+                validate(draft)?;
+                super::automation::validate_policy_references(&tx, &item.id, draft.automation.as_ref())?;
+                item.draft = draft.clone();
+            }
             super::connections::link_session_on(
                 &tx, snapshot.ok_or("会话列表不可用，请刷新后重试")?, &mut item,
                 request.note.as_deref().filter(|id| !id.is_empty()).ok_or("请选择要关联的会话")?,
@@ -441,7 +448,6 @@ fn apply_on(tx: Transaction<'_>, request: &Action, snapshot: Option<&Value>) -> 
         }
         "reorder" => reorder_on(&tx, &mut item, request.before_id.as_deref())?,
         "stop" if item.state == "started" && !is_active_on(&tx, &item)? => {
-            item.draft.automation.get_or_insert_with(Default::default).enabled = false;
             item.management.resumed_approval = None;
         }
         "delete" => {

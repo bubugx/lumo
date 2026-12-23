@@ -332,6 +332,7 @@ fn action(item: &Item, command: &str, operation: &str) -> board::Action {
         note: None,
         before_id: None,
         run_id: item.run_id.clone(),
+        draft: None,
     }
 }
 fn ready_proposal(key: &str) -> Proposal {
@@ -1211,25 +1212,35 @@ fn automation_dependencies_are_versioned_and_cycles_are_rejected() {
     assert_eq!(get_on(&store.connection().unwrap(), &b.id).unwrap().management.waiting_reason.as_deref(), Some("等待前置任务验收"));
     let mut draft = a.draft.clone(); draft.automation = Some(automation::Policy { dependencies: vec![b.id.clone()], ..Default::default() });
     assert!(update(&store, &a.id, a.revision, "policy", Some(draft)).unwrap_err().contains("循环"));
-    assert!(automation::manage_on(&store, &file, &action(&b, "stale-enable", "enable-auto")).is_ok());
-    assert!(automation::manage_on(&store, &file, &action(&b, "old-pause", "pause-auto")).is_err());
+    automation::manage_on(&store, &file, &action(&b, "archive-dependency", "archive")).unwrap();
+    assert!(automation::manage_on(&store, &file, &action(&b, "stale-pause", "pause-auto")).is_err());
 }
 
 #[test]
-fn archive_restore_is_idempotent_and_never_enables_automation() {
-    let (dir, store) = store(); let file = launch_fixture(&dir);
-    let item = submit(&store, ready_proposal("archive-auto"), source()).unwrap();
-    let item = automation::manage_on(&store, &file, &action(&item, "enable-auto", "enable-auto")).unwrap();
+fn archive_and_dismiss_exclude_tasks_until_restore() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    automation::save_settings(&store, automation::Settings { enabled: true, ..Default::default() }).unwrap();
+    let db = store.connection().unwrap();
+    let mut proposal = ready_proposal("archive-auto");
+    proposal.draft.automation = Some(automation::Policy { enabled: true, ..Default::default() });
+    let item = submit(&store, proposal, source()).unwrap();
+    let original = serde_json::to_value(&item.draft.automation).unwrap();
     let request = action(&item, "archive-auto", "archive");
     let archived = automation::manage_on(&store, &file, &request).unwrap();
-    assert!(archived.management.archived_at.is_some()); assert!(!archived.draft.automation.as_ref().unwrap().enabled);
+    assert!(archived.management.archived_at.is_some());
+    assert!(!automation::automatic_dispatch_allowed_on(&db, &archived).unwrap());
     assert_eq!(automation::manage_on(&store, &file, &request).unwrap().revision, archived.revision);
     let restored = automation::manage_on(&store, &file, &action(&archived, "restore-auto", "unarchive")).unwrap();
-    assert!(restored.management.archived_at.is_none()); assert!(!restored.draft.automation.as_ref().unwrap().enabled);
-    let enabled = automation::manage_on(&store, &file, &action(&restored, "enable-legacy-auto", "enable-auto")).unwrap();
-    let cleared = update(&store, &enabled.id, enabled.revision, "dismiss", None).unwrap();
+    assert!(restored.management.archived_at.is_none());
+    assert!(automation::automatic_dispatch_allowed_on(&db, &restored).unwrap());
+    let cleared = update(&store, &restored.id, restored.revision, "dismiss", None).unwrap();
+    assert!(!automation::automatic_dispatch_allowed_on(&db, &cleared).unwrap());
     let recovered = update(&store, &cleared.id, cleared.revision, "restore", None).unwrap();
-    assert!(!recovered.draft.automation.as_ref().unwrap().enabled);
+    assert!(automation::automatic_dispatch_allowed_on(&db, &recovered).unwrap());
+    for task in [archived, restored, cleared, recovered] {
+        assert_eq!(serde_json::to_value(&task.draft.automation).unwrap(), original);
+    }
 }
 
 #[test]
@@ -1528,11 +1539,16 @@ fn custom_directory_symlinks_cannot_redirect_an_owned_manifest() {
 }
 
 #[test]
-fn external_proposals_cannot_opt_into_automatic_execution() {
-    let (_dir, store) = store(); let mut proposal = ready_proposal("external-auto");
+fn external_proposal_flags_cannot_override_the_global_switch() {
+    let (_dir, store) = store();
+    let mut proposal = ready_proposal("external-auto");
     proposal.draft.automation = Some(automation::Policy { enabled: true, ..Default::default() });
     let mut external = source(); external.kind = "plugin".into();
-    assert!(submit(&store, proposal, external).unwrap_err().contains("只能提案"));
+    let task = submit(&store, proposal, external).unwrap();
+    let db = store.connection().unwrap();
+    assert!(!automation::automatic_dispatch_allowed_on(&db, &task).unwrap());
+    automation::save_settings(&store, automation::Settings { enabled: true, ..Default::default() }).unwrap();
+    assert!(automation::automatic_dispatch_allowed_on(&db, &task).unwrap());
 }
 
 #[test]
@@ -1628,9 +1644,12 @@ fn restart_never_replays_an_unconfirmed_approval_delivery() {
     write_on(&store.connection().unwrap(), &item).unwrap();
     store.connection().unwrap().execute("INSERT INTO task_automation_answers VALUES('run','old-request','{}','sending')", []).unwrap();
     automation::recover_answers(&store).unwrap();
-    let item = get_on(&store.connection().unwrap(), &item.id).unwrap();
-    assert!(item.management.resumed_approval.is_none()); assert!(item.management.error.unwrap().contains("旧授权不会重放"));
-    assert!(!item.draft.automation.unwrap().enabled);
+    let db = store.connection().unwrap();
+    let item = get_on(&db, &item.id).unwrap();
+    assert!(item.management.resumed_approval.is_none());
+    assert!(item.management.error.as_deref().unwrap().contains("旧授权不会重放"));
+    automation::save_settings(&store, automation::Settings { enabled: true, ..Default::default() }).unwrap();
+    assert!(!automation::automatic_dispatch_allowed_on(&db, &item).unwrap());
     assert!(automation::manage_on(&store, &file, &action(&submit(&store, ready_proposal("other"), source()).unwrap(), "bad", "unknown")).is_err());
 }
 
@@ -1773,7 +1792,7 @@ fn cleanup_reconciles_a_removed_worktree_after_crash_without_losing_the_retained
     let restored = automation::manage_on(&store, &file, &action(&saved, "restore-crash", "restore-workspace")).unwrap();
     assert_eq!(restored.management.workspace.as_ref().unwrap().status, "ready");
     assert_eq!(std::fs::read_to_string(std::path::Path::new(&work).join("baseline.txt")).unwrap(), "retained across crash");
-    assert!(!restored.draft.automation.unwrap().enabled);
+    assert_eq!(serde_json::to_value(&restored.draft.automation).unwrap(), serde_json::to_value(&started.draft.automation).unwrap());
 }
 
 #[test]

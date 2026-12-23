@@ -59,7 +59,7 @@ import type { ToolBlock } from "../lib/types";
 import { useShallow } from "zustand/react/shallow";
 import { TaskCheckpoints } from "./TaskCheckpoints";
 import { openWorkflowArtifact } from "../lib/workflow-conversation";
-import { lumoMessageTime, lumoSummary } from "../lib/lumo-discussion";
+import { lumoMessageTime, lumoStoppedReplyText, lumoSummary } from "../lib/lumo-discussion";
 import { openLumoMessageTool } from "../lib/tool-resources";
 import { MessageContextMenu } from "./MessageContextMenu";
 import "./LumoConversation.less";
@@ -811,7 +811,7 @@ export const MessageView = memo(function MessageView({
                     : m.status === "error"
                       ? "这次处理遇到了问题，可以打开执行详情查看原因。"
                       : m.status === "cancelled" || stopped
-                        ? "这次处理已停止。"
+                        ? lumoStoppedReplyText(m)
                         : "本轮处理已结束。"}
                 </p>
               )}

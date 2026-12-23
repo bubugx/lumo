@@ -3,7 +3,11 @@ import { resourceInScope } from "./mention-suggestions";
 import { computerSessionIndex, computerExecutionToken } from "./computer-session-index";
 import { approvalDetails, lumoApproval } from "@lumo/protocol/approval-details";
 import { isLumoReceiptMessage } from "@lumo/protocol/message-text";
-import { agentReasoningEfforts, modelReasoningEfforts } from "@lumo/protocol/reasoning-effort";
+import {
+  agentReasoningEfforts,
+  isReasoningEffort,
+  modelReasoningEfforts,
+} from "@lumo/protocol/reasoning-effort";
 import { readTranscriptBlock } from "./transcript-text";
 import { RemoteArtifacts } from "./remote-artifacts";
 import { RemoteDesktopWorkspace } from "./remote-desktop-workspace";
@@ -748,6 +752,7 @@ export function createRemote(channel: string) {
           "desktop_workspace_v1",
           "task_default_permission_v1",
           "task_defaults_v1",
+          "task_global_automation_v1",
           "task_timeline_v1",
           "task_timeline_rich_v1",
           ...(channel === "mobile" ? ["pairing-delegation"] : []),
@@ -873,28 +878,26 @@ export function createRemote(channel: string) {
     const { reasoningEffort } = args;
     if (
       reasoningEffort !== undefined &&
-      (typeof reasoningEffort !== "string" ||
-        (reasoningEffort && !/^[a-z][a-z0-9_-]{0,31}$/.test(reasoningEffort)))
+      reasoningEffort !== "" &&
+      !isReasoningEffort(reasoningEffort)
     )
       throw Error("思考深度无效，请重新选择");
     if (reasoningEffort) {
-      if (!agentReasoningEfforts(agent.protocol).length)
-        throw Error("当前 Agent 不支持选择思考深度");
       const session = hub.sessions.find((item) => item.id === args.sessionId);
       const cwd =
         session?.directory ||
         hub.workspaces.find(
           (workspace) => workspace.id === (session?.workspaceId || args.workspaceId),
         )?.path;
-      const models = profileId ? [] : await discoverModels(agent, cwd).catch(() => []);
+      const models = profileId
+        ? []
+        : await discoverModels(agent, cwd, false, nativeModel || undefined).catch(() => []);
       const model = nativeModel
         ? models.find((item) => item.id === nativeModel)
         : models.find((item) => item.isDefault);
-      if (
-        !modelReasoningEfforts(agent.protocol, model).some(
-          (effort) => effort.reasoningEffort === reasoningEffort,
-        )
-      )
+      const efforts = modelReasoningEfforts(agent.protocol, model);
+      if (!efforts.length) throw Error("当前 Agent 或模型不支持选择思考深度");
+      if (!efforts.some((effort) => effort.reasoningEffort === reasoningEffort))
         throw Error("当前模型不支持所选思考深度，请刷新模型列表后重试");
     }
     return {
@@ -1698,12 +1701,25 @@ export function createRemote(channel: string) {
     }
     if (request.method === "agent_models") {
       const agent = remoteAgent(hub, args.agentId, args.providerInstanceId);
+      const reasoningModel = args.reasoningModel;
+      if (
+        reasoningModel !== undefined &&
+        (typeof reasoningModel !== "string" ||
+          reasoningModel.length > 200 ||
+          controlCharacters.test(reasoningModel))
+      )
+        throw Error("模型标识无效");
       const session = hub.sessions.find((item) => item.id === args.sessionId);
       const workspaceId = session?.workspaceId || args.workspaceId;
       const cwd =
         session?.directory ||
         hub.workspaces.find((workspace) => workspace.id === workspaceId)?.path;
-      const models = await discoverModels(agent, cwd, args.refresh === true).then(
+      const models = await discoverModels(
+        agent,
+        cwd,
+        args.refresh === true,
+        reasoningModel || undefined,
+      ).then(
         (native) => ({ native, error: undefined }),
         () => ({
           native: [],
@@ -1723,17 +1739,18 @@ export function createRemote(channel: string) {
             id,
             name: name.slice(0, 200),
             isDefault,
-            supportedReasoningEfforts:
-              agent.protocol === "codex"
-                ? supportedReasoningEfforts
-                    ?.filter((effort) => /^[a-z][a-z0-9_-]{0,31}$/.test(effort.reasoningEffort))
-                    .slice(0, 16)
-                    .map(({ reasoningEffort, description }) => ({
-                      reasoningEffort,
-                      description: description?.slice(0, 200),
-                    }))
-                : undefined,
-            defaultReasoningEffort: agent.protocol === "codex" ? defaultReasoningEffort : undefined,
+            supportedReasoningEfforts: supportedReasoningEfforts
+              ?.filter((effort) => isReasoningEffort(effort.reasoningEffort))
+              .slice(0, 32)
+              .map(({ reasoningEffort, label, description }) => ({
+                reasoningEffort,
+                label: typeof label === "string" ? label.slice(0, 100) : undefined,
+                description:
+                  typeof description === "string" ? description.slice(0, 200) : undefined,
+              })),
+            defaultReasoningEffort: isReasoningEffort(defaultReasoningEffort)
+              ? defaultReasoningEffort
+              : undefined,
           })),
         profiles: (agent.protocol === "acp" ? [] : hub.profiles)
           .slice(0, 100)

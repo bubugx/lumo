@@ -34,7 +34,7 @@ fn save_and_start_ignores_same_project_tasks_that_are_only_queued() {
 }
 
 #[test]
-fn automatic_dispatch_ignores_same_project_waiters_but_still_applies_queue_policy() {
+fn automatic_dispatch_ignores_same_project_waiters_and_legacy_opt_outs() {
     let (dir, store) = store();
     let (_, queued) = started_fixture(&dir, &store, "auto-preflight-queued");
     let settings = automation::Settings {
@@ -51,7 +51,7 @@ fn automatic_dispatch_ignores_same_project_waiters_but_still_applies_queue_polic
     let mut proposal = ready_proposal("auto-preflight-candidate");
     proposal.draft.workspace_id = queued.draft.workspace_id.clone();
     proposal.draft.automation = Some(automation::Policy {
-        enabled: true,
+        enabled: false,
         role_mode: "direct".into(),
         ..Default::default()
     });

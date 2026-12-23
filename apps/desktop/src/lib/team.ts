@@ -1,4 +1,5 @@
 import type { Role, Status, TeamRun, TeamTask } from "./types";
+import { validTeamConcurrency } from "./team-concurrency";
 
 /** Metadata for display only: partial drafts never authorize task dispatch. */
 export function teamControlProgress(text: string) {
@@ -158,21 +159,63 @@ export function teamTasksConflict(a: TeamTask, b: TeamTask) {
     return false;
   if (a.access === "read" && b.access === "read") return false;
   if (!a.paths.length || !b.paths.length) return true;
-  const root = (p: string) =>
-    p
-      .replace(/\\/g, "/")
-      .replace(/(^|\/)\.(?=\/|$)/g, "")
-      .replace(/\/+/g, "/")
-      .replace(/^\//, "")
-      .split(/[?*[{]/)[0]
-      .replace(/\/$/, "");
-  return a.paths.some((p) =>
-    b.paths.some((q) => {
-      const x = root(p),
-        y = root(q);
-      return !x || !y || x === y || x.startsWith(y + "/") || y.startsWith(x + "/");
-    }),
-  );
+  const root = (p: string) => {
+    const path = p
+      .split(/[\\/]/)
+      .filter((part) => part && part !== ".")
+      .join("/")
+      .toLowerCase();
+    // Match the native scheduler, including globs inside a filename.
+    const wildcard = path.search(/[?*[{]/);
+    if (wildcard >= 0) return path.slice(0, wildcard);
+    return path ? path + "/" : "";
+  };
+  const left = a.paths.map(root);
+  const right = b.paths.map(root);
+  return left.some((x) => right.some((y) => x.startsWith(y) || y.startsWith(x)));
+}
+// Browser fallback. Compare plan order and a low-conflict order so a broad
+// writer cannot needlessly serialize independent work. The host separately
+// handles isolated Git workcopies and provider admission.
+function readyBatch(run: TeamRun, active: number) {
+  const policy = validTeamConcurrency(run.concurrency);
+  const slots = policy?.mode === "custom" ? policy.limit - active : Infinity;
+  if (slots <= 0) return [];
+  const completed = new Set(run.tasks.filter((t) => t.status === "completed").map((t) => t.id));
+  const running = run.tasks.filter((t) => t.status === "running");
+  const pending = run.tasks.filter((t) => t.status === "pending");
+  const unlocks = new Map<string, number>();
+  const ready = pending.filter((t) => {
+    const missing = t.dependsOn.filter((id) => !completed.has(id));
+    if (missing.length === 1) unlocks.set(missing[0], (unlocks.get(missing[0]) ?? 0) + 1);
+    return !missing.length && !running.some((other) => teamTasksConflict(t, other));
+  });
+  ready.sort((a, b) => (unlocks.get(b.id) ?? 0) - (unlocks.get(a.id) ?? 0));
+  const pack = (tasks: TeamTask[]) => {
+    const group: TeamTask[] = [];
+    for (const task of tasks) {
+      if (!group.some((other) => teamTasksConflict(task, other))) group.push(task);
+      if (group.length === slots) break;
+    }
+    return group;
+  };
+  const priority = pack(ready);
+  if (
+    priority.length === slots ||
+    priority.length === ready.length ||
+    ready.every((t) => t.access === "read")
+  )
+    return priority;
+  const counts = new Map<TeamTask, number>();
+  for (const [i, task] of ready.entries()) {
+    for (let j = i + 1; j < ready.length; j++) {
+      if (!teamTasksConflict(task, ready[j])) continue;
+      counts.set(task, (counts.get(task) ?? 0) + 1);
+      counts.set(ready[j], (counts.get(ready[j]) ?? 0) + 1);
+    }
+  }
+  const alternative = pack(ready.sort((a, b) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0)));
+  return alternative.length > priority.length ? alternative : priority;
 }
 export function teamInstructions(run: TeamRun, task: TeamTask, roles: Role[]) {
   if (run.directed)
@@ -240,12 +283,8 @@ export async function driveTeam(driver: TeamDriver) {
   let stalled = 0;
   while (current()?.status === "active") {
     let run = current()!;
-    const completed = new Set(run.tasks.filter((t) => t.status === "completed").map((t) => t.id));
-    for (const task of run.tasks.filter((t) => t.status === "pending")) {
-      if (active.size >= 3) break;
-      if (!task.dependsOn.every((id) => completed.has(id))) continue;
-      const running = current()!.tasks.filter((t) => t.status === "running");
-      if (running.some((other) => teamTasksConflict(task, other))) continue;
+    for (const task of readyBatch(run, active.size)) {
+      if (current()?.status !== "active" || current()?.revision !== run.revision) break;
       edit((r) => ({
         ...r,
         tasks: r.tasks.map((t) => (t.id === task.id ? { ...t, status: "running" } : t)),

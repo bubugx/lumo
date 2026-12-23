@@ -1,4 +1,6 @@
 import type { RemoteModelOptions } from "@lumo/protocol/remote-types";
+import { isReasoningEffort } from "@lumo/protocol/reasoning-effort";
+export { reasoningEffortLabel } from "@lumo/protocol/reasoning-effort";
 
 export type ModelScope = {
   deviceId: string;
@@ -6,6 +8,7 @@ export type ModelScope = {
   providerInstanceId?: string;
   workspaceId?: string;
   sessionId?: string;
+  reasoningModel?: string;
 };
 export const modelScopeKey = (scope: ModelScope) =>
   JSON.stringify([
@@ -14,19 +17,8 @@ export const modelScopeKey = (scope: ModelScope) =>
     scope.providerInstanceId || "",
     scope.workspaceId || "",
     scope.sessionId || "",
+    ...(scope.reasoningModel ? [scope.reasoningModel] : []),
   ]);
-export const reasoningEffortLabel = (effort: string) =>
-  ({
-    none: "不使用",
-    minimal: "最低",
-    low: "低",
-    medium: "中",
-    high: "高",
-    xhigh: "极高",
-    max: "最高",
-    ultra: "Ultra",
-    persistent: "持续执行",
-  })[effort] || effort;
 export function selectedReasoningModel(catalog: RemoteModelOptions | undefined, value: string) {
   const model = value.startsWith("custom:")
     ? undefined
@@ -68,13 +60,8 @@ function normalize(value: RemoteModelOptions): RemoteModelOptions {
   return {
     reasoningEfforts: Array.isArray(value.reasoningEfforts)
       ? value.reasoningEfforts
-          .filter(
-            (effort) =>
-              effort &&
-              typeof effort.reasoningEffort === "string" &&
-              /^[a-z][a-z0-9_-]{0,31}$/.test(effort.reasoningEffort),
-          )
-          .slice(0, 16)
+          .filter((effort) => effort && isReasoningEffort(effort.reasoningEffort))
+          .slice(0, 32)
           .map(({ reasoningEffort }) => ({ reasoningEffort }))
       : undefined,
     native: value.native.map((item) => ({
@@ -82,22 +69,17 @@ function normalize(value: RemoteModelOptions): RemoteModelOptions {
       name: item.name,
       isDefault: item.isDefault === true,
       supportedReasoningEfforts: item.supportedReasoningEfforts
-        ?.filter(
-          (effort) =>
-            effort &&
-            typeof effort.reasoningEffort === "string" &&
-            /^[a-z][a-z0-9_-]{0,31}$/.test(effort.reasoningEffort),
-        )
-        .slice(0, 16)
+        ?.filter((effort) => effort && isReasoningEffort(effort.reasoningEffort))
+        .slice(0, 32)
         .map((effort) => ({
           reasoningEffort: effort.reasoningEffort,
+          label: typeof effort.label === "string" ? effort.label.slice(0, 100) : undefined,
           description:
             typeof effort.description === "string" ? effort.description.slice(0, 200) : undefined,
         })),
-      defaultReasoningEffort:
-        typeof item.defaultReasoningEffort === "string"
-          ? item.defaultReasoningEffort.slice(0, 32)
-          : undefined,
+      defaultReasoningEffort: isReasoningEffort(item.defaultReasoningEffort)
+        ? item.defaultReasoningEffort
+        : undefined,
     })),
     profiles: value.profiles.map(({ id, name }) => ({ id, name })),
     ...(typeof value.error === "string" && value.error ? { error: value.error.slice(0, 500) } : {}),
@@ -142,7 +124,7 @@ export function createModelCatalogCache(
             const scope = JSON.parse(key);
             if (
               !Array.isArray(scope) ||
-              scope.length !== 5 ||
+              (scope.length !== 5 && scope.length !== 6) ||
               !scope.every((part) => typeof part === "string") ||
               generations.has(scope[0]) ||
               !Number.isFinite(entry.at) ||

@@ -130,12 +130,7 @@ else {
     assert.equal(await queue.getByRole("textbox").count(), 1);
     await queue.getByRole("textbox", { name: "队列名称 1", exact: true }).fill("待设计确认");
     assert.equal(await queue.getByRole("combobox").count(), 0);
-    assert.equal(
-      await queue
-        .getByRole("switch", { name: "队列 1需要确认", exact: true })
-        .getAttribute("aria-checked"),
-      "true",
-    );
+    assert.equal(await queue.getByRole("switch").count(), 0);
     await capture("03-create-task-queue");
     await queue.getByRole("button", { name: "保存任务队列", exact: true }).click();
     await queue.waitFor({ state: "hidden" });
@@ -143,7 +138,7 @@ else {
     assert.equal(saved.columns.length, 2);
     assert.equal(saved.columns[1].name, "待设计确认");
     assert.equal(saved.columns[1].stage, undefined);
-    assert.equal(saved.columns[1].automatic, false);
+    assert.equal(saved.columns[1].automatic, undefined);
     assert.equal(saved.concurrency, 3);
     assert.equal(saved.rules, "每轮执行前检查验收要求。");
     await menu("管理任务队列");
@@ -160,7 +155,7 @@ else {
     await management.waitFor({ state: "hidden" });
     assert.equal((await page.evaluate(() => window.taskSettingsQA.settings())).columns.length, 1);
     checks.push(
-      "queue creation shows only the new business group; create, cancellation, delete and confirmation policy persist without legacy stages or changes to scheduling fields",
+      "queue creation shows only the new business group; create, cancellation and deletion preserve global scheduling fields and omit legacy queue switches",
     );
     await menu("管理任务队列");
     await management.waitFor();

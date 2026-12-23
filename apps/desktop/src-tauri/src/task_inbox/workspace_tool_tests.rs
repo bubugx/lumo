@@ -4,6 +4,8 @@ use std::path::Path;
 #[test]
 fn cleanup_request_waits_for_receipts_and_live_processes_then_restores_exact_files() {
     let (dir, store) = store();
+    automation::save_settings(&store, automation::Settings { enabled: true, ..Default::default() }).unwrap();
+    let db = store.connection().unwrap();
     let (file, item) = started_fixture(&dir, &store, "agent-cleanup");
     let work = item.management.workspace.clone().unwrap();
     std::fs::write(
@@ -14,10 +16,12 @@ fn cleanup_request_waits_for_receipts_and_live_processes_then_restores_exact_fil
     let requested =
         workspace_tools::request_on(&store, &action(&item, "request", "request-cleanup")).unwrap();
     assert!(requested.management.workspace_cleanup_requested.is_some());
-    assert!(!requested.draft.automation.unwrap().enabled);
     assert!(!workspace_tools::drain_on(&store, &file, &[]).unwrap());
     assert!(Path::new(&work.path).exists());
     complete_queue(&store, &item);
+    let waiting_for_cleanup = get_on(&db, &item.id).unwrap();
+    assert_eq!(waiting_for_cleanup.stage.as_deref(), Some("review"));
+    assert!(!automation::automatic_dispatch_allowed_on(&db, &waiting_for_cleanup).unwrap());
     // A process or terminal may outlive its database receipt.
     assert!(!workspace_tools::drain_on(&store, &file, &[format!("{}/nested", work.path)]).unwrap());
     assert!(workspace_tools::drain_on(&store, &file, &[]).unwrap());
@@ -30,6 +34,7 @@ fn cleanup_request_waits_for_receipts_and_live_processes_then_restores_exact_fil
         "released"
     );
     assert!(!Path::new(&work.path).exists());
+    assert!(!automation::automatic_dispatch_allowed_on(&db, &saved).unwrap());
     assert_eq!(
         std::fs::read_to_string(dir.path().join("baseline.txt")).unwrap(),
         "original baseline"
@@ -49,7 +54,7 @@ fn cleanup_request_waits_for_receipts_and_live_processes_then_restores_exact_fil
         std::fs::read_to_string(Path::new(&work.path).join("baseline.txt")).unwrap(),
         "retained agent work"
     );
-    assert!(!restored.draft.automation.as_ref().unwrap().enabled);
+    assert_eq!(serde_json::to_value(&restored.draft.automation).unwrap(), serde_json::to_value(&item.draft.automation).unwrap());
     let mut followup = action(&restored, "continue-after-restore", "rework");
     followup.note = Some("继续核对恢复的成果".into());
     let (continued, _) = dispatch::rework(&store, &file, &followup).unwrap();

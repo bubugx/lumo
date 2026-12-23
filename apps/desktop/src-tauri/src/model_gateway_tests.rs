@@ -115,6 +115,8 @@ async fn fixture(api: Api, mode: &str) -> Fixture {
         if matches!(mode.as_str(), "bearer_gate" | "bearer_rejected") && !bearer {
             return error(StatusCode::UNAUTHORIZED,BEARER_REQUIRED)
         }
+        if mode=="rate_limit" {return (StatusCode::TOO_MANY_REQUESTS,[("retry-after","60")],"busy").into_response()}
+        if mode=="soft_limit" {return Json(json!({"error":{"code":"rate_limit_error","message":"busy"}})).into_response()}
         if mode=="bearer_rejected" {return error(StatusCode::UNAUTHORIZED,"Invalid token")}
         if mode=="bearer_forbidden" {return error(StatusCode::FORBIDDEN,BEARER_REQUIRED)}
         if mode=="bearer_soft_error" {return Json(json!({"error":{"code":"authentication_error","message":BEARER_REQUIRED}})).into_response()}
@@ -839,4 +841,23 @@ fn reordered_namespaces_produce_identical_prefixes_and_route_tools_by_name() {
     request["tools"][1]["tools"][0]["parameters"]["required"] = json!(["path"]);
     let (changed, _) = model_formats::normalize(&request, Api::Responses).unwrap();
     assert_ne!(first["tools"], changed["tools"]);
+}
+
+#[tokio::test]
+async fn explicit_429_hints_reach_the_scheduler_without_replaying_or_switching_endpoints() {
+    for mode in ["rate_limit", "soft_limit"] {
+        let server = fixture(Api::Chat, mode).await;
+        let mut p = profile(&server.url, "auto");
+        p.id = uuid::Uuid::new_v4().to_string();
+        let account = backoff::Account::Profile(p.id.clone());
+        let gateway = Gateway::start(&p, "upstream-secret").await.unwrap();
+        let response = reqwest::Client::builder().no_proxy().build().unwrap()
+            .post(format!("{}/messages", gateway.base_url))
+            .bearer_auth(&gateway.token)
+            .json(&request(Api::Messages, true))
+            .send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(backoff::cooling(&account));
+        assert_eq!(server.requests.lock().await.len(), 1);
+    }
 }

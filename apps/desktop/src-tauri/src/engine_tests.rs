@@ -766,6 +766,7 @@ async fn live_cursor_catalog_and_selected_model_startup() {
             req.cwd.clone(),
             std::env::var("PATH").unwrap(),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2010,6 +2011,7 @@ async fn discovers_real_protocol_model_lists_without_sending_a_task() {
             root.to_string_lossy().into(),
             std::env::var("PATH").unwrap(),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2022,7 +2024,55 @@ async fn discovers_real_protocol_model_lists_without_sending_a_task() {
                 models[0]["supportedReasoningEfforts"][0]["reasoningEffort"],
                 "low"
             );
+        } else if protocol == "claude" {
+            assert_eq!(models[0]["supportedReasoningEfforts"][2]["reasoningEffort"], "max");
         }
+    }
+}
+
+#[tokio::test]
+async fn provider_reasoning_discovery_and_execution_use_the_selected_model() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture = root.join("tests/fixtures/agent.py");
+    let path = std::env::var("PATH").unwrap();
+    let agent = |id: &str, protocol: &str, mode: &str| json!({
+        "id":id, "name":"Fixture", "protocol":protocol, "command":"python3",
+        "args":[fixture,protocol,mode], "env":{}
+    });
+    let models = discover_models(
+        serde_json::from_value(agent("fixture", "acp", "reasoning-discovery")).unwrap(),
+        root.to_string_lossy().into(), path.clone(), None, Some("fixture-second".into()),
+    ).await.unwrap();
+    assert_eq!(models[0]["defaultReasoningEffort"], "low");
+    assert_eq!(models[1]["defaultReasoningEffort"], "off");
+    assert_eq!(models[1]["supportedReasoningEfforts"][1]["reasoningEffort"], "extra.high");
+
+    let variants = discover_models(
+        serde_json::from_value(agent("antigravity", "acp", "reasoning-antigravity")).unwrap(),
+        root.to_string_lossy().into(), path.clone(), None, None,
+    ).await.unwrap();
+    assert_eq!(variants[0]["id"], "family");
+    assert_eq!(variants[0]["defaultReasoningEffort"], "low");
+
+    for (id, protocol, mode, model, effort, resume) in [
+        ("fixture", "acp", "reasoning-runtime", "fixture-second", Some("extra.high"), None),
+        ("fixture", "acp", "reasoning-reset", "fixture-second", None, Some("acp1")),
+        ("claude", "claude", "reasoning-runtime", "fixture-second", Some("high"), None),
+        ("antigravity", "acp", "reasoning-antigravity", "family", Some("high"), None),
+        ("opencode", "acp", "reasoning-opencode", "vendor/deep", Some("high"), None),
+    ] {
+        let request = serde_json::from_value(json!({
+            "runId":format!("{protocol}-{mode}"),"sessionId":"reasoning","cwd":root,
+            "agent":agent(id,protocol,mode),"prompt":"fixture","nativeModel":model,
+            "reasoningEffort":effort,"resumeId":resume
+        })).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let process = launch_with_sink(request, None, path.clone(), Arc::new(move |event| {
+            let _ = tx.send(event);
+        })).await.unwrap();
+        execute(process.clone()).await.unwrap();
+        let events = collect(&process, rx, true).await;
+        assert_eq!(events.last().unwrap().data["status"], "completed", "{protocol} {mode}: {events:?}");
     }
 }
 

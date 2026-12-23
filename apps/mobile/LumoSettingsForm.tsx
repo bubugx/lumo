@@ -69,6 +69,11 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
           agentId: form.agentId,
           providerInstanceId: form.providerInstanceId,
           workspaceId: "",
+          reasoningModel:
+            form.agentId !== "cursor" &&
+            agents.find((agent) => agent.id === form.agentId)?.customModels === false
+              ? form.nativeModel
+              : undefined,
         }
       : undefined,
     connected,
@@ -258,7 +263,9 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
                 {row(
                   "effort",
                   "管家思考深度",
-                  form.reasoningEffort ? reasoningEffortLabel(form.reasoningEffort) : "自动",
+                  form.reasoningEffort
+                    ? reasoningEffortLabel(form.reasoningEffort, model?.supportedReasoningEfforts)
+                    : "自动",
                 )}
                 {choice === "effort" && (
                   <ModelOptions

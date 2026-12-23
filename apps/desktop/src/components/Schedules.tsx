@@ -1341,7 +1341,7 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
                 disabled={saving}
                 options={[
                   { value: "result", label: "执行结果" },
-                  { value: "task-inbox", label: "任务收件箱 · 确认后实施" },
+                  { value: "task-inbox", label: "任务收件箱" },
                 ]}
                 onValueChange={(outputTarget) =>
                   patch({ outputTarget: outputTarget as ScheduledTask["outputTarget"] })
@@ -1349,7 +1349,7 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
               />
               <span className="form-hint">
                 {value.outputTarget === "task-inbox"
-                  ? "检查发现的可执行工作会逐项提交到收件箱，等待确认后实施；没有发现时不创建任务。执行结果仍保留在本轮记录中。"
+                  ? "检查发现的可执行工作会逐项提交到收件箱。开启自动调度后，待执行任务会自动启动。执行结果保留在本轮记录中。"
                   : "将本轮答复和文件保留在执行记录中。"}
               </span>
             </label>

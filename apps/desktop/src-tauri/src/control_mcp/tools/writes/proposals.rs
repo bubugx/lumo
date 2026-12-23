@@ -73,8 +73,10 @@ pub fn propose(
     let item = crate::task_inbox::submit_initial_on(&tx, proposal, source, input.stage)?;
     let (audit, message) = if scope == auth::TASK_RECORD_SCOPE {
         ("task.recorded", "已在任务收件箱登记")
+    } else if item.stage.as_deref() == Some("clarify") {
+        ("task.proposed", "已加入任务收件箱，等待补充任务信息")
     } else {
-        ("task.proposed", "已加入任务收件箱，等待用户确认")
+        ("task.proposed", "已加入任务收件箱，待执行任务遵循执行电脑的全局自动调度")
     };
     auth::audit_on(&tx, Some(&grant.id), &grant.client_id, audit)
         .map_err(|e| e.error_description)?;

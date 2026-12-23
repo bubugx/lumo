@@ -28,6 +28,13 @@ window.__models=[
 ];
 window.__state={agents:[],detections:[],workspaces:[],profiles:[{id:'deepseek',name:'Deepseek(1214)'}],providerInstances:[]};
 if(params.has('empty'))window.__models=[];
+if(params.get('agent')==='claude'&&!params.has('custom'))window.__models=[
+  {id:'sonnet',name:'Claude Sonnet',isDefault:true,supportedReasoningEfforts:['low','high','max'].map(reasoningEffort=>({reasoningEffort}))},
+  {id:'plain',name:'普通模型'},
+];
+if(params.get('agent')==='acp')window.__models=[
+  {id:'fixture',name:'ACP 模型',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'extra.high',label:'Extra High'}]},
+];
 function App(){const[session,setSession]=useState(params.has('custom')?{profileId:'deepseek'}:params.has('legacy')?{reasoningEffort:params.has('astra')?'persistent':'max'}:{});window.__session=session;const protocol=params.get('agent')||'codex';return <div style={{padding:80,display:'flex',gap:40}}><ModelPicker agent={{id:protocol,name:protocol,protocol}} variant={params.has('form')?'form':'compact'} session={session} disabled={false} patch={data=>setSession(s=>({...s,...data}))}/></div>};createRoot(document.getElementById('root')).render(<App/>);
 `,
   },
@@ -87,6 +94,7 @@ try {
     console.error(e.message);
   });
   page.setDefaultTimeout(5000);
+  page.setDefaultNavigationTimeout(20000);
   await page.goto("http://127.0.0.1:" + server.address().port);
   await page.getByRole("button", { name: "选择思考深度", exact: true }).click();
   assert.equal(await page.getByRole("button", { name: "选择模型", exact: true }).count(), 0);
@@ -191,6 +199,20 @@ try {
   await page.getByRole("button", { name: "选择模型", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "选择思考深度", exact: true }).count(), 0);
 
+  await page.goto("http://127.0.0.1:" + server.address().port + "/?agent=claude&form");
+  await page.getByRole("combobox", { name: "选择思考深度" }).click();
+  await page.getByRole("option", { name: "最高", exact: true }).click();
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "max");
+  await page.getByRole("button", { name: "选择模型", exact: true }).click();
+  await page.getByRole("option", { name: "普通模型", exact: true }).click();
+  assert.equal(await page.getByRole("combobox", { name: "选择思考深度" }).count(), 0);
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), undefined);
+
+  await page.goto("http://127.0.0.1:" + server.address().port + "/?agent=acp");
+  await page.getByRole("button", { name: "选择思考深度", exact: true }).click();
+  await page.getByRole("button", { name: "Extra High", exact: true }).click();
+  assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "extra.high");
+
   await page.goto("http://127.0.0.1:" + server.address().port + "/?astra");
   await ultraTrigger.click();
   await slider.waitFor();
@@ -224,7 +246,7 @@ try {
   assert.equal(await page.getByRole("option", { name: /持续执行|自定义/ }).count(), 0);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS 原生与自定义模型思考深度、键盘与拖动调节、默认重置、表单选择、空模型列表、不支持的 Agent 隐藏设置",
+    "PASS Codex、Claude 和 ACP 思考深度、键盘与拖动调节、默认重置、表单选择、空模型列表、不支持的模型隐藏设置",
   );
 } finally {
   await browser.close();

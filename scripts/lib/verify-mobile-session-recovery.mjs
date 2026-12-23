@@ -21,6 +21,18 @@ export async function verifyMobileSessionRecovery({
     console.log("PASS", name, JSON.stringify(details));
   };
   const button = (name) => page.getByRole("button", { name, exact: true });
+  const history = page.getByTestId("conversation-message-history");
+  const position = (id, scroll = false) =>
+    history.evaluate(
+      (viewport, { id, scroll }) => {
+        const row = viewport.querySelector(`#conversation-message-${id}`);
+        if (!row) return null;
+        const top = () => row.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+        if (scroll) viewport.scrollTop += top() - 36;
+        return top();
+      },
+      { id, scroll },
+    );
   const until = async (check, timeout = 20_000) => {
     const end = Date.now() + timeout;
     while (Date.now() < end) {
@@ -100,8 +112,12 @@ export async function verifyMobileSessionRecovery({
     pass("历史页版本领先于被扣留的快照时进入退避，700ms内只请求1次，新快照到达后继续读取");
     pass("返回原会话重新读取历史，旧请求 finally 不会阻塞新请求");
 
+    const readingOffset = await position("a-history-4", true);
+    assert.equal(readingOffset, 36);
     const historyRequestsBefore = fixture.requests.length;
+    const pendingBeforeRepair = fixture.pendingHistory.length;
     fixture.dropForcedViewOnce = true;
+    fixture.holdHistoryCursor = "a-history-9";
     useHub.setState({
       sessions: useHub.getState().sessions.map((session) => {
         if (session.id !== "switch-a") return session;
@@ -144,9 +160,23 @@ export async function verifyMobileSessionRecovery({
       10_000,
     );
     pass("首次修复窗口读取超时后保留历史需求与修复额度，同一版本自动重试并成功");
-    await page.waitForTimeout(150);
-    await button("加载更早的消息").evaluateAll((nodes) => nodes[0]?.click());
+    await until(() => fixture.pendingHistory.length > pendingBeforeRepair);
+    assert.equal(await position("a-history-4"), readingOffset, "修复补页未到达时保留旧消息");
+    const continuedOffset = await position("a-history-6", true);
+    assert.equal(continuedOffset, 36);
+    const repairPage = fixture.pendingHistory.at(-1);
+    fixture.holdHistoryCursor = undefined;
+    send({ type: "response", id: repairPage.id, result: await dispatch(repairPage) });
     await page.getByText("较早轮次新增的完整历史", { exact: true }).waitFor();
+    const repairedOffset = await position("a-history-6");
+    assert(
+      repairedOffset !== null && Math.abs(repairedOffset - continuedOffset) < 3,
+      JSON.stringify({ continuedOffset, repairedOffset }),
+    );
+    pass("历史窗口修复期间可以继续滚动，补页完成后仍停在同一条旧消息", {
+      continuedOffset,
+      repairedOffset,
+    });
     await page.getByText("较早轮次新增的完整历史", { exact: true }).scrollIntoViewIfNeeded();
     assert.equal(await page.getByText(/历史消息暂时无法读取|历史消息读取失败/).count(), 0);
     assert.deepEqual(alerts, []);
@@ -283,6 +313,59 @@ export async function verifyMobileSessionRecovery({
     assert.deepEqual(alerts, []);
     await capture("expired-approval-refreshed-without-replay");
     pass("宿主明确拒绝过期审批后只重读最新会话，移除旧审批卡且不自动重复提交");
+
+    const { sessions } = useHub.getState();
+    const sample = sessions.find((session) => session.id === "switch-b");
+    useHub.setState({
+      sessions: [
+        ...sessions,
+        {
+          ...sample,
+          id: "history-scroll",
+          name: "连续分页验收",
+          messages: Array.from({ length: 80 }, (_, index) => ({
+            id: `reading-${index}`,
+            role: index % 2 ? "assistant" : "user",
+            name: index % 2 ? "Agent" : "你",
+            time: sample.created + index,
+            status: "completed",
+            blocks: [{ id: `reading-text-${index}`, type: "text", text: `分页阅读 ${index}` }],
+          })),
+        },
+      ],
+    });
+    send({ type: "snapshot", result: await dispatch({ type: "request", method: "snapshot" }) });
+    await open("连续分页验收");
+    await page.getByText("分页阅读 79", { exact: true }).waitFor();
+    fixture.holdHistory = true;
+    const offsets = [];
+    for (const [cursor, earliest] of [
+      [55, 30],
+      [30, 5],
+      [5, 0],
+    ]) {
+      const pending = fixture.pendingHistory.length;
+      assert.equal(await position(`reading-${cursor + 5}`, true), 36);
+      await until(() => fixture.pendingHistory.length > pending);
+      const request = fixture.pendingHistory.at(-1);
+      assert.equal(request.args.before, `reading-${cursor}`);
+      const anchor = `reading-${cursor + 2}`;
+      const before = await position(anchor, true);
+      assert.equal(before, 36);
+      send({ type: "response", id: request.id, result: await dispatch(request) });
+      await page.getByText(`分页阅读 ${earliest}`, { exact: true }).waitFor();
+      const after = await position(anchor);
+      assert(
+        after !== null && Math.abs(after - before) < 3,
+        JSON.stringify({ cursor, anchor, before, after }),
+      );
+      offsets.push({ cursor, before, after });
+    }
+    fixture.holdHistory = false;
+    await button("加载更早的消息").waitFor({ state: "hidden" });
+    await button("回到最新消息").click();
+    await button("回到最新消息").waitFor({ state: "hidden" });
+    pass("连续三页延迟加载时，滚动以最后停留的消息为准，最后仍可一键回到最新", { offsets });
     evidence.passed = true;
   } catch (error) {
     evidence.error = String(error.stack || error);

@@ -26,9 +26,16 @@ export function TaskModelSettings({
   onChange: (patch: Partial<TaskModelSelection>) => void;
 }) {
   const [picker, setPicker] = useState<"model" | "effort">();
+  const customModels = agents.find((agent) => agent.id === value.agentId)?.customModels !== false;
   const { catalog, loading, error, refresh } = useModelCatalog(
     deviceId && value.agentId
-      ? { deviceId, agentId: value.agentId, workspaceId: value.workspaceId }
+      ? {
+          deviceId,
+          agentId: value.agentId,
+          workspaceId: value.workspaceId,
+          reasoningModel:
+            !customModels && value.agentId !== "cursor" ? value.nativeModel : undefined,
+        }
       : undefined,
     connected,
     true,
@@ -38,7 +45,6 @@ export function TaskModelSettings({
   useEffect(() => {
     setPicker(undefined);
   }, [deviceId, value.agentId, value.workspaceId, disabled]);
-  const customModels = agents.find((agent) => agent.id === value.agentId)?.customModels !== false;
   const selected = taskModelValue(value);
   const model = selectedReasoningModel(catalog, selected);
   const modelName = value.profileId
@@ -71,7 +77,9 @@ export function TaskModelSettings({
           button(
             "effort",
             "思考深度",
-            value.reasoningEffort ? reasoningEffortLabel(value.reasoningEffort) : "自动",
+            value.reasoningEffort
+              ? reasoningEffortLabel(value.reasoningEffort, model?.supportedReasoningEfforts)
+              : "自动",
           )}
       </View>
       {loading && <Text style={s.hint}>正在读取模型列表…</Text>}

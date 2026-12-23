@@ -16,7 +16,8 @@ import {
   PermissionPicker,
   type ContextKind,
 } from "./ComposerControls";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { Button, Empty, MessageFeedback, Textarea, message } from "@lumo/ui";
 import { ComposerAttachmentList, useComposerFiles } from "@lumo/ui/composer";
 import { validateComposerFiles } from "@lumo/ui/composer-files";
@@ -95,6 +96,14 @@ function approvalMessage(message: MobileSession["messages"][number]): Message {
   };
 }
 
+function ComputerDraftEditor({
+  draftKey,
+  ...props
+}: Omit<ComponentProps<typeof RichEditor>, "value"> & { draftKey: string }) {
+  const text = useComputerDrafts((state) => state.drafts[draftKey]?.text || "");
+  return <RichEditor {...props} value={text} />;
+}
+
 export function ComputerConversation({
   target,
   embedded = false,
@@ -123,7 +132,19 @@ export function ComputerConversation({
   const browsingScope = useComputerWorkspace((state) => state.scopes.sessions);
   const [initialDraft] = useState(() => computerDraft(deviceId, draftSessionId));
   const draftKey = computerObjectId(deviceId, draftSessionId);
-  const draft = useComputerDrafts((state) => state.drafts[draftKey]) || initialDraft;
+  const draft = useComputerDrafts(
+    useShallow((state) => {
+      const current = state.drafts[draftKey] || initialDraft;
+      return {
+        files: current.files,
+        hasText: !!current.text.trim(),
+        pending: current.pending,
+        stop: current.stop,
+        textReferences: current.textReferences,
+        upload: current.upload,
+      };
+    }),
+  );
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
   const [notReceived, setNotReceived] = useState(false);
@@ -349,7 +370,7 @@ export function ComputerConversation({
     deviceId,
     knownComputer && capable,
   );
-  const hasInput = !!(draft.text.trim() || files.length || references.length);
+  const hasInput = draft.hasText || !!(files.length || references.length);
   const canSend =
     online &&
     capable &&
@@ -420,7 +441,15 @@ export function ComputerConversation({
     });
   const send = () =>
     void perform("send", async () => {
-      if (!online || !capable || importing || draft.upload?.active || draft.pending || !hasInput)
+      const draft = computerDraft(deviceId, draftSessionId);
+      if (
+        !online ||
+        !capable ||
+        importing ||
+        draft.upload?.active ||
+        draft.pending ||
+        !(draft.text.trim() || files.length || references.length)
+      )
         return;
       let sessionId = target.sessionId;
       if (!sessionId) {
@@ -983,9 +1012,9 @@ export function ComputerConversation({
                       </ImagePreviewDialog>
                     )}
                   />
-                  <RichEditor
+                  <ComputerDraftEditor
                     ref={editorRef}
-                    value={draft.text}
+                    draftKey={draftKey}
                     label={`发给 ${name} 的消息`}
                     onChange={(text, mentionIds) => patchDraft({ text, mentionIds })}
                     onSubmit={send}

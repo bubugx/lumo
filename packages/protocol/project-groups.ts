@@ -17,16 +17,15 @@ export function projectGroups<
     Number(busy(b)) - Number(busy(a)) ||
     (b.pinnedAt || 0) - (a.pinnedAt || 0) ||
     activity(b) - activity(a);
-  const groups = workspaces
-    .filter((w) => !w.hidden)
-    .map((workspace) => ({
-      workspace,
-      sessions: sessions.filter((s) => s.workspaceId === workspace.id).sort(compare),
-    }));
+  const visible = workspaces.filter((workspace) => !workspace.hidden);
+  const byWorkspace = new Map(visible.map(({ id }) => [id, [] as S[]]));
+  const unassigned: S[] = [];
+  for (const session of sessions)
+    (byWorkspace.get(session.workspaceId) ?? unassigned).push(session);
+  const groups = visible.map((workspace) => ({
+    workspace,
+    sessions: byWorkspace.get(workspace.id)!.sort(compare),
+  }));
   groups.sort((a, b) => (b.workspace.pinnedAt || 0) - (a.workspace.pinnedAt || 0));
-  const ids = new Set(groups.map((group) => group.workspace.id));
-  return {
-    groups,
-    unassigned: sessions.filter((s) => !ids.has(s.workspaceId)).sort(compare),
-  };
+  return { groups, unassigned: unassigned.sort(compare) };
 }

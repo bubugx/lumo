@@ -81,7 +81,7 @@ pub(super) async fn dispatch(context: &Context, tool: &str, args: &Value) -> Res
                 json!({"status":"unavailable","reason":"server_selected"})
             } else {
                 probe(
-                    crate::discover_agent_models(app.state::<Hub>(), agent.clone(), None)
+                    crate::discover_agent_models(app.state::<Hub>(), agent.clone(), None, None)
                         .await
                         .map(|items| {
                             json!(items.iter().map(|model| json!({

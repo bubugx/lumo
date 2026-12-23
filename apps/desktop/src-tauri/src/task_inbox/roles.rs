@@ -57,7 +57,7 @@ fn selected(snapshot: &Value, id: &str, reason: &str, automatic: bool) -> Result
     })
 }
 
-pub(super) async fn choose(app: &AppHandle, draft: &Draft) -> Result<Choice, String> {
+pub(super) async fn choose(app: &AppHandle, draft: &Draft, automatic: bool) -> Result<Choice, String> {
     let hub = app.state::<crate::Hub>();
     let file = hub.file.clone();
     let store = hub.host.clone();
@@ -66,9 +66,8 @@ pub(super) async fn choose(app: &AppHandle, draft: &Draft) -> Result<Choice, Str
     })
     .await
     .map_err(error)??;
-    let Some(policy) = &draft.automation else {
-        return Ok(direct("沿用任务执行器"));
-    };
+    let default = automation::Policy::default();
+    let policy = draft.automation.as_ref().unwrap_or(&default);
     if policy.role_mode == "direct" {
         return Ok(direct("任务选择直接执行"));
     }
@@ -77,7 +76,7 @@ pub(super) async fn choose(app: &AppHandle, draft: &Draft) -> Result<Choice, Str
             &snapshot,
             policy.role_id.as_deref().ok_or("请选择负责角色")?,
             "用户指定",
-            policy.enabled,
+            automatic,
         );
     }
     let managed_path =
@@ -156,17 +155,14 @@ pub(super) async fn choose(app: &AppHandle, draft: &Draft) -> Result<Choice, Str
     )
 }
 
-pub(super) fn apply(snapshot: &Value, item: &mut Item, draft: &mut Draft) -> Result<(), String> {
+pub(super) fn apply(snapshot: &Value, item: &mut Item, draft: &mut Draft, automatic: bool) -> Result<(), String> {
     let Some(choice) = &item.management.role else {
         return Ok(());
     };
     let Some(id) = choice.id.as_deref() else {
         return Ok(());
     };
-    let automatic = draft
-        .automation
-        .as_ref()
-        .is_some_and(|p| p.role_mode == "auto" || p.enabled);
+    let automatic = automatic || draft.automation.as_ref().is_none_or(|p| p.role_mode == "auto");
     let current = selected(snapshot, id, &choice.reason, automatic)?;
     draft.mention_ids.retain(|mentioned| {
         !snapshot["roles"]

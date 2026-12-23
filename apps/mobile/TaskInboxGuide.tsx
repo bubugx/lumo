@@ -7,7 +7,7 @@ export function TaskInboxGuide() {
     <View style={s.guide}>
       <Text style={s.title}>任务如何进入收件箱</Text>
       <Text style={s.body}>
-        你可以在收件箱核对待开始的提案，也可以通过外部接口登记正在执行的工作和交付结果。
+        你可以在收件箱核对任务，也可以通过外部接口登记正在执行的工作和交付结果。开启自动调度后，待执行任务会自动启动。
       </Text>
       <View style={s.section}>
         <Text style={s.heading}>定时检查</Text>
@@ -43,9 +43,8 @@ export function TaskInboxGuide() {
           )}
         </Text>
         <Text style={s.body}>
-          “提交待确认任务”（lumo:propose）支持省略
-          stage，或指定待澄清（clarify）和待执行（ready）。指定 ready 时填写已配置的
-          agentId，由用户确认启动。
+          “提交任务”（lumo:propose）支持省略 stage，或指定待澄清（clarify）和待执行（ready）。指定
+          ready 时填写已配置的 agentId。
         </Text>
         <Text style={s.body}>
           “登记外部任务进度与交付”（lumo:task-record）支持执行中（running）、待审核（review）和已完成（done），需要填写
@@ -71,7 +70,7 @@ export function TaskInboxGuide() {
         </Text>
         <Text style={s.body}>
           执行会话可以通过 lumo_tools 搜索 task_inbox，加载并调用
-          task_inbox_propose。来源由宿主绑定，提案等待你确认。
+          task_inbox_propose。宿主会记录任务来源。
         </Text>
       </View>
       <View style={s.section}>

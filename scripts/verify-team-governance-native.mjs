@@ -48,7 +48,8 @@ const state=()=>useHub.getState(),chat=id=>state().sessions.find(s=>s.id===id),w
 const check=(v,m)=>{if(!v)throw Error(m)},post=(path,data)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(data)});
 const until=async(fn,label)=>{for(let i=0;i<1500;i++){if(await fn())return;await wait(40)}throw Error('等待超时：'+label+' / '+state().notice)};
 const create=id=>{const session={id,name:id==='presentation'?'制作产品介绍 PPT':'开发本地待办功能',workspaceId:'project',agentId:'codex',mode:'team',roleIds:['role0','role1','role2','role3'],profileId:'',nativeIds:{},messages:[],status:'idle',permissionMode:'full',created:Date.now()};state().update({sessions:[...state().sessions,session],activeSession:id,tool:null});};
-const click=label=>{const button=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===label&&!b.disabled);check(button,'缺少按钮：'+label);button.click();};
+const click=async(label,content)=>{let button;await until(()=>button=[...document.querySelectorAll('.team-decision button')].find(b=>(content?b.querySelector(content):b)?.textContent.trim()===label&&!b.disabled),'找到可用按钮：'+label);button.click();};
+const answer=async(label)=>{await click(label,'.answer-choice-content');await click('提交并继续');};
 (async()=>{try{
  useHub.setState({detect:async()=>useHub.setState({detections:[{id:'codex',installed:true}],detecting:false}),scan:async()=>{}});
  if(localStorage.getItem('examples-root')!==${JSON.stringify(project)}){
@@ -59,13 +60,12 @@ const click=label=>{const button=[...document.querySelectorAll('button')].find(b
  if(!localStorage.getItem('example-stage')){
   await state().send('EXAMPLE:presentation 请制作三页 Lumo 团队协作的产品介绍 PPT，先确认用途，搜集资料、设计、制作并验证后交付。');
   await until(()=>chat('presentation')?.teamRun?.governance?.interaction?.kind==='question','产品问题确认');
-  check(document.querySelector('.team-decision'),'没有真实确认表单');
+  await until(()=>document.querySelector('.team-decision'),'真实确认表单');
   await state().save();localStorage.setItem('example-stage','resume-question');location.reload();return;
  }
  await until(()=>chat('presentation')?.teamRun?.governance?.interaction,'重新加载后保留待确认问题');
- const pending=chat('presentation').teamRun.governance.interaction;
  let rejected=false;try{await call('host_team_respond',{commandId:'stale-response',id:chat('presentation').teamRun.id,sessionId:'presentation',response:{interactionId:'stale',answer:'伪造的过期回复',approve:true}});}catch{rejected=true;}check(rejected,'原生未拒绝过期确认');
- click('面向新用户，制作三页产品介绍');await wait(60);click('确认并继续');
+ await answer('面向新用户，制作三页产品介绍');
  await until(()=>chat('presentation').teamRun?.tasks.filter(t=>t.status==='running').length===2,'研究和设计实际并行');
  await until(()=>chat('presentation').teamRun?.status==='complete','PPT 经返工与复核后交付');
  const ppt=chat('presentation').teamRun;
@@ -73,23 +73,22 @@ const click=label=>{const button=[...document.querySelectorAll('button')].find(b
  check(ppt.tasks.some(t=>t.phase==='deliver'&&t.roleId===ppt.coordinatorId),'没有管理者最终交付');
  check(ppt.tasks.filter(t=>t.phase==='review').every(t=>t.roleId!==ppt.coordinatorId),'管理者自我复核');
  check(ppt.governance.finalArtifacts.includes('slides.pptx'),'未登记最终 PPT 文件');
- document.querySelector('.team-progress-summary').click();await until(()=>document.querySelector('[data-role-id="role1"]'),'角色关系图');document.querySelector('[data-role-id="role1"]').click();await until(()=>document.querySelector('[aria-label="角色产物"]')?.textContent.includes('research.md'),'角色自己的资料产物');
+ check(ppt.governance.artifacts.some(a=>a.path==='research.md'&&a.roleId==='role1'),'研究产物没有关联实际负责角色');
  await post('/progress',{passed:'PPT：需求确认持久化、研究设计并行、资料返工、独立复核、最终文稿与角色产物'});
  create('development');await state().send('EXAMPLE:development 开发一个本地待办清单，包含需求确认、设计、架构和技术评审、开发自测、独立测试与代码审核，交付代码和启动部署文档。');
- await until(()=>chat('development').teamRun?.governance?.interaction?.kind==='question','开发需求细节确认');click('本地保存，支持新增、完成和删除');await wait(60);click('确认并继续');
- await until(()=>chat('development').teamRun?.governance?.interaction?.kind==='add_role','发现缺少架构角色');
- check(!chat('development').roleIds.includes('role4'),'未确认就自动加入角色');click('确认加入群聊');
+ await until(()=>chat('development').teamRun?.governance?.interaction?.kind==='question','开发需求细节确认');await answer('本地保存，支持新增、完成和删除');
  await until(()=>chat('development').teamRun?.governance?.interaction?.kind==='create_role','目录中缺少代码审核角色');
- check(chat('development').roleIds.includes('role4'),'已确认角色未入群');check(!state().roles.some(r=>r.name==='代码审核员'),'未确认就创建了角色');
- click('创建并加入群聊');await until(()=>chat('development').teamRun?.status==='complete','开发完整流水线交付');
+ check(!state().roles.some(r=>r.name==='代码审核员'),'未确认就创建了角色');
+ await click('创建并启用角色');await until(()=>chat('development').teamRun?.status==='complete','开发完整流水线交付');
  const dev=chat('development').teamRun,auditor=state().roles.find(r=>r.name==='代码审核员');check(auditor&&chat('development').roleIds.includes(auditor.id),'新建角色没有持久化并加入团队');
  for(const stage of ['requirements','design','architecture','technical_review','implementation','testing','code_review','documentation'])check(dev.tasks.some(t=>t.stage===stage&&t.status==='completed'),'缺少阶段：'+stage);
+ check(dev.tasks.some(t=>t.stage==='architecture'&&t.roleId==='role4'),'未直接派工给已有架构角色');
  check(new Set(dev.tasks.filter(t=>t.stage==='technical_review').map(t=>t.roleId)).size===2,'架构与开发未共同评审');
  check(dev.governance.finalArtifacts.includes('app.mjs')&&dev.governance.finalArtifacts.includes('RUN.md'),'缺少代码或部署文档');
- await post('/progress',{passed:'开发：需求确认、已有角色加入、新建审核角色、双角色技术评审、真实 Chrome 功能测试和交付'});
- create('decline');await state().send('EXAMPLE:decline 先询问是否补充架构师，用户拒绝时请调整为现有成员回答。');await until(()=>chat('decline').teamRun?.governance?.interaction?.kind==='add_role','拒绝加入分支');click('暂不加入，调整方案');await until(()=>chat('decline').teamRun?.status==='complete','拒绝后管理者按现有成员调整');check(!chat('decline').roleIds.includes('role4'),'拒绝后仍然加入了角色');
+ await post('/progress',{passed:'开发：需求确认、已有角色直接派工、新建审核角色、双角色技术评审、真实 Chrome 功能测试和交付'});
+ create('decline');await state().send('EXAMPLE:decline 询问是否新建演示顾问；用户拒绝时请调整为现有成员回答。');await until(()=>chat('decline').teamRun?.governance?.interaction?.kind==='create_role','拒绝新增分支');await click('暂不加入，调整方案');await until(()=>chat('decline').teamRun?.status==='complete','拒绝后管理者按现有成员调整');check(!state().roles.some(r=>r.name==='演示顾问'),'拒绝后仍然创建了角色');
  await state().save();
- await post('/result',{passed:true,engine:'actual macOS Tauri/WebKit + production scheduler + local deterministic CLI Agents',examples:['presentation','development'],questionSurvivesReload:true,staleResponseRejected:true,realParallelResearchAndDesign:true,independentReview:true,automaticResearchRework:true,managerFinalDelivery:true,perRoleArtifacts:true,confirmedExistingRole:true,confirmedNewRole:true,roleDeclineRespected:true,allDevelopmentStages:true,architectureDeveloperReview:true,actualChromeFeatureTests:true,nonGitProject:true});
+ await post('/result',{passed:true,engine:'actual macOS Tauri/WebKit + production scheduler + local deterministic CLI Agents',examples:['presentation','development'],questionSurvivesReload:true,staleResponseRejected:true,realParallelResearchAndDesign:true,independentReview:true,automaticResearchRework:true,managerFinalDelivery:true,perRoleArtifacts:true,automaticallyAssignedExistingRole:true,confirmedNewRole:true,roleDeclineRespected:true,allDevelopmentStages:true,architectureDeveloperReview:true,actualChromeFeatureTests:true,nonGitProject:true});
 }catch(error){await post('/result',{passed:false,error:String(error),stack:String(error.stack||''),body:document.body.innerText.slice(-6000),sessions:state().sessions.map(s=>({id:s.id,teamRun:s.teamRun}))});}})();`;
 try {
   await build({

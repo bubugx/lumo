@@ -40,6 +40,7 @@ pub(crate) struct Connection {
     stop: watch::Sender<bool>,
     pub(crate) exited: watch::Sender<bool>,
     initialized: Mutex<Option<Value>>,
+    acp_options: Mutex<Value>,
     effective_profile: Option<Profile>,
     effective_mcp: Vec<Value>,
     secrets: Vec<String>,
@@ -481,7 +482,11 @@ impl Process {
     async fn initialize_acp(&self) -> Result<Value, String> {
         let mut initialized = self.connection.initialized.lock().await;
         if let Some(value) = initialized.as_ref() { return Ok(value.clone()); }
-        let value = self.rpc("initialize", json!({"protocolVersion":1,"clientInfo":{"name":"lumo","version":"0.1.0"},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}})).await?;
+        let mut capabilities = json!({"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false});
+        if crate::cursor_models::is_cursor(&self.request.agent) {
+            capabilities["_meta"] = json!({"parameterizedModelPicker":true});
+        }
+        let value = self.rpc("initialize", json!({"protocolVersion":1,"clientInfo":{"name":"lumo","version":"0.1.0"},"clientCapabilities":capabilities})).await?;
         if value["protocolVersion"] != 1 { return Err("ACP 版本不兼容".into()); }
         *initialized = Some(value.clone());
         Ok(value)
@@ -507,14 +512,17 @@ pub async fn discover_models(
     cwd: String,
     path: String,
     state_root: Option<String>,
+    reasoning_model: Option<String>,
 ) -> Result<Vec<Value>, String> {
     crate::agent_storage::validate_instance(&agent)?;
-    if let Some(catalog) = providers::adapter(&agent.protocol)?.direct_models(&agent, &cwd, &path) {
-        return catalog.await;
-    }
-    let mut req: RunRequest = serde_json::from_value(json!({"runId":uuid::Uuid::new_v4().to_string(),"sessionId":"model-discovery","agent":agent,"cwd":cwd,"prompt":"","profile":null,"resumeId":null})).map_err(|e| e.to_string())?;
+    let mut req: RunRequest = serde_json::from_value(json!({"runId":uuid::Uuid::new_v4().to_string(),"sessionId":"model-discovery","agent":agent,"cwd":cwd,"prompt":"","profile":null,"resumeId":null,"nativeModel":reasoning_model})).map_err(|e| e.to_string())?;
     req.state_root = state_root;
-    let p = launch_with_sink(req, None, path, Arc::new(|_| {})).await?;
+    let cursor = crate::cursor_models::is_cursor(&agent);
+    let p = match launch_with_sink(req, None, path.clone(), Arc::new(|_| {})).await {
+        Ok(process) => process,
+        Err(_) if cursor => return crate::cursor_models::discover(&agent, &cwd, &path).await,
+        Err(error) => return Err(error),
+    };
     let result: Result<Vec<Value>, String> = timeout(Duration::from_secs(15), async {
         let models=p.adapter.models(p.clone()).await?;
         let mut seen = std::collections::HashSet::new();
@@ -525,7 +533,15 @@ pub async fn discover_models(
         }).collect())
     }).await.unwrap_or_else(|_|Err("模型列表读取超时，可继续使用 CLI 默认模型或手动刷新".into()));
     p.stop_probe().await;
-    result
+    let mut items = match result {
+        Ok(items) if !items.is_empty() || !cursor => Ok(items),
+        _ if cursor => crate::cursor_models::discover(&agent, &cwd, &path).await,
+        other => other,
+    }?;
+    if agent.protocol == "acp" && agent.id == "opencode" {
+        providers::opencode_models::enrich(&mut items, &agent, &cwd, &path).await;
+    }
+    Ok(items)
 }
 /// Read account limits without creating a thread or consuming a model turn.
 pub async fn read_quota(
@@ -754,6 +770,7 @@ async fn launch_context(
             stop,
             exited: watch::channel(false).0,
             initialized: Mutex::new(None),
+            acp_options: Mutex::new(Value::Null),
             effective_profile: None,
             effective_mcp: Vec::new(),
             secrets,
@@ -997,6 +1014,7 @@ async fn launch_context(
         stop,
         exited: watch::channel(false).0,
         initialized: Mutex::new(None),
+        acp_options: Mutex::new(Value::Null),
         effective_profile: req.profile.clone(),
         effective_mcp: req.mcp_servers.clone(),
         secrets,

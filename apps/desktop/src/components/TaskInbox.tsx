@@ -57,7 +57,12 @@ import {
   useComputerTaskPage,
 } from "../lib/computer-tasks";
 import { computerObjectId, computerReference } from "../lib/computer-identity";
-import { computerName, leaveComputerSession, openComputerSession } from "../lib/computer-workspace";
+import {
+  computerName,
+  leaveComputerSession,
+  openComputerSession,
+  useComputerConnection,
+} from "../lib/computer-workspace";
 import {
   ComputerPageStatus,
   ComputerScopePicker,
@@ -187,6 +192,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const [loaded, setLoaded] = useState(false),
     [loadError, setLoadError] = useState("");
   const [item, setItem] = useState<TaskInboxItem>();
+  const remoteComputer = computerReference(item?.id)?.deviceId;
+  const remoteConnection = useComputerConnection(remoteComputer || "");
   const [panelLoading, setPanelLoading] = useState(!!panel);
   const [panelError, setPanelError] = useState("");
   const [panelRetry, setPanelRetry] = useState(0);
@@ -457,8 +464,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         ? computerObjectId(creationComputer.current, taskDefaults.agentId)
         : taskDefaults.agentId;
     }
-    next.automation = { ...defaultTaskAutomation(), ...next.automation, enabled: true };
-    if (queue) next.automation.columnId = queue;
+    if (queue)
+      next.automation = { ...defaultTaskAutomation(), ...next.automation, columnId: queue };
     setDraft(next);
     setCreateStage(stage);
     setEvidence("");
@@ -639,15 +646,26 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     setBusy("link-session");
     try {
       let target = item;
-      if (JSON.stringify(draft) !== JSON.stringify(inboxDraft(item))) {
+      let edited = JSON.stringify(draft) !== JSON.stringify(inboxDraft(item)) ? draft : undefined;
+      if (
+        edited &&
+        remoteComputer &&
+        !remoteConnection?.snapshot.capabilities?.includes("task_global_automation_v1")
+      ) {
+        // Earlier hosts only accept the session ID in a link request.
         target = await taskInbox.update(item, "edit", {
-          ...draft,
-          automation: { ...defaultTaskAutomation(), ...draft.automation, enabled: false },
+          ...edited,
+          automation: { ...defaultTaskAutomation(), ...edited.automation, enabled: false },
         });
         replace(target);
         setDraft(inboxDraft(target));
+        edited = undefined;
       }
-      const linked = await taskInbox.action(target, { action: "link-session", note: sessionId });
+      const linked = await taskInbox.action(target, {
+        action: "link-session",
+        note: sessionId,
+        draft: edited,
+      });
       replace(linked);
       setDraft(inboxDraft(linked));
       setTab("session");
@@ -714,7 +732,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     .sort((a, b) => (a.order || 0) - (b.order || 0));
   const visibleStages = prefs.order.filter((stage) => !prefs.hidden.includes(stage));
   const remoteSession = computerReference(item?.sessionId);
-  const remoteComputer = computerReference(item?.id)?.deviceId;
   const session = item?.sessionId
     ? hub.sessions.find((entry) => entry.id === item.sessionId)
     : undefined;

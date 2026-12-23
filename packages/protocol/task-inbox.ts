@@ -3,7 +3,8 @@ import { readMentionShortcode } from "./message-text.ts";
 
 export type TaskInboxStage = "clarify" | "ready" | "running" | "review" | "done";
 export type TaskAutomation = {
-  enabled: boolean;
+  /** @deprecated Legacy wire field. Dispatch follows the global scheduler. */
+  enabled?: boolean;
   roleMode: "auto" | "specified" | "direct";
   roleId?: string;
   dependencies: string[];
@@ -17,7 +18,8 @@ export type TaskWorkflowColumn = {
   name: string;
   /** @deprecated Queues group tasks across stages; accepted from older clients. */
   stage?: TaskInboxStage;
-  automatic: boolean;
+  /** @deprecated Legacy wire field. Queues group tasks. */
+  automatic?: boolean;
 };
 export type TaskAutomationSettings = {
   revision: number;
@@ -129,6 +131,8 @@ export type TaskInboxAction = {
   note?: string;
   beforeId?: string;
   runId?: string;
+  /** Save edits in the same operation when linking a task to an existing conversation. */
+  draft?: TaskInboxDraft;
 };
 export type TaskInboxProposal = {
   idempotencyKey: string;

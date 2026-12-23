@@ -5,8 +5,12 @@
   gap: 6px;
 }
 .team-progress-summary {
-  flex: 1;
+  flex: 1 1 max-content;
   min-width: 0;
+  flex-wrap: wrap;
+}
+.team-progress-summary > * {
+  white-space: nowrap;
 }
 .team-progress-control {
   width: 30px;
@@ -21,6 +25,9 @@
 }
 .team-live-status {
   flex-basis: 100%;
+  max-height: min(20vh, 150px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   font-size: 12px;
   line-height: 1.7;
   color: var(--muted);

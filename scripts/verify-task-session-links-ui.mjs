@@ -83,8 +83,12 @@ try {
   const saved = (await page.evaluate(() => window.taskManagementQA.items())).find(
     (item) => item.id === "delete-task",
   );
-  assert.equal(saved.title, "开发者工具问题 · 保留任务修改");
+  assert.equal(saved.title, "核对任务状态与操作");
   assert.equal(saved.sessionId, undefined);
+  assert.equal(
+    await page.getByRole("textbox", { name: "任务名称", exact: true }).inputValue(),
+    "开发者工具问题 · 保留任务修改",
+  );
   await picker.getByRole("button", { name: "关联并跟进", exact: true }).focus();
   await page.keyboard.press("Enter");
   await picker.waitFor({ state: "hidden" });
@@ -97,10 +101,10 @@ try {
   );
   assert.equal(linked.sessionId, "existing-session");
   assert.equal(linked.stage, "review");
-  assert.equal(linked.title, saved.title);
+  assert.equal(linked.title, "开发者工具问题 · 保留任务修改");
   await capture("existing-conversation-followup");
   checks.push(
-    "Both task and conversation tabs expose linking; edited content survives failure and retry; Enter confirms and opens the original transcript",
+    "Both tabs expose linking; failed linking leaves persisted content untouched and preserves editor input for an atomic retry; Enter opens the original transcript",
   );
 
   await page.getByRole("button", { name: "关闭任务详情", exact: true }).click();

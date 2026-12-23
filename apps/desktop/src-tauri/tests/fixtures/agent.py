@@ -9,6 +9,18 @@ for stream in (sys.stdin, sys.stdout, sys.stderr):
 protocol,mode=sys.argv[1:3]
 authenticated=False
 antigravity_prompt_count=0
+reasoning_model='fixture-model'
+reasoning_level='low'
+def reasoning_options():
+    levels=['low','high'] if reasoning_model=='fixture-model' else ['off','extra.high']
+    return [
+        {'id':'agent-model','category':'model','type':'select','currentValue':reasoning_model,
+         'options':[{'group':'fixture','name':'Fixture','options':[
+             {'value':'fixture-model','name':'Fixture Model'},
+             {'value':'fixture-second','name':'Fixture Second'}]}]},
+        {'id':'thinking','category':'thought_level','type':'select','currentValue':reasoning_level,
+         'defaultValue':levels[0],'options':[{'value':level,'name':level} for level in levels]}
+    ]
 if mode=='isolation':
     from pathlib import Path
     variable='CODEX_HOME' if protocol=='codex' else 'CLAUDE_CONFIG_DIR'
@@ -155,10 +167,40 @@ for line in sys.stdin:
         acp_session_id=v['params'].get('sessionId','acp1')
         if mode=='cursor-auth' and not authenticated:
             send({'jsonrpc':'2.0','id':v['id'],'error':{'code':-32000,'message':'Authentication required'}});continue
+        if mode=='reasoning-antigravity':
+            reply(v,{'sessionId':acp_session_id,'models':{'currentModelId':'family:low',
+                'availableModels':[{'modelId':f'family:{level}','name':f'Family ({level})'} for level in ['low','high']]}});continue
+        if mode=='reasoning-opencode':
+            reply(v,{'sessionId':acp_session_id,'models':{'currentModelId':'vendor/plain',
+                'availableModels':[{'modelId':model,'name':model} for model in ['vendor/plain','vendor/deep']]}});continue
+        if mode.startswith('reasoning-'):
+            if method=='session/load':
+                reasoning_model,reasoning_level='fixture-second','extra.high'
+            reply(v,{'sessionId':acp_session_id,'configOptions':reasoning_options()});continue
         reply(v,{'sessionId':v['params'].get('sessionId','acp1'),'models':{'availableModels':[{'modelId':'fixture-model','name':'Fixture Model'}]}})
-    elif method=='session/set_model':reply(v,{})
+    elif method=='session/set_config_option' and mode.startswith('reasoning-'):
+        option,value=v['params']['configId'],v['params']['value']
+        assert v['params']['sessionId']==acp_session_id
+        if option=='agent-model':
+            assert value in ('fixture-model','fixture-second')
+            reasoning_model,reasoning_level=value,'off' if value=='fixture-second' else 'low'
+        else:
+            assert option=='thinking' and value in [c['value'] for c in reasoning_options()[1]['options']]
+            reasoning_level=value
+        reply(v,{'configOptions':reasoning_options()})
+    elif method=='session/set_model':
+        reasoning_model=v['params']['modelId']
+        reply(v,{})
     elif method in ('turn/start','session/prompt','session/send'):
         assert mode!='discovery'
+        assert mode!='reasoning-discovery'
+        if mode in ('reasoning-runtime','reasoning-reset'):
+            assert reasoning_model=='fixture-second'
+            assert reasoning_level==('extra.high' if mode=='reasoning-runtime' else 'off')
+        if mode=='reasoning-antigravity':
+            assert reasoning_model=='family:high'
+        if mode=='reasoning-opencode':
+            assert reasoning_model=='vendor/deep/high'
         if method=='turn/start':
             if mode=='goal': assert v['params']['effort']=='high'
             reply(v,{'turn':{'id':'turn1'}})
@@ -205,9 +247,13 @@ for line in sys.stdin:
             assert v['result']['decision']==('allow' if expected else 'deny');output();continue
         assert v['result'].get('decision')==('accept' if expected else 'decline') if protocol=='codex' else v['result']['outcome']['optionId']==('yes' if expected else 'no')
         output();sys.exit(0)
-    elif kind=='control_request':send({'type':'control_response','response':{'subtype':'success','request_id':v['request_id'],'response':{'models':[{'value':'fixture-model','displayName':'Fixture Model'}]} if v['request']['subtype']=='supported_models' else {}}})
+    elif kind=='control_request':
+        models=[{'value':'fixture-model','displayName':'Fixture Model','supportsEffort':True,'supportedEffortLevels':['low','high','max']}]
+        send({'type':'control_response','response':{'subtype':'success','request_id':v['request_id'],'response':{'models':models} if v['request']['subtype']=='supported_models' else {}}})
     elif kind=='user':
         assert mode!='discovery'
+        if mode=='reasoning-runtime':
+            assert sys.argv[sys.argv.index('--effort')+1]=='high'
         if mode.startswith('permission-'):
             flag={'permission-ask':'default','permission-auto':'acceptEdits','permission-full':'bypassPermissions'}[mode]
             assert sys.argv[sys.argv.index('--permission-mode')+1]==flag

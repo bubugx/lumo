@@ -121,6 +121,15 @@ fn private_file(path: &Path) -> Result<File, String> {
     }
     options.open(path).map_err(failure)
 }
+
+struct HistoryPin(File);
+
+impl Drop for HistoryPin {
+    fn drop(&mut self) {
+        // A concurrent child launch can temporarily inherit the file description.
+        let _ = self.0.unlock();
+    }
+}
 fn connect(file: &Path, write: bool) -> Result<Connection, String> {
     // macOS exposes its temporary directory via /var -> /private/var. Resolve
     // the parent only, retaining SQLite's no-follow check on the database.
@@ -353,6 +362,8 @@ struct Delta {
     base: String,
     reuse: Vec<[usize; 4]>,
     #[serde(default)]
+    histories: Vec<[usize; 2]>,
+    #[serde(default)]
     prefixes: Vec<[usize; 5]>,
 }
 fn active(message: &Value) -> bool {
@@ -440,6 +451,18 @@ fn apply_delta(
         } else {
             return Err(INVALID.into());
         }
+    }
+    for &[si, old_si] in &delta.histories {
+        let old = previous["sessions"].get_mut(old_si).ok_or(INVALID)?;
+        let session = index["sessions"].get_mut(si).ok_or(INVALID)?;
+        if !old["id"].is_string()
+            || session["id"] != old["id"]
+            || !session["messages"].as_array().is_some_and(Vec::is_empty)
+            || !old["messages"].as_array().is_some_and(|rows| !rows.is_empty())
+        {
+            return Err(INVALID.into());
+        }
+        session["messages"] = old["messages"].take();
     }
     Ok(DeltaBase {
         digest: digest(&raw),
@@ -529,8 +552,10 @@ pub(crate) struct Prepared {
     staged: crate::storage::PreparedSave,
     pub generation: Option<String>,
     base: Option<DeltaBase>,
+    // Post-commit reconciliation needs the message headers omitted by the renderer.
+    projection: Option<Value>,
     // Collection never races a staged or unpublished set of pages.
-    _pin: Option<File>,
+    _pin: Option<HistoryPin>,
 }
 
 pub(crate) fn prepare(file: &Path, snapshot: &Value) -> Result<Prepared, String> {
@@ -557,7 +582,7 @@ pub(crate) fn prepare(file: &Path, snapshot: &Value) -> Result<Prepared, String>
         fs::create_dir_all(file.parent().ok_or(INVALID)?).map_err(failure)?;
         let guard = private_file(&file.with_file_name("workspace-history.lock"))?;
         guard.lock_shared().map_err(failure)?;
-        pin = Some(guard);
+        pin = Some(HistoryPin(guard));
         let current = sidecar(file);
         let verified = VERIFIED.lock().is_ok_and(|saved| {
             saved.as_ref().is_some_and(|(stamp, id)| {
@@ -613,12 +638,13 @@ pub(crate) fn prepare(file: &Path, snapshot: &Value) -> Result<Prepared, String>
         staged: crate::storage::prepare_save(file, &index)?,
         generation,
         base,
+        projection: delta.filter(|d| !d.histories.is_empty()).map(|_| index),
         _pin: pin,
     })
 }
 
 impl Prepared {
-    pub fn commit(self, file: &Path, snapshot: &Value) -> Result<(), String> {
+    pub fn commit(self, file: &Path, snapshot: &Value) -> Result<Option<Value>, String> {
         if let Some(base) = self.base {
             if !base.matches(file)? {
                 return Err("保存期间会话发生变化，请同步后重试".into());
@@ -626,7 +652,8 @@ impl Prepared {
         } else if self.generation.is_some() {
             preserve_legacy(file)?;
         }
-        self.staged.commit(snapshot)
+        self.staged.commit(snapshot)?;
+        Ok(self.projection)
     }
 }
 
@@ -677,7 +704,7 @@ fn preserve_legacy(file: &Path) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn save(file: &Path, snapshot: &Value) -> Result<(), String> {
-    prepare(file, snapshot)?.commit(file, snapshot)
+    prepare(file, snapshot)?.commit(file, snapshot).map(|_| ())
 }
 
 // Scan potentially large recovery copies without blocking new saves. Once we
@@ -741,7 +768,11 @@ pub(crate) fn maintain(file: &Path, now: u64) -> Result<(), String> {
         mark(path, path.extension().is_some_and(|s| s == "tmp"))?;
     }
     let lock = private_file(&file.with_file_name("workspace-history.lock"))?;
-    if lock.try_lock().is_err() || indexes(file)? != inputs {
+    if lock.try_lock().is_err() {
+        return Ok(());
+    }
+    let _pin = HistoryPin(lock);
+    if indexes(file)? != inputs {
         return Ok(());
     }
     let mut db = connect(file, true)?;

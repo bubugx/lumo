@@ -1,5 +1,6 @@
 //! A per-process, authenticated loopback gateway. Upstream keys stay in the host;
 //! no user CLI configuration or globally listening proxy is modified.
+pub(crate) mod backoff;
 use crate::{
     diagnostics::Diagnostics,
     model_formats::{self, Api, Tool},
@@ -479,6 +480,11 @@ async fn connect(
                 });
             }
             status = reported_status(&details);
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let delay = headers.get("retry-after")
+                .and_then(|value| value.to_str().ok()?.trim().parse::<u64>().ok());
+            backoff::record(backoff::Account::Profile(state.profile.id.clone()), delay);
         }
         let code = details["error"]["code"].as_str().unwrap_or("");
         let message = provider_message(&details).unwrap_or(if details.is_null() {

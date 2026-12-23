@@ -152,9 +152,9 @@ for await (const line of createInterface({ input: process.stdin })) {
           state: "waiting",
           tasks: [],
           interaction: {
-            kind: "add_role",
-            question: "申请架构师加入团队，可以吗？",
-            roleIds: ["role4"],
+            kind: "create_role",
+            question: "需要创建演示顾问协助解答，可以吗？",
+            draft: { name: "演示顾问", identity: "核对演示内容和用户场景" },
           },
         };
       else if (example !== "decline" && !prompt.includes("针对团队问题"))
@@ -171,16 +171,6 @@ for await (const line of createInterface({ input: process.stdin })) {
               example === "presentation"
                 ? ["面向新用户，制作三页产品介绍"]
                 : ["本地保存，支持新增、完成和删除"],
-          },
-        };
-      else if (example === "development" && !/role4 · @架构师：/.test(prompt))
-        control = {
-          state: "waiting",
-          tasks: [],
-          interaction: {
-            kind: "add_role",
-            question: "需要架构师分析结构并参与技术评审，是否加入？",
-            roleIds: ["role4"],
           },
         };
       else if (example === "development" && !/ · @代码审核员：/.test(prompt))
@@ -228,7 +218,7 @@ for await (const line of createInterface({ input: process.stdin })) {
                     "app.mjs",
                     "index.html",
                   ]),
-                  task("test", "role3", "testing", ["implement"], "write", [
+                  task("test", "role2", "testing", ["implement"], "write", [
                     "test-report.json",
                     "browser-test.png",
                   ]),
@@ -243,6 +233,8 @@ for await (const line of createInterface({ input: process.stdin })) {
           tasks,
           workflow: {
             kind: example === "decline" ? "general" : example,
+            complexity: example === "decline" ? "simple" : "standard",
+            brief: `按 ${example} 场景完成已确认范围，按依赖共享文件并逐项验收。`,
             managerId: "role0",
             reviewerId: "role3",
             reason: "产品经理负责需求与分工，测试工程师独立复核产物",
@@ -255,7 +247,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         };
       }
     } else if (phase === "coordinate") {
-      const proposals = JSON.parse(prompt.match(/成员建议\/待返工：([^\n]+)/)?.[1] || "[]");
+      const proposals = JSON.parse(prompt.match(/待处理建议：([^\n]+)/)?.[1] || "[]");
       control.tasks = proposals.flatMap((p) => p.suggestedTasks || []);
     } else if (phase === "review") {
       const requirements = JSON.parse(prompt.match(/当前验收清单：([^\n]+)/)?.[1] || "[]"),

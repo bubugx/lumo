@@ -145,7 +145,7 @@ pub(super) fn start_with_defaults(
     for mention in super::automation::rule_mentions(store, &snapshot)? {
         if !draft.mention_ids.contains(&mention) { draft.mention_ids.push(mention); }
     }
-    super::roles::apply(&snapshot, &mut item, &mut draft)?;
+    super::roles::apply(&snapshot, &mut item, &mut draft, automatic)?;
     if item.clarification_required
         || draft.instruction.trim().is_empty()
         || draft.agent_id.is_empty()
@@ -419,7 +419,7 @@ fn continue_turn(
     for mention in super::automation::rule_mentions(store, &snapshot)? {
         if !draft.mention_ids.contains(&mention) { draft.mention_ids.push(mention); }
     }
-    super::roles::apply(&snapshot, &mut item, &mut draft)?;
+    super::roles::apply(&snapshot, &mut item, &mut draft, automatic)?;
     let cwd = if let Some(workspace) = &item.management.workspace {
         if workspace.status != "ready" { return Err("工作区已释放，请在任务更多操作中恢复工作区后继续".into()); }
         workspace.path.clone()

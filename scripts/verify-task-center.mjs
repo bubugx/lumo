@@ -530,7 +530,10 @@ try {
   await until(async () => !(await composer.inputValue()), "mobile references accepted");
   await composer.fill("/mobile-check");
   await page.getByRole("button", { name: "选择命令：mobile-check", exact: true }).click();
-  await composer.fill("/mobile-check TASK_MOBILE_COMMAND");
+  await until(async () => (await composer.inputValue()) === "/mobile-check ", "command inserted");
+  await composer.press("End");
+  await composer.pressSequentially("TASK_MOBILE_COMMAND");
+  assert.equal(await composer.inputValue(), "/mobile-check TASK_MOBILE_COMMAND");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await until(
     async () => (await readFile(log, "utf8")).includes('"task":"TASK_MOBILE_COMMAND"'),
@@ -595,7 +598,7 @@ try {
   await page.getByRole("button", { name: "查看定时任务：手机管理的例行检查", exact: true }).click();
   await page.getByRole("textbox", { name: "计划名称", exact: true }).fill("手机调整后的例行检查");
   await page.getByRole("button", { name: "输出目标", exact: true }).click();
-  await page.getByRole("radio", { name: "任务收件箱 · 确认后实施", exact: true }).click();
+  await page.getByRole("radio", { name: "任务收件箱", exact: true }).click();
   await page.getByRole("button", { name: "保存计划", exact: true }).click();
   await page.getByText("定时计划已保存。", { exact: true }).waitFor();
   await until(

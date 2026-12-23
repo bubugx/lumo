@@ -7,7 +7,7 @@ import { applySessionTitle, sessionTitleInstructions } from "./session-title";
 import { taskGuidance } from "./task-guidance";
 import { teamObjectiveContext, teamTaskContext, teamSharedContext } from "./team-context";
 import { emptyRoleRecords, selectRoleMemoryContext } from "./role-records";
-import { readProjectBranch } from "./project-git-branch";
+import type { BranchInfo } from "./project-git-branch";
 import { runFileChanges } from "./run-file-changes";
 import { resourceContext, resourceInstallation } from "./resource-context";
 import { designReferenceInstructions } from "./design-reference";
@@ -17,6 +17,7 @@ import { lumoWork, useLumoReceipts } from "./lumo-work-host";
 import { useTaskInbox } from "./task-inbox-state";
 import type { LumoMotionFrame } from "@lumo/protocol/lumo";
 import { teamTargets } from "./team-targets";
+import { consumeTeamConcurrency, resolveTeamConcurrency } from "./team-concurrency";
 import { designQualityInstructions } from "./design-quality";
 import { nominateTeam, teamTaskKind, asksForTeamwork } from "./team-governance";
 import { ruleApplies } from "./rules";
@@ -222,6 +223,7 @@ export function createHubRuntime(get: () => Hub) {
     const teamRun: TeamRun = {
       id: uid(),
       userMessageId,
+      concurrency: resolveTeamConcurrency(s, session),
       coordinatorId: mentions.length && teamRequested ? mentions[0] : coordinator.id,
       status: "active",
       revision: 0,
@@ -242,6 +244,7 @@ export function createHubRuntime(get: () => Hub) {
     };
     patchSession(sessionId, (t) => ({ ...t, teamRun, status: "thinking" }));
     if (nativeScheduler()) return startHostTeam(sessionId);
+    consumeTeamConcurrency(sessionId, teamRun.concurrency);
     return continueTeam(sessionId);
   }
   async function startHostTeam(sessionId: string, legacy = false): Promise<Status> {
@@ -249,14 +252,6 @@ export function createHubRuntime(get: () => Hub) {
     const session = s.sessions.find((t) => t.id === sessionId)!;
     const team = session.teamRun!;
     const workspace = s.workspaces.find((w) => w.id === session.workspaceId);
-    const gitProject =
-      workspace && !workspace.filePath
-        ? await readProjectBranch({
-            projectId: workspace.id,
-            projectPath: workspace.path,
-            sessionId,
-          }).catch(() => null)
-        : null;
     const roles = legacy
       ? [
           ...new Set([
@@ -311,6 +306,16 @@ export function createHubRuntime(get: () => Hub) {
         ? []
         : latest.messages.slice(Math.max(0, origin + 1)).filter((m) => m.role === "user");
       await get().save();
+      // The native probe resolves the session from the persisted workspace.
+      // Never use a cached header value or treat an IPC failure as a non-Git project.
+      const gitProject =
+        !legacy && !session.deviceTask?.execution?.isolated && workspace && !workspace.filePath
+          ? await call<BranchInfo | null>("project_git_branch", {
+              projectId: workspace.id,
+              sessionId,
+              list: false,
+            })
+          : null;
       const beforeLaunch = get().sessions.find((t) => t.id === sessionId)?.teamRun;
       if (beforeLaunch?.id !== team.id || beforeLaunch.status !== "active") return "cancelled";
       const view = await call<TeamView>("host_team_start", {
@@ -350,6 +355,7 @@ export function createHubRuntime(get: () => Hub) {
           initialGuidance,
           team: {
             ...latestTeam,
+            concurrency: latestTeam.concurrency ?? resolveTeamConcurrency(s, session),
             coordinatorId,
             status: "active",
             detail: undefined,
@@ -363,6 +369,7 @@ export function createHubRuntime(get: () => Hub) {
           execution: session.execution?.status === "active" ? session.execution : null,
         },
       });
+      consumeTeamConcurrency(sessionId, team.concurrency);
       const afterLaunch = get().sessions.find((t) => t.id === sessionId)?.teamRun;
       if (afterLaunch?.id !== team.id || afterLaunch.status !== "active") {
         await call("host_team_control", {

@@ -54,10 +54,8 @@ pub(super) fn link_session_on(
     item.draft.native_model = session["nativeModel"].as_str().map(str::to_owned);
     item.draft.reasoning_effort = session["reasoningEffort"].as_str().map(str::to_owned);
     item.draft.permission_mode = session["permissionMode"].as_str().unwrap_or("ask").into();
-    // Following a conversation does not opt it into automatic execution or
-    // allocate a task-owned workspace around the user's existing directory.
+    // Following a conversation keeps its directory and execution ownership.
     let policy = item.draft.automation.get_or_insert_with(Default::default);
-    policy.enabled = false;
     policy.role_mode = "direct".into();
     policy.role_id = None;
     item.management.error = None;

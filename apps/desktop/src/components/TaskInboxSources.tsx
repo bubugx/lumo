@@ -160,7 +160,7 @@ export function TaskInboxSources({
             定时检查
           </h2>
           <p>
-            在定时任务中将“输出目标”选择为“任务收件箱”。运行时会自动加入提案要求，执行器将发现的可执行工作逐项提交，等待你确认后实施。没有发现时不创建任务。
+            在定时任务中将“输出目标”选择为“任务收件箱”。执行器将发现的可执行工作逐项提交。开启自动调度后，待执行任务会自动启动。没有发现时不创建任务。
           </p>
           <label className="inbox-field">
             <span>检查计划名称</span>
@@ -221,7 +221,7 @@ export function TaskInboxSources({
                     name: "收件箱接入测试",
                     outputTarget: "task-inbox",
                     prompt:
-                      "这是任务收件箱通道测试，不修改项目。请通过 lumo_tools 搜索并加载 task_inbox 模块，调用 task_inbox_propose，只提交一项提案：requestId=inbox-channel-test，title=定时检查通道测试，instruction=确认来源和任务内容后清理此测试项，evidence=来自定时检查执行会话的工具提交。提交成功后结束本次检查。",
+                      "这是任务收件箱通道测试，不修改项目。请通过 lumo_tools 搜索并加载 task_inbox 模块，调用 task_inbox_propose，只提交一条待澄清测试项：requestId=inbox-channel-test，stage=clarify，clarificationNote=仅供核对来源，无需执行，title=定时检查通道测试，instruction=确认来源和任务内容后清理此测试项，evidence=来自定时检查执行会话的工具提交。提交成功后结束本次检查。",
                     agentId: agent,
                     workspaceId: workspace,
                     profileId: "",
@@ -284,10 +284,10 @@ export function TaskInboxSources({
           <details>
             <summary>查看任务阶段与权限</summary>
             <p>
-              “提交待确认任务”（<code>lumo:propose</code>）支持省略 <code>stage</code>，也可指定{" "}
+              “提交任务”（<code>lumo:propose</code>）支持省略 <code>stage</code>，也可指定{" "}
               <code>clarify</code>（待澄清）或 <code>ready</code>（待执行）。待澄清可填{" "}
               <code>clarificationNote</code>。待执行须填写已配置的 <code>agentId</code>
-              ，由用户确认启动。
+              。开启自动调度后，待执行任务会自动启动。
             </p>
             <p>
               “登记外部任务进度与交付”（<code>lumo:task-record</code>）支持 <code>running</code>
@@ -341,7 +341,7 @@ export function TaskInboxSources({
           </div>
           <small>
             通道测试使用临时的提案授权，经过真实 HTTP MCP
-            提交，结束后撤销授权；测试任务等待确认，不自动执行。
+            提交，结束后撤销授权。测试项进入待澄清，供你核对接收结果。
           </small>
         </article>
         <article

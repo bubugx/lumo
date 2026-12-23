@@ -49,9 +49,9 @@ let items = [
   revision: 1,
   state: ["ready", "clarify"].includes(stage) ? "pending" : "started",
   executionStatus: stage === "running" ? "running" : stage === "ready" ? undefined : "completed",
-  executionLinked: true,
-  sessionId: `session-${id}`,
-  runId: `run-${id}`,
+  executionLinked: !["ready", "clarify"].includes(stage),
+  sessionId: ["ready", "clarify"].includes(stage) ? undefined : `session-${id}`,
+  runId: ["ready", "clarify"].includes(stage) ? undefined : `run-${id}`,
   source: { kind: "manual", id: "manual", name: "手动创建", eventId: id },
   projectRequired: false,
   requiredParameters: [],
@@ -237,7 +237,7 @@ const qa = {
           throw Error("会话已更新，请重新确认后关联");
         }
         const selected = linkSessions.find((session) => session.id === args.request.note)!;
-        Object.assign(entry, {
+        Object.assign(entry, args.request.draft, {
           state: "started",
           stage: "review",
           sessionId: selected.id,

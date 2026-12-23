@@ -57,7 +57,6 @@ pub struct Management {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_cleanup_requested: Option<String>,
     pub waiting_reason: Option<String>,
-    pub queue_confirmation_required: bool,
     pub waiting_suspended: bool,
     pub resumed_approval: Option<String>,
     pub checkpoint_error: Option<String>,
@@ -71,6 +70,8 @@ pub struct Column {
     // Preserve queue IDs from old settings while retiring their stage binding.
     #[serde(default, rename = "stage", skip_serializing)]
     pub _legacy_stage: Option<String>,
+    // Legacy clients can still deserialize and send a queue confirmation setting.
+    #[serde(default)]
     pub automatic: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -148,6 +149,19 @@ pub(super) fn settings_on(db: &rusqlite::Connection) -> Result<Settings, String>
     settings.default_permission_mode.get_or_insert(crate::types::PermissionMode::Ask);
     Ok(settings)
 }
+pub(super) fn validate_policy_references(
+    db: &rusqlite::Connection,
+    id: &str,
+    policy: Option<&Policy>,
+) -> Result<(), String> {
+    if let Some(id) = policy.and_then(|policy| policy.column_id.as_ref()) {
+        if !settings_on(db)?.columns.iter().any(|column| column.id == *id) {
+            return Err("任务队列已不可用，请重新选择队列".into());
+        }
+    }
+    validate_dependencies(db, id, policy)
+}
+
 pub(super) fn validate_dependencies(
     db: &rusqlite::Connection,
     id: &str,
@@ -156,11 +170,6 @@ pub(super) fn validate_dependencies(
     let Some(policy) = policy else {
         return Ok(());
     };
-    if let Some(id) = &policy.column_id {
-        if !settings_on(db)?.columns.iter().any(|column| column.id == *id) {
-            return Err("任务队列已不可用，请重新选择队列".into());
-        }
-    }
     let mut pending = policy.dependencies.clone();
     let mut visited = std::collections::HashSet::new();
     while let Some(next) = pending.pop() {
@@ -351,8 +360,36 @@ fn capacity(item: &Item, items: &[Item], config: &Settings) -> Result<(), String
     }
     Ok(())
 }
-pub(super) fn wait_reason(item: &Item, items: &[Item], config: &Settings) -> Option<String> {
-    start_wait_reason(item, items, config, true)
+fn task_owns_execution(item: &Item) -> bool {
+    item.recorded_stage.is_none()
+        && match item.state.as_str() {
+            "pending" => item.session_id.is_none() && item.run_id.is_none(),
+            "started" => item.execution_linked && item.management.workspace.is_some(),
+            _ => false,
+        }
+}
+
+fn scheduler_enabled_for(item: &Item, config: &Settings) -> bool {
+    config.enabled
+        && task_owns_execution(item)
+        && matches!(item.stage.as_deref(), Some("ready" | "review"))
+        && item.management.archived_at.is_none()
+        && item.management.error.is_none()
+        && item.control_pending.is_none()
+        && item.management.workspace_cleanup_requested.is_none()
+        && item.management.workspace.as_ref().is_none_or(|work| work.status == "ready")
+        && !matches!(item.execution_status.as_deref(), Some("error" | "interrupted" | "cancelled"))
+        && !item.clarification_required
+        && !board::missing(item)
+}
+
+fn execution_paused_on(db: &rusqlite::Connection, item: &Item) -> Result<bool, String> {
+    let Some(session) = item.session_id.as_deref() else { return Ok(false) };
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM host_queue_sessions WHERE session_id=?1 AND paused=1)",
+        [session],
+        |row| row.get(0),
+    ).map_err(error)
 }
 
 /// Recheck the queue policy in the transaction that actually schedules a turn.
@@ -363,24 +400,13 @@ pub(super) fn automatic_dispatch_allowed_on(
     let config = settings_on(db)?;
     let items = all_on(db)?;
     let occupants = execution_occupants_on(db)?;
-    Ok(config.enabled
-        && item.management.archived_at.is_none()
-        && item.management.error.is_none()
-        && item
-            .draft
-            .automation
-            .as_ref()
-            .is_some_and(|policy| policy.enabled)
-        && wait_reason(item, &items, &config).is_none()
+    Ok(scheduler_enabled_for(item, &config)
+        && !execution_paused_on(db, item)?
+        && wait_reason(item, &items).is_none()
         && capacity(item, &occupants, &config).is_ok())
 }
 
-pub(super) fn start_wait_reason(
-    item: &Item,
-    items: &[Item],
-    config: &Settings,
-    automatic: bool,
-) -> Option<String> {
+pub(super) fn wait_reason(item: &Item, items: &[Item]) -> Option<String> {
     let policy = item.draft.automation.as_ref()?;
     for id in &policy.dependencies {
         if id == &item.id {
@@ -393,21 +419,11 @@ pub(super) fn start_wait_reason(
             return Some("等待前置任务验收".into());
         }
     }
-    if let Some(id) = &policy.column_id {
-        match config.columns.iter().find(|c| c.id == *id) {
-            Some(column) if automatic && !column.automatic => {
-                return Some(format!("等待{}确认", column.name));
-            }
-            None => return Some("任务队列已不可用，请重新选择队列".into()),
-            _ => {}
-        }
-    }
     None
 }
 
 pub(super) fn project_on(db: &rusqlite::Connection, item: &mut Item) -> Result<(), String> {
     item.management.waiting_reason = None;
-    item.management.queue_confirmation_required = false;
     item.management.notification_error = db.query_row("SELECT state FROM task_automation_notices WHERE task_id=?1 ORDER BY rowid DESC LIMIT 1", [&item.id], |r| r.get::<_, String>(0)).optional().map_err(error)?.filter(|state| ["error", "unknown"].contains(&state.as_str())).map(|_| "部分通知未确认送达，请在任务中心处理；可到消息通知设置检查渠道".into());
     if item.management.archived_at.is_some() {
         return Ok(());
@@ -436,17 +452,6 @@ pub(super) fn project_on(db: &rusqlite::Connection, item: &mut Item) -> Result<(
                 item.management.waiting_reason = Some("等待前置任务验收".into());
                 return Ok(());
             }
-        }
-        let config = settings_on(db)?;
-        if let Some(id) = &policy.column_id {
-            item.management.waiting_reason = match config.columns.iter().find(|c| c.id == *id) {
-                Some(column) if !column.automatic => {
-                    item.management.queue_confirmation_required = true;
-                    Some(format!("等待{}确认", column.name))
-                },
-                None => Some("任务队列已不可用，请重新选择队列".into()),
-                _ => None,
-            };
         }
     }
     Ok(())
@@ -530,18 +535,14 @@ pub(super) fn start_preflight_on(
     }
     validate(draft)?;
     validate_dependencies(db, id, draft.automation.as_ref())?;
-    if let Some(reason) = start_wait_reason(&candidate, &items, &config, automatic) {
+    if let Some(reason) = wait_reason(&candidate, &items) {
         return if automatic {
             Ok(Some(item.clone()))
         } else {
             Err(reason)
         };
     }
-    if automatic
-        && (!config.enabled
-            || !draft.automation.as_ref().is_some_and(|p| p.enabled)
-            || item.management.error.is_some())
-    {
+    if automatic && (!scheduler_enabled_for(&candidate, &config) || execution_paused_on(db, item)?) {
         return Ok(Some(item.clone()));
     }
     Ok::<_, String>(None)
@@ -564,9 +565,8 @@ pub async fn start_item(
     let (defaults, effective_draft, unchanged) = tauri::async_runtime::spawn_blocking(move || {
         let defaults = super::defaults::settings(&checking_store)?;
         super::defaults::apply(&defaults, &mut effective);
-        let unchanged = start_preflight_on(
-            &checking_store.connection()?, &checking_id, revision, &effective, automatic,
-        )?;
+        let db = checking_store.connection()?;
+        let unchanged = start_preflight_on(&db, &checking_id, revision, &effective, automatic)?;
         Ok::<_, String>((defaults, effective, unchanged))
     })
     .await
@@ -574,7 +574,7 @@ pub async fn start_item(
     if let Some(item) = unchanged {
         return Ok(item);
     }
-    let choice = super::roles::choose(app, &effective_draft).await?;
+    let choice = super::roles::choose(app, &effective_draft, automatic).await?;
     // Role selection may call a model. Reserve admission only when ready to commit.
     let _gate = runtime.gate.lock().await;
     let next = app.clone();
@@ -851,12 +851,15 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
     let hub = app.state::<crate::Hub>();
     let store = hub.host.clone();
     let checking_request = request.clone();
-    let (prior, items, occupants, config) = tauri::async_runtime::spawn_blocking(move || {
+    let (prior, items, occupants, config, paused) = tauri::async_runtime::spawn_blocking(move || {
         let db = store.connection()?;
         if let Some(prior) = board::command_replay(&db, &checking_request)? {
-            return Ok((Some(prior), vec![], vec![], Settings::default()));
+            return Ok((Some(prior), vec![], vec![], Settings::default(), false));
         }
-        Ok::<_, String>((None, all_on(&db)?, execution_occupants_on(&db)?, settings_on(&db)?))
+        let items = all_on(&db)?;
+        let item = items.iter().find(|item| item.id == checking_request.id).ok_or("任务不存在")?;
+        let paused = execution_paused_on(&db, item)?;
+        Ok::<_, String>((None, items, execution_occupants_on(&db)?, settings_on(&db)?, paused))
     })
     .await
     .map_err(error)??;
@@ -871,13 +874,10 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
     if let Err(reason) = capacity(item, &occupants, &config) {
         return if automatic { Ok(item.clone()) } else { Err(reason) };
     }
-    if let Some(reason) = start_wait_reason(item, &items, &config, automatic) {
+    if let Some(reason) = wait_reason(item, &items) {
         return if automatic { Ok(item.clone()) } else { Err(reason) };
     }
-    if automatic
-        && (!config.enabled
-            || !item.draft.automation.as_ref().is_some_and(|policy| policy.enabled))
-    {
+    if automatic && (!scheduler_enabled_for(item, &config) || paused) {
         return Ok(item.clone());
     }
     let key = role_policy(&item.draft);
@@ -889,7 +889,7 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
             .as_ref()
             .is_some_and(|policy| policy.role_mode != "auto")
     {
-        Some(super::roles::choose(app, &item.draft).await?)
+        Some(super::roles::choose(app, &item.draft, automatic).await?)
     } else {
         None
     };
@@ -907,10 +907,10 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
         if let Err(reason) = capacity_on(&tx, &current, &latest) {
             return if automatic { Ok(Some(current)) } else { Err(reason) };
         }
-        if let Some(reason) = start_wait_reason(&current, &all_on(&tx)?, &latest, automatic) {
+        if let Some(reason) = wait_reason(&current, &all_on(&tx)?) {
             return if automatic { Ok(Some(current)) } else { Err(reason) };
         }
-        if automatic && !latest.enabled {
+        if automatic && (!scheduler_enabled_for(&current, &latest) || execution_paused_on(&tx, &current)?) {
             return Ok(Some(current));
         }
         if let Some(choice) = choice {
@@ -980,44 +980,10 @@ pub(super) fn manage_on(
                 return Err("请先停止任务并确认退出，再归档".into());
             }
             item.management.archived_at = Some(host_store::now());
-            item.draft
-                .automation
-                .get_or_insert_with(Default::default)
-                .enabled = false;
         }
-        "unarchive" => {
-            item.management.archived_at = None;
-            item.draft
-                .automation
-                .get_or_insert_with(Default::default)
-                .enabled = false;
-        }
-        "enable-auto" => {
-            if item.recorded_stage.is_some() {
-                return Err("登记任务只能更新进度或审核交付".into());
-            }
-            if item.execution_linked && item.management.workspace.is_none() {
-                return Err(
-                    "此任务关联历史会话，请创建独立任务后开启自动执行，原会话现场会保留".into(),
-                );
-            }
-            if item.management.archived_at.is_some() {
-                return Err("请先恢复归档任务".into());
-            }
-            if board::missing(&item) || item.clarification_required {
-                return Err("请先补全并确认任务信息".into());
-            }
-            item.draft
-                .automation
-                .get_or_insert_with(Default::default)
-                .enabled = true;
-            item.management.error = None;
-        }
-        "pause-auto" => {
-            item.draft
-                .automation
-                .get_or_insert_with(Default::default)
-                .enabled = false;
+        "unarchive" => item.management.archived_at = None,
+        "enable-auto" | "pause-auto" => {
+            return Err("单任务自动执行开关已停用，请在执行电脑的任务中心管理全局自动调度".into());
         }
         "queue" => {
             let config = settings_on(&tx)?;
@@ -1063,7 +1029,7 @@ pub(super) fn instructions(item: &Item, request: &mut crate::types::RunRequest) 
             item.management.rules_snapshot
         ));
     }
-    if item.draft.automation.as_ref().is_some_and(|p| p.enabled) {
+    if task_owns_execution(item) {
         request.instructions.push_str("\n\n## 自动任务执行\n按目标和验收推进，保留实际产出并验证；已有工作不要重复执行。还有可自行完成的工作时，在回复最后输出 <lumo-task>continue</lumo-task>，需要用户信息时输出 <lumo-task>blocked</lumo-task>，本轮已交付并附验证时输出 <lumo-task>review</lumo-task>。这些标记不代表通过用户验收。需要权限时使用正常授权请求，不能用标记代替授权。");
     }
 }
@@ -1109,10 +1075,6 @@ pub(super) fn recover_answers(store: &HostStore) -> Result<(), String> {
         if item.management.resumed_approval.is_some() {
             item.management.resumed_approval = None;
             item.management.error = Some("应用已重启，旧授权不会重放；请核对现场后重新开始".into());
-            item.draft
-                .automation
-                .get_or_insert_with(Default::default)
-                .enabled = false;
             item.revision += 1;
             write_on(&tx, &item)?;
         }
@@ -1187,6 +1149,7 @@ async fn release_expired_workspaces(app: &AppHandle) -> Result<Option<u64>, Stri
                         note: None,
                         before_id: None,
                         run_id: item.run_id.clone(),
+                        draft: None,
                     };
                     (since.saturating_add(u64::from(days) * 86_400_000), request)
                 })
@@ -1235,13 +1198,17 @@ async fn reconcile(app: &AppHandle) -> Result<(), String> {
     let hub = app.state::<crate::Hub>();
     let store = hub.host.clone();
     let db_store = store.clone();
-    let (items, config, occupants) = tauri::async_runtime::spawn_blocking(move || {
+    let (items, config, occupants, paused_sessions) = tauri::async_runtime::spawn_blocking(move || {
         let db = db_store.connection()?;
         let snapshot = db.unchecked_transaction().map_err(error)?;
+        let mut statement = snapshot.prepare("SELECT session_id FROM host_queue_sessions WHERE paused=1").map_err(error)?;
+        let paused_sessions = statement.query_map([], |row| row.get::<_, String>(0)).map_err(error)?
+            .collect::<Result<std::collections::HashSet<_>, _>>().map_err(error)?;
         Ok::<_, String>((
             all_on(&snapshot)?,
             settings_on(&snapshot)?,
             execution_occupants_on(&snapshot)?,
+            paused_sessions,
         ))
     })
     .await
@@ -1312,11 +1279,9 @@ async fn reconcile(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     for item in &items {
-        if item.management.archived_at.is_some()
-            || item.management.error.is_some()
-            || item.control_pending.is_some()
-            || !item.draft.automation.as_ref().is_some_and(|p| p.enabled)
-            || wait_reason(item, &items, &config).is_some()
+        if !scheduler_enabled_for(item, &config)
+            || item.session_id.as_ref().is_some_and(|session| paused_sessions.contains(session))
+            || wait_reason(item, &items).is_some()
         {
             continue;
         }
@@ -1358,6 +1323,7 @@ async fn reconcile(app: &AppHandle) -> Result<(), String> {
                         ),
                         before_id: None,
                         run_id: item.run_id.clone(),
+                        draft: None,
                     };
                     match super::task_inbox_action(app.clone(), request).await {
                         Ok(next) if next.run_id != item.run_id => break,
@@ -1371,12 +1337,7 @@ async fn reconcile(app: &AppHandle) -> Result<(), String> {
                 continue;
             }
         }
-        if item.stage.as_deref() == Some("ready")
-            && ![Some("error"), Some("interrupted"), Some("cancelled")]
-                .contains(&item.execution_status.as_deref())
-            && !item.clarification_required
-            && !board::missing(item)
-        {
+        if item.stage.as_deref() == Some("ready") {
             if capacity(item, &occupants, &config).is_err() {
                 continue;
             }

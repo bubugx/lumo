@@ -759,6 +759,7 @@ mod tests {
                 note: None,
                 before_id: None,
                 run_id: review.run_id.clone(),
+                draft: None,
             },
         )
         .unwrap();

@@ -32,6 +32,13 @@ export function lumoMessageTime(message: DiscussionMessage) {
     : message.time;
 }
 
+export function lumoStoppedReplyText({ id, runId }: Pick<DiscussionMessage, "id" | "runId">) {
+  // The host schedules a separate reply to summarize completed child work.
+  return id.startsWith("lumo-answer-") || runId?.startsWith("lumo-resume-")
+    ? "结果汇总已停止。"
+    : "这次处理已停止。";
+}
+
 export function earlierLumoReplies(messages: readonly DiscussionMessage[]) {
   const latest = new Map<string, string>();
   const earlier = new Map<string, string>();

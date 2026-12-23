@@ -79,14 +79,14 @@ pub async fn control_mcp_test_proposal(
       let tokens:Value=http.post(format!("http://{local}/token")).header("host",authority).form(&[("grant_type","authorization_code"),("code",code.as_str()),("client_id",client.as_str()),("redirect_uri","http://127.0.0.1:39291/callback"),("resource",resource.as_str()),("code_verifier",verifier.as_str())]).send().await.map_err(|e|e.to_string())?.json().await.map_err(|e|e.to_string())?;
       let token=tokens["access_token"].as_str().ok_or("接口鉴权测试失败")?;
       let project=app.state::<crate::Hub>();let selected={let _lock=project.save_lock.lock().await;let snapshot=crate::host_snapshot::load(&project.file,&project.host)?;projects(&snapshot).into_iter().find(|p|p.id==project_id).ok_or("测试项目已移除")?.id};
-      let request=json!({"jsonrpc":"2.0","id":"inbox-test","method":"tools/call","params":{"name":"lumo_propose_task","arguments":{"requestId":uuid::Uuid::new_v4().to_string(),"projectId":selected,"title":"外部 MCP 通道测试","instruction":"这是一条接入测试任务。确认收件箱接收和来源记录后，可直接清理。","evidence":"通过本机 HTTP MCP、PKCE 令牌鉴权与 lumo_propose_task 实际提交。"}}});
+      let request=json!({"jsonrpc":"2.0","id":"inbox-test","method":"tools/call","params":{"name":"lumo_propose_task","arguments":{"requestId":uuid::Uuid::new_v4().to_string(),"projectId":selected,"title":"外部 MCP 通道测试","instruction":"这是一条接入测试任务。确认收件箱接收和来源记录后，可直接清理。","stage":"clarify","clarificationNote":"仅验证任务接收链路。","evidence":"通过本机 HTTP MCP、PKCE 令牌鉴权与 lumo_propose_task 实际提交。"}}});
       let reply:Value=http.post(format!("http://{local}/mcp")).header("host",authority).header("accept","application/json").bearer_auth(token).json(&request).send().await.map_err(|e|e.to_string())?.json().await.map_err(|e|e.to_string())?;
       if !reply["error"].is_null() || reply["result"]["isError"]==true {return Err("MCP 工具测试未通过，请查看接口授权与项目配置".into());}
       let text=reply["result"]["content"][0]["text"].as_str().ok_or("接口未返回提案回执")?;
       let value:Value=serde_json::from_str(text).map_err(|_|"提案回执无效")?;
         let rest:Value=http.post(format!("http://{local}/v1/task-inbox/items")).header("host",authority).header("accept","application/json").bearer_auth(token).json(&request["params"]["arguments"]).send().await.map_err(|e|e.to_string())?.json().await.map_err(|e|e.to_string())?;
         if rest["id"]!=value["id"] || !rest["id"].is_string(){return Err("HTTP 提案接入或幂等测试失败".into());}
-        Ok(json!({"id":value["id"],"steps":["PKCE 令牌鉴权通过","HTTP MCP 提交通过","HTTP 提案与幂等重投通过","待确认任务已持久化"],"state":value["state"]}))
+        Ok(json!({"id":value["id"],"steps":["PKCE 令牌鉴权通过","HTTP MCP 提交通过","HTTP 提案与幂等重投通过","待澄清测试任务已持久化"],"state":value["state"]}))
     }.await;
     let _ =
         tauri::async_runtime::spawn_blocking(move || auth::revoke_client(&store, &client_id)).await;

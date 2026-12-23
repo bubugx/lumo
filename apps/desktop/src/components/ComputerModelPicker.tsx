@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RemoteAgentSelection, RemoteModelOptions } from "@lumo/protocol/remote-types";
 import { computerRequest, useComputerConnection } from "../lib/computer-workspace";
 import { errorText } from "../lib/bridge";
@@ -39,10 +39,16 @@ export function ComputerModelPicker({
 }) {
   const connection = useComputerConnection(deviceId);
   const online = connection?.status === "connected" && connection.authorization !== "revoked";
+  const reasoningModel =
+    connection?.snapshot.agents.find((agent) => agent.id === agentId)?.customModels === false &&
+    agentId !== "cursor"
+      ? nativeModel || inherited?.nativeModel
+      : undefined;
   const [models, setModels] = useState<RemoteModelOptions>();
   const [failure, setFailure] = useState("");
   const [loading, setLoading] = useState(false);
   const [retry, setRetry] = useState(0);
+  const lastRetry = useRef(0);
   useEffect(() => {
     let active = true;
     setModels(undefined);
@@ -51,12 +57,16 @@ export function ComputerModelPicker({
       setLoading(false);
       return;
     }
+    const refresh = lastRetry.current !== retry;
+    lastRetry.current = retry;
     setLoading(true);
     void computerRequest<RemoteModelOptions>(deviceId, "agent_models", {
       agentId,
       providerInstanceId,
       workspaceId,
       sessionId,
+      reasoningModel,
+      refresh,
     })
       .then((value) => {
         if (active) {
@@ -73,7 +83,16 @@ export function ComputerModelPicker({
     return () => {
       active = false;
     };
-  }, [deviceId, agentId, providerInstanceId, workspaceId, sessionId, retry, online]);
+  }, [
+    deviceId,
+    agentId,
+    providerInstanceId,
+    workspaceId,
+    sessionId,
+    reasoningModel,
+    retry,
+    online,
+  ]);
   const profiles = models?.profiles || [];
   return (
     <ModelPicker
@@ -83,7 +102,8 @@ export function ComputerModelPicker({
       session={{ nativeModel, profileId, reasoningEffort }}
       catalog={{
         models: models?.native || [],
-        reasoningEfforts: allowReasoning ? models?.reasoningEfforts : undefined,
+        reasoningEfforts: models?.reasoningEfforts,
+        allowReasoning: !!allowReasoning,
         profiles:
           profileId && !profiles.some((profile) => profile.id === profileId)
             ? [...profiles, { id: profileId, name: "当前模型配置" }]

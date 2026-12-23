@@ -1,6 +1,6 @@
 import React from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
-import { lumoMessageTime, lumoSummary } from "@lumo/protocol/lumo-discussion";
+import { lumoMessageTime, lumoStoppedReplyText, lumoSummary } from "@lumo/protocol/lumo-discussion";
 import {
   lumoWorkNeedsAttention,
   lumoWorkState,
@@ -135,7 +135,7 @@ export function LumoMessage({
                 : status === "error"
                   ? "这次处理遇到了问题，可以打开执行详情查看原因。"
                   : status === "cancelled" || stopped
-                    ? "这次处理已停止。"
+                    ? lumoStoppedReplyText(message)
                     : loading
                       ? "正在处理…"
                       : "本轮处理已结束。"}

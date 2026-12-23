@@ -71,7 +71,7 @@ if (process.env.LUMO_LOCAL_RELAY === "1") {
   await relay.listen({ host: "127.0.0.1", port: 0 });
   origin = `http://127.0.0.1:${relay.server.address().port}`;
 }
-const root = resolve("apps/mobile/dist");
+const root = resolve(process.env.LUMO_MOBILE_DIST || "apps/mobile/dist");
 const screenshots = resolve(process.env.LUMO_MOBILE_SCREENSHOTS || "work/deploy/screenshots");
 await mkdir(screenshots, { recursive: true });
 const capture = (name) => join(screenshots, name + ".png");
@@ -127,6 +127,7 @@ await build({
         globalThis.__mobileSmoke.modelDiscoveries.push(args.agent.instanceId||'default');
         await new Promise(resolve=>setTimeout(resolve,250));
         if(globalThis.__mobileSmoke.failModels)throw Error('fixture model discovery unavailable');
+        if(args.agent.protocol==='claude')return [{id:'sonnet',name:'Claude Sonnet',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'max'}]}];
         return args.agent.instanceId ? [{id:'account-model',name:'账号专属模型',isDefault:true}]
           : [{id:'qa-model',name:'QA Model',isDefault:true,defaultReasoningEffort:'medium',supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'medium'},{reasoningEffort:'high'},{reasoningEffort:'xhigh'}]}];
       }if(command==='host_team_control'){
@@ -234,6 +235,11 @@ let browser, socket, pairing;
 verification: try {
   if (process.argv.includes("--models-only"))
     useHub.setState({
+      detections: [...useHub.getState().detections, { id: "claude", installed: true }],
+      workspaces: [
+        { id: "mobile-project-a", name: "移动测试项目 A", path: "/qa/mobile-a" },
+        { id: "mobile-project-b", name: "移动测试项目 B", path: "/qa/mobile-b" },
+      ],
       providerInstances: [
         {
           id: "11111111-1111-4111-8111-111111111111",
@@ -300,6 +306,7 @@ verification: try {
   let firstSendId;
   const getSnapshot = async () =>
     delayedSnapshot ?? (await dispatch({ type: "request", method: "snapshot" }));
+  const lumoFixture = lumoOnly ? globalThis.__mobileSmoke.taskModels : undefined;
   socket.on("message", (data) => {
     const packet = JSON.parse(data.toString());
     if (packet.type !== "packet") return;
@@ -315,6 +322,7 @@ verification: try {
           return;
         }
         if (request.type !== "request") return;
+        if (lumoFixture) await lumoFixture.beforeRequest(request);
         const recovery = globalThis.__mobileSmoke.sessionRecovery;
         if (recovery) {
           recovery.requests.push({ id: request.id, method: request.method, args: request.args });
@@ -326,7 +334,10 @@ verification: try {
             recovery.dropForcedViewOnce = false;
             return;
           }
-          if (request.method === "message_history" && recovery.holdHistory) {
+          if (
+            request.method === "message_history" &&
+            (recovery.holdHistory || request.args?.before === recovery.holdHistoryCursor)
+          ) {
             recovery.pendingHistory.push(request);
             return;
           }
@@ -1654,14 +1665,21 @@ verification: try {
   });
   await page.reload();
   await page.getByText("分页历史内容102", { exact: true }).waitFor();
+  const historyViewport = page.getByTestId("conversation-message-history");
   for (let i = 0; i < 5; i++) {
-    const more = page.getByRole("button", {
-      name: "加载更早的消息",
-      exact: true,
+    const first = await historyViewport.evaluate((node) => {
+      const first = node.querySelector('[id^="conversation-message-"]')?.id;
+      if (first !== "conversation-message-page-history-0") node.scrollTop = 0;
+      return first;
     });
-    if (!(await more.count())) break;
-    await more.click();
-    await page.getByText("正在加载历史消息…", { exact: true }).waitFor({ state: "hidden" });
+    if (first === "conversation-message-page-history-0") break;
+    await page.waitForFunction(
+      (firstId) =>
+        document.querySelector(
+          '[data-testid="conversation-message-history"] [id^="conversation-message-"]',
+        )?.id !== firstId,
+      first,
+    );
   }
   await page.getByText("分页历史内容0", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "加载更早的消息", exact: true }).count(), 0);

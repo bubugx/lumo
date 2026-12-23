@@ -6,6 +6,7 @@ import type {
   TaskInboxDraft,
   TaskInboxItem,
   TaskInboxPage,
+  TaskInboxProposal,
 } from "@lumo/protocol/task-inbox";
 import { computerObjectId, computerReference, sourceObjectId } from "./computer-identity";
 import {
@@ -112,6 +113,7 @@ function sourceTaskArgs(deviceId: string, method: string, args: Record<string, u
       ...request,
       id: sourceObjectId(request.id, deviceId),
       beforeId: before?.id,
+      draft: request.draft ? sourceDraft(deviceId, request.draft) : undefined,
       note:
         request.action === "link-session" && request.note
           ? sourceObjectId(request.note, deviceId)
@@ -224,9 +226,20 @@ export function computerTaskClient(deviceId?: string): TaskInboxClient {
   if (old) return old;
   const client = createTaskInboxClient({
     async request<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
-      if (!devices.snapshotFor(deviceId)?.snapshot.capabilities?.includes("desktop_workspace_v1"))
+      const capabilities = devices.snapshotFor(deviceId)?.snapshot.capabilities;
+      if (!capabilities?.includes("desktop_workspace_v1"))
         throw Error(`请更新 ${computerName(deviceId)} 上的 Lumo，以管理完整任务看板。`);
       const request = sourceTaskArgs(deviceId, method, args);
+      if (method === "task_inbox_submit" && !capabilities.includes("task_global_automation_v1")) {
+        const proposal = request.args.proposal as TaskInboxProposal;
+        proposal.draft.automation = {
+          roleMode: "auto",
+          dependencies: [],
+          rules: "",
+          ...proposal.draft.automation,
+          enabled: true,
+        };
+      }
       const value = await computerRequest<TaskInboxItem | TaskInboxPage>(
         deviceId,
         request.method,

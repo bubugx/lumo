@@ -87,6 +87,32 @@ fn automatic_mode_repairs_join_requests_without_asking_the_user_to_build_a_roste
     assert!(value.governance.as_ref().unwrap().interaction.is_none());
     assert!(launch(&f).request.prompt.contains("无需用户确认已有角色加入"));
 }
+
+#[test]
+fn automatic_planning_does_not_assign_an_unsupported_acp_effort() {
+    let f = Fixture::new();
+    let mut s = spec();
+    s.team.selection_mode = Some("auto".into());
+    s.members[0].request.agent.protocol = "acp".into();
+    for member in &mut s.members {
+        member.request.cwd = f.root.to_string_lossy().into_owned();
+    }
+    s.governance = Some(Policy {
+        catalog: s.members.iter().map(|member| CatalogRole {
+            id: member.id.clone(),
+            name: member.name.clone(),
+            identity: member.identity.clone(),
+        }).collect(),
+        reviewer_id: "role3".into(),
+        reason: "产品统筹，质量独立复核".into(),
+        expected_kind: None,
+    });
+    submit(&f.store, s).unwrap();
+    let planning = launch(&f);
+    assert!(planning.request.prompt.contains("你的阶段：plan"));
+    assert_eq!(planning.request.agent.protocol, "acp");
+    assert_eq!(planning.request.reasoning_effort, None);
+}
 #[test]
 fn automatic_pipeline_recruits_later_specialist_with_shared_global_orientation() {
     let f = configured_fixture(true, false);
@@ -611,4 +637,453 @@ fn new_ui_work_after_initial_delivery_is_checked_during_coordination_too() {
     finish_json(&f,&manager,json!({"state":"continue","tasks":[work("unreviewed-screen","role2","ui_implementation",&[])]}));
     assert!(!get(&f.store,"team").unwrap().spec.team.tasks.iter().any(|t|t.id=="unreviewed-screen"));
     assert!(launch(&f).request.prompt.contains("设计基线"));
+}
+
+fn write_and_review(f: &Fixture) -> Launch {
+    let mut writer = work("original", "role1", "implementation", &[]);
+    writer.access = "write".into();
+    writer.paths = vec!["data.json".into()];
+    plan(f, vec![writer], "general");
+    let first = launch(f);
+    std::fs::write(f.root.join("data.json"), b"{}").unwrap();
+    finish_json(
+        f,
+        &first,
+        json!({"state":"continue","tasks":[],"artifacts":[{"path":"data.json","title":"文件"}]}),
+    );
+    let reviewer = launch(f);
+    assert!(reviewer.request.prompt.contains("你的阶段：review"));
+    reviewer
+}
+
+fn receipt_for(f: &Fixture, verdict: &str, passed: bool, evidence: &str) -> Value {
+    let v = get(&f.store, "team").unwrap();
+    json!({"snapshot":review::snapshot(&v),"verdict":verdict,"evidence":[evidence],
+        "checks":[{"requirementId":"original","passed":passed,"evidence":evidence}]})
+}
+
+#[test]
+fn actual_delivery_skips_empty_coordination_but_keeps_review_and_fix_inputs() {
+    let f = configured_fixture(true, false);
+    let reviewer = write_and_review(&f);
+    let fix = task("repair", "role1", "write", &["data.json"], &[]);
+    let receipt = receipt_for(&f, "changes_requested", false, "rows 缺失，应为 4");
+    finish_json(
+        &f,
+        &reviewer,
+        json!({"state":"continue","tasks":[fix],"review":receipt}),
+    );
+    let manager = launch(&f);
+    assert!(manager.request.prompt.contains("rows 缺失"));
+    assert!(manager.request.prompt.contains("你的阶段：coordinate"));
+    finish_json(
+        &f,
+        &manager,
+        json!({"state":"continue","tasks":[fix],"brief":"改成新的要求"}),
+    );
+    let repair = launch(&f);
+    assert_eq!(repair.attempt.task_id, "repair");
+    assert!(repair.request.prompt.contains("rows 缺失，应为 4"));
+    assert!(repair.request.prompt.contains("execute original"));
+    assert!(!repair.request.prompt.contains("改成新的要求"));
+    let v = get(&f.store, "team").unwrap();
+    let actual = v.spec.team.tasks.iter().find(|t| t.id == "repair").unwrap();
+    assert_eq!(actual.depends_on, ["original"]);
+    assert!(actual.context_sources.contains(&"review".into()));
+    assert_eq!(v.requirements[0].task_ids, ["original"]);
+    finish_json(&f, &repair, json!({"state":"continue","tasks":[]}));
+    let recheck = launch(&f);
+    assert!(recheck.request.prompt.contains("你的阶段：review"));
+    assert!(recheck.request.prompt.contains("rows 缺失，应为 4"));
+    let receipt = receipt_for(&f, "pass", true, "复查 JSON rows=4");
+    finish_json(
+        &f,
+        &recheck,
+        json!({"state":"complete","tasks":[],"review":receipt}),
+    );
+    let deliver = launch(&f);
+    assert!(deliver.request.prompt.contains("你的阶段：deliver"));
+    assert!(deliver.request.prompt.contains("复查 JSON rows=4"));
+}
+
+#[test]
+fn same_failed_checks_stop_even_when_ids_and_feedback_change() {
+    let f = configured_fixture(true, false);
+    let mut reviewer = write_and_review(&f);
+    for round in 0..=2 {
+        let fix = task(
+            &format!("fix-{round}"),
+            "role1",
+            "write",
+            &["data.json"],
+            &[],
+        );
+        let receipt = receipt_for(&f, "changes_requested", false, &format!("结果错误 {round}"));
+        finish_json(
+            &f,
+            &reviewer,
+            json!({"state":"continue","tasks":[fix],"review":receipt}),
+        );
+        if round == 2 {
+            break;
+        }
+        let manager = launch(&f);
+        finish_json(&f, &manager, json!({"state":"continue","tasks":[fix]}));
+        let repair = launch(&f);
+        assert_eq!(repair.attempt.task_id, fix.id);
+        if round == 1 {
+            let v = get(&f.store, "team").unwrap();
+            let actual = v.spec.team.tasks.iter().find(|t| t.id == fix.id).unwrap();
+            assert!(actual.depends_on.contains(&"fix-0".to_string()));
+        }
+        finish_json(&f, &repair, json!({"state":"continue","tasks":[]}));
+        reviewer = launch(&f);
+    }
+    let v = get(&f.store, "team").unwrap();
+    assert_eq!(v.spec.team.status, "waiting");
+    assert_eq!(v.rework_rounds, 2);
+    assert!(v.spec.team.detail.unwrap().contains("original"));
+    assert_eq!(v.last_review.unwrap().checks[0].evidence, "结果错误 2");
+    assert!(dispatch(&f.store, "team").unwrap().is_none());
+}
+
+#[test]
+fn optional_suggestions_cannot_force_rework_and_blockers_suspend_without_protocol_retries() {
+    let f = configured_fixture(true, false);
+    let reviewer = write_and_review(&f);
+    let fix = task("polish", "role1", "write", &["data.json"], &[]);
+    let all_pass = receipt_for(&f, "changes_requested", true, "只希望调整文风");
+    finish_json(
+        &f,
+        &reviewer,
+        json!({"state":"continue","tasks":[fix],"review":all_pass}),
+    );
+    let retry = launch(&f);
+    assert!(retry.request.prompt.contains("至少一项未通过"));
+    let blocked = receipt_for(&f, "blocked", false, "无法取得外部样本");
+    finish_json(
+        &f,
+        &retry,
+        json!({"state":"waiting","reason":"需要外部样本","tasks":[],"review":blocked}),
+    );
+    let v = get(&f.store, "team").unwrap();
+    assert_eq!(v.spec.team.status, "waiting");
+    assert_eq!(v.spec.team.detail.as_deref(), Some("需要外部样本"));
+    assert_eq!(v.last_review.unwrap().verdict, "blocked");
+    assert_eq!(v.rework_rounds, 0);
+    assert!(!v.spec.team.tasks.iter().any(|t| t.id == "polish"));
+}
+
+#[test]
+fn coordination_cannot_turn_reviewer_into_writer_or_refill_planning_forever() {
+    let f = configured_fixture(true, false);
+    plan(
+        &f,
+        vec![work("analysis", "role1", "analysis", &[])],
+        "general",
+    );
+    let worker = launch(&f);
+    finish_json(&f, &worker, json!({"state":"continue","tasks":[]}));
+    let manager = launch(&f);
+    let rogue = task("self", "role3", "write", &["data.json"], &[]);
+    finish_json(&f, &manager, json!({"state":"continue","tasks":[rogue]}));
+    for i in 0..progress::MAX_EXTENSIONS {
+        let manager = launch(&f);
+        assert!(manager.request.prompt.contains("你的阶段：coordinate"));
+        let id = format!("new-{i}");
+        finish_json(
+            &f,
+            &manager,
+            json!({"state":"continue","tasks":[work(&id,"role1","analysis",&[])]}),
+        );
+        let worker = launch(&f);
+        assert_eq!(worker.attempt.task_id, id);
+        finish_json(&f, &worker, json!({"state":"continue","tasks":[]}));
+    }
+    let review = launch(&f);
+    assert!(review.request.prompt.contains("你的阶段：review"));
+    let v = get(&f.store, "team").unwrap();
+    assert!(!v.spec.team.tasks.iter().any(|t| t.id == "self"));
+    assert_eq!(v.requirements[0].id, "analysis");
+}
+
+#[test]
+fn checkpoint_limit_parks_only_the_unfinished_branch_and_resume_keeps_the_graph() {
+    let f = configured_fixture(true, false);
+    plan(
+        &f,
+        vec![
+            work("long", "role1", "analysis", &[]),
+            work("sibling", "role2", "execution", &[]),
+            work("end", "role3", "testing", &["long", "sibling"]),
+        ],
+        "general",
+    );
+    let mut current = launch(&f);
+    let sibling = launch(&f);
+    for i in 1..=6 {
+        assert_eq!(current.attempt.task_id, "long");
+        assert!(request_checkpoint(&f.store, "team", &current.attempt.run_id, 0).unwrap());
+        finish_launch(
+            &f,
+            &current,
+            TurnResult {
+                status: "succeeded".into(),
+                text: format!("保存阶段 {i} <lumo-checkpoint>partial</lumo-checkpoint>"),
+                thread: None,
+                goal: None,
+            },
+        );
+        if i < 6 {
+            current = launch(&f);
+        }
+    }
+    let v = get(&f.store, "team").unwrap();
+    assert_eq!(v.spec.team.status, "active");
+    assert_eq!(v.spec.team.revision, 0);
+    assert_eq!(v.spec.team.tasks.len(), 4);
+    assert_eq!(v.requirements.len(), 3);
+    assert!(dispatch(&f.store, "team").unwrap().is_none());
+    finish_json(&f, &sibling, json!({"state":"continue","tasks":[]}));
+    let parked = launch(&f);
+    assert!(parked.attempt.run_id.is_empty());
+    assert_eq!(get(&f.store, "team").unwrap().spec.team.status, "waiting");
+    control(&f.store, "resume", "team", "session", "resume", None).unwrap();
+    let resume = launch(&f);
+    assert_eq!(resume.attempt.task_id, "long");
+    assert!(resume.request.prompt.contains("保存阶段 6"));
+    finish_json(&f, &resume, json!({"state":"continue","tasks":[]}));
+    assert_eq!(launch(&f).attempt.task_id, "end");
+}
+
+#[test]
+fn prearranged_review_rewrite_cycle_is_rejected_before_starting_the_writer() {
+    let f = configured_fixture(true, false);
+    let tasks = vec![
+        task("v1", "role1", "write", &["summary.json"], &[]),
+        work("check", "role3", "execution", &["v1"]),
+        task("v2", "role1", "write", &["summary.json"], &["check"]),
+        work("again", "role3", "execution", &["v2"]),
+    ];
+    plan(&f, tasks.clone(), "general");
+    let value = get(&f.store, "team").unwrap();
+    assert!(!value.spec.team.tasks.iter().any(|t| t.phase == "work"));
+    assert!(launch(&f).request.prompt.contains("不要预排复核返工循环"));
+
+    let different = configured_fixture(true, false);
+    let mut scoped = tasks;
+    scoped[2].paths = vec!["other.json".into()];
+    plan(&different, scoped, "general");
+    assert_eq!(launch(&different).attempt.task_id, "v1");
+}
+
+#[test]
+fn review_can_reuse_a_registered_title_but_still_needs_the_real_file() {
+    for remove in [true, false] {
+        let f = configured_fixture(true, false);
+        let reviewer = write_and_review(&f);
+        let receipt = receipt_for(&f, "pass", true, "已检查文件");
+        if remove {
+            std::fs::remove_file(f.root.join("data.json")).unwrap();
+        }
+        finish_json(
+            &f,
+            &reviewer,
+            json!({"state":"complete","tasks":[],
+            "artifacts":[{"path":"data.json","summary":"复查数据"}],"review":receipt}),
+        );
+        let next = launch(&f);
+        if remove {
+            assert!(next.request.prompt.contains("声明的产物不存在"));
+            assert!(get(&f.store, "team").unwrap().last_review.is_none());
+        } else {
+            assert!(next.request.prompt.contains("你的阶段：deliver"));
+            let v = get(&f.store, "team").unwrap();
+            assert_eq!(
+                v.governance.unwrap().artifacts.last().unwrap().title,
+                "文件"
+            );
+        }
+    }
+}
+
+#[test]
+fn disjoint_ready_triple_precedes_a_whole_project_lock_and_still_finishes_it() {
+    let f = Fixture::new();
+    let mut s = spec();
+    s.team.tasks = vec![
+        task("all", "role0", "write", &[], &[]),
+        task("first", "role1", "write", &["a.json"], &[]),
+        task("second", "role2", "write", &["b.json"], &[]),
+        task("third", "role3", "write", &["c.json"], &[]),
+    ];
+    submit(&f.store, s).unwrap();
+    let launches = [launch(&f), launch(&f), launch(&f)];
+    assert_eq!(
+        launches.each_ref().map(|l| l.attempt.task_id.as_str()),
+        ["first", "second", "third"]
+    );
+    assert!(dispatch(&f.store, "team").unwrap().is_none());
+    for l in &launches {
+        finish_launch(&f, l, result("complete", vec![]));
+    }
+    assert_eq!(launch(&f).attempt.task_id, "all");
+}
+
+#[test]
+fn review_evidence_reaches_manager_without_authorizing_a_malformed_task() {
+    for suggestions in [
+        json!([]),
+        json!([task("wrong", "role1", "read-write", &["data.json"], &[])]),
+    ] {
+        let f = configured_fixture(true, false);
+        let reviewer = write_and_review(&f);
+        let receipt = receipt_for(
+            &f,
+            "changes_requested",
+            false,
+            "实测 rows=99，预期 4，修正后复算",
+        );
+        finish_json(
+            &f,
+            &reviewer,
+            json!({"state":"continue","tasks":suggestions,"review":receipt}),
+        );
+        let manager = launch(&f);
+        assert!(manager.request.prompt.contains("你的阶段：coordinate"));
+        assert!(manager.request.prompt.contains("实测 rows=99"));
+        let v = get(&f.store, "team").unwrap();
+        assert!(!v.spec.team.tasks.iter().any(|t| t.id == "wrong"));
+        assert_eq!(
+            v.spec
+                .team
+                .tasks
+                .iter()
+                .filter(|t| t.phase == "review")
+                .count(),
+            1
+        );
+        assert_eq!(v.rework_rounds, 1);
+        assert_eq!(v.stalled, 0);
+        let bad = task("wrong", "role1", "read-write", &["data.json"], &[]);
+        finish_json(&f, &manager, json!({"state":"continue","tasks":[bad]}));
+        assert!(launch(&f).request.prompt.contains("你的阶段：coordinate"));
+        assert!(!get(&f.store, "team")
+            .unwrap()
+            .spec
+            .team
+            .tasks
+            .iter()
+            .any(|t| t.id == "wrong"));
+    }
+}
+
+#[test]
+fn new_execution_notes_preserve_the_planned_brief_and_requirements() {
+    let f = configured_fixture(true, false);
+    plan(
+        &f,
+        vec![work("inspect", "role1", "analysis", &[])],
+        "general",
+    );
+    let before = get(&f.store, "team").unwrap().governance.unwrap().brief;
+    let worker = launch(&f);
+    finish_json(&f, &worker, json!({"state":"continue","tasks":[]}));
+    let manager = launch(&f);
+    finish_json(
+        &f,
+        &manager,
+        json!({"state":"continue","tasks":[work("write","role2","documentation",&["inspect"])],
+        "brief":"已核对输入路径","requirements":[{"id":"new","description":"范围扩张","taskIds":["write"]}]}),
+    );
+    let worker = launch(&f);
+    assert!(worker.request.prompt.contains(&before));
+    assert!(worker.request.prompt.contains("已核对输入路径"));
+    let v = get(&f.store, "team").unwrap();
+    assert_eq!(v.requirements.len(), 1);
+    assert_eq!(v.requirements[0].id, "inspect");
+}
+
+#[test]
+fn missing_public_delivery_retries_only_the_final_response() {
+    let f = configured_fixture(true, false);
+    let reviewer = write_and_review(&f);
+    let receipt = receipt_for(&f, "pass", true, "文件检查通过");
+    finish_json(
+        &f,
+        &reviewer,
+        json!({"state":"complete","tasks":[],"review":receipt}),
+    );
+    let delivery = launch(&f);
+    let files = json!({"state":"complete","tasks":[],"artifacts":[{"path":"data.json","title":"数据文件"}]});
+    finish_launch(
+        &f,
+        &delivery,
+        TurnResult {
+            status: "succeeded".into(),
+            text: format!("<lumo-team>{files}</lumo-team>"),
+            thread: None,
+            goal: None,
+        },
+    );
+    let corrected = launch(&f);
+    assert!(corrected.request.prompt.contains("用户可见的交付结果"));
+    assert!(corrected.request.prompt.contains("文件检查通过"));
+    finish_json(&f, &corrected, files);
+    let v = get(&f.store, "team").unwrap();
+    assert_eq!(v.spec.team.status, "complete");
+    assert_eq!(
+        v.spec
+            .team
+            .tasks
+            .iter()
+            .filter(|t| t.phase == "review")
+            .count(),
+        1
+    );
+    assert_eq!(
+        v.spec
+            .team
+            .tasks
+            .iter()
+            .filter(|t| t.phase == "work")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn waiting_for_an_answer_does_not_duplicate_a_late_worker_proposal() {
+    let f = fixture();
+    plan(
+        &f,
+        vec![
+            work("a", "role1", "general", &[]),
+            work("b", "role2", "general", &[]),
+        ],
+        "general",
+    );
+    let a = launch(&f);
+    let b = launch(&f);
+    finish_json(
+        &f,
+        &a,
+        json!({"state":"continue","tasks":[work("next-a","role1","analysis",&[])]}),
+    );
+    let manager = launch(&f);
+    finish_json(
+        &f,
+        &b,
+        json!({"state":"continue","tasks":[work("next-b","role2","analysis",&[])]}),
+    );
+    finish_json(
+        &f,
+        &manager,
+        json!({"state":"waiting","tasks":[],"interaction":{"kind":"question","question":"请确认缺失数据源"}}),
+    );
+    let v = get(&f.store, "team").unwrap();
+    assert_eq!(v.spec.team.status, "waiting");
+    let queue = v.governance.unwrap().proposals;
+    assert_eq!(queue.len(), 2);
+    assert_eq!(queue[1]["taskId"], "b");
 }

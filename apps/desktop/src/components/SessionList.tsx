@@ -77,23 +77,21 @@ type SortGesture = {
 const SortContext = createContext<{
   source: HTMLElement | null;
   target: SortTarget | null;
-  move: (scope: string, source: string, target: string, after: boolean) => void;
-}>({ source: null, target: null, move: () => {} });
+  moveAdjacent: (scope: string, id: string, down: boolean) => void;
+}>({ source: null, target: null, moveAdjacent: () => {} });
 
 function SortableRow({
   id,
   scope,
   label,
-  order,
   children,
 }: {
   id: string;
   scope: string;
   label: string;
-  order: string[];
   children: ReactNode;
 }) {
-  const { source, target, move } = useContext(SortContext);
+  const { source, target, moveAdjacent } = useContext(SortContext);
   const row = useRef<HTMLDivElement>(null);
   const edge =
     target?.id === id && target.scope === scope
@@ -101,9 +99,6 @@ function SortableRow({
         ? " sidebar-drop-after"
         : " sidebar-drop-before"
       : "";
-  const index = order.indexOf(id);
-  const above = order[index - 1];
-  const below = order[index + 1];
   return (
     <div
       ref={row}
@@ -116,9 +111,7 @@ function SortableRow({
         if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
         if ((event.target as Element).closest("input,textarea,[contenteditable=true]")) return;
         event.preventDefault();
-        const down = event.key === "ArrowDown";
-        const neighbor = down ? below : above;
-        if (neighbor) move(scope, id, neighbor, down);
+        moveAdjacent(scope, id, event.key === "ArrowDown");
       }}
     >
       {children}
@@ -214,23 +207,26 @@ export const SessionList = memo(function SessionList({
       /* storage unavailable */
     }
   };
-  const visible = sessions.filter((t) => !t.archivedAt && !t.scheduleId && t.kind !== "lumo");
+  const { visible, projects, unassigned, projectSessions } = useMemo(() => {
+    const visible = sessions.filter((t) => !t.archivedAt && !t.scheduleId && t.kind !== "lumo");
+    const { groups: projects, unassigned } = projectGroups(
+      workspaces,
+      visible,
+      sessionBusy,
+      activity,
+    );
+    const projectSessions = new Map(
+      projects.map(({ workspace, sessions }) => [
+        "workspace:" + workspace.id,
+        sessions.filter((session) => !session.pinnedAt),
+      ]),
+    );
+    return { visible, projects, unassigned, projectSessions };
+  }, [sessions, workspaces]);
   const pinned = manualOrder(
     visible.filter((t) => t.pinnedAt).sort((a, b) => b.pinnedAt! - a.pinnedAt!),
     (chat) => chat.id,
     orders.pinnedChats,
-  );
-  const { groups: projects, unassigned: unassigned } = projectGroups(
-    workspaces,
-    visible,
-    sessionBusy,
-    activity,
-  );
-  const projectSessions = new Map(
-    projects.map(({ workspace, sessions }) => [
-      "workspace:" + workspace.id,
-      sessions.filter((session) => !session.pinnedAt),
-    ]),
   );
   const runningSessionKey = JSON.stringify(
     [...projectSessions]
@@ -333,14 +329,25 @@ export const SessionList = memo(function SessionList({
       (chat) => chat.id,
     );
   };
-  const move = (scope: string, sourceId: string, targetId: string, after: boolean) => {
-    const order = orderForScope(scope);
+  const move = (
+    scope: string,
+    sourceId: string,
+    targetId: string,
+    after: boolean,
+    order = orderForScope(scope),
+  ) => {
     if (sourceId === targetId || !order.includes(sourceId) || !order.includes(targetId)) return;
     const next = order.filter((id) => id !== sourceId);
     next.splice(next.indexOf(targetId) + Number(after), 0, sourceId);
     const chats = projectSessions.get(scope);
     const normalized = chats ? orderProjectSessions(chats, next).map((chat) => chat.id) : next;
     if (normalized.some((id, index) => id !== order[index])) saveOrder(scope, normalized);
+  };
+  const moveAdjacent = (scope: string, id: string, down: boolean) => {
+    const order = orderForScope(scope);
+    const index = order.indexOf(id);
+    const neighbor = order[index + (down ? 1 : -1)];
+    if (index >= 0 && neighbor) move(scope, id, neighbor, down, order);
   };
   const paintTarget = (list: HTMLElement, current: SortGesture) => {
     const next = dropTarget(list, current);
@@ -412,7 +419,7 @@ export const SessionList = memo(function SessionList({
     }
   };
   return (
-    <SortContext.Provider value={{ source, target, move }}>
+    <SortContext.Provider value={{ source, target, moveAdjacent }}>
       <div className="project-section-title">
         <UiButton
           className="list-caption project-section-toggle"
@@ -503,13 +510,7 @@ export const SessionList = memo(function SessionList({
               固定
             </div>
             {pinned.map((chat) => (
-              <SortableRow
-                key={chat.id}
-                id={chat.id}
-                scope="pinnedChats"
-                label={chat.name}
-                order={orderForScope("pinnedChats")}
-              >
+              <SortableRow key={chat.id} id={chat.id} scope="pinnedChats" label={chat.name}>
                 {row(chat)}
               </SortableRow>
             ))}
@@ -526,15 +527,9 @@ export const SessionList = memo(function SessionList({
                 projectSessions.get(chatScope) || [],
                 orders[chatScope],
               );
-              const chatOrder = chats.map((t) => t.id);
               return (
                 <section key={w.id} className="project-group" aria-label={`${w.name} 的会话`}>
-                  <SortableRow
-                    id={w.id}
-                    scope={projectScope}
-                    label={w.name}
-                    order={projectOrders[projectScope]}
-                  >
+                  <SortableRow id={w.id} scope={projectScope} label={w.name}>
                     <SessionProjectContext project={w}>
                       <div className="project-heading-row">
                         <UiButton
@@ -570,13 +565,7 @@ export const SessionList = memo(function SessionList({
                   {open && (
                     <div className="project-chats">
                       {(all ? chats : chats.slice(0, 5)).map((chat) => (
-                        <SortableRow
-                          key={chat.id}
-                          id={chat.id}
-                          scope={chatScope}
-                          label={chat.name}
-                          order={chatOrder}
-                        >
+                        <SortableRow key={chat.id} id={chat.id} scope={chatScope} label={chat.name}>
                           {row(chat)}
                         </SortableRow>
                       ))}
@@ -602,13 +591,7 @@ export const SessionList = memo(function SessionList({
           <section aria-label="最近会话">
             <div className="list-caption">最近</div>
             {recent.map((chat) => (
-              <SortableRow
-                key={chat.id}
-                id={chat.id}
-                scope="recentChats"
-                label={chat.name}
-                order={orderForScope("recentChats")}
-              >
+              <SortableRow key={chat.id} id={chat.id} scope="recentChats" label={chat.name}>
                 {row(chat)}
               </SortableRow>
             ))}

@@ -80,6 +80,7 @@ import { ArchivedSessions } from "./ArchivedSessions";
 import { ClientUpdateSettings } from "./ClientUpdates";
 import { Modal } from "./Modal";
 import { RoleExecutionSettings } from "./RoleExecutionSettings";
+import { TeamConcurrencyDialog } from "./TeamConcurrencyDialog";
 import { roleReadiness } from "../lib/role-mode";
 import "../management-catalog.less";
 import { settingsGroups, type SettingsTab, type SettingsTarget } from "../lib/settings-navigation";
@@ -610,6 +611,7 @@ function Models() {
   );
 }
 export const Roles = memo(function Roles({ target }: { target?: SettingsTarget } = {}) {
+  const [showConcurrency, setShowConcurrency] = useState(false);
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("");
   const [visibility, setVisibility] = useState("active");
@@ -686,6 +688,10 @@ export const Roles = memo(function Roles({ target }: { target?: SettingsTarget }
   return (
     <>
       <Heading title="团队角色">
+        <UiButton className="secondary" onClick={() => setShowConcurrency(true)}>
+          <Settings2 size={15} />
+          并发设置
+        </UiButton>
         <UiButton
           className="primary"
           onClick={() =>
@@ -703,6 +709,7 @@ export const Roles = memo(function Roles({ target }: { target?: SettingsTarget }
           添加角色
         </UiButton>
       </Heading>
+      {showConcurrency && <TeamConcurrencyDialog onClose={() => setShowConcurrency(false)} />}
       <div className="role-catalog-filters">
         <ManagementSearch value={query} onChange={setQuery} label="搜索角色、职责或技能" />
         <SelectField

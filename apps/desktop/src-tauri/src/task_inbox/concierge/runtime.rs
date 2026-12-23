@@ -802,6 +802,29 @@ async fn reconcile(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+enum GoalReconciliation {
+    Active(Value),
+    Stop {
+        runs: Vec<String>,
+        teams: Vec<(String, String)>,
+    },
+    Skip,
+}
+
+fn plan_reconciliation(db: &rusqlite::Connection, id: &str) -> Result<GoalReconciliation, String> {
+    let goal = load(db, id)?;
+    match goal["state"].as_str() {
+        Some("active") => Ok(GoalReconciliation::Active(goal)),
+        Some("stopped") => Ok(GoalReconciliation::Stop {
+            runs: active_runs(db, id)?,
+            teams: super::team::active_in_goal(db, id)?,
+        }),
+        // A goal can be completed after it was selected for reconciliation.
+        // Its current turn can still be composing the final reply.
+        _ => Ok(GoalReconciliation::Skip),
+    }
+}
+
 async fn reconcile_goal(
     app: &AppHandle,
     db: &mut rusqlite::Connection,
@@ -810,18 +833,21 @@ async fn reconcile_goal(
     id: &str,
 ) -> Result<(), String> {
     let hub = app.state::<crate::Hub>();
-    let goal = load(db, id)?;
-    if goal["state"] != "active" {
-        for run in active_runs(db, id)? {
-            if let Some(p) = hub.runs.lock().await.get(&run) {
-                let _ = p.cancel.send(true);
+    let goal = match plan_reconciliation(db, id)? {
+        GoalReconciliation::Active(goal) => goal,
+        GoalReconciliation::Stop { runs, teams } => {
+            for run in runs {
+                if let Some(p) = hub.runs.lock().await.get(&run) {
+                    let _ = p.cancel.send(true);
+                }
             }
+            for (session, team) in teams {
+                super::team::pause(app, &session, &team, id).await?;
+            }
+            return Ok(());
         }
-        for (session, team) in super::team::active_in_goal(db, id)? {
-            super::team::pause(app, &session, &team, id).await?;
-        }
-        return Ok(());
-    }
+        GoalReconciliation::Skip => return Ok(()),
+    };
     let steps = {
         let mut q = db
             .prepare(
@@ -1617,6 +1643,50 @@ mod tests {
             .is_err());
     }
     #[test]
+    fn a_goal_completed_after_selection_does_not_interrupt_its_final_reply() {
+        let f = Fixture::new();
+        let db = f.store.connection().unwrap();
+        let goal = f.goal();
+        let run = &f.request.run_id;
+        f.store.claim(run, "manager", "agent.run", &json!({})).unwrap();
+        f.store.transition(run, "running", &Value::Null).unwrap();
+        assert!(matches!(
+            plan_reconciliation(&db, &goal).unwrap(),
+            GoalReconciliation::Active(_)
+        ));
+
+        let closed = f
+            .tool(
+                "lumo_goal",
+                json!({"action":"complete","revision":f.state()["revision"]}),
+            )
+            .unwrap();
+        assert_eq!(closed["state"], "completed");
+        assert!(matches!(
+            plan_reconciliation(&db, &goal).unwrap(),
+            GoalReconciliation::Skip
+        ));
+        assert!(guard(&db, &f.request).is_err());
+
+        let follow_up = "已完成子会话验收，结果已交付。";
+        let event = |kind: &str, data| crate::types::AgentEvent {
+            run_id: run.clone(),
+            session_id: "manager".into(),
+            kind: kind.into(),
+            data,
+        };
+        f.store
+            .record_agent_events(&[
+                event("text", json!({"text": follow_up})),
+                event("done", json!({"status":"completed","result":follow_up})),
+            ])
+            .unwrap();
+        let result = f.store.execution_result(run).unwrap().unwrap();
+        assert_eq!(result.status, "succeeded");
+        assert_eq!(result.text, follow_up);
+    }
+
+    #[test]
     fn result_delivery_is_atomic_idempotent_and_stays_stopped_after_reopen() {
         let f = Fixture::new();
         let item = f.submit(f.args("first")).unwrap();
@@ -1656,6 +1726,10 @@ mod tests {
             .unwrap();
         stop_parent(&f.store, &f.request.run_id).unwrap();
         assert!(guard(&f.store.connection().unwrap(), &f.request).is_err());
+        assert!(matches!(
+            plan_reconciliation(&db, &goal).unwrap(),
+            GoalReconciliation::Stop { runs, .. } if runs == [f.request.run_id.clone()]
+        ));
         let reopened = HostStore::open(&f.root).unwrap();
         assert_eq!(
             load(&reopened.connection().unwrap(), &goal).unwrap()["state"],

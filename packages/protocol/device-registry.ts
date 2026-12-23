@@ -1,6 +1,12 @@
 import { parsePairingLink, isPairingInvitation } from "./index.ts";
 import { DeviceChannel, emptySnapshot, RemoteConnectionError } from "./device-channel";
-import type { SavedDevice, ConnectionState, Snapshot, RemoteSessionView } from "./remote-types";
+import type {
+  SavedDevice,
+  ConnectionState,
+  Snapshot,
+  RemoteSessionView,
+  MobileSession,
+} from "./remote-types";
 export interface DeviceRepository {
   readRegistry(): Promise<string | null>;
   writeRegistry(value: string): Promise<void>;
@@ -10,6 +16,11 @@ export interface DeviceRepository {
   readLegacy(): Promise<string | null>;
   removeLegacy(): Promise<void>;
 }
+type HistoryRepair = {
+  throughMessageId: string;
+  isCurrent: () => boolean;
+  waitForScroll: () => Promise<void>;
+};
 export class DeviceRegistry {
   constructor(
     private repository: DeviceRepository,
@@ -265,9 +276,14 @@ export class DeviceRegistry {
     if (!client) throw new Error("设备不存在");
     await client.connect(this.links.get(id));
   }
-  viewSession(id: string, sessionId: string, force = false): Promise<boolean> {
+  viewSession(
+    id: string,
+    sessionId: string,
+    force: boolean | HistoryRepair = false,
+  ): Promise<boolean> {
     const client = this.clients.get(id);
     if (!client) return Promise.reject(new Error("设备不存在"));
+    const repair = typeof force === "object" ? force : undefined;
     const running = this.views.get(id);
     if (
       !force &&
@@ -284,7 +300,8 @@ export class DeviceRegistry {
       client.state.pairing === pairing &&
       client.state.connectionEpoch === view.epoch &&
       client.state.authorization !== "revoked" &&
-      this.views.get(id) === view;
+      this.views.get(id) === view &&
+      (!repair || repair.isCurrent());
     const load = async () => {
       let snapshot: Snapshot | undefined;
       if (client.state.snapshot.capabilities?.includes("session_cache")) {
@@ -317,23 +334,58 @@ export class DeviceRegistry {
       if (!snapshot || !Array.isArray(snapshot.sessions)) throw new Error("电脑返回的会话无效");
       const refreshed = snapshot.sessions.find((session) => session.id === sessionId);
       if (!refreshed) throw new Error("电脑返回的会话无效");
+      const liveSession = () =>
+        client.state.snapshot.sessions.find((session) => session.id === sessionId);
+      let replacement = refreshed;
+      if (repair) {
+        // Keep the visible history mounted until the refreshed window has been rebuilt.
+        const pages = [refreshed.messages];
+        const ids = new Set(refreshed.messages.map(({ id }) => id));
+        while (
+          !ids.has(repair.throughMessageId) &&
+          ids.size < (refreshed.messageTotal ?? Infinity)
+        ) {
+          const before = pages.at(-1)?.[0]?.id;
+          if (!before) break;
+          const page = await client.request<MobileSession>("message_history", {
+            sessionId,
+            before,
+          });
+          if (!current()) return false;
+          if (page?.id !== sessionId || !Array.isArray(page.messages))
+            throw Error("电脑返回的历史消息无效，请重新同步会话。");
+          if (page.detailVersion !== undefined && page.detailVersion !== refreshed.detailVersion)
+            return false;
+          if (!page.messages.length) break;
+          if (page.messages.some(({ id }) => ids.has(id))) return false;
+          for (const message of page.messages) ids.add(message.id);
+          pages.push(page.messages);
+        }
+        await repair.waitForScroll();
+        if (!current()) return false;
+        const latest = liveSession();
+        if (
+          !latest ||
+          (latest.detailVersion !== initialSession?.detailVersion &&
+            latest.detailVersion !== refreshed.detailVersion)
+        )
+          return false;
+        replacement = { ...refreshed, messages: pages.reverse().flat() };
+        snapshot = {
+          ...client.state.snapshot,
+          selectedSessionId: sessionId,
+          sessions: client.state.snapshot.sessions.map((session) =>
+            session === latest ? replacement : session,
+          ),
+        };
+      }
       // Legacy peers have no sortable revision. Do not replace a newer live
       // view with a refresh that began before that view arrived.
-      if (
-        force &&
-        !refreshed.detailVersion &&
-        client.state.snapshot.sessions.find((session) => session.id === sessionId) !==
-          initialSession
-      )
-        return false;
+      if (force && !refreshed.detailVersion && liveSession() !== initialSession) return false;
       // An explicit refresh must discard stale retained history, including
       // gaps caused by replies inserted into older turns outside the live window.
       client.update({ snapshot }, force ? sessionId : undefined);
-      return (
-        !force ||
-        client.state.snapshot.sessions.find((session) => session.id === sessionId)?.messages ===
-          refreshed.messages
-      );
+      return !force || liveSession()?.messages === replacement.messages;
     };
     const view = {
       sessionId,

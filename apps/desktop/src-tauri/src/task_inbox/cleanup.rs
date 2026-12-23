@@ -49,11 +49,6 @@ pub(super) fn apply(
     let mut intent = item.clone();
     intent.management.workspace.as_mut().unwrap().status =
         if restore { "restoring" } else { "releasing" }.into();
-    intent
-        .draft
-        .automation
-        .get_or_insert_with(Default::default)
-        .enabled = false;
     intent.revision += 1;
     write_on(&tx, &intent)?;
     tx.commit().map_err(error)?;
@@ -125,10 +120,6 @@ pub(super) fn recover(store: &HostStore, file: &Path) -> Result<(), String> {
             item.management.workspace_cleanup_requested = None;
         }
         let restored = workspace::recover(file, &item);
-        item.draft
-            .automation
-            .get_or_insert_with(Default::default)
-            .enabled = false;
         match restored {
             Ok((workspace, run)) => {
                 item.management.workspace = Some(workspace);

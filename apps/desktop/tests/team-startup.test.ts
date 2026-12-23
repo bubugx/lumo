@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHubRuntime } from "../src/lib/hub-runtime";
+import {
+  resolveTeamConcurrency,
+  saveTeamConcurrency,
+  useNextTeamConcurrency,
+} from "../src/lib/team-concurrency";
 import { acceptRoleMemory, emptyRoleRecords, proposeRoleMemory } from "../src/lib/role-records";
 import type { Hub } from "../src/lib/hub-types";
 import type { Session, Role, TeamTask } from "../src/lib/types";
@@ -12,6 +17,7 @@ vi.mock("../src/lib/bridge", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn() }));
 afterEach(() => {
+  useNextTeamConcurrency.setState(new Map(), true);
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -223,6 +229,29 @@ function prepareReadyHub() {
   return state;
 }
 
+it("captures the global team policy at launch without changing the active run on settings edits", async () => {
+  const { hub, runtime } = prepareReadyHub();
+  hub.teamConcurrency = { mode: "custom", limit: 6 };
+  await runtime.startTeam("s", "u");
+  hub.teamConcurrency.limit = 2;
+  const spec = mock.call.mock.calls.find(([command]) => command === "host_team_start")?.[1].spec;
+  expect(spec.team.concurrency).toEqual({ mode: "custom", limit: 6 });
+  expect(hub.sessions[0].teamRun?.concurrency).toEqual({ mode: "custom", limit: 6 });
+});
+
+it("consumes a one-off limit only once the host accepts the run, restoring the session policy", async () => {
+  const { hub, runtime } = prepareReadyHub();
+  hub.teamConcurrency = { mode: "custom", limit: 2 };
+  hub.sessions[0].teamConcurrency = { mode: "unlimited" };
+  await saveTeamConcurrency(() => hub, { mode: "custom", limit: 5 }, "s", true);
+  mock.call.mockRejectedValueOnce(Error("project unavailable"));
+  await expect(runtime.startTeam("s", "u")).rejects.toThrow("project unavailable");
+  expect(resolveTeamConcurrency(hub, hub.sessions[0])).toEqual({ mode: "custom", limit: 5 });
+  await runtime.startTeam("s", "u");
+  expect(hub.sessions[0].teamRun?.concurrency).toEqual({ mode: "custom", limit: 5 });
+  expect(resolveTeamConcurrency(hub, hub.sessions[0])).toEqual({ mode: "unlimited" });
+});
+
 it.each([
   ["检查 Redis", true],
   ["总结内容", false],
@@ -318,4 +347,28 @@ it("scopes only isolated remote workers and never marks its synthetic role as a 
   expect(spec.explicitRoleIds).toEqual([]);
   expect(spec.scopedRoleIds).toEqual(["device-worker:remote-task"]);
   expect(spec.expectedBaseCommit).toBe("base");
+});
+
+it("reads the persisted session before deciding whether to isolate Git work", async () => {
+  const { hub, runtime } = prepareReadyHub();
+  const invoke = mock.call.getMockImplementation()!;
+  mock.call.mockImplementation(async (command, args) => {
+    if (command !== "project_git_branch") return invoke(command, args);
+    expect(hub.save).toHaveBeenCalled();
+    expect(args).toEqual({ projectId: "w", sessionId: "s", list: false });
+    return { branch: null, branches: [] };
+  });
+  await runtime.startTeam("s", "u");
+  const spec = mock.call.mock.calls.find(([command]) => command === "host_team_start")?.[1].spec;
+  expect(spec.workcopyPolicy).toBe("git-task-isolated");
+});
+
+it("does not dispatch shared writers if the session-scoped Git lookup fails", async () => {
+  const { hub, runtime } = prepareReadyHub();
+  mock.call.mockImplementation(async (command) => {
+    if (command === "project_git_branch") throw Error("无法核对项目目录");
+  });
+  await expect(runtime.startTeam("s", "u")).rejects.toThrow("无法核对项目目录");
+  expect(hub.sessions[0].teamRun?.status).toBe("error");
+  expect(mock.call).not.toHaveBeenCalledWith("host_team_start", expect.anything());
 });

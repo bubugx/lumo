@@ -15,12 +15,14 @@ use tokio::{
 };
 mod a2a;
 mod acp;
+mod acp_models;
 mod approval;
 mod claude;
 pub(super) use claude::ClaudeStream;
 mod codex;
 mod codex_fork;
 mod codex_head;
+pub(super) mod opencode_models;
 mod zcode;
 mod zcode_protocol;
 pub(super) type ModelFuture = Pin<Box<dyn Future<Output = Result<Vec<Value>, String>> + Send>>;
@@ -29,6 +31,13 @@ pub(super) type EventFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub(super) type ProviderFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 pub(super) type ContextForkFuture =
     Pin<Box<dyn Future<Output = Result<super::context::PreparedFork, String>> + Send>>;
+
+pub(super) fn valid_effort(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() <= 64
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(byte))
+}
 
 async fn start_with_optional_mcp<F>(
     p: &Process,
@@ -86,10 +95,6 @@ pub(super) trait ProviderAdapter: Send + Sync {
     }
     fn incoming(&self, p: Arc<Process>, v: Value) -> EventFuture;
     fn capabilities(&self) -> Capabilities;
-    /// Some CLIs expose a fast catalog without opening a protocol session.
-    fn direct_models(&self, _agent: &Agent, _cwd: &str, _path: &str) -> Option<ModelFuture> {
-        None
-    }
     fn models(&self, _p: Arc<Process>) -> ModelFuture {
         Box::pin(async { Ok(vec![]) })
     }

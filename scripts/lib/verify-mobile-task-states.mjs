@@ -106,23 +106,8 @@ export function createMobileTaskStateFixture({ useHub, useTaskInbox }) {
           ...item.management,
           archivedAt: request.action === "archive" ? Date.now() : undefined,
         };
-        item.automation = {
-          enabled: false,
-          roleMode: "direct",
-          dependencies: [],
-          rules: "",
-          maxAttempts: 3,
-        };
       }
       if (request.action === "restore") item.state = "pending";
-      if (["enable-auto", "pause-auto"].includes(request.action))
-        item.automation = {
-          enabled: request.action === "enable-auto",
-          roleMode: "direct",
-          dependencies: [],
-          rules: "",
-          maxAttempts: 3,
-        };
       item.revision++;
       publish();
       return { handled: true, value: structuredClone(item) };
@@ -176,6 +161,8 @@ export async function verifyMobileTaskStates({ page, fixture, useTaskInbox, outp
     await row("waiting").getByRole("button", { name: "处理授权", exact: true }).waitFor();
     await capture("mobile-running-permission");
     await row("waiting").getByRole("button", { name: "更多", exact: true }).click();
+    assert.equal(await page.getByRole("button", { name: "允许自动执行", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "暂停自动执行", exact: true }).count(), 0);
     await click("停止执行");
     await click("取消");
     assert.equal(fixture.items.find((item) => item.id === "waiting").stage, "running");
@@ -185,7 +172,7 @@ export async function verifyMobileTaskStates({ page, fixture, useTaskInbox, outp
     await page.getByText("暂无执行中任务", { exact: true }).waitFor();
     assert.equal(fixture.actions.filter((action) => action.action === "stop").length, 1);
     checks.push(
-      "Clarification opens editing; waiting execution offers authorization; stop requires confirmation and submits once",
+      "Clarification opens editing; waiting execution offers authorization; task actions omit individual scheduler switches; stop submits once after confirmation",
     );
     await tab("待审核").click();
     await row("review").getByRole("button", { name: "验收完成", exact: true }).click();
@@ -217,12 +204,13 @@ export async function verifyMobileTaskStates({ page, fixture, useTaskInbox, outp
     await capture("mobile-archived-tasks");
     await row("archived").getByRole("button", { name: "恢复任务", exact: true }).click();
     await row("archived").waitFor({ state: "detached" });
-    assert.equal(fixture.items.find((item) => item.id === "archived").automation.enabled, false);
+    assert.equal(
+      fixture.items.find((item) => item.id === "archived").management.archivedAt,
+      undefined,
+    );
     await row("legacy-archive").getByRole("button", { name: "恢复任务", exact: true }).click();
     await row("legacy-archive").waitFor({ state: "detached" });
-    checks.push(
-      "Archive and restore preserve records, support legacy cleaned tasks and keep automatic execution paused",
-    );
+    checks.push("Archive and restore preserve records and support legacy cleaned tasks");
     await tab("执行中").click();
     await row("rework").getByRole("button", { name: "更多", exact: true }).click();
     await click("停止执行");

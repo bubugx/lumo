@@ -11,11 +11,50 @@ pub(super) fn properties(id: &Value) -> Value {
             "properties":{"id":id,"roleId":id,"title":{"type":"string","minLength":1,"maxLength":160},
                 "instruction":{"type":"string","minLength":1,"maxLength":7000},
                 "deliverable":{"type":"string","minLength":1,"maxLength":2400},
-                "access":{"enum":["read","write"]},
-                "dependsOn":{"type":"array","maxItems":19,"uniqueItems":true,"items":id}
+                "access":{"enum":["read","write"],"description":"只读检查用 read，修改文件用 write。"},
+                "paths":{"type":"array","maxItems":128,"uniqueItems":true,
+                    "description":"准确列出本步骤涉及的项目内相对文件或目录，勿用通配符。不同角色的独立工作声明互不重叠的范围即可并行。范围不确定时留空，涉及写入时独占。",
+                    "items":{"type":"string","minLength":1,"maxLength":300}},
+                "dependsOn":{"type":"array","maxItems":19,"uniqueItems":true,"items":id,
+                    "description":"只引用必须先完成的步骤 ID。独立交付同批安排，消费它们的整合或复核步骤依赖对应交付。"}
             }
         }}
     })
+}
+
+// Validate before showing the plan for approval. These are scheduler scopes,
+// not additional filesystem permissions. An omitted scope stays exclusive for writes.
+fn task_paths(task: &Value) -> Result<Vec<String>, String> {
+    let Some(value) = task.get("paths") else {
+        return Ok(vec![]);
+    };
+    let paths = value.as_array().ok_or("文件范围必须为路径数组")?;
+    if paths.len() > 128 {
+        return Err("每项分工最多声明 128 个文件范围".into());
+    }
+    let mut scopes = Vec::new();
+    for path in paths {
+        let raw = path.as_str().ok_or("文件范围必须为相对路径")?;
+        let scope = raw
+            .split(['/', '\\'])
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect::<Vec<_>>()
+            .join("/");
+        if raw.len() > 300
+            || raw.starts_with(['/', '\\'])
+            || raw.chars().any(char::is_control)
+            || scope.is_empty()
+            || scope.starts_with('~')
+            || scope.contains([':', '*', '?', '[', '{'])
+            || scope.split('/').any(|part| part == ".." || part.trim() != part)
+        {
+            return Err("请使用项目内具体的相对文件或目录路径，范围未知时留空".into());
+        }
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
+    Ok(scopes)
 }
 
 struct Plan<'a> {
@@ -54,18 +93,27 @@ fn plan<'a>(snapshot: &'a Value, parent: &str, args: &Value) -> Result<Plan<'a>,
         if title.is_empty() || instruction.is_empty() || deliverable.is_empty() {
             return Err("每项分工都需要名称、工作说明和交付要求".into());
         }
+        let paths = task_paths(task)?;
+        let access = task["access"].as_str().unwrap_or("write");
+        let mut instruction = format!("{instruction}\n\n交付要求：{deliverable}");
+        if access == "read" && !paths.is_empty() {
+            instruction.push_str(&format!("\n只读检查范围：{}", paths.join("、")));
+            if instruction.chars().count() > 12000 {
+                return Err("只读任务说明与范围过长，请缩小范围或拆分任务".into());
+            }
+        }
         tasks.push(host_team::Task {
             id: id.into(),
             title: title.into(),
             role_id: role.into(),
-            instruction: format!("{instruction}\n\n交付要求：{deliverable}"),
-            access: task["access"].as_str().unwrap_or("write").into(),
+            instruction,
+            access: access.into(),
             depends_on: serde_json::from_value(task.get("dependsOn").cloned().unwrap_or(json!([])))
                 .map_err(error)?,
             phase: "work".into(),
             status: "pending".into(),
             stage: String::new(),
-            paths: vec![],
+            paths,
             handoff_from: vec![],
             context_sources: vec![],
             message_id: None,
@@ -253,6 +301,7 @@ pub(super) fn create(
         session_id: id.clone(),
         members,
         team: host_team::Team {
+            concurrency: host_team::Concurrency::from_settings(snapshot),
             id: team_id.clone(),
             user_message_id: user_id,
             coordinator_id: coordinator.into(),
@@ -485,4 +534,64 @@ pub(super) async fn stop(
     }
     pause(app, session, id, args["commandId"].as_str().unwrap_or("")).await?;
     sessions::result(&store, parent, session, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_preserves_independent_scopes_and_real_dependencies() {
+        let snapshot = json!({
+            "workspaces":[{"id":"project","name":"项目","path":std::env::temp_dir()}],
+            "sessions":[{"id":"manager","kind":"lumo","agentId":"cli","permissionMode":"ask"}],
+            "agents":[{"id":"cli","command":"cli"}],
+            "roles":[{"id":"alpha","agentId":"cli"},{"id":"beta","agentId":"cli"}]
+        });
+        let mut args = json!({
+            "requestId":"dispatch","workspaceId":"project","coordinatorId":"alpha",
+            "title":"整理资料","objective":"生成两份资料并复核","tasks":[
+                {"id":"a","roleId":"alpha","title":"甲","instruction":"写入甲","deliverable":"甲",
+                 "paths":["./data//a.json", "data\\a.json"]},
+                {"id":"b","roleId":"beta","title":"乙","instruction":"写入乙","deliverable":"乙",
+                 "paths":["data/b.json"]},
+                {"id":"check","roleId":"alpha","title":"核对","instruction":"核对格式","deliverable":"核对记录",
+                 "access":"read","paths":["data/"],"dependsOn":["a","b"]}
+            ]
+        });
+        let spec = super::super::tools()
+            .into_iter()
+            .find(|tool| tool["name"] == "lumo_team_dispatch")
+            .unwrap();
+        crate::plugin_tools::validate_input(&spec["inputSchema"], &args, 0).unwrap();
+        let parsed = plan(&snapshot, "manager", &args).unwrap();
+        let tasks = &parsed.tasks;
+        assert_eq!(parsed.draft.permission_mode, "ask");
+        assert_eq!(tasks[0].access, "write");
+        assert_eq!(tasks[0].paths, ["data/a.json"]);
+        assert!(!host_team::conflict(&tasks[0], &tasks[1]));
+        assert_eq!(tasks[2].depends_on, ["a", "b"]);
+        assert_eq!(tasks[2].access, "read");
+        assert!(tasks[2].instruction.contains("只读检查范围：data"));
+        assert!(host_team::conflict(&tasks[1], &tasks[2]));
+
+        args["tasks"][1].as_object_mut().unwrap().remove("paths");
+        let legacy = plan(&snapshot, "manager", &args).unwrap();
+        assert!(legacy.tasks[1].paths.is_empty());
+        assert!(host_team::conflict(&legacy.tasks[0], &legacy.tasks[1]));
+    }
+
+    #[test]
+    fn dispatch_rejects_invalid_scopes_before_confirmation() {
+        assert!(task_paths(&json!({"paths":[]})).unwrap().is_empty());
+        for path in [
+            "", ".", "  ", "/tmp/x", "~/x", "../x", "a/../x", r"a\..\x", r"\\server\x",
+            r"C:\x", "./C:/x", "src/*", "a\nb",
+        ] {
+            assert!(task_paths(&json!({"paths":[path]})).is_err(), "{path:?}");
+        }
+        assert!(task_paths(&json!({"paths":[7]})).is_err());
+        assert!(task_paths(&json!({"paths":["文".repeat(101)]})).is_err());
+        assert!(task_paths(&json!({"paths":vec!["x"; 129]})).is_err());
+    }
 }

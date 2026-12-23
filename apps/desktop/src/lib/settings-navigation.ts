@@ -95,8 +95,8 @@ export const settingsGroups: {
       {
         id: "roles",
         label: "团队角色",
-        description: "角色身份、成员与模型配置",
-        keywords: "团队配置 role team 身份",
+        description: "角色身份、模型配置与团队并发设置",
+        keywords: "团队配置 role team 身份 并发 并行 调度",
       },
       {
         id: "memory",

@@ -5,6 +5,7 @@ import { messageBody, messageReferences, referenceBlock } from "./text-reference
 import { sessionTextReferences, SESSION_MENTION_PREFIX } from "./session-mentions";
 import { LUMO_MENTION } from "./lumo-guide";
 import { normalizeLumoSettings } from "./lumo-settings";
+import { resolveTeamConcurrency } from "./team-concurrency";
 import { useLumoReceipts } from "./lumo-work-host";
 import { useTaskInbox } from "./task-inbox-state";
 import { isPluginReference, resolveComposerReferences } from "./composer-references";
@@ -370,6 +371,7 @@ export function restoreHostSnapshot(recovered: Snapshot) {
     activeSession: activeSession?.id || recovered.activeSession,
     activeWorkspace: activeSession?.workspaceId || recovered.activeWorkspace,
     defaultPermissionMode: permissionPreference(recovered),
+    teamConcurrency: resolveTeamConcurrency(recovered),
   });
   useHub.getState().update({ hostEventCursor: recovered.hostEventCursor });
   runtime.reconcileWaiters();
@@ -511,6 +513,7 @@ export const useHub = create<Hub>((set, get) => ({
         ...initial,
         ...saved,
         lumoSettings: normalizeLumoSettings(saved.lumoSettings),
+        teamConcurrency: resolveTeamConcurrency(saved),
         providerInstances: validInstances(saved),
         defaultPermissionMode: permissionPreference(saved),
         agentStateVersion: 1,

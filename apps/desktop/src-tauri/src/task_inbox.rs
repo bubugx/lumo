@@ -329,19 +329,10 @@ pub(crate) fn submit_with_stage(
 
 pub(crate) fn submit_initial_on(
     tx: &Transaction<'_>,
-    mut proposal: Proposal,
+    proposal: Proposal,
     source: Source,
     stage: Option<InitialStage>,
 ) -> Result<Item, String> {
-    // Manual tasks participate in the global scheduler by default. The
-    // policy remains durable for legacy clients, while its switch is no
-    // longer exposed in the task editor.
-    if source.kind == "manual" && proposal.draft.automation.is_none() {
-        proposal.draft.automation = Some(automation::Policy {
-            enabled: true,
-            ..Default::default()
-        });
-    }
     validate(&proposal.draft)?;
     if proposal
         .clarification_note
@@ -367,11 +358,15 @@ pub(crate) fn submit_initial_on(
     {
         return Err("来源或必填参数无效".into());
     }
-    if source.kind != "manual" && proposal.draft.automation.as_ref().is_some_and(|p| p.enabled) {
-        return Err("外部来源只能提案，自动执行需用户在任务中心开启".into());
-    }
-    automation::validate_dependencies(tx, "", proposal.draft.automation.as_ref())?;
     let mut identity = json!({"proposal":proposal,"source":source});
+    if source.kind == "manual" && proposal.draft.automation.is_none() {
+        // Older hosts included this default in the request fingerprint. Keep retries
+        // stable without persisting a per-task scheduling flag.
+        identity["proposal"]["draft"]["automation"] = json!(automation::Policy {
+            enabled: true,
+            ..Default::default()
+        });
+    }
     if let Some(stage) = stage {
         identity["stage"] = json!(stage);
     }
@@ -391,6 +386,7 @@ pub(crate) fn submit_initial_on(
         }
         return get_on(&tx, &id);
     }
+    automation::validate_policy_references(tx, "", proposal.draft.automation.as_ref())?;
     let now = host_store::now();
     let mut item = Item {
         management: Default::default(),
@@ -562,25 +558,15 @@ pub(crate) fn update_on(
             let next = draft.ok_or("缺少执行策略")?;
             if let Some(policy) = &next.automation {
                 automation::validate_policy(policy)?;
-                if policy.enabled && item.recorded_stage.is_some() {
-                    return Err("登记任务只能更新进度或审核交付".into());
-                }
-                if policy.enabled && item.execution_linked && item.management.workspace.is_none() { return Err("历史会话尚无隔离现场，请创建独立任务后开启自动执行".into()); }
             }
-            automation::validate_dependencies(tx, id, next.automation.as_ref())?;
+            automation::validate_policy_references(tx, id, next.automation.as_ref())?;
             item.draft.automation = next.automation;
             item.management.error = None;
         }
         "edit" | "ready" if item.state == "pending" => {
-            let mut next = draft.ok_or("缺少任务内容")?;
-            if item.source.kind == "manual" && next.automation.is_none() {
-                next.automation = Some(automation::Policy {
-                    enabled: true,
-                    ..Default::default()
-                });
-            }
+            let next = draft.ok_or("缺少任务内容")?;
             validate(&next)?;
-            automation::validate_dependencies(tx, id, next.automation.as_ref())?;
+            automation::validate_policy_references(tx, id, next.automation.as_ref())?;
             item.draft = next;
             if action == "edit" && item.stage.as_deref() == Some("clarify") {
                 item.clarification_required = true;
@@ -596,7 +582,6 @@ pub(crate) fn update_on(
         "dismiss" if item.state == "pending" => item.state = "dismissed".into(),
         "restore" if item.state == "dismissed" => {
             item.state = "pending".into();
-            if let Some(policy) = item.draft.automation.as_mut() { policy.enabled = false; }
         }
         "delete" if item.state != "started" && !board::is_active_on(tx, &item)? => {
             board::delete_on(tx, &item)?;

@@ -408,7 +408,7 @@ export function TaskCenter({
           : action === "archive"
             ? "任务已归档"
             : action === "unarchive"
-              ? "已恢复，自动执行保持暂停"
+              ? "任务已恢复"
               : action === "accept"
                 ? "已验收完成"
                 : "任务已更新",
@@ -1139,13 +1139,13 @@ export function TaskCenter({
                   plan.outputTarget || "result",
                   [
                     { value: "result", label: "执行结果" },
-                    { value: "task-inbox", label: "任务收件箱 · 确认后实施" },
+                    { value: "task-inbox", label: "任务收件箱" },
                   ],
                   (v) => updatePlan("outputTarget", v),
                 )}
                 <Text style={s.description}>
                   {plan.outputTarget === "task-inbox"
-                    ? "执行器将检查发现的可执行工作逐项提交到收件箱，确认后实施；没有发现时不创建任务。原始结果保留在执行记录中。"
+                    ? "执行器将检查发现的可执行工作逐项提交到收件箱。开启自动调度后，待执行任务会自动启动。原始结果保留在执行记录中。"
                     : "将本轮答复和文件保留在执行记录中。"}
                 </Text>
                 <Text style={s.description}>
@@ -1342,7 +1342,7 @@ export function TaskCenter({
                               void perform(async () => {
                                 if (entry.state === "dismissed") await taskAction(entry, "restore");
                                 else await manageTask(entry, "unarchive");
-                                if (mounted.current) setNotice("任务已恢复，自动执行保持暂停");
+                                if (mounted.current) setNotice("任务已恢复");
                               })
                             }
                           />
@@ -1671,24 +1671,6 @@ export function TaskCenter({
                       }}
                     />
                   )}
-                  {!taskArchived(managedTask) &&
-                    taskInboxStage(managedTask) !== "done" &&
-                    taskInboxStage(managedTask) !== "clarify" &&
-                    !managedTask.recordedStage && (
-                      <Action
-                        title={managedTask.automation?.enabled ? "暂停自动执行" : "允许自动执行"}
-                        icon={managedTask.automation?.enabled ? "pause-outline" : "play-outline"}
-                        disabled={disabled}
-                        onPress={() =>
-                          void perform(() =>
-                            manageTask(
-                              managedTask,
-                              managedTask.automation?.enabled ? "pause-auto" : "enable-auto",
-                            ),
-                          )
-                        }
-                      />
-                    )}
                 </>
               )}
               <Action title="取消" disabled={busy} onPress={() => setManagedTask(undefined)} />
@@ -1710,7 +1692,7 @@ export function TaskCenter({
               <Text style={s.description}>
                 {confirmation?.action === "stop"
                   ? "保留已完成的工作，收到停止回执后可继续执行"
-                  : "保留任务和成果，并暂停自动执行"}
+                  : "保留任务和成果，可从归档中恢复"}
               </Text>
               {!!error && (
                 <Text accessibilityRole="alert" style={[s.body, { color: colors.danger }]}>
