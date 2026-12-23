@@ -19,13 +19,24 @@ fn saved(app: &AppHandle, channel: &str) -> Result<Value, String> {
         .transpose()
         .map(|v| v.unwrap_or(Value::Null))
 }
-fn trusted(app: &AppHandle, c: &Config) -> bool {
-    saved(app, &c.channel).is_ok_and(|s| {
+fn trusted(app: &AppHandle, c: &Config) -> Option<Value> {
+    saved(app, &c.channel).ok().filter(|s| {
         s["trusted"] == true
             && s["revokePending"] != true
             && s["room"] == c.room
             && s["key"].as_str() == c.key.as_deref()
     })
+}
+fn collaboration(settings: &Value) -> bool {
+    scope(settings) == "collaboration"
+}
+fn scope(settings: &Value) -> &'static str {
+    match settings.get("scope") {
+        None => "collaboration",
+        Some(value) if value == "collaboration" => "collaboration",
+        Some(value) if value == "window" => "window",
+        _ => "approval",
+    }
 }
 fn event(app: &AppHandle, c: &Config, mut v: Value) {
     // Local delivery metadata separates a stalled renderer from relay latency.
@@ -45,7 +56,8 @@ fn transmit_peer(write: &crate::relay_io::Outbox, message: Message) -> Result<()
     let control = message.len() < 16 * 1024;
     write.peer(message, control)
 }
-async fn native(app: &AppHandle, c: &Config, value: &Value) -> Result<Option<Value>, String> {
+async fn native(app: &AppHandle, c: &Config, access: &super::access::Access, value: &Value) -> Result<Option<Value>, String> {
+    access.ensure_active()?;
     let method = value["method"].as_str().unwrap_or("");
     if !matches!(
         method,
@@ -61,8 +73,9 @@ async fn native(app: &AppHandle, c: &Config, value: &Value) -> Result<Option<Val
     ) {
         return Ok(None);
     }
-    if !trusted(app, c) {
-        return Err("请先在电脑端确认设备配对".into());
+    let settings = trusted(app, c).ok_or("请先在电脑端确认设备配对")?;
+    if method != "desktop_ping" && !collaboration(&settings) {
+        return Err("当前设备仅可处理 Lumo 审批".into());
     }
     let args = value.get("args").cloned().unwrap_or(json!({}));
     let result = if method == "desktop_ping" {
@@ -77,7 +90,7 @@ async fn native(app: &AppHandle, c: &Config, value: &Value) -> Result<Option<Val
         Err(error) => json!({"type":"response","id":value["id"],"error":error}),
     }))
 }
-pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
+pub async fn connect(app: AppHandle, access_id: &str, c: Config) -> Result<(), String> {
     let mut url = base(&c.server)?
         .join("/v1/relay")
         .map_err(|e| e.to_string())?;
@@ -85,8 +98,9 @@ pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
     url.set_scheme(scheme).map_err(|_| "连接地址无效")?;
     let (tx, mut rx) = mpsc::channel::<String>(32);
     let relay = app.state::<Relay>();
-    let mut entries = relay.0.lock().await;
-    if let Some((_, old)) = entries.remove(&c.channel) {
+    let mut state = relay.0.lock().await;
+    let access = state.require_access(access_id)?;
+    if let Some((_, old)) = state.connections.remove(&c.channel) {
         old.abort();
     }
     let name = c.channel.clone();
@@ -97,11 +111,12 @@ pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
         // Accepted work finishes even if its controller disconnects. Fence
         // replies after a disconnect, while tolerating repeated presence.
         let mut requests = tokio::task::JoinSet::<(u64, Value)>::new();
-        loop {
+        while access.active() {
             peer_epoch = peer_epoch.wrapping_add(1);
             let started = Instant::now();
             let result:Result<(),String>=async {
                 let (socket,_)=tokio::time::timeout(Duration::from_secs(15),tokio_tungstenite::connect_async(url.as_str())).await.map_err(|_|"连接中继超时".to_string())?.map_err(|e|e.to_string())?;
+                access.ensure_active()?;
                 let (sink,mut read)=socket.split();
                 let (write,writing)=crate::relay_io::writer(sink);tokio::pin!(writing);
                 write.set_epoch(peer_epoch);
@@ -110,6 +125,7 @@ pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
                 let authenticated_by=tokio::time::Instant::now()+Duration::from_secs(15);
                 let mut last=Instant::now();let mut ready=false;let mut authenticated_peer=false;let mut seen=super::replay::ReplayWindow::default();
                 loop {tokio::select! {
+                    _=access.closed()=>return Err("stopped".into()),
                     _=tokio::time::sleep_until(authenticated_by),if !ready=>{
                         return Err("authentication timeout".into());
                     },
@@ -120,14 +136,16 @@ pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
                         return result;
                     },
                     _=tick.tick()=>{
+                        access.ensure_active()?;
                         let elapsed=last.elapsed().as_millis();
                         if elapsed>if ready{45_000}else{15_000}{return Err("连接心跳超时，正在恢复".into());}
                         transmit(&write,Message::Text(json!({"type":"ping"}).to_string().into()))?;
-                        if authenticated_peer && trusted(&owner,&c){
+                        if authenticated_peer && trusted(&owner,&c).as_ref().is_some_and(collaboration){
                             transmit_peer(&write,packet(&c,json!({"type":"host_status","availability":owner.state::<crate::remote_availability::Availability>().status()}))?)?;
                         }
                     },
                     incoming=read.next()=>{
+                        access.ensure_active()?;
                         match incoming {
                             Some(Ok(Message::Ping(p)))=>{last=Instant::now();transmit(&write,Message::Pong(p))?;},
                             Some(Ok(Message::Pong(_)))=>{last=Instant::now();},
@@ -143,24 +161,30 @@ pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
                                     let nonce=value["payload"]["nonce"].as_str().unwrap_or("").to_owned();
                                     let Ok((body,time))=super::crypto::decrypt_timed(c.key.as_deref().unwrap(),&c.room,&value["payload"])else{continue};
                                     if !seen.accept(nonce,time,crate::host_store::now())? {continue;}
-                                    if body["type"]=="hello" && trusted(&owner,&c){
-                                        authenticated_peer=true;
-                                        transmit_peer(&write,packet(&c,json!({"type":"consent","allowed":true}))?)?;
-                                        transmit_peer(&write,packet(&c,json!({"type":"host_status","availability":owner.state::<crate::remote_availability::Availability>().status()}))?)?;
+                                    if body["type"]=="hello" {
+                                        if let Some(settings)=trusted(&owner,&c) {
+                                            authenticated_peer=true;
+                                            let mut consent=json!({"type":"consent","allowed":true});
+                                            if !collaboration(&settings) {consent["scope"]=json!(scope(&settings));}
+                                            transmit_peer(&write,packet(&c,consent)?)?;
+                                            if collaboration(&settings) {
+                                                transmit_peer(&write,packet(&c,json!({"type":"host_status","availability":owner.state::<crate::remote_availability::Availability>().status()}))?)?;
+                                            }
+                                        }
                                     }
                                     if body["type"]=="request" {
                                         let method=body["method"].as_str().unwrap_or("");
                                         if method=="desktop_ping" {
-                                            let response=match native(&owner,&c,&body).await {Ok(Some(v))=>v,Ok(None)=>continue,Err(e)=>json!({"type":"response","id":body["id"],"error":e})};
+                                            let response=match native(&owner,&c,&access,&body).await {Ok(Some(v))=>v,Ok(None)=>continue,Err(e)=>json!({"type":"response","id":body["id"],"error":e})};
                                             transmit_peer(&write,packet(&c,response)?)?;continue;
                                         }
                                         if matches!(method,"availability_status"|"availability_update"|"wake_device"|"native_run"|"native_tasks"|"native_catalog"|"native_stop"|"native_approval"){
                                             if requests.len()>=16 {
                                                 write.peer(packet(&c,json!({"type":"response","id":body["id"],"error":"电脑正在处理较多请求，请稍后核对原操作"}))?,false)?;
                                             } else {
-                                                let app=owner.clone();let config=c.clone();let request_epoch=peer_epoch;
+                                                let app=owner.clone();let config=c.clone();let access=access.clone();let request_epoch=peer_epoch;
                                                 requests.spawn(async move {
-                                                    let response=match native(&app,&config,&body).await {
+                                                    let response=match native(&app,&config,&access,&body).await {
                                                         Ok(Some(v))=>v,
                                                         Ok(None)=>json!({"type":"response","id":body["id"],"error":"不支持的远程操作"}),
                                                         Err(e)=>json!({"type":"response","id":body["id"],"error":e}),
@@ -178,11 +202,12 @@ pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
                         }
                     },
                     completed=requests.join_next(),if !requests.is_empty()=>{
+                        access.ensure_active()?;
                         if let Some(Ok((request_epoch,response)))=completed {
-                            if request_epoch==peer_epoch && trusted(&owner,&c) {write.send(packet(&c,response)?,false,Some(request_epoch))?;}
+                            if request_epoch==peer_epoch && trusted(&owner,&c).is_some() {write.send(packet(&c,response)?,false,Some(request_epoch))?;}
                         }
                     },
-                    outgoing=rx.recv()=>{let Some(outgoing)=outgoing else{return Err("stopped".into())};write.send(Message::Text(outgoing.into()),false,Some(peer_epoch))?;}
+                    outgoing=rx.recv()=>{access.ensure_active()?;let Some(outgoing)=outgoing else{return Err("stopped".into())};write.send(Message::Text(outgoing.into()),false,Some(peer_epoch))?;}
                 }}
             }.await;
             let reason = result.err().unwrap_or_default();
@@ -217,7 +242,7 @@ pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
                 &c,
                 json!({"type":"disconnected","reason":reason,"permanent":permanent}),
             );
-            if permanent {
+            if permanent || !access.active() {
                 break;
             }
             // Never replay packets left over from a broken connection. New
@@ -228,68 +253,6 @@ pub async fn connect(app: AppHandle, c: Config) -> Result<(), String> {
             tokio::time::sleep(Duration::from_millis(delay)).await;
         }
     });
-    entries.insert(name, (tx, job));
+    state.connections.insert(name, (tx, job));
     Ok(())
-}
-pub fn restore(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let mut channels = vec!["desktop".to_string(), "mobile".to_string()];
-        let hub = app.state::<crate::Hub>();
-        if let Some(root) = hub.file.parent() {
-            if let Ok(Some(raw)) =
-                crate::credentials::read(root, "device-controller:assisted-registry")
-            {
-                if let Ok(items) = serde_json::from_str::<Vec<String>>(&raw) {
-                    channels.extend(
-                        items
-                            .into_iter()
-                            .filter(|channel| {
-                                channel.starts_with("assisted:")
-                                    && super::remote_channel(Some(channel.clone())).is_ok()
-                            })
-                            .take(32),
-                    );
-                }
-            }
-        }
-        for channel in channels {
-            let Ok(s) = saved(&app, &channel) else {
-                continue;
-            };
-            if s["revokePending"] == true {
-                continue;
-            }
-            let (Some(server), Some(room), Some(token), Some(key)) = (
-                s["server"].as_str(),
-                s["room"].as_str(),
-                s["desktopToken"].as_str(),
-                s["key"].as_str(),
-            ) else {
-                continue;
-            };
-            let configured = configured_service();
-            let testing =
-                cfg!(debug_assertions) && app.config().identifier.starts_with("studio.lumo.qa.");
-            if !testing
-                && base(server).ok().map(|u| u.origin().ascii_serialization())
-                    != base(configured)
-                        .ok()
-                        .map(|u| u.origin().ascii_serialization())
-            {
-                continue;
-            }
-            let _ = connect(
-                app.clone(),
-                Config {
-                    server: server.into(),
-                    room: room.into(),
-                    token: token.into(),
-                    key: Some(key.into()),
-                    connection_id: uuid::Uuid::new_v4().to_string(),
-                    channel,
-                },
-            )
-            .await;
-        }
-    });
 }

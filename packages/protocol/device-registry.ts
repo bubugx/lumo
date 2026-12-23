@@ -138,6 +138,7 @@ export class DeviceRegistry {
             customName: !!item.customName,
             computerId: item.computerId,
             authorized: typeof item.authorized === "boolean" ? item.authorized : undefined,
+            paused: item.paused === true ? true : undefined,
             availability: item.availability?.settings ? item.availability : undefined,
             status: "offline",
           };
@@ -159,7 +160,9 @@ export class DeviceRegistry {
         this.publish();
         if (this.foreground)
           await Promise.allSettled(
-            [...this.clients].map(([id, c]) => c.connect(this.links.get(id))),
+            this.records
+              .filter((record) => !record.paused)
+              .map(({ id }) => this.clients.get(id)!.connect(this.links.get(id))),
           );
       } catch {
         this.state = { ...this.state, error: "无法读取设备列表，请重试。" };
@@ -186,6 +189,7 @@ export class DeviceRegistry {
       this.records.push(record);
       this.attach(record);
     } else await this.repository.writeLink(record.id, link);
+    delete record.paused;
     this.links.set(record.id, link);
     this.state.activeDeviceId = record.id;
     this.generation++;
@@ -219,19 +223,28 @@ export class DeviceRegistry {
       const client = await this.add(link);
       await client.connect(link);
     } else {
-      if (!this.current) throw new Error("请先通过配对串或扫码添加电脑");
-      await this.current.connect();
+      const id = this.state.activeDeviceId;
+      const client = this.current;
+      if (!id || !client) throw new Error("请先通过配对串或扫码添加电脑");
+      if (this.records.find((record) => record.id === id)?.paused) await this.reconnectDevice(id);
+      else await client.connect(client.state.pairing ? undefined : this.links.get(id));
     }
   }
   async switchDevice(id: string) {
     await this.restore();
-    if (!this.clients.has(id)) throw new Error("设备不存在");
+    const client = this.clients.get(id);
+    const record = this.records.find((item) => item.id === id);
+    if (!client || !record) throw new Error("设备不存在");
     this.generation++;
     this.state.activeDeviceId = id;
     this.publish();
     await this.persist();
-    const client = this.current!;
-    if (client.state.status === "offline" && this.foreground)
+    if (
+      this.state.activeDeviceId === id &&
+      client.state.status === "offline" &&
+      this.foreground &&
+      !record.paused
+    )
       await client.connect(this.links.get(id));
   }
   async renameDevice(id: string, name: string) {
@@ -273,8 +286,28 @@ export class DeviceRegistry {
   async reconnectDevice(id: string) {
     await this.restore();
     const client = this.clients.get(id);
-    if (!client) throw new Error("设备不存在");
+    const record = this.records.find((item) => item.id === id);
+    if (!client || !record) throw new Error("设备不存在");
+    if (record.paused) {
+      delete record.paused;
+      try {
+        await this.persist();
+      } catch (error) {
+        record.paused = true;
+        throw error;
+      }
+      if (record.paused || this.clients.get(id) !== client) return;
+    }
     await client.connect(this.links.get(id));
+  }
+  async disconnect(id = this.state.activeDeviceId) {
+    const client = id ? this.clients.get(id) : undefined;
+    const record = this.records.find((item) => item.id === id);
+    if (!client || !record) return;
+    record.paused = true;
+    client.disconnect();
+    this.publish();
+    await this.persist();
   }
   viewSession(
     id: string,

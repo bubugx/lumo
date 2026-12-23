@@ -2,6 +2,7 @@ import { PairingDelegationHost } from "./pairing-delegation";
 import { createRemote, mobileRemote } from "./remote";
 import { serviceAddress } from "./service";
 import { call } from "./bridge";
+import { useRemoteAccess } from "./remote-access";
 
 const hosts = new Map<string, ReturnType<typeof createRemote>>();
 let deviceName = "远端电脑";
@@ -15,20 +16,24 @@ export const pairingDelegation = new PairingDelegationHost({
   server: () => mobileRemote.useRemote.getState().config?.server || serviceAddress(),
   targetDeviceName: () => deviceName,
   authorizerId: () => mobileRemote.useRemote.getState().config?.room || "",
-  registerHost: async (channel, config) => {
+  registerHost: async (channel, config, accessId) => {
     let host = hosts.get(channel);
     if (!host) {
       host = createRemote(channel);
       hosts.set(channel, host);
       await host.initRemote();
     }
-    await host.remoteStart(config);
+    await host.remoteStart(config, accessId);
   },
   stopHost: async (channel) => {
-    const host = hosts.get(channel);
-    if (host) await host.remoteSuspend();
+    hosts.get(channel)?.dispose();
     hosts.delete(channel);
   },
+});
+
+useRemoteAccess.subscribe(({ access }, previous) => {
+  if (previous.access && (!access?.accepting || access.id !== previous.access.id))
+    pairingDelegation.suspend();
 });
 
 export const listAuthorizedComputers = () => pairingDelegation.authorizedConnections();

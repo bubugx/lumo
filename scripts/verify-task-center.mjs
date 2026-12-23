@@ -142,11 +142,11 @@ const rpc = (kind, args = {}) =>
       else resolve(value.result);
     });
   });
-const source = `import React from 'react';import{createRoot}from'react-dom/client';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{call}from'./lib/bridge';import{TaskInboxPage}from'./components/TaskInbox';import{initTaskInbox,taskInbox}from'./lib/task-inbox';import{mobileRemote}from'./lib/remote';import{manageTaskCenter}from'./lib/task-center';import{runDueSchedules}from'./lib/schedules';import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
+const source = `import React from 'react';import{createRoot}from'react-dom/client';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{call}from'./lib/bridge';import{TaskInboxPage}from'./components/TaskInbox';import{initTaskInbox,taskInbox}from'./lib/task-inbox';import{mobileRemote,startRemoteAccess}from'./lib/remote';import{manageTaskCenter}from'./lib/task-center';import{runDueSchedules}from'./lib/schedules';import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
 const post=(path,value)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(value)});const wait=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{try{const{pairing,agent,project}=await(await fetch(${JSON.stringify(endpoint + "/bootstrap")})).json();const prior=await call('load_state');
 if(!prior?.agents?.some(a=>a.name==='隔离验收执行器')){await call('save_state',{snapshot:{...initial,agents:[agent],profiles:[],roles:[],resources:[],plugins:[],workspaces:[{id:'project',name:'隔离验收项目',path:project}],sessions:[],schedules:[],petEnabled:false,hostEventCursor:0,hostSessionRevision:0}});}
-await useHub.getState().init();useHub.getState().update({detections:[{id:'codex',installed:true}],page:'inbox'});await initTaskInbox();await mobileRemote.initRemote();await mobileRemote.remoteStart(pairing);
+await useHub.getState().init();useHub.getState().update({detections:[{id:'codex',installed:true}],page:'inbox'});await initTaskInbox();await mobileRemote.rememberRemote(pairing);await startRemoteAccess();
 const send=useHub.getState().send;useHub.setState({send:async(...args)=>{if(args[0]==='TASK_MOBILE_QUEUED')await wait(1500);return send(...args);}});
 createRoot(document.getElementById('root')).render(<div style={{height:'100vh',display:'flex'}}><TaskInboxPage/></div>);setInterval(()=>void runDueSchedules(),1000);
 let polling=false;setInterval(async()=>{if(polling)return;polling=true;try{const jobs=await(await fetch(${JSON.stringify(endpoint + "/poll")})).json();for(const job of jobs){let result;try{if(job.kind==='call')result=await call(job.args.command,job.args.args);else if(job.kind==='call_many'){

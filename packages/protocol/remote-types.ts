@@ -218,11 +218,27 @@ export type RemoteApproval = {
   description?: string;
   command?: string;
   question?: boolean;
+  localOnly?: boolean;
   input?: {
     command?: string | string[];
     questions?: unknown[];
     lumo?: import("./approval-details").LumoApproval;
   };
+};
+export type RemoteScope = "approval" | "window" | "collaboration";
+export type RemoteWindowFrame = {
+  id: string;
+  revision: string;
+  image?: string;
+  width: number;
+  height: number;
+  actions?: {
+    allow: boolean;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }[];
 };
 export type Snapshot = {
   selectedSessionId?: string;
@@ -261,6 +277,7 @@ export type ConnectionState = {
 };
 export type SavedDevice = {
   authorized?: boolean;
+  paused?: true;
   availability?: RemoteAvailability;
   id: string;
   name: string;

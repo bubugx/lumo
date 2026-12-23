@@ -32,10 +32,17 @@ import {
   setSessionPermission,
 } from "./store";
 import { discoverModels } from "./agent-models";
-import type { RemoteAgentSelection } from "@lumo/protocol/remote-types";
+import type { MobileSession, RemoteAgentSelection, RemoteApproval, RemoteScope, Snapshot } from "@lumo/protocol/remote-types";
 import { instanceAgent } from "./provider-instances";
 import { limitSnapshot } from "./remoteSnapshot";
 import { assertCurrentService } from "./service";
+import {
+  currentRemoteAccess,
+  initRemoteAccess,
+  openRemoteAccess,
+  requireRemoteAccess,
+  useRemoteAccess,
+} from "./remote-access";
 import { RemoteUploads } from "./remoteUploads";
 import { RemoteMedia } from "./remoteMedia";
 import { manageRemoteQueue } from "./remote-queue";
@@ -46,6 +53,7 @@ import { useTaskInbox } from "./task-inbox";
 import { syncPluginState } from "./plugin-state-sync";
 import { searchConversations } from "./conversation-search";
 import { coalesceBroadcast } from "./remote-broadcast";
+import { createApprovalWindow } from "./remote-approval-window";
 import { diagnostic } from "./diagnostics";
 import {
   messageBody,
@@ -110,6 +118,7 @@ export type RemoteConfig = {
   key: string;
   expires: number;
   trusted?: boolean;
+  scope?: RemoteScope;
 };
 
 export function createRemote(channel: string) {
@@ -118,6 +127,8 @@ export function createRemote(channel: string) {
   type SearchHit = { kind: "session" | "schedule"; id: string };
   let lastSearch: { query: string; version: string; items: SearchHit[] } | undefined;
   let searchSequence = 0;
+  let approvalsSource: ReturnType<typeof useHub.getState>["sessions"] | undefined;
+  let pendingSessions: MobileSession[] = [];
   const desktopWorkspace = new RemoteDesktopWorkspace();
   const sendReceipts = new Map<string, Promise<{ ok: true }>>();
   const artifacts = new RemoteArtifacts();
@@ -128,15 +139,26 @@ export function createRemote(channel: string) {
     peer: string;
     approved: boolean;
     pending: boolean;
+    sharing: boolean;
     error: string;
   }>(() => ({
     status: "disconnected",
     peer: "",
     approved: false,
     pending: false,
+    sharing: false,
     error: "",
   }));
   const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
+  const scope = (): RemoteScope => {
+    const value = useRemote.getState().config?.scope;
+    return value === "window" ? value : value === undefined || value === "collaboration" ? "collaboration" : "approval";
+  };
+  const consent = (allowed: boolean) => ({
+    type: "consent",
+    allowed,
+    ...(scope() === "collaboration" ? {} : { scope: scope() }),
+  });
   const seen = new Set<string>();
   let selectedSession = "";
   let sideSession = "";
@@ -167,20 +189,36 @@ export function createRemote(channel: string) {
     if (useRemote.getState().approved)
       await send({ type: "snapshot", result: snapshot(), ...(receiptId ? { receiptId } : {}) });
   });
-  let initialized = false;
+  let initialized: Promise<void> | undefined;
+  let cleanupListeners: (() => void) | undefined;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let pairingTimer: ReturnType<typeof setTimeout> | undefined;
   let reconnectAttempt = 0;
   let connectionId = "";
+  let accessId = "";
   let peerEpoch = 0;
+  const approvalWindow = createApprovalWindow(
+    approvalSnapshot,
+    async () => {
+      const epoch = peerEpoch;
+      if (scope() !== "window" || !useRemote.getState().approved || !currentRemoteAccess(accessId))
+        return false;
+      const ready = await call<boolean>("remote_window_ready", { accessId });
+      return ready && epoch === peerEpoch && useRemote.getState().approved;
+    },
+    (args) => dispatchRemote({ type: "request", method: "respond_approval", args }),
+    (sharing) => useRemote.setState({ sharing }),
+  );
   let stopped = true;
   let deviceInfo: { id: string; name: string } | undefined;
   function retryRemote() {
-    if (stopped || reconnectTimer || !useRemote.getState().config) return;
+    if (stopped || reconnectTimer || !currentRemoteAccess(accessId) || !useRemote.getState().config)
+      return;
     const delay = Math.min(20000, 750 * 2 ** Math.min(reconnectAttempt++, 5)) + Math.random() * 300;
     reconnectTimer = setTimeout(() => {
       reconnectTimer = undefined;
       const config = useRemote.getState().config;
-      if (!stopped && config) void remoteStart(config).catch(() => retryRemote());
+      if (!stopped && config) void remoteStart(config, accessId).catch(() => retryRemote());
     }, delay);
   }
 
@@ -195,15 +233,26 @@ export function createRemote(channel: string) {
   async function rememberRemote(config: RemoteConfig) {
     await credentials({ ...config, expires: 0 }, false);
   }
-  async function remoteStart(config: RemoteConfig) {
+  async function remoteStart(config: RemoteConfig, windowId?: string) {
     assertCurrentService(config.server);
+    const grant = requireRemoteAccess(windowId);
+    if (!config.trusted && config.expires > 0 && config.expires <= Date.now())
+      throw Error("配对邀请已过期，请重新生成连接码");
+    accessId = grant;
     stopped = false;
     broadcast.cancel();
+    approvalWindow.close();
     peerEpoch++;
     clearTimeout(reconnectTimer);
+    clearTimeout(pairingTimer);
     reconnectTimer = undefined;
     connectionId = crypto.randomUUID();
     const current = connectionId;
+    if (!config.trusted && config.expires > 0)
+      pairingTimer = setTimeout(() => {
+        if (connectionId === current && !useRemote.getState().config?.trusted)
+          void remoteClose().catch((error) => useRemote.setState({ error: errorText(error) }));
+      }, config.expires - Date.now());
     const samePair = useRemote.getState().config?.room === config.room;
     useRemote.setState({
       config,
@@ -226,7 +275,7 @@ export function createRemote(channel: string) {
         deviceInfo = await call<{ id: string; name: string }>("desktop_device_info").catch(
           () => undefined,
         );
-      if (current !== connectionId || stopped) return;
+      if (current !== connectionId || stopped || !currentRemoteAccess(grant)) return;
 
       await call("remote_connect", {
         server: config.server,
@@ -235,6 +284,7 @@ export function createRemote(channel: string) {
         key: config.key,
         connectionId: current,
         channel,
+        accessId: grant,
       });
     } catch (error) {
       if (connectionId === current && !stopped) {
@@ -247,23 +297,51 @@ export function createRemote(channel: string) {
       throw error;
     }
   }
-  async function remoteClose(revoke = true) {
+  function clearConnection() {
     stopped = true;
     lastSearch = undefined;
     broadcast.cancel();
+    approvalWindow.close();
     peerEpoch++;
     sendReceipts.clear();
     connectionId = "";
+    accessId = "";
     clearTimeout(reconnectTimer);
+    clearTimeout(pairingTimer);
     reconnectTimer = undefined;
     reconnectAttempt = 0;
     uploads.reset();
     media.reset();
     artifacts.reset();
     desktopWorkspace.reset();
+    snapshotCache = undefined;
+    approvalsSource = undefined;
+    pendingSessions = [];
+    seen.clear();
+    useRemote.setState(({ config }) => ({
+      config: config?.trusted ? config : undefined,
+      approved: false,
+      pending: false,
+      status: "disconnected",
+      peer: "",
+    }));
+  }
+  async function remoteClose(revoke = true) {
     const { config } = useRemote.getState();
-    useRemote.setState({ approved: false, pending: false });
+    clearConnection();
     let failure: unknown;
+    const removingCredentials = credentials(null, true);
+    try {
+      await call("remote_disconnect", { channel });
+    } catch (e) {
+      failure = e;
+    }
+    try {
+      await removingCredentials;
+      useRemote.setState({ config: undefined, error: "" });
+    } catch (e) {
+      failure ??= e;
+    }
     try {
       if (revoke && config)
         await call("remote_revoke", {
@@ -272,42 +350,27 @@ export function createRemote(channel: string) {
           token: config.desktopToken,
         });
     } catch (e) {
-      failure = e;
-    }
-    try {
-      await call("remote_disconnect", { channel });
-    } catch (e) {
       failure ??= e;
     }
-    useRemote.setState({
-      config: undefined,
-      status: "disconnected",
-      approved: false,
-      pending: false,
-      peer: "",
-      error: "",
-    });
-    void credentials(null, true).catch(() => {
-      if (!useRemote.getState().config)
-        useRemote.setState({
-          error: "连接已断开，但应用目录中的配对信息未能清除。",
-        });
-    });
-    if (failure) throw new Error(`本机已断开连接，服务端撤销未完成：${errorText(failure)}`);
+    if (failure) throw new Error(`已停止本次连接，解除配对未完成：${errorText(failure)}`);
   }
   async function remoteSuspend() {
-    stopped = true;
-    connectionId = "";
-    clearTimeout(reconnectTimer);
-    reconnectTimer = undefined;
-    broadcast.cancel();
-    peerEpoch++;
-    useRemote.setState({ approved: false, pending: false, status: "disconnected" });
+    clearConnection();
     await call("remote_disconnect", { channel });
+  }
+  async function setScope(value: RemoteScope) {
+    const config = useRemote.getState().config;
+    const grant = requireRemoteAccess();
+    if (!config?.trusted) throw Error("请先确认设备配对");
+    if (scope() === value) return;
+    await remoteSuspend();
+    const updated = { ...config, scope: value };
+    await rememberRemote(updated);
+    await remoteStart(updated, grant);
   }
   async function send(value: unknown) {
     const { config } = useRemote.getState();
-    if (!config) return;
+    if (!config || !accessId || !currentRemoteAccess(accessId)) return;
     const started = performance.now();
     const packet = encryptPacket(config.key, config.room, value, random);
     const elapsed = performance.now() - started;
@@ -315,6 +378,7 @@ export function createRemote(channel: string) {
     await call("remote_send", {
       channel,
       packet,
+      accessId,
     });
   }
   function permissionMode(value: unknown) {
@@ -352,7 +416,72 @@ export function createRemote(channel: string) {
           : undefined,
     };
   }
+  function restrictedApproval(approval: NonNullable<import("./types").Message["approval"]>): RemoteApproval {
+    const details = approvalDetails(approval.title, approval.input);
+    const input = approval.input as Record<string, unknown> | undefined;
+    const questions = Array.isArray(input?.questions) ? input.questions : [];
+    const incompleteQuestion = approval.question && (
+      approval.title.length > 256 || questions.length > 8 || JSON.stringify(questions).length > 3000 ||
+      questions.some((question) => {
+        const id = String(question?.id ?? question?.question ?? question?.header ?? "");
+        const prompt = String(question?.question ?? question?.header ?? "");
+        const options = Array.isArray(question?.options) ? question.options : [];
+        return id.length > 512 || prompt.length > 500 || options.length > 10 ||
+          options.some((option: string | { label?: string } | null) =>
+            (typeof option === "string" ? option : String(option?.label ?? "")).length > 120);
+      })
+    );
+    const incompleteOperation = !approval.question && (
+      (!details.command.trim() && !details.description.trim()) ||
+      details.command.length > 3000 || details.description.length > 3000
+    );
+    const localOnly = !!lumoApproval(approval.input) || input?.tool === "computer_screenshot" ||
+      input?.approvalMethod === "item/permissions/requestApproval" ||
+      details.title === "授予额外权限" || incompleteQuestion || incompleteOperation;
+    return localOnly
+      ? { id: approval.id, title: details.title.slice(0, 256), localOnly: true }
+      : remoteApproval(approval);
+  }
+  function approvalSnapshot(): Snapshot {
+    const source = useHub.getState().sessions;
+    if (source !== approvalsSource) {
+      pendingSessions = collectApprovals(source);
+      approvalsSource = source;
+    }
+    return {
+      sessions: pendingSessions, agents: [], workspaces: [], device: deviceInfo, updated: Date.now(),
+      capabilities: scope() === "window" ? ["approval_only_v1", "remote_window_v1"] : ["approval_only_v1"],
+    };
+  }
+  function collectApprovals(source: NonNullable<typeof approvalsSource>) {
+    const sessions: MobileSession[] = [];
+    let remaining = 20;
+    for (const session of source) {
+      const pendingApprovals = [];
+      for (let index = session.messages.length - 1; index >= 0 && remaining > 0; index--) {
+        const message = session.messages[index];
+        if (message.status !== "approval" || !message.runId || !message.approval?.id) continue;
+        pendingApprovals.push({ messageId: message.id, approval: restrictedApproval(message.approval) });
+        remaining--;
+      }
+      if (pendingApprovals.length)
+        sessions.push({
+          id: session.id,
+          name: session.name.slice(0, 200),
+          mode: session.mode,
+          status: "approval",
+          created: session.created,
+          agentId: "",
+          workspaceId: "",
+          messages: [],
+          pendingApprovals,
+        });
+      if (!remaining) break;
+    }
+    return sessions;
+  }
   function snapshot(history?: { sessionId: string; before: string }) {
+    if (scope() !== "collaboration") return approvalSnapshot();
     const started = performance.now();
     let hub = useHub.getState();
     const ledgerChanged = hub.sessions.some((session) => ensureContextLedger(session));
@@ -786,13 +915,19 @@ export function createRemote(channel: string) {
   }
   async function approveRemote(allow: boolean) {
     const config = useRemote.getState().config;
+    const current = connectionId;
+    if (!current || !currentRemoteAccess(accessId)) return;
     if (allow && config) {
+      if (config.expires > 0 && config.expires <= Date.now() && !config.trusted)
+        throw Error("配对邀请已过期，请重新生成连接码");
       const trusted = { ...config, trusted: true, expires: 0 };
       await rememberRemote(trusted);
+      if (current !== connectionId || !currentRemoteAccess(accessId)) return;
+      clearTimeout(pairingTimer);
       useRemote.setState({ config: trusted });
     }
     useRemote.setState({ approved: allow, pending: false });
-    await send({ type: "consent", allowed: allow });
+    await send(consent(allow));
     if (allow) broadcast.schedule();
     else await remoteClose();
   }
@@ -1183,6 +1318,21 @@ export function createRemote(channel: string) {
     if (!useRemote.getState().approved) throw new Error("请在桌面端确认连接");
     const hub = useHub.getState();
     const args = request.args || {};
+    if (scope() !== "collaboration") {
+      if (request.method === "snapshot") return approvalSnapshot();
+      if (request.method === "view_session") {
+        const result = approvalSnapshot();
+        if (!result.sessions.some((session) => session.id === args.sessionId))
+          throw Error("这条审批已处理或不可访问。");
+        return { sessionId: args.sessionId, version: "", unchanged: false, snapshot: result };
+      }
+      if (scope() === "window" && request.method?.startsWith("remote_window_"))
+        return approvalWindow.request(request.method, args);
+      if (request.method !== "respond_approval" && request.method !== "desktop_ping")
+        throw Error("当前设备仅可处理 Lumo 审批。");
+      if (request.method === "respond_approval" && !args.approvalId)
+        throw Error("审批标识已失效，请刷新后重试。");
+    }
     if (request.method?.startsWith("pairing_")) {
       if (channel !== "mobile" || !useRemote.getState().config?.trusted)
         throw Error("只有已授权的手机可以协助其他电脑配对");
@@ -2297,15 +2447,18 @@ export function createRemote(channel: string) {
       return { ok: true };
     }
     if (request.method === "respond_approval") {
+      const limited = scope() !== "collaboration";
       const message = session.messages.find(
         (m) =>
           m.id === args.messageId &&
           m.status === "approval" &&
-          m.approval &&
-          (!args.approvalId || m.approval.id === args.approvalId),
+          m.approval && (!limited || m.runId) &&
+          ((!limited && !args.approvalId) || m.approval.id === args.approvalId),
       );
       if (!message) throw new Error("审批已过期");
       if (typeof args.allow !== "boolean") throw new Error("审批结果无效");
+      if (limited && args.allow && restrictedApproval(message.approval!).localOnly)
+        throw Error("请在运行任务的电脑上查看并确认此操作。");
       const approvalKey = `${session.id}/${message.id}/${message.approval?.id}`;
       if (remoteApprovalLocks.has(approvalKey)) throw Error("该审批正在处理，请核对最新状态。");
       remoteApprovalLocks.add(approvalKey);
@@ -2322,10 +2475,15 @@ export function createRemote(channel: string) {
     }
     throw new Error("不支持的远程操作");
   }
-  async function initRemote() {
-    if (initialized || !desktop) return;
-    initialized = true;
-    await listen<{
+  function initRemote() {
+    if (!desktop) return Promise.resolve();
+    return (initialized ??= listenRemote().catch((error) => {
+      initialized = undefined;
+      throw error;
+    }));
+  }
+  async function listenRemote() {
+    const unlistenRelay = await listen<{
       type: string;
       payload?: Packet;
       connectionId?: string;
@@ -2336,7 +2494,7 @@ export function createRemote(channel: string) {
     }>("remote-relay", async (event) => {
       const message = event.payload;
       if (message.connectionId && message.connectionId !== connectionId) return;
-      if (stopped) return;
+      if (stopped || !currentRemoteAccess(accessId)) return;
       if (typeof message.receivedAt === "number" && Number.isFinite(message.receivedAt)) {
         const elapsed = Date.now() - message.receivedAt;
         if (elapsed >= 250) diagnostic("native_ok", "remote_event_delivery", elapsed);
@@ -2348,6 +2506,7 @@ export function createRemote(channel: string) {
       }
       if (["disconnected", "peer_disconnected"].includes(message.type)) {
         broadcast.cancel();
+        approvalWindow.close();
         peerEpoch++;
         useRemote.setState({
           status: message.type === "disconnected" ? "disconnected" : "connected",
@@ -2395,7 +2554,7 @@ export function createRemote(channel: string) {
             approved: trusted,
           });
           if (trusted) {
-            await send({ type: "consent", allowed: true });
+            await send(consent(true));
             broadcast.schedule();
           }
           return;
@@ -2463,32 +2622,52 @@ export function createRemote(channel: string) {
         broadcast.schedule();
       }
     };
-    useHub.subscribe(scheduleSnapshot);
-    useTaskInbox.subscribe((state, previous) => {
+    const unsubscribeHub = useHub.subscribe(scheduleSnapshot);
+    const unsubscribeTasks = useTaskInbox.subscribe((state, previous) => {
       if (state.page !== previous.page && useRemote.getState().approved) {
         snapshotCache = undefined;
         broadcast.schedule();
       }
     });
-    window.addEventListener("online", () => {
+    const onOnline = () => {
       const config = useRemote.getState().config;
       if (!stopped && config && useRemote.getState().status === "disconnected")
-        void remoteStart(config).catch(() => {});
+        void remoteStart(config, accessId).catch(() => {});
+    };
+    window.addEventListener("online", onOnline);
+    const unsubscribeAccess = useRemoteAccess.subscribe(({ access }) => {
+      if (accessId && (!access?.accepting || access.id !== accessId)) clearConnection();
     });
-    try {
-      await restoreRemote();
-    } catch {
-      /* A fresh installation has no pairing. */
-    }
+    cleanupListeners = () => {
+      unlistenRelay();
+      unsubscribeHub?.();
+      unsubscribeTasks();
+      unsubscribeAccess();
+      window.removeEventListener("online", onOnline);
+    };
+  }
+  function dispose() {
+    clearConnection();
+    cleanupListeners?.();
+    cleanupListeners = undefined;
+    initialized = undefined;
   }
   function newRemoteKey() {
     return encode64(random(32));
   }
 
-  async function restoreRemote() {
+  async function restoreRemote(windowId?: string, optional = false) {
+    const grant = requireRemoteAccess(windowId);
     const saved = await credentials(null, false);
+    if (!saved && optional) return;
     if (!saved) throw new Error("没有可恢复的配对，请生成新的配对码。");
-    await remoteStart(saved);
+    await remoteStart(saved, grant);
+  }
+  async function loadSavedPairing() {
+    const saved = await credentials(null, false);
+    if (!useRemote.getState().config && saved?.trusted)
+      useRemote.setState({ config: saved });
+    return !!saved?.trusted;
   }
 
   return {
@@ -2497,11 +2676,14 @@ export function createRemote(channel: string) {
     remoteStart,
     remoteClose,
     remoteSuspend,
+    setScope,
     approveRemote,
     dispatchRemote,
+    dispose,
     initRemote,
     newRemoteKey,
     restoreRemote,
+    loadSavedPairing,
   };
 }
 export const desktopRemote = createRemote("desktop");
@@ -2516,9 +2698,34 @@ export const {
   newRemoteKey,
   restoreRemote,
 } = desktopRemote;
-export async function initRemote() {
-  if (!desktop) return;
+let remoteStartup: Promise<void> | undefined;
+export function initRemote() {
+  if (!desktop) return Promise.resolve();
+  return (remoteStartup ??= (async () => {
+    const [access] = await Promise.all([
+      initRemoteAccess(),
+      desktopRemote.initRemote(),
+      mobileRemote.initRemote(),
+    ]);
+    if (access && currentRemoteAccess(access.id)) await resumeRemoteHosts(access.id);
+  })().catch((error) => {
+    remoteStartup = undefined;
+    throw error;
+  }));
+}
+
+export async function startRemoteAccess() {
   await Promise.all([desktopRemote.initRemote(), mobileRemote.initRemote()]);
-  const { pairingDelegation } = await import("./pairing-delegation-runtime");
-  await pairingDelegation.init();
+  const access = await openRemoteAccess();
+  return resumeRemoteHosts(access.id);
+}
+
+async function resumeRemoteHosts(accessId: string) {
+  return Promise.allSettled([
+    desktopRemote.restoreRemote(accessId, true),
+    mobileRemote.restoreRemote(accessId, true),
+    import("./pairing-delegation-runtime").then(({ pairingDelegation }) =>
+      pairingDelegation.resume(accessId),
+    ),
+  ]);
 }

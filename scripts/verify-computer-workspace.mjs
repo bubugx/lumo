@@ -960,12 +960,12 @@ acceptance: try {
   await page.getByRole("menuitem", { name: "管理电脑…", exact: true }).click();
   await page.waitForFunction(() =>
     [...document.querySelectorAll('[role="tab"]')].some(
-      (tab) => tab.textContent === "多电脑协作" && tab.getAttribute("aria-selected") === "true",
+      (tab) => tab.textContent === "电脑配对" && tab.getAttribute("aria-selected") === "true",
     ),
   );
   await shot("computer-settings-light");
   await page.evaluate(() => window.__computerQA.hub.getState().update({ page: "workbench" }));
-  checks.push("device management shortcut opens existing multi-computer settings tab directly");
+  checks.push("device management shortcut opens the saved computer list directly");
 
   checks.push("keyboard accessible existing dropdown merges source names with overlapping IDs");
   await page.evaluate((id) => window.__computerQA.open(id, "same-session"), ids.B);

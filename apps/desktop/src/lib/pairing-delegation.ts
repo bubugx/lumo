@@ -14,6 +14,7 @@ import {
 } from "@lumo/protocol";
 import { call } from "./bridge";
 import { deviceRead, deviceWrite, deviceRemove } from "./device-storage";
+import { currentRemoteAccess, requireRemoteAccess } from "./remote-access";
 
 export interface DelegatedRemoteConfig {
   server: string;
@@ -31,6 +32,7 @@ export interface DelegatedRemoteConfig {
 }
 interface InvitationState {
   invitation: PairingInvitation;
+  accessId: string;
   owner: string;
   channel: string;
   connectionId: string;
@@ -49,7 +51,7 @@ export type PairingDelegationOptions = {
   server: () => string;
   targetDeviceName: () => string;
   authorizerId: () => string;
-  registerHost: (channel: string, config: DelegatedRemoteConfig) => Promise<void>;
+  registerHost: (channel: string, config: DelegatedRemoteConfig, accessId: string) => Promise<void>;
   stopHost?: (channel: string) => Promise<void>;
 };
 const scopeDescription =
@@ -73,9 +75,34 @@ export class PairingDelegationHost {
   }
   init() {
     return (this.initialized ??= (async () => {
-      // Unfinished invitations cannot silently survive a lost ephemeral key.
+      await listen<{ channel?: string; connectionId: string; type: string; payload?: Packet }>(
+        "remote-relay",
+        ({ payload }) => {
+          const invitation = this.current;
+          if (
+            !invitation ||
+            payload.channel !== invitation.channel ||
+            payload.connectionId !== invitation.connectionId ||
+            payload.type !== "packet" ||
+            !payload.payload
+          )
+            return;
+          void this.enqueue(() => this.receive(invitation, payload.payload!)).catch(() => {});
+        },
+      );
+    })().catch((error) => {
+      this.initialized = undefined;
+      throw error;
+    }));
+  }
+  async resume(accessId: string) {
+    await this.init();
+    return this.enqueue(async () => {
+      requireRemoteAccess(accessId);
+      // Revoke unfinished invitations only on a new, locally opened window.
       const pending = await deviceRead("pairing-delegation");
-      if (pending) {
+      if (pending && !this.current) {
+        requireRemoteAccess(accessId);
         const item = JSON.parse(pending);
         if (validChannel(item.channel)) {
           await call("remote_disconnect", { channel: item.channel }).catch(() => {});
@@ -92,29 +119,19 @@ export class PairingDelegationHost {
       if (!Array.isArray(channels) || channels.length > 32 || !channels.every(validChannel))
         throw Error("获准电脑连接索引无效，请在设备管理中核对");
       for (const channel of channels) {
+        requireRemoteAccess(accessId);
         const config = await call<DelegatedRemoteConfig | null>("remote_credentials", {
           channel,
           clear: false,
         });
         if (config?.trusted && config.delegated && config.peerFingerprint && !config.revokePending)
-          await this.options.registerHost(channel, config);
+          await this.options.registerHost(channel, config, accessId);
       }
-      await listen<{ channel?: string; connectionId: string; type: string; payload?: Packet }>(
-        "remote-relay",
-        ({ payload }) => {
-          const invitation = this.current;
-          if (
-            !invitation ||
-            payload.channel !== invitation.channel ||
-            payload.connectionId !== invitation.connectionId ||
-            payload.type !== "packet" ||
-            !payload.payload
-          )
-            return;
-          void this.enqueue(() => this.receive(invitation, payload.payload!)).catch(() => {});
-        },
-      );
-    })());
+    });
+  }
+  suspend() {
+    clearTimeout(this.current?.timer);
+    this.current = undefined;
   }
   async authorizedConnections() {
     await this.init();
@@ -177,17 +194,23 @@ export class PairingDelegationHost {
     });
   }
   async dispatch(method: string, args: Record<string, unknown> = {}) {
+    const accessId = requireRemoteAccess();
     const operation = this.authorizerQueue
       .catch(() => {})
-      .then(() => this.dispatchAuthorized(method, args));
+      .then(() => this.dispatchAuthorized(method, args, accessId));
     this.authorizerQueue = operation.catch(() => {});
     return operation;
   }
-  private async dispatchAuthorized(method: string, args: Record<string, unknown>) {
+  private async dispatchAuthorized(
+    method: string,
+    args: Record<string, unknown>,
+    accessId: string,
+  ) {
     await this.init();
     return this.enqueue(async () => {
+      requireRemoteAccess(accessId);
       if (!this.options.authorizerId()) throw Error("请先通过已授权手机连接电脑");
-      if (method === "pairing_invitation_create") return this.create(args);
+      if (method === "pairing_invitation_create") return this.create(args, accessId);
       const current = this.current;
       if (!current) {
         if (method === "pairing_invitation_status")
@@ -195,6 +218,7 @@ export class PairingDelegationHost {
         throw Error("协助配对邀请已结束，请重新生成");
       }
       if (
+        current.accessId !== accessId ||
         current.owner !== this.options.authorizerId() ||
         (args.invitationId !== undefined && args.invitationId !== current.invitation.id)
       )
@@ -221,7 +245,7 @@ export class PairingDelegationHost {
       requests: current.requests.map(({ publicKey: _, ...request }) => request),
     };
   }
-  private async create(args: Record<string, unknown>) {
+  private async create(args: Record<string, unknown>, accessId: string) {
     const ttl = args.ttlSeconds ?? 300;
     if (!Number.isInteger(ttl) || Number(ttl) < 15 || Number(ttl) > 600)
       throw Error("邀请有效期需为15至600秒");
@@ -237,7 +261,7 @@ export class PairingDelegationHost {
       desktopToken: string;
       mobileToken: string;
       expires: number;
-    }>("remote_pair", { server, ttlSeconds: ttl });
+    }>("remote_pair", { server, ttlSeconds: ttl, accessId });
     if (
       !Number.isSafeInteger(room.expires) ||
       room.expires <= Date.now() ||
@@ -269,6 +293,7 @@ export class PairingDelegationHost {
     };
     const current: InvitationState = {
       invitation,
+      accessId,
       owner: this.options.authorizerId(),
       channel: `assisted:${id}`,
       connectionId: crypto.randomUUID(),
@@ -291,16 +316,18 @@ export class PairingDelegationHost {
         desktopToken: current.desktopToken,
       }),
     );
-    this.current = current;
-    current.timer = setTimeout(
-      () => {
-        void this.enqueue(() =>
-          this.close(current, current.state === "consumed" ? "consumed" : "expired"),
-        ).catch(() => {});
-      },
-      Math.max(1, room.expires - Date.now()),
-    );
     try {
+      requireRemoteAccess(accessId);
+      this.current = current;
+      current.timer = setTimeout(
+        () => {
+          void this.enqueue(async () => {
+            if (this.current === current)
+              await this.close(current, current.state === "consumed" ? "consumed" : "expired");
+          }).catch(() => {});
+        },
+        Math.max(1, room.expires - Date.now()),
+      );
       await call("remote_connect", {
         server,
         room: current.room,
@@ -308,6 +335,7 @@ export class PairingDelegationHost {
         key: secret,
         connectionId: current.connectionId,
         channel: current.channel,
+        accessId,
       });
     } catch (error) {
       await this.close(current, "revoked");
@@ -318,12 +346,14 @@ export class PairingDelegationHost {
   private async send(current: InvitationState, value: unknown) {
     await call("remote_send", {
       channel: current.channel,
+      accessId: current.accessId,
       packet: encryptPacket(current.secret, current.room, value, random),
     });
   }
   private async receive(current: InvitationState, packet: Packet) {
     if (
       this.current !== current ||
+      !currentRemoteAccess(current.accessId) ||
       current.owner !== this.options.authorizerId() ||
       Date.now() >= current.invitation.expiresAt ||
       current.seen.has(packet.nonce)
@@ -408,7 +438,7 @@ export class PairingDelegationHost {
       desktopToken: string;
       mobileToken: string;
       expires: number;
-    }>("remote_pair", { server: current.server });
+    }>("remote_pair", { server: current.server, accessId: current.accessId });
     const channel = `assisted:${crypto.randomUUID()}`;
     const config: DelegatedRemoteConfig = {
       ...room,
@@ -422,6 +452,7 @@ export class PairingDelegationHost {
     };
     try {
       if (
+        !currentRemoteAccess(current.accessId) ||
         current.owner !== this.options.authorizerId() ||
         Date.now() >= current.invitation.expiresAt
       )
@@ -431,7 +462,7 @@ export class PairingDelegationHost {
       if (!Array.isArray(registry) || registry.length >= 32 || !registry.every(validChannel))
         throw Error("获准连接索引异常");
       await deviceWrite("assisted-registry", JSON.stringify([...registry, channel]));
-      await this.options.registerHost(channel, config);
+      await this.options.registerHost(channel, config, current.accessId);
       const secret = await delegationSecret(
         current.privateKey,
         request.publicKey,
@@ -464,6 +495,7 @@ export class PairingDelegationHost {
       for (const other of current.requests) if (other.state === "pending") other.state = "rejected";
       return this.status(current);
     } catch (error) {
+      await this.options.stopHost?.(channel).catch(() => {});
       await call("remote_disconnect", { channel }).catch(() => {});
       await call("remote_revoke", {
         server: current.server,

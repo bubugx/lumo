@@ -172,11 +172,12 @@ const memory = {
   },
 };
 const entry = `import React from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{MemorySettings}from'./components/MemorySettings';import{DevicesSettings}from'./components/DevicesSettings';import{ResourceForm}from'./components/ResourceForm';import{useHub}from'./lib/store';import{useToolDock}from'./lib/tool-dock';import{mobileRemote,desktopRemote}from'./lib/remote';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';
+import '@lumo/ui/style.less';
 localStorage.setItem('lumo.telemetry','false');
 const root=createRoot(document.getElementById('root'));
 useHub.setState({ready:true,init:async()=>{},agents:[{id:'qa',name:'验收执行器',protocol:'codex',command:'qa',args:[],description:'',color:'#777'}],detections:[{id:'qa',installed:true}],roles:${JSON.stringify(roles)},resources:[],plugins:[],profiles:[],workspaces:[{id:'wa',name:'项目甲',path:'/tmp/qa-a'},{id:'wb',name:'项目乙',path:'/tmp/qa-b'}],sessions:${JSON.stringify(sessions)},activeSession:'a',activeWorkspace:'wa',petEnabled:false,sidebarCollapsed:false,tool:'browser'});
 window.__qa={hub:useHub,dock:useToolDock,mobile:mobileRemote,computer:desktopRemote,render(view){root.render(view==='app'?<App initialOnboarding={false}/>:<main style={{height:'100%',overflow:'auto',padding:32}}>{view==='memory'?<MemorySettings/>:view==='devices'?<DevicesSettings/>:<ResourceForm kind="rule" onSave={async()=>{}} onCancel={()=>{}}/>}</main>);}};window.__qa.render('app');`;
-const bridge = `export const desktop=false;export const uid=()=>crypto.randomUUID();export const errorText=e=>e.message||String(e);export const formatTime=()=>'';export const chooseDirectory=async()=>null;export const chooseFile=async()=>null;const data=${JSON.stringify(memory)};window.__calls=[];export async function call(command,args={}){window.__calls.push({command,args});if(command==='memory_overview')return structuredClone(data);if(command==='memory_detail')return {kind:'turn',turn:data.turns[0]};if(command==='memory_configure'){data.settings=args.settings;return args.settings;}if(command==='remote_pair')return {room:crypto.randomUUID(),desktopToken:'q'.repeat(40),mobileToken:'m'.repeat(40),expires:0};if(command==='remote_credentials'||command==='device_controller_storage')return null;if(command==='workspace_directory')return '/tmp';if(command==='project_apps')return [];if(command==='git_changes')return {files:[],branch:''};if(command==='file_preview_access')return {editable:true};if(['read_workspace_file','read_preview_file'].includes(command)||command==='git_file_original')return ''; if(command==='load_state')return null;if(command==='terminal_list')return [];if(['save_state','remote_connect','remote_disconnect','remote_send','remote_revoke'].includes(command))return;return [];}`;
+const bridge = `export const desktop=false;export const uid=()=>crypto.randomUUID();export const errorText=e=>e.message||String(e);export const formatTime=()=>'';export const chooseDirectory=async()=>null;export const chooseFile=async()=>null;const data=${JSON.stringify(memory)};window.__calls=[];export async function call(command,args={}){window.__calls.push({command,args});if(command==='memory_overview')return structuredClone(data);if(command==='memory_detail')return {kind:'turn',turn:data.turns[0]};if(command==='memory_configure'){data.settings=args.settings;return args.settings;}if(command==='remote_access_status')return null;if(command==='control_mcp_status')return {clients:[],pending:[],grants:[],audit:[],availableScopes:[]};if(command==='remote_access_open')return {id:crypto.randomUUID(),accepting:true};if(command==='remote_pair')return {room:crypto.randomUUID(),desktopToken:'q'.repeat(40),mobileToken:'m'.repeat(40),expires:0};if(command==='remote_credentials'||command==='device_controller_storage')return null;if(command==='workspace_directory')return '/tmp';if(command==='project_apps')return [];if(command==='git_changes')return {files:[],branch:''};if(command==='file_preview_access')return {editable:true};if(['read_workspace_file','read_preview_file'].includes(command)||command==='git_file_original')return ''; if(command==='load_state')return null;if(command==='terminal_list')return [];if(['save_state','remote_connect','remote_disconnect','remote_send','remote_revoke'].includes(command))return;return [];}`;
 await build({
   root: resolve("apps/desktop"),
   configFile: resolve("apps/desktop/vite.config.ts"),
@@ -193,7 +194,7 @@ await build({
       load(id) {
         if (id === "\0qa-bridge") return bridge;
         if (id === "\0qa-events")
-          return "export const listen=async()=>()=>{};export const emit=async()=>{};";
+          return "export const listen=async()=>()=>{};export const emit=async()=>{};export const emitTo=async()=>{};";
       },
       transform(code, id) {
         if (id === resolve("apps/desktop/src/main.tsx")) return entry;
@@ -432,12 +433,86 @@ try {
   await page.getByRole("group", { name: "适用场景" }).waitFor();
   checks.push("rules_use_shared_dropdown");
   await render("devices");
-  await page.getByRole("tab", { name: "移动端连接", exact: true }).click();
-  await page.getByRole("button", { name: "生成手机二维码", exact: true }).click();
+  const mobileTab = page.getByRole("tab", { name: "移动端连接", exact: true });
+  const computerTab = page.getByRole("tab", { name: "电脑连接与协作", exact: true });
+  await page.getByText("还没有配对手机", { exact: true }).waitFor();
+  assert.equal(await mobileTab.getAttribute("aria-selected"), "true");
+  const topTabs = page.getByRole("tablist", { name: "设备与协作", exact: true });
+  assert.deepEqual(await topTabs.getByRole("tab").allTextContents(), [
+    "移动端连接",
+    "电脑连接与协作",
+  ]);
+  assert.equal(await topTabs.evaluate((node) => getComputedStyle(node).borderRadius), "10px");
+  await mobileTab.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.getByText("还没有添加电脑", { exact: true }).waitFor();
+  assert.equal(await computerTab.getAttribute("aria-selected"), "true");
+  const connectionList = page.getByRole("tab", { name: "电脑配对", exact: true });
+  const collaborationTab = page.getByRole("tab", { name: "协作任务", exact: true });
+  const connectionPanel = page.getByRole("tabpanel", { name: "电脑配对", exact: true });
+  const accessSwitch = page.getByRole("switch", { name: "允许远程接入这台电脑" });
+  const accessGuide = page.getByRole("button", { name: "前往开启远程接入", exact: true });
+  await connectionPanel.getByRole("heading", { name: "让其他电脑接入本机", exact: true }).waitFor();
+  await connectionPanel.getByRole("heading", { name: "已添加电脑", exact: true }).waitFor();
+  await accessGuide.click();
+  assert(await accessSwitch.evaluate((button) => document.activeElement === button));
+  assert.equal(await accessSwitch.getAttribute("aria-checked"), "false");
+  await connectionList.waitFor();
+  assert.equal(await connectionList.getAttribute("aria-selected"), "true");
+  assert.equal(await page.locator(".device-list").count(), 0);
+  assert.equal(await page.getByText("我的电脑", { exact: true }).count(), 0);
+  const addButton = page.getByRole("button", { name: "添加电脑", exact: true });
+  const computerTabs = page.getByRole("tablist", { name: "电脑连接与协作", exact: true });
+  const addButtonOnTabBar = await addButton.evaluate((button) => {
+    const tabList = button.previousElementSibling;
+    if (tabList?.getAttribute("role") !== "tablist") return false;
+    const tabs = tabList.getBoundingClientRect();
+    const action = button.getBoundingClientRect();
+    return action.left > tabs.right && action.top >= tabs.top && action.bottom <= tabs.bottom;
+  });
+  assert(addButtonOnTabBar);
+  assert.equal(
+    await computerTabs.getByRole("button", { name: "添加电脑", exact: true }).count(),
+    0,
+  );
+  await addButton.click();
+  const addComputer = page.getByRole("dialog", { name: "添加电脑" });
+  await addComputer.waitFor();
+  await page.keyboard.press("Escape");
+  await addComputer.waitFor({ state: "hidden" });
+  await connectionList.focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await collaborationTab.getAttribute("aria-selected"), "true");
+  await page.getByText("暂无可分派任务的电脑", { exact: true }).waitFor();
+  const emptyStateAligned = await page.locator(".device-empty-state").evaluate((element) => {
+    const icon = element.querySelector(".lumo-empty-art").getBoundingClientRect();
+    const title = element.querySelector(".lumo-empty-title").getBoundingClientRect();
+    const description = element.querySelector(".lumo-empty-description").getBoundingClientRect();
+    return (
+      icon.right < title.left &&
+      title.left === description.left &&
+      Math.abs(icon.top + icon.height / 2 - (title.top + description.bottom) / 2) < 2
+    );
+  });
+  assert(emptyStateAligned);
+  await addButton.press("Enter");
+  await addComputer.waitFor();
+  await page.keyboard.press("Escape");
+  await addComputer.waitFor({ state: "hidden" });
+  assert.equal(await connectionList.getAttribute("aria-selected"), "true");
+  await page.locator(".device-add-computer:focus").waitFor();
+  await mobileTab.click();
+  const pairingButton = page.getByRole("button", { name: "生成手机二维码", exact: true });
+  assert.equal(await pairingButton.count(), 0);
+  await accessGuide.click();
+  assert(await accessSwitch.evaluate((button) => document.activeElement === button));
+  assert.equal(await accessSwitch.getAttribute("aria-checked"), "false");
+  await accessSwitch.click();
+  await pairingButton.click();
+  assert.equal(await accessSwitch.getAttribute("aria-checked"), "true");
   await page.getByAltText("手机专属配对二维码").waitFor();
   const mobileRoom = await page.evaluate(() => window.__qa.mobile.useRemote.getState().config.room);
-  await page.getByRole("tab", { name: "多电脑协作", exact: true }).click();
-  await page.locator("summary").first().click();
+  await computerTab.click();
   await page.getByRole("button", { name: "生成配对串", exact: true }).click();
   await page.locator("#computer-pairing-code").waitFor();
   const rooms = await page.evaluate(() => ({
@@ -446,7 +521,10 @@ try {
   }));
   assert.equal(rooms.mobile, mobileRoom);
   assert.notEqual(rooms.mobile, rooms.desktop);
-  await page.getByRole("tab", { name: "移动端连接", exact: true }).click();
+  await mobileTab.click();
+  const download = page.locator("summary").filter({ hasText: "下载或打开 Lumo 移动端" });
+  await download.press("Enter");
+  assert(await download.evaluate((summary) => summary.parentElement.open));
   await page.getByAltText("扫码下载安卓应用").waitFor();
   const androidQr = await page.getByAltText("扫码下载安卓应用").getAttribute("src");
   assert(
@@ -472,15 +550,30 @@ try {
   assert(popup.url().includes("/connect?platform=ios"));
   await popup.close();
   checks.push("separate_mobile_platform_qr_and_working_entry_link");
-  await page.getByRole("tab", { name: "多电脑协作", exact: true }).click();
-  await page.evaluate(() => window.__qa.computer.useRemote.setState({ config: null, error: "" }));
-  await page.locator("summary").first().click();
-  await page.getByRole("button", { name: "恢复已配对设备", exact: true }).click();
-  await page.waitForFunction(() => window.__qa.hub.getState().notice?.includes("没有可恢复"));
-  assert.equal(await page.locator(".remote-settings .form-error").count(), 0);
-  checks.push("pair_restore_failure_uses_message_notification");
-  assert.equal(await page.locator("#computer-pairing-code").count(), 0);
-  checks.push("independent_mobile_and_computer_pairings_and_download_entry");
+  await computerTab.click();
+  assert.equal(await accessSwitch.getAttribute("aria-checked"), "true");
+  await accessSwitch.click();
+  await page.getByRole("switch", { name: "允许远程接入这台电脑", checked: false }).waitFor();
+  await accessGuide.waitFor();
+  assert.equal(await page.getByRole("button", { name: "生成配对串", exact: true }).count(), 0);
+  const availability = page.locator("summary").filter({ hasText: "休眠、唤醒与其他设置" });
+  const wakeSettings = page.locator("summary").filter({ hasText: "睡眠唤醒设置" });
+  await availability.press("Enter");
+  await wakeSettings.waitFor();
+  await wakeSettings.press("Space");
+  await page.getByRole("textbox", { name: "唤醒网卡地址" }).waitFor();
+  await availability.press("Enter");
+  await wakeSettings.waitFor({ state: "hidden" });
+  await page.getByRole("tab", { name: "协作任务", exact: true }).click();
+  await page.getByText("暂无可分派任务的电脑", { exact: true }).waitFor();
+  assert.equal(await accessSwitch.count(), 0);
+  await mobileTab.click();
+  assert.equal(await accessSwitch.getAttribute("aria-checked"), "false");
+  await accessGuide.waitFor();
+  checks.push(
+    "independent_mobile_and_computer_pairings_and_download_entry",
+    "original_segmented_tabs_mobile_default_shared_switch_and_contextual_empty_states",
+  );
   await page.evaluate(() => {
     const h = window.__qa.hub;
     h.setState({

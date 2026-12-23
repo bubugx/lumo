@@ -60,7 +60,7 @@ const Onboarding = lazyView(() =>
 );
 const Pet = lazyView(() => import("./components/Pet").then((m) => ({ default: m.Pet })));
 import { PluginIcon } from "./components/PluginIcon";
-import { RemoteConsent } from "./components/RemoteSettings";
+import { RemoteAccessIndicator, RemoteConsent } from "./components/RemoteSettings";
 import { ResizeHandle } from "./components/ResizeHandle";
 const SchedulesPage = lazyView(() =>
   import("./components/Schedules").then((m) => ({ default: m.SchedulesPage })),
@@ -1014,6 +1014,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           onSelect={selectSearchResult}
         />
       )}
+      <RemoteAccessIndicator />
       <RemoteConsent />
       <RemoteConsent kind="mobile" />
       <PluginRuntimes plugins={s.plugins} />

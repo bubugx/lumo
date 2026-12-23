@@ -5,6 +5,58 @@ import { emptySnapshot } from "@lumo/protocol/device-channel";
 import { DeviceChannel } from "@lumo/protocol/device-channel";
 import type { Snapshot, MobileSession } from "@lumo/protocol/remote-types";
 
+test("a manual disconnect preserves the pairing and blocks automatic restoration until reconnection", async () => {
+  const id = "saved-device-0001";
+  const link = pairingLink(
+    "https://relay.example.com",
+    "room".repeat(8),
+    "token".repeat(8),
+    encode64(new Uint8Array(32)),
+  );
+  let saved = JSON.stringify({ activeDeviceId: id, devices: [{ id, name: "工作电脑" }] });
+  const repository = {
+    readRegistry: async () => saved,
+    writeRegistry: async (value: string) => {
+      saved = value;
+    },
+    readLink: async () => link,
+    writeLink: vi.fn(async () => {}),
+    removeLink: vi.fn(async () => {}),
+    readLegacy: async () => null,
+    removeLegacy: async () => {},
+  };
+  const client = {
+    state: { status: "offline", snapshot: emptySnapshot, error: "" },
+    subscribe: vi.fn(),
+    connect: vi.fn(async () => {}),
+    disconnect: vi.fn(),
+  };
+  const registry = new DeviceRegistry(
+    repository,
+    () => client as any,
+    () => id,
+  );
+  await registry.restore();
+  expect(client.connect).toHaveBeenCalledExactlyOnceWith(link);
+  await registry.disconnect();
+  expect(client.disconnect).toHaveBeenCalledOnce();
+  expect(JSON.parse(saved).devices[0].paused).toBe(true);
+  expect(repository.removeLink).not.toHaveBeenCalled();
+
+  client.connect.mockClear();
+  const restarted = new DeviceRegistry(
+    repository,
+    () => client as any,
+    () => id,
+  );
+  await restarted.restore();
+  await restarted.switchDevice(id);
+  expect(client.connect).not.toHaveBeenCalled();
+  await restarted.connect();
+  expect(client.connect).toHaveBeenCalledExactlyOnceWith(link);
+  expect(JSON.parse(saved).devices[0].paused).toBeUndefined();
+});
+
 test("failed private registry reads prevent adding a device or overwriting pairings, and can be retried", async () => {
   const link = pairingLink(
     "https://relay.example.com",

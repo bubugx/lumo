@@ -4,6 +4,7 @@ const boundary = vi.hoisted(() => ({
   call: vi.fn(),
   listener: undefined as any,
   listeners: [] as any[],
+  ended: undefined as any,
   subscribe: vi.fn(),
 }));
 vi.mock("../src/lib/bridge", () => ({
@@ -13,7 +14,11 @@ vi.mock("../src/lib/bridge", () => ({
   uid: () => crypto.randomUUID(),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (_name, fn) => {
+  listen: vi.fn(async (name, fn) => {
+    if (name === "remote-access-ended") {
+      boundary.ended = fn;
+      return () => {};
+    }
     boundary.listeners.push(fn);
     boundary.listener = async (event) => {
       for (const listener of boundary.listeners) await listener(event);
@@ -29,8 +34,15 @@ vi.mock("../src/lib/store", () => ({
   },
   patchSession: vi.fn(),
 }));
-import { initRemote, remoteStart, approveRemote, remoteClose, useRemote } from "../src/lib/remote";
-test("trusted desktop restart and transport replacement retain consent, ignore stale events and retry disconnects", async () => {
+import {
+  initRemote,
+  startRemoteAccess,
+  remoteStart,
+  approveRemote,
+  remoteClose,
+  useRemote,
+} from "../src/lib/remote";
+test("startup is silent, explicit access restores consent and shutdown cancels retries", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("window", new EventTarget());
   vi.stubEnv("VITE_LUMO_API", "http://127.0.0.1:4545");
@@ -43,14 +55,19 @@ test("trusted desktop restart and transport replacement retain consent, ignore s
     expires: 1,
     trusted: true,
   };
-  boundary.call.mockImplementation(async (command, args) =>
-    command === "remote_credentials" && args.channel === "desktop" ? config : null,
-  );
+  const window = { id: "test-access", accepting: true };
+  boundary.call.mockImplementation(async (command, args) => {
+    if (command === "remote_access_open") return window;
+    if (command === "remote_credentials" && args.channel === "desktop") return config;
+    return null;
+  });
   try {
     await initRemote();
+    expect(boundary.call.mock.calls).toEqual([["remote_access_status"]]);
+    await startRemoteAccess();
     expect(boundary.call).toHaveBeenCalledWith(
       "remote_connect",
-      expect.objectContaining({ room: config.room }),
+      expect.objectContaining({ room: config.room, accessId: window.id }),
     );
     const hello = () =>
       encryptPacket(config.key, config.room, { type: "hello", name: "Android" }, (n) =>
@@ -131,6 +148,20 @@ test("trusted desktop restart and transport replacement retain consent, ignore s
       .filter(([name]) => name === "remote_send")
       .map(([, args]) => decryptPacket(config.key, config.room, args.packet) as { id?: string });
     expect(responses.some((packet) => packet.id === oldReadId)).toBe(false);
+    await boundary.listener({ payload: { type: "disconnected", connectionId: activeId() } });
+    const retryCount = boundary.call.mock.calls.filter(
+      ([name]) => name === "remote_connect",
+    ).length;
+    boundary.ended({ payload: { id: window.id, saved: true } });
+    await vi.advanceTimersByTimeAsync(25000);
+    expect(useRemote.getState()).toMatchObject({
+      config: { ...config, expires: 0 },
+      approved: false,
+      status: "disconnected",
+    });
+    expect(boundary.call.mock.calls.filter(([name]) => name === "remote_connect")).toHaveLength(
+      retryCount,
+    );
   } finally {
     await remoteClose(false);
     vi.useRealTimers();

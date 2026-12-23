@@ -1,5 +1,5 @@
 import { HistoryCache } from "./message-history";
-import type { Snapshot, ConnectionState } from "./remote-types";
+import type { Snapshot, ConnectionState, RemoteScope } from "./remote-types";
 import {
   parsePairingLink,
   encryptPacket,
@@ -130,6 +130,7 @@ export class DeviceChannel {
   private lastPeerMessage = 0;
   private peerVersion = 0;
   private history = new HistoryCache();
+  private scope: RemoteScope = "collaboration";
   private invitationSocket?: DeviceSocket;
   private connectionGeneration = 0;
   private storageWrites = Promise.resolve();
@@ -292,20 +293,32 @@ export class DeviceChannel {
       Math.min(20000, 750 * 2 ** Math.min(this.attempt++, 5)) + Math.random() * 300,
     );
   }
+  private suspendConnection(message: string) {
+    this.connectionGeneration++;
+    this.invitationSocket?.close();
+    this.invitationSocket = undefined;
+    this.clearTimers();
+    const socket = this.socket;
+    this.socket = undefined;
+    this.rejectPending(new RemoteConnectionError("paused", message));
+    if (socket && socket.readyState < 2) socket.close();
+    if (this.state.pairing)
+      this.update({
+        status: "offline", error: "", connectionEpoch: this.nextEpoch(),
+        ...(this.scope !== "collaboration" ? { snapshot: emptySnapshot } : {}),
+      });
+  }
+
+  disconnect() {
+    this.stopped = true;
+    this.suspendConnection("本次连接已断开，请重新连接后核对原操作");
+  }
+
   setActive(active: boolean) {
     const wasActive = this.active;
     this.active = active;
     if (!active) {
-      this.connectionGeneration++;
-      this.invitationSocket?.close();
-      this.invitationSocket = undefined;
-      this.clearTimers();
-      const socket = this.socket;
-      this.socket = undefined;
-      this.rejectPending(new RemoteConnectionError("paused", "连接已暂停，请返回前台后核对原操作"));
-      if (socket && socket.readyState < 2) socket.close();
-      if (this.state.pairing)
-        this.update({ status: "offline", error: "", connectionEpoch: this.nextEpoch() });
+      this.suspendConnection("连接已暂停，请返回前台后核对原操作");
       return;
     }
     if (!wasActive) this.attempt = 0;
@@ -338,11 +351,13 @@ export class DeviceChannel {
     };
   };
   update(p: Partial<ConnectionState>, replaceHistoryFor?: string) {
-    if (p.snapshot === emptySnapshot || p.authorization === "revoked") this.history.clear();
+    const approvalOnly = p.snapshot?.capabilities?.includes("approval_only_v1");
+    if (p.snapshot === emptySnapshot || approvalOnly || p.authorization === "revoked")
+      this.history.clear();
     this.state = {
       ...this.state,
       ...p,
-      ...(p.snapshot && p.snapshot !== emptySnapshot
+      ...(p.snapshot && p.snapshot !== emptySnapshot && !approvalOnly
         ? {
             snapshot: this.history.merge(this.state.snapshot, p.snapshot, replaceHistoryFor),
           }
@@ -367,6 +382,7 @@ export class DeviceChannel {
     if (generation !== this.connectionGeneration) return;
     const pairing = link ? parsePairingLink(link) : this.state.pairing;
     if (!pairing) throw new Error("请先配对电脑");
+    if (link) this.scope = "collaboration";
     this.stopped = false;
     this.clearTimers();
     const previous = this.socket;
@@ -455,6 +471,7 @@ export class DeviceChannel {
             status: "waiting",
             error: "桌面暂时离线，等待重新连接。",
             connectionEpoch: this.nextEpoch(),
+            ...(this.scope !== "collaboration" ? { snapshot: emptySnapshot } : {}),
           });
           this.rejectPending(
             new RemoteConnectionError("disconnected", "桌面暂时离线，草稿可在重连后重试"),
@@ -472,6 +489,7 @@ export class DeviceChannel {
         const authenticated = decryptPacketDetails(pairing.key, pairing.room, data.payload);
         const message = authenticated.value as RemoteMessage & {
           allowed?: boolean;
+          scope?: unknown;
         };
         // Never evict a nonce while its authenticated timestamp is still valid.
         // A long-lived channel discards only expired entries; a genuinely full
@@ -489,9 +507,24 @@ export class DeviceChannel {
         this.peerVersion++;
         this.probeFailures = 0;
         if (message.type === "consent") {
+          const scope = message.scope === "window" ? "window" :
+            message.scope === undefined || message.scope === "collaboration" ? "collaboration" : "approval";
+          const changed = this.scope !== scope;
+          this.scope = scope;
+          if (changed) {
+            this.rejectPending(new RemoteConnectionError("authorization", "远程权限已变化，请重新读取。"));
+          }
+          const reset = changed || (scope !== "collaboration" && this.state.snapshot === emptySnapshot);
           this.update({
             authorization: message.allowed ? "authorized" : "revoked",
-            ...(!message.allowed ? { snapshot: emptySnapshot } : {}),
+            ...(!message.allowed || reset ? {
+              snapshot: message.allowed && scope !== "collaboration" ? {
+                ...emptySnapshot,
+                capabilities: scope === "window" ? ["approval_only_v1", "remote_window_v1"] : ["approval_only_v1"],
+              } : emptySnapshot,
+              availability: undefined,
+            } : {}),
+            ...(changed ? { connectionEpoch: this.nextEpoch() } : {}),
             status: message.allowed ? "connected" : "offline",
             error: message.allowed ? "" : "桌面拒绝了这次连接",
           });
@@ -506,23 +539,27 @@ export class DeviceChannel {
             this.clearTimers();
             socket.close();
           }
-          if (message.allowed)
+          if (message.allowed && scope === "collaboration")
             void this.request("availability_status")
               .then((availability) => {
-                if (this.socket === socket && availability?.settings) this.update({ availability });
+                if (this.socket === socket && this.scope === "collaboration" && availability?.settings)
+                  this.update({ availability });
               })
               .catch(() => {});
         }
-        if ((message as { type: string }).type === "host_status") {
+        if (message.type === "host_status" && this.scope === "collaboration") {
           const availability = (
             message as unknown as { availability: ConnectionState["availability"] }
           ).availability;
           if (availability?.settings) this.update({ availability, status: "connected", error: "" });
         }
         if (message.type === "snapshot") {
+          const snapshot = message.result as Snapshot;
+          if (this.scope !== "collaboration" && !snapshot?.capabilities?.includes("approval_only_v1"))
+            return;
           this.update({
             authorization: "authorized",
-            snapshot: message.result as Snapshot,
+            snapshot,
             status: "connected",
             error: "",
           });

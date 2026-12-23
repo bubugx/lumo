@@ -164,7 +164,7 @@ await build({
       load(id) {
         if (id === "\0workspace-bridge") return bridge;
         if (id === "\0workspace-events")
-          return "export const listen=async()=>()=>{};export const emit=async()=>{};";
+          return "export const listen=async()=>()=>{};export const emit=async()=>{};export const emitTo=async()=>{};";
       },
       transform(code, id) {
         if (id === resolve("apps/desktop/src/main.tsx")) return entry;
@@ -441,7 +441,8 @@ try {
   await page.evaluate(() =>
     window.__qa.hub.setState({ page: "settings", settingsTarget: { tab: "remote" }, notice: "" }),
   );
-  await page.getByRole("tab", { name: "多电脑协作", exact: true }).click();
+  await page.getByRole("tab", { name: "电脑连接与协作", exact: true }).click();
+  await page.getByRole("tab", { name: "电脑配对", exact: true }).waitFor();
   const authorized = page.getByRole("region", { name: "已授权访问此电脑的协作电脑" });
   await authorized.getByText("手机批准的电脑 B", { exact: true }).waitFor();
   await authorized.getByText("本机已暂停，服务端撤销尚未确认，请重试。", { exact: true }).waitFor();

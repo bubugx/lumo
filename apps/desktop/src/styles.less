@@ -4393,6 +4393,37 @@ html.is-dragging-float iframe {
 .remote-settings .remote-consent {
   display: none;
 }
+.remote-scope {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+  font-size: 13px;
+}
+.remote-scope select {
+  font: inherit;
+  padding: 4px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.remote-access-indicator {
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  z-index: 149;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 6px 24px #0002;
+  padding: 6px 8px;
+  border-radius: 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
 
 .plugin-page {
   padding: 0;

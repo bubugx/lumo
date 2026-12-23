@@ -1,3 +1,4 @@
+pub mod access;
 mod crypto;
 mod replay;
 mod transport;
@@ -8,11 +9,13 @@ use tokio::{
     sync::{mpsc, Mutex},
     task::JoinHandle,
 };
-pub use transport::restore;
 #[derive(Default)]
-pub struct Relay(
-    pub Mutex<std::collections::HashMap<String, (mpsc::Sender<String>, JoinHandle<()>)>>,
-);
+pub struct Relay(Mutex<RelayState>);
+#[derive(Default)]
+struct RelayState {
+    access: Option<access::Access>,
+    connections: std::collections::HashMap<String, (mpsc::Sender<String>, JoinHandle<()>)>,
+}
 fn remote_channel(channel: Option<String>) -> Result<String, String> {
     let channel = channel.unwrap_or_else(|| "desktop".into());
     if !matches!(channel.as_str(), "desktop" | "mobile") && !channel.strip_prefix("assisted:").is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()) {
@@ -103,26 +106,37 @@ pub fn remote_open_mobile_download(
 }
 
 #[tauri::command]
-pub async fn remote_pair(server: String, ttl_seconds: Option<u32>) -> Result<Value, String> {
+pub async fn remote_pair(
+    window: Webview,
+    relay: State<'_, Relay>,
+    access_id: String,
+    server: String,
+    ttl_seconds: Option<u32>,
+) -> Result<Value, String> {
+    access::ensure_main(&window)?;
+    let access = relay.0.lock().await.require_access(&access_id)?;
     if ttl_seconds.is_some_and(|ttl| !(15..=600).contains(&ttl)) {return Err("邀请有效期需为15至600秒".into());}
     let url = base(&server)?
         .join("/v1/pairings")
         .map_err(|e| e.to_string())?;
-    crate::network::client(&url)?
+    let request = crate::network::client(&url)?
         .post(url)
         .json(&ttl_seconds.map(|ttl|json!({"ttlSeconds":ttl})).unwrap_or(json!({})))
-        .timeout(std::time::Duration::from_secs(15))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())
+        .timeout(std::time::Duration::from_secs(15));
+    tokio::select! {
+        biased;
+        _ = access.closed() => Err("远程接入已结束".into()),
+        result = async {
+            request.send().await?.error_for_status()?.json::<Value>().await
+        } => {
+            access.ensure_active()?;
+            result.map_err(|e| e.to_string())
+        }
+    }
 }
 #[tauri::command]
 pub async fn remote_connect(
+    window: Webview,
     app: AppHandle,
     server: String,
     room: String,
@@ -130,10 +144,13 @@ pub async fn remote_connect(
     connection_id: String,
     channel: Option<String>,
     key: Option<String>,
+    access_id: String,
 ) -> Result<(), String> {
+    access::ensure_main(&window)?;
     let channel = remote_channel(channel)?;
     transport::connect(
         app,
+        &access_id,
         transport::Config {
             server,
             room,
@@ -147,30 +164,37 @@ pub async fn remote_connect(
 }
 #[tauri::command]
 pub async fn remote_send(
+    window: Webview,
     relay: State<'_, Relay>,
     packet: Value,
     channel: Option<String>,
+    access_id: String,
 ) -> Result<(), String> {
+    access::ensure_main(&window)?;
     let channel = remote_channel(channel)?;
-    enqueue(&relay, &channel, packet).await
+    enqueue(&relay, &access_id, &channel, packet).await
 }
-async fn enqueue(relay: &Relay, channel: &str, packet: Value) -> Result<(), String> {
+async fn enqueue(relay: &Relay, access_id: &str, channel: &str, packet: Value) -> Result<(), String> {
     let text = json!({"type":"packet","payload":packet}).to_string();
     if text.len() > 1024 * 1024 {
         return Err("远程消息过大".into());
     }
     // Never hold the registry lock while a slow channel waits for space.
-    let tx = relay
-        .0
-        .lock()
-        .await
-        .get(channel)
-        .map(|(tx, _)| tx.clone())
-        .ok_or("远程连接已断开")?;
-    tokio::time::timeout(std::time::Duration::from_secs(5), tx.send(text))
-        .await
-        .map_err(|_| "远程发送队列繁忙，请稍后核对原操作".to_string())?
-        .map_err(|_| "远程连接已断开".to_string())
+    let (access, tx) = {
+        let state = relay.0.lock().await;
+        let access = state.require_access(access_id)?;
+        let tx = state.connections.get(channel)
+            .map(|(tx, _)| tx.clone())
+            .ok_or("远程连接已断开")?;
+        (access, tx)
+    };
+    tokio::select! {
+        biased;
+        _ = access.closed() => Err("远程接入已结束".into()),
+        result = tokio::time::timeout(std::time::Duration::from_secs(5), tx.send(text)) =>
+            result.map_err(|_| "远程发送队列繁忙，请稍后核对原操作".to_string())?
+                .map_err(|_| "远程连接已断开".to_string()),
+    }
 }
 #[tauri::command]
 pub async fn remote_disconnect(
@@ -178,7 +202,7 @@ pub async fn remote_disconnect(
     channel: Option<String>,
 ) -> Result<(), String> {
     let channel = remote_channel(channel)?;
-    if let Some((_, job)) = relay.0.lock().await.remove(&channel) {
+    if let Some((_, job)) = relay.0.lock().await.connections.remove(&channel) {
         job.abort();
     }
     Ok(())
@@ -359,13 +383,19 @@ mod usage_tests {
         let (tx, mut rx) = mpsc::channel::<String>(1);
         tx.send("full".into()).await.unwrap();
         let job = tokio::spawn(std::future::pending());
-        relay.0.lock().await.insert("desktop".into(), (tx, job));
+        let access = access::Access::new();
+        let id = access.info.id.clone();
+        {
+            let mut state = relay.0.lock().await;
+            state.access = Some(access);
+            state.connections.insert("desktop".into(), (tx, job));
+        }
         let owner = relay.clone();
-        let send = tokio::spawn(async move { enqueue(&owner, "desktop", json!({"v":1})).await });
+        let send = tokio::spawn(async move { enqueue(&owner, &id, "desktop", json!({"v":1})).await });
         tokio::task::yield_now().await;
         assert!(!send.is_finished());
         let mut channels = relay.0.try_lock().expect("backpressure held the connection registry lock");
-        let (_, job) = channels.remove("desktop").unwrap();
+        let (_, job) = channels.connections.remove("desktop").unwrap();
         job.abort();
         drop(channels);
         assert_eq!(rx.recv().await.unwrap(), "full");
@@ -378,12 +408,18 @@ mod usage_tests {
         let (tx, mut rx) = mpsc::channel::<String>(1);
         tx.send("full".into()).await.unwrap();
         let job = tokio::spawn(std::future::pending());
-        relay.0.lock().await.insert("desktop".into(), (tx, job));
-        let result = enqueue(&relay, "desktop", json!({"v":1})).await;
+        let access = access::Access::new();
+        let id = access.info.id.clone();
+        {
+            let mut state = relay.0.lock().await;
+            state.access = Some(access);
+            state.connections.insert("desktop".into(), (tx, job));
+        }
+        let result = enqueue(&relay, &id, "desktop", json!({"v":1})).await;
         assert!(result.unwrap_err().contains("队列繁忙"));
         assert_eq!(rx.recv().await.unwrap(), "full");
         assert!(rx.try_recv().is_err());
-        relay.0.lock().await.remove("desktop").unwrap().1.abort();
+        relay.0.lock().await.connections.remove("desktop").unwrap().1.abort();
     }
 
     #[test]

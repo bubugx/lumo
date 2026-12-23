@@ -114,7 +114,7 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
         </View>
         <Text style={d.caption}>
           {!connected
-            ? "电脑未连接 · 恢复在线后自动重连"
+            ? "电脑未连接 · 等待电脑开放接入"
             : available?.preventingSleep
               ? "后台运行中 · 可以熄屏和锁屏"
               : available?.powerSource === "battery"
@@ -139,13 +139,13 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
                 <Text style={d.label}>{available.settings.duringTasks ? "开启" : "关闭"}</Text>
               </Text>
               <Text style={d.caption}>
-                登录恢复{" "}
+                登录启动{" "}
                 <Text style={d.label}>{available.loginRecovery ? "已设置" : "未设置"}</Text>
               </Text>
             </View>
             {details && (
               <Text style={d.caption}>
-                关闭窗口后可继续工作；退出应用或注销会断开。接电保护允许熄屏和锁屏，拔下电源后按系统策略运行。重启后需要登录账户，登录恢复请在电脑端设置。
+                电脑开启远程接入后，已配对设备可在 Lumo 在线时连接。接电保护允许熄屏和锁屏，系统睡眠时需要先唤醒电脑。重启 Lumo 后会沿用电脑上的远程接入开关。
               </Text>
             )}
             {!!available.error && <Text style={d.error}>{available.error}</Text>}

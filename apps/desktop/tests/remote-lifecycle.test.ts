@@ -13,6 +13,7 @@ vi.mock("../src/lib/store", () => ({
   patchSession: vi.fn(),
 }));
 import {
+  desktopRemote,
   remoteClose,
   rememberRemote,
   remoteStart,
@@ -20,6 +21,7 @@ import {
   useRemote,
   type RemoteConfig,
 } from "../src/lib/remote";
+import { useRemoteAccess } from "../src/lib/remote-access";
 
 const config: RemoteConfig = {
   server: "http://127.0.0.1:4545",
@@ -33,6 +35,7 @@ beforeEach(() => {
   vi.stubEnv("VITE_LUMO_API", config.server);
   call.mockReset();
   call.mockResolvedValue(null);
+  useRemoteAccess.setState({ access: { id: "test-access", accepting: true } });
   useRemote.setState({
     config,
     status: "connected",
@@ -44,7 +47,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-test("disconnect clears the UI without waiting for delayed credential persistence, preserving write/clear order", async () => {
+test("disconnect ends access immediately and revocation waits for local credential removal", async () => {
   let finish: () => void = () => {};
   call.mockImplementation((name: string) =>
     name === "remote_credentials"
@@ -60,7 +63,7 @@ test("disconnect clears the UI without waiting for delayed credential persistenc
       expect.objectContaining({ clear: false }),
     ),
   );
-  await remoteClose();
+  const closed = remoteClose();
   expect(useRemote.getState()).toMatchObject({
     config: undefined,
     status: "disconnected",
@@ -68,9 +71,11 @@ test("disconnect clears the UI without waiting for delayed credential persistenc
     peer: "",
   });
   expect(call.mock.calls.filter(([name]) => name === "remote_credentials")).toHaveLength(1);
+  expect(call.mock.calls.some(([name]) => name === "remote_revoke")).toBe(false);
   call.mockResolvedValue(null);
   finish();
   await saved;
+  await closed;
   await vi.waitFor(() =>
     expect(call).toHaveBeenCalledWith("remote_credentials", {
       value: null,
@@ -78,6 +83,9 @@ test("disconnect clears the UI without waiting for delayed credential persistenc
       channel: "desktop",
     }),
   );
+  expect(call.mock.calls.map(([name]) => name)).toEqual([
+    "remote_credentials", "remote_disconnect", "remote_credentials", "remote_revoke",
+  ]);
 });
 
 test("a failed server revocation still removes local control and reports failure", async () => {
@@ -114,7 +122,26 @@ test("new connections accept only the current deployment service", async () => {
     key: config.key,
     connectionId: expect.any(String),
     channel: "desktop",
+    accessId: "test-access",
   });
+});
+
+test("a disabled or replaced authorization cannot restart even a saved pairing", async () => {
+  useRemoteAccess.setState({ access: { id: "new-window", accepting: true } });
+  await expect(remoteStart(config, "test-access")).rejects.toThrow("远程接入未开启或已关闭");
+  useRemoteAccess.setState({ access: { id: "new-window", accepting: false } });
+  await expect(restoreRemote()).rejects.toThrow("远程接入未开启或已关闭");
+  expect(call).not.toHaveBeenCalled();
+});
+
+test("a saved pairing can be inspected while access is off without opening a relay", async () => {
+  const saved = { ...config, trusted: true };
+  call.mockResolvedValue(saved);
+  useRemoteAccess.setState({ access: null });
+  useRemote.setState({ config: undefined, approved: false, status: "disconnected" });
+  await expect(desktopRemote.loadSavedPairing()).resolves.toBe(true);
+  expect(useRemote.getState()).toMatchObject({ config: saved, approved: false, status: "disconnected" });
+  expect(call.mock.calls.map(([name]) => name)).toEqual(["remote_credentials"]);
 });
 
 test("pairing credentials have no version or time-based expiry and restore without rescanning", async () => {

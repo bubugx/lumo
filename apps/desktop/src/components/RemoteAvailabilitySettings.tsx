@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { ChevronDown } from "lucide-react";
 import type { RemoteAvailability } from "@lumo/protocol/remote-types";
 import { call, desktop, errorText } from "../lib/bridge";
 import { MessageFeedback, Button, Input } from "@lumo/ui";
@@ -53,7 +54,7 @@ export function RemoteAvailabilitySettings() {
   const toggles = [
     ["onPower", "接电时保持远程可用", "拔电后恢复系统睡眠策略。"],
     ["duringTasks", "执行任务时防止自动睡眠", "低电量、合盖和手动睡眠仍受系统限制。"],
-    ["launchAtLogin", "登录后自动恢复手机连接", ""],
+    ["launchAtLogin", "登录后自动启动 Lumo", "启动后沿用已保存的远程接入开关。"],
     ["wakeBridge", "允许手机唤醒同一局域网内的其他电脑", ""],
   ] as const;
   return (
@@ -75,8 +76,11 @@ export function RemoteAvailabilitySettings() {
           </Button>
         </article>
       ))}
-      <details className="remote-wake-settings">
-        <summary>睡眠唤醒设置</summary>
+      <details className="remote-wake-settings remote-disclosure">
+        <summary>
+          睡眠唤醒设置
+          <ChevronDown className="remote-disclosure-chevron" size={14} aria-hidden="true" />
+        </summary>
         <form
           className="remote-wake-form"
           onSubmit={(event) => {
