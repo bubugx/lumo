@@ -142,6 +142,54 @@ function recoveryHarness() {
   return { channel, sockets, methods, packets, packet, seal, deliver, connect };
 }
 
+test("restricted consent erases the previous projection and invalidates outstanding requests", async () => {
+  const h = recoveryHarness();
+  try {
+    const socket = await h.connect();
+    const previous = { ...emptySnapshot, workspaces: [{ id: "private", name: "Private" }] };
+    h.packet(socket, { type: "snapshot", result: previous });
+    expect(h.channel.state.snapshot.workspaces).toEqual(previous.workspaces);
+    const read = h.channel.request("message_history", { sessionId: "private" });
+    const rejected = expect(read).rejects.toThrow("权限已变化");
+    const id = h.packets.at(-1)?.id;
+    h.packet(socket, { type: "consent", allowed: true, scope: "approval" });
+    h.packet(socket, { type: "response", id, result: previous });
+    h.packet(socket, { type: "snapshot", result: previous });
+    await rejected;
+    expect(h.channel.state.snapshot).toMatchObject({ workspaces: [], sessions: [], capabilities: ["approval_only_v1"] });
+    expect(h.methods).toEqual(["message_history"]);
+    h.channel.disconnect();
+    expect(h.channel.state.snapshot).toBe(emptySnapshot);
+  } finally {
+    await h.channel.forget();
+  }
+});
+
+test("manual disconnect closes the socket and suppresses retries and foreground reconnection", async () => {
+  vi.useFakeTimers();
+  const h = recoveryHarness();
+  try {
+    const socket = await h.connect();
+    const pending = h.channel.request("snapshot");
+    const rejected = expect(pending).rejects.toThrow("本次连接已断开");
+    h.channel.disconnect();
+    await rejected;
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(h.channel.state.status).toBe("offline");
+    expect(h.channel.state.pairing).toBeDefined();
+
+    h.channel.setActive(false);
+    h.channel.setActive(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.sockets).toHaveLength(1);
+    await h.channel.connect();
+    expect(h.sockets).toHaveLength(2);
+  } finally {
+    await h.channel.forget();
+    vi.useRealTimers();
+  }
+});
+
 test("an open relay that responds to pings but never authenticates is replaced", async () => {
   vi.useFakeTimers();
   const h = recoveryHarness();

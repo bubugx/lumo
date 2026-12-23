@@ -252,7 +252,8 @@ try {
           workspaces: [{ id: 'project', name: 'QA', path: project }], hostEventCursor: 0,
           hostSessionRevision: 0, petEnabled: false } });
         await invoke('remote_credentials', { channel: 'mobile', value: pairing, clear: false });
-        await invoke('remote_connect', { channel: 'mobile', server: pairing.server, room: pairing.room,
+        const access = await invoke('remote_access_open');
+        await invoke('remote_connect', { channel: 'mobile', server: pairing.server, room: pairing.room, accessId: access.id,
           token: pairing.desktopToken, key: pairing.key, connectionId: 'stability-qa' });
         await fetch('${endpoint}/ready', { method: 'POST' });
         document.documentElement.replaceChildren();
@@ -262,7 +263,7 @@ try {
           const commands = await (await fetch('${endpoint}/commands')).json();
           await Promise.all(commands.map(async ({ id, command, args }) => {
             let result;
-            try { result = { id, ok: true, result: await invoke(command, args) }; }
+            try { result = { id, ok: true, result: await invoke(command, command === 'remote_send' ? {...args, accessId: access.id} : args) }; }
             catch (error) { result = { id, ok: false, error: String(error) }; }
             await fetch('${endpoint}/command-result', { method: 'POST', body: JSON.stringify(result) });
           }));

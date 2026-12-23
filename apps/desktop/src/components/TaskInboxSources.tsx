@@ -1,8 +1,18 @@
 import { useId, useState } from "react";
 import { Button, Input, Textarea } from "@lumo/ui";
-import { ArrowUpRight, Check, Clock3, Plug, MessageSquare, Play, Puzzle } from "lucide-react";
+import {
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  Clock3,
+  Plug,
+  MessageSquare,
+  Play,
+  Puzzle,
+} from "lucide-react";
 import { Select } from "./Select";
 import { Modal } from "./Modal";
+import { ExternalTaskSettings } from "./ExternalTaskSettings";
 import { useHub } from "../lib/store";
 import { taskInboxAgentOptions } from "../lib/task-inbox-availability";
 import { call, errorText, uid } from "../lib/bridge";
@@ -30,6 +40,7 @@ export function TaskInboxSources({
   const hub = useHub();
   const tabsId = useId();
   const [source, setSource] = useState<Source>("schedule");
+  const [testWorkspace, setTestWorkspace] = useState(hub.activeWorkspace || "");
   const selectSource = (next: Source) => {
     setSource(next);
     document.getElementById(`${tabsId}-tabs`)?.closest(".modal-body")?.scrollTo({ top: 0 });
@@ -110,10 +121,7 @@ export function TaskInboxSources({
             </Button>
           ))}
         </div>
-        <div
-          className={`inbox-source-config${source === "mcp" ? " single" : ""}`}
-          hidden={source !== "schedule" && source !== "mcp"}
-        >
+        <div className="inbox-source-config" hidden={source !== "schedule"}>
           <div className="inbox-field">
             <span>接入项目</span>
             <Select
@@ -262,87 +270,115 @@ export function TaskInboxSources({
             <Plug size={17} />
             外部 MCP / HTTP
           </h2>
-          <p>
-            在“设备与协作 → 外部接口”开启服务，为外部客户端选择项目和权限。自建服务或脚本可使用
-            OAuth 令牌调用 <code>lumo_propose_task</code> 或 <code>POST /v1/task-inbox/items</code>
-            。
-          </p>
-          <pre>
-            {JSON.stringify(
-              {
-                requestId: "your-stable-event-id",
-                projectId: workspace || "项目 ID",
-                title: "验收检查报告",
-                instruction: "核对检查结果和处理记录。",
-                stage: "review",
-                evidence: "检查已完成，结果见报告 #123。",
-              },
-              null,
-              2,
+          <div className="external-task-intro">
+            <p>发布脚本、CI 和其他服务可将任务、进度和交付结果写入 Lumo 收件箱。</p>
+            <p>首次连接时批准可用的项目和操作，后续调用凭有效令牌在授权范围内提交。</p>
+          </div>
+          <ExternalTaskSettings
+            active={open && source === "mcp"}
+            renderTest={(running) => (
+              <details className="inbox-source-disclosure">
+                <summary>
+                  测试接口
+                  <ChevronDown size={14} aria-hidden="true" />
+                </summary>
+                <div className="inbox-source-detail-body">
+                  <p>
+                    {running
+                      ? "发送一条待澄清任务，验证 MCP 和 HTTP 都能写入收件箱。"
+                      : "请先开启接口，再选择项目发送测试任务。"}
+                  </p>
+                  <div className="external-task-test">
+                    <div className="inbox-field">
+                      <span>测试项目</span>
+                      <Select
+                        label="测试项目"
+                        value={testWorkspace}
+                        onValueChange={setTestWorkspace}
+                        disabled={!!busy}
+                        options={[
+                          { value: "", label: "请选择项目" },
+                          ...hub.workspaces
+                            .filter((item) => !item.hidden)
+                            .map((item) => ({ value: item.id, label: item.name })),
+                        ]}
+                      />
+                    </div>
+                    <Button
+                      className="secondary"
+                      loading={busy === "mcp"}
+                      disabled={!!busy || !testWorkspace || !running}
+                      onClick={() =>
+                        void perform("mcp", async () => {
+                          const value = await call<{ id: string; steps: string[] }>(
+                            "control_mcp_test_proposal",
+                            { projectId: testWorkspace },
+                          );
+                          setReceipt(value);
+                        })
+                      }
+                    >
+                      {busy === "mcp" ? "正在测试…" : "发送测试任务"}
+                    </Button>
+                  </div>
+                </div>
+              </details>
             )}
-          </pre>
-          <details>
-            <summary>查看任务阶段与权限</summary>
-            <p>
-              “提交任务”（<code>lumo:propose</code>）支持省略 <code>stage</code>，也可指定{" "}
-              <code>clarify</code>（待澄清）或 <code>ready</code>（待执行）。待澄清可填{" "}
-              <code>clarificationNote</code>。待执行须填写已配置的 <code>agentId</code>
-              。开启自动调度后，待执行任务会自动启动。
-            </p>
-            <p>
-              “登记外部任务进度与交付”（<code>lumo:task-record</code>）支持 <code>running</code>
-              （执行中）、<code>review</code>（待审核）和 <code>done</code>
-              （已完成）。这三个阶段须填写 <code>evidence</code>{" "}
-              作为进度或交付依据。需要五个阶段时同时授权两项。
-            </p>
-          </details>
-          <details>
-            <summary>查看 HTTP 请求示例</summary>
-            <pre>{`curl -X POST 'http://127.0.0.1:已配置端口/v1/task-inbox/items' \\
+          />
+          <details className="inbox-source-disclosure">
+            <summary>
+              调用示例与参数
+              <ChevronDown size={14} aria-hidden="true" />
+            </summary>
+            <div className="inbox-source-detail-body">
+              <p>
+                MCP 调用工具 <code>lumo_propose_task</code>。HTTP 使用{" "}
+                <code>POST /v1/task-inbox/items</code>。两种方式都使用客户端的 OAuth 访问令牌。
+              </p>
+              <p>下例使用「登记进度与交付」权限，将外部检查结果写入待审核。</p>
+              <pre>
+                {JSON.stringify(
+                  {
+                    requestId: "your-stable-event-id",
+                    projectId: "已授权的项目 ID",
+                    title: "验收检查报告",
+                    instruction: "核对检查结果和处理记录。",
+                    stage: "review",
+                    evidence: "检查已完成，结果见报告 #123。",
+                  },
+                  null,
+                  2,
+                )}
+              </pre>
+              <p>HTTP 调用可将上面的 JSON 保存为 proposal.json，并粘贴已开启的 HTTP 提交地址。</p>
+              <pre>{`curl -X POST '<HTTP 提交地址>' \\
   -H 'Authorization: Bearer <OAuth access token>' \\
   -H 'Content-Type: application/json' \\
   -H 'Accept: application/json' \\
   --data-binary @proposal.json`}</pre>
-            <p>
-              proposal.json 使用上面的 JSON。此示例需要登记权限。用回执的 stage
-              读取当前阶段。同一来源使用稳定的 requestId，相同内容重试返回原任务，不同内容返回冲突。
-            </p>
+              <p>
+                「提交任务」权限（<code>lumo:propose</code>）支持省略 <code>stage</code>，也可指定{" "}
+                <code>clarify</code>（待澄清）或 <code>ready</code>（待执行）。待澄清可填{" "}
+                <code>clarificationNote</code>，待执行须填写 <code>agentId</code>。
+              </p>
+              <p>
+                「登记进度与交付」权限（<code>lumo:task-record</code>）支持 <code>running</code>
+                （执行中）、<code>review</code>（待审核）和 <code>done</code>
+                （已完成），须填写 <code>evidence</code> 作为依据。
+              </p>
+              <p>同一事件重试时沿用原 requestId 和内容。提交回执的 stage 表示任务所在阶段。</p>
+              {hub.agents.length > 0 && (
+                <dl className="external-task-agent-ids">
+                  <dt>执行器 ID</dt>
+                  {hub.agents.map((item) => (
+                    <dd key={item.id}>
+                      {item.name} <code>{item.id}</code>
+                    </dd>
+                  ))}
+                </dl>
+              )}
+            </div>
           </details>
-          <div className="inbox-source-actions">
-            <Button
-              className="secondary"
-              disabled={!!busy}
-              onClick={() =>
-                hub.update({
-                  page: "settings",
-                  settingsTarget: { tab: "remote", itemId: "external-tasks" },
-                })
-              }
-            >
-              配置外部接口
-              <ArrowUpRight size={13} />
-            </Button>
-            <Button
-              className="secondary"
-              loading={busy === "mcp"}
-              disabled={!!busy || !workspace}
-              onClick={() =>
-                void perform("mcp", async () => {
-                  const value = await call<{ id: string; steps: string[] }>(
-                    "control_mcp_test_proposal",
-                    { projectId: workspace },
-                  );
-                  setReceipt(value);
-                })
-              }
-            >
-              {busy === "mcp" ? "正在测试…" : "测试鉴权与提案接收"}
-            </Button>
-          </div>
-          <small>
-            通道测试使用临时的提案授权，经过真实 HTTP MCP
-            提交，结束后撤销授权。测试项进入待澄清，供你核对接收结果。
-          </small>
         </article>
         <article
           className="inbox-source-section"
@@ -385,9 +421,13 @@ export function TaskInboxSources({
             插件声明 <code>tasks.propose</code> 权限后可以提交任务，并用 <code>stage</code>
             指定初始看板阶段。
           </p>
-          <details>
-            <summary>查看插件调用示例</summary>
-            <pre>{`await lumo.invoke('tasks.propose', {
+          <details className="inbox-source-disclosure">
+            <summary>
+              查看插件调用示例
+              <ChevronDown size={14} aria-hidden="true" />
+            </summary>
+            <div className="inbox-source-detail-body">
+              <pre>{`await lumo.invoke('tasks.propose', {
   idempotencyKey: 'sync-report-123',
   draft: {
     title: '验收同步报告', instruction: '核对失败记录的处理结论'
@@ -395,7 +435,8 @@ export function TaskInboxSources({
   stage: 'review',
   evidence: '同步检查已完成，报告中列出的 3 条失败记录已复核'
 });`}</pre>
-            <p>执行中需要填写进度依据，待审核和已完成需要填写交付依据。</p>
+              <p>执行中需要填写进度依据，待审核和已完成需要填写交付依据。</p>
+            </div>
           </details>
         </article>
         {error && (

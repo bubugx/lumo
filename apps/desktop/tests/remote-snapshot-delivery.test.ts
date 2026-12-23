@@ -32,12 +32,14 @@ vi.mock("../src/lib/store", () => ({
   },
 }));
 import { createRemote } from "../src/lib/remote";
+import { useRemoteAccess } from "../src/lib/remote-access";
 
 test("the production host negotiates snapshot receipts and fences them across peer replacement", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("window", new EventTarget());
   vi.stubEnv("VITE_LUMO_API", "http://127.0.0.1:4545");
   boundary.call.mockResolvedValue(null);
+  useRemoteAccess.setState({ access: { id: "test-access", accepting: true } });
   const remote = createRemote("mobile");
   const config = {
     server: "http://127.0.0.1:4545",

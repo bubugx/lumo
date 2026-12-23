@@ -277,7 +277,9 @@ function Mobile() {
   }>();
   const previousTab = useRef(tab === "search" ? "new" : tab);
   if (tab !== "search") previousTab.current = tab;
-  const contentTab = tab === "search" ? previousTab.current : tab;
+  const remoteApprovalOnly = state.snapshot.capabilities?.includes("approval_only_v1");
+  const contentTab = remoteApprovalOnly && tab !== "settings"
+    ? "device" : tab === "search" ? previousTab.current : tab;
   const lumoPage = contentTab === "lumo";
   const lumo = useLumo(state, lumoPage);
   const sessionId = lumoPage ? lumo.parent?.id || "" : routeSessionId;
@@ -574,7 +576,7 @@ function Mobile() {
   }
   const deviceId = state.activeDeviceId;
   const connected = state.status === "connected";
-  const supportsBackground = !!state.availability?.nativeTasks;
+  const supportsBackground = !remoteApprovalOnly && !!state.availability?.nativeTasks;
   const { catalog: backgroundCatalog, error: backgroundCatalogError } = useBackgroundCatalog(
     deviceId,
     connected && background,
@@ -1920,6 +1922,7 @@ function Mobile() {
       busy={busy}
       uploading={!!uploading}
       onReconnect={() => void run(() => connection.connect())}
+      onDisconnect={() => void run(() => connection.disconnect())}
       onScan={() => {
         incomingLink.current = null;
         setScanning(true);
@@ -3135,7 +3138,7 @@ function Mobile() {
           { page: "lumo" as const, title: "管家", icon: "sparkles-outline" },
           { page: "tasks" as const, title: "任务", icon: "file-tray-outline" },
           { page: "device" as const, title: "设备", icon: "desktop-outline" },
-        ].map((entry) => (
+        ].filter(({ page }) => !remoteApprovalOnly || page === "device").map((entry) => (
           <Pressable
             key={entry.page}
             accessibilityRole="tab"

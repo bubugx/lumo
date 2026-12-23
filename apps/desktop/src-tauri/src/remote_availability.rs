@@ -62,8 +62,8 @@ impl Availability {
             .clone()
     }
 }
-fn desired(settings: &Settings, ac: Option<bool>, tasks: usize) -> bool {
-    settings.on_power && ac == Some(true) || settings.during_tasks && tasks > 0
+fn desired(settings: &Settings, ac: Option<bool>, tasks: usize, access: bool) -> bool {
+    (access && settings.on_power && ac == Some(true)) || (settings.during_tasks && tasks > 0)
 }
 pub fn start(app: &AppHandle, root: PathBuf) {
     let file = root.join("remote-availability.json");
@@ -111,7 +111,7 @@ pub fn start(app: &AppHandle, root: PathBuf) {
                 .clone();
             let ac = platform::on_ac();
             let error = guard
-                .set(desired(&current, ac, tasks))
+                .set(desired(&current, ac, tasks, crate::remote::access::enabled(&owner)))
                 .err()
                 .unwrap_or_default();
             let mut next = Status {
@@ -241,13 +241,14 @@ mod tests {
     #[test]
     fn power_policy_distinguishes_idle_availability_from_work() {
         let mut s = Settings::default();
-        assert!(!desired(&s, Some(true), 0));
-        assert!(desired(&s, Some(false), 1));
+        assert!(!desired(&s, Some(true), 0, true));
+        assert!(desired(&s, Some(false), 1, false));
         s.on_power = true;
-        assert!(desired(&s, Some(true), 0));
-        assert!(!desired(&s, Some(false), 0));
-        assert!(!desired(&s, None, 0));
+        assert!(desired(&s, Some(true), 0, true));
+        assert!(!desired(&s, Some(true), 0, false));
+        assert!(!desired(&s, Some(false), 0, true));
+        assert!(!desired(&s, None, 0, true));
         s.during_tasks = false;
-        assert!(!desired(&s, Some(false), 2));
+        assert!(!desired(&s, Some(false), 2, true));
     }
 }

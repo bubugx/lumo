@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./remote-window": "./remote-window.ts",
     "./lumo-presence": "./lumo-presence.ts",
     ".": "./index.tsx",
     "./plugin-icon": "./plugin-icon.tsx",

@@ -2054,6 +2054,57 @@ test("two authorized controller channels cannot resolve the same approval twice"
   expect(approve).toHaveBeenCalledTimes(1);
 });
 
+test("approval devices see only pending requests and cannot approve local-only actions", async () => {
+  const { id } = await request("new_session", { agentId: "codex" });
+  patchSession(id, (session) => ({
+    ...session,
+    status: "approval",
+    messages: [
+      {
+        id: "history", time: 1, role: "user", blocks: [{ id: "body", type: "text", text: "PRIVATE_HISTORY" }],
+      },
+      ...[
+        ["check", { command: "pnpm check" }],
+        ["oversize", { command: "x".repeat(3001) }],
+        ["screen", { tool: "computer_screenshot" }],
+      ].map(([key, input]) => ({
+        id: String(key), role: "assistant" as const, blocks: [], time: 1, status: "approval" as const,
+        runId: "run", approval: { id: `approval-${key}`, question: false, title: "审批", input },
+      })),
+    ],
+  }));
+  const approve = vi.fn(async () => {});
+  useHub.setState({ approve });
+  useRemote.setState({ config: { ...useRemote.getState().config!, scope: "approval" } });
+  const snapshot = await request("snapshot");
+  expect(snapshot).toMatchObject({ agents: [], workspaces: [], capabilities: ["approval_only_v1"] });
+  expect(snapshot.sessions).toHaveLength(1);
+  expect(snapshot.sessions[0]).toMatchObject({ id, messages: [], pendingApprovals: [
+    { messageId: "screen", approval: { localOnly: true } },
+    { messageId: "oversize", approval: { localOnly: true } },
+    { messageId: "check", approval: { command: "pnpm check", id: "approval-check" } },
+  ] });
+  expect(JSON.stringify(snapshot)).not.toContain("PRIVATE_HISTORY");
+  for (const method of [
+    "new_session",
+    "get_message",
+    "native_run",
+    "pairing_invitation_create",
+    "remote_window_open",
+    "share_history",
+    "share_create_part",
+  ])
+    await expect(request(method, { sessionId: id })).rejects.toThrow("仅可处理");
+  await expect(request("view_session", { sessionId: "foreign" })).rejects.toThrow("不可访问");
+  const args = { sessionId: id, messageId: "check", allow: true };
+  await expect(request("respond_approval", args)).rejects.toThrow("审批标识");
+  await expect(request("respond_approval", { ...args, approvalId: "old" })).rejects.toThrow("已过期");
+  await expect(request("respond_approval", { ...args, messageId: "screen", approvalId: "approval-screen" })).rejects.toThrow("运行任务的电脑");
+  expect(approve).not.toHaveBeenCalled();
+  await expect(request("respond_approval", { ...args, approvalId: "approval-check" })).resolves.toEqual({ ok: true });
+  expect(approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "check" }), true, undefined);
+});
+
 test("full transcript paging rejects mixed revisions when the source text changes", async () => {
   const { id } = await request("new_session", { agentId: "codex" });
   const text = "source output\n".repeat(4000);

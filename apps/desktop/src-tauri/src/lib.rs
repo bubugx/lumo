@@ -2770,7 +2770,7 @@ pub fn run() {
         .manage(editor_extensions::Hosts::default())
         .manage(plugin_api::Grants::default())
         .manage(plugin_surface::Surfaces::default())
-        .manage(remote::Relay::default())
+        .manage(remote::access::restore(&destination))
         .manage(device_controller::ControllerSockets::default())
         .manage(control_mcp::Control::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -2894,7 +2894,6 @@ pub fn run() {
                 storage_maintenance::maintain(&maintenance_root,bytes);
             });
             remote_availability::start(app.handle(), destination.clone());
-            remote::restore(app.handle().clone());
             plugin_tool_runtime::watch_queue(app.handle().clone(), destination.clone());
             if std::env::args().any(|arg| arg == "--background") {
                 if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
@@ -3216,6 +3215,10 @@ pub fn run() {
             plugin_api::plugin_pick_knowledge,
             remote_availability::remote_availability_status,
             remote_availability::remote_availability_update,
+            remote::access::remote_access_status,
+            remote::access::remote_access_open,
+            remote::access::remote_access_end,
+            remote::access::remote_window_ready,
             remote::remote_credentials,
             remote::remote_conversation_share,
             remote::remote_pair,

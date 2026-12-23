@@ -169,8 +169,8 @@ try {
   await host("工作电脑", 0);
   await host("家用电脑", 1);
   const receiverPair = (await api.inject({ method: "POST", url: "/v1/pairings" })).json();
-  const source = `import React from'react';import{createRoot}from'react-dom/client';import{DevicesSettings}from'./components/DevicesSettings';import{devices,deviceCoordinator}from'./lib/devices';import{RemoteConsent}from'./components/RemoteSettings';import{useRemote}from'./lib/remote';import{useHub}from'./lib/store';import{initDeviceConversations,handleDeviceTool}from'./lib/device-conversation';import{Conversation}from'./components/Conversation';import'./styles.less';import'./theme.less';
-const memory=new Map();window.__deviceInvoke=async(command,args)=>{if(command==='remote_pair')return ${JSON.stringify(receiverPair)};if(['remote_connect','remote_send','remote_credentials','remote_disconnect','remote_revoke'].includes(command))return null;if(command==='device_controller_storage'){if(args.action==='read')return memory.get(args.key)||null;if(args.action==='write')memory.set(args.key,args.value);else memory.delete(args.key);return null;}throw Error('Unexpected native call '+command)};
+  const source = `import React from'react';import{createRoot}from'react-dom/client';import{DevicesSettings}from'./components/DevicesSettings';import{devices,deviceCoordinator}from'./lib/devices';import{RemoteConsent}from'./components/RemoteSettings';import{useRemote}from'./lib/remote';import{useRemoteAccess}from'./lib/remote-access';import{useHub}from'./lib/store';import{initDeviceConversations,handleDeviceTool}from'./lib/device-conversation';import{Conversation}from'./components/Conversation';import'./styles.less';import'./theme.less';
+useRemoteAccess.setState({access:{id:"device-coordination-qa",accepting:true}});const memory=new Map();window.__deviceInvoke=async(command,args)=>{if(command==='remote_pair')return ${JSON.stringify(receiverPair)};if(['remote_connect','remote_send','remote_credentials','remote_disconnect','remote_revoke'].includes(command))return null;if(command==='device_controller_storage'){if(args.action==='read')return memory.get(args.key)||null;if(args.action==='write')memory.set(args.key,args.value);else memory.delete(args.key);return null;}throw Error('Unexpected native call '+command)};
 window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversations,handleDeviceTool};const root=createRoot(document.getElementById('root'));window.showDeviceConversation=()=>root.render(<main style={{height:'100vh',display:'flex',flexDirection:'column'}}><Conversation/></main>);root.render(<main style={{padding:24,maxWidth:1000,margin:'0 auto'}}><DevicesSettings/><RemoteConsent/></main>);`;
   await build({
     root: resolve("apps/desktop"),
@@ -254,8 +254,7 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
-    await page.getByRole("tab", { name: "多电脑协作", exact: true }).click();
-    await page.locator(".device-local-pairing > summary").click();
+    await page.getByRole("tab", { name: "电脑连接与协作", exact: true }).click();
     await page.getByRole("button", { name: "生成配对串", exact: true }).click();
     const code = await page.getByRole("textbox", { name: "这台电脑的配对串" }).inputValue();
     assert.equal(parsePairingLink(code).room, receiverPair.room);
@@ -266,7 +265,6 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
     await page.getByRole("alertdialog", { name: "确认设备连接" }).waitFor();
     await page.getByRole("button", { name: "允许连接", exact: true }).click();
     await page.waitForFunction(() => window.deviceQa.useRemote.getState().approved);
-    await page.locator(".device-local-pairing > summary").click();
     for (const computer of hosts) {
       await page.getByRole("button", { name: "添加电脑", exact: true }).click();
       await page.getByRole("textbox", { name: "电脑配对串" }).fill(computer.code);
@@ -289,6 +287,7 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
     await page.waitForFunction(() =>
       window.deviceQa.devices.state.devices.every((d) => d.status === "connected"),
     );
+    await page.getByRole("tab", { name: "协作任务", exact: true }).click();
     for (const computer of hosts) {
       const card = page.locator(".device-card").filter({ hasText: computer.name });
       await card.getByRole("checkbox").check();
@@ -343,6 +342,7 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
       path: join(shots, "device-coordination-desktop.png"),
       fullPage: true,
     });
+    await page.getByRole("tab", { name: "电脑配对", exact: true }).click();
     await page.getByRole("button", { name: "重命名 工作电脑" }).click();
     await page.getByRole("textbox", { name: "设备名称" }).fill("办公室");
     await page.getByRole("button", { name: "保存名称" }).click();
@@ -358,7 +358,7 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
     await page.getByRole("button", { name: "移除 办公室" }).click();
     await page.getByRole("button", { name: "确认移除" }).click();
     await page.getByRole("dialog").waitFor({ state: "hidden" });
-    assert.equal(await page.locator(".device-card").count(), 1);
+    assert.equal(await page.locator(".device-list-row").count(), 1);
     assert.deepEqual(errors, []);
     await page.evaluate(() => window.deviceQa.devices.setActive(false));
     const mobileContext = await browser.newContext({

@@ -56,7 +56,9 @@ vi.mock("../src/lib/bridge", () => ({
   },
 }));
 const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+import { useRemoteAccess } from "../src/lib/remote-access";
 beforeEach(() => {
+  useRemoteAccess.setState({ access: { id: "test-access", accepting: true } });
   native.storage.clear();
   native.calls = [];
   native.counter = 0;

@@ -9,7 +9,35 @@ import assert from "node:assert/strict";
 const output = resolve(process.env.LUMO_QA_OUTPUT || "work/qa/task-center"),
   dist = join(output, "desktop-visual");
 await mkdir(output, { recursive: true });
-const source = `import React from 'react';import{createRoot}from'react-dom/client';import{TaskInboxPage}from'./components/TaskInbox';import{SchedulesPage}from'./components/Schedules';import{taskInbox,useTaskInbox}from'./lib/task-inbox';import{useHub}from'./lib/store';import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
+const source = `import React from 'react';import{createRoot}from'react-dom/client';import{TaskInboxPage}from'./components/TaskInbox';import{SchedulesPage}from'./components/Schedules';import{taskInbox,useTaskInbox}from'./lib/task-inbox';import{useHub}from'./lib/store';import{controlMcp}from'./lib/control-mcp';
+window.__externalReads=0;
+let externalOn=false;
+const externalResource='http://127.0.0.1:38073/mcp', clients=[], pending=[], grants=[];
+const controlProject={id:'project',name:'Lumo',root:'/fixture'};
+controlMcp.status=async includeProjects=>{
+  window.__externalReads++;
+  return {resource:externalOn?externalResource:null,clients:[...clients],pending:[...pending],
+    grants:[...grants],projects:includeProjects?[controlProject]:null,availableScopes:[],audit:[]};
+};
+controlMcp.toggle=async enabled=>{externalOn=enabled;return enabled?externalResource:null;};
+controlMcp.register=async (name,redirectUris)=>{
+  const client={id:'release-client',name,redirectUris,createdAt:Date.now(),disabled:false};
+  clients.push(client);
+  return client;
+};
+window.__requestAccess=()=>{
+  const client=clients[0];
+  pending.push({id:'approval',clientId:client.id,clientName:client.name,redirectUri:client.redirectUris[0],
+    resource:externalResource,scopes:['lumo:propose','lumo:task-record','lumo:files'],
+    expiresAt:Date.now()+60000});
+};
+controlMcp.decide=async (id,allow,projectIds,scopes)=>{
+  window.__accessDecision={id,allow,projectIds,scopes};
+  const request=pending.shift();
+  if(allow) grants.push({...request,id:'grant',scopes,projects:[controlProject],expiresAt:Date.now()+60000});
+};
+controlMcp.revoke=async id=>{grants.find(grant=>grant.id===id).revokedAt=Date.now();};
+import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
 const now=Date.now(),base={revision:1,state:'pending',title:'修复移动端断线后的重连提示',instruction:'修复移动端断线后连接状态未及时更新的问题。请先复现，再调整重连反馈，并验证断线、恢复与重复重连的表现。',note:'只调整连接反馈，保留现有会话行为。',workspaceId:'project',agentId:'codex',profileId:'',permissionMode:'ask',parameters:{},projectRequired:true,requiredParameters:[],createdAt:now,updatedAt:now};
 const items=[{...base,id:'visual-1',source:{kind:'schedule',id:'daily-check',name:'移动端体验巡检',eventId:'check-1',evidence:'断开网络后，连接状态仍显示已连接；恢复网络时缺少明确的重连反馈。'}},{...base,id:'visual-2',title:'整理本周迭代的发布说明',instruction:'根据本周已合并的变更，整理面向用户的发布说明。',projectRequired:false,source:{kind:'channel',id:'external',name:'产品协作',eventId:'message-1',evidence:'来自已授权聊天渠道的发布说明整理请求。'}}];
 const page={items,total:items.length,counts:{pending:2,started:0,dismissed:0}};window.__qaInboxReads=0;taskInbox.listAll=async()=>{window.__qaInboxReads++;return page;};taskInbox.get=async id=>items.find(i=>i.id===id);useTaskInbox.setState({page,error:''});useHub.getState().update({page:'inbox',agents:[{id:'codex',name:'Codex',command:'codex',args:[],env:{},protocol:'codex',description:'',color:'#777'}],detections:[{id:'codex',installed:true}],workspaces:[{id:'project',name:'Lumo',path:'/fixture'}],profiles:[],sessions:[],schedules:[]});window.__qaOpenSchedules=()=>useHub.getState().update({page:'schedules'});function App(){const page=useHub(s=>s.page);return <div style={{height:'100vh',display:'flex'}}>{page==='schedules'?<SchedulesPage/>:<TaskInboxPage/>}</div>};createRoot(document.getElementById('root')).render(<App/>);`;
@@ -46,7 +74,10 @@ const server = createServer(async (req, res) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const browser = await chromium.launch({ headless: true, channel: "chrome" });
 try {
-  const page = await browser.newPage({ viewport: { width: 1380, height: 900 } }),
+  const page = await browser.newPage({
+      viewport: { width: 1380, height: 900 },
+      permissions: ["clipboard-read", "clipboard-write"],
+    }),
     errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
@@ -110,12 +141,110 @@ try {
   await page.keyboard.press("ArrowRight");
   await dialog.getByRole("heading", { name: "外部 MCP / HTTP", exact: true }).waitFor();
   assert.equal(await dialog.getByRole("combobox", { name: "检查执行器", exact: true }).count(), 0);
-  assert.match(
-    await dialog.getByRole("combobox", { name: "接入项目", exact: true }).innerText(),
-    /Lumo/,
+  assert.equal(await dialog.getByRole("combobox", { name: "接入项目", exact: true }).count(), 0);
+  const external = dialog.getByRole("region", { name: "外部任务接口", exact: true });
+  await external.getByText("接口已关闭", { exact: true }).waitFor();
+  const externalTab = dialog.getByRole("tab", { name: "外部 MCP / HTTP", exact: true });
+  assert(await externalTab.evaluate((node) => node === document.activeElement));
+  await externalTab.evaluate((node) => node.blur());
+  await page.mouse.move(0, 0);
+  await dialog.screenshot({ path: join(output, "desktop-external-task-settings.png") });
+
+  const networkOptions = external.getByText("端口与 HTTPS 入口", { exact: true });
+  await networkOptions.focus();
+  await networkOptions.press("Enter");
+  const port = external.getByRole("spinbutton", { name: "本机端口", exact: true });
+  await port.fill("80");
+  const enable = external.getByRole("button", { name: "开启接口", exact: true });
+  assert(await enable.isDisabled());
+  await port.fill("38073");
+  await networkOptions.press("Enter");
+  await port.waitFor({ state: "hidden" });
+
+  await dialog.getByText("测试接口", { exact: true }).click();
+  await dialog.getByRole("combobox", { name: "测试项目", exact: true }).click();
+  await page.getByRole("option", { name: "Lumo", exact: true }).click();
+  const sendTest = dialog.getByRole("button", { name: "发送测试任务", exact: true });
+  assert(await sendTest.isDisabled());
+  await dialog.getByText("测试接口", { exact: true }).click();
+
+  await enable.click();
+  await external.getByText("接口运行中", { exact: true }).waitFor();
+  const httpAddress = "http://127.0.0.1:38073/v1/task-inbox/items";
+  await external.getByText(httpAddress, { exact: true }).waitFor();
+  await external.getByRole("button", { name: "复制 MCP 地址", exact: true }).click();
+  await external.getByRole("button", { name: "复制 HTTP 提交地址", exact: true }).click();
+  await page.waitForFunction(
+    async (expected) => (await navigator.clipboard.readText()) === expected,
+    httpAddress,
   );
-  await page.screenshot({ path: join(output, "desktop-integration.png") });
-  await page.getByText("查看 HTTP 请求示例", { exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "关闭提示", exact: true })
+    .evaluateAll((buttons) => buttons.forEach((button) => button.click()));
+  await dialog.getByText("测试接口", { exact: true }).click();
+  assert(await sendTest.isEnabled());
+  await dialog.getByText("测试接口", { exact: true }).click();
+  await page.mouse.move(0, 0);
+  await dialog.screenshot({ path: join(output, "desktop-external-task-running.png") });
+
+  const addClient = external.getByRole("button", { name: "添加客户端", exact: true });
+  await addClient.click();
+  const registration = external.getByRole("heading", { name: "添加外部客户端", exact: true });
+  await registration.waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 1);
+  await external.getByRole("button", { name: "取消", exact: true }).click();
+  await registration.waitFor({ state: "hidden" });
+  assert(await addClient.evaluate((node) => node === document.activeElement));
+  await addClient.click();
+  await external.getByRole("textbox", { name: "客户端名称", exact: true }).fill("发布脚本");
+  await external
+    .getByRole("textbox", { name: "OAuth 回调地址，每行一个", exact: true })
+    .fill("http://127.0.0.1:39000/callback");
+  await addClient.click();
+  await external.getByText("release-client", { exact: true }).waitFor();
+  await page.evaluate(() => window.__requestAccess());
+  await external.getByRole("button", { name: "审核接入申请", exact: true }).click();
+  const approve = external.getByRole("button", { name: "授权客户端", exact: true });
+  assert(await approve.isDisabled());
+  assert.equal(await external.getByRole("checkbox", { name: /项目文件/ }).count(), 0);
+  await external.getByRole("checkbox", { name: "Lumo project", exact: true }).check();
+  await external.getByRole("checkbox", { name: /^提交任务/ }).check();
+  assert(await approve.isEnabled());
+  await page.mouse.move(0, 0);
+  await dialog.screenshot({
+    path: join(output, "desktop-external-task-approval.png"),
+    animations: "disabled",
+  });
+  await approve.click();
+  await external.getByText("已授权 · 提交任务", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.__accessDecision), {
+    id: "approval",
+    allow: true,
+    projectIds: ["project"],
+    scopes: ["lumo:propose"],
+  });
+  await external.getByRole("button", { name: "关闭接口", exact: true }).click();
+  await external.getByText("接口已关闭", { exact: true }).waitFor();
+  await external.getByText("已授权 · 提交任务", { exact: true }).waitFor();
+
+  await page.setViewportSize({ width: 500, height: 820 });
+  await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
+  const modalBody = dialog.locator(".modal-body");
+  await modalBody.evaluate((node) => node.scrollTo({ top: 0 }));
+  assert(await modalBody.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
+  await page.mouse.move(0, 0);
+  await dialog.screenshot({ path: join(output, "desktop-external-task-narrow-dark.png") });
+  await page.setViewportSize({ width: 1380, height: 900 });
+  await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
+
+  await external.getByRole("button", { name: "撤销授权", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "撤销客户端授权" })
+    .getByRole("button", { name: "撤销授权", exact: true })
+    .click();
+  await external.getByText("已授权 · 提交任务", { exact: true }).waitFor({ state: "hidden" });
+
+  await page.getByText("调用示例与参数", { exact: true }).click();
   assert.match(await page.locator(".inbox-sources").innerText(), /Authorization: Bearer/);
   await dialog.getByRole("tab", { name: "聊天渠道", exact: true }).click();
   await dialog.getByRole("button", { name: "配置并测试聊天渠道", exact: true }).waitFor();

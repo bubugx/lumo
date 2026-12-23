@@ -104,11 +104,12 @@ const invoke=window.__TAURI_INTERNALS__.invoke;
   await invoke('save_state',{snapshot:{...initial,agents,profiles:[],providerInstances:[],roles:[],resources:[],plugins:[],sessions:[],workspaces:[{id:'project',name:'隔离验收项目',path:project}],hostEventCursor:0,hostSessionRevision:0,petEnabled:false}});
   await invoke('remote_credentials',{channel:'mobile',value:pairing,clear:false});
   await invoke('remote_availability_update',{settings:{onPower:true,duringTasks:true,launchAtLogin:true,wakeBridge:true,wakeMac:'02:11:22:33:44:55',wakeBroadcast:'255.255.255.255'}});
-  await invoke('remote_connect',{server:pairing.server,room:pairing.room,token:pairing.desktopToken,key:pairing.key,channel:'mobile',connectionId:'qa-native-only'});
  }
+ const access = await invoke('remote_access_status') || await invoke('remote_access_open');
+ await invoke('remote_connect',{server:pairing.server,room:pairing.room,token:pairing.desktopToken,key:pairing.key,channel:'mobile',connectionId:'qa-native-only',accessId:access.id});
  const root=document.createElement('div');document.body.appendChild(root);const reactRoot=createRoot(root);reactRoot.render(React.createElement(RemoteAvailabilitySettings));
  const until=async f=>{for(let i=0;i<300;i++){if(await f())return;await new Promise(r=>setTimeout(r,50));}throw Error('desktop UI timeout');};
- for(const [label,key]of[['接电时保持远程可用','onPower'],['登录后自动恢复手机连接','launchAtLogin']]){
+ for(const [label,key]of[['接电时保持远程可用','onPower'],['登录后自动启动 Lumo','launchAtLogin']]){
    for(const enabled of [false,true]){
      await until(()=>{const b=document.querySelector('[aria-label="'+label+'"]');return b&&!b.disabled;});
      const button=document.querySelector('[aria-label="'+label+'"]');if((button.getAttribute('aria-pressed')==='true')!==enabled)button.click();
@@ -403,7 +404,7 @@ print(json.dumps({'display':cg.CGMainDisplayID(),'asleep':cg.CGDisplayIsAsleep(c
   assert(
     restored.tasks.some((t) => t.id === first.id && t.result?.text.includes("RECOVERY_COMPLETE")),
   );
-  pass("宿主进程重启后原生恢复配对与任务历史，不依赖前端初始化远程连接");
+  pass("宿主进程重启后沿用已开启的接入设置、配对和任务历史");
   if (process.env.LUMO_REMOTE_REAL_AGENT === "1") {
     const real = await phone.request("native_run", {
       requestId: randomUUID(),
