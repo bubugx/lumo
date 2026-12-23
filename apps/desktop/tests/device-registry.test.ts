@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { pairingLink, encode64 } from "@lumo/protocol";
+import { pairingLink, parsePairingLink, encode64 } from "@lumo/protocol";
 import { DeviceRegistry } from "@lumo/protocol/device-registry";
 import { emptySnapshot } from "@lumo/protocol/device-channel";
 import { DeviceChannel } from "@lumo/protocol/device-channel";
@@ -55,6 +55,121 @@ test("a manual disconnect preserves the pairing and blocks automatic restoration
   await restarted.connect();
   expect(client.connect).toHaveBeenCalledExactlyOnceWith(link);
   expect(JSON.parse(saved).devices[0].paused).toBeUndefined();
+});
+
+async function pairedControllers(revokePairing?: () => Promise<void>) {
+  const ids = ["controller-first", "controller-second"];
+  const links = new Map(
+    ids.map((id) => [
+      id,
+      pairingLink(
+        "https://relay.example.com",
+        id.repeat(2),
+        "token".repeat(8),
+        encode64(new Uint8Array(32)),
+      ),
+    ]),
+  );
+  let saved = JSON.stringify({
+    activeDeviceId: ids[0],
+    devices: ids.map((id) => ({ id, name: id, authorized: true })),
+  });
+  const registry = new DeviceRegistry(
+    {
+      revokePairing,
+      readRegistry: async () => saved,
+      writeRegistry: async (value) => {
+        saved = value;
+      },
+      readLink: async (id) => links.get(id) ?? null,
+      removeLink: async (id) => {
+        links.delete(id);
+      },
+      writeLink: async () => {},
+      readLegacy: async () => null,
+      removeLegacy: async () => {},
+    },
+    () =>
+      new DeviceChannel(
+        {
+          name: "QA",
+          randomBytes: (n) => new Uint8Array(n),
+          uuid: () => crypto.randomUUID(),
+          storage: {
+            getItem: async () => null,
+            setItem: async () => {},
+            removeItem: async () => {},
+          },
+        },
+        false,
+      ),
+    () => "unused-device",
+  );
+  registry.setActive(false);
+  await registry.restore();
+  for (const id of ids) {
+    await registry.switchDevice(id);
+    registry.update({ status: "connected", pairing: parsePairingLink(links.get(id)!) });
+  }
+  return { registry, links, read: () => JSON.parse(saved), id: ids[1], other: ids[0] };
+}
+
+test.each(["desktop", "web"])(
+  "permanent unpair on %s pauses immediately and keeps the link until the relay confirms a retry",
+  async (platform) => {
+    const outcome = Promise.withResolvers<void>();
+    const revoke = vi.fn().mockReturnValueOnce(outcome.promise).mockResolvedValue(undefined);
+    const request = vi.fn().mockReturnValueOnce(outcome.promise).mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", request);
+    try {
+      const { registry, links, read, id, other } = await pairedControllers(
+        platform === "desktop" ? revoke : undefined,
+      );
+      const pairing = parsePairingLink(links.get(id)!);
+      const pending = registry.revokeDevice(id);
+      expect(registry.snapshotFor(id)?.status).toBe("offline");
+      await vi.waitFor(() =>
+        expect(platform === "desktop" ? revoke : request).toHaveBeenCalledOnce(),
+      );
+      expect(read().devices.find((device) => device.id === id).paused).toBe(true);
+      outcome.reject(Error("offline"));
+      await expect(pending).rejects.toThrow("中继未确认永久解除");
+      expect(registry.state.devices).toContainEqual(
+        expect.objectContaining({ id, status: "offline", paused: true }),
+      );
+      expect(links.has(id)).toBe(true);
+      await registry.revokeDevice(id);
+      if (platform === "desktop") {
+        expect(request).not.toHaveBeenCalled();
+        expect(revoke).toHaveBeenLastCalledWith(pairing);
+      } else {
+        expect(request).toHaveBeenLastCalledWith(
+          pairing.server + "/v1/pairings/" + pairing.room,
+          expect.objectContaining({
+            method: "DELETE",
+            headers: { Authorization: "Bearer " + pairing.token },
+            redirect: "error",
+          }),
+        );
+      }
+      expect(registry.snapshotFor(id)).toBeUndefined();
+      expect([...links.keys()]).toEqual([other]);
+      expect(read().devices.map((device) => device.id)).toEqual([other]);
+      expect(registry.state).toMatchObject({ activeDeviceId: other, status: "connected" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+test("removing only the local pairing never requests permanent unpair", async () => {
+  const revoke = vi.fn(async () => {});
+  const { registry, links, read, id, other } = await pairedControllers(revoke);
+  await registry.removeDevice(id);
+  expect(revoke).not.toHaveBeenCalled();
+  expect([...links.keys()]).toEqual([other]);
+  expect(read().devices.map((device) => device.id)).toEqual([other]);
+  expect(registry.state).toMatchObject({ activeDeviceId: other, status: "connected" });
 });
 
 test("failed private registry reads prevent adding a device or overwriting pairings, and can be retried", async () => {
@@ -190,6 +305,24 @@ const cachedSnapshot = (...ids: string[]): Snapshot => ({
   capabilities: ["session_cache"],
   selectedSessionId: ids[0],
   sessions: ids.map(cachedSession),
+});
+
+test("approval access keeps the pairing name but removes cached collaboration controls until an upgrade", async () => {
+  const { client, registry } = await viewHarness();
+  const device = { id: "computer", name: "Studio" };
+  const availability = { settings: { wakeBridge: true }, checkedAt: 1 } as const;
+  const full = { ...cachedSnapshot("a"), device };
+  client.update({ snapshot: full, availability: availability as typeof client.state.availability });
+  expect(registry.state.devices?.[0].computerId).toBe(device.id);
+  client.update({
+    snapshot: { ...emptySnapshot, device, capabilities: ["approval_only_v1"] },
+    availability: undefined,
+  });
+  expect(registry.state.devices?.[0]).toMatchObject({ name: device.name, authorized: true });
+  expect(registry.state.devices?.[0].computerId).toBeUndefined();
+  expect(registry.state.availability).toBeUndefined();
+  client.update({ snapshot: full });
+  expect(registry.state.devices?.[0].computerId).toBe(device.id);
 });
 
 test("duplicate switch reads share a request, and a cached view uses its detailed source revision", async () => {

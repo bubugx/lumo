@@ -67,11 +67,12 @@ export function registerRelay(app, { db, hash, token, router }) {
   );
   app.delete("/v1/pairings/:id", async (request) => {
     const room = db.prepare("SELECT * FROM rooms WHERE id=?").get(request.params.id);
-    if (
-      !room ||
-      hash(String(request.headers.authorization || "").replace(/^Bearer /, "")) !==
-        room.desktop_hash
-    )
+    const bearer = /^Bearer ([A-Za-z0-9_-]{32,100})$/.exec(request.headers.authorization || "");
+    if (!bearer) throw fail("配对不存在", 404);
+    // A retry after a lost response can safely finish local cleanup.
+    if (!room) return { ok: true };
+    const credential = hash(bearer[1]);
+    if (credential !== room.desktop_hash && credential !== room.mobile_hash)
       throw fail("配对不存在", 404);
     db.prepare("DELETE FROM rooms WHERE id=?").run(room.id);
     await router.revoke(room.id);
@@ -194,7 +195,7 @@ export function registerRelay(app, { db, hash, token, router }) {
             .prepare("SELECT * FROM rooms WHERE id=? AND (expires=0 OR expires>?)")
             .get(String(packet.room), now());
           if (!room || hash(String(packet.token)) !== room[`${packet.role}_hash`])
-            throw fail("invalid pairing");
+            return end(1008, "invalid pairing");
           const lifetime = db
             .prepare("SELECT expires FROM pairing_lifetimes WHERE room_id=?")
             .get(room.id);

@@ -84,8 +84,53 @@ test("disconnect ends access immediately and revocation waits for local credenti
     }),
   );
   expect(call.mock.calls.map(([name]) => name)).toEqual([
-    "remote_credentials", "remote_disconnect", "remote_credentials", "remote_revoke",
+    "remote_credentials",
+    "remote_disconnect",
+    "remote_credentials",
+    "remote_revoke",
   ]);
+});
+
+test("refusing a pairing still stops the invitation if the peer went offline", async () => {
+  await remoteStart({ ...config, key: "A".repeat(43) + "=" });
+  useRemote.setState({ pending: true });
+  call.mockImplementation(async (name) => {
+    if (name === "remote_send") throw Error("offline");
+  });
+  await expect(desktopRemote.approveRemote(false)).rejects.toThrow("offline");
+  expect(useRemote.getState()).toMatchObject({
+    status: "disconnected",
+    pending: false,
+    config: undefined,
+  });
+  expect(call).toHaveBeenCalledWith(
+    "remote_revoke",
+    expect.objectContaining({ room: config.room }),
+  );
+});
+
+test("an unfinished restore cannot reconnect a pairing the user just removed", async () => {
+  const saved = { ...config, trusted: true, expires: 0 };
+  call.mockImplementation(async (name, args) =>
+    name === "remote_credentials" && !args.clear ? saved : null,
+  );
+  const restoring = restoreRemote();
+  await Promise.all([restoring, remoteClose()]);
+  expect(call.mock.calls.map(([name]) => name)).not.toContain("remote_connect");
+  expect(useRemote.getState()).toMatchObject({ status: "disconnected", config: undefined });
+});
+
+test("a late disconnect cannot erase a replacement pairing", async () => {
+  const disconnect = Promise.withResolvers<void>();
+  call.mockImplementation((name) =>
+    name === "remote_disconnect" ? disconnect.promise : Promise.resolve(null),
+  );
+  const closing = remoteClose();
+  const replacement = { ...config, room: "new-room", trusted: true };
+  await remoteStart(replacement);
+  disconnect.resolve();
+  await closing;
+  expect(useRemote.getState()).toMatchObject({ config: replacement, status: "connecting" });
 });
 
 test("a failed server revocation still removes local control and reports failure", async () => {
@@ -101,6 +146,36 @@ test("a failed server revocation still removes local control and reports failure
     approved: false,
     status: "disconnected",
   });
+});
+
+test("a host can retry an offline unpair after restart without restoring desktop access", async () => {
+  let saved: RemoteConfig | null = { ...config, trusted: true, scope: "screen" };
+  useRemote.setState({ config: saved });
+  let offline = true;
+  call.mockImplementation(async (name, args) => {
+    if (name === "remote_credentials") {
+      if (args.clear) saved = null;
+      else if (args.value) saved = args.value;
+      return saved;
+    }
+    if (name === "remote_revoke" && offline) throw Error("offline");
+  });
+  await expect(remoteClose()).rejects.toThrow("offline");
+  expect(saved).toMatchObject({ trusted: false, revokePending: true, key: "", mobileToken: "" });
+  useRemote.setState({ config: undefined });
+  await restoreRemote();
+  expect(useRemote.getState()).toMatchObject({ config: { revokePending: true }, approved: false });
+  await expect(remoteStart(useRemote.getState().config!)).rejects.toThrow("解除配对");
+  expect(call.mock.calls.some(([name]) => name === "remote_connect")).toBe(false);
+  offline = false;
+  await remoteClose();
+  expect(call).toHaveBeenCalledWith("remote_revoke", {
+    server: config.server,
+    room: config.room,
+    token: config.desktopToken,
+  });
+  expect(saved).toBeNull();
+  expect(useRemote.getState().config).toBeUndefined();
 });
 
 test("restoring a pairing from a previous deployment never sends its token to a different service", async () => {
@@ -140,7 +215,11 @@ test("a saved pairing can be inspected while access is off without opening a rel
   useRemoteAccess.setState({ access: null });
   useRemote.setState({ config: undefined, approved: false, status: "disconnected" });
   await expect(desktopRemote.loadSavedPairing()).resolves.toBe(true);
-  expect(useRemote.getState()).toMatchObject({ config: saved, approved: false, status: "disconnected" });
+  expect(useRemote.getState()).toMatchObject({
+    config: saved,
+    approved: false,
+    status: "disconnected",
+  });
   expect(call.mock.calls.map(([name]) => name)).toEqual(["remote_credentials"]);
 });
 

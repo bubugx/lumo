@@ -1,14 +1,17 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { ArrowLeft, ArrowRight, Link2, Pencil, RefreshCw, Trash2, X } from "lucide-react";
 import { Button, Checkbox, Input, confirmAction, message } from "@lumo/ui";
-import {
-  shareTextParts,
-  useShareDraft,
-  useShareManager,
-  type DraftMessage,
-  type ShareDraftTarget,
-} from "@lumo/ui/conversation-share";
-import { hasShareTextSelection, ShareSelection } from "@lumo/ui/share-selection";
+import { useShareDraft, useShareManager, type DraftMessage } from "@lumo/ui/conversation-share";
+import { ShareSelection } from "@lumo/ui/share-selection";
 import {
   shareExpiryLabel,
   shareLimits,
@@ -19,16 +22,19 @@ import {
   type ShareCall,
 } from "@lumo/protocol/conversation-share";
 import { devices } from "../lib/devices";
-import { computerRequest } from "../lib/computer-workspace";
+import { computerRequest, useComputerWorkspace } from "../lib/computer-workspace";
 import { dispatchConversationShare } from "../lib/conversation-share";
 import { useHub } from "../lib/store";
 import { DateTimePicker } from "./DateTimePicker";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
 import { ToolIconButton } from "./Tooltip";
+import {
+  ConversationShareMode,
+  type ConversationShareTarget,
+} from "../lib/conversation-share-mode";
+import { MessageMarkdown } from "./MessageMarkdown";
 import "./ConversationShare.less";
-
-export type ConversationShareTarget = Omit<ShareDraftTarget, "transport"> & { deviceId?: string };
 
 function shareCall(deviceId?: string): ShareCall {
   return async <T,>(method: string, args: Record<string, unknown> = {}) =>
@@ -37,11 +43,13 @@ function shareCall(deviceId?: string): ShareCall {
       : ((await dispatchConversationShare(method, args, useHub.getState().sessions)) as T);
 }
 
-function copyLink(url: string) {
-  void navigator.clipboard.writeText(url).then(
-    () => message("已复制分享链接", "success"),
-    () => message("无法自动复制，请手动选择链接。", "error"),
-  );
+async function copyLink(url: string) {
+  try {
+    await navigator.clipboard.writeText(url);
+    message("已复制分享链接", "success");
+  } catch {
+    message("无法自动复制，请手动选择链接。", "error");
+  }
 }
 
 function Expiry({
@@ -73,54 +81,28 @@ function Expiry({
 
 function ShareMessage({
   row,
-  preview,
+  text,
+  raw,
   disabled,
-  onInclude,
   onMore,
 }: {
   row: DraftMessage;
-  preview: boolean;
+  text: string;
+  raw: boolean;
   disabled: boolean;
-  onInclude: () => void;
   onMore: () => void;
 }) {
-  const label = shareRoleLabels[row.role];
   return (
-    <article
-      className="share-thread-row"
-      data-share-row={row.id}
-      data-role={row.role}
-      data-selectable={!preview || undefined}
-      data-checked={(!preview && row.included) || undefined}
-      onClick={(event) => {
-        if (
-          !preview &&
-          !disabled &&
-          !(event.target as Element).closest("button, input") &&
-          !hasShareTextSelection(row.id)
-        )
-          onInclude();
-      }}
-    >
-      {!preview && (
-        <Checkbox
-          checked={row.included}
-          disabled={disabled}
-          onChange={onInclude}
-          aria-label={`选择这条${label}消息`}
-        />
-      )}
+    <article className="share-thread-row" data-share-row={row.id} data-role={row.role}>
       <div className="share-thread-message">
-        <div className="share-thread-role">{label}</div>
-        <div className="share-thread-text" data-share-text={row.id} dir="auto">
-          {shareTextParts(row, preview).map((part, index) =>
-            part.marked || part.masked ? (
-              <mark key={index} className={part.masked ? "share-removed" : "share-marked"}>
-                {part.text}
-              </mark>
-            ) : (
-              part.text
-            ),
+        <div className="share-thread-role">{shareRoleLabels[row.role]}</div>
+        <div className="share-thread-text" dir="auto">
+          {raw ? (
+            <div data-message-body style={{ whiteSpace: "pre-wrap" }}>
+              {text}
+            </div>
+          ) : (
+            <MessageMarkdown messageBody remote text={text} />
           )}
         </div>
         {row.truncated && (
@@ -136,78 +118,143 @@ function ShareMessage({
 export default function ConversationShare({
   target,
   onClose,
+  children,
 }: {
-  target: ConversationShareTarget;
+  target?: ConversationShareTarget;
   onClose: () => void;
+  children: ReactNode;
 }) {
-  const transport = target.deviceId
-    ? devices.snapshotFor(target.deviceId)?.snapshot.capabilities?.includes(shareUploadCapability)
-      ? "paired"
-      : "legacy"
-    : undefined;
-  const draft = useShareDraft(shareCall(target.deviceId), { ...target, transport }, () =>
-    crypto.randomUUID(),
+  const draftTarget = useMemo(
+    () =>
+      target && {
+        ...target,
+        transport: target.deviceId
+          ? devices
+              .snapshotFor(target.deviceId)
+              ?.snapshot.capabilities?.includes(shareUploadCapability)
+            ? ("paired" as const)
+            : ("legacy" as const)
+          : undefined,
+      },
+    [target],
   );
-  const [preview, setPreview] = useState(false);
-  const [boundary, setBoundary] = useState("");
+  const draft = useShareDraft(shareCall(target?.deviceId), draftTarget, () => crypto.randomUUID());
+  const [previewOwner, setPreviewOwner] = useState<ConversationShareTarget>();
+  const preview = !!target && previewOwner === target;
+  const showPreview = (next: boolean) => {
+    window.getSelection()?.removeAllRanges();
+    setPreviewOwner(next ? target : undefined);
+  };
+  useEffect(() => {
+    if (!target || preview || draft.published) return;
+    const escape = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        (event.target instanceof HTMLInputElement && event.target.type !== "checkbox")
+      )
+        return;
+      if (window.getSelection()?.toString()) window.getSelection()?.removeAllRanges();
+      else onClose();
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [target, preview, draft.published, onClose]);
+  const mode = target ? { target, draft, preview, showPreview, close: onClose } : undefined;
+  return (
+    <ConversationShareMode.Provider value={mode}>
+      {children}
+      {mode && (preview || draft.published) && <SharePreview />}
+    </ConversationShareMode.Provider>
+  );
+}
+
+export function ShareSelectionHeader({ scroll }: { scroll: RefObject<HTMLDivElement | null> }) {
+  const { draft, close } = useContext(ConversationShareMode)!;
+  const cancel = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    cancel.current?.focus({ preventScroll: true });
+  }, []);
+  return (
+    <div className="share-selection-controls">
+      <header className="share-toolbar">
+        <strong>选择分享消息</strong>
+        <label className="share-toggle">
+          <Checkbox
+            role="switch"
+            checked={draft.allSelected}
+            disabled={draft.working || !draft.messages.length}
+            onChange={() => void draft.toggleAll()}
+          />
+          全选消息
+        </label>
+        <ToolIconButton ref={cancel} className="icon-button" tooltip="取消分享" onClick={close}>
+          <X size={18} />
+        </ToolIconButton>
+      </header>
+      <div className="share-range">
+        <Button
+          className="plain"
+          disabled={!draft.started || draft.working}
+          onClick={() => {
+            const viewport = scroll.current;
+            if (!viewport) return;
+            const top = viewport.getBoundingClientRect().top;
+            const bottom = viewport.getBoundingClientRect().bottom;
+            const row = Array.from(
+              viewport.querySelectorAll<HTMLElement>("article[data-share-row]"),
+            ).find((element) => {
+              const box = element.getBoundingClientRect();
+              return box.bottom > top && box.top < bottom;
+            });
+            if (row?.dataset.shareRow) draft.includeFrom(row.dataset.shareRow);
+          }}
+        >
+          从这里选到最后一条
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export function ShareSelectionFooter() {
+  const { draft, showPreview } = useContext(ConversationShareMode)!;
+  return (
+    <footer className="share-toolbar share-footer share-selection-controls">
+      <span aria-live="polite">
+        {draft.included.length
+          ? `已选 ${draft.included.length} 条`
+          : "勾选消息，或选中文字进行遮盖"}
+      </span>
+      {(draft.error || (draft.included.length > 0 && draft.validation)) && (
+        <span role="alert">{draft.error || draft.validation}</span>
+      )}
+      {!draft.started && draft.error && !draft.working && (
+        <Button className="plain" onClick={() => void draft.readHistory("initial")}>
+          重试
+        </Button>
+      )}
+      <Button
+        className="primary"
+        disabled={
+          !draft.included.length || draft.working || draft.included.length > shareLimits.messages
+        }
+        onClick={() => showPreview(true)}
+      >
+        预览分享 <ArrowRight size={16} />
+      </Button>
+    </footer>
+  );
+}
+
+function SharePreview() {
+  const { draft, showPreview, close: onClose } = useContext(ConversationShareMode)!;
+  const [raw, setRaw] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const thread = useRef<HTMLDivElement>(null);
-  const scroll = useRef<HTMLDivElement>(null);
-  const selectionScroll = useRef<number>(undefined);
-  const firstSelection = useRef(true);
-  const resetPreview = useRef(false);
-  const prepend = useRef<{ height: number; top: number }>(undefined);
-  const rows = preview ? draft.included : draft.messages;
-
   useLayoutEffect(() => {
     panel.current?.focus({ preventScroll: true });
   }, []);
-
-  function updateBoundary() {
-    const viewport = scroll.current;
-    if (!viewport || preview) return;
-    const top = viewport.getBoundingClientRect().top;
-    const row = Array.from(viewport.querySelectorAll<HTMLElement>("[data-share-row]")).find(
-      (node) => node.getBoundingClientRect().bottom > top + 1,
-    );
-    setBoundary(row?.dataset.shareRow || "");
-  }
-
-  useLayoutEffect(() => {
-    const node = scroll.current;
-    if (!node || !draft.started || draft.working) return;
-    if (preview) {
-      if (resetPreview.current) {
-        node.scrollTop = 0;
-        resetPreview.current = false;
-      }
-    } else if (firstSelection.current) {
-      firstSelection.current = false;
-      const anchor = Array.from(node.querySelectorAll<HTMLElement>("[data-share-row]")).find(
-        (row) => row.dataset.shareRow === target.anchorId,
-      );
-      const naturalTop =
-        anchor && anchor.getBoundingClientRect().top - node.getBoundingClientRect().top;
-      node.scrollTop = naturalTop ?? node.scrollHeight;
-    } else if (selectionScroll.current !== undefined) {
-      node.scrollTop = selectionScroll.current;
-      selectionScroll.current = undefined;
-    } else if (prepend.current) {
-      node.scrollTop = prepend.current.top + node.scrollHeight - prepend.current.height;
-      prepend.current = undefined;
-    }
-    updateBoundary();
-  }, [preview, draft.started, draft.working, rows.length]);
-
-  const move = (next: boolean) => {
-    window.getSelection()?.removeAllRanges();
-    if (next && scroll.current) {
-      selectionScroll.current = scroll.current.scrollTop;
-      resetPreview.current = true;
-    }
-    setPreview(next);
-  };
-
   if (draft.published) {
     return (
       <Modal title="分享链接已生成" className="share-dialog" onClose={onClose}>
@@ -237,169 +284,88 @@ export default function ConversationShare({
       ref={panel}
       tabIndex={-1}
       className="share-workbench"
-      aria-label={preview ? "分享预览" : "选择分享消息"}
+      aria-label="分享预览"
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          if (preview && draft.working) return;
-          if (window.getSelection()?.toString()) window.getSelection()?.removeAllRanges();
-          else if (preview) move(false);
-          else onClose();
-        }
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.stopPropagation();
+        if (draft.working) return;
+        if (window.getSelection()?.toString()) window.getSelection()?.removeAllRanges();
+        else showPreview(false);
       }}
     >
       <header className="share-toolbar">
-        {preview && (
-          <ToolIconButton
-            className="icon-button"
-            tooltip="返回选择"
-            onClick={() => move(false)}
-            disabled={draft.working}
-          >
-            <ArrowLeft size={18} />
-          </ToolIconButton>
-        )}
-        <strong>{preview ? "分享预览" : "选择消息"}</strong>
-        {!preview && (
-          <label className="share-toggle">
-            <Checkbox
-              role="switch"
-              checked={draft.allSelected}
-              disabled={draft.working || !rows.length}
-              onChange={() => {
-                if (draft.previous && scroll.current)
-                  prepend.current = {
-                    height: scroll.current.scrollHeight,
-                    top: scroll.current.scrollTop,
-                  };
-                void draft.toggleAll();
-              }}
-            />
-            全选消息
-          </label>
-        )}
+        <ToolIconButton
+          className="icon-button"
+          tooltip="返回选择"
+          onClick={() => showPreview(false)}
+          disabled={draft.working}
+        >
+          <ArrowLeft size={18} />
+        </ToolIconButton>
+        <strong>分享预览</strong>
+        <Button className="plain" onClick={() => setRaw(!raw)}>
+          {raw ? "查看格式预览" : "核对发布原文"}
+        </Button>
         <ToolIconButton
           className="icon-button"
           tooltip="取消分享"
           onClick={onClose}
-          disabled={preview && draft.working}
+          disabled={draft.working}
         >
           <X size={18} />
         </ToolIconButton>
       </header>
-      {preview ? (
-        <div className="share-fields">
-          <label>
-            分享标题
-            <Input
-              value={draft.title}
-              maxLength={shareLimits.title}
-              onChange={(event) => draft.setTitle(event.target.value)}
-              disabled={draft.working}
-            />
-          </label>
-          <div>
-            <span>到期时间</span>
-            <Expiry
-              value={draft.expiresAt}
-              onChange={draft.setExpiresAt}
-              disabled={draft.working}
-            />
-          </div>
-          {!!draft.title.trim() && draft.content.title !== draft.title.trim() && (
-            <small>公开标题为 {draft.content.title}</small>
-          )}
+      <div className="share-fields">
+        <label>
+          分享标题
+          <Input
+            value={draft.title}
+            maxLength={shareLimits.title}
+            onChange={(event) => draft.setTitle(event.target.value)}
+            disabled={draft.working}
+          />
+        </label>
+        <div>
+          <span>到期时间</span>
+          <Expiry value={draft.expiresAt} onChange={draft.setExpiresAt} disabled={draft.working} />
         </div>
-      ) : (
-        <div className="share-range">
-          <Button
-            className="plain"
-            disabled={!boundary || draft.working}
-            onClick={() => draft.includeFrom(boundary)}
-          >
-            从此处选到末尾
-          </Button>
-        </div>
-      )}
-      <div className="share-scroll" ref={scroll} onScroll={updateBoundary} data-share-scroll>
-        <div className="share-thread" ref={thread} key={preview ? "preview" : "select"}>
-          {!preview && draft.previous && (
-            <Button
-              className="plain share-older"
-              disabled={draft.working}
-              onClick={() => {
-                if (scroll.current)
-                  prepend.current = {
-                    height: scroll.current.scrollHeight,
-                    top: scroll.current.scrollTop,
-                  };
-                void draft.readHistory();
-              }}
-            >
-              加载更早的消息
-            </Button>
-          )}
-          {!rows.length && (
-            <p className="share-empty" role="status">
-              {draft.working ? "正在读取消息…" : draft.error ? "消息读取失败" : "暂无可分享的消息"}
-            </p>
-          )}
-          {rows.map((row) => (
+        {!!draft.title.trim() && draft.content.title !== draft.title.trim() && (
+          <small>公开标题为 {draft.content.title}</small>
+        )}
+        <small>公开页按原文展示，包含 Markdown 标记和链接地址。</small>
+      </div>
+      <div className="share-scroll" data-share-scroll>
+        <div className="share-thread" ref={thread}>
+          {draft.included.map((row, index) => (
             <ShareMessage
               key={row.id}
               row={row}
-              preview={preview}
+              text={draft.content.messages[index].text}
+              raw={raw}
               disabled={draft.working}
-              onInclude={() => draft.include(row.id, !row.included)}
               onMore={() => void draft.readMore(row)}
             />
           ))}
           <ShareSelection
             host={thread}
             className="message-selection-actions share-selection-actions"
-            onEdit={(id, selection, mode) => {
-              if (!draft.working) draft.edit(id, selection, mode, preview);
-            }}
+            onEdit={(id, rendered, mode) => draft.editRendered(id, rendered, mode, true)}
           />
         </div>
       </div>
       <footer className="share-toolbar share-footer">
-        <span>
-          {draft.included.length
-            ? `已选 ${draft.included.length} 条`
-            : "可直接点击消息，或选中文字遮盖"}
-        </span>
+        <span>已选 {draft.included.length} 条</span>
         {(draft.error || (draft.included.length > 0 && draft.validation)) && (
           <span role="alert">{draft.error || draft.validation}</span>
         )}
-        {!draft.started && draft.error && !draft.working && (
-          <Button className="plain" onClick={() => void draft.readHistory("initial")}>
-            重试
-          </Button>
-        )}
-        {preview ? (
-          <Button
-            className="primary"
-            disabled={draft.working || !!draft.validation}
-            onClick={() => void draft.publish()}
-          >
-            <Link2 size={16} />
-            {draft.working ? "发布中…" : "发布分享"}
-          </Button>
-        ) : (
-          <Button
-            className="primary"
-            disabled={
-              !draft.included.length ||
-              draft.working ||
-              draft.included.length > shareLimits.messages
-            }
-            onClick={() => move(true)}
-          >
-            预览分享
-            <ArrowRight size={16} />
-          </Button>
-        )}
+        <Button
+          className="primary"
+          disabled={draft.working || !!draft.validation}
+          onClick={() => void draft.publish()}
+        >
+          <Link2 size={16} />
+          {draft.working ? "发布中…" : "发布分享"}
+        </Button>
       </footer>
     </section>
   );
@@ -472,21 +438,19 @@ function ManagedLinks({ deviceId }: { deviceId?: string }) {
 }
 
 export function ConversationShareManager() {
-  const state = useSyncExternalStore(
-    (change) => devices.subscribe(change),
-    () => devices.state,
-  );
+  const computers = useComputerWorkspace((state) => state.computers);
   const [source, setSource] = useState("local");
+  if (source !== "local" && !computers.some((device) => device.id === source)) setSource("local");
   return (
     <div className="share-settings-content">
-      {state.devices?.length ? (
+      {computers.length ? (
         <Select
           label="分享所在设备"
           value={source}
           onValueChange={setSource}
           options={[
             { value: "local", label: "本机" },
-            ...state.devices.map((device) => ({
+            ...computers.map((device) => ({
               value: device.id,
               label: device.name,
               disabled: device.status !== "connected",

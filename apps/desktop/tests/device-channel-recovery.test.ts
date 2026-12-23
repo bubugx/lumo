@@ -156,7 +156,11 @@ test("restricted consent erases the previous projection and invalidates outstand
     h.packet(socket, { type: "response", id, result: previous });
     h.packet(socket, { type: "snapshot", result: previous });
     await rejected;
-    expect(h.channel.state.snapshot).toMatchObject({ workspaces: [], sessions: [], capabilities: ["approval_only_v1"] });
+    expect(h.channel.state.snapshot).toMatchObject({
+      workspaces: [],
+      sessions: [],
+      capabilities: ["approval_only_v1"],
+    });
     expect(h.methods).toEqual(["message_history"]);
     h.channel.disconnect();
     expect(h.channel.state.snapshot).toBe(emptySnapshot);
@@ -164,6 +168,109 @@ test("restricted consent erases the previous projection and invalidates outstand
     await h.channel.forget();
   }
 });
+
+test("screen consent clears collaboration data and a downgrade cancels pending desktop input", async () => {
+  const h = recoveryHarness();
+  try {
+    const socket = await h.connect();
+    h.packet(socket, {
+      type: "snapshot",
+      result: { ...emptySnapshot, workspaces: [{ id: "private", name: "Private" }] },
+    });
+    const consent = { type: "consent", allowed: true, scope: "screen" };
+    h.packet(socket, consent);
+    const epoch = h.channel.state.connectionEpoch;
+    expect(h.channel.state.snapshot).toEqual({
+      ...emptySnapshot,
+      capabilities: ["approval_only_v1", "remote_screen_v1"],
+    });
+    h.packet(socket, consent);
+    expect(h.channel.state.connectionEpoch).toBe(epoch);
+    const action = h.channel.request("remote_screen_input", { id: "viewer" });
+    const rejected = expect(action).rejects.toThrow("权限已变化");
+    h.packet(socket, { type: "consent", allowed: true, scope: "approval" });
+    await rejected;
+    expect(h.channel.state.connectionEpoch).not.toBe(epoch);
+    expect(h.channel.state.snapshot.capabilities).toEqual(["approval_only_v1"]);
+    expect(h.methods).toEqual(["remote_screen_input"]);
+  } finally {
+    await h.channel.forget();
+  }
+});
+
+test("screen reconnect clears stale capabilities and never replays a desktop gesture", async () => {
+  vi.useFakeTimers();
+  const h = recoveryHarness();
+  try {
+    const socket = await h.connect(false);
+    const consent = { type: "consent", allowed: true, scope: "screen" };
+    h.packet(socket, consent);
+    const epoch = h.channel.state.connectionEpoch;
+    const action = h.channel.request("remote_screen_input", {
+      id: "viewer",
+      revision: "first",
+      action: { kind: "click", x: 0.5, y: 0.5 },
+    });
+    const rejected = expect(action).rejects.toThrow("桌面连接已断开");
+    socket.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+    await rejected;
+    expect(h.channel.state.snapshot).toBe(emptySnapshot);
+    expect(h.channel.state.connectionEpoch).not.toBe(epoch);
+    await vi.advanceTimersByTimeAsync(1050);
+    const next = h.sockets[1];
+    next.onopen?.({} as Event);
+    h.packet(socket, consent);
+    expect(h.channel.state.snapshot).toBe(emptySnapshot);
+    h.packet(next, consent);
+    expect(h.channel.state.status).toBe("connected");
+    expect(h.channel.state.snapshot.capabilities).toContain("remote_screen_v1");
+    expect(h.methods).toEqual(["remote_screen_input"]);
+    h.deliver(next, { type: "peer_disconnected" });
+    expect(h.channel.state.snapshot).toBe(emptySnapshot);
+    h.packet(next, consent);
+    expect(h.channel.state.snapshot.capabilities).toContain("remote_screen_v1");
+  } finally {
+    await h.channel.forget();
+    vi.useRealTimers();
+  }
+});
+
+test.each(["approval", "window"])(
+  "%s controls clear stale approvals on network loss and probe a quiet desktop",
+  async (scope) => {
+    vi.useFakeTimers();
+    const h = recoveryHarness();
+    try {
+      const socket = await h.connect();
+      const paired = (peer: DeviceSocket) => {
+        h.packet(peer, { type: "consent", scope, allowed: true });
+        h.packet(peer, {
+          type: "snapshot",
+          result: {
+            ...emptySnapshot,
+            capabilities: ["approval_only_v1"],
+            sessions: [{ id: "pending" }],
+          },
+        });
+        expect(h.channel.state.snapshot.sessions).toHaveLength(1);
+      };
+      paired(socket);
+      socket.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+      expect(h.channel.state.snapshot).toBe(emptySnapshot);
+      await vi.advanceTimersByTimeAsync(1050);
+      const next = h.sockets.at(-1)!;
+      next.onopen?.({} as Event);
+      paired(next);
+      await vi.advanceTimersByTimeAsync(48_000);
+      expect(h.methods).toEqual(["desktop_ping", "desktop_ping"]);
+      expect(h.channel.state.status).toBe("offline");
+      expect(h.channel.state.snapshot).toBe(emptySnapshot);
+    } finally {
+      await h.channel.forget();
+      vi.useRealTimers();
+    }
+  },
+);
 
 test("manual disconnect closes the socket and suppresses retries and foreground reconnection", async () => {
   vi.useFakeTimers();

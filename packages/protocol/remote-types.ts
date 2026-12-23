@@ -225,20 +225,35 @@ export type RemoteApproval = {
     lumo?: import("./approval-details").LumoApproval;
   };
 };
-export type RemoteScope = "approval" | "window" | "collaboration";
+export type RemoteScope = "approval" | "screen" | "collaboration";
+export const screenKeys = {
+  Enter: "回车",
+  Backspace: "退格",
+  Escape: "Esc",
+  Tab: "Tab",
+  SwitchApp: "切换应用",
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  Space: "空格",
+  Copy: "复制",
+  Paste: "粘贴",
+  SelectAll: "全选",
+  Undo: "撤销",
+} as const;
+export type RemoteScreenInput =
+  | { kind: "click" | "double" | "right" | "move"; x: number; y: number }
+  | { kind: "drag"; x: number; y: number; toX: number; toY: number }
+  | { kind: "scroll"; delta: number }
+  | { kind: "text"; text: string }
+  | { kind: "key"; key: keyof typeof screenKeys };
 export type RemoteWindowFrame = {
   id: string;
   revision: string;
   image?: string;
   width: number;
   height: number;
-  actions?: {
-    allow: boolean;
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  }[];
 };
 export type Snapshot = {
   selectedSessionId?: string;

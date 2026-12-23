@@ -41,7 +41,7 @@ export function coalesceBroadcast(
           })
         : Promise.resolve();
       void Promise.resolve()
-        .then(() => send(id))
+        .then(() => (generation === current ? send(id) : undefined))
         .then(() => applied)
         .catch(() => {
           // An enqueue failure is not delivery. Retain the latest state until
@@ -49,6 +49,7 @@ export function coalesceBroadcast(
           if (generation === current) dirty = true;
         })
         .finally(() => {
+          if (generation !== current) return;
           if (id) confirm(id);
           running = false;
           if (dirty) schedule();
@@ -57,6 +58,7 @@ export function coalesceBroadcast(
   };
   const cancel = () => {
     generation++;
+    running = false;
     clearTimeout(timer);
     timer = undefined;
     dirty = false;

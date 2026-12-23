@@ -2,6 +2,7 @@ import { ComputerConversation } from "./ComputerConversation";
 import { useComputerWorkspace } from "../lib/computer-workspace";
 import {
   Button as UiButton,
+  confirmAction,
   Empty,
   Input as UiInput,
   Textarea as UiTextarea,
@@ -16,13 +17,12 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { DesktopScreen } from "./DesktopScreen";
 import { useRemoteWindow } from "@lumo/ui/remote-window";
 import {
   ArrowLeft,
-  Check,
   Copy,
   ListChecks,
-  Link2,
   Minimize,
   Monitor,
   Pause,
@@ -31,7 +31,6 @@ import {
   Plus,
   Trash2,
   Unplug,
-  X,
   ZoomIn,
 } from "lucide-react";
 import {
@@ -39,11 +38,11 @@ import {
   type DeviceAssignment,
   type DeviceTask,
 } from "@lumo/protocol/coordination";
-import type { MobileSession, SavedDevice } from "@lumo/protocol/remote-types";
+import { screenKeys, type MobileSession, type SavedDevice } from "@lumo/protocol/remote-types";
 import { devices, deviceCoordinator } from "../lib/devices";
 import { errorText } from "../lib/bridge";
 import { Modal } from "./Modal";
-import { Select } from "./Select";
+import { Menu, Select } from "./Select";
 import { RemoteAccessSettings, RemoteConnectionOptions, RemoteSettings } from "./RemoteSettings";
 import { AuthorizedComputers } from "./AuthorizedComputers";
 import "../devices.less";
@@ -171,7 +170,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
     [name, setName] = useState("");
   const [remove, setRemove] = useState<SavedDevice>();
   const [viewer, setViewer] = useState<DeviceTask>();
-  const [approvalDevice, setApprovalDevice] = useState<SavedDevice>();
+  const [desk, setDesk] = useState<{ id: string; epoch?: number }>();
   const [selected, setSelected] = useState<Record<string, Partial<DeviceAssignment>>>({});
   const [title, setTitle] = useState(""),
     [aggregate, setAggregate] = useState(true);
@@ -212,11 +211,52 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
       ...previous,
       [id]: { ...previous[id], ...value },
     }));
-  if (approvalDevice) {
-    const device = state.devices?.find(({ id }) => id === approvalDevice.id);
+  const connection = desk && devices.snapshotFor(desk.id);
+  const lostScreen =
+    desk &&
+    (connection?.status !== "connected" ||
+      connection.connectionEpoch !== desk.epoch ||
+      !connection.snapshot.capabilities?.includes("remote_screen_v1"));
+  useEffect(() => {
+    if (lostScreen) setDesk(undefined);
+  }, [lostScreen]);
+  if (desk && !lostScreen) {
+    const device = savedDevices.find(({ id }) => id === desk.id);
     if (device)
-      return <DeviceApprovalDesk device={device} onClose={() => setApprovalDevice(undefined)} />;
+      return (
+        <RemoteDesk
+          device={device}
+          epoch={desk.epoch}
+          onClose={() => setDesk(undefined)}
+          onDisconnect={() => void perform(device.id, () => devices.disconnect(device.id))}
+        />
+      );
   }
+  const removeComputer = (permanent: boolean) => {
+    if (!remove) return;
+    void perform("remove", async () => {
+      if (permanent) {
+        if (
+          !(await confirmAction(
+            `永久解除与「${remove.name}」的配对？原配对串将失效，重新连接需要再次配对。`,
+            {
+              title: "永久解除配对",
+              confirmText: "确认解除",
+              danger: true,
+            },
+          ))
+        )
+          return;
+        await devices.revokeDevice(remove.id);
+      } else await devices.removeDevice(remove.id);
+      setSelected((previous) => {
+        const next = { ...previous };
+        delete next[remove.id];
+        return next;
+      });
+      setRemove(undefined);
+    });
+  };
   const deviceCards = displayedDevices.length > 0 && (
     <div className={collaboration ? "device-cards" : "device-list"}>
       {displayedDevices.map((device) => {
@@ -224,13 +264,14 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
         const snapshot = connection?.snapshot;
         const capabilities = snapshot?.capabilities;
         const restricted = capabilities?.includes("approval_only_v1");
-        const permission = restricted
-          ? capabilities?.includes("remote_window_v1")
-            ? "审批与审批窗口"
-            : "仅审批"
-          : capabilities?.includes("device_tasks")
-            ? "完整设备协作"
-            : undefined;
+        const screen = capabilities?.includes("remote_screen_v1");
+        const permission = screen
+          ? "桌面控制"
+          : restricted
+            ? "请在被控电脑上开启桌面控制"
+            : capabilities?.includes("device_tasks")
+              ? "仅 Lumo 设备协作"
+              : undefined;
         return (
           <article key={device.id} className={collaboration ? "device-card" : "device-list-row"}>
             <div className="device-card-heading">
@@ -246,9 +287,21 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
             </div>
             {!collaboration && (
               <div className="device-list-actions">
-                {restricted && device.status === "connected" && (
-                  <UiButton className="secondary" onClick={() => setApprovalDevice(device)}>
-                    查看远程审批
+                {connection?.status === "connected" && screen && (
+                  <UiButton
+                    className="secondary"
+                    onClick={() => setDesk({ id: device.id, epoch: connection.connectionEpoch })}
+                  >
+                    控制电脑桌面
+                  </UiButton>
+                )}
+                {device.status === "connected" && (
+                  <UiButton
+                    className="text-button"
+                    disabled={!!busy}
+                    onClick={() => void perform(device.id, () => devices.disconnect(device.id))}
+                  >
+                    断开本次连接
                   </UiButton>
                 )}
                 {(device.status === "offline" || device.status === "waiting") && (
@@ -278,7 +331,10 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                 <UiButton
                   className="icon-button"
                   aria-label={`移除 ${device.name}`}
-                  onClick={() => setRemove(device)}
+                  onClick={() => {
+                    setError("");
+                    setRemove(device);
+                  }}
                 >
                   <Trash2 size={14} />
                 </UiButton>
@@ -366,7 +422,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
         {tab === "mobile" ? (
           <>
             <p className="device-page-description">
-              用手机扫码连接这台电脑，按设备权限查看会话、跟进任务和处理审批。
+              用手机扫码配对。授权后，可在手机上控制这台电脑的桌面。
             </p>
             <RemoteAccessSettings controlId={accessControlId} />
             <RemoteSettings key="mobile" kind="mobile" accessControlId={accessControlId} />
@@ -422,7 +478,8 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
             ) : (
               <>
                 <p className="device-page-description">
-                  电脑配对后，由任务执行电脑授予「完整设备协作」权限，即可在这里派发任务、查看进度和汇总结果。
+                  电脑配对后，由任务执行电脑授予「仅 Lumo
+                  设备协作」权限，即可在这里派发任务、查看进度和汇总结果。
                 </p>
                 {deviceCards ||
                   (busy === "restore" ? (
@@ -437,7 +494,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                       title="暂无可分派任务的电脑"
                       description={
                         savedDevices.length
-                          ? "在执行电脑的「电脑配对」将设备权限设为「完整设备协作」，并保持连接。"
+                          ? "在执行电脑的「电脑配对」将设备权限设为「仅 Lumo 设备协作」，并保持连接。"
                           : "用页签右侧的「添加电脑」配对要执行任务的电脑。"
                       }
                     />
@@ -664,26 +721,21 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
         <Modal title="移除电脑" onClose={() => setRemove(undefined)}>
           <p>
             从此控制端移除「{remove.name}
-            」？电脑上已经启动的任务会继续执行，协作记录仍会保留。
+            」？确认移除只会清除此控制端的配对记录。永久解除配对会让原配对串失效。
           </p>
+          <p className="device-muted">已启动的任务会继续执行，协作记录仍会保留。</p>
           {error && <MessageFeedback>{error}</MessageFeedback>}
-          <UiButton
-            className="primary"
-            disabled={!!busy}
-            onClick={() =>
-              void perform("remove", async () => {
-                await devices.removeDevice(remove.id);
-                setSelected((previous) => {
-                  const next = { ...previous };
-                  delete next[remove.id];
-                  return next;
-                });
-                setRemove(undefined);
-              })
-            }
-          >
-            确认移除
-          </UiButton>
+          <div className="modal-actions">
+            <UiButton className="danger" disabled={!!busy} onClick={() => removeComputer(true)}>
+              永久解除配对
+            </UiButton>
+            <UiButton className="secondary" disabled={!!busy} onClick={() => setRemove(undefined)}>
+              取消
+            </UiButton>
+            <UiButton className="primary" disabled={!!busy} onClick={() => removeComputer(false)}>
+              确认移除
+            </UiButton>
+          </div>
         </Modal>
       )}
       {viewer && <RemoteDeviceSession task={viewer} onClose={() => setViewer(undefined)} />}
@@ -743,18 +795,59 @@ export function RemoteDeviceSession({
     </Modal>
   );
 }
-function DeviceApprovalDesk({ device, onClose }: { device: SavedDevice; onClose: () => void }) {
-  useSyncExternalStore(devices.subscribe, getDevices);
-  const state = devices.snapshotFor(device.id);
-  const connected = state?.status === "connected";
-  const canView = connected && state.snapshot.capabilities?.includes("remote_window_v1");
-  const epoch = state?.connectionEpoch;
-  const identity = canView ? `${device.id}:${epoch}` : undefined;
-  const [opened, setOpened] = useState(() => ({ identity, attempt: 0 }));
-  const [list, setList] = useState(false);
+type ScreenInput = ReturnType<typeof useRemoteWindow>["input"];
+
+function ScreenKeyboard({ input, busy }: { input: ScreenInput; busy: boolean }) {
+  const [text, setText] = useState("");
+  return (
+    <form
+      className="remote-player-keyboard"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (text && (await input({ kind: "text", text }))) setText("");
+      }}
+    >
+      <UiInput
+        aria-label="发送到电脑的文字"
+        placeholder="发送到电脑的文字"
+        value={text}
+        maxLength={256}
+        autoComplete="off"
+        spellCheck={false}
+        readOnly={busy}
+        onChange={(event) => setText(event.target.value)}
+      />
+      <button type="submit" className="remote-player-control" disabled={busy || !text}>
+        发送文字
+      </button>
+      <Menu
+        trigger={
+          <button type="button" className="remote-player-control" disabled={busy}>
+            常用按键
+          </button>
+        }
+        items={(Object.keys(screenKeys) as (keyof typeof screenKeys)[]).map((key) => ({
+          label: screenKeys[key],
+          onSelect: () => void input({ kind: "key", key }),
+        }))}
+      />
+    </form>
+  );
+}
+
+function RemoteDesk({
+  device,
+  epoch,
+  onClose,
+  onDisconnect,
+}: {
+  device: SavedDevice;
+  epoch?: number;
+  onClose: () => void;
+  onDisconnect: () => void;
+}) {
+  const [attempt, setAttempt] = useState<number | undefined>(0);
   const [zoom, setZoom] = useState(false);
-  const [connectionError, setConnectionError] = useState("");
-  const playing = !list && !!identity && opened.identity === identity;
   const request = useCallback(
     (method: string, args?: Record<string, unknown>) => {
       if (devices.snapshotFor(device.id)?.connectionEpoch !== epoch)
@@ -763,180 +856,89 @@ function DeviceApprovalDesk({ device, onClose }: { device: SavedDevice; onClose:
     },
     [device.id, epoch],
   );
-  const { frame, error, busy, click } = useRemoteWindow(
-    playing ? `${identity}:${opened.attempt}` : undefined,
+  const { frame, error, busy, input } = useRemoteWindow(
+    attempt !== undefined ? `${device.id}:${epoch}:${attempt}` : undefined,
     request,
   );
-  const canPause = playing && (!!frame || !error);
-  const approvals =
-    state?.snapshot.sessions.flatMap((session) =>
-      (session.pendingApprovals || []).map(({ messageId, approval }) => ({
-        session,
-        messageId,
-        approval,
-      })),
-    ) || [];
-  const showingList = connected && (!canView || list);
-  const showFrame = () => {
-    setOpened((previous) => ({ identity, attempt: previous.attempt + 1 }));
-    setList(false);
-  };
-  const pauseFrame = () => setOpened((previous) => ({ ...previous, identity: undefined }));
-  const changeConnection = async () => {
-    setConnectionError("");
-    try {
-      if (connected) {
-        pauseFrame();
-        await devices.disconnect(device.id);
-      } else await devices.reconnectDevice(device.id);
-    } catch (issue) {
-      setConnectionError(errorText(issue));
-    }
-  };
+  const playing = attempt !== undefined && (!!frame || !error);
   const ratio = frame ? frame.width / frame.height : 16 / 9;
   const scale = zoom ? 1.65 : 1;
   const imageWidth = `calc(${scale} * min(100cqw - 32px, (100cqh - 32px) * ${ratio}))`;
   return (
-    <section className="remote-player-screen" aria-label="远程审批">
+    <section className="remote-player-screen" aria-label="远程桌面">
       <header className="remote-player-heading">
         <button type="button" className="remote-player-control" onClick={onClose} autoFocus>
           <ArrowLeft size={17} aria-hidden="true" />
           <span>返回设备</span>
         </button>
         <span className="remote-player-rule" aria-hidden="true" />
-        <h2>{device.name}</h2>
-        <span className={`remote-player-status ${connected ? "online" : ""}`} role="status">
+        <h2>{device.name} · 远程桌面</h2>
+        {frame && (
+          <span className="remote-player-status remote-player-keys">
+            <span>点击画面启用键盘</span>
+            <span>键盘控制中 · Esc 退出</span>
+          </span>
+        )}
+        <span className="remote-player-status online" role="status">
           <i aria-hidden="true" />
           {statuses[device.status]}
         </span>
       </header>
-      {showingList ? (
-        <div className="remote-player-approvals">
-          <h3>待处理审批</h3>
-          {!approvals.length && <p role="status">当前没有待处理的审批。</p>}
-          {approvals.map(({ session, messageId, approval }) => (
-            <article key={JSON.stringify([session.id, messageId, approval.id])}>
-              <p>{session.name}</p>
-              <DeviceApproval
-                deviceId={device.id}
-                sessionId={session.id}
-                message={{ id: messageId, approval }}
-              />
-            </article>
-          ))}
-        </div>
-      ) : (
-        <div className="remote-player-stage">
-          {frame?.image ? (
-            <div className="remote-player-viewport">
-              <img
-                src={frame.image}
-                alt="电脑的 Lumo 审批窗口画面"
-                width={frame.width}
-                height={frame.height}
-                style={{ width: imageWidth }}
-                onClick={(event) => {
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  void click(
-                    (event.clientX - rect.left) / rect.width,
-                    (event.clientY - rect.top) / rect.height,
-                  );
-                }}
-              />
-            </div>
-          ) : (
-            <div className="remote-player-placeholder" role={error ? "alert" : "status"}>
-              {error ||
-                (playing ? "正在连接审批窗口…" : connected ? "画面已暂停" : "桌面连接已断开")}
-            </div>
-          )}
-          {!!error && !!frame && (
-            <p className="remote-player-error" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
-      )}
-      <footer className="remote-player-bar" aria-label="远程操作">
-        {canView && (
-          <div className="remote-player-tools">
-            <button
-              type="button"
-              className="remote-player-control"
-              onClick={canPause ? pauseFrame : showFrame}
-              disabled={playing && !frame && !error}
-            >
-              {canPause ? (
-                <Pause size={17} aria-hidden="true" />
-              ) : (
-                <Play size={17} aria-hidden="true" />
-              )}
-              <span>{canPause ? "暂停画面" : "查看画面"}</span>
-            </button>
-            <button
-              type="button"
-              className="remote-player-control"
-              disabled={!frame}
-              onClick={() => setZoom(!zoom)}
-            >
-              {zoom ? (
-                <Minimize size={17} aria-hidden="true" />
-              ) : (
-                <ZoomIn size={17} aria-hidden="true" />
-              )}
-              <span>{zoom ? "适应屏幕" : "放大"}</span>
-            </button>
-            <button
-              type="button"
-              className="remote-player-control"
-              aria-pressed={list}
-              onClick={() => {
-                if (list) showFrame();
-                else {
-                  pauseFrame();
-                  setList(true);
-                }
-              }}
-            >
-              <ListChecks size={17} aria-hidden="true" />
-              <span>审批列表</span>
-            </button>
+      <div className="remote-player-stage" aria-busy={busy}>
+        {frame?.image ? (
+          <div className="remote-player-viewport">
+            <DesktopScreen
+              key={frame.id}
+              frame={frame}
+              input={input}
+              width={imageWidth}
+              error={error}
+            />
+          </div>
+        ) : (
+          <div className="remote-player-placeholder" role={error ? "alert" : "status"}>
+            {error || (playing ? "正在连接电脑桌面…" : "画面已暂停")}
           </div>
         )}
-        <div className="remote-player-actions">
-          {frame?.actions?.map((box) => (
-            <button
-              type="button"
-              key={String(box.allow)}
-              className={`remote-player-control ${box.allow ? "remote-player-allow" : ""}`}
-              disabled={busy}
-              onClick={() => void click(box.x + box.width / 2, box.y + box.height / 2)}
-            >
-              {box.allow ? (
-                <Check size={17} aria-hidden="true" />
-              ) : (
-                <X size={17} aria-hidden="true" />
-              )}
-              <span>{box.allow ? "允许一次" : "拒绝"}</span>
-            </button>
-          ))}
+      </div>
+      <footer className="remote-player-bar" aria-label="远程操作">
+        <div className="remote-player-tools">
           <button
             type="button"
-            className="remote-player-control remote-player-disconnect"
-            onClick={() => void changeConnection()}
-            disabled={device.status === "connecting"}
+            className="remote-player-control"
+            onClick={() => setAttempt(playing ? undefined : (attempt ?? 0) + 1)}
+            disabled={playing && !frame}
           >
-            {connected ? (
-              <Unplug size={17} aria-hidden="true" />
+            {playing ? (
+              <Pause size={17} aria-hidden="true" />
             ) : (
-              <Link2 size={17} aria-hidden="true" />
+              <Play size={17} aria-hidden="true" />
             )}
-            <span>
-              {connected ? "断开连接" : device.status === "connecting" ? "连接中" : "重新连接"}
-            </span>
+            <span>{playing ? "暂停画面" : "查看画面"}</span>
+          </button>
+          <button
+            type="button"
+            className="remote-player-control"
+            disabled={!frame}
+            onClick={() => setZoom(!zoom)}
+          >
+            {zoom ? (
+              <Minimize size={17} aria-hidden="true" />
+            ) : (
+              <ZoomIn size={17} aria-hidden="true" />
+            )}
+            <span>{zoom ? "适应屏幕" : "放大"}</span>
           </button>
         </div>
-        {!!connectionError && <p role="alert">{connectionError}</p>}
+        {frame && <ScreenKeyboard input={input} busy={busy} />}
+        <button
+          type="button"
+          className="remote-player-control remote-player-disconnect"
+          onClick={onDisconnect}
+        >
+          <Unplug size={17} aria-hidden="true" />
+          <span>断开连接</span>
+        </button>
       </footer>
     </section>
   );

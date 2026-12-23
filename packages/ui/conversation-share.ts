@@ -22,10 +22,16 @@ export type ShareDraftTarget = {
   anchorId?: string;
 };
 export type TextSelection = { start: number; end: number };
+export type RenderedShareSelection = {
+  pieces: string[];
+  prefix: string;
+  suffix: string;
+};
 export type DraftMessage = ShareDraftMessage & {
   included: boolean;
   sourceLength: number;
   masks: TextSelection[];
+  kept?: boolean;
 };
 export type ShareTextPart = { text: string; marked?: boolean; masked?: boolean };
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -53,6 +59,13 @@ export function shareTextParts(row: DraftMessage, preview: boolean): ShareTextPa
   return parts;
 }
 
+function sharePreviewText(row: DraftMessage) {
+  if (!row.masks.length) return row.text;
+  return shareTextParts(row, true)
+    .map((part) => part.text)
+    .join("");
+}
+
 function sourceOffset(masks: TextSelection[], offset: number, end: boolean) {
   let delta = 0;
   for (const mask of masks) {
@@ -74,10 +87,60 @@ function mergeMasks(masks: TextSelection[]) {
   return result;
 }
 
-export function useShareDraft(call: ShareCall, target: ShareDraftTarget, newId: () => string) {
+const markdownGap = /^(?:[\s*_~`>|#[\]{}()+.\\-]|<br\s*\/?>)*$/i;
+const contextText = (value: string) => value.replace(/[\s*_~`>|#[\]{}()+.\\-]+/g, "");
+
+export function shareSelectionInSource(text: string, selection: RenderedShareSelection) {
+  const pieces = selection.pieces.map((piece) => redactShareText(piece).trim()).filter(Boolean);
+  if (!pieces.length) return;
+  const [first, ...rest] = pieces;
+  const prefix = contextText(selection.prefix);
+  const suffix = contextText(selection.suffix);
+  let best: TextSelection | undefined;
+  let bestScore = -1;
+  for (let start = text.indexOf(first); start !== -1; start = text.indexOf(first, start + 1)) {
+    let end = start + first.length;
+    for (const piece of rest) {
+      const next = text.indexOf(piece, end);
+      if (next === -1 || !markdownGap.test(text.slice(end, next))) {
+        end = -1;
+        break;
+      }
+      end = next + piece.length;
+    }
+    if (end === -1) continue;
+    const before = contextText(text.slice(Math.max(0, start - 120), start));
+    const after = contextText(text.slice(end, end + 120));
+    let left = 0;
+    let right = 0;
+    while (
+      left < prefix.length &&
+      left < before.length &&
+      prefix.at(-left - 1) === before.at(-left - 1)
+    )
+      left++;
+    while (right < suffix.length && right < after.length && suffix[right] === after[right]) right++;
+    const score = left + right;
+    if (score > bestScore) {
+      best = { start, end };
+      bestScore = score;
+    } else if (score === bestScore) {
+      if (score === prefix.length + suffix.length) return;
+      best = undefined;
+    }
+  }
+  return best;
+}
+
+export function useShareDraft(
+  call: ShareCall,
+  target: ShareDraftTarget | undefined,
+  newId: () => string,
+) {
+  const [owner, setOwner] = useState(target);
   const [messages, setMessages] = useState<DraftMessage[]>([]);
   const [previous, setPrevious] = useState<string | null>();
-  const [title, setTitle] = useState(target.title || shareDefaultTitle);
+  const [title, setTitle] = useState(target?.title || shareDefaultTitle);
   const [expiresAt, setExpiresAt] = useState(
     () => Math.floor((Date.now() + shareDefaultLifetimeMs) / 60000) * 60000,
   );
@@ -85,43 +148,73 @@ export function useShareDraft(call: ShareCall, target: ShareDraftTarget, newId: 
   const [error, setError] = useState("");
   const [published, setPublished] = useState<ShareRecord>();
   const [started, setStarted] = useState(false);
-  const busy = useRef(false);
+  const operation = useRef<AbortController>(undefined);
   const publishAttempt = useRef<{ body: string; requestId: string }>(undefined);
 
-  async function run<T>(work: () => Promise<T>) {
-    if (busy.current) return;
-    busy.current = true;
+  if (owner !== target) {
+    setOwner(target);
+    setMessages([]);
+    setPrevious(undefined);
+    setTitle(target?.title || shareDefaultTitle);
+    setExpiresAt(Math.floor((Date.now() + shareDefaultLifetimeMs) / 60000) * 60000);
+    setWorking(false);
+    setError("");
+    setPublished(undefined);
+    setStarted(false);
+  }
+
+  async function run<T>(work: (signal: AbortSignal) => Promise<T>) {
+    if (operation.current || !target) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    operation.current = controller;
     setWorking(true);
     setError("");
     try {
-      return await work();
+      return await work(signal);
     } catch (error) {
-      setError(errorText(error));
+      if (!signal.aborted) setError(errorText(error));
     } finally {
-      busy.current = false;
-      setWorking(false);
+      if (operation.current === controller) {
+        operation.current = undefined;
+        setWorking(false);
+      }
     }
   }
 
-  function readHistory(mode: "initial" | "older" | "all" = "older") {
-    return run(async () => {
+  function readHistory(
+    mode: "initial" | "older" | "all" = "older",
+    until?: string,
+    apply?: (row: DraftMessage) => void,
+  ) {
+    if (!target) return;
+    return run(async (signal) => {
       let before = previous;
+      const cursors = new Set(before ? [before] : []);
       let count = messages.length;
       let pages = 0;
-      let foundAnchor = !target.anchorId;
+      const anchor = until || target.anchorId;
+      let foundAnchor = !anchor;
       do {
         if (before === null) break;
         const page = await call<ShareHistory>("share_history", {
           sessionId: target.sessionId,
           ...(before ? { before } : {}),
         });
+        if (signal.aborted) return;
+        if (page.previous !== null) {
+          if (!page.previous || cursors.has(page.previous))
+            throw Error("历史消息位置已失效，请重新打开分享预览。");
+          cursors.add(page.previous);
+        }
         const rows = page.messages.map((row) => ({
           ...row,
           included: false,
           sourceLength: row.text.length,
           masks: [],
         }));
-        foundAnchor ||= rows.some((row) => row.id === target.anchorId);
+        const found = rows.find((row) => row.id === anchor);
+        foundAnchor ||= !!found;
         count += rows.length;
         before = page.previous;
         setPrevious(before);
@@ -131,12 +224,19 @@ export function useShareDraft(call: ShareCall, target: ShareDraftTarget, newId: 
         });
         setStarted(true);
         pages++;
+        if (until && found) {
+          apply?.(found);
+          return;
+        }
       } while (
         before !== null &&
-        (mode === "all"
-          ? count <= shareLimits.messages
-          : mode === "initial" && (pages < 3 || (!foundAnchor && pages < 18)))
+        (until
+          ? !foundAnchor
+          : mode === "all"
+            ? count <= shareLimits.messages
+            : mode === "initial" && (pages < 3 || (!foundAnchor && pages < 18)))
       );
+      if (until) throw Error("这条消息的正文不可分享，或已发生变化。请重新进入分享选择。");
       if (mode !== "all") return;
       if (before !== null || count > shareLimits.messages)
         throw Error(`会话超过 ${shareLimits.messages} 条消息，请选择其中一部分`);
@@ -144,10 +244,24 @@ export function useShareDraft(call: ShareCall, target: ShareDraftTarget, newId: 
     });
   }
 
-  // Each mounted draft owns one session. A new session opens a new draft.
   useEffect(() => {
     void readHistory("initial");
-  }, []);
+    return () => {
+      operation.current?.abort();
+      operation.current = undefined;
+      publishAttempt.current = undefined;
+    };
+  }, [target]);
+
+  const byId = useMemo(() => new Map(messages.map((row) => [row.id, row])), [messages]);
+
+  function withMessage(id: string, apply: (row: DraftMessage) => void) {
+    if (operation.current) return;
+    setError("");
+    const row = byId.get(id);
+    if (row) apply(row);
+    else void readHistory("older", id, apply);
+  }
 
   function change(id: string, update: (row: DraftMessage) => DraftMessage) {
     setMessages((old) => old.map((row) => (row.id === id ? update(row) : row)));
@@ -164,6 +278,7 @@ export function useShareDraft(call: ShareCall, target: ShareDraftTarget, newId: 
       return {
         ...row,
         included: true,
+        kept: true,
         text: row.text.slice(start, end),
         masks: row.masks
           .filter((mask) => mask.start < end && mask.end > start)
@@ -176,14 +291,40 @@ export function useShareDraft(call: ShareCall, target: ShareDraftTarget, newId: 
     });
   }
 
+  function editRendered(
+    id: string,
+    rendered: RenderedShareSelection,
+    mode: "mask" | "keep",
+    preview = false,
+  ) {
+    if (operation.current) return false;
+    const apply = (row: DraftMessage) => {
+      const text = preview ? sharePreviewText(row) : row.text;
+      const selection = shareSelectionInSource(text, rendered);
+      if (!selection) {
+        setError("这段文字无法定位，请在同一段正文内重新选取。");
+        return false;
+      }
+      setError("");
+      edit(id, selection, mode, preview);
+      return true;
+    };
+    const row = byId.get(id);
+    if (row) return apply(row);
+    withMessage(id, apply);
+    return false;
+  }
+
   function readMore(row: DraftMessage) {
-    return run(async () => {
+    if (!target) return;
+    return run(async (signal) => {
       const next = await call<{ text: string; nextOffset: number | null }>("share_text", {
         sessionId: target.sessionId,
         messageId: row.id,
         offset: row.sourceLength,
         ...(row.revision ? { revision: row.revision } : {}),
       });
+      if (signal.aborted) return;
       change(row.id, (current) => ({
         ...current,
         text: current.text + next.text,
@@ -196,21 +337,24 @@ export function useShareDraft(call: ShareCall, target: ShareDraftTarget, newId: 
   const included = useMemo(() => messages.filter(({ included }) => included), [messages]);
   const content = useMemo(
     () => ({
-      title: redactShareText(title.trim() || shareDefaultTitle).slice(0, shareLimits.title),
-      messages: included.map((row) => ({
-        role: row.role,
-        text: shareTextParts(row, true)
-          .map((part) => part.text)
-          .join(""),
-      })),
+      title: redactShareText(title.trim() || shareDefaultTitle)
+        .slice(0, shareLimits.title)
+        .replace(/\p{Surrogate}/gu, "")
+        .trimEnd(),
+      messages: included.map((row) => ({ role: row.role, text: sharePreviewText(row) })),
     }),
     [included, title],
   );
-  const validation = included.some((row) => row.truncated)
-    ? "所选消息还有未加载的内容，请加载余下文字、仅保留选区，或取消勾选。"
-    : shareContentError(content, target.transport === "legacy" ? legacyShareBytes : undefined);
-  const publish = () =>
-    run(async () => {
+  const validation = useMemo(
+    () =>
+      included.some((row) => row.truncated)
+        ? "所选消息还有未加载的内容，请加载余下文字、仅保留选区，或取消勾选。"
+        : shareContentError(content, target?.transport === "legacy" ? legacyShareBytes : undefined),
+    [included, content, target?.transport],
+  );
+  const publish = () => {
+    if (!target) return;
+    return run(async (signal) => {
       if (validation || published) return;
       const expiry = shareExpiryError(expiresAt);
       if (expiry) throw Error(expiry);
@@ -220,19 +364,22 @@ export function useShareDraft(call: ShareCall, target: ShareDraftTarget, newId: 
       const payload = { ...content, expiresAt, requestId: publishAttempt.current.requestId };
       const { share } =
         target.transport === "paired"
-          ? await publishPairedShare(call, payload)
+          ? await publishPairedShare(call, payload, signal)
           : await call<{ share: ShareRecord }>("share_create", { payload });
-      setPublished(share);
+      if (!signal.aborted) setPublished(share);
     });
+  };
 
   return {
     messages,
+    byId,
     included,
     content,
     started,
     previous,
     working,
     error,
+    setError,
     published,
     validation,
     title,
@@ -241,9 +388,12 @@ export function useShareDraft(call: ShareCall, target: ShareDraftTarget, newId: 
     setExpiresAt,
     readHistory,
     readMore,
+    withMessage,
     edit,
+    editRendered,
     publish,
-    include: (id: string, included: boolean) => change(id, (row) => ({ ...row, included })),
+    include: (id: string, included: boolean) =>
+      withMessage(id, () => change(id, (row) => ({ ...row, included }))),
     allSelected: previous === null && messages.length > 0 && included.length === messages.length,
     toggleAll: () => {
       if (previous === null && included.length === messages.length)
@@ -251,12 +401,14 @@ export function useShareDraft(call: ShareCall, target: ShareDraftTarget, newId: 
       else return readHistory("all");
     },
     includeFrom: (id: string) =>
-      setMessages((old) => {
-        const index = old.findIndex((row) => row.id === id);
-        return index < 0
-          ? old
-          : old.map((row, i) => (i < index ? row : { ...row, included: true }));
-      }),
+      withMessage(id, () =>
+        setMessages((old) => {
+          const index = old.findIndex((row) => row.id === id);
+          return index < 0
+            ? old
+            : old.map((row, i) => (i < index ? row : { ...row, included: true }));
+        }),
+      ),
   };
 }
 

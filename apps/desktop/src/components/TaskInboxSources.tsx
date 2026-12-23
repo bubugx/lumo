@@ -2,9 +2,11 @@ import { useId, useState } from "react";
 import { Button, Input, Textarea } from "@lumo/ui";
 import {
   ArrowUpRight,
+  Braces,
   Check,
   ChevronDown,
   Clock3,
+  FlaskConical,
   Plug,
   MessageSquare,
   Play,
@@ -277,8 +279,9 @@ export function TaskInboxSources({
           <ExternalTaskSettings
             active={open && source === "mcp"}
             renderTest={(running) => (
-              <details className="inbox-source-disclosure">
+              <details className="inbox-source-disclosure inbox-source-panel">
                 <summary>
+                  <FlaskConical size={16} aria-hidden="true" />
                   测试接口
                   <ChevronDown size={14} aria-hidden="true" />
                 </summary>
@@ -325,12 +328,13 @@ export function TaskInboxSources({
               </details>
             )}
           />
-          <details className="inbox-source-disclosure">
+          <details className="inbox-source-disclosure inbox-source-panel">
             <summary>
+              <Braces size={16} aria-hidden="true" />
               调用示例与参数
               <ChevronDown size={14} aria-hidden="true" />
             </summary>
-            <div className="inbox-source-detail-body">
+            <div className="inbox-source-detail-body" data-selectable="true">
               <p>
                 MCP 调用工具 <code>lumo_propose_task</code>。HTTP 使用{" "}
                 <code>POST /v1/task-inbox/items</code>。两种方式都使用客户端的 OAuth 访问令牌。
@@ -372,7 +376,7 @@ export function TaskInboxSources({
                   <dt>执行器 ID</dt>
                   {hub.agents.map((item) => (
                     <dd key={item.id}>
-                      {item.name} <code>{item.id}</code>
+                      <span>{item.name}</span> <code>{item.id}</code>
                     </dd>
                   ))}
                 </dl>

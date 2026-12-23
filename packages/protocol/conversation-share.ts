@@ -138,27 +138,42 @@ export function shareLocalDateTime(value: number) {
   return `${time.getFullYear()}-${pad(time.getMonth() + 1)}-${pad(time.getDate())}T${pad(time.getHours())}:${pad(time.getMinutes())}`;
 }
 
-export function shareContentError(
-  content: ShareContent,
-  maxBytes: number = shareLimits.bytes,
-): string {
-  if (!content.messages.length) return "请至少选择一条有内容的消息。";
+export function validateShareContent(content: ShareContent, maxBytes: number = shareLimits.bytes) {
+  if (!content.messages.length) return { error: "请至少选择一条有内容的消息。" };
   if (content.messages.length > shareLimits.messages)
-    return `一次最多分享 ${shareLimits.messages} 条消息，请缩小选择范围。`;
+    return { error: `一次最多分享 ${shareLimits.messages} 条消息，请缩小选择范围。` };
+  const title = content.title.trim();
+  if (!title || /[\r\n]/.test(content.title) || content.messages.some(({ text }) => !text.trim()))
+    return { error: "分享标题或消息为空，或标题包含换行" };
   if (content.messages.some(({ text }) => text.length > shareLimits.message))
-    return "单条消息过长，请仅保留要分享的片段。";
-  if (new TextEncoder().encode(JSON.stringify(content)).length > maxBytes)
-    return maxBytes === legacyShareBytes
-      ? "当前配对电脑最多支持 128 KB，请缩小选择范围或更新电脑端。"
-      : "分享超过 5 MB，请缩小选择范围。";
-  return "";
+    return { error: "单条消息过长，请仅保留要分享的片段。" };
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({ title, messages: content.messages }),
+  ).length;
+  if (bytes > maxBytes)
+    return {
+      error:
+        maxBytes === legacyShareBytes
+          ? "当前配对电脑最多支持 128 KB，请缩小选择范围或更新电脑端。"
+          : "分享超过 5 MB，请缩小选择范围。",
+    };
+  return { error: "", title, bytes };
+}
+
+export function shareContentError(content: ShareContent, maxBytes?: number): string {
+  return validateShareContent(content, maxBytes).error;
 }
 
 // Even with JSON escaping and the encrypted envelope, a part fits in a 1 MiB relay frame.
 const sharePartLength = 96 * 1024;
 const sharePartCount = Math.ceil(shareRequestBytes / (sharePartLength - 1));
 
-export async function publishPairedShare(call: ShareCall, payload: ShareCreate) {
+export async function publishPairedShare(
+  call: ShareCall,
+  payload: ShareCreate,
+  signal?: AbortSignal,
+) {
+  if (signal?.aborted) throw Error("分享已取消。");
   const body = JSON.stringify(payload);
   if (new TextEncoder().encode(body).length <= legacyShareBytes + 1024)
     return call<{ share: ShareRecord }>("share_create", { payload });
@@ -171,6 +186,7 @@ export async function publishPairedShare(call: ShareCall, payload: ShareCreate) 
     if (end === body.length)
       return call<{ share: ShareRecord }>("share_create_part", { ...args, final: true });
     await call("share_create_part", args);
+    if (signal?.aborted) throw Error("分享已取消。");
     start = end;
   }
   throw Error("分享内容为空。");

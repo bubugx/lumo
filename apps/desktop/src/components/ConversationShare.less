@@ -6,6 +6,7 @@
   flex-direction: column;
   background: var(--surface);
   min-width: 0;
+  animation: share-mode-enter var(--motion-fast, 160ms) var(--motion-ease-out, ease-out) both;
 }
 .share-toolbar {
   display: flex;
@@ -64,11 +65,65 @@
 .share-range::after {
   content: "";
   flex: 1;
-  border-top: 1px solid var(--input-border);
+  border-top: 1px solid var(--border);
 }
-.share-range button,
-.share-older {
+.share-range button {
+  color: var(--muted);
   font-size: 12px;
+  white-space: nowrap;
+}
+.conversation:not([inert]) .share-selection-controls,
+.conversation:not([inert]) .share-message-control {
+  animation: share-mode-enter var(--motion-fast, 160ms) var(--motion-ease-out, ease-out) both;
+}
+.share-message-control {
+  position: absolute;
+  inset-inline-start: -24px;
+  inset-block-start: 5px;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+.share-message-control > span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #bb8426;
+}
+.message[data-share-row] {
+  border-radius: 8px;
+  transition: background-color var(--motion-fast, 160ms) ease-out;
+}
+.message[data-share-checked] {
+  background: var(--workbench-selection);
+}
+.workbench > .conversation[inert],
+.workbench > .execution-float[inert] {
+  visibility: hidden;
+}
+::highlight(share-annotation) {
+  color: inherit;
+  background: #f5db9f;
+}
+@keyframes share-mode-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .share-workbench,
+  .conversation:not([inert]) .share-selection-controls,
+  .conversation:not([inert]) .share-message-control {
+    animation: none;
+  }
+  .message[data-share-row] {
+    transition: none;
+  }
 }
 .share-scroll {
   flex: 1;
@@ -92,19 +147,6 @@
   border-radius: 8px;
   min-width: 0;
 }
-.share-thread-row[data-selectable] {
-  cursor: pointer;
-}
-.share-thread-row[data-checked] {
-  background: var(--workbench-selection);
-}
-.share-thread-row[data-selectable]:hover:not([data-checked]) {
-  background: var(--soft);
-}
-.share-thread-row > input {
-  flex-shrink: 0;
-  margin: 8px 0 0;
-}
 .share-thread-message {
   min-width: 0;
   max-width: min(88%, 660px);
@@ -125,7 +167,6 @@
   font-size: 14px;
   line-height: 1.65;
   line-break: strict;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   unicode-bidi: plaintext;
   cursor: text;
@@ -136,28 +177,8 @@
   background: var(--hover);
   border-radius: 12px 12px 4px 12px;
 }
-.share-marked {
-  color: inherit;
-  background: color-mix(in srgb, #d69a30 34%, var(--surface));
-  box-decoration-break: clone;
-}
-.share-removed {
-  color: var(--text);
-  background: var(--hover);
-  padding: 0 3px;
-  border-radius: 3px;
-  outline: 1px solid var(--input-border);
-  white-space: nowrap;
-}
 .share-selection-actions {
   z-index: 300;
-}
-.share-older {
-  align-self: center;
-}
-.share-empty {
-  margin: 20px auto;
-  color: var(--muted);
 }
 .share-fields {
   display: grid;

@@ -11,6 +11,9 @@ import {
 } from "./device-storage";
 export const devices = new DeviceRegistry(
   {
+    revokePairing: desktop
+      ? ({ server, room, token }) => call<void>("remote_revoke", { server, room, token })
+      : undefined,
     readRegistry: () => read("registry"),
     writeRegistry: (value) => write("registry", value),
     readLink: (id) => read(`link.${id}`),

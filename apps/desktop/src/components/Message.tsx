@@ -233,6 +233,9 @@ export const MessageView = memo(function MessageView({
   display = "timeline",
   relatedCount,
   beforeReply,
+  shareControl,
+  shareSelected,
+  onShareClick,
 }: {
   message: Message;
   sessionId?: string;
@@ -240,6 +243,9 @@ export const MessageView = memo(function MessageView({
   display?: "timeline" | "execution" | "discussion";
   relatedCount?: number;
   beforeReply?: () => void;
+  shareControl?: React.ReactNode;
+  shareSelected?: boolean;
+  onShareClick?: React.MouseEventHandler<HTMLElement>;
 }) {
   const source = useConversationSource();
   const [remoteOpen, setRemoteOpen] = useState(false);
@@ -606,9 +612,13 @@ export const MessageView = memo(function MessageView({
           : undefined
       }
       data-message-id={m.id}
+      data-share-row={shareControl ? m.id : undefined}
+      data-share-checked={shareSelected || undefined}
+      onClick={onShareClick}
       tabIndex={0}
       className={`message ${m.role}${concierge ? " lumo-bubble-message" : ""}${pluginPush ? ` plugin-push-message plugin-push-${pluginPush.mode}` : ""} ${editingText !== null ? "is-editing" : ""} ${m.roleId ? "has-role" : ""} ${agent?.avatar ? "has-agent-avatar" : ""}`}
     >
+      {shareControl}
       <div className="message-avatar">
         {pluginPush ? (
           pushPlugin?.iconData ? (

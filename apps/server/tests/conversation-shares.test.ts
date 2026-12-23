@@ -28,6 +28,55 @@ const draft = (text = "分享正文") => ({
   messages: [{ role: "user", text }],
 });
 
+test("cancelled paired shares stop sending and any unfinished upload expires", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const upload = createShareUpload();
+  const controller = new AbortController();
+  const calls: string[] = [];
+  const call: ShareCall = async <T>(method: string, args = {}) => {
+    calls.push(method);
+    assert.equal(upload.accept(args), undefined);
+    controller.abort();
+    return null as T;
+  };
+  const payload: ShareCreate = {
+    ...draft(),
+    lifetime: 3600,
+    messages: Array.from({ length: 5 }, () => ({ role: "user", text: "a".repeat(32_000) })),
+  };
+  await assert.rejects(publishPairedShare(call, payload, controller.signal), /分享已取消/);
+  payload.messages = [{ role: "user", text: "短消息" }];
+  await assert.rejects(publishPairedShare(call, payload, controller.signal), /分享已取消/);
+  assert.deepEqual(calls, ["share_create_part"]);
+  t.mock.timers.tick(30_000);
+  assert.throws(
+    () => upload.accept({ requestId: payload.requestId, index: 1, chunk: "late" }),
+    /分享传输已中断/,
+  );
+});
+
+test("the preview and server both reject blank text and multiline titles", async (t) => {
+  const app = await createApp({ database: ":memory:" });
+  t.after(() => app.close());
+  const content: ShareContent = { title: "分享", messages: [{ role: "user", text: "正文" }] };
+  for (const invalid of [
+    { ...content, title: "   " },
+    { ...content, title: "第一行\n第二行" },
+    { ...content, messages: [{ role: "user" as const, text: " \n " }] },
+  ]) {
+    const error = shareContentError(invalid);
+    assert.match(error, /为空|换行/);
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/shares",
+      headers: owner,
+      payload: { ...draft(), ...invalid },
+    });
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.json().error, error);
+  }
+});
+
 test("a 5 MiB snapshot can be uploaded in relay-sized parts, and larger snapshots are rejected", async (t) => {
   const app = await createApp({ database: ":memory:" });
   const upload = createShareUpload();
@@ -116,7 +165,12 @@ test("only the locally processed text is persisted and rendered, and expired sna
   assert.ok(page.body.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
   assert.ok(!page.body.includes("<script>"));
   assert.ok(!page.body.includes("非公开名称"));
-  assert.equal((await app.inject({ method: "HEAD", url: share.url })).statusCode, 200);
+  const head = await app.inject({ method: "HEAD", url: share.url });
+  assert.equal(head.statusCode, 200);
+  assert.equal(head.body, "");
+  assert.equal(head.headers["content-type"], page.headers["content-type"]);
+  assert.equal(head.headers["cache-control"], "no-store");
+  assert.equal(head.headers["content-length"], undefined);
   assert.equal((await app.inject({ url: "/v1/shares", headers: other })).json().shares.length, 0);
   assert.equal(
     (await app.inject({ method: "DELETE", url: `/v1/shares/${share.id}`, headers: other }))
@@ -129,6 +183,7 @@ test("only the locally processed text is persisted and rendered, and expired sna
     .run(Date.now() - 1, share.id);
   const expired = await app.inject(share.url);
   assert.equal(expired.statusCode, 404);
+  assert.equal((await app.inject({ method: "HEAD", url: share.url })).statusCode, 404);
   assert.match(expired.body, /<p class="status">404<\/p>/);
   assert.equal((await app.inject({ url: "/v1/shares", headers: owner })).json().shares.length, 0);
   t.mock.timers.tick(15000);

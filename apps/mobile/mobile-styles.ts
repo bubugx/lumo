@@ -20,6 +20,14 @@ export const styles = StyleSheet.create({
   },
   lumoToolbarText: { flex: 1, color: nav.accent, fontSize: 13, fontWeight: "500" },
   lumoToolbarMeta: { color: nav.secondary, fontSize: 12 },
+  lumoLinkFeedback: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    backgroundColor: nav.grouped,
+  },
   lumoTabBadge: {
     position: "absolute",
     top: -2,

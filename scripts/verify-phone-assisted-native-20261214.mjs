@@ -13,7 +13,9 @@ import assert from "node:assert/strict";
 import WebSocket from "ws";
 import { createApp } from "../apps/server/src/app.ts";
 
-const output = resolve(process.env.LUMO_PHONE_ASSISTED_QA_OUTPUT || "work/phone-assisted-native-20261214");
+const output = resolve(
+  process.env.LUMO_PHONE_ASSISTED_QA_OUTPUT || "work/phone-assisted-native-20261214",
+);
 const temporary = await mkdtemp(join(tmpdir(), "lumo-phone-assisted-"));
 const identifier = `studio.lumo.qa.phone-assisted-${Date.now()}`;
 const qaRoot = join(homedir(), ".lumo/instances", identifier);
@@ -125,7 +127,7 @@ const bridge = createServer(async (request, response) => {
 });
 await new Promise((done) => bridge.listen(0, "127.0.0.1", done));
 const endpoint = `http://127.0.0.1:${bridge.address().port}/${secret}/`;
-const source = `import React from'react';import{createRoot}from'react-dom/client';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{call}from'./lib/bridge';import{getCurrentWindow}from'@tauri-apps/api/window';import{devices}from'./lib/devices';import{SettingsPage}from'./components/Management';import{mobileRemote,desktopRemote,initRemote,startRemoteAccess}from'./lib/remote';import{endRemoteAccess,useRemoteAccess}from'./lib/remote-access';import'./styles.less';import'./theme.less';
+const source = `import React from'react';import{createRoot}from'react-dom/client';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{call}from'./lib/bridge';import{devices}from'./lib/devices';import{SettingsPage}from'./components/Management';import{mobileRemote,desktopRemote,initRemote,startRemoteAccess}from'./lib/remote';import{endRemoteAccess,useRemoteAccess}from'./lib/remote-access';import'./styles.less';import'./theme.less';
 const endpoint=${JSON.stringify(endpoint)};const post=(route,data)=>fetch(endpoint+route,{method:'POST',body:JSON.stringify(data)});(async()=>{try{
 if(new URLSearchParams(location.search).has('controller')){
   useHub.setState({settingsTarget:{tab:'remote',itemId:'desktop'}});
@@ -135,29 +137,19 @@ if(new URLSearchParams(location.search).has('controller')){
   window.__qaPair=(link)=>devices.connect(link);
   return;
 }
-const configs=await(await fetch(endpoint+'bootstrap')).json();const seed={...initial,workspaces:[],sessions:[],roles:[],profiles:[],plugins:[],petEnabled:false,hostEventCursor:0};await call('save_state',{snapshot:seed});useHub.setState({...seed,ready:true});const startupAccess=await call('remote_access_status');if(Boolean(startupAccess?.accepting)!==(configs.bootMode==='restore'))throw Error('远程接入开关未按预期恢复');await initRemote();if(!startupAccess){let blocked=false;try{const cfg=configs.phoneConfig;await call('remote_connect',{server:cfg.server,room:cfg.room,token:cfg.desktopToken,key:cfg.key,channel:'mobile',accessId:'closed',connectionId:'closed-access'});}catch(error){blocked=String(error).includes('远程接入未开启');}if(!blocked)throw Error('宿主允许在远程接入关闭时建连');}if(configs.bootMode==='enable'){await mobileRemote.rememberRemote(configs.phoneConfig);await desktopRemote.rememberRemote(configs.desktopConfig);await startRemoteAccess();}createRoot(document.getElementById('root')).render(<main style={{padding:32}}><h1>手机协助电脑配对原生验收</h1><p>隔离数据目录、实际加密中继、实际原生桥</p></main>);await post('ready',{passed:true});let commits=0;
-function seedApproval(version){
-  useHub.setState({
-    sessions:[{id:'qa-session',name:'构建检查',agentId:'codex',created:1,status:'approval',messages:[
-      {id:'qa-message',runId:'qa-run',role:'assistant',time:1,blocks:[],status:'approval',
-        approval:{id:'qa-approval-'+version,title:'执行命令',question:false,input:{command:'pnpm check'}}}
-    ]}],
-    approve:async(message,allow)=>{
-      if(!allow || !message.approval)throw Error('QA 审批请求不符');
-      commits++;
-      useHub.setState({sessions:[]});
-    },
-  });
+const configs=await(await fetch(endpoint+'bootstrap')).json();const seed={...initial,workspaces:[],sessions:[],roles:[],profiles:[],plugins:[],petEnabled:false,hostEventCursor:0};await call('save_state',{snapshot:seed});useHub.setState({...seed,ready:true});const startupAccess=await call('remote_access_status');if(Boolean(startupAccess?.accepting)!==(configs.bootMode==='restore'))throw Error('远程接入开关未按预期恢复');await initRemote();if(!startupAccess){let blocked=false;try{const cfg=configs.phoneConfig;await call('remote_connect',{server:cfg.server,room:cfg.room,token:cfg.desktopToken,key:cfg.key,channel:'mobile',accessId:'closed',connectionId:'closed-access'});}catch(error){blocked=String(error).includes('远程接入未开启');}if(!blocked)throw Error('宿主允许在远程接入关闭时建连');}if(configs.bootMode==='enable'){await mobileRemote.rememberRemote(configs.phoneConfig);await desktopRemote.rememberRemote(configs.desktopConfig);await startRemoteAccess();}createRoot(document.getElementById('root')).render(<main style={{padding:32}}><h1>手机协助电脑配对原生验收</h1><p>隔离数据目录、实际加密中继、实际原生桥</p></main>);await post('ready',{passed:true});let polling=false;setInterval(async()=>{if(polling)return;polling=true;try{const command=await(await fetch(endpoint+'access-command')).json();const access=useRemoteAccess.getState().access;
+
+if(command==='check'&&access){
+  globalThis.screenCheck=await call('remote_screen_check',{accessId:access.id}).then(()=>'ready',error=>String(error));
 }
-let polling=false;setInterval(async()=>{if(polling)return;polling=true;try{const command=await(await fetch(endpoint+'access-command')).json();const access=useRemoteAccess.getState().access;
-if(command?.seed)seedApproval(command.seed);
-if(command==='hide')await getCurrentWindow().hide();
-if(command==='show')await call('focus_main');
+if(command==='disconnect')await mobileRemote.remoteSuspend();
+if(command==='resume')await mobileRemote.restoreRemote();
+if(command==='unpair')await desktopRemote.remoteClose();
 if(command?.scope)await mobileRemote.setScope(command.scope);
 if(command?.desktopScope)await desktopRemote.setScope(command.desktopScope);
-if(command==='end'&&access)await endRemoteAccess(access.id);if(command==='open'&&!access)await startRemoteAccess();const raw=await call('device_controller_storage',{key:'assisted-registry',action:'read'});const channels=raw?JSON.parse(raw):[];const credentials=[];for(const channel of channels){const value=await call('remote_credentials',{channel,clear:false});credentials.push({channel,trusted:value?.trusted,delegated:value?.delegated,peerName:value?.peerName,peerFingerprint:value?.peerFingerprint,room:value?.room})}await post('status',{commits,sharing:mobileRemote.useRemote.getState().sharing,desktopSharing:desktopRemote.useRemote.getState().sharing,phoneRoom:mobileRemote.useRemote.getState().config?.room,desktopRoom:desktopRemote.useRemote.getState().config?.room,phoneApproved:mobileRemote.useRemote.getState().approved,accessId:useRemoteAccess.getState().access?.id,channels,credentials})}finally{polling=false}},150)}catch(error){await post('ready',{passed:false,error:String(error)})}})();`;
+if(command==='end'&&access)await endRemoteAccess(access.id);if(command==='open'&&!access)await startRemoteAccess();const raw=await call('device_controller_storage',{key:'assisted-registry',action:'read'});const channels=raw?JSON.parse(raw):[];const credentials=[];for(const channel of channels){const value=await call('remote_credentials',{channel,clear:false});credentials.push({channel,trusted:value?.trusted,delegated:value?.delegated,peerName:value?.peerName,peerFingerprint:value?.peerFingerprint,room:value?.room})}await post('status',{screenCheck:globalThis.screenCheck,sharing:mobileRemote.useRemote.getState().sharing,desktopSharing:desktopRemote.useRemote.getState().sharing,phoneRoom:mobileRemote.useRemote.getState().config?.room,desktopRoom:desktopRemote.useRemote.getState().config?.room,phoneApproved:mobileRemote.useRemote.getState().approved,accessId:useRemoteAccess.getState().access?.id,channels,credentials})}finally{polling=false}},150)}catch(error){await post('ready',{passed:false,error:String(error)})}})();`;
 const clients = [];
-try {
+verification: try {
   await build({
     root: resolve("apps/desktop"),
     configFile: resolve("apps/desktop/vite.config.ts"),
@@ -170,7 +162,9 @@ try {
         transform(code, id) {
           if (id === resolve("apps/desktop/src/main.tsx")) return source;
           if (id === resolve("apps/desktop/src/lib/device-storage.ts"))
-            return code.replace('import { call } from "./bridge";', `
+            return code.replace(
+              'import { call } from "./bridge";',
+              `
               import { call as nativeCall } from "./bridge";
               function call(command, args) {
                 if (!new URLSearchParams(location.search).has("controller")) return nativeCall(command, args);
@@ -179,11 +173,17 @@ try {
                 if (args.action === "write") sessionStorage.setItem(key, args.value);
                 if (args.action === "remove") sessionStorage.removeItem(key);
                 return Promise.resolve(sessionStorage.getItem(key));
-              }`);
+              }`,
+            );
         },
       },
     ],
   });
+  if (process.argv.includes("--screen-only")) {
+    const { verifyRemoteWindowWeb } = await import("./lib/verify-remote-window-web.mjs");
+    await verifyRemoteWindowWeb({ output, phoneConfig, desktopConfig });
+    break verification;
+  }
   const tauriConfig = join(temporary, "tauri.qa.json");
   await writeFile(
     tauriConfig,
@@ -232,10 +232,16 @@ try {
     }
     bootMode = mode;
     result = undefined;
-    const readyPromise = new Promise((done) => { ready = done; });
+    const readyPromise = new Promise((done) => {
+      ready = done;
+    });
     native = spawn(executable, [], {
       stdio: "ignore",
-      env: { ...process.env, NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1" },
+      env: {
+        ...process.env,
+        NO_PROXY: "localhost,127.0.0.1,::1",
+        no_proxy: "localhost,127.0.0.1,::1",
+      },
     });
     const startup = await Promise.race([
       readyPromise,
@@ -360,110 +366,116 @@ try {
   const firstAccess = result.accessId;
   assert(firstAccess);
   phone.disconnect();
-  await until(() => result?.accessId === firstAccess && !result.phoneApproved, "phone session ends while host stays enabled");
+  await until(
+    () => result?.accessId === firstAccess && !result.phoneApproved,
+    "phone session ends while host stays enabled",
+  );
   await phone.connect();
-  await until(() => result?.accessId === firstAccess && result.phoneApproved, "phone reconnects without a new local authorization");
+  await until(
+    () => result?.accessId === firstAccess && result.phoneApproved,
+    "phone reconnects without a new local authorization",
+  );
   assert.deepEqual(await phone.request("desktop_ping"), { ok: true });
 
   await boot("restore");
-  await until(() => result?.accessId && result.accessId !== firstAccess && result.phoneApproved && phone.state.status === "connected", "enabled access survives a host restart");
+  await until(
+    () =>
+      result?.accessId &&
+      result.accessId !== firstAccess &&
+      result.phoneApproved &&
+      phone.state.status === "connected",
+    "enabled access survives a host restart",
+  );
   assert.equal(result.credentials[0].trusted, true);
   assert.deepEqual(await phone.request("desktop_ping"), { ok: true });
 
-  accessCommand = { scope: "window", desktopScope: "window", seed: 1 };
-  const windowsReady = () => [phone, originalDesktop].every((client) =>
-    client.state.status === "connected" && client.state.snapshot.capabilities?.includes("remote_window_v1"),
-  );
-  await until(windowsReady, "window permissions and restricted projections arrive at both devices");
-  await assert.rejects(phone.request("native_catalog"), /仅可处理/);
-  await assert.rejects(phone.request("session_index"), /仅可处理/);
-  const timings = [];
-  let frame;
-  for (let version = 1; version <= 8; version++) {
-    if (version > 1) accessCommand = { seed: version };
-    await until(() => phone.state.snapshot.sessions[0]?.pendingApprovals?.[0]?.approval.id === `qa-approval-${version}`, "approval fixture projected");
-    const started = performance.now();
-    frame = await phone.request("remote_window_open");
-    const firstFrameMs = performance.now() - started;
-    const jpeg = Buffer.from(frame.image.split(",")[1], "base64");
-    assert(jpeg[0] === 255 && jpeg[1] === 216 && jpeg[2] === 255);
-    assert(frame.image.length <= 160000 && frame.width === 960 && frame.height === 540);
-    const allow = frame.actions.find((action) => action.allow);
-    const point = { id: frame.id, revision: frame.revision, x: allow.x + allow.width / 2, y: allow.y + allow.height / 2 };
-    if (version === 1) {
-      await assert.rejects(originalDesktop.request("remote_window_open"), /已有一台/);
-      await assert.rejects(phone.request("remote_window_open"), /已经打开/);
-      await assert.rejects(phone.request("remote_window_click", { ...point, revision: "expired" }), /画面已变化/);
-      await assert.rejects(phone.request("remote_window_click", { ...point, x: 1.1 }), /触点/);
-      await new Promise((done) => setTimeout(done, 400));
-      assert.equal(await phone.request("remote_window_frame", point), null);
-    }
-    const clicked = performance.now();
-    assert.deepEqual(await phone.request("remote_window_click", point), { ok: true });
-    timings.push({ firstFrameMs, approvalMs: performance.now() - clicked, jpegBytes: jpeg.length });
-    await assert.rejects(phone.request("remote_window_click", point), /画面已变化/);
-    await phone.request("remote_window_close", { id: frame.id });
-    await assert.rejects(phone.request("remote_window_frame", point), /已关闭/);
-  }
-  await until(() => result?.commits === timings.length && !result.sharing, "single approval commit per frame and viewer cleanup");
-  frame = await originalDesktop.request("remote_window_open");
-  await originalDesktop.request("remote_window_close", { id: frame.id });
-  frame = await phone.request("remote_window_open");
-  accessCommand = "hide";
-  await until(async () => {
-    try {
-      await phone.request("remote_window_frame", { id: frame.id }, 3000);
-      return false;
-    } catch (error) {
-      if (!/电脑锁定、窗口不可见/.test(String(error))) throw error;
-      return true;
-    }
-  }, "hiding the native window stops sharing");
-  accessCommand = "show";
-  await until(async () => {
-    try {
-      frame = await phone.request("remote_window_open", {}, 3000);
-      return true;
-    } catch (error) {
-      if (!/电脑锁定、窗口不可见/.test(String(error))) throw error;
-      return false;
-    }
-  }, "native window can be opened again after desktop shows it");
+  await assert.rejects(phone.request("remote_screen_open"), /未授权/);
+  accessCommand = { scope: "screen", desktopScope: "screen" };
+  const screensReady = () =>
+    [phone, originalDesktop].every(
+      (client) =>
+        client.state.status === "connected" &&
+        client.state.snapshot.capabilities?.includes("remote_screen_v1"),
+    );
+  await until(screensReady, "desktop control available on both devices");
+  assert.deepEqual(phone.state.snapshot.sessions, []);
+  accessCommand = "check";
+  await until(() => !!result?.screenCheck, "read-only native desktop permission check");
+  const permission = result.screenCheck;
+  assert.match(permission, /ready|隐私与安全性|已锁定|安全输入|暂不支持/);
+  // Never request a real frame on the developer's desktop.
+  await assert.rejects(phone.request("remote_screen_input", { id: "closed" }), /已关闭/);
+  await assert.rejects(phone.request("remote_window_open"), /桌面/);
+  await assert.rejects(phone.request("native_catalog"), /桌面/);
+  await assert.rejects(phone.request("session_index"), /桌面/);
+  assert(!result.sharing && !result.desktopSharing);
   phone.disconnect();
-  await until(() => result && !result.phoneApproved && !result.sharing, "disconnect releases the viewer lease");
+  await until(() => result && !result.phoneApproved, "phone disconnected");
   await phone.connect();
-  await until(windowsReady, "persisted window scope reconnects without local action");
-  await assert.rejects(phone.request("remote_window_frame", { id: frame.id }), /已关闭/);
+  await until(screensReady, "reconnect without an extra confirmation");
+  accessCommand = "disconnect";
+  await until(
+    () => !result?.phoneApproved && phone.state.status !== "connected",
+    "host disconnect keeps pairing",
+  );
+  accessCommand = "resume";
+  await until(screensReady, "host resumes without a new invitation");
+  const beforeRestart = result.accessId;
+  await boot("restore");
+  await until(
+    () =>
+      !!result?.accessId &&
+      result.accessId !== beforeRestart &&
+      result.phoneApproved &&
+      screensReady(),
+    "desktop control survives restart",
+  );
+  await assert.rejects(phone.request("remote_screen_frame", { id: "closed" }), /已关闭/);
+  accessCommand = { scope: "collaboration" };
+  await until(
+    () => phone.state.snapshot.capabilities?.includes("device_tasks"),
+    "collaboration restored",
+  );
+  await assert.rejects(phone.request("remote_screen_open"), /未授权/);
 
-  let web;
-  if (process.env.LUMO_PHONE_ASSISTED_QA_WEB === "1") {
-    phone.disconnect();
-    originalDesktop.disconnect();
-    const { verifyRemoteWindowWeb } = await import("./lib/verify-remote-window-web.mjs");
-    web = await verifyRemoteWindowWeb({
-      output,
-      phoneLink: pairingLink(origin, phoneConfig.room, phoneConfig.mobileToken, phoneConfig.key),
-      desktopLink: pairingLink(origin, desktopConfig.room, desktopConfig.mobileToken, desktopConfig.key),
-      seed: (version) => { accessCommand = { seed: version }; },
-      committed: (count) => until(() => result?.commits === timings.length + count, "browser approval committed"),
-      stopped: (client) => until(() => result && (client === "desktop" ? !result.desktopSharing : !result.sharing), "browser viewer stopped"),
-    });
-    await phone.connect();
-    await until(() => phone.state.status === "connected", "phone returns from browser verification");
-  }
-
-  accessCommand = { scope: "approval" };
-  await until(() => phone.state.status === "connected" &&
-    phone.state.snapshot.capabilities?.includes("approval_only_v1") &&
-    !phone.state.snapshot.capabilities?.includes("remote_window_v1"), "window scope removed after downgrade");
-  await assert.rejects(phone.request("remote_window_open"), /仅可处理/);
-
+  const revoke = await relay.inject({
+    method: "DELETE",
+    url: "/v1/pairings/" + phoneConfig.room,
+    headers: { authorization: "Bearer " + phoneConfig.mobileToken },
+  });
+  assert.equal(revoke.statusCode, 200);
+  await until(
+    () => result && !result.phoneRoom && phone.state.authorization === "revoked",
+    "phone unpairs both ends",
+  );
+  assert.deepEqual(await originalDesktop.request("desktop_ping"), { ok: true });
+  accessCommand = "unpair";
+  await until(
+    () => result && !result.desktopRoom && originalDesktop.state.authorization === "revoked",
+    "host unpairs both ends",
+  );
   accessCommand = "end";
-  await until(() => result && !result.accessId && phone.state.status !== "connected", "access disabled locally and phone disconnected");
+  await until(
+    () => result && !result.accessId && phone.state.status !== "connected",
+    "access disabled locally and phone disconnected",
+  );
   assert.equal(result.credentials[0].trusted, true);
   await boot("closed");
-  await until(() => result && !result.accessId && phone.state.status !== "connected", "disabled access stays closed after host restart");
+  await until(
+    () => result && !result.accessId && phone.state.status !== "connected",
+    "disabled access stays closed after host restart",
+  );
   assert.equal(result.credentials[0].trusted, true);
+  const persistentNativeRegistry = result.channels.length;
+  await registry.revokeDevice(registry.state.activeDeviceId);
+  assert.equal(registry.state.devices.length, 0);
+  accessCommand = "open";
+  await until(
+    () => result?.accessId && result.channels.length === 0,
+    "the host removes the assisted computer revoked while it was offline",
+  );
+  accessCommand = "end";
+  await until(() => !result.accessId, "access closed after registry cleanup");
   const report = {
     passed: true,
     defaultsToClosed: true,
@@ -471,8 +483,14 @@ try {
     reconnectsWithoutLocalConfirmation: true,
     enabledSurvivesRestart: true,
     disabledSurvivesRestart: true,
-    approvalWindow: { timings, singleViewer: true, staleClickRejected: true, scopeDowngrade: true, disconnectStopsSharing: true },
-    web,
+    screen: {
+      permission,
+      persisted: true,
+      idleUntilOpened: true,
+      scopeDowngrade: true,
+      hostDisconnect: true,
+      permanentUnpairBothWays: true,
+    },
     engine:
       "production PairingDelegationHost + DeviceChannel/Registry + Tauri native relay + actual local relay server",
     realModel: false,
@@ -487,7 +505,8 @@ try {
     computerCannotDelegate: true,
     singleUse: true,
     revokeInvitationKeepsApprovedComputer: true,
-    persistentNativeRegistry: result.channels.length,
+    persistentNativeRegistry,
+    assistedUnpairWhileOffline: true,
     fingerprint: request.fingerprint,
     checkedAt: new Date().toISOString(),
   };

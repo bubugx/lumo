@@ -333,13 +333,16 @@ try {
     "/tmp/qa-a/test.txt",
   );
   checks.push("viewer_context_restores_per_conversation");
-  await page.getByRole("button", { name: "管理项目 项目乙", exact: true }).click();
+  await page.getByRole("button", { name: "项目乙", exact: true }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "从列表移除项目", exact: true }).click();
-  await page.waitForTimeout(100);
-  assert(
+  await page.waitForFunction(
+    () => window.__qa.hub.getState().workspaces.find((w) => w.id === "wb")?.hidden,
+  );
+  assert.equal(
     await page.evaluate(
-      () => window.__qa.hub.getState().workspaces.find((w) => w.id === "wb")?.hidden,
+      () => window.__qa.hub.getState().workspaces.find((w) => w.id === "wb")?.path,
     ),
+    "/tmp/qa-b",
   );
   assert.equal(await page.getByRole("button", { name: "项目乙会话", exact: true }).count(), 1);
   checks.push("remove_project_preserves_session_and_directory");
@@ -373,7 +376,9 @@ try {
   await page.setViewportSize({ width: 1500, height: 1000 });
   checks.push("long_memory_text_stays_inside_card_at_all_widths");
   await page.getByRole("button", { name: "记忆设置", exact: true }).click();
-  await page.getByRole("dialog").waitFor();
+  await page.getByRole("dialog").evaluate(async (dialog) => {
+    await Promise.all(dialog.getAnimations().map((animation) => animation.finished));
+  });
   const aligned = await page
     .locator(".memory-toggle")
     .first()
@@ -507,6 +512,21 @@ try {
   await accessGuide.click();
   assert(await accessSwitch.evaluate((button) => document.activeElement === button));
   assert.equal(await accessSwitch.getAttribute("aria-checked"), "false");
+  const expectedActions = [
+    "remote_access_open",
+    "remote_pair",
+    "remote_connect",
+    "remote_pair",
+    "remote_connect",
+    "remote_access_end",
+  ];
+  const remoteActions = () =>
+    page.evaluate(
+      (actions) =>
+        window.__calls.map(({ command }) => command).filter((name) => actions.includes(name)),
+      expectedActions,
+    );
+  assert.deepEqual(await remoteActions(), []);
   await accessSwitch.click();
   await pairingButton.click();
   assert.equal(await accessSwitch.getAttribute("aria-checked"), "true");
@@ -570,6 +590,7 @@ try {
   await mobileTab.click();
   assert.equal(await accessSwitch.getAttribute("aria-checked"), "false");
   await accessGuide.waitFor();
+  assert.deepEqual(await remoteActions(), expectedActions);
   checks.push(
     "independent_mobile_and_computer_pairings_and_download_entry",
     "original_segmented_tabs_mobile_default_shared_switch_and_contextual_empty_states",
@@ -660,7 +681,7 @@ try {
   await page.screenshot({
     path: "work/deploy/screenshots/team-requirements-confirmation.png",
   });
-  await page.getByRole("button", { name: "确认并继续", exact: true }).click();
+  await page.getByRole("button", { name: "提交并继续", exact: true }).click();
   assert.equal((await page.evaluate(() => window.__teamResponse))[2], "面向新用户，三页产品介绍");
   await page.evaluate(() => {
     const h = window.__qa.hub;
@@ -692,7 +713,8 @@ try {
       ),
     });
   });
-  await page.getByRole("button", { name: "创建并加入群聊", exact: true }).waitFor();
+  const createRole = page.getByRole("button", { name: "创建并启用角色", exact: true });
+  await createRole.waitFor();
   assert.equal(
     await page.getByRole("combobox", { name: "新角色的执行 Agent" }).evaluate((el) => el.tagName),
     "BUTTON",
@@ -700,7 +722,7 @@ try {
   await page.screenshot({
     path: "work/deploy/screenshots/team-role-admission.png",
   });
-  await page.getByRole("button", { name: "创建并加入群聊", exact: true }).click();
+  await createRole.click();
   const response = await page.evaluate(() => window.__teamResponse);
   assert.equal(response[3], true);
   assert.equal(response[4].name, "代码审核员");

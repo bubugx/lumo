@@ -121,6 +121,9 @@ export function Modal({
               confirmation.dispatchEvent(new Event("cancel", { cancelable: true }));
               return;
             }
+            // An open picker can reserve Escape for its own dismissal.
+            if (event.target instanceof Element && event.target.closest("[data-modal-escape]"))
+              event.preventDefault();
             // The editor owns the first Escape while its portalled suggestions are open.
             if (document.querySelector("[data-editor-suggestions]")) event.preventDefault();
           }}

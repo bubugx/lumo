@@ -145,7 +145,9 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
             </View>
             {details && (
               <Text style={d.caption}>
-                电脑开启远程接入后，已配对设备可在 Lumo 在线时连接。接电保护允许熄屏和锁屏，系统睡眠时需要先唤醒电脑。重启 Lumo 后会沿用电脑上的远程接入开关。
+                电脑开启远程接入后，已配对设备可在 Lumo
+                在线时连接。接电保护允许熄屏和锁屏，系统睡眠时需要先唤醒电脑。重启 Lumo
+                后会沿用电脑上的远程接入开关。
               </Text>
             )}
             {!!available.error && <Text style={d.error}>{available.error}</Text>}

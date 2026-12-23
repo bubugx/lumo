@@ -1,6 +1,7 @@
 pub mod access;
 mod crypto;
 mod replay;
+pub mod screen;
 mod transport;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -15,6 +16,18 @@ pub struct Relay(Mutex<RelayState>);
 struct RelayState {
     access: Option<access::Access>,
     connections: std::collections::HashMap<String, (mpsc::Sender<String>, JoinHandle<()>)>,
+}
+impl RelayState {
+    async fn stop_channel(&mut self, channel: &str) {
+        if let Some((_, job)) = self.connections.remove(channel) {
+            // Drop the old peer's watch sender before releasing its viewer slot.
+            job.abort();
+            let _ = job.await;
+        }
+        if let Some(access) = &self.access {
+            access.screen.clear(Some(channel));
+        }
+    }
 }
 fn remote_channel(channel: Option<String>) -> Result<String, String> {
     let channel = channel.unwrap_or_else(|| "desktop".into());
@@ -289,9 +302,8 @@ pub async fn remote_disconnect(
     channel: Option<String>,
 ) -> Result<(), String> {
     let channel = remote_channel(channel)?;
-    if let Some((_, job)) = relay.0.lock().await.connections.remove(&channel) {
-        job.abort();
-    }
+    let mut state = relay.0.lock().await;
+    state.stop_channel(&channel).await;
     Ok(())
 }
 #[tauri::command]
@@ -433,11 +445,13 @@ pub async fn report_metrics(
 }
 #[tauri::command]
 pub async fn remote_credentials(
+    window: Webview,
     state: State<'_, crate::Hub>,
     value: Option<Value>,
     clear: bool,
     channel: Option<String>,
 ) -> Result<Value, String> {
+    access::ensure_main(&window)?;
     let channel = remote_channel(channel)?;
     let root = state.file.parent().ok_or("应用目录不存在")?.to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
@@ -464,6 +478,31 @@ pub async fn remote_credentials(
 #[cfg(test)]
 mod usage_tests {
     use super::*;
+    #[tokio::test]
+    async fn stop_channel_releases_the_old_screen_peer_before_returning() {
+        let mut state = RelayState {
+            access: Some(access::Access::new()),
+            ..Default::default()
+        };
+        let (peer, viewer) = tokio::sync::watch::channel(());
+        let (tx, _) = mpsc::channel(1);
+        let job = tokio::spawn(async move { peer.closed().await });
+        state.connections.insert("mobile".into(), (tx, job));
+
+        state.stop_channel("desktop").await;
+        assert!(viewer.has_changed().is_ok());
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            state.stop_channel("mobile"),
+        )
+        .await
+        .expect("stopping a relay must not wait for the viewer to exit");
+        // No yield here: a replacement can open as soon as stop_channel returns.
+        assert!(viewer.has_changed().is_err());
+        assert!(state.connections.is_empty());
+        assert!(state.access.unwrap().active());
+    }
+
     #[tokio::test]
     async fn a_full_channel_does_not_lock_out_other_devices_or_disconnect() {
         let relay = std::sync::Arc::new(Relay::default());

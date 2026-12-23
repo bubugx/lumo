@@ -34,7 +34,7 @@ fn scope(settings: &Value) -> &'static str {
     match settings.get("scope") {
         None => "collaboration",
         Some(value) if value == "collaboration" => "collaboration",
-        Some(value) if value == "window" => "window",
+        Some(value) if value == "screen" => "screen",
         _ => "approval",
     }
 }
@@ -56,10 +56,14 @@ fn transmit_peer(write: &crate::relay_io::Outbox, message: Message) -> Result<()
     let control = message.len() < 16 * 1024;
     write.peer(message, control)
 }
-async fn native(app: &AppHandle, c: &Config, access: &super::access::Access, value: &Value) -> Result<Option<Value>, String> {
+async fn native(
+    app: &AppHandle, c: &Config, access: &super::access::Access,
+    value: &Value, peer: tokio::sync::watch::Receiver<()>,
+) -> Result<Option<Value>, String> {
     access.ensure_active()?;
     let method = value["method"].as_str().unwrap_or("");
-    if !matches!(
+    let screen = method.starts_with("remote_screen_");
+    if !screen && !matches!(
         method,
         "desktop_ping"
             | "availability_status"
@@ -74,16 +78,21 @@ async fn native(app: &AppHandle, c: &Config, access: &super::access::Access, val
         return Ok(None);
     }
     let settings = trusted(app, c).ok_or("请先在电脑端确认设备配对")?;
-    if method != "desktop_ping" && !collaboration(&settings) {
-        return Err("当前设备仅可处理 Lumo 审批".into());
+    if screen && scope(&settings) != "screen" {
+        return Err("本机未授权远程桌面".into());
     }
-    let args = value.get("args").cloned().unwrap_or(json!({}));
-    let result = if method == "desktop_ping" {
+    if !screen && method != "desktop_ping" && !collaboration(&settings) {
+        return Err("当前设备未授权 Lumo 协作，请通过远程桌面操作".into());
+    }
+    let args = || value.get("args").cloned().unwrap_or(json!({}));
+    let result = if screen {
+        super::screen::dispatch(app.clone(), c.clone(), access.clone(), peer, value).await
+    } else if method == "desktop_ping" {
         Ok(json!({"ok":true}))
     } else if method.starts_with("native_") {
-        crate::remote_tasks::dispatch(app, &c.room, method, args).await
+        crate::remote_tasks::dispatch(app, &c.room, method, args()).await
     } else {
-        crate::remote_availability::dispatch(app, method, args).await
+        crate::remote_availability::dispatch(app, method, args()).await
     };
     Ok(Some(match result {
         Ok(result) => json!({"type":"response","id":value["id"],"result":result}),
@@ -100,9 +109,7 @@ pub async fn connect(app: AppHandle, access_id: &str, c: Config) -> Result<(), S
     let relay = app.state::<Relay>();
     let mut state = relay.0.lock().await;
     let access = state.require_access(access_id)?;
-    if let Some((_, old)) = state.connections.remove(&c.channel) {
-        old.abort();
-    }
+    state.stop_channel(&c.channel).await;
     let name = c.channel.clone();
     let owner = app.clone();
     let job = tokio::spawn(async move {
@@ -124,6 +131,7 @@ pub async fn connect(app: AppHandle, access_id: &str, c: Config) -> Result<(), S
                 let mut tick=tokio::time::interval(Duration::from_secs(10));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 let authenticated_by=tokio::time::Instant::now()+Duration::from_secs(15);
                 let mut last=Instant::now();let mut ready=false;let mut authenticated_peer=false;let mut seen=super::replay::ReplayWindow::default();
+                let mut peer = tokio::sync::watch::channel(()).0;
                 loop {tokio::select! {
                     _=access.closed()=>return Err("stopped".into()),
                     _=tokio::time::sleep_until(authenticated_by),if !ready=>{
@@ -156,6 +164,8 @@ pub async fn connect(app: AppHandle, access_id: &str, c: Config) -> Result<(), S
                                 // actual disconnect invalidates this peer's requests.
                                 if value["type"]=="peer_disconnected" {
                                     authenticated_peer=false;peer_epoch=peer_epoch.wrapping_add(1);write.set_epoch(peer_epoch);
+                                    peer = tokio::sync::watch::channel(()).0;
+                                    access.screen.disconnect(&owner, &c);
                                 }
                                 if value["type"]=="packet" && c.key.is_some(){
                                     let nonce=value["payload"]["nonce"].as_str().unwrap_or("").to_owned();
@@ -175,16 +185,17 @@ pub async fn connect(app: AppHandle, access_id: &str, c: Config) -> Result<(), S
                                     if body["type"]=="request" {
                                         let method=body["method"].as_str().unwrap_or("");
                                         if method=="desktop_ping" {
-                                            let response=match native(&owner,&c,&access,&body).await {Ok(Some(v))=>v,Ok(None)=>continue,Err(e)=>json!({"type":"response","id":body["id"],"error":e})};
+                                            let response=match native(&owner,&c,&access,&body,peer.subscribe()).await {Ok(Some(v))=>v,Ok(None)=>continue,Err(e)=>json!({"type":"response","id":body["id"],"error":e})};
                                             transmit_peer(&write,packet(&c,response)?)?;continue;
                                         }
-                                        if matches!(method,"availability_status"|"availability_update"|"wake_device"|"native_run"|"native_tasks"|"native_catalog"|"native_stop"|"native_approval"){
+                                        if method.starts_with("remote_screen_") || matches!(method,"availability_status"|"availability_update"|"wake_device"|"native_run"|"native_tasks"|"native_catalog"|"native_stop"|"native_approval"){
                                             if requests.len()>=16 {
                                                 write.peer(packet(&c,json!({"type":"response","id":body["id"],"error":"电脑正在处理较多请求，请稍后核对原操作"}))?,false)?;
                                             } else {
                                                 let app=owner.clone();let config=c.clone();let access=access.clone();let request_epoch=peer_epoch;
+                                                let peer = peer.subscribe();
                                                 requests.spawn(async move {
-                                                    let response=match native(&app,&config,&access,&body).await {
+                                                    let response=match native(&app,&config,&access,&body,peer).await {
                                                         Ok(Some(v))=>v,
                                                         Ok(None)=>json!({"type":"response","id":body["id"],"error":"不支持的远程操作"}),
                                                         Err(e)=>json!({"type":"response","id":body["id"],"error":e}),
@@ -210,6 +221,7 @@ pub async fn connect(app: AppHandle, access_id: &str, c: Config) -> Result<(), S
                     outgoing=rx.recv()=>{access.ensure_active()?;let Some(outgoing)=outgoing else{return Err("stopped".into())};write.send(Message::Text(outgoing.into()),false,Some(peer_epoch))?;}
                 }}
             }.await;
+            access.screen.disconnect(&owner, &c);
             let reason = result.err().unwrap_or_default();
             let operation = match reason.as_str() {
                 "rate limit" => "remote_relay_rate_limit",

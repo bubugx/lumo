@@ -3122,7 +3122,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lumo"
-version = "0.2.12"
+version = "0.2.13"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3133,6 +3133,7 @@ dependencies = [
  "chrono",
  "clap",
  "core-foundation 0.10.1",
+ "core-graphics",
  "dirs",
  "dunce",
  "embed-resource",

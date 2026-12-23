@@ -163,7 +163,9 @@ export function ApprovalRemote({
           {error}
         </Text>
       )}
-      {approval.localOnly && <Text style={styles.approvalBody}>请在运行任务的电脑上查看并确认。</Text>}
+      {approval.localOnly && (
+        <Text style={styles.approvalBody}>请在运行任务的电脑上查看并确认。</Text>
+      )}
       <View style={styles.inlineActions}>
         <Action
           secondary

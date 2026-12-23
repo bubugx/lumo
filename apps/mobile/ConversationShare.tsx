@@ -1,6 +1,15 @@
-import { useEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type CSSProperties,
+  type RefObject,
+} from "react";
 import {
   Alert,
+  Animated,
   BackHandler,
   Modal,
   Platform,
@@ -12,7 +21,6 @@ import {
   Text,
   TextInput,
   View,
-  type LayoutRectangle,
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import * as Crypto from "expo-crypto";
@@ -34,9 +42,10 @@ import {
   type ShareDraftTarget,
   type TextSelection,
 } from "@lumo/ui/conversation-share";
-import { hasShareTextSelection, ShareSelection } from "@lumo/ui/share-selection";
+import { ShareSelection } from "@lumo/ui/share-selection";
 import { connection } from "./connection";
 import Ionicons from "./MobileIcon";
+import { MarkdownMessage } from "./MarkdownMessage";
 import { styles as mobileStyles } from "./mobile-styles";
 import { colors, navigationColors as nav, warn } from "./mobile-theme";
 
@@ -55,7 +64,7 @@ function Action({
   icon?: ComponentProps<typeof Ionicons>["name"];
   onPress: () => void;
   disabled?: boolean;
-  kind?: "plain" | "primary" | "danger";
+  kind?: "plain" | "primary" | "danger" | "muted";
   compact?: boolean;
 }) {
   return (
@@ -86,6 +95,7 @@ function Action({
             styles.actionText,
             kind === "primary" && styles.primaryText,
             kind === "danger" && { color: nav.destructive },
+            kind === "muted" && styles.muted,
           ]}
         >
           {label}
@@ -215,18 +225,6 @@ function Expiry({
   );
 }
 
-const webTextStyle: CSSProperties = {
-  fontSize: 15,
-  lineHeight: 1.65,
-  whiteSpace: "pre-wrap",
-  overflowWrap: "anywhere",
-  lineBreak: "strict",
-  userSelect: "text",
-  unicodeBidi: "plaintext",
-  color: colors.text,
-  fontFamily:
-    '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif',
-};
 const webMenuStyle: CSSProperties = {
   zIndex: 9999,
   display: "flex",
@@ -240,147 +238,165 @@ const webMenuStyle: CSSProperties = {
   fontSize: 13,
 };
 
-function ShareMessage({
-  row,
-  preview,
-  busy,
-  onToggle,
-  onEdit,
-  onMore,
-  onLayout,
+export function MobileShareMessageControls({
+  id,
+  role,
+  draft,
 }: {
-  row: DraftMessage;
-  preview: boolean;
-  busy: boolean;
-  onToggle: () => void;
-  onEdit: (selection: TextSelection, mode: "mask" | "keep") => void;
-  onMore: () => void;
-  onLayout: (layout: LayoutRectangle) => void;
+  id: string;
+  role: DraftMessage["role"];
+  draft: ReturnType<typeof useShareDraft>;
 }) {
-  const role = shareRoleLabels[row.role];
-  const parts = shareTextParts(row, preview);
-  const body = parts.map((part) => part.text).join("");
-  const [selection, setSelection] = useState<TextSelection>();
-  const input = useRef<TextInput>(null);
-  const touchStart = useRef(0);
-  const user = row.role === "user";
-
-  const choose = (mode: "mask" | "keep") => {
-    if (!selection || busy) return;
-    input.current?.blur();
-    onEdit(selection, mode);
-    setSelection(undefined);
-  };
+  const [annotating, setAnnotating] = useState(false);
+  const row = draft.byId.get(id);
   return (
-    <View
-      onLayout={(event) => onLayout(event.nativeEvent.layout)}
-      style={[
-        styles.row,
-        !preview && row.included && styles.selected,
-        selection && styles.activeRow,
-      ]}
-    >
-      {!preview && (
+    <View style={styles.inlineControls}>
+      <View style={styles.inlineActions}>
         <Pressable
           accessibilityRole="checkbox"
-          accessibilityLabel={`选择这条${role}消息`}
-          accessibilityState={{ checked: row.included, disabled: busy }}
-          disabled={busy}
-          onPress={onToggle}
+          accessibilityLabel={`选择这条${shareRoleLabels[role]}消息`}
+          accessibilityState={{ checked: !!row?.included, disabled: draft.working }}
+          aria-checked={!!row?.included}
+          disabled={draft.working}
+          onPress={() => draft.include(id, !row?.included)}
           hitSlop={8}
-          style={[styles.checkbox, row.included && styles.checked]}
+          style={[styles.checkbox, row?.included && styles.checked]}
         >
-          {row.included && <Ionicons name="checkmark" size={13} color="#fff" />}
+          {row?.included && <Ionicons name="checkmark" size={13} color="#fff" />}
         </Pressable>
-      )}
+        {!!(row?.masks.length || row?.kept) && (
+          <Text style={styles.muted}>{row.kept ? "仅分享选区" : "已标注遮盖"}</Text>
+        )}
+        {!web && (
+          <Action
+            label={annotating ? "完成标注" : "标注文字"}
+            onPress={() => {
+              if (annotating) setAnnotating(false);
+              else draft.withMessage(id, () => setAnnotating(true));
+            }}
+            disabled={draft.working}
+          />
+        )}
+      </View>
+      {annotating && row && <NativeShareText row={row} draft={draft} />}
+    </View>
+  );
+}
+
+function ShareMessage({
+  row,
+  text,
+  raw,
+  draft,
+}: {
+  row: DraftMessage;
+  text: string;
+  raw: boolean;
+  draft: ReturnType<typeof useShareDraft>;
+}) {
+  const [annotating, setAnnotating] = useState(false);
+  const user = row.role === "user";
+  return (
+    <View {...(web ? { dataSet: { shareRow: row.id } } : {})} style={styles.row}>
       <View style={[styles.bubbleWrap, user && styles.userWrap]}>
-        <Pressable disabled={preview || busy} onPress={onToggle}>
-          <Text style={[styles.role, user && styles.userRole]}>{role}</Text>
-        </Pressable>
+        <Text style={[styles.role, user && styles.userRole]}>{shareRoleLabels[row.role]}</Text>
         <View style={user ? styles.userBubble : undefined}>
-          {web ? (
-            <div
-              data-share-text={row.id}
-              dir="auto"
-              style={webTextStyle}
-              onClick={() => {
-                if (!preview && !busy && !hasShareTextSelection(row.id)) onToggle();
-              }}
-            >
-              {parts.map((part, index) =>
-                part.masked || part.marked ? (
-                  <mark
-                    key={index}
-                    style={{
-                      color: "inherit",
-                      background: part.marked ? "#f8e4b9" : "#e4e4e4",
-                      borderRadius: 3,
-                      whiteSpace: part.masked ? "nowrap" : undefined,
-                    }}
-                  >
-                    {part.text}
-                  </mark>
-                ) : (
-                  part.text
-                ),
-              )}
-            </div>
+          {raw ? (
+            <Text selectable style={styles.text} {...(web ? { dataSet: { messageBody: "" } } : {})}>
+              {text}
+            </Text>
           ) : (
-            <TextInput
-              ref={input}
-              multiline
-              scrollEnabled={false}
-              editable={!busy}
-              autoCorrect={false}
-              autoCapitalize="none"
-              showSoftInputOnFocus={false}
-              accessibilityLabel={`${role}消息内容，长按选择文字`}
-              onChangeText={(text) => {
-                if (text !== body) input.current?.setNativeProps({ text: body });
-              }}
-              onSelectionChange={({ nativeEvent }) => {
-                const selection = nativeEvent.selection;
-                setSelection(
-                  selection.end > selection.start && selection.end <= body.length
-                    ? selection
-                    : undefined,
-                );
-              }}
-              onBlur={() => setSelection(undefined)}
-              onPressIn={() => {
-                touchStart.current = Date.now();
-              }}
-              onPressOut={() => {
-                if (!preview && !busy && !selection && Date.now() - touchStart.current < 230)
-                  onToggle();
-              }}
-              style={styles.nativeText}
-            >
-              <Text>
-                {parts.map((part, index) => (
-                  <Text
-                    key={index}
-                    style={part.marked ? styles.marked : part.masked ? styles.masked : undefined}
-                  >
-                    {part.text}
-                  </Text>
-                ))}
-              </Text>
-            </TextInput>
+            <MarkdownMessage text={text} />
           )}
         </View>
-        {!web && selection && (
-          <View style={styles.nativeMenu} accessibilityLabel="处理选中文字">
-            <Action label="遮盖" onPress={() => choose("mask")} />
-            <Action label="仅保留选区" onPress={() => choose("keep")} />
-          </View>
+        {!web && (
+          <Action
+            label={annotating ? "完成标注" : "标注文字"}
+            onPress={() => setAnnotating(!annotating)}
+            disabled={draft.working}
+          />
         )}
-        {row.truncated && <Action label="读取剩余正文" disabled={busy} onPress={onMore} />}
+        {annotating && <NativeShareText row={row} draft={draft} preview />}
+        {row.truncated && (
+          <Action
+            label="读取剩余正文"
+            disabled={draft.working}
+            onPress={() => void draft.readMore(row)}
+          />
+        )}
       </View>
     </View>
   );
 }
 
+function NativeShareText({
+  row,
+  draft,
+  preview = false,
+}: {
+  row: DraftMessage;
+  draft: ReturnType<typeof useShareDraft>;
+  preview?: boolean;
+}) {
+  const parts = shareTextParts(row, preview);
+  const body = parts.map(({ text }) => text).join("");
+  const [selection, setSelection] = useState<TextSelection>();
+  const input = useRef<TextInput>(null);
+  const choose = (mode: "mask" | "keep") => {
+    if (!selection || draft.working) return;
+    input.current?.blur();
+    draft.edit(row.id, selection, mode, preview);
+    setSelection(undefined);
+  };
+  return (
+    <View style={styles.nativeAnnotation}>
+      <TextInput
+        ref={input}
+        multiline
+        scrollEnabled={false}
+        editable={!draft.working}
+        autoCorrect={false}
+        autoCapitalize="none"
+        showSoftInputOnFocus={false}
+        accessibilityLabel="长按选择要标注的文字"
+        onChangeText={(text) => {
+          if (text !== body) input.current?.setNativeProps({ text: body });
+        }}
+        onSelectionChange={({ nativeEvent }) => {
+          const selected = nativeEvent.selection;
+          setSelection(
+            selected.end > selected.start && selected.end <= body.length ? selected : undefined,
+          );
+        }}
+        style={styles.nativeText}
+      >
+        <Text>
+          {parts.map((part, index) => (
+            <Text
+              key={index}
+              style={part.marked ? styles.marked : part.masked ? styles.masked : undefined}
+            >
+              {part.text}
+            </Text>
+          ))}
+        </Text>
+      </TextInput>
+      {selection && (
+        <View style={styles.actions} accessibilityLabel="处理选中文字">
+          <Action label="遮盖" onPress={() => choose("mask")} />
+          <Action label="仅保留选区" onPress={() => choose("keep")} />
+        </View>
+      )}
+      {!preview && row.truncated && (
+        <Action
+          label="读取剩余正文"
+          disabled={draft.working}
+          onPress={() => void draft.readMore(row)}
+        />
+      )}
+    </View>
+  );
+}
 function shareCall(deviceId: string): ShareCall {
   return (method, args) => connection.requestToDevice(deviceId, method, args);
 }
@@ -389,153 +405,234 @@ function copyLink(url: string, onCopy: () => void) {
   void Clipboard.setStringAsync(url).then(onCopy, () => warn("无法自动复制，请手动选择链接。"));
 }
 
-export function ConversationShare({
-  target,
-  onClose,
-}: {
-  target: ConversationShareTarget;
-  onClose: () => void;
-}) {
-  const transport = connection
-    .snapshotFor(target.deviceId)
-    ?.snapshot.capabilities?.includes(shareUploadCapability)
-    ? "paired"
-    : "legacy";
-  const draft = useShareDraft(
-    shareCall(target.deviceId),
-    { ...target, transport },
-    Crypto.randomUUID,
+export function useMobileConversationShare(
+  target: ConversationShareTarget | undefined,
+  onClose: () => void,
+  reduceMotion: boolean,
+) {
+  const draftTarget = useMemo(
+    () =>
+      target && {
+        ...target,
+        transport: connection
+          .snapshotFor(target.deviceId)
+          ?.snapshot.capabilities?.includes(shareUploadCapability)
+          ? ("paired" as const)
+          : ("legacy" as const),
+      },
+    [target],
   );
-  const [preview, setPreview] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [boundary, setBoundary] = useState("");
-  const scroll = useRef<ScrollView>(null);
-  const webHost = useRef<HTMLElement>(null);
-  const layouts = useRef(new Map<string, LayoutRectangle>());
-  const offset = useRef(0);
-  const height = useRef(0);
-  const viewport = useRef(0);
-  const initialized = useRef(false);
-  const selectionOffset = useRef<number>(undefined);
-  const prepend = useRef<{ height: number; y: number }>(undefined);
-  const rows = preview ? draft.included : draft.messages;
-
-  function updateBoundary(y: number) {
-    if (preview) return;
-    const index = draft.messages.findIndex((row) => {
-      const layout = layouts.current.get(row.id);
-      return layout && layout.y + layout.height > y + 1;
-    });
-    setBoundary(draft.messages[index]?.id || "");
-  }
-
-  function position() {
-    if (preview || !draft.started || draft.working || !height.current || !viewport.current) return;
-    if (!initialized.current) {
-      const y = target.anchorId ? layouts.current.get(target.anchorId)?.y : undefined;
-      if (y === undefined && draft.messages.some((row) => row.id === target.anchorId)) return;
-      initialized.current = true;
-      const next = Math.min(y ?? height.current, Math.max(0, height.current - viewport.current));
-      scroll.current?.scrollTo({ y: next, animated: false });
-      updateBoundary(next);
-    } else if (selectionOffset.current !== undefined) {
-      scroll.current?.scrollTo({ y: selectionOffset.current, animated: false });
-      updateBoundary(selectionOffset.current);
-      selectionOffset.current = undefined;
-    } else if (prepend.current) {
-      const next = Math.max(0, prepend.current.y + height.current - prepend.current.height);
-      scroll.current?.scrollTo({ y: next, animated: false });
-      updateBoundary(next);
-      prepend.current = undefined;
-    } else updateBoundary(offset.current);
-  }
-
-  useEffect(() => {
-    const frame = requestAnimationFrame(position);
-    return () => cancelAnimationFrame(frame);
-  }, [draft.started, draft.working, preview, rows.length]);
-
-  function move(next: boolean) {
+  const draft = useShareDraft(shareCall(target?.deviceId || ""), draftTarget, Crypto.randomUUID);
+  const [previewOwner, setPreviewOwner] = useState<ConversationShareTarget>();
+  const preview = !!target && previewOwner === target;
+  const published = !!draft.published;
+  function showPreview(next: boolean) {
     if (web) window.getSelection()?.removeAllRanges();
-    if (next) {
-      selectionOffset.current = offset.current;
-      scroll.current?.scrollTo({ y: 0, animated: false });
-    }
-    layouts.current.clear();
-    setPreview(next);
+    setPreviewOwner(next ? target : undefined);
   }
-
   useEffect(() => {
-    if (web) return;
-    const back = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (draft.working && preview) return true;
-      if (preview && !draft.published) move(false);
+    if (!target) return;
+    function back() {
+      if (preview && draft.working) return true;
+      if (preview && !draft.published) showPreview(false);
       else onClose();
       return true;
+    }
+    if (web) {
+      function escape(event: KeyboardEvent) {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (window.getSelection()?.toString()) window.getSelection()?.removeAllRanges();
+        else back();
+      }
+      window.addEventListener("keydown", escape);
+      return () => window.removeEventListener("keydown", escape);
+    }
+    const subscription = BackHandler.addEventListener("hardwareBackPress", back);
+    return () => subscription.remove();
+  }, [target, preview, onClose, draft.working, draft.published]);
+  const motion = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    if (!target || reduceMotion) {
+      motion.setValue(1);
+      return;
+    }
+    motion.setValue(0);
+    const transition = Animated.timing(motion, {
+      toValue: 1,
+      duration: 160,
+      useNativeDriver: !web,
     });
-    return () => back.remove();
-  }, [preview, onClose, draft.working, draft.published]);
+    transition.start();
+    return () => transition.stop();
+  }, [target, preview, published, reduceMotion, motion]);
+  return { draft, preview, showPreview, onClose, motion };
+}
 
+export type MobileShareMode = ReturnType<typeof useMobileConversationShare>;
+
+export function MobileShareSelectionHeader({
+  share,
+  boundary,
+}: {
+  share: MobileShareMode;
+  boundary: () => string | undefined;
+}) {
+  const { draft, onClose, motion } = share;
   return (
-    <View style={styles.sheet} accessibilityViewIsModal>
+    <Animated.View style={{ opacity: motion }}>
       <View style={styles.toolbar}>
-        {preview && !draft.published && (
-          <Action
-            icon="chevron-back"
-            label="返回选择"
-            onPress={() => move(false)}
-            disabled={draft.working}
-          />
-        )}
         <Text accessibilityRole="header" style={[styles.heading, styles.grow]}>
-          {draft.published ? "分享链接已生成" : preview ? "分享预览" : "选择消息"}
+          选择分享消息
         </Text>
-        {!preview && (
-          <View style={styles.actions}>
-            <Text style={styles.muted}>全选消息</Text>
-            <Switch
-              accessibilityLabel="全选消息"
-              value={draft.allSelected}
-              disabled={draft.working || !rows.length}
-              onValueChange={() => {
-                if (draft.previous) prepend.current = { y: offset.current, height: height.current };
-                void draft.toggleAll();
-              }}
-            />
-          </View>
+        <View style={styles.actions}>
+          <Text style={styles.muted}>全选消息</Text>
+          <Switch
+            accessibilityLabel="全选消息"
+            value={draft.allSelected}
+            disabled={draft.working || !draft.messages.length}
+            onValueChange={() => void draft.toggleAll()}
+          />
+        </View>
+        <Action icon="close" label="取消分享" onPress={onClose} />
+      </View>
+      <View style={styles.range}>
+        <View style={styles.line} />
+        <Action
+          label="从这里选到最后一条"
+          kind="muted"
+          disabled={!draft.started || draft.working}
+          onPress={() => {
+            const id = boundary();
+            if (id) draft.includeFrom(id);
+          }}
+        />
+        <View style={styles.line} />
+      </View>
+    </Animated.View>
+  );
+}
+
+export function MobileShareSelectionFooter({ share }: { share: MobileShareMode }) {
+  const { draft, motion, showPreview } = share;
+  return (
+    <Animated.View style={[styles.footer, { opacity: motion }]}>
+      {!!(draft.error || (draft.included.length && draft.validation)) && (
+        <Text accessibilityRole="alert" style={styles.muted}>
+          {draft.error || draft.validation}
+        </Text>
+      )}
+      <View style={styles.actions}>
+        <Text accessibilityLiveRegion="polite" style={[styles.muted, styles.grow]}>
+          {draft.included.length
+            ? `已选 ${draft.included.length} 条`
+            : web
+              ? "勾选消息，或选中文字遮盖"
+              : "勾选要分享的消息"}
+        </Text>
+        {!draft.started && draft.error && !draft.working && (
+          <Action label="重试" onPress={() => void draft.readHistory("initial")} />
         )}
         <Action
-          icon={draft.published ? "checkmark" : "close"}
-          label={draft.published ? "完成" : "取消分享"}
-          onPress={onClose}
-          disabled={preview && draft.working}
+          label="预览分享"
+          kind="primary"
+          disabled={
+            !draft.included.length || draft.working || draft.included.length > shareLimits.messages
+          }
+          onPress={() => showPreview(true)}
         />
       </View>
-      {draft.published ? (
-        <View style={styles.result}>
-          <Text style={styles.muted}>
-            链接有效期至 {shareExpiryLabel(draft.published.expiresAt)}。
-          </Text>
-          <Text selectable style={styles.text}>
-            {draft.published.url}
-          </Text>
-          <View style={styles.actions}>
+    </Animated.View>
+  );
+}
+
+export function MobileShareTextSelection({
+  draft,
+  host,
+  preview,
+}: {
+  draft: ReturnType<typeof useShareDraft>;
+  host: RefObject<HTMLElement | null>;
+  preview?: boolean;
+}) {
+  return web ? (
+    <>
+      {!preview && (
+        <style>{"::highlight(share-annotation) { color: inherit; background: #f5db9f; }"}</style>
+      )}
+      <ShareSelection
+        host={host}
+        highlight={!preview}
+        style={webMenuStyle}
+        onEdit={(id, rendered, mode) => draft.editRendered(id, rendered, mode, preview)}
+      />
+    </>
+  ) : null;
+}
+
+export function ConversationShare({ share }: { share: MobileShareMode }) {
+  const { draft, onClose, showPreview, motion } = share;
+  const webHost = useRef<HTMLElement>(null);
+  const [copied, setCopied] = useState(false);
+  const [raw, setRaw] = useState(false);
+  return (
+    <View style={styles.sheet} accessibilityViewIsModal>
+      <Animated.View
+        style={[
+          styles.grow,
+          {
+            opacity: motion,
+            transform: [
+              { translateY: motion.interpolate({ inputRange: [0, 1], outputRange: [5, 0] }) },
+            ],
+          },
+        ]}
+      >
+        <View style={styles.toolbar}>
+          {!draft.published && (
             <Action
-              label={copied ? "已复制" : "复制链接"}
-              kind="primary"
-              onPress={() => copyLink(draft.published!.url, () => setCopied(true))}
+              icon="chevron-back"
+              label="返回选择"
+              onPress={() => showPreview(false)}
+              disabled={draft.working}
             />
-            {!web && (
-              <Action
-                label="发送链接"
-                onPress={() => void Share.share({ message: draft.published!.url })}
-              />
-            )}
-          </View>
+          )}
+          <Text accessibilityRole="header" style={[styles.heading, styles.grow]}>
+            {draft.published ? "分享链接已生成" : "分享预览"}
+          </Text>
+          {!draft.published && (
+            <Action label={raw ? "查看格式预览" : "核对发布原文"} onPress={() => setRaw(!raw)} />
+          )}
+          <Action
+            icon={draft.published ? "checkmark" : "close"}
+            label={draft.published ? "完成" : "取消分享"}
+            onPress={onClose}
+            disabled={draft.working}
+          />
         </View>
-      ) : (
-        <>
-          {preview ? (
+        {draft.published ? (
+          <View style={styles.result}>
+            <Text style={styles.muted}>
+              链接有效期至 {shareExpiryLabel(draft.published.expiresAt)}。
+            </Text>
+            <Text selectable style={styles.text}>
+              {draft.published.url}
+            </Text>
+            <View style={styles.actions}>
+              <Action
+                label={copied ? "已复制" : "复制链接"}
+                kind="primary"
+                onPress={() => copyLink(draft.published!.url, () => setCopied(true))}
+              />
+              {!web && (
+                <Action
+                  label="发送链接"
+                  onPress={() => void Share.share({ message: draft.published!.url })}
+                />
+              )}
+            </View>
+          </View>
+        ) : (
+          <>
             <View style={styles.fields}>
               <Text style={styles.muted}>分享标题</Text>
               <TextInput
@@ -557,126 +654,54 @@ export function ConversationShare({
                   disabled={draft.working}
                 />
               </View>
+              <Text style={styles.muted}>公开页按原文展示，包含 Markdown 标记和链接地址。</Text>
             </View>
-          ) : (
-            <View style={styles.range}>
-              <View style={styles.line} />
-              <Action
-                label="从此处选到末尾"
-                disabled={!boundary || draft.working}
-                onPress={() => draft.includeFrom(boundary)}
-              />
-              <View style={styles.line} />
-            </View>
-          )}
-          <ScrollView
-            ref={scroll}
-            style={styles.grow}
-            keyboardShouldPersistTaps="always"
-            scrollEventThrottle={16}
-            onLayout={(event) => {
-              viewport.current = event.nativeEvent.layout.height;
-              position();
-            }}
-            onContentSizeChange={(_, size) => {
-              height.current = size;
-              position();
-            }}
-            onScroll={(event) => {
-              offset.current = event.nativeEvent.contentOffset.y;
-              updateBoundary(offset.current);
-            }}
-          >
-            <View
-              key={preview ? "preview" : "select"}
-              style={styles.thread}
-              ref={(node) => {
-                if (web) webHost.current = node as unknown as HTMLElement | null;
-              }}
+            <ScrollView
+              style={styles.grow}
+              keyboardShouldPersistTaps="always"
+              {...(web ? { dataSet: { shareScroll: "" } } : {})}
             >
-              {!preview && draft.previous && (
-                <Action
-                  label="加载更早的消息"
-                  disabled={draft.working}
-                  onPress={() => {
-                    prepend.current = { y: offset.current, height: height.current };
-                    void draft.readHistory();
-                  }}
-                />
-              )}
-              {!rows.length && (
-                <Text style={styles.muted}>
-                  {draft.working
-                    ? "正在读取消息…"
-                    : draft.error
-                      ? "消息读取失败"
-                      : "暂无可分享的消息"}
+              <View
+                style={styles.thread}
+                ref={(node) => {
+                  if (web) webHost.current = node as unknown as HTMLElement | null;
+                }}
+              >
+                {draft.included.map((row, index) => (
+                  <ShareMessage
+                    key={row.id}
+                    row={row}
+                    draft={draft}
+                    text={draft.content.messages[index].text}
+                    raw={raw}
+                  />
+                ))}
+                <MobileShareTextSelection host={webHost} draft={draft} preview />
+              </View>
+            </ScrollView>
+            <View style={styles.footer}>
+              {!!(draft.error || (draft.included.length && draft.validation)) && (
+                <Text accessibilityRole="alert" style={styles.muted}>
+                  {draft.error || draft.validation}
                 </Text>
               )}
-              {rows.map((row) => (
-                <ShareMessage
-                  key={row.id}
-                  row={row}
-                  preview={preview}
-                  busy={draft.working}
-                  onToggle={() => draft.include(row.id, !row.included)}
-                  onEdit={(selection, mode) => draft.edit(row.id, selection, mode, preview)}
-                  onMore={() => void draft.readMore(row)}
-                  onLayout={(layout) => {
-                    layouts.current.set(row.id, layout);
-                    position();
-                  }}
-                />
-              ))}
-              {web && (
-                <ShareSelection
-                  host={webHost}
-                  style={webMenuStyle}
-                  onEdit={(id, selection, mode) => {
-                    if (!draft.working) draft.edit(id, selection, mode, preview);
-                  }}
-                />
-              )}
-            </View>
-          </ScrollView>
-          <View style={styles.footer}>
-            {!!(draft.error || (draft.included.length && draft.validation)) && (
-              <Text accessibilityRole="alert" style={styles.muted}>
-                {draft.error || draft.validation}
-              </Text>
-            )}
-            <View style={styles.actions}>
-              <Text style={[styles.muted, styles.grow]}>
-                {draft.included.length
-                  ? `已选 ${draft.included.length} 条`
-                  : "点选消息或长按文字遮盖"}
-              </Text>
-              {!draft.started && draft.error && !draft.working && (
-                <Action label="重试" onPress={() => void draft.readHistory("initial")} />
-              )}
-              {preview ? (
+              <View style={styles.actions}>
+                <Text style={[styles.muted, styles.grow]}>
+                  {draft.included.length
+                    ? `已选 ${draft.included.length} 条`
+                    : "点选消息或长按文字遮盖"}
+                </Text>
                 <Action
                   label={draft.working ? "发布中…" : "发布分享"}
                   kind="primary"
                   disabled={draft.working || !!draft.validation}
                   onPress={() => void draft.publish()}
                 />
-              ) : (
-                <Action
-                  label="预览分享"
-                  kind="primary"
-                  disabled={
-                    !draft.included.length ||
-                    draft.working ||
-                    draft.included.length > shareLimits.messages
-                  }
-                  onPress={() => move(true)}
-                />
-              )}
+              </View>
             </View>
-          </View>
-        </>
-      )}
+          </>
+        )}
+      </Animated.View>
     </View>
   );
 }
@@ -781,14 +806,14 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 8,
     minHeight: 48,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
   heading: { color: colors.text, fontWeight: "600", fontSize: 17 },
   text: { color: colors.text, fontSize: 15 },
   muted: { color: colors.secondary, fontSize: 12 },
   range: { flexDirection: "row", alignItems: "center", paddingHorizontal: 8 },
-  line: { flex: 1, borderTopWidth: 1, borderColor: colors.border },
+  line: { flex: 1, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
   action: { paddingHorizontal: 8, minHeight: 36, justifyContent: "center", borderRadius: 8 },
   iconAction: mobileStyles.iconButton,
   compactIconAction: { width: 32, paddingHorizontal: 0 },
@@ -799,11 +824,11 @@ const styles = StyleSheet.create({
   thread: { gap: 8, padding: 8 },
   row: { flexDirection: "row", alignItems: "flex-start", gap: 8, padding: 8, borderRadius: 8 },
   selected: { backgroundColor: colors.canvas },
-  activeRow: { zIndex: 3 },
+  inlineControls: { paddingHorizontal: 8, paddingVertical: 4, gap: 4 },
+  inlineActions: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 28 },
   checkbox: {
     width: 20,
     height: 20,
-    marginTop: 4,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: "#adadad",
@@ -831,14 +856,10 @@ const styles = StyleSheet.create({
   },
   marked: { backgroundColor: "#f8e4b9" },
   masked: { backgroundColor: "#e4e4e4" },
-  nativeMenu: {
-    position: "absolute",
-    top: -36,
-    end: 0,
-    flexDirection: "row",
-    borderWidth: 1,
+  nativeAnnotation: {
+    padding: 8,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
-    backgroundColor: colors.surface,
     borderRadius: 8,
   },
   fields: { padding: 12, gap: 4, borderBottomWidth: 1, borderBottomColor: colors.border },

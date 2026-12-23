@@ -30,7 +30,7 @@ import { SessionList, SessionFilters, filterSessions, type SessionFilter } from 
 import { Glass, GlassMaterial, Action, Pressable } from "./MobileControls";
 import { ApprovalRemote } from "./ApprovalRemote";
 import { TaskQueue } from "./TaskQueue";
-import { TaskCenter, type TaskCenterTarget } from "./TaskCenter";
+import { readTaskCenterTarget, TaskCenter, type TaskCenterTarget } from "./TaskCenter";
 import { useLumo } from "./use-lumo";
 import { LumoPanel, type LumoMessagePanel } from "./LumoPanel";
 import { LumoMessage } from "./LumoMessage";
@@ -51,6 +51,12 @@ import * as Clipboard from "expo-clipboard";
 import {
   ConversationShare,
   ConversationShareManager,
+  MobileShareMessageControls,
+  MobileShareSelectionFooter,
+  MobileShareSelectionHeader,
+  MobileShareTextSelection,
+  useMobileConversationShare,
+  type MobileShareMode,
   type ConversationShareTarget,
 } from "./ConversationShare";
 import { useAndroidUpdate } from "./client-updates";
@@ -97,6 +103,7 @@ import { StatusBar } from "expo-status-bar";
 import PairingScanner from "./PairingScanner";
 import { parsePairingLink } from "@lumo/protocol";
 import type { LumoLinkTarget } from "@lumo/protocol/lumo-links";
+import { isLumoReceiptMessage } from "@lumo/protocol/message-text";
 import * as Linking from "expo-linking";
 import { connection, type MobileSession, type MobileAttachment } from "./connection";
 import { pickAttachments } from "./attachments";
@@ -125,21 +132,50 @@ type LumoMessageTool = {
 
 type LumoReply = { id: string; sessionId: string; messageId: string; text: string };
 
+function shareableMessageRole(message: MobileSession["messages"][number]) {
+  const { role, blocks, text } = message;
+  if (
+    (role !== "user" && role !== "assistant" && role !== "system") ||
+    isLumoReceiptMessage(message)
+  )
+    return;
+  const hasText = blocks?.length
+    ? blocks.some((block) => block.type === "text" && !block.textReference && block.text.trim())
+    : text.trim();
+  if (hasText) return role;
+}
+
 function ConversationMessageRow({
   message,
   children,
+  share,
+  onLayout,
 }: {
   message: MobileSession["messages"][number];
   children: React.ReactNode;
+  share?: MobileShareMode;
+  onLayout?: React.ComponentProps<typeof View>["onLayout"];
 }) {
   const user = message.role === "user";
+  const role = share ? shareableMessageRole(message) : undefined;
+  const rowDraft = role ? share?.draft.byId.get(message.id) : undefined;
   const row = (
     <View
       nativeID={Platform.OS === "web" ? `conversation-message-${message.id}` : undefined}
+      {...(Platform.OS === "web" && role ? { dataSet: { shareRow: message.id } } : {})}
       collapsable={user ? false : undefined}
-      style={[styles.message, user && { alignSelf: "flex-end" }]}
+      onLayout={onLayout}
+      style={[
+        styles.message,
+        user && { alignSelf: "flex-end" },
+        !!role && { borderRadius: 10 },
+        rowDraft?.included && { backgroundColor: colors.canvas },
+      ]}
     >
       {children}
+      {share && role && (
+        <MobileShareMessageControls id={message.id} role={role} draft={share.draft} />
+      )}
     </View>
   );
   // Keep the row's Yoga layout while letting the native scroller anchor to text views.
@@ -200,6 +236,13 @@ function Mobile() {
   >(null);
   const [reduceMotion, setReduceMotion] = useState(false);
   useEffect(() => {
+    if (Platform.OS === "web") {
+      const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+      const update = () => setReduceMotion(preference.matches);
+      update();
+      preference.addEventListener("change", update);
+      return () => preference.removeEventListener("change", update);
+    }
     void AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
     const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduceMotion);
     return () => subscription.remove();
@@ -247,6 +290,8 @@ function Mobile() {
     return () => drawerProgress.stopAnimation();
   }, [drawerOpen, drawerProgress]);
   const messageScroll = useRef<ScrollView>(null);
+  const shareHistory = useRef<HTMLElement>(null);
+  const nativeShareRows = useRef(new Map<string, { y: number; height: number }>());
   const followMessages = useRef(true);
   const scrollScope = useRef("");
   const restorePosition = useRef<ConversationPosition | undefined>(undefined);
@@ -278,8 +323,12 @@ function Mobile() {
   const previousTab = useRef(tab === "search" ? "new" : tab);
   if (tab !== "search") previousTab.current = tab;
   const remoteApprovalOnly = state.snapshot.capabilities?.includes("approval_only_v1");
-  const contentTab = remoteApprovalOnly && tab !== "settings"
-    ? "device" : tab === "search" ? previousTab.current : tab;
+  const contentTab =
+    remoteApprovalOnly && tab !== "settings"
+      ? "device"
+      : tab === "search"
+        ? previousTab.current
+        : tab;
   const lumoPage = contentTab === "lumo";
   const lumo = useLumo(state, lumoPage);
   const sessionId = lumoPage ? lumo.parent?.id || "" : routeSessionId;
@@ -294,8 +343,17 @@ function Mobile() {
     conversationShare?.deviceId === state.activeDeviceId
       ? conversationShare
       : undefined;
+  const share = useMobileConversationShare(
+    activeShare,
+    () => setConversationShare(undefined),
+    reduceMotion,
+  );
+  const sharePreview = !!activeShare && (share.preview || !!share.draft.published);
   useEffect(() => {
-    if (!activeShare) setConversationShare(undefined);
+    if (!activeShare) {
+      setConversationShare(undefined);
+      nativeShareRows.current.clear();
+    }
   }, [activeShare]);
   const scrollKey = JSON.stringify([state.activeDeviceId || "", sessionId]);
   const scrollViewScope = utilityPage ? "" : scrollKey;
@@ -306,6 +364,7 @@ function Mobile() {
     followMessages.current = saved?.follow ?? true;
     nativeScrollGesture.current = false;
     nativeScrollLayout.current = { viewportHeight: 0, contentHeight: 0 };
+    nativeShareRows.current.clear();
   }
   useLayoutEffect(
     () => () => {
@@ -550,6 +609,18 @@ function Mobile() {
   syncReads.select(syncScope);
   const liveSyncScope = () =>
     sessionSyncScope(connection.state, sessionRef.current, navigationVersion.current);
+  const lumoLinkScope = `${syncScope}:${tab}`;
+  const lumoLinkReads = useRef(new ScopedSessionReads()).current;
+  lumoLinkReads.select(lumoLinkScope);
+  const [lumoLinkRead, setLumoLinkRead] = useState<{
+    scope: string;
+    kind: LumoLinkTarget["kind"];
+    error?: string;
+  }>();
+  const activeLumoLinkRead = lumoLinkRead?.scope === lumoLinkScope ? lumoLinkRead : undefined;
+  // Loading a linked chat selects it on the host. Keep the source view from reselecting itself.
+  const openingLinkedSession = activeLumoLinkRead?.kind === "session" && !activeLumoLinkRead.error;
+  useEffect(() => setLumoLinkRead(undefined), [lumoLinkScope]);
   useLayoutEffect(() => () => nativeHistoryCommit.current?.settle(), [scrollViewScope, syncScope]);
   const [historyRead, setHistoryRead] = useState<{ scope: string; busy: boolean }>();
   const historyBusy = historyRead?.scope === syncScope && historyRead.busy;
@@ -713,6 +784,7 @@ function Mobile() {
     const viewport = messageScroll.current?.getScrollableNode() as HTMLElement | undefined;
     const body = viewport?.firstElementChild as HTMLElement | undefined;
     if (!viewport || !body) return;
+    shareHistory.current = viewport;
     viewport.style.overflowAnchor = "none";
     const view = conversationCache.view(deviceId || "", sessionId);
     const controller = createConversationScroll(viewport, body, {
@@ -729,6 +801,7 @@ function Mobile() {
     return () => {
       controller.destroy();
       webMessageScroll.current = undefined;
+      shareHistory.current = null;
     };
   }, [scrollViewScope, scrollReady]);
   const reconcileNativeScroll = () => {
@@ -804,10 +877,11 @@ function Mobile() {
     ));
   const refreshSession = async (id: string, targetDevice: string) => {
     await connection.viewSession(targetDevice, id);
-    if (
-      !connection.snapshotFor(targetDevice)?.snapshot.sessions.some((session) => session.id === id)
-    )
-      throw new Error("电脑上找不到这段会话。");
+    const session = connection
+      .snapshotFor(targetDevice)
+      ?.snapshot.sessions.find((item) => item.id === id);
+    if (!session) throw Error("电脑上找不到这段会话。");
+    return session;
   };
   useEffect(() => {
     if (!outgoing.length) return;
@@ -830,6 +904,7 @@ function Mobile() {
       !deviceId ||
       !connected ||
       utilityPage ||
+      openingLinkedSession ||
       (lumoPage && !lumoNeedsView) ||
       currentOldRun ||
       (backgroundTask && !desktopSession)
@@ -861,6 +936,7 @@ function Mobile() {
     connected,
     state.connectionEpoch,
     utilityPage,
+    openingLinkedSession,
     lumoPage,
     lumoNeedsView,
     backgroundTask?.sessionId,
@@ -1074,6 +1150,7 @@ function Mobile() {
     ) ??
     [];
   const showComposer =
+    !activeShare &&
     (!lumoPage || (lumoHistoryReady && lumo.supported)) &&
     !current?.archivedAt &&
     (desktopSession || (connected && !sessionId));
@@ -1763,33 +1840,71 @@ function Mobile() {
     setLumoPanel(undefined);
     setLumoMessageTool(undefined);
   };
-  const openLumoSession = (id: string) => {
-    closeLumoPanels();
-    clearFiles();
-    setDraft("");
-    navigate("new", id);
-  };
-  const openLumoTaskCenter = (target: TaskCenterTarget) => {
-    closeLumoPanels();
-    setTaskCenterTarget({ deviceId, target });
-    setTab("tasks");
-  };
-  const openLumoLink = (target: LumoLinkTarget) => {
-    if (!connected) {
-      warn("请连接来源电脑后再打开这条链接。");
+  const canOpenLumoLink = (target: LumoLinkTarget) =>
+    !!deviceId &&
+    connected &&
+    state.authorization !== "revoked" &&
+    (target.kind === "session" ||
+      ((target.kind === "task" || target.kind === "schedule") &&
+        !!state.snapshot.capabilities?.includes("task_center")) ||
+      (target.kind === "settings" && target.tab === "lumo" && !target.id && lumo.supported));
+  const openLumoLink = async (target: LumoLinkTarget) => {
+    if (!deviceId || !canOpenLumoLink(target) || connection.state.activeDeviceId !== deviceId)
       return;
-    }
-    if (target.kind === "task" || target.kind === "schedule") {
-      openLumoTaskCenter({ kind: target.kind, id: target.id });
-    } else if (target.kind === "session") {
-      openLumoSession(target.id);
-    } else if (target.kind === "settings" && target.tab === "lumo") {
-      closeLumoPanels();
-      setLumoPanel("settings");
-    } else {
-      warn("请在来源电脑上的 Lumo 查看这项内容。");
+    const read = lumoLinkReads.begin("open", lumoLinkScope);
+    if (!read) return;
+    const owns = () =>
+      lumoLinkReads.owns(read, lumoLinkScope) &&
+      liveSyncScope() === syncScope &&
+      connection.state.authorization !== "revoked";
+    setLumoLinkRead({ scope: lumoLinkScope, kind: target.kind });
+    Keyboard.dismiss();
+    try {
+      if (target.kind === "task" || target.kind === "schedule") {
+        const destination = await readTaskCenterTarget(deviceId, target.kind, target.id);
+        if (!owns()) return;
+        closeLumoPanels();
+        setTaskCenterTarget({ deviceId, target: destination });
+        setTab("tasks");
+      } else if (target.kind === "session") {
+        const session = await refreshSession(target.id, deviceId);
+        if (!owns()) return;
+        if (session.messageView === "preview" || (session.messageTotal && !session.messages.length))
+          throw Error("电脑未返回完整的会话内容。");
+        closeLumoPanels();
+        clearFiles();
+        setDraft("");
+        navigate(session.kind === "lumo" && !session.archivedAt ? "lumo" : "new", session.id);
+      } else if (target.kind === "settings") {
+        setLumoMessageTool(undefined);
+        setLumoPanel("settings");
+      }
+      setLumoLinkRead(undefined);
+    } catch (error) {
+      if (owns())
+        setLumoLinkRead({
+          scope: lumoLinkScope,
+          kind: target.kind,
+          error: error instanceof Error ? error.message : String(error),
+        });
+    } finally {
+      lumoLinkReads.finish(read, lumoLinkScope);
     }
   };
+  const openLumoSession = (id: string) => void openLumoLink({ kind: "session", id });
+  const openLumoTask = (id: string) => void openLumoLink({ kind: "task", id });
+  const lumoLinkFeedback = activeLumoLinkRead && (
+    <View
+      style={styles.lumoLinkFeedback}
+      role={activeLumoLinkRead.error ? "alert" : "status"}
+      accessibilityLiveRegion="polite"
+    >
+      {!activeLumoLinkRead.error && <ActivityIndicator size="small" color={nav.accent} />}
+      <Text style={[styles.smallMuted, { flex: 1 }]}>
+        {activeLumoLinkRead.error || "正在打开…"}
+      </Text>
+    </View>
+  );
   const openLumoWork = (item: LumoWork) => {
     const status = lumoWorkState(item);
     if (!connected || status === "deleted") return;
@@ -1799,8 +1914,7 @@ function Mobile() {
         ["question", "permission", "approval", "thinking", "running", "accepted"].includes(status))
     )
       openLumoSession(item.sessionId);
-    else if (item.kind === "task" || item.taskId)
-      openLumoTaskCenter({ kind: "task", id: item.taskId || item.id });
+    else if (item.kind === "task" || item.taskId) openLumoTask(item.taskId || item.id);
   };
   const renderLumoMessage = (message: MobileSession["messages"][number], inPanel = false) => {
     if (!current || !lumoConversation) return null;
@@ -1867,7 +1981,7 @@ function Mobile() {
             );
         }}
         onOpenWork={connected ? openLumoWork : undefined}
-        onOpenLink={openLumoLink}
+        links={{ canOpen: canOpenLumoLink, open: (target) => void openLumoLink(target) }}
       />
     );
   };
@@ -2167,6 +2281,7 @@ function Mobile() {
             )}
           </View>
         )}
+        {!messageTool && !lumoPanel && lumoLinkFeedback}
         {contentTab === "tasks" ? (
           <TaskCenter
             key={deviceId}
@@ -2176,10 +2291,7 @@ function Mobile() {
             authorized={state.authorization !== "revoked"}
             target={taskCenterTarget?.deviceId === deviceId ? taskCenterTarget?.target : undefined}
             onTargetOpened={() => setTaskCenterTarget(undefined)}
-            onOpenSession={(id) => {
-              setSessionId(id);
-              setTab("new");
-            }}
+            onOpenSession={openLumoSession}
           />
         ) : shareDeviceId ? (
           <ConversationShareManager key={shareDeviceId} deviceId={shareDeviceId} onBack={back} />
@@ -2206,11 +2318,46 @@ function Mobile() {
             behavior={Platform.OS === "ios" ? "padding" : undefined}
             style={styles.conversation}
           >
+            {activeShare && (
+              <View
+                aria-hidden={sharePreview || undefined}
+                importantForAccessibility={sharePreview ? "no-hide-descendants" : "auto"}
+              >
+                <MobileShareSelectionHeader
+                  share={share}
+                  boundary={() => {
+                    if (Platform.OS === "web") {
+                      const viewport = shareHistory.current;
+                      if (!viewport) return;
+                      const { top, bottom } = viewport.getBoundingClientRect();
+                      return Array.from(
+                        viewport.querySelectorAll<HTMLElement>("[data-share-row]"),
+                      ).find((row) => {
+                        const box = row.getBoundingClientRect();
+                        return box.bottom > top && box.top < bottom;
+                      })?.dataset.shareRow;
+                    }
+                    const top = conversationCache.view(deviceId || "", sessionId).position?.y || 0;
+                    const bottom = top + nativeScrollLayout.current.viewportHeight;
+                    return messages.find((message) => {
+                      const box = nativeShareRows.current.get(message.id);
+                      return (
+                        box &&
+                        box.y + box.height > top &&
+                        box.y < bottom &&
+                        shareableMessageRole(message)
+                      );
+                    })?.id;
+                  }}
+                />
+              </View>
+            )}
             <View style={styles.messageViewport}>
               <ScrollView
                 testID="conversation-message-history"
-                importantForAccessibility={activeShare ? "no-hide-descendants" : "auto"}
-                aria-hidden={activeShare ? true : undefined}
+                importantForAccessibility={sharePreview ? "no-hide-descendants" : "auto"}
+                aria-hidden={sharePreview || undefined}
+                {...(Platform.OS === "web" ? { dataSet: { shareScroll: "" } } : {})}
                 key={scrollKey}
                 ref={messageScroll}
                 style={{ flex: 1 }}
@@ -2388,7 +2535,20 @@ function Mobile() {
                     {renderOutgoing(outgoingRows.get(""))}
                     {messages.map((m) => (
                       <React.Fragment key={`${state.activeDeviceId}:${current.id}:${m.id}`}>
-                        <ConversationMessageRow message={m}>
+                        <ConversationMessageRow
+                          message={m}
+                          share={activeShare ? share : undefined}
+                          onLayout={
+                            activeShare && Platform.OS !== "web"
+                              ? ({ nativeEvent: { layout } }) => {
+                                  nativeShareRows.current.set(m.id, {
+                                    y: layout.y,
+                                    height: layout.height,
+                                  });
+                                }
+                              : undefined
+                          }
+                        >
                           {lumoConversation && (m.role === "assistant" || m.role === "user") ? (
                             renderLumoMessage(m)
                           ) : (
@@ -2601,6 +2761,7 @@ function Mobile() {
                   )}
                 {!messages.length && renderOutgoing(visibleOutgoing)}
               </ScrollView>
+              {activeShare && <MobileShareTextSelection host={shareHistory} draft={share.draft} />}
               {lumoLoading && (
                 <View pointerEvents="none" style={styles.lumoInitialLoading}>
                   <ActivityIndicator
@@ -2610,12 +2771,14 @@ function Mobile() {
                   />
                 </View>
               )}
-              <LinearGradient
-                pointerEvents="none"
-                colors={["#ffffff00", composerOverlap ? "#ffffff66" : colors.surface]}
-                style={styles.messageFade}
-              />
-              {showLatest && !lumoLoading && (
+              {!activeShare && (
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={["#ffffff00", composerOverlap ? "#ffffff66" : colors.surface]}
+                  style={styles.messageFade}
+                />
+              )}
+              {showLatest && !lumoLoading && !sharePreview && (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="回到最新消息"
@@ -2626,7 +2789,7 @@ function Mobile() {
                 </Pressable>
               )}
             </View>
-            {current && pendingApprovals.length > 0 && (
+            {!activeShare && current && pendingApprovals.length > 0 && (
               <ScrollView
                 style={{ maxHeight: Math.min(285, layoutHeight * 0.32), flexGrow: 0 }}
                 contentContainerStyle={{ paddingHorizontal: pagePadding, paddingBottom: 6 }}
@@ -3099,7 +3262,7 @@ function Mobile() {
                 </View>
               </View>
             )}
-            {!!current?.archivedAt && (
+            {!activeShare && !!current?.archivedAt && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="打开已归档会话管理"
@@ -3113,11 +3276,14 @@ function Mobile() {
               </Pressable>
             )}
             {activeShare && (
-              <ConversationShare
-                target={activeShare}
-                onClose={() => setConversationShare(undefined)}
-              />
+              <View
+                aria-hidden={sharePreview || undefined}
+                importantForAccessibility={sharePreview ? "no-hide-descendants" : "auto"}
+              >
+                <MobileShareSelectionFooter share={share} />
+              </View>
             )}
+            {sharePreview && <ConversationShare share={share} />}
           </KeyboardAvoidingView>
         )}
       </View>
@@ -3138,117 +3304,119 @@ function Mobile() {
           { page: "lumo" as const, title: "管家", icon: "sparkles-outline" },
           { page: "tasks" as const, title: "任务", icon: "file-tray-outline" },
           { page: "device" as const, title: "设备", icon: "desktop-outline" },
-        ].filter(({ page }) => !remoteApprovalOnly || page === "device").map((entry) => (
-          <Pressable
-            key={entry.page}
-            accessibilityRole="tab"
-            accessibilityLabel={
-              entry.page === "lumo"
-                ? `Lumo 管家${lumo.activity ? `，${connected ? "" : "上次同步："}${lumo.activity.label}` : ""}`
-                : entry.title
-            }
-            accessibilityState={{ selected: contentTab === entry.page }}
-            onPress={() => {
-              setPicker(null);
-              if (entry.page === "lumo") enterLumo();
-              else if (entry.page === "new" && current?.kind === "lumo") newConversation();
-              else setTab(entry.page);
-            }}
-            style={{
-              minHeight: 46,
-              flex: 1,
-              minWidth: 0,
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 3,
-            }}
-          >
-            <View
+        ]
+          .filter(({ page }) => !remoteApprovalOnly || page === "device")
+          .map((entry) => (
+            <Pressable
+              key={entry.page}
+              accessibilityRole="tab"
+              accessibilityLabel={
+                entry.page === "lumo"
+                  ? `Lumo 管家${lumo.activity ? `，${connected ? "" : "上次同步："}${lumo.activity.label}` : ""}`
+                  : entry.title
+              }
+              accessibilityState={{ selected: contentTab === entry.page }}
+              onPress={() => {
+                setPicker(null);
+                if (entry.page === "lumo") enterLumo();
+                else if (entry.page === "new" && current?.kind === "lumo") newConversation();
+                else setTab(entry.page);
+              }}
               style={{
-                position: "relative",
-                width: 26,
-                height: 22,
+                minHeight: 46,
+                flex: 1,
+                minWidth: 0,
                 alignItems: "center",
                 justifyContent: "center",
+                gap: 3,
               }}
             >
-              {entry.page === "lumo" ? (
-                <LumoAvatar
-                  appearance={lumo.appearance}
-                  state={connected ? lumo.motion : "paused"}
-                  reducedMotion={reduceMotion}
-                  size={28}
-                  testID="mobile-lumo-tab-avatar"
-                />
-              ) : (
-                <Ionicons
-                  name={entry.icon as never}
-                  size={18}
-                  color={contentTab === entry.page ? nav.accent : colors.muted}
-                />
-              )}
-              {entry.page === "lumo" && lumo.activity && (
-                <View
-                  testID="lumo-activity-badge"
-                  aria-hidden
-                  style={[
-                    styles.lumoTabBadge,
-                    {
-                      backgroundColor:
-                        lumo.activity.state === "approval"
-                          ? colors.warning
-                          : lumo.activity.state === "running"
-                            ? nav.accent
-                            : colors.muted,
-                    },
-                  ]}
-                />
-              )}
-              {entry.page === "tasks" && !!state.snapshot.taskInboxCounts?.pending && (
-                <View
-                  testID="task-pending-badge"
-                  accessible
-                  accessibilityLabel={`${state.snapshot.taskInboxCounts.pending} 项待处理任务`}
-                  style={{
-                    position: "absolute",
-                    top: -4,
-                    right: -9,
-                    minWidth: 16,
-                    height: 16,
-                    paddingHorizontal: 3,
-                    borderRadius: 8,
-                    backgroundColor: nav.accent,
-                    borderWidth: 1.5,
-                    borderColor: colors.surface,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Text
+              <View
+                style={{
+                  position: "relative",
+                  width: 26,
+                  height: 22,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                {entry.page === "lumo" ? (
+                  <LumoAvatar
+                    appearance={lumo.appearance}
+                    state={connected ? lumo.motion : "paused"}
+                    reducedMotion={reduceMotion}
+                    size={28}
+                    testID="mobile-lumo-tab-avatar"
+                  />
+                ) : (
+                  <Ionicons
+                    name={entry.icon as never}
+                    size={18}
+                    color={contentTab === entry.page ? nav.accent : colors.muted}
+                  />
+                )}
+                {entry.page === "lumo" && lumo.activity && (
+                  <View
+                    testID="lumo-activity-badge"
+                    aria-hidden
+                    style={[
+                      styles.lumoTabBadge,
+                      {
+                        backgroundColor:
+                          lumo.activity.state === "approval"
+                            ? colors.warning
+                            : lumo.activity.state === "running"
+                              ? nav.accent
+                              : colors.muted,
+                      },
+                    ]}
+                  />
+                )}
+                {entry.page === "tasks" && !!state.snapshot.taskInboxCounts?.pending && (
+                  <View
+                    testID="task-pending-badge"
+                    accessible
+                    accessibilityLabel={`${state.snapshot.taskInboxCounts.pending} 项待处理任务`}
                     style={{
-                      fontSize: 9,
-                      fontWeight: "600",
-                      color: colors.surface,
-                      lineHeight: 12,
+                      position: "absolute",
+                      top: -4,
+                      right: -9,
+                      minWidth: 16,
+                      height: 16,
+                      paddingHorizontal: 3,
+                      borderRadius: 8,
+                      backgroundColor: nav.accent,
+                      borderWidth: 1.5,
+                      borderColor: colors.surface,
+                      alignItems: "center",
+                      justifyContent: "center",
                     }}
                   >
-                    {state.snapshot.taskInboxCounts.pending > 99
-                      ? "99+"
-                      : state.snapshot.taskInboxCounts.pending}
-                  </Text>
-                </View>
-              )}
-            </View>
-            <Text
-              style={{
-                fontSize: 10,
-                color: contentTab === entry.page ? nav.accent : colors.muted,
-              }}
-            >
-              {entry.title}
-            </Text>
-          </Pressable>
-        ))}
+                    <Text
+                      style={{
+                        fontSize: 9,
+                        fontWeight: "600",
+                        color: colors.surface,
+                        lineHeight: 12,
+                      }}
+                    >
+                      {state.snapshot.taskInboxCounts.pending > 99
+                        ? "99+"
+                        : state.snapshot.taskInboxCounts.pending}
+                    </Text>
+                  </View>
+                )}
+              </View>
+              <Text
+                style={{
+                  fontSize: 10,
+                  color: contentTab === entry.page ? nav.accent : colors.muted,
+                }}
+              >
+                {entry.title}
+              </Text>
+            </Pressable>
+          ))}
       </View>
       <LumoPanel
         key={deviceId}
@@ -3262,7 +3430,8 @@ function Mobile() {
         error={lumo.error}
         onRefresh={lumo.refresh}
         onOpenSession={openLumoSession}
-        onOpenTask={(id) => openLumoTaskCenter({ kind: "task", id })}
+        onOpenTask={openLumoTask}
+        navigationFeedback={lumoLinkFeedback}
         messageKey={messageTool && `${messageTool.kind}:${messageTool.messageId}`}
         onBackToDiscussion={
           messageTool?.discussionId
@@ -3671,6 +3840,7 @@ function Mobile() {
                                           .getElementById(position.anchorId)
                                           ?.closest<HTMLElement>("[id^='conversation-message-']")
                                       : undefined;
+                                  Keyboard.dismiss();
                                   setPicker(null);
                                   setConversationShare({
                                     deviceId,
@@ -3892,6 +4062,27 @@ function Mobile() {
                           />
                           <Action
                             secondary
+                            title="永久解除配对"
+                            disabled={busy}
+                            onPress={() => {
+                              const revoke = () =>
+                                void run(async () => {
+                                  await connection.revokeDevice(editingDevice);
+                                  openPage("device");
+                                });
+                              const warning =
+                                "立即断开并让两端的旧配对码永久失效。再次连接需要重新配对，电脑上的任务会继续运行。";
+                              if (Platform.OS === "web") {
+                                if (window.confirm(warning)) revoke();
+                              } else
+                                Alert.alert("永久解除配对", warning, [
+                                  { text: "取消", style: "cancel" },
+                                  { text: "确认解除", style: "destructive", onPress: revoke },
+                                ]);
+                            }}
+                          />
+                          <Action
+                            secondary
                             title="移除设备"
                             disabled={busy}
                             onPress={() => {
@@ -3903,14 +4094,14 @@ function Mobile() {
                               if (Platform.OS === "web") {
                                 if (
                                   window.confirm(
-                                    "移除这台设备？以后可重新扫码添加，不会停止电脑上正在运行的任务。",
+                                    "仅从本机移除，其他设备仍可使用此配对。电脑上的任务会继续运行。",
                                   )
                                 )
                                   remove();
                               } else
                                 Alert.alert(
                                   "移除设备",
-                                  "以后可重新扫码添加，不会停止电脑上正在运行的任务。",
+                                  "仅从本机移除，其他设备仍可使用此配对。电脑上的任务会继续运行。",
                                   [
                                     { text: "取消", style: "cancel" },
                                     {

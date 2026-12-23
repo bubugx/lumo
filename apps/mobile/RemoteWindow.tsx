@@ -1,217 +1,198 @@
-import { useCallback, useState, type ComponentProps } from "react";
+import { useCallback, useState } from "react";
 import {
-  Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions,
+  Image,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
   type GestureResponderEvent,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { screenKeys } from "@lumo/protocol/remote-types";
 import { useRemoteWindow } from "@lumo/ui/remote-window";
 import { connection } from "./connection";
-import Icon from "./MobileIcon";
 
 const tone = {
   stage: "#19191d",
   ring: "#28282e",
   center: "#202026",
   border: "#51505a",
-  line: "#414048",
   text: "#f3f1f6",
   muted: "#c5c2cd",
   allow: "#dacdff",
-  disconnect: "#ffb4b8",
   connected: "#9ad9b8",
 };
-const wheelSize = 240;
-const center = wheelSize / 2;
-const directions = [0, 72, 144, 216, 288];
-
-function wheelPoint(angle: number, radius: number) {
-  const radians = angle * Math.PI / 180;
-  return {
-    x: center + Math.sin(radians) * radius,
-    y: center - Math.cos(radians) * radius,
-  };
-}
 
 function pressPoint(event: GestureResponderEvent) {
-  if (Platform.OS !== "web") return { x: event.nativeEvent.locationX, y: event.nativeEvent.locationY };
+  if (Platform.OS !== "web")
+    return { x: event.nativeEvent.locationX, y: event.nativeEvent.locationY };
   const target = event.currentTarget as unknown as HTMLElement;
   const pointer = event.nativeEvent as unknown as MouseEvent;
   const rect = target.getBoundingClientRect();
-  return { x: pointer.clientX - rect.left, y: pointer.clientY - rect.top, width: rect.width, height: rect.height };
+  return {
+    x: pointer.clientX - rect.left,
+    y: pointer.clientY - rect.top,
+    width: rect.width,
+    height: rect.height,
+  };
 }
 
-type WheelAction = {
-  label: string;
-  name: string;
-  icon: ComponentProps<typeof Icon>["name"];
-  color?: string;
-  disabled?: boolean;
-  press: () => void;
-};
+const pointerModes = { double: "双击", right: "右键", move: "移动", drag: "拖动" };
 
-function RemoteControls({
-  expanded, onToggle, actions,
+function ScreenButton({
+  label,
+  active,
+  disabled,
+  onPress,
 }: {
-  expanded: boolean;
-  onToggle: () => void;
-  actions: WheelAction[];
+  label: string;
+  active?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
 }) {
   return (
-    <View pointerEvents="box-none" style={styles.wheel}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={expanded ? "收起远程操作" : "展开远程操作"}
-        accessibilityState={{ expanded }}
-        hitSlop={4}
-        onPress={onToggle}
-        style={({ pressed }) => [styles.toggle, expanded && styles.toggleOpen, pressed && styles.pressed]}
-      >
-        <Icon accessible={false} name={expanded ? "close-outline" : "options-outline"} size={22} color={tone.text} />
-      </Pressable>
-      {expanded && (
-        <>
-          <Pressable
-            accessible={false}
-            tabIndex={-1}
-            style={styles.ring}
-            onPress={(event) => {
-              const point = pressPoint(event);
-              const x = point.x - center;
-              const y = point.y - center;
-              const radius = Math.hypot(x, y);
-              if (radius > center) {
-                onToggle();
-                return;
-              }
-              if (!Number.isFinite(radius) || radius < 48) return;
-              const angle = (Math.atan2(x, -y) * 180 / Math.PI + 360) % 360;
-              const direction = Math.round(angle / 72) % directions.length;
-              const action = actions[direction];
-              if (action && !action.disabled) action.press();
-            }}
-          >
-            <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
-              {directions.map((angle) => {
-                const point = wheelPoint(angle + 36, 85);
-                return (
-                  <View
-                    key={angle}
-                    style={[styles.divider, {
-                      left: point.x - 1, top: point.y - 35, transform: [{ rotate: `${angle + 36}deg` }],
-                    }]}
-                  />
-                );
-              })}
-              <View style={styles.hub} />
-            </View>
-          </Pressable>
-          {actions.map((action, index) => {
-            const point = wheelPoint(directions[index], 83);
-            return (
-              <Pressable
-                key={action.name}
-                accessibilityRole="button"
-                accessibilityLabel={action.name}
-                accessibilityState={{ disabled: action.disabled }}
-                disabled={action.disabled}
-                onPress={action.press}
-                style={({ pressed }) => [
-                  styles.sector, { left: point.x - 32, top: point.y - 30 },
-                  action.disabled && styles.disabled, pressed && styles.pressed,
-                ]}
-              >
-                <Icon accessible={false} name={action.icon} size={20} color={action.color || tone.text} />
-                <Text numberOfLines={1} maxFontSizeMultiplier={1.25} style={[styles.sectorText, { color: action.color || tone.text }]}>{action.label}</Text>
-              </Pressable>
-            );
-          })}
-        </>
-      )}
-    </View>
+    <Pressable
+      accessibilityLabel={label}
+      accessibilityRole="button"
+      accessibilityState={{ selected: active, disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.screenButton,
+        (pressed || active) && styles.pressed,
+        disabled && styles.disabled,
+      ]}
+    >
+      <Text numberOfLines={1} style={[styles.screenLabel, active && styles.active]}>
+        {label}
+      </Text>
+    </Pressable>
   );
 }
 
 export function RemoteWindow({
-  deviceId, epoch, onClose,
+  deviceId,
+  epoch,
+  onClose,
 }: {
   deviceId: string;
   epoch?: number;
   onClose: () => void;
 }) {
   const [zoom, setZoom] = useState(false);
-  const [menu, setMenu] = useState<{ revision?: string }>();
+  const [mode, setMode] = useState<
+    | keyof typeof pointerModes
+    | { x: number; y: number; submit: ReturnType<typeof useRemoteWindow>["input"] }
+  >();
+  const selectedMode = typeof mode === "object" ? "drag" : mode;
+  const hint =
+    typeof mode === "object"
+      ? "轻点终点"
+      : mode === "drag"
+        ? "轻点起点"
+        : mode
+          ? `轻点以${pointerModes[mode]}`
+          : "远程桌面";
+  const [text, setText] = useState("");
   const size = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const request = useCallback((method: string, args?: Record<string, unknown>) => {
-    if (connection.state.activeDeviceId !== deviceId || connection.state.connectionEpoch !== epoch)
-      return Promise.reject(Error("当前远程连接已变化"));
-    return connection.requestToDevice(deviceId, method, args);
-  }, [deviceId, epoch]);
-  const { frame, error, busy, click } = useRemoteWindow(`${deviceId}:${epoch}`, request);
-  const expanded = !!menu && (!menu.revision || menu.revision === frame?.revision);
-  const closeMenu = () => setMenu(undefined);
-  const ratio = frame ? frame.width / frame.height : 16 / 9;
-  const width = Math.max(1, Math.min(
-    size.width - insets.left - insets.right - 16,
-    (size.height - insets.top - insets.bottom - 56) * ratio,
-  )) * (zoom ? 1.8 : 1);
-  const height = width / ratio;
-  const deviceName = connection.state.devices?.find((item) => item.id === deviceId)?.name || "远程电脑";
-  const zoomName = zoom ? "适应屏幕" : "放大";
-  const approvalAction = (allow: boolean): WheelAction => {
-    const box = frame?.actions?.find((item) => item.allow === allow);
-    const label = allow ? "允许一次" : "拒绝";
-    return {
-      label, name: label, icon: allow ? "checkmark-outline" : "ban-outline",
-      color: allow ? tone.allow : undefined,
-      disabled: busy || !box,
-      press: () => {
-        if (!box) return;
-        closeMenu();
-        void click(box.x + box.width / 2, box.y + box.height / 2);
-      },
-    };
-  };
-  const actions: WheelAction[] = [
-    { label: "退出全屏", name: "退出全屏", icon: "contract-outline", press: onClose },
-    approvalAction(true),
-    { label: zoomName, name: zoomName, icon: zoom ? "scan-outline" : "search-outline", disabled: !frame,
-      press: () => { setZoom(!zoom); closeMenu(); } },
-    { label: "断开连接", name: "断开本次连接", icon: "unlink-outline", color: tone.disconnect,
-      press: () => {
-        onClose();
-        void connection.disconnect(deviceId).catch(() => {});
-      },
+  const request = useCallback(
+    (method: string, args?: Record<string, unknown>) => {
+      if (
+        connection.state.activeDeviceId !== deviceId ||
+        connection.state.connectionEpoch !== epoch
+      )
+        return Promise.reject(Error("当前远程连接已变化"));
+      return connection.requestToDevice(deviceId, method, args);
     },
-    approvalAction(false),
-  ];
+    [deviceId, epoch],
+  );
+  const { frame, error, busy, input } = useRemoteWindow(`${deviceId}:${epoch}`, request);
+  const sendText = async () => {
+    if (text && (await input({ kind: "text", text }))) setText("");
+  };
+  const ratio = frame ? frame.width / frame.height : 16 / 9;
+  const width =
+    Math.max(
+      1,
+      Math.min(
+        size.width - insets.left - insets.right - 16,
+        (size.height - insets.top - insets.bottom - 148) * ratio,
+      ),
+    ) * (zoom ? 1.8 : 1);
+  const height = width / ratio;
+  const deviceName =
+    connection.state.devices?.find((item) => item.id === deviceId)?.name || "远程电脑";
+  const zoomName = zoom ? "适应屏幕" : "放大";
   return (
     <Modal
       visible
       presentationStyle="fullScreen"
-      supportedOrientations={["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]}
-      onRequestClose={expanded ? closeMenu : onClose}
+      supportedOrientations={[
+        "portrait",
+        "portrait-upside-down",
+        "landscape-left",
+        "landscape-right",
+      ]}
+      onRequestClose={onClose}
     >
-      <View accessibilityViewIsModal style={[styles.root, {
-        paddingTop: insets.top, paddingBottom: insets.bottom,
-        paddingLeft: insets.left, paddingRight: insets.right,
-      }]}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "height" : undefined}
+        accessibilityViewIsModal
+        style={[
+          styles.root,
+          {
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+            paddingLeft: insets.left,
+            paddingRight: insets.right,
+          },
+        ]}
+      >
         <View style={styles.header}>
           <View style={[styles.statusDot, !!frame && styles.statusConnected]} />
-          <Text numberOfLines={1} style={styles.device}>{deviceName}</Text>
-          <Text numberOfLines={1} style={styles.status}>{frame ? "远程审批" : error ? "画面中断" : "连接中"}</Text>
+          <Text numberOfLines={1} style={styles.device}>
+            {deviceName}
+          </Text>
+          <Text numberOfLines={1} style={styles.status}>
+            {frame ? (busy ? "操作中…" : hint) : error ? "画面中断" : "连接中"}
+          </Text>
+          <ScreenButton label={zoomName} disabled={!frame} onPress={() => setZoom(!zoom)} />
+          <ScreenButton label="退出全屏" onPress={onClose} />
         </View>
         {frame ? (
           <ScrollView style={styles.viewport} contentContainerStyle={styles.center}>
             <ScrollView horizontal contentContainerStyle={styles.center}>
-              <Pressable accessible={false} tabIndex={-1} disabled={busy || expanded} onPress={(event) => {
-                const point = pressPoint(event);
-                void click(point.x / (point.width ?? width), point.y / (point.height ?? height));
-              }}>
+              <Pressable
+                accessible={false}
+                tabIndex={-1}
+                disabled={busy}
+                onPress={(event) => {
+                  const point = pressPoint(event);
+                  const x = point.x / (point.width ?? width);
+                  const y = point.y / (point.height ?? height);
+                  if (mode === "drag") {
+                    // The host must validate the frame where the drag began.
+                    setMode({ x, y, submit: input });
+                    return;
+                  }
+                  if (typeof mode === "object")
+                    void mode.submit({ kind: "drag", x: mode.x, y: mode.y, toX: x, toY: y });
+                  else void input({ kind: mode ?? "click", x, y });
+                  setMode(undefined);
+                }}
+              >
                 <View pointerEvents="none">
                   <Image
                     source={{ uri: frame.image }}
-                    accessibilityLabel="电脑的 Lumo 审批窗口画面"
+                    accessibilityLabel="远程电脑桌面"
+                    fadeDuration={0}
                     style={{ width, height }}
                     resizeMode="contain"
                   />
@@ -222,31 +203,75 @@ export function RemoteWindow({
         ) : (
           <View style={[styles.viewport, styles.center]}>
             <Text style={styles.feedback} accessibilityRole={error ? "alert" : undefined}>
-              {error || "正在连接审批窗口…"}
+              {error || "正在连接电脑桌面…"}
             </Text>
           </View>
         )}
-        {!!error && !!frame && <Text style={styles.feedback} accessibilityRole="alert">{error}</Text>}
-        {expanded && (
-          <Pressable
-            accessible={false}
-            tabIndex={-1}
-            importantForAccessibility="no"
-            onPress={closeMenu}
-            style={styles.backdrop}
-          />
+        {!!error && !!frame && (
+          <Text style={styles.feedback} accessibilityRole="alert">
+            {error}
+          </Text>
         )}
-        <View pointerEvents="box-none" style={[styles.controls, {
-          right: insets.right + 12,
-          bottom: insets.bottom + 12,
-        }]}>
-          <RemoteControls
-            expanded={expanded}
-            onToggle={expanded ? closeMenu : () => setMenu({ revision: frame?.revision })}
-            actions={actions}
-          />
-        </View>
-      </View>
+        {frame && (
+          <View style={styles.screenTools}>
+            <ScrollView
+              horizontal
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.screenRow}
+            >
+              {(Object.keys(pointerModes) as (keyof typeof pointerModes)[]).map((key) => (
+                <ScreenButton
+                  key={key}
+                  label={pointerModes[key]}
+                  active={selectedMode === key}
+                  disabled={busy}
+                  onPress={() => setMode(selectedMode === key ? undefined : key)}
+                />
+              ))}
+              <ScreenButton
+                label="向上滚动"
+                disabled={busy}
+                onPress={() => void input({ kind: "scroll", delta: 3 })}
+              />
+              <ScreenButton
+                label="向下滚动"
+                disabled={busy}
+                onPress={() => void input({ kind: "scroll", delta: -3 })}
+              />
+              {(Object.keys(screenKeys) as (keyof typeof screenKeys)[]).map((key) => (
+                <ScreenButton
+                  key={key}
+                  label={screenKeys[key]}
+                  disabled={busy}
+                  onPress={() => void input({ kind: "key", key })}
+                />
+              ))}
+            </ScrollView>
+            <View style={styles.screenRow}>
+              <TextInput
+                style={styles.screenInput}
+                accessibilityLabel="发送到电脑的文字"
+                placeholder="发送到电脑的文字"
+                placeholderTextColor={tone.muted}
+                maxLength={256}
+                value={text}
+                editable={!busy}
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect={false}
+                onChangeText={setText}
+                onSubmitEditing={() => void sendText()}
+                returnKeyType="send"
+              />
+              <ScreenButton
+                label="发送文字"
+                disabled={busy || !text}
+                onPress={() => void sendText()}
+              />
+            </View>
+          </View>
+        )}
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -255,29 +280,34 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: tone.stage },
   header: { height: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16 },
   device: { color: tone.text, fontSize: 14, fontWeight: "600", flexShrink: 1 },
-  status: { color: tone.muted, fontSize: 12 },
+  status: { color: tone.muted, fontSize: 12, marginRight: "auto" },
   statusDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: tone.muted },
   statusConnected: { backgroundColor: tone.connected },
+  screenTools: { backgroundColor: tone.center, height: 96, paddingBottom: 4 },
+  screenRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 8, gap: 4 },
+  screenButton: {
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  screenLabel: { color: tone.text, fontSize: 14 },
+  active: { color: tone.allow, fontWeight: "700" },
+  screenInput: {
+    flex: 1,
+    minWidth: 0,
+    height: 40,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    backgroundColor: tone.ring,
+    color: tone.text,
+    fontSize: 16,
+  },
   viewport: { flex: 1 },
   center: { flexGrow: 1, alignItems: "center", justifyContent: "center" },
   feedback: { color: tone.muted, fontSize: 14, textAlign: "center", padding: 12 },
-  backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.18)" },
-  controls: { position: "absolute" },
-  wheel: { width: wheelSize, height: wheelSize },
-  ring: { ...StyleSheet.absoluteFillObject, borderRadius: center, borderWidth: 1, borderColor: tone.border, backgroundColor: tone.ring },
-  divider: { position: "absolute", width: 1, height: 70, backgroundColor: tone.line },
-  hub: { position: "absolute", left: 72, top: 72, width: 94, height: 94, borderRadius: 48, borderWidth: 1, borderColor: tone.line, backgroundColor: tone.center },
-  toggle: {
-    position: "absolute", top: 94, left: 94, width: 52, height: 52, borderRadius: 26,
-    borderWidth: 1, borderColor: tone.border, backgroundColor: tone.ring,
-    alignItems: "center", justifyContent: "center", zIndex: 1,
-  },
-  toggleOpen: { borderColor: tone.line },
-  sector: {
-    position: "absolute", width: 64, height: 60, borderRadius: 16,
-    alignItems: "center", justifyContent: "center", gap: 4,
-  },
-  sectorText: { fontSize: 12, fontWeight: "500" },
   pressed: { backgroundColor: tone.border },
   disabled: { opacity: 0.4 },
 });

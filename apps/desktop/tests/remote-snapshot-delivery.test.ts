@@ -34,11 +34,69 @@ vi.mock("../src/lib/store", () => ({
 import { createRemote } from "../src/lib/remote";
 import { useRemoteAccess } from "../src/lib/remote-access";
 
+test("saving a desktop control pairing does not reconnect a departed peer or send unrelated workspace changes", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("window", new EventTarget());
+  const server = "http://127.0.0.1:4545";
+  vi.stubEnv("VITE_LUMO_API", server);
+  useRemoteAccess.setState({ access: { id: "test-access", accepting: true } });
+  const remote = createRemote("mobile");
+  const saved = Promise.withResolvers<void>();
+  boundary.call.mockReset().mockImplementation(async (name) => {
+    if (name === "remote_credentials") await saved.promise;
+  });
+  try {
+    await remote.initRemote();
+    const key = remote.newRemoteKey();
+    const room = "pending";
+    const hello = () =>
+      boundary.listener({
+        payload: {
+          type: "packet",
+          payload: encryptPacket(key, room, { type: "hello" }, (n) =>
+            crypto.getRandomValues(new Uint8Array(n)),
+          ),
+        },
+      });
+    await remote.remoteStart({
+      server,
+      room,
+      key,
+      scope: "screen",
+      expires: Date.now() + 60000,
+      desktopToken: "d",
+      mobileToken: "m",
+    });
+    await hello();
+    const approval = remote.approveRemote(true);
+    await boundary.listener({ payload: { type: "peer_disconnected" } });
+    saved.resolve();
+    await approval;
+    expect(remote.useRemote.getState()).toMatchObject({
+      approved: false,
+      config: { trusted: true },
+    });
+    await hello();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(remote.useRemote.getState().approved).toBe(true);
+    boundary.call.mockClear();
+    const sessions: unknown[] = [];
+    boundary.changed({ sessions, roles: ["new role"] }, { sessions, roles: [] });
+    await vi.advanceTimersByTimeAsync(750);
+    expect(boundary.call).not.toHaveBeenCalled();
+  } finally {
+    remote.dispose();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
+
 test("the production host negotiates snapshot receipts and fences them across peer replacement", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("window", new EventTarget());
   vi.stubEnv("VITE_LUMO_API", "http://127.0.0.1:4545");
-  boundary.call.mockResolvedValue(null);
+  boundary.call.mockReset().mockResolvedValue(null);
   useRemoteAccess.setState({ access: { id: "test-access", accepting: true } });
   const remote = createRemote("mobile");
   const config = {

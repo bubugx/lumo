@@ -1,0 +1,211 @@
+use super::{Input, Key};
+use core_graphics::{
+    access::ScreenCaptureAccess,
+    base::{kCGBitmapByteOrder32Big, kCGImageAlphaNoneSkipLast},
+    color_space::CGColorSpace,
+    context::CGContext,
+    display::CGDisplay,
+    event::{
+        CGEvent, CGEventFlags, CGEventTapLocation, CGEventType as Event, CGMouseButton as Button,
+        EventField, KeyCode, ScrollEventUnit,
+    },
+    event_source::{CGEventSource, CGEventSourceStateID},
+    geometry::{CGPoint, CGRect, CGSize},
+};
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+}
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> bool;
+}
+
+pub(super) fn ready() -> Result<(), String> {
+    if !ScreenCaptureAccess.preflight() || !unsafe { AXIsProcessTrusted() } {
+        return Err("请在被控 Mac 的「系统设置 → 隐私与安全性」中为 Lumo 开启屏幕录制和辅助功能，再重新打开 Lumo".into());
+    }
+    if unsafe { IsSecureEventInputEnabled() } {
+        return Err("Mac 正在接收安全输入，远程桌面已停止".into());
+    }
+    Ok(())
+}
+pub(super) fn dimensions() -> Result<(u32, u32), String> {
+    let size = CGDisplay::main().bounds().size;
+    Ok((size.width as u32, size.height as u32))
+}
+
+fn source() -> Result<CGEventSource, String> {
+    CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
+        .map_err(|_| "无法访问指针或键盘".into())
+}
+
+pub(super) fn capture((width, height): (u32, u32)) -> Result<Vec<u8>, String> {
+    let display = CGDisplay::main();
+    let image = display.image().ok_or("macOS 未返回主屏幕图像")?;
+    let mut bitmap = CGContext::create_bitmap_context(
+        None,
+        width as usize,
+        height as usize,
+        8,
+        width as usize * 4,
+        &CGColorSpace::create_device_rgb(),
+        kCGBitmapByteOrder32Big | kCGImageAlphaNoneSkipLast,
+    );
+    bitmap.draw_image(
+        CGRect::new(
+            &CGPoint::new(0., 0.),
+            &CGSize::new(width as f64, height as f64),
+        ),
+        &image,
+    );
+    if let Ok(event) = CGEvent::new(source()?) {
+        let pointer = event.location();
+        let size = display.bounds().size;
+        let x = pointer.x * width as f64 / size.width;
+        let y = (1. - pointer.y / size.height) * height as f64;
+        let ring = CGRect::new(&CGPoint::new(x - 5., y - 5.), &CGSize::new(10., 10.));
+        bitmap.set_rgb_fill_color(0.1, 0.1, 0.1, 0.9);
+        bitmap.fill_ellipse_in_rect(ring);
+        bitmap.set_rgb_stroke_color(1., 1., 1., 1.);
+        bitmap.set_line_width(2.);
+        bitmap.stroke_ellipse_in_rect(ring);
+    }
+    Ok(bitmap
+        .data()
+        .chunks_exact(4)
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect())
+}
+
+fn key_code(key: Key) -> (u16, bool) {
+    use KeyCode as K;
+    match key {
+        Key::Enter => (K::RETURN, false),
+        Key::Escape => (K::ESCAPE, false),
+        Key::Backspace => (K::DELETE, false),
+        Key::Tab => (K::TAB, false),
+        Key::ArrowUp => (K::UP_ARROW, false),
+        Key::ArrowDown => (K::DOWN_ARROW, false),
+        Key::ArrowLeft => (K::LEFT_ARROW, false),
+        Key::ArrowRight => (K::RIGHT_ARROW, false),
+        Key::Space => (K::SPACE, false),
+        Key::SwitchApp => (K::TAB, true),
+        Key::Copy => (K::ANSI_C, true),
+        Key::Paste => (K::ANSI_V, true),
+        Key::SelectAll => (K::ANSI_A, true),
+        Key::Undo => (K::ANSI_Z, true),
+    }
+}
+
+fn point(x: f64, y: f64, size: (u32, u32)) -> CGPoint {
+    CGPoint::new(
+        (x * (size.0 - 1) as f64).round(),
+        (y * (size.1 - 1) as f64).round(),
+    )
+}
+
+fn events(action: Input, size: (u32, u32), src: CGEventSource) -> Result<Vec<CGEvent>, ()> {
+    let mut batch = Vec::new();
+    let mouse = |kind, button, pos, count| {
+        let e = CGEvent::new_mouse_event(src.clone(), kind, pos, button)?;
+        e.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, count);
+        Ok::<_, ()>(e)
+    };
+    let keyboard = |code, down, command| {
+        let e = CGEvent::new_keyboard_event(src.clone(), code, down)?;
+        e.set_flags(if command {
+            CGEventFlags::CGEventFlagCommand
+        } else {
+            CGEventFlags::empty()
+        });
+        Ok::<_, ()>(e)
+    };
+    match action {
+        Input::Click { x, y }
+        | Input::Double { x, y }
+        | Input::Right { x, y }
+        | Input::Move { x, y }
+        | Input::Drag { x, y, .. } => {
+            let start = point(x, y, size);
+            batch.push(mouse(Event::MouseMoved, Button::Left, start, 0)?);
+            match action {
+                Input::Move { .. } => {}
+                Input::Right { .. } => {
+                    batch.push(mouse(Event::RightMouseDown, Button::Right, start, 1)?);
+                    batch.push(mouse(Event::RightMouseUp, Button::Right, start, 1)?);
+                }
+                Input::Drag { to_x, to_y, .. } => {
+                    let end = point(to_x, to_y, size);
+                    batch.push(mouse(Event::LeftMouseDown, Button::Left, start, 1)?);
+                    batch.push(mouse(Event::LeftMouseDragged, Button::Left, end, 1)?);
+                    batch.push(mouse(Event::LeftMouseUp, Button::Left, end, 1)?);
+                }
+                _ => {
+                    for count in 1..=if matches!(action, Input::Double { .. }) {
+                        2
+                    } else {
+                        1
+                    } {
+                        batch.push(mouse(Event::LeftMouseDown, Button::Left, start, count)?);
+                        batch.push(mouse(Event::LeftMouseUp, Button::Left, start, count)?);
+                    }
+                }
+            }
+        }
+        Input::Scroll { delta } => batch.push(CGEvent::new_scroll_event(
+            src.clone(),
+            ScrollEventUnit::LINE,
+            1,
+            delta,
+            0,
+            0,
+        )?),
+        Input::Text { text } => {
+            for ch in text.chars() {
+                let mut buf = [0; 2];
+                let pair = ch.encode_utf16(&mut buf);
+                for down in [true, false] {
+                    let e = keyboard(0, down, false)?;
+                    e.set_string_from_utf16_unchecked(pair);
+                    batch.push(e);
+                }
+            }
+        }
+        Input::Key { key } => {
+            let (code, command) = key_code(key);
+            if command {
+                batch.push(keyboard(KeyCode::COMMAND, true, true)?);
+            }
+            batch.push(keyboard(code, true, command)?);
+            batch.push(keyboard(code, false, command)?);
+            if command {
+                batch.push(keyboard(KeyCode::COMMAND, false, false)?);
+            }
+        }
+    }
+    Ok(batch)
+}
+
+pub(super) fn input(action: Input, size: (u32, u32)) -> Result<(), String> {
+    let batch = events(action, size, source()?).map_err(|_| "无法创建桌面操作")?;
+    for event in batch {
+        event.post(CGEventTapLocation::HID);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn main_display_points_use_logical_coordinates_and_stay_on_screen() {
+        let size = (1512, 982);
+        for (fraction, expected) in [(0., (0., 0.)), (1., (1511., 981.)), (0.5, (756., 491.))] {
+            let p = point(fraction, fraction, size);
+            assert_eq!((p.x, p.y), expected);
+        }
+        assert_eq!(key_code(Key::SwitchApp), (KeyCode::TAB, true));
+    }
+}

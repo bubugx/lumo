@@ -8,6 +8,7 @@ import type {
   MobileSession,
 } from "./remote-types";
 export interface DeviceRepository {
+  revokePairing?: (pairing: ReturnType<typeof parsePairingLink>) => Promise<void>;
   readRegistry(): Promise<string | null>;
   writeRegistry(value: string): Promise<void>;
   readLink(id: string): Promise<string | null>;
@@ -85,11 +86,17 @@ export class DeviceRegistry {
     const client = this.makeClient();
     this.clients.set(record.id, client);
     client.subscribe((s) => {
+      let changed = false;
       if (s.authorization && record.authorized !== (s.authorization === "authorized")) {
         record.authorized = s.authorization === "authorized";
-        void this.persist().catch(() => {});
+        changed = true;
       }
-      if (
+      const restricted = s.snapshot.capabilities?.includes("approval_only_v1");
+      if (restricted) {
+        if (record.availability || record.computerId) changed = true;
+        delete record.availability;
+        delete record.computerId;
+      } else if (
         s.availability &&
         (!record.availability ||
           JSON.stringify(record.availability.settings) !==
@@ -97,18 +104,21 @@ export class DeviceRegistry {
           s.availability.checkedAt - record.availability.checkedAt > 60000)
       ) {
         record.availability = s.availability;
-        void this.persist().catch(() => {});
+        changed = true;
       }
       const computer = s.snapshot.device;
       if (computer && typeof computer.id === "string" && typeof computer.name === "string") {
-        const changed =
-          record.computerId !== computer.id ||
-          (!record.customName && record.name !== computer.name);
-        record.computerId = computer.id;
-        if (!record.customName && computer.name.trim())
-          record.name = computer.name.trim().slice(0, 60);
-        if (changed) void this.persist().catch(() => {});
+        if (!restricted && record.computerId !== computer.id) {
+          record.computerId = computer.id;
+          changed = true;
+        }
+        const name = computer.name.trim().slice(0, 60);
+        if (!record.customName && name && record.name !== name) {
+          record.name = name;
+          changed = true;
+        }
       }
+      if (changed) void this.persist().catch(() => {});
       this.publish();
     });
     return client;
@@ -256,6 +266,33 @@ export class DeviceRegistry {
     record.customName = true;
     await this.persist();
     this.publish();
+  }
+  async revokeDevice(id: string) {
+    const link = this.links.get(id);
+    if (!link) throw Error("配对记录不存在");
+    const pairing = parsePairingLink(link);
+    await this.disconnect(id);
+    try {
+      if (this.repository.revokePairing) await this.repository.revokePairing(pairing);
+      else {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 10000);
+        try {
+          const response = await fetch(`${pairing.server}/v1/pairings/${pairing.room}`, {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${pairing.token}` },
+            redirect: "error",
+            signal: controller.signal,
+          });
+          if (!response.ok) throw Error("中继未确认");
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+    } catch {
+      throw Error("已断开连接，但中继未确认永久解除。请联网重试或在被控电脑上解除配对。");
+    }
+    if (this.links.get(id) === link) await this.removeDevice(id);
   }
   async removeDevice(id: string) {
     const client = this.clients.get(id);

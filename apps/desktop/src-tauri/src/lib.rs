@@ -3218,7 +3218,7 @@ pub fn run() {
             remote::access::remote_access_status,
             remote::access::remote_access_open,
             remote::access::remote_access_end,
-            remote::access::remote_window_ready,
+            remote::screen::remote_screen_check,
             remote::remote_credentials,
             remote::remote_conversation_share,
             remote::remote_pair,

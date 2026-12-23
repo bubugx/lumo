@@ -1,5 +1,9 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
+import { Checkbox } from "@lumo/ui";
+import { ShareSelection, hasShareTextSelection } from "@lumo/ui/share-selection";
+import { shareRoleLabels } from "@lumo/protocol/conversation-share";
+import { useConversationShareMode } from "../lib/conversation-share-mode";
 import {
   reconcileConversationScroll,
   preserveConversationScroll,
@@ -79,6 +83,10 @@ export const MessageHistory = memo(function MessageHistory({
   readOlderForFind?: (signal: AbortSignal) => Promise<boolean>;
 }) {
   const source = useConversationSource();
+  const share = useConversationShareMode(
+    source ? computerReference(session.id)?.id : session.id,
+    source?.deviceId,
+  );
   const remote = !!source;
   const related = useRelatedDiscussions(session);
   const { messages, assignments, earlier } = useMemo(
@@ -298,16 +306,56 @@ export const MessageHistory = memo(function MessageHistory({
   });
 
   const rows: ReactNode[] = [];
-  const append = (index: number) =>
+  const append = (index: number) => {
+    const message = messages[index];
+    const draft = share?.draft;
+    const selectable =
+      draft && message.blocks.some((block) => block.type === "text" && !block.textReference);
+    const row = draft?.byId.get(message.id);
     rows.push(
       <MessageView
-        key={messages[index].id}
-        message={messages[index]}
+        key={message.id}
+        message={message}
         sessionId={session.id}
-        assignmentReceipts={assignments.get(messages[index].id)}
-        relatedCount={related?.get(messages[index].id)?.length}
+        assignmentReceipts={assignments.get(message.id)}
+        relatedCount={related?.get(message.id)?.length}
+        shareControl={
+          selectable && draft ? (
+            <div className="share-message-control">
+              <Checkbox
+                aria-label={`选择这条${shareRoleLabels[message.role]}消息`}
+                checked={!!row?.included}
+                disabled={draft.working}
+                onChange={() => draft.include(message.id, !row?.included)}
+              />
+              {!!(row?.masks.length || row?.kept) && (
+                <span
+                  title={row.kept ? "仅分享选区" : "已标注遮盖"}
+                  aria-label={row.kept ? "仅分享选区" : "已标注遮盖"}
+                />
+              )}
+            </div>
+          ) : undefined
+        }
+        shareSelected={selectable && row?.included}
+        onShareClick={
+          selectable && draft
+            ? (event) => {
+                const element = event.target as Element;
+                if (
+                  draft.working ||
+                  element.closest("button, input, a, [role=button], .share-message-control") ||
+                  hasShareTextSelection(message.id)
+                )
+                  return;
+                if (element.closest("[data-message-body]"))
+                  draft.include(message.id, !row?.included);
+              }
+            : undefined
+        }
       />,
     );
+  };
   const retainedBefore = retained !== undefined && retained < first;
   const retainedAfter = retained !== undefined && retained >= end;
   if (retainedBefore) {
@@ -353,14 +401,23 @@ export const MessageHistory = memo(function MessageHistory({
         sideDisabled={sideDisabled}
       >
         <div className="messages message-history" ref={host}>
-          <MessageSelection
-            host={host}
-            sessionId={session.id}
-            source={source ? session.name : undefined}
-            onReference={onReference}
-            onSideReference={onSideReference}
-            sideDisabled={sideDisabled}
-          />
+          {share ? (
+            <ShareSelection
+              host={host}
+              highlight
+              className="message-selection-actions share-selection-actions"
+              onEdit={share.draft.editRendered}
+            />
+          ) : (
+            <MessageSelection
+              host={host}
+              sessionId={session.id}
+              source={source ? session.name : undefined}
+              onReference={onReference}
+              onSideReference={onSideReference}
+              sideDisabled={sideDisabled}
+            />
+          )}
           <ConversationFindContext.Provider value={find.decoration}>
             {rows}
           </ConversationFindContext.Provider>

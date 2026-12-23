@@ -21,8 +21,8 @@ export const pairingDelegation = new PairingDelegationHost({
     if (!host) {
       host = createRemote(channel);
       hosts.set(channel, host);
-      await host.initRemote();
     }
+    await host.initRemote();
     await host.remoteStart(config, accessId);
   },
   stopHost: async (channel) => {

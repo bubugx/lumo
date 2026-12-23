@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -161,7 +161,37 @@ function Field({
     </View>
   );
 }
-export type TaskCenterTarget = { kind: "task" | "schedule"; id?: string };
+export type TaskCenterTarget =
+  { kind: "task"; item?: TaskInboxItem } | { kind: "schedule"; item?: RemoteSchedule };
+
+async function readTask(deviceId: string, id: string) {
+  const item = await connection.requestToDevice<TaskInboxItem>(deviceId, "task_inbox_get", { id });
+  if (item?.id !== id || typeof item.title !== "string" || !item.title.trim() || !item.source)
+    throw Error("电脑未返回这项任务的详情。");
+  return item;
+}
+
+async function readSchedule(deviceId: string, id: string) {
+  const item = await connection.requestToDevice<RemoteSchedule>(deviceId, "schedule_get", { id });
+  if (
+    item?.id !== id ||
+    typeof item.name !== "string" ||
+    !item.name.trim() ||
+    !Array.isArray(item.runs)
+  )
+    throw Error("电脑未返回这项定时任务的详情。");
+  return item;
+}
+
+export async function readTaskCenterTarget(
+  deviceId: string,
+  kind: TaskCenterTarget["kind"],
+  id?: string,
+): Promise<TaskCenterTarget> {
+  return kind === "task"
+    ? { kind, item: id ? await readTask(deviceId, id) : undefined }
+    : { kind, item: id ? await readSchedule(deviceId, id) : undefined };
+}
 
 export function TaskCenter({
   snapshot,
@@ -222,19 +252,6 @@ export function TaskCenter({
     lock = useRef(false),
     generation = useRef(0);
   useEffect(() => {
-    generation.current++;
-    setPage(noPage);
-    setItem(undefined);
-    setDraft(undefined);
-    setManagedTask(undefined);
-    setConfirmation(undefined);
-    setReviewTask(undefined);
-    setUndo(undefined);
-    setNotice("");
-    setError("");
-    setQuery("");
-  }, [deviceId]);
-  useEffect(() => {
     if (!connected || !authorized) generation.current++;
   }, [connected, authorized]);
   const creationKey = useRef(Crypto.randomUUID()),
@@ -250,7 +267,7 @@ export function TaskCenter({
   const request = <T,>(method: string, args: Record<string, unknown> = {}) =>
     connection.request<T>(method, args);
   const refreshSchedule = async (entry: RemoteSchedule) => {
-    const next = await request<RemoteSchedule>("schedule_get", { id: entry.id });
+    const next = await readSchedule(deviceId, entry.id);
     if (mounted.current)
       setSchedule((current) =>
         current?.id === entry.id && current.revision === entry.revision ? next : current,
@@ -305,9 +322,12 @@ export function TaskCenter({
     void load();
     if (schedule && connected) void refreshSchedule(schedule).catch(() => {});
     if (item?.state === "started" && connected)
-      void request<TaskInboxItem>("task_inbox_get", { id: item.id })
+      void readTask(deviceId, item.id)
         .then((next) => {
-          if (mounted.current) setItem(next);
+          if (mounted.current)
+            setItem((current) =>
+              current?.id === next.id && current.revision <= next.revision ? next : current,
+            );
         })
         .catch(() => {});
   }, [snapshot.taskCenterVersion]);
@@ -348,33 +368,37 @@ export function TaskCenter({
         : "ask",
     parameters: { ...entry?.parameters },
   });
-  const openTask = (entry: Pick<TaskInboxItem, "id">) =>
+  const showTarget = (entry: TaskCenterTarget) => {
+    const task = entry.kind === "task" ? entry.item : undefined;
+    const plan = entry.kind === "schedule" ? entry.item : undefined;
+    setSection(entry.kind === "task" ? "inbox" : "schedules");
+    setItem(task);
+    setDraft(task ? taskDraft(task) : undefined);
+    setSchedule(plan);
+    setPlan(plan);
+    setEvidence(false);
+    setDeleteConfirm(false);
+    setSettings(false);
+    setNotice("");
+  };
+  const openTask = (entry: TaskInboxItem) =>
     perform(async () => {
-      const full = await request<TaskInboxItem>("task_inbox_get", { id: entry.id });
-      if (!mounted.current) return;
-      setItem(full);
-      setDraft(taskDraft(full));
-      setEvidence(false);
-      setSettings(false);
-      setNotice("");
+      const item = await readTask(deviceId, entry.id);
+      if (mounted.current) showTarget({ kind: "task", item });
     });
-  const openSchedule = (entry: Pick<RemoteSchedule, "id">) =>
+  const openSchedule = (entry: RemoteSchedule) =>
     perform(async () => {
-      const full = await request<RemoteSchedule>("schedule_get", { id: entry.id });
-      if (!mounted.current) return;
-      setSchedule(full);
-      setPlan(full);
-      setDeleteConfirm(false);
-      setSettings(false);
-      setNotice("");
+      const item = await readSchedule(deviceId, entry.id);
+      if (mounted.current) showTarget({ kind: "schedule", item });
     });
-  useEffect(() => {
-    if (!target || !connected || !authorized || !supported || busy) return;
-    const { kind, id } = target;
-    setSection(kind === "task" ? "inbox" : "schedules");
-    if (id) void (kind === "task" ? openTask({ id }) : openSchedule({ id }));
+  useLayoutEffect(() => {
+    if (!target || !authorized || !supported) return;
+    setGuide(false);
+    setResult(undefined);
+    setError("");
+    showTarget(target);
     onTargetOpened?.();
-  }, [target, connected, authorized, supported, busy]);
+  }, [target, authorized, supported]);
   const taskAction = (entry: TaskInboxItem, action: string, value?: TaskInboxDraft) =>
     request<TaskInboxItem>("task_inbox_action", {
       id: entry.id,

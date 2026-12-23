@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, confirmAction, Input, message, Textarea } from "@lumo/ui";
 import { ChevronDown } from "lucide-react";
+import { TaskAuthorizationProjectPicker } from "./TaskAuthorizationProjectPicker";
 import { errorText } from "../lib/bridge";
 import {
   controlMcp,
@@ -402,22 +403,12 @@ export function ExternalTaskSettings({
           <p>
             OAuth 回调地址 <code>{consent.redirectUri}</code>
           </p>
-          <fieldset className="external-task-fields" disabled={busy}>
-            <legend>允许提交到哪些项目</legend>
-            {projects.map((project) => (
-              <label className="external-task-checkbox" key={project.id}>
-                <Input
-                  type="checkbox"
-                  checked={selectedProjects.includes(project.id)}
-                  onChange={() => setSelectedProjects((items) => toggle(items, project.id))}
-                />
-                <span>
-                  {project.name} <code>{project.id}</code>
-                </span>
-              </label>
-            ))}
-            {!projects.length && <p className="form-hint">请先添加可用项目。</p>}
-          </fieldset>
+          <TaskAuthorizationProjectPicker
+            projects={projects}
+            selectedIds={selectedProjects}
+            onToggle={(id) => setSelectedProjects((items) => toggle(items, id))}
+            disabled={busy}
+          />
           <fieldset className="external-task-fields" disabled={busy}>
             <legend>允许哪些操作</legend>
             {consent.scopes.filter(isTaskScope).map((scope) => (

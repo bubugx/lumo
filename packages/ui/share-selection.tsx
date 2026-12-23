@@ -1,36 +1,80 @@
 import { useEffect, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import type { TextSelection } from "./conversation-share";
+import type { RenderedShareSelection } from "./conversation-share";
 
-type Selection = TextSelection & { id: string; left: number; top: number };
+type Selection = {
+  id: string;
+  left: number;
+  top: number;
+  rendered: RenderedShareSelection;
+  range: Range;
+};
 
-function shareTextNode(node: Node) {
+function shareRow(node: Node) {
   return (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>(
-    "[data-share-text]",
+    "[data-share-row]",
   );
 }
 
 export function hasShareTextSelection(id: string) {
   const selection = window.getSelection();
   return !!(
-    selection?.anchorNode &&
+    selection?.rangeCount &&
     !selection.isCollapsed &&
-    shareTextNode(selection.anchorNode)?.dataset.shareText === id
+    (shareRow(selection.getRangeAt(0).startContainer)?.dataset.shareRow === id ||
+      shareRow(selection.getRangeAt(0).endContainer)?.dataset.shareRow === id)
   );
+}
+
+function messageBody(node: Node) {
+  const element = node instanceof Element ? node : node.parentElement;
+  if (!element?.closest("button, [role=button], [aria-hidden=true]")) {
+    return element?.closest<HTMLElement>("[data-message-body]");
+  }
+}
+
+function renderedSelection(host: HTMLElement, range: Range): RenderedShareSelection {
+  const parts = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+  const pieces: string[] = [];
+  let node = parts.root.nodeType === Node.TEXT_NODE ? parts.root : parts.nextNode();
+  for (; node; node = parts.nextNode()) {
+    if (!range.intersectsNode(node) || !messageBody(node)) continue;
+    pieces.push(
+      node.textContent!.slice(
+        node === range.startContainer ? range.startOffset : 0,
+        node === range.endContainer ? range.endOffset : undefined,
+      ),
+    );
+  }
+  const prefix = document.createRange();
+  prefix.selectNodeContents(host);
+  prefix.setEnd(range.startContainer, range.startOffset);
+  const suffix = document.createRange();
+  suffix.selectNodeContents(host);
+  suffix.setStart(range.endContainer, range.endOffset);
+  return { pieces, prefix: prefix.toString().slice(-64), suffix: suffix.toString().slice(0, 64) };
 }
 
 export function ShareSelection({
   host,
   onEdit,
+  highlight = false,
   className,
   style,
 }: {
   host: RefObject<HTMLElement | null>;
-  onEdit: (id: string, selection: TextSelection, mode: "mask" | "keep") => void;
+  onEdit: (id: string, rendered: RenderedShareSelection, mode: "mask" | "keep") => boolean | void;
+  highlight?: boolean;
   className?: string;
   style?: CSSProperties;
 }) {
   const [selection, setSelection] = useState<Selection>();
+  useEffect(
+    () => () => {
+      if (highlight) CSS.highlights?.delete("share-annotation");
+    },
+    [highlight],
+  );
   useEffect(() => {
     const root = host.current;
     if (!root) return;
@@ -43,30 +87,34 @@ export function ShareSelection({
         const active = window.getSelection();
         if (!active?.rangeCount || active.isCollapsed) return setSelection(undefined);
         const range = active.getRangeAt(0);
-        const text = shareTextNode(range.startContainer);
-        const id = text?.dataset.shareText;
-        if (!text || !id || !root.contains(text) || text !== shareTextNode(range.endContainer))
+        const text = shareRow(range.startContainer);
+        const id = text?.dataset.shareRow;
+        if (
+          !text ||
+          !id ||
+          !root.contains(text) ||
+          text !== shareRow(range.endContainer) ||
+          !messageBody(range.startContainer) ||
+          !messageBody(range.endContainer)
+        )
           return setSelection(undefined);
         const position = range.getBoundingClientRect();
-        const viewport = text.closest("[data-share-scroll]")?.getBoundingClientRect();
+        const viewport = text
+          .closest("[data-share-scroll], .conversation-scroll")
+          ?.getBoundingClientRect();
         if (
           !position.height ||
           (viewport && (position.bottom < viewport.top || position.top > viewport.bottom))
         )
           return setSelection(undefined);
-        const prefix = document.createRange();
-        prefix.selectNodeContents(text);
-        prefix.setEnd(range.startContainer, range.startOffset);
-        const start = prefix.toString().length;
-        const end = start + range.toString().length;
         const top =
           position.top >= (viewport?.top ?? 0) + 44
             ? position.top - 42
             : Math.min(position.bottom + 4, window.innerHeight - 44);
         setSelection({
           id,
-          start,
-          end,
+          range: range.cloneRange(),
+          rendered: renderedSelection(text, range),
           top,
           left: Math.max(8, Math.min(position.left, window.innerWidth - 192)),
         });
@@ -99,7 +147,12 @@ export function ShareSelection({
   if (!selection) return null;
   function apply(mode: "mask" | "keep") {
     if (!selection) return;
-    onEdit(selection.id, selection, mode);
+    const edited = onEdit(selection.id, selection.rendered, mode);
+    if (edited !== false && highlight && typeof Highlight !== "undefined" && CSS.highlights) {
+      const ranges = CSS.highlights.get("share-annotation") ?? new Highlight();
+      ranges.add(selection.range);
+      CSS.highlights.set("share-annotation", ranges);
+    }
     window.getSelection()?.removeAllRanges();
     setSelection(undefined);
   }

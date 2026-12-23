@@ -118,15 +118,26 @@ export class PairingDelegationHost {
       const channels: unknown = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(channels) || channels.length > 32 || !channels.every(validChannel))
         throw Error("获准电脑连接索引无效，请在设备管理中核对");
+      let failure: unknown;
       for (const channel of channels) {
         requireRemoteAccess(accessId);
-        const config = await call<DelegatedRemoteConfig | null>("remote_credentials", {
-          channel,
-          clear: false,
-        });
-        if (config?.trusted && config.delegated && config.peerFingerprint && !config.revokePending)
-          await this.options.registerHost(channel, config, accessId);
+        try {
+          const config = await call<DelegatedRemoteConfig | null>("remote_credentials", {
+            channel,
+            clear: false,
+          });
+          if (
+            config?.trusted &&
+            config.delegated &&
+            config.peerFingerprint &&
+            !config.revokePending
+          )
+            await this.options.registerHost(channel, config, accessId);
+        } catch (error) {
+          failure ??= error;
+        }
       }
+      if (failure) throw failure;
     });
   }
   suspend() {
@@ -156,7 +167,7 @@ export class PairingDelegationHost {
     );
     return entries.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
   }
-  async revokeAuthorizedConnection(channel: string) {
+  async revokeAuthorizedConnection(channel: string, revokedRoom?: string) {
     await this.init();
     return this.enqueue(async () => {
       const channels: unknown = JSON.parse((await deviceRead("assisted-registry")) || "[]");
@@ -166,6 +177,7 @@ export class PairingDelegationHost {
         channel,
         clear: false,
       });
+      if (revokedRoom && config?.room !== revokedRoom) return;
       if (!config?.delegated) throw Error("获准电脑凭据不可读取，请重新核对");
       await call("remote_credentials", {
         channel,
@@ -175,11 +187,12 @@ export class PairingDelegationHost {
       await this.options.stopHost?.(channel);
       await call("remote_disconnect", { channel });
       try {
-        await call("remote_revoke", {
-          server: config.server,
-          room: config.room,
-          token: config.desktopToken,
-        });
+        if (!revokedRoom)
+          await call("remote_revoke", {
+            server: config.server,
+            room: config.room,
+            token: config.desktopToken,
+          });
       } catch {
         throw Error("本机已暂停此连接；服务端尚未确认撤销，请联网后重试解除授权");
       }

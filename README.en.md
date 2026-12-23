@@ -130,20 +130,25 @@ and artifacts.
 
 ## Computers and mobile access
 
-Pair devices in settings and confirm the connection on the target computer.
-Browse local, remote, or all-computer conversations, tasks, and schedules.
-Reply in the original remote conversation, send attachments, answer questions
-and approvals, and inspect deliverables. Projects, tools, and execution stay
-on the owning computer; project files are not automatically synchronized.
+Remote access is off by default. On the host, enable it in **设置 → 设备与协作**
+(Settings → Devices and collaboration). Scan the QR code with your phone or
+paste the pairing code on another computer. Device connections use end-to-end
+encryption. Select **允许控制桌面** (Allow desktop control) only for a device
+you trust. It can reconnect without asking again.
 
-In desktop Settings, open **设备与协作 → 移动端连接** (Devices and collaboration → Mobile connection)
-and generate the QR code. Scan it with your phone, then confirm the connection on the computer.
-The **管家** tab on mobile opens that computer's concierge. Assign work, check
-dispatch progress, and open tasks that need answers, approval, or review.
-You can also send attachments, follow up in a conversation, and stop a task.
-Device channels use end-to-end encryption. The execution computer must be
-online with Lumo running.
-[Device guide](docs/user-guide.md#设备连接与多电脑协作) · [Mobile guide](docs/mobile.md#lumo-管家)
+**Remote desktop** starts when you select **控制电脑桌面** under **设备** on
+your phone or **已添加电脑** on another computer. You can see the entire
+primary display, switch apps, click, drag, and type. Keep the Mac or Windows
+host online and unlocked with Lumo running. Existing pairings need explicit
+desktop access on the host.
+
+**Lumo collaboration only** is available under **设备权限 → 仅 Lumo 设备协作**
+on the host. Use the **管家** tab on mobile to assign work, or continue a
+conversation, send attachments, handle approvals, and manage tasks and
+schedules from another computer. You can also distribute tasks across
+computers and collect the results. Projects, tools, and execution stay on
+each computer. Project files do not sync automatically.
+[Device guide](docs/user-guide.md#设备连接与多电脑协作) · [Mobile guide](docs/mobile.md#配对)
 
 ## Plugins and recurring work
 

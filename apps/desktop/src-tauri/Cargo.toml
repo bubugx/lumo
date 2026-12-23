@@ -1,6 +1,6 @@
 [package]
 name = "lumo"
-version = "0.2.12"
+version = "0.2.13"
 description = "A cozy home for your agent team"
 authors = ["Lumo"]
 edition = "2021"
@@ -70,6 +70,7 @@ portable-pty = { path = "vendor/portable-pty" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
+core-graphics = { version = "0.25", features = ["highsierra"] }
 notify-rust = { version = "4.19", default-features = false }
 block2 = "0.6"
 objc2 = "0.6"
@@ -80,7 +81,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(windows)'.dependencies]
 # libssh2 uses Windows CNG here; building vendored OpenSSL requires Windows Perl.
 ssh2 = "0.9.5"
-windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(not(windows))'.dependencies]
 ssh2 = { version = "0.9.5", features = ["vendored-openssl"] }

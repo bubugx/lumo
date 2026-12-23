@@ -1,17 +1,32 @@
 import { useEffect, useRef, useState } from "react";
-import type { RemoteWindowFrame } from "@lumo/protocol/remote-types";
+import type { RemoteScreenInput, RemoteWindowFrame } from "@lumo/protocol/remote-types";
 
 type Request = (method: string, args?: Record<string, unknown>) => Promise<unknown>;
-const POLL_MS = 450;
+const POLL_MS = 220;
+// Match the host's input freshness limit even before a broken socket closes.
+const FRAME_DEADLINE_MS = 4000;
+const JPEG_PREFIX = "data:image/jpeg;base64,";
 
 function readFrame(value: unknown): RemoteWindowFrame {
   const frame = value as RemoteWindowFrame | undefined;
-  if (!frame || typeof frame.id !== "string" || typeof frame.revision !== "string" ||
-      !Number.isSafeInteger(frame.width) || !Number.isSafeInteger(frame.height) ||
-      frame.width < 1 || frame.width > 1280 || frame.height < 1 || frame.height > 900 ||
-      typeof frame.image !== "string" || !frame.image.startsWith("data:image/jpeg;base64,") ||
-      frame.image.length > 160000)
-    throw Error("电脑返回的审批画面不完整");
+  if (
+    !frame ||
+    typeof frame.id !== "string" ||
+    !frame.id.trim() ||
+    typeof frame.revision !== "string" ||
+    !frame.revision.trim() ||
+    !Number.isSafeInteger(frame.width) ||
+    !Number.isSafeInteger(frame.height) ||
+    frame.width < 1 ||
+    frame.width > 1440 ||
+    frame.height < 1 ||
+    frame.height > 1000 ||
+    typeof frame.image !== "string" ||
+    !frame.image.startsWith(JPEG_PREFIX) ||
+    frame.image.length === JPEG_PREFIX.length ||
+    frame.image.length > JPEG_PREFIX.length + 320_000
+  )
+    throw Error("电脑返回的桌面画面不完整");
   return frame;
 }
 
@@ -19,75 +34,116 @@ export function useRemoteWindow(identity: string | undefined, request: Request) 
   const [entry, setEntry] = useState<{ identity: string; frame: RemoteWindowFrame }>();
   const [issue, setIssue] = useState<{ identity: string; text: string }>();
   const [busy, setBusy] = useState(false);
-  const viewer = useRef<{ identity: string; id?: string; submitting: boolean } | null>(null);
+  const viewer = useRef<{
+    identity: string;
+    frame?: RemoteWindowFrame;
+    submitting: boolean;
+    moving?: Promise<unknown>;
+  } | null>(null);
   useEffect(() => {
-    if (!identity) return;
-    const session: NonNullable<typeof viewer.current> = { identity, submitting: false };
-    viewer.current = session;
     setEntry(undefined);
     setIssue(undefined);
     setBusy(false);
+    if (!identity) return;
+    const session: NonNullable<typeof viewer.current> = { identity, submitting: false };
+    viewer.current = session;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let revision: string | undefined;
-    const stop = () => {
-      clearTimeout(timer);
-      if (session.id) {
-        const id = session.id;
-        session.id = undefined;
-        void request("remote_window_close", { id }).catch(() => {});
-      }
-    };
     const current = () => viewer.current === session;
+    const stop = () => {
+      if (!current()) return;
+      viewer.current = null;
+      clearTimeout(timer);
+      if (session.frame)
+        void request("remote_screen_close", { id: session.frame.id }).catch(() => {});
+    };
+    const fail = (text: string) => {
+      if (!current()) return;
+      setIssue({ identity, text });
+      setEntry(undefined);
+      setBusy(false);
+      stop();
+    };
     const poll = async () => {
       try {
-        const result = await (session.id
-          ? request("remote_window_frame", { id: session.id, revision })
-          : request("remote_window_open"));
-        if (result != null) {
+        const previous = session.frame;
+        if (previous)
+          timer = setTimeout(
+            () => fail("桌面画面更新超时，请重新打开"),
+            FRAME_DEADLINE_MS - POLL_MS,
+          );
+        const result = await (previous
+          ? request("remote_screen_frame", { id: previous.id, revision: previous.revision })
+          : request("remote_screen_open"));
+        clearTimeout(timer);
+        if (!previous || result != null) {
           const next = readFrame(result);
+          if (previous && next.id !== previous.id) throw Error("远程画面已切换，请重新打开");
           if (!current()) {
-            if (!session.id) void request("remote_window_close", { id: next.id }).catch(() => {});
+            if (!previous) void request("remote_screen_close", { id: next.id }).catch(() => {});
             return;
           }
-          session.id = next.id;
-          revision = next.revision;
+          session.frame = next;
           setEntry({ identity, frame: next });
         }
         if (current()) timer = setTimeout(poll, POLL_MS);
       } catch (error) {
-        if (current()) {
-          setIssue({ identity, text: error instanceof Error ? error.message : String(error) });
-          setEntry(undefined);
-          stop();
-        }
+        fail(error instanceof Error ? error.message : String(error));
       }
     };
     void poll();
-    return () => {
-      viewer.current = null;
-      stop();
-    };
+    return stop;
   }, [identity, request]);
   const frame = entry?.identity === identity ? entry?.frame : undefined;
-  const click = async (x: number, y: number) => {
+  const input = async (action: RemoteScreenInput): Promise<boolean> => {
     const session = viewer.current;
-    if (!session || session.identity !== identity || session.submitting || !frame?.actions?.some(
-      (box) => x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height,
-    )) return;
-    session.submitting = true;
+    const moving = action.kind === "move";
+    if (
+      !session ||
+      session.identity !== identity ||
+      !frame ||
+      session.submitting ||
+      (moving && session.moving) ||
+      session.frame?.id !== frame.id
+    )
+      return false;
+    const current = () => viewer.current === session;
+    session.submitting = !moving;
     setBusy(true);
     setIssue(undefined);
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      await request("remote_window_click", { id: frame.id, revision: frame.revision, x, y });
+      // Reserve one explicit action behind a hover, and discard it if the move stalls.
+      if (session.moving) {
+        await session.moving;
+        if (!current()) return false;
+      }
+      const target = { id: frame.id, revision: frame.revision };
+      const sent = request("remote_screen_input", { ...target, action });
+      if (moving) {
+        session.moving = Promise.race([
+          sent,
+          new Promise((_, reject) => {
+            timeout = setTimeout(() => reject(Error("鼠标移动超时，请核对画面后重试")), 1000);
+          }),
+        ]);
+        await session.moving;
+      } else await sent;
+      return current();
     } catch (error) {
-      if (viewer.current === session)
-        setIssue({ identity: session.identity, text: error instanceof Error ? error.message : String(error) });
+      if (current())
+        setIssue({
+          identity: session.identity,
+          text: error instanceof Error ? error.message : String(error),
+        });
+      return false;
     } finally {
-      if (viewer.current === session) {
-        session.submitting = false;
-        setBusy(false);
+      clearTimeout(timeout);
+      if (current()) {
+        if (moving) session.moving = undefined;
+        else session.submitting = false;
+        setBusy(session.submitting);
       }
     }
   };
-  return { frame, error: issue?.identity === identity ? issue?.text : undefined, busy, click };
+  return { frame, error: issue?.identity === identity ? issue?.text : undefined, busy, input };
 }

@@ -207,7 +207,7 @@ if (sharesOnly) {
               {
                 id: "text",
                 type: "text",
-                text: "分享验收可见正文 · 内部项目代号 · qa-share@example.test",
+                text: "**分享验收可见正文** · **内部项目代号** · qa-share@example.test\n\n- 第二段代号\n- `保留代码`",
               },
             ],
           },
@@ -614,27 +614,59 @@ verification: try {
   await page.goto(sharesOnly ? address + "/#/chat/share-qa" : address);
   if (sharesOnly) {
     const button = (name) => page.getByRole("button", { name, exact: true });
+    const history = page.getByTestId("conversation-message-history");
+    const reviewed = history.locator("#conversation-message-reviewed");
+    const bodyText = reviewed.getByText("内部项目代号", { exact: true });
+    await bodyText.waitFor();
+    await history.evaluate((node) => (window.shareQaHistory = node));
+    await bodyText.evaluate((node) => (window.shareQaMarkdown = node));
     await more();
     await button("分享当前会话").click();
-    const reviewed = page.locator('[data-share-text="reviewed"]');
-    await reviewed.waitFor();
-    assert.match(await reviewed.innerText(), /【邮箱】/);
-    await page.getByRole("switch", { name: "全选消息", exact: true }).click();
+    await button("从这里选到最后一条").waitFor();
+    assert(await history.evaluate((node) => node === window.shareQaHistory));
+    assert(await bodyText.evaluate((node) => node === window.shareQaMarkdown));
+    assert.doesNotMatch(await reviewed.innerText(), /\*\*|`保留代码`/);
+    await reviewed.scrollIntoViewIfNeeded();
+    await button("从这里选到最后一条").click();
+    await reviewed.getByRole("checkbox", { checked: true }).waitFor();
+    const selectAll = page.getByRole("switch", { name: "全选消息", exact: true });
+    if (!(await selectAll.isChecked())) await selectAll.click();
     await page.getByRole("checkbox", { name: "选择这条助手消息", exact: true }).click();
-    await button("预览分享").click();
-    await reviewed.evaluate((node) => {
-      const text = node.firstChild;
-      const selection = window.getSelection();
-      const range = document.createRange();
-      const start = text.textContent.indexOf("内部项目代号");
-      range.setStart(text, start);
-      range.setEnd(text, start + "内部项目代号".length);
-      selection.removeAllRanges();
-      selection.addRange(range);
-      node.scrollIntoView({ block: "center" });
-    });
+    const selectText = async (locator, value) =>
+      locator.evaluate((node, text) => {
+        node.scrollIntoView({ block: "center" });
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        let part = walker.nextNode();
+        while (part && !part.textContent.includes(text)) part = walker.nextNode();
+        if (!part) throw Error("Markdown 选区正文未找到");
+        const selection = window.getSelection();
+        const range = document.createRange();
+        const start = part.textContent.indexOf(text);
+        range.setStart(part, start);
+        range.setEnd(part, start + text.length);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }, value);
+    await selectText(bodyText, "内部项目代号");
     await button("遮盖").click();
-    await reviewed.getByText("【已遮盖】", { exact: true }).waitFor();
+    await reviewed.getByText("已标注遮盖", { exact: true }).waitFor();
+    await button("预览分享").click();
+    const preview = page.locator('[data-share-row="reviewed"]').last();
+    await preview.getByText("【已遮盖】", { exact: true }).waitFor();
+    assert.match(await preview.innerText(), /【邮箱】/);
+    assert.doesNotMatch(await preview.innerText(), /内部项目代号|qa-share@example.test|\*\*/);
+    await selectText(preview, "第二段代号");
+    await button("遮盖").click();
+    await button("返回选择").click();
+    assert(await history.evaluate((node) => node === window.shareQaHistory));
+    assert(await bodyText.evaluate((node) => node === window.shareQaMarkdown));
+    await button("预览分享").click();
+    await preview.getByText("【已遮盖】", { exact: true }).first().scrollIntoViewIfNeeded();
+    await button("核对发布原文").click();
+    const publishedText = await preview.locator("[data-message-body]").innerText();
+    assert.match(publishedText, /\*\*分享验收可见正文\*\*/);
+    assert.doesNotMatch(publishedText, /内部项目代号|第二段代号|qa-share@example.test/);
+    await button("查看格式预览").click();
     await page.screenshot({ path: capture("mobile-share-preview") });
     await button("发布分享").click();
     await page.getByText("分享链接已生成", { exact: true }).waitFor();
@@ -643,8 +675,13 @@ verification: try {
     assert.equal(viewed.status, 200);
     const body = await viewed.text();
     assert.match(body, /分享验收可见正文/);
+    const displayedText = await page.evaluate((html) => {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      return doc.querySelector("article:last-child .body")?.textContent;
+    }, body);
+    assert.equal(displayedText, publishedText);
     assert.match(body, /【已遮盖】/);
-    assert.doesNotMatch(body, /内部项目代号|qa-share@example.test|这条回复不会公开/);
+    assert.doesNotMatch(body, /内部项目代号|第二段代号|qa-share@example.test|这条回复不会公开/);
     assert.equal((body.match(/<article /g) || []).length, 4);
     await button("完成").click();
     await more();
@@ -668,7 +705,7 @@ verification: try {
     assert.deepEqual(errors, []);
     assert.deepEqual(alerts, []);
     console.log(
-      "PASS mobile paired share: multipart publish, preview masking, excluded rows, expiry edit, deletion, and settings navigation",
+      "PASS mobile paired share: original Markdown rows, inline and preview masking, multipart publish, excluded rows, expiry edit, deletion, and settings navigation",
     );
     break verification;
   }

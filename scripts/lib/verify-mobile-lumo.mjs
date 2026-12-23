@@ -57,11 +57,16 @@ export function createMobileLumoFixture({ useHub, useTaskInbox }) {
   fixture.childId = "lumo-execution";
   fixture.approvals = [];
   fixture.conversationReads = [];
+  fixture.taskReads = [];
   fixture.beforeRequest = async (request) => {
     if (request.method === "lumo_open" || request.method === "view_session") {
       fixture.conversationReads.push(request);
       if (request.method === "lumo_open") await fixture.holdOpen;
       if (request.args?.sessionId === root) await fixture.holdParentView;
+    }
+    if (request.method === "task_inbox_get") {
+      fixture.taskReads.push(request.args.id);
+      if (request.args.id === "lumo-review") await fixture.holdTaskDetail;
     }
   };
   const running = {
@@ -131,6 +136,10 @@ export function createMobileLumoFixture({ useHub, useTaskInbox }) {
   });
   const native = fixture.native;
   fixture.native = async (command, args) => {
+    if (command === "task_inbox_get" && args.id === "missing-task")
+      throw Error("任务不存在，请刷新收件箱");
+    if (command === "task_inbox_get" && args.id === "empty-task")
+      return { handled: true, value: null };
     if (command === "lumo_work_list")
       return {
         handled: true,
@@ -315,6 +324,24 @@ export function createMobileLumoFixture({ useHub, useTaskInbox }) {
         },
       ],
     }));
+  fixture.addScheduleConversation = () => {
+    const session = makeSession("lumo-schedule-chat", "定时巡检的执行会话", "session");
+    useHub.setState({
+      schedules: [fixture.plan],
+      sessions: [
+        ...useHub.getState().sessions,
+        {
+          ...session,
+          lumoDelegation: undefined,
+          scheduleId: fixture.plan.id,
+          messages: session.messages.map((message) => ({
+            ...message,
+            blocks: [{ id: "lumo-schedule-body", type: "text", text: "本轮巡检已核对发布记录。" }],
+          })),
+        },
+      ],
+    });
+  };
   publish();
   return fixture;
 }
@@ -737,21 +764,71 @@ export async function verifyMobileLumo({
     await event.getByText("已生成预览文件。", { exact: true }).waitFor();
     assert.equal(await event.getByText("你", { exact: true }).count(), 0);
     pass("插件唤醒同步到手机后保留插件身份、标题和来源");
-    useHub.setState({ schedules: [fixture.plan] });
+    fixture.addScheduleConversation();
     fixture.streamReply(
-      `我核对了 [任务归属](lumo://open/task/lumo-review) 和 [定时计划](lumo://open/schedule/${fixture.plan.id})。`,
+      `我核对了 [任务归属](lumo://open/task/lumo-review) 和 [定时计划](lumo://open/schedule/${fixture.plan.id})。\n\n还可以看 [巡检会话](lumo://open/session/lumo-schedule-chat)、[项目角色](lumo://open/role/reviewer)，完整清单在 [任务中心](lumo://open/task)。\n\n往期入口有 [旧任务](lumo://open/task/missing-task)、[未返回详情的任务](lumo://open/task/empty-task) 和 [旧会话](lumo://open/session/missing-chat)。`,
       true,
     );
-    await reply.getByRole("link", { name: "任务归属", exact: true }).click();
+    const lumoLink = (name) => reply.getByRole("link", { name, exact: true });
+    const withDelayedTaskDetail = async (verify) => {
+      const pendingDetail = Promise.withResolvers();
+      const reads = fixture.taskReads.length;
+      fixture.holdTaskDetail = pendingDetail.promise;
+      try {
+        await lumoLink("任务归属").tap();
+        for (let attempt = 0; fixture.taskReads.length === reads && attempt < 120; attempt++)
+          await page.waitForTimeout(25);
+        assert.deepEqual(fixture.taskReads.slice(reads), ["lumo-review"]);
+        assert(await reply.isVisible(), "任务详情还在读取时，应停留在管家会话");
+        await page.getByRole("status").filter({ hasText: "正在打开" }).waitFor();
+        await verify?.();
+      } finally {
+        fixture.holdTaskDetail = undefined;
+        pendingDetail.resolve();
+      }
+    };
+    await withDelayedTaskDetail();
     await page.getByText("验收管家任务归属", { exact: true }).waitFor();
     await button("管理任务").waitFor();
+    await capture("task-link-detail");
     await tab().click();
-    await reply.getByRole("link", { name: "定时计划", exact: true }).click();
+    await reply.getByRole("button", { name: /查看相关对话/ }).tap();
+    await sheet.getByRole("link", { name: "定时计划", exact: true }).tap();
     const planName = page.getByRole("textbox", { name: "计划名称", exact: true });
     await planName.waitFor();
     assert.equal(await planName.inputValue(), fixture.plan.name);
     await tab().click();
-    pass("点管家回复内的链接直达来源电脑的任务和定时计划详情");
+    await lumoLink("巡检会话").tap();
+    await history.getByText("本轮巡检已核对发布记录。", { exact: true }).waitFor();
+    await capture("session-link-detail");
+    await tab().click();
+    await reply.getByText("项目角色", { exact: true }).waitFor();
+    assert.equal(await lumoLink("项目角色").count(), 0);
+    await capture("reply-links");
+    await lumoLink("旧任务").tap();
+    await page.getByRole("alert").filter({ hasText: "任务不存在" }).waitFor();
+    assert(await reply.isVisible());
+    await lumoLink("未返回详情的任务").tap();
+    await page.getByRole("alert").filter({ hasText: "电脑未返回这项任务的详情" }).waitFor();
+    assert(await reply.isVisible());
+    await lumoLink("旧会话").tap();
+    await page.getByRole("alert").filter({ hasText: "电脑上找不到这段会话" }).waitFor();
+    assert(await reply.isVisible());
+    await withDelayedTaskDetail(() => page.getByRole("tab", { name: "设备", exact: true }).tap());
+    // A later response may populate details after the tap, but must not steal the current tab.
+    await page.getByText("连接管理", { exact: true }).waitFor();
+    await page.waitForTimeout(200);
+    assert.match(new URL(page.url()).hash, /^#\/device(?:\?|$)/);
+    await tab().tap();
+    await reply.getByText("项目角色", { exact: true }).waitFor();
+    await lumoLink("任务中心").tap();
+    await page.getByText("任务中心", { exact: true }).waitFor();
+    await page.getByTestId("task-item-lumo-review").waitFor();
+    assert.equal(await page.getByText("任务详情", { exact: true }).count(), 0);
+    await tab().tap();
+    pass(
+      "任务和会话读到详情后才跳转，空回执、失效链接和过期请求不切走当前页面，桌面专属入口显示为普通文字",
+    );
     const coldOpen = Promise.withResolvers();
     fixture.holdOpen = coldOpen.promise;
     const previousReads = fixture.conversationReads.length;

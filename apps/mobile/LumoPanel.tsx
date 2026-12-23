@@ -33,6 +33,7 @@ export function LumoPanel({
   onRefresh,
   onOpenSession,
   onOpenTask,
+  navigationFeedback,
   messageContent,
   messageKey,
   onBackToDiscussion,
@@ -45,6 +46,7 @@ export function LumoPanel({
   onRefresh: () => void;
   onOpenSession: (id: string) => void;
   onOpenTask: (id: string) => void;
+  navigationFeedback?: React.ReactNode;
   messageContent?: React.ReactNode;
   messageKey?: string;
   onBackToDiscussion?: () => void;
@@ -135,6 +137,7 @@ export function LumoPanel({
               <Ionicons name="close" size={21} color={nav.secondary} />
             </Pressable>
           </View>
+          {navigationFeedback}
           <ScrollView
             key={showingMessages ? messageKey : undefined}
             keyboardShouldPersistTaps="handled"

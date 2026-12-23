@@ -68,6 +68,50 @@ beforeEach(() => {
 });
 
 describe("phone-delegated pairing identities", () => {
+  it("removes the matching assisted computer once the relay confirms a remote unpair", async () => {
+    const channel = `assisted:${crypto.randomUUID()}`;
+    const other = `assisted:${crypto.randomUUID()}`;
+    native.storage.set("assisted-registry", JSON.stringify([channel, other]));
+    native.storage.set(
+      `credentials:${channel}`,
+      JSON.stringify({ delegated: true, trusted: true, room: "current-room" }),
+    );
+    const stopHost = vi.fn(async () => {});
+    const host = new PairingDelegationHost({
+      server: () => "https://relay.example.com",
+      targetDeviceName: () => "A",
+      authorizerId: () => "phone",
+      registerHost: async () => {},
+      stopHost,
+    });
+    await host.revokeAuthorizedConnection(channel, "old-room");
+    expect(stopHost).not.toHaveBeenCalled();
+    await host.revokeAuthorizedConnection(channel, "current-room");
+    expect(stopHost).toHaveBeenCalledWith(channel);
+    expect(native.storage.has(`credentials:${channel}`)).toBe(false);
+    expect(JSON.parse(native.storage.get("assisted-registry")!)).toEqual([other]);
+    expect(native.calls.some(({ method }) => method === "remote_revoke")).toBe(false);
+  });
+
+  it("restores the remaining computers even when one saved connection fails", async () => {
+    const channels = [`assisted:${crypto.randomUUID()}`, `assisted:${crypto.randomUUID()}`];
+    native.storage.set("assisted-registry", JSON.stringify(channels));
+    for (const channel of channels)
+      native.storage.set(
+        `credentials:${channel}`,
+        JSON.stringify({ trusted: true, delegated: true, peerFingerprint: channel }),
+      );
+    const registerHost = vi.fn(async () => {}).mockRejectedValueOnce(Error("offline"));
+    const host = new PairingDelegationHost({
+      server: () => "https://relay.example.com",
+      targetDeviceName: () => "A",
+      authorizerId: () => "phone",
+      registerHost,
+    });
+    await expect(host.resume("test-access")).rejects.toThrow("offline");
+    expect(registerHost).toHaveBeenLastCalledWith(channels[1], expect.any(Object), "test-access");
+  });
+
   it("retains a visible revocation-pending credential until the relay confirms revocation", async () => {
     const channel = `assisted:${crypto.randomUUID()}`;
     native.storage.set("assisted-registry", JSON.stringify([channel]));

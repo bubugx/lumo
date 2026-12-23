@@ -17,6 +17,7 @@ pub struct AccessInfo {
 pub(super) struct Access {
     pub(super) info: AccessInfo,
     revoked: watch::Sender<bool>,
+    pub(super) screen: super::screen::Control,
 }
 
 impl Access {
@@ -27,6 +28,7 @@ impl Access {
                 accepting: true,
             },
             revoked: watch::channel(false).0,
+            screen: Default::default(),
         }
     }
 
@@ -93,6 +95,7 @@ impl super::RelayState {
             return Ok(false);
         };
         access.revoked.send_replace(true);
+        access.screen.clear(None);
         for (_, (_, job)) in self.connections.drain() {
             job.abort();
         }
@@ -160,23 +163,8 @@ pub async fn remote_access_end(
     result.map(|_| ())
 }
 
-#[tauri::command]
-pub async fn remote_window_ready(
-    window: Webview,
-    relay: State<'_, Relay>,
-    access_id: String,
-) -> Result<bool, String> {
-    ensure_main(&window)?;
-    let access = relay.0.lock().await.require_access(&access_id)?;
-    let host = window.window();
-    Ok(access.active()
-        && host.is_visible().unwrap_or(false)
-        && !host.is_minimized().unwrap_or(true)
-        && desktop_unlocked())
-}
-
 #[cfg(target_os = "macos")]
-fn desktop_unlocked() -> bool {
+pub(super) fn desktop_unlocked() -> bool {
     use core_foundation::{
         base::{CFType, TCFType},
         boolean::CFBoolean,
@@ -201,7 +189,7 @@ fn desktop_unlocked() -> bool {
 }
 
 #[cfg(windows)]
-fn desktop_unlocked() -> bool {
+pub(super) fn desktop_unlocked() -> bool {
     use std::ffi::c_void;
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -228,7 +216,7 @@ fn desktop_unlocked() -> bool {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn desktop_unlocked() -> bool {
+pub(super) fn desktop_unlocked() -> bool {
     false
 }
 

@@ -32,16 +32,19 @@ export function markdownExcerpt(text: string) {
   return (parts.join(" ") || text).replace(/\s+/g, " ").trim();
 }
 
-export const LumoLinkNavigation = createContext<((target: LumoLinkTarget) => void) | undefined>(
-  undefined,
-);
+export type LumoLinkActions = {
+  canOpen: (target: LumoLinkTarget) => boolean;
+  open: (target: LumoLinkTarget) => void;
+};
+
+export const LumoLinkNavigation = createContext<LumoLinkActions | undefined>(undefined);
 
 function MarkdownLink({ href, children }: { href: string; children: React.ReactNode }) {
-  const open = useContext(LumoLinkNavigation);
+  const navigation = useContext(LumoLinkNavigation);
   if (!/^lumo:/i.test(href)) return <ArtifactTextLink href={href}>{children}</ArtifactTextLink>;
   const target = parseLumoLink(href);
-  return open && target ? (
-    <Text accessibilityRole="link" style={styles.appLink} onPress={() => open(target)}>
+  return target && navigation?.canOpen(target) ? (
+    <Text accessibilityRole="link" style={styles.appLink} onPress={() => navigation.open(target)}>
       {children}
     </Text>
   ) : (
@@ -205,7 +208,10 @@ export function MarkdownMessage({
     [text, assistant],
   );
   return (
-    <View style={[styles.root, compact && styles.compact]}>
+    <View
+      {...(Platform.OS === "web" ? { dataSet: { messageBody: "" } } : {})}
+      style={[styles.root, compact && styles.compact]}
+    >
       {blocks(tokens, 0, mentionNames, Platform.OS === "web" ? readingId : undefined, compact)}
     </View>
   );

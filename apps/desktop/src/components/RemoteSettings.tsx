@@ -1,4 +1,4 @@
-import { Button as UiButton, Empty, Textarea as UiTextarea } from "@lumo/ui";
+import { Button as UiButton, confirmAction, Empty, Textarea as UiTextarea } from "@lumo/ui";
 import { useCallback, useEffect, useId, useState } from "react";
 import QRCode from "qrcode";
 import {
@@ -17,7 +17,13 @@ import { pairingLink, pairingCode } from "@lumo/protocol";
 import type { RemoteScope } from "@lumo/protocol/remote-types";
 import { useHub } from "../lib/store";
 import { call, desktop, errorText } from "../lib/bridge";
-import { desktopRemote, mobileRemote, startRemoteAccess, type RemoteConfig } from "../lib/remote";
+import {
+  desktopRemote,
+  mobileRemote,
+  startRemoteAccess,
+  useConnectedRemoteCount,
+  type RemoteConfig,
+} from "../lib/remote";
 import { endRemoteAccess, requireRemoteAccess, useRemoteAccess } from "../lib/remote-access";
 import { serviceAddress } from "../lib/service";
 import { RemoteAvailabilitySettings } from "./RemoteAvailabilitySettings";
@@ -29,11 +35,19 @@ export function RemoteSettings({
   kind: "desktop" | "mobile";
   accessControlId: string;
 }) {
-  const { useRemote, remoteStart, remoteClose, newRemoteKey, setScope, loadSavedPairing } =
-    kind === "mobile" ? mobileRemote : desktopRemote;
+  const {
+    useRemote,
+    remoteStart,
+    remoteClose,
+    remoteSuspend,
+    newRemoteKey,
+    setScope,
+    loadSavedPairing,
+  } = kind === "mobile" ? mobileRemote : desktopRemote;
   const state = useRemote();
   const access = useRemoteAccess((s) => !!s.access?.accepting);
-  const pairing = access || state.config?.trusted ? state.config : undefined;
+  const pairing =
+    access || state.config?.trusted || state.config?.revokePending ? state.config : undefined;
   const server = serviceAddress();
   const [busy, setBusy] = useState(false);
   const notify = useHub((s) => s.notify);
@@ -61,7 +75,7 @@ export function RemoteSettings({
   const showQr = kind === "mobile";
   const [copied, setCopied] = useState(false);
   const link =
-    access && state.config && !state.config.trusted
+    access && state.config && !state.config.trusted && !state.config.revokePending
       ? pairingLink(
           state.config.server,
           state.config.room,
@@ -70,7 +84,7 @@ export function RemoteSettings({
         )
       : "";
   const code =
-    access && state.config && !state.config.trusted
+    access && state.config && !state.config.trusted && !state.config.revokePending
       ? pairingCode(
           state.config.server,
           state.config.room,
@@ -104,6 +118,14 @@ export function RemoteSettings({
     setBusy(true);
     try {
       const accessId = requireRemoteAccess();
+      if (
+        state.config?.trusted &&
+        !(await confirmAction("重新生成连接码会永久解除当前配对，是否继续？", {
+          confirmText: "重新生成",
+          danger: true,
+        }))
+      )
+        return;
       if (state.config) await remoteClose();
       const response = await call<Omit<RemoteConfig, "key" | "server">>("remote_pair", {
         server,
@@ -113,7 +135,7 @@ export function RemoteSettings({
         ...response,
         server,
         key: newRemoteKey(),
-        scope: "approval",
+        scope: "screen",
         expires: Date.now() + 5 * 60_000,
       };
       await remoteStart(config, accessId);
@@ -124,6 +146,14 @@ export function RemoteSettings({
     }
   };
   const changeScope = async (scope: RemoteScope) => {
+    if (
+      scope === "screen" &&
+      !(await confirmAction(
+        "允许这台已配对设备查看整个主屏幕、切换应用、控制鼠标和键盘？授权会保留，重连无需再次确认。",
+        { confirmText: "允许控制桌面" },
+      ))
+    )
+      return;
     setBusy(true);
     try {
       await setScope(scope);
@@ -170,6 +200,14 @@ export function RemoteSettings({
       className="secondary"
       disabled={busy}
       onClick={async () => {
+        if (
+          pairing?.trusted &&
+          !(await confirmAction("永久解除配对并立即断开？旧连接码将失效，重新连接需要再次配对。", {
+            confirmText: "永久解除配对",
+            danger: true,
+          }))
+        )
+          return;
         setBusy(true);
         try {
           await remoteClose();
@@ -181,9 +219,21 @@ export function RemoteSettings({
       }}
     >
       <Unplug size={13} />
-      解除配对
+      {pairing?.revokePending ? "重试解除配对" : pairing?.trusted ? "永久解除配对" : "取消配对"}
     </UiButton>
   );
+  if (pairing?.revokePending)
+    return (
+      <section className="remote-settings">
+        <div className="remote-pairing-heading">
+          <div>
+            <h3>{showQr ? "手机配对" : "电脑配对"}</h3>
+            <p role="status">本机已停止授权，等待中继确认解除配对。请联网后重试。</p>
+          </div>
+          {unpairButton}
+        </div>
+      </section>
+    );
   return (
     <section className="remote-settings">
       {pairing || !showQr ? (
@@ -253,11 +303,21 @@ export function RemoteSettings({
                   disabled={busy || !access}
                   onChange={(event) => void changeScope(event.target.value as RemoteScope)}
                 >
-                  <option value="approval">仅 Lumo 审批</option>
-                  <option value="window">审批与 Lumo 审批窗口</option>
-                  <option value="collaboration">完整设备协作</option>
+                  {pairing.scope && !["screen", "collaboration"].includes(pairing.scope) && (
+                    <option value={pairing.scope} disabled>
+                      旧版权限 · 未授权桌面
+                    </option>
+                  )}
+                  <option value="screen">远程控制桌面</option>
+                  <option value="collaboration">仅 Lumo 设备协作</option>
                 </select>
               </label>
+            )}
+            {pairing.scope === "screen" && (
+              <small>
+                配对后可查看整个主屏幕并操作各应用，重连无需再次确认。Mac 需在「隐私与安全性」中为
+                Lumo 开启屏幕录制和辅助功能。
+              </small>
             )}
             {kind === "desktop" && !pairing.trusted && (
               <>
@@ -285,7 +345,7 @@ export function RemoteSettings({
                 )}
               </div>
             )}
-            {(kind === "desktop" || state.status === "disconnected") && (
+            {(kind === "desktop" || pairing.trusted || state.status === "disconnected") && (
               <div className="row-actions">
                 {kind === "desktop" && code && (
                   <UiButton
@@ -301,9 +361,32 @@ export function RemoteSettings({
                     {copied ? "已复制配对串" : "复制配对串"}
                   </UiButton>
                 )}
+                {access && pairing.trusted && pairing.scope === "screen" && (
+                  <UiButton
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() =>
+                      void call("remote_screen_check", { accessId: requireRemoteAccess() })
+                        .then(() => notify("当前桌面已解锁，系统权限检查通过。"))
+                        .catch((error) => notify(errorText(error)))
+                    }
+                  >
+                    检查桌面权限
+                  </UiButton>
+                )}
+                {access && pairing.trusted && state.status !== "disconnected" && (
+                  <UiButton
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() => void remoteSuspend().catch((e) => notify(errorText(e)))}
+                  >
+                    断开本次连接
+                  </UiButton>
+                )}
                 {access && state.status === "disconnected" && (
                   <UiButton
                     className="secondary"
+                    disabled={busy}
                     onClick={() => void remoteStart(pairing).catch((e) => notify(errorText(e)))}
                   >
                     <RefreshCw size={13} />
@@ -389,8 +472,8 @@ export function RemoteConsent({ kind = "desktop" }: { kind?: "desktop" | "mobile
       <div>
         <strong>允许「{state.peer}」连接这台电脑？</strong>
         <p>
-          {state.config?.scope === "approval"
-            ? "此设备可查看待处理审批和提交审批结果。"
+          {state.config?.scope === "screen"
+            ? "仅允许你信任的设备。对方可查看整个主屏幕、读取可见信息，并用鼠标和键盘操作各应用。配对会保留，重连无需再次确认。两端均可断开或永久解除配对。"
             : "此设备可按配对权限访问 Lumo。"}
         </p>
       </div>
@@ -398,7 +481,7 @@ export function RemoteConsent({ kind = "desktop" }: { kind?: "desktop" | "mobile
         拒绝
       </UiButton>
       <UiButton className="primary" onClick={() => respond(true)}>
-        允许连接
+        {state.config?.scope === "screen" ? "允许控制桌面" : "允许连接"}
       </UiButton>
     </div>
   );
@@ -436,7 +519,7 @@ export function RemoteAccessSettings({ controlId }: { controlId: string }) {
         <p id={descriptionId}>
           {paused
             ? "其他设备已断开。请重试关闭，以保存设置。"
-            : "默认关闭。手机和其他电脑共用此开关。开启后，已配对设备可在 Lumo 在线时按授权连接。对方主动打开已授权的审批窗口时才共享画面。设置在重启后保留，关闭会断开所有来访设备。"}
+            : "默认关闭。首次配对在本机授权后，手机或其他电脑可在本机解锁时查看主屏幕并控制鼠标和键盘。对方打开远程桌面才开始共享，重连无需再次确认。开关与配对在重启后保留，关闭会立即断开所有来访设备。"}
         </p>
       </div>
       {paused ? (
@@ -483,17 +566,16 @@ function EndRemoteAccess({ accessId }: { accessId: string }) {
 
 export function RemoteAccessIndicator() {
   const access = useRemoteAccess((s) => s.access);
-  const desktopConnected = desktopRemote.useRemote((s) => s.approved);
-  const phoneConnected = mobileRemote.useRemote((s) => s.approved);
+  const connected = useConnectedRemoteCount();
   const desktopSharing = desktopRemote.useRemote((s) => s.sharing);
   const phoneSharing = mobileRemote.useRemote((s) => s.sharing);
   if (!access) return null;
   const status = !access.accepting
     ? "远程接入已暂停"
     : desktopSharing || phoneSharing
-      ? "正在共享 Lumo 审批窗口"
-      : desktopConnected || phoneConnected
-        ? "远程设备已连接"
+      ? `${phoneSharing ? "手机" : "电脑"}正在控制本机桌面`
+      : connected
+        ? `${connected} 台远程设备已连接`
         : "远程接入待连接";
   return (
     <aside className="remote-access-indicator" aria-label="远程接入状态">

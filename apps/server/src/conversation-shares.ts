@@ -3,11 +3,11 @@ import { isIP } from "node:net";
 import type { DatabaseSync } from "node:sqlite";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
-  shareContentError,
   shareExpiryError,
   shareLifetimeOptions,
   shareLimits,
   shareRequestBytes,
+  validateShareContent,
   type ShareContent,
   type ShareCreate,
   type ShareLifetime,
@@ -239,14 +239,10 @@ export function registerConversationShares(
     },
     async (request, reply) => {
       const device = owner(request);
-      const { title, messages, lifetime, expiresAt, requestId } = request.body;
-      if (!title.trim() || /[\r\n]/.test(title) || messages.some(({ text }) => !text.trim()))
-        throw fail("分享标题或消息为空，或标题包含换行", 400);
-      const content = { title: title.trim(), messages };
-      const error = shareContentError(content);
+      const { messages, lifetime, expiresAt, requestId } = request.body;
+      const { error, title, bytes } = validateShareContent(request.body);
       if (error) throw fail(error, 400);
       const time = Date.now();
-      const bytes = Buffer.byteLength(JSON.stringify(content));
       const network = createHmac("sha256", secret)
         .update("share-limit:")
         .update(networkOf(request))
@@ -281,7 +277,7 @@ export function registerConversationShares(
             id,
             device,
             requestId,
-            content.title,
+            title,
             JSON.stringify(messages),
             bytes,
             messages.length,
@@ -294,7 +290,7 @@ export function registerConversationShares(
           return {
             row: {
               id,
-              title: content.title,
+              title,
               created: time,
               expires,
               closed: 0,
@@ -368,10 +364,10 @@ export function registerConversationShares(
     },
   );
 
-  const view = db.prepare(
-    "SELECT title,content,expires FROM conversation_shares WHERE id=? AND closed=0 AND expires>?",
-  );
-  function page(reply: FastifyReply, body: string, status: number) {
+  const visible = "FROM conversation_shares WHERE id=? AND closed=0 AND expires>?";
+  const view = db.prepare(`SELECT title,content,expires ${visible}`);
+  const exists = db.prepare(`SELECT 1 ${visible}`);
+  function page(reply: FastifyReply, body: string | undefined, status: number) {
     return reply
       .code(status)
       .type("text/html; charset=utf-8")
@@ -379,16 +375,25 @@ export function registerConversationShares(
       .header("X-Robots-Tag", "noindex, nofollow, noarchive")
       .send(body);
   }
+  app.head<{ Params: { id: string } }>(
+    "/share/:id",
+    { config: { rateLimit: rate(120) } },
+    async ({ params }, reply) => {
+      const found = publicId.test(params.id) && exists.get(params.id, Date.now());
+      return page(reply, undefined, found ? 200 : 404);
+    },
+  );
   app.get<{ Params: { id: string } }>(
     "/share/:id",
     {
+      exposeHeadRoute: false,
       config: { rateLimit: rate(120) },
     },
     async (request, reply) => {
       const time = Date.now();
       const row = publicId.test(request.params.id) && view.get(request.params.id, time);
       if (!row) return page(reply, missingPage, 404);
-      if (request.method === "GET") buffer(time, "viewed");
+      buffer(time, "viewed");
       return page(
         reply,
         sharePage({

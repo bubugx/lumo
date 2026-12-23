@@ -1,3 +1,4 @@
+import { useConversationShareMode } from "../lib/conversation-share-mode";
 import { a2aAgentId, a2aMentions } from "../lib/a2a";
 import { projectRoots } from "../lib/projects";
 import { VoiceButton } from "./VoiceInput";
@@ -765,10 +766,11 @@ export const Conversation = memo(function Conversation({
     await submitDraft(override);
   };
 
+  const share = useConversationShareMode(session?.id);
   return (
     <section
       hidden={hidden}
-      inert={hidden || inert}
+      inert={hidden || inert || share?.preview}
       style={hidden ? { display: "none" } : undefined}
       className={`conversation ${!session?.messages.length ? "is-empty" : ""}${session?.kind === "lumo" ? " lumo-conversation" : ""}${embedded ? " embedded-conversation" : ""}`}
       data-session-id={session?.id}
@@ -784,9 +786,9 @@ export const Conversation = memo(function Conversation({
           的协作任务，结果会回传到来源会话。
         </div>
       )}
-      <ConversationTimeline layout={layout}>
+      <ConversationTimeline layout={layout} sessionId={session?.id}>
         {session?.messages.length ? (
-          session.collaborationView === "summary" && session.teamRun ? (
+          !share && session.collaborationView === "summary" && session.teamRun ? (
             <CollaborationSummary session={session} />
           ) : (
             <MessageHistory key={session.id} session={session} onReference={addReference} />
@@ -804,6 +806,7 @@ export const Conversation = memo(function Conversation({
       </ConversationTimeline>
       <ConversationComposerArea
         layout={layout}
+        sessionId={session?.id}
         hasMessages={!!session?.messages.length}
         busy={busy}
         fileDrop={fileDrop}

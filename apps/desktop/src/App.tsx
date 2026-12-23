@@ -72,7 +72,8 @@ const TaskInboxPage = lazyView(() =>
 import { initTaskInbox } from "./lib/task-inbox";
 import { taskInboxNeedsAttention } from "./lib/task-inbox-attention";
 import { SessionDialogs } from "./components/SessionDialogs";
-import type { ConversationShareTarget } from "./components/ConversationShare";
+import type { ConversationShareTarget } from "./lib/conversation-share-mode";
+import ConversationShare from "./components/ConversationShare";
 import { SessionTaskDialog } from "./components/ConversationTask";
 import { SessionList } from "./components/SessionList";
 import { ToolPanel } from "./components/Tools";
@@ -97,7 +98,6 @@ const ComputerConversation = lazyView(() =>
     default: module.ComputerConversation,
   })),
 );
-const ConversationShare = lazyView(() => import("./components/ConversationShare"));
 import { useExecutionFloat } from "./lib/execution-float-state";
 import { openArtifact } from "./lib/file-preview";
 import { initRemote } from "./lib/remote";
@@ -733,13 +733,25 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           </div>
           <div className="header-tools">
             {chatPage && !sidebarVisible && <ComputerScopePicker section="sessions" />}
+            {!sidebarVisible && (
+              <UiButton
+                className="icon-button global-search-trigger"
+                title={searchTitle}
+                aria-label="全局搜索"
+                onClick={openSearch}
+              >
+                <Search size={17} />
+              </UiButton>
+            )}
+            <UsageViewer showCurrentAgent remoteTarget={remoteTarget} />
             {desktop &&
               chatPage &&
               (remoteTarget ? remoteTarget.sessionId && remoteCanShare : s.activeSession) && (
                 <UiButton
-                  className="icon-button"
+                  className={`icon-button${activeShare ? " selected" : ""}`}
                   title="分享会话"
                   aria-label="分享会话"
+                  aria-pressed={!!activeShare}
                   onClick={() => {
                     if (activeShare) return setShareTarget(undefined);
                     const sessionId = remoteTarget ? remoteTarget.sessionId : s.activeSession;
@@ -769,17 +781,6 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   <Share2 size={16} />
                 </UiButton>
               )}
-            {!sidebarVisible && (
-              <UiButton
-                className="icon-button global-search-trigger"
-                title={searchTitle}
-                aria-label="全局搜索"
-                onClick={openSearch}
-              >
-                <Search size={17} />
-              </UiButton>
-            )}
-            <UsageViewer showCurrentAgent remoteTarget={remoteTarget} />
             {chatPage && !remoteTarget && (
               <UiButton
                 className={`icon-button ${floatVisible ? "selected" : ""}`}
@@ -983,21 +984,19 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {s.page === "inbox" && <TaskInboxPage />}
             <PluginPages plugins={s.plugins} activeId={s.page === "plugin" ? s.pluginId : ""} />
             <div ref={workbench} className="workbench" hidden={s.page !== "workbench"}>
-              <Conversation hidden={!!remoteTarget} inert={!!activeShare} />
-              {!remoteTarget && <ActivityFloat inert={!!activeShare} />}
-              {remoteTarget && chatPage && (
-                <ComputerConversation
-                  key={computerObjectId(
-                    remoteTarget.deviceId,
-                    remoteTarget.sessionId || `new:${remoteTarget.workspaceId || ""}`,
-                  )}
-                  target={remoteTarget}
-                  inert={!!activeShare}
-                />
-              )}
-              {activeShare && (
-                <ConversationShare target={activeShare} onClose={() => setShareTarget(undefined)} />
-              )}
+              <ConversationShare target={activeShare} onClose={() => setShareTarget(undefined)}>
+                <Conversation hidden={!!remoteTarget} />
+                {!remoteTarget && <ActivityFloat inert={!!activeShare} />}
+                {remoteTarget && chatPage && (
+                  <ComputerConversation
+                    key={computerObjectId(
+                      remoteTarget.deviceId,
+                      remoteTarget.sessionId || `new:${remoteTarget.workspaceId || ""}`,
+                    )}
+                    target={remoteTarget}
+                  />
+                )}
+              </ConversationShare>
             </div>
           </div>
         </div>

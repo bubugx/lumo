@@ -59,6 +59,33 @@ test("disconnect cancels a scheduled snapshot and pending changes behind a block
   }
 });
 
+test("a blocked send from a disconnected peer cannot delay the next peer's first snapshot", async () => {
+  vi.useFakeTimers();
+  let finish!: () => void;
+  const send = vi.fn().mockImplementationOnce(() => new Promise<void>((done) => (finish = done)));
+  const broadcast = coalesceBroadcast(send, 10);
+  try {
+    broadcast.schedule();
+    await vi.advanceTimersByTimeAsync(10);
+    broadcast.cancel();
+    broadcast.negotiate(true);
+    broadcast.schedule();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(send.mock.calls).toEqual([[undefined], ["1"]]);
+    finish();
+    broadcast.schedule();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(send).toHaveBeenCalledTimes(2);
+    broadcast.confirm("1");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(send).toHaveBeenCalledTimes(3);
+  } finally {
+    finish();
+    broadcast.cancel();
+    vi.useRealTimers();
+  }
+});
+
 test("fast local enqueue cannot outrun a slow receiver and only the latest successor is sent", async () => {
   vi.useFakeTimers();
   let revision = 0;

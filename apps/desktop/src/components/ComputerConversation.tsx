@@ -1,3 +1,4 @@
+import { useConversationShareMode } from "../lib/conversation-share-mode";
 import { MessageHistory } from "./MessageHistory";
 import {
   ConversationComposerArea,
@@ -116,6 +117,7 @@ export function ComputerConversation({
   inert?: boolean;
 }) {
   const { deviceId } = target;
+  const share = useConversationShareMode(target.sessionId, deviceId);
   const draftSessionId = target.sessionId || `new:${target.workspaceId || ""}`;
   const connection = useComputerConnection(deviceId);
   const name = computerName(deviceId);
@@ -680,7 +682,7 @@ export function ComputerConversation({
       <ConversationSourceScope.Provider value={source}>
         <section
           ref={conversationRef}
-          inert={inert}
+          inert={inert || share?.preview}
           {...fileDropHandlers}
           className={`conversation computer-remote-conversation${isLumo ? " lumo-conversation" : ""}${embedded ? " embedded-conversation" : ""}${welcome ? " is-empty" : ""}`}
           data-computer-id={deviceId}
@@ -794,7 +796,12 @@ export function ComputerConversation({
                   </Button>
                 </div>
               )}
-              <ConversationTimeline layout={layout} loading={loading}>
+              <ConversationTimeline
+                layout={layout}
+                loading={loading}
+                sessionId={target.sessionId}
+                deviceId={deviceId}
+              >
                 {before && (
                   <div ref={historyTop} className="computer-history-top">
                     {historyLoading && (
@@ -880,6 +887,8 @@ export function ComputerConversation({
               </ConversationTimeline>
               <ConversationComposerArea
                 layout={layout}
+                sessionId={target.sessionId}
+                deviceId={deviceId}
                 hasMessages={!!messages.length}
                 busy={busy}
                 fileDrop={fileDrop}

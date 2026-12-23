@@ -7,6 +7,8 @@ import { ConversationFindSlot } from "../lib/conversation-find-context";
 import { Companion } from "./Companion";
 import { QuickStarts } from "./QuickStarts";
 import { Select } from "./Select";
+import { useConversationShareMode } from "../lib/conversation-share-mode";
+import { ShareSelectionHeader, ShareSelectionFooter } from "./ConversationShare";
 
 type Scroll = ReturnType<typeof useConversationScroll>;
 
@@ -64,15 +66,21 @@ export function ConversationModePicker({
 export function ConversationTimeline({
   layout,
   loading,
+  sessionId,
+  deviceId,
   children,
 }: {
   layout: Scroll;
   loading?: boolean;
+  sessionId?: string;
+  deviceId?: string;
   children: ReactNode;
 }) {
   const findSlot = useRef<HTMLDivElement>(null);
+  const share = useConversationShareMode(sessionId, deviceId);
   return (
     <ConversationFindSlot.Provider value={findSlot}>
+      {share && <ShareSelectionHeader scroll={layout.scroll} />}
       <div className="conversation-find-slot" ref={findSlot} />
       <div className={`conversation-scroll${loading ? " is-loading" : ""}`} ref={layout.scroll}>
         <div className="conversation-content" ref={layout.content}>
@@ -85,6 +93,8 @@ export function ConversationTimeline({
 
 export function ConversationComposerArea({
   layout,
+  sessionId,
+  deviceId,
   hasMessages,
   busy,
   fileDrop,
@@ -93,6 +103,8 @@ export function ConversationComposerArea({
   children,
 }: {
   layout: Scroll;
+  sessionId?: string;
+  deviceId?: string;
   hasMessages: boolean;
   busy: boolean;
   fileDrop: boolean;
@@ -100,33 +112,37 @@ export function ConversationComposerArea({
   wrapRef?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
 }) {
+  const share = useConversationShareMode(sessionId, deviceId);
   return (
-    <div className="composer-area">
-      {hasMessages && !layout.atBottom && (
-        <Button
-          className={`conversation-bottom ${busy ? "working" : ""}`}
-          title="滚动到最新消息"
-          aria-label="滚动到最新消息"
-          onClick={layout.bottom}
+    <>
+      <div className="composer-area" style={share ? { display: "none" } : undefined}>
+        {hasMessages && !layout.atBottom && (
+          <Button
+            className={`conversation-bottom ${busy ? "working" : ""}`}
+            title="滚动到最新消息"
+            aria-label="滚动到最新消息"
+            onClick={layout.bottom}
+          >
+            {busy && (
+              <span className="scroll-working" aria-label="正在执行">
+                <i />
+                <i />
+                <i />
+              </span>
+            )}
+            <ArrowDown size={17} className="scroll-arrow" />
+          </Button>
+        )}
+        <div
+          className={`composer-wrap${fileDrop ? " is-file-drop" : ""}`}
+          data-session-drop-target={sessionDropTarget}
+          ref={wrapRef}
         >
-          {busy && (
-            <span className="scroll-working" aria-label="正在执行">
-              <i />
-              <i />
-              <i />
-            </span>
-          )}
-          <ArrowDown size={17} className="scroll-arrow" />
-        </Button>
-      )}
-      <div
-        className={`composer-wrap${fileDrop ? " is-file-drop" : ""}`}
-        data-session-drop-target={sessionDropTarget}
-        ref={wrapRef}
-      >
-        {fileDrop && <div className="composer-drop-hint">松开即可添加到当前会话</div>}
-        {children}
+          {fileDrop && <div className="composer-drop-hint">松开即可添加到当前会话</div>}
+          {children}
+        </div>
       </div>
-    </div>
+      {share && <ShareSelectionFooter />}
+    </>
   );
 }

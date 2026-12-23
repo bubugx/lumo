@@ -1,4 +1,5 @@
 import type { AddressInfo } from "node:net";
+import { once } from "node:events";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -106,6 +107,69 @@ test("pairing persists across restarts, replaces stale sockets, handles heartbea
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test(
+  "a controller can permanently unpair and retry without disconnecting another pairing",
+  { timeout: 10000 },
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "lumo-controller-unpair-"));
+    const app = await createApp({ database: join(root, "relay.sqlite"), logger: false });
+    const sockets: WebSocket[] = [];
+    try {
+      const base = await app.listen({ host: "127.0.0.1", port: 0 });
+      const createPair = async () =>
+        (await app.inject({ method: "POST", url: "/v1/pairings" })).json();
+      const pair = await createPair();
+      const other = await createPair();
+      for (const pairing of [pair, other])
+        for (const role of ["desktop", "mobile"]) sockets.push(await connect(base, pairing, role));
+      const [host, controller, otherHost, otherController] = sockets;
+      const disconnected = Promise.all([closed(host), closed(controller)]);
+      const unpair = () =>
+        app.inject({
+          method: "DELETE",
+          url: "/v1/pairings/" + pair.room,
+          headers: { authorization: "Bearer " + pair.mobileToken },
+        });
+      const result = await unpair();
+      assert.equal(result.statusCode, 200);
+      assert.deepEqual(result.json(), { ok: true });
+      assert.deepEqual(await disconnected, [
+        { code: 1000, reason: "revoked" },
+        { code: 1000, reason: "revoked" },
+      ]);
+      const retry = await unpair();
+      assert.equal(retry.statusCode, 200);
+      assert.deepEqual(retry.json(), { ok: true });
+      for (const role of ["desktop", "mobile"]) {
+        const stale = new WebSocket(base.replace("http", "ws") + "/v1/relay");
+        sockets.push(stale);
+        await once(stale, "open");
+        const ended = closed(stale);
+        stale.send(
+          JSON.stringify({ type: "auth", role, room: pair.room, token: pair[role + "Token"] }),
+        );
+        assert.deepEqual(await ended, { code: 1008, reason: "invalid pairing" });
+      }
+      const packet = {
+        type: "packet",
+        payload: encryptPacket(
+          randomBytes(32).toString("base64"),
+          other.room,
+          { type: "hello" },
+          randomBytes,
+        ),
+      };
+      const received = receive(otherHost, "packet");
+      otherController.send(JSON.stringify(packet));
+      assert.deepEqual(await received, packet);
+    } finally {
+      sockets.forEach((socket) => socket.close());
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test("legitimate encrypted upload traffic exceeding 300 frames keeps its paired socket", async () => {
   const root = await mkdtemp(join(tmpdir(), "lumo-upload-relay-"));

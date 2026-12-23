@@ -1,11 +1,10 @@
 import React, { useEffect, useState } from "react";
-import { View, Text } from "react-native";
+import { AppState, View, Text } from "react-native";
 import { Glass, Action } from "./MobileControls";
 import { DeviceList } from "./DeviceList";
 import { PairingDelegation } from "./PairingDelegation";
 import { deviceLayout as d } from "./device-layout";
 import type { ConnectionState, SavedDevice } from "./connection-types";
-import { ApprovalRemote } from "./ApprovalRemote";
 import { RemoteWindow } from "./RemoteWindow";
 interface Props {
   state: ConnectionState;
@@ -30,14 +29,21 @@ export function DevicePage({
   onManage,
 }: Props) {
   const device = state.devices?.find(({ id }) => id === state.activeDeviceId);
-  const windowEnabled = connected && !!state.snapshot.capabilities?.includes("remote_window_v1");
-  const approvalOnly = state.snapshot.capabilities?.includes("approval_only_v1");
+  const screenEnabled = connected && !!state.snapshot.capabilities?.includes("remote_screen_v1");
+  const restricted = state.snapshot.capabilities?.includes("approval_only_v1");
   const [viewer, setViewer] = useState<{ id: string; epoch?: number }>();
-  const viewerCurrent = windowEnabled && viewer && viewer.id === device?.id &&
-    viewer.epoch === state.connectionEpoch;
+  const viewerCurrent =
+    viewer && screenEnabled && viewer.id === device?.id && viewer.epoch === state.connectionEpoch;
   useEffect(() => {
     if (!viewerCurrent) setViewer(undefined);
   }, [viewerCurrent]);
+  useEffect(() => {
+    if (!viewer) return;
+    const subscription = AppState.addEventListener("change", (status) => {
+      if (status !== "active") setViewer(undefined);
+    });
+    return () => subscription.remove();
+  }, [viewer]);
   const paired = !!(device || state.pairing);
   const canDisconnect = connected || state.status === "connecting" || state.status === "waiting";
   return (
@@ -84,26 +90,25 @@ export function DevicePage({
         onSelect={onSelect}
         onManage={onManage}
       />
-      {windowEnabled && device && (
-        <Action title="全屏查看审批窗口" onPress={() => setViewer({ id: device.id, epoch: state.connectionEpoch })} />
+      {screenEnabled && device && (
+        <Action
+          title="控制电脑桌面"
+          onPress={() => setViewer({ id: device.id, epoch: state.connectionEpoch })}
+        />
       )}
       {viewerCurrent && (
-        <RemoteWindow deviceId={viewer.id} epoch={viewer.epoch} onClose={() => setViewer(undefined)} />
+        <RemoteWindow
+          deviceId={viewer.id}
+          epoch={viewer.epoch}
+          onClose={() => setViewer(undefined)}
+        />
       )}
-      {approvalOnly ? (
-        <>
-          <Text style={d.heading}>待处理审批</Text>
-          {state.snapshot.sessions.length === 0 && <Text style={d.caption}>当前没有待处理的审批。</Text>}
-          {state.snapshot.sessions.flatMap((session) =>
-            (session.pendingApprovals || []).map(({ messageId, approval }) => (
-              <View key={JSON.stringify([state.activeDeviceId, session.id, messageId, approval.id])}>
-                <Text style={d.caption}>{session.name}</Text>
-                <ApprovalRemote sessionId={session.id} messageId={messageId} approval={approval} connected={connected} />
-              </View>
-            )),
-          )}
-        </>
-      ) : <PairingDelegation key={state.activeDeviceId} state={state} />}
+      {connected && restricted && !screenEnabled && (
+        <Text style={d.caption}>
+          请在被控电脑上开启桌面控制。如没有此选项，请更新电脑上的 Lumo。
+        </Text>
+      )}
+      {!restricted && <PairingDelegation key={state.activeDeviceId} state={state} />}
       {state.error && (
         <Text style={d.error} accessibilityRole="alert">
           {state.error}

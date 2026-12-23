@@ -8,10 +8,9 @@ import {
   type LumoWork,
 } from "@lumo/protocol/lumo";
 import { stoppedPendingRecord } from "@lumo/protocol/message-text";
-import type { LumoLinkTarget } from "@lumo/protocol/lumo-links";
 import type { MobileSession, Snapshot } from "@lumo/protocol/remote-types";
 import { ArtifactScope, ArtifactTextLink } from "./ArtifactViewer";
-import { LumoLinkNavigation, MarkdownMessage } from "./MarkdownMessage";
+import { LumoLinkNavigation, MarkdownMessage, type LumoLinkActions } from "./MarkdownMessage";
 import { MessageAttachments, MessageContent } from "./MessageContent";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
@@ -37,7 +36,7 @@ export function LumoMessage({
   onReply,
   onCopy,
   onOpenWork,
-  onOpenLink,
+  links,
 }: {
   message: Message;
   sessionId: string;
@@ -51,7 +50,7 @@ export function LumoMessage({
   onReply?: (text: string) => void;
   onCopy?: (text?: string) => void;
   onOpenWork?: (item: LumoWork) => void;
-  onOpenLink?: (target: LumoLinkTarget) => void;
+  links?: LumoLinkActions;
 }) {
   const { status, runId, lumoWorkIds, approval, pluginPush } = message;
   const user = message.role === "user" && !pluginPush;
@@ -118,7 +117,7 @@ export function LumoMessage({
           <MessageContent message={message} sessionId={sessionId} fallback="" compact />
         ) : summary ? (
           <ArtifactScope message={message} sessionId={sessionId}>
-            <LumoLinkNavigation.Provider value={onOpenLink}>
+            <LumoLinkNavigation.Provider value={links}>
               <MarkdownMessage text={summary} compact readingId={JSON.stringify([message.id])} />
             </LumoLinkNavigation.Provider>
           </ArtifactScope>
