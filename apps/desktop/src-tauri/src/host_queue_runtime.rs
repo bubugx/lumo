@@ -1,11 +1,13 @@
 //! Ordinary queued turns run independently of WebView callbacks. A committed
 //! launch intent is reconciled after restart, never blindly launched twice.
 use crate::{
+    git_change_watch::Watch,
     host_execution::{self, TurnResult},
     host_queue::{database, entry_query, event, now, valid, QueueEntry},
     host_store::{fingerprint, HostStore, StoredEvent},
     types::RunRequest,
 };
+use futures_util::{stream::FuturesUnordered, StreamExt};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -14,7 +16,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{Mutex, Notify};
 
 /// Explicit immediate sends supplement the current task, including on resume.
@@ -787,7 +789,7 @@ pub fn start_all(app: AppHandle) {
 async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
     let store = app.state::<crate::Hub>().host.clone();
     let runtime = app.state::<Arc<Runtime>>().inner().clone();
-    let mut file_samples: HashMap<String, (Instant, Option<String>)> = HashMap::new();
+    let mut file_samples: HashMap<String, (Option<Watch>, Option<String>)> = HashMap::new();
     let mut claim_busy = false;
     loop {
         let changed = runtime.changed.notified();
@@ -819,6 +821,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         let active = tauri::async_runtime::spawn_blocking(move || retry_storage(|| running(&db, Some(&key))).map_err(|e| format!("running|{e}")))
             .await
             .map_err(database)??;
+        file_samples.retain(|id, _| active.iter().any(|value| value.entry.message_id == *id));
         let mut tracking = Vec::new();
         for value in active {
             let db = store.clone();
@@ -834,6 +837,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                     file_samples
                         .get(&value.entry.message_id)
                         .and_then(|v| v.1.as_deref()),
+                    Instant::now(),
                 )
                 .await;
                 file_samples.remove(&value.entry.message_id);
@@ -845,7 +849,14 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                         .map_err(database)??;
                 host_execution::publish(app, records);
             } else if value.baseline.is_some() {
-                tracking.push(value);
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    file_samples.entry(value.entry.message_id.clone())
+                {
+                    slot.insert((Watch::new(value.spec.request.cwd.clone()).await, None));
+                }
+                if file_samples[&value.entry.message_id].0.is_some() {
+                    tracking.push(value);
+                }
             }
         }
         let db = store.clone();
@@ -894,10 +905,13 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
             Step::WaitUntil(due) => Some(due),
             Step::Launch(mut value, records) => {
                 host_execution::publish(app, records);
+                let watch = Watch::new(value.spec.request.cwd.clone()).await;
                 value.baseline = crate::git_change_baseline(value.spec.request.cwd.clone())
                     .await
                     .ok();
-                file_samples.insert(value.entry.message_id.clone(), (Instant::now(), None));
+                if value.baseline.is_some() {
+                    file_samples.insert(value.entry.message_id.clone(), (watch, None));
+                }
                 let db = store.clone();
                 let id = value.entry.message_id.clone();
                 let baseline = value.baseline.clone();
@@ -912,7 +926,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                 .await
                 .map_err(database)??;
                 let run = value.spec.request.run_id.clone();
-                crate::run_agent(app.clone(), app.state::<crate::Hub>(), value.spec.request)
+                crate::run_agent(app.clone(), app.state::<crate::Hub>(), value.spec.request, None)
                     .await
                     // Admission can fail before run_agent creates a receipt.
                     // Release the queue intent and pause via fail_worker;
@@ -941,34 +955,27 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
             }
         };
         tokio::pin!(expiry);
-        // Sample live file progress without waking the dispatcher or cancelling
-        // an in-flight publication when a scheduling event arrives.
-        let sample_interval = Duration::from_millis(1200);
         loop {
-            let sample_due = tracking.iter().map(|run| {
-                file_samples.get(&run.entry.message_id)
-                    .map_or_else(Instant::now, |(at, _)| *at + sample_interval)
-            }).min();
             tokio::select! {
                 biased;
                 _ = &mut changed => break,
                 _ = &mut expiry => break,
                 _ = async {
-                    if let Some(due) = sample_due {
-                        tokio::time::sleep_until(due.into()).await;
-                    } else {
+                    let mut watches: FuturesUnordered<_> = tracking.iter().filter_map(|run| {
+                        let watch = file_samples.get(&run.entry.message_id)?.0.as_ref()?;
+                        Some(watch.wait_due())
+                    }).collect();
+                    if watches.next().await.is_none() {
                         std::future::pending::<()>().await;
                     }
                 } => {},
             }
             for run in &tracking {
-                let id = &run.entry.message_id;
-                let sample = file_samples.get(id);
-                if sample.is_some_and(|(at, _)| at.elapsed() < sample_interval) {
-                    continue;
+                if let Some((Some(watch), digest)) = file_samples.get_mut(&run.entry.message_id) {
+                    if let Some(since) = watch.take_due() {
+                        *digest = capture_files(app, &store, run, digest.as_deref(), since).await;
+                    }
                 }
-                let digest = capture_files(app, &store, run, sample.and_then(|v| v.1.as_deref())).await;
-                file_samples.insert(id.clone(), (Instant::now(), digest));
             }
         }
     }
@@ -979,11 +986,12 @@ async fn capture_files(
     store: &HostStore,
     value: &Job,
     previous: Option<&str>,
+    since: Instant,
 ) -> Option<String> {
     let before = value.baseline.as_ref()?;
-    let after = crate::git_changes(value.spec.request.cwd.clone())
-        .await
-        .ok()?;
+    let cwd = &value.spec.request.cwd;
+    let after = crate::git_changes_since(cwd.clone(), since).await.ok()?;
+    let _ = app.emit_to("main", "git-changes-observed", json!({"cwd":cwd}));
     let files = host_execution::file_delta(before, &after);
     let db = store.clone();
     let session = value.entry.session_id.clone();

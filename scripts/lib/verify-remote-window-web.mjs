@@ -59,7 +59,7 @@ const chat = {
   messages: [],
 };
 
-async function screenHost(config, images, collaboration = false, name = "测试电脑") {
+async function screenHost(config, images, collaboration = false, name = "测试电脑", scroller) {
   const { server, room, desktopToken, mobileToken, key } = config;
   assert.equal(new URL(server).hostname, "127.0.0.1");
   let socket;
@@ -79,6 +79,14 @@ async function screenHost(config, images, collaboration = false, name = "测试�
   let scrollDelay = 0;
   let scrollRevision = 0;
   let paintedScroll = 0;
+  const primary = { id: "main", primary: true };
+  const secondary = { id: "external", primary: false };
+  let displays = [primary, secondary];
+  let sentDisplays;
+  const displayFrame = (id) =>
+    id === secondary.id
+      ? { displayId: id, displays, width: 540, height: 960, image: images[2] }
+      : { displayId: primary.id, displays, width: 960, height: 540, image: images[0] };
   let screenError;
   let refreshedAfterProtection = false;
   let scope = collaboration ? "collaboration" : "screen";
@@ -92,7 +100,7 @@ async function screenHost(config, images, collaboration = false, name = "测试�
       : ["approval_only_v1", "remote_screen_v1", positionedScrollCapability],
     updated: Date.now(),
   };
-  function respond({ method, args }) {
+  async function respond({ method, args }) {
     if (method === "snapshot") return snapshot;
     if (method === "desktop_ping") return { ok: true };
     if (!method.startsWith("remote_")) return null;
@@ -100,6 +108,10 @@ async function screenHost(config, images, collaboration = false, name = "测试�
     if (method === "remote_screen_open") {
       paintedScroll = scrollRevision;
       frame = { id: randomUUID(), revision: "first", width: 960, height: 540, image: images[0] };
+      if (scroller) {
+        sentDisplays = displays;
+        frame = { ...frame, ...displayFrame(args.displayId) };
+      }
       return frame;
     }
     if (method === "remote_screen_close") {
@@ -107,6 +119,16 @@ async function screenHost(config, images, collaboration = false, name = "测试�
       return { ok: true };
     }
     if (method === "remote_screen_frame") {
+      if (scroller && (args.displayId || sentDisplays !== displays)) {
+        const id = args.displayId ?? frame.displayId;
+        sentDisplays = displays;
+        frame = {
+          ...frame,
+          ...displayFrame(displays.find((display) => display.id === id)?.id),
+          revision: "display-" + randomUUID(),
+        };
+        return frame;
+      }
       if (refreshedAfterProtection) {
         refreshedAfterProtection = false;
         frame = { ...frame, revision: "after-secure-input", image: images[1] };
@@ -133,12 +155,15 @@ async function screenHost(config, images, collaboration = false, name = "测试�
     }
     if (method === "remote_screen_input") {
       actions.push(args.action);
-      if (args.action.kind === "scroll") scrollRevision++;
+      if (args.action.kind === "scroll") {
+        await scroller?.scroll(args.action);
+        scrollRevision++;
+      }
       return { ok: true };
     }
     return null;
   }
-  function receive(data) {
+  async function receive(data) {
     const packet = JSON.parse(data.toString());
     if (packet.type !== "packet") return;
     const message = decryptPacket(key, room, packet.payload);
@@ -157,7 +182,7 @@ async function screenHost(config, images, collaboration = false, name = "测试�
         send({ type: "response", id: message.id, error: screenError });
         return;
       }
-      const result = respond(message);
+      const result = await respond(message);
       const reply = () => send({ type: "response", id: message.id, result });
       let delay = message.args?.action?.kind === "scroll" ? scrollDelay : 0;
       if (message.method === "remote_screen_frame" && holdFrame) {
@@ -178,7 +203,12 @@ async function screenHost(config, images, collaboration = false, name = "测试�
     socket.send(JSON.stringify({ type: "auth", role: "desktop", room, token: desktopToken }));
     const [ready] = await once(socket, "message");
     assert.equal(JSON.parse(ready.toString()).type, "ready");
-    socket.on("message", receive);
+    socket.on("message", (data) => {
+      void receive(data).catch((error) => {
+        console.error("Simulated desktop request failed", error);
+        socket.close();
+      });
+    });
   }
   await connect();
   return {
@@ -188,6 +218,11 @@ async function screenHost(config, images, collaboration = false, name = "测试�
     setScreenError(error) {
       refreshedAfterProtection = !error && screenError === secureInputMessage;
       screenError = error;
+    },
+    scroller,
+    currentRevision: () => frame?.revision,
+    unplugDisplay() {
+      displays = [primary];
     },
     delayScroll(milliseconds) {
       scrollDelay = milliseconds;
@@ -229,6 +264,33 @@ async function screenHost(config, images, collaboration = false, name = "测试�
   };
 }
 
+async function desktopScroller(browser) {
+  const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
+  await page.setContent(`
+    <body style="margin:0">
+      <main style="width:750px;height:100vh;overflow:auto">
+        <div style="height:4800px"></div>
+      </main>
+    </body>
+  `);
+  const pane = page.locator("main");
+  const offset = () => pane.evaluate((element) => element.scrollTop);
+  await pane.evaluate((element) => {
+    element.scrollTop = 1200;
+  });
+  return {
+    offset,
+    async scroll({ x, y, delta }) {
+      const before = await offset();
+      await page.mouse.move(x * 960, y * 540);
+      await page.mouse.wheel(0, -40 * delta);
+      await until(
+        async () => Math.sign((await offset()) - before) === -Math.sign(delta),
+        "the scroll event did not move the target desktop page",
+      );
+    },
+  };
+}
 async function verifyScreen(page, host, phone, capture) {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const choice = button("控制桌面：测试电脑");
@@ -302,6 +364,7 @@ async function verifyScreen(page, host, phone, capture) {
     assert.equal(count("open"), 1, "switching collaboration reopened the desktop");
     assert.equal(count("close"), 0, "switching collaboration closed the desktop");
   }
+  await wait(1300);
   const idleStart = count("frame");
   await wait(2000);
   const idlePolls = count("frame") - idleStart;
@@ -494,6 +557,7 @@ async function verifyScreen(page, host, phone, capture) {
   const scrollY = scrollBox.y + scrollBox.height * 0.61;
   const burst = async (direction) => {
     const before = scrolls().length;
+    const offset = await host.scroller.offset();
     if (phone) {
       const start = scrollY - (direction > 0 ? 108 : 0);
       const touch =
@@ -576,6 +640,13 @@ async function verifyScreen(page, host, phone, capture) {
         ),
       "the controller did not receive the frame changed by scrolling",
     );
+    await until(
+      async () => Math.sign((await host.scroller.offset()) - offset) === -direction,
+      "the desktop page should scroll in both directions",
+    );
+    const finalBox = await picture.boundingBox();
+    for (const key of ["x", "y", "width", "height"])
+      assert(Math.abs(finalBox[key] - scrollBox[key]) < 1, "scroll moved or zoomed the viewer");
     await wait(300);
   };
   host.delayScroll(220);
@@ -584,6 +655,100 @@ async function verifyScreen(page, host, phone, capture) {
   host.delayScroll(0);
   assert.equal(actions.filter((item) => item.kind === "click").length, 1);
   assert.equal(count("open"), 1);
+  // A trackpad/browser pinch uses a control-modified wheel event and must
+  // be consumed locally without scrolling or zooming while on the desktop.
+  const scrollCount = scrolls().length;
+  const surface = phone ? page.getByTestId("remote-desktop-surface") : picture;
+  assert(
+    await surface.evaluate(
+      (element, { x, y }) => {
+        const event = new WheelEvent("wheel", {
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: true,
+          deltaY: 140,
+          clientX: x,
+          clientY: y,
+        });
+        element.dispatchEvent(event);
+        return event.defaultPrevented;
+      },
+      { x: scrollX, y: scrollY },
+    ),
+  );
+  assert.equal(scrolls().length, scrollCount);
+  if (phone) {
+    if (page.context().browser()?.browserType().name() === "webkit") {
+      // Playwright cannot inject a mouse wheel into a mobile WebKit context.
+      // The desktop page still receives a real wheel through desktopScroller.
+      await surface.evaluate(
+        (element, { x, y }) =>
+          element.dispatchEvent(
+            new WheelEvent("wheel", {
+              bubbles: true,
+              cancelable: true,
+              deltaY: 120,
+              clientX: x,
+              clientY: y,
+            }),
+          ),
+        { x: scrollX, y: scrollY },
+      );
+    } else {
+      await page.mouse.move(scrollX, scrollY);
+      await page.mouse.wheel(0, 120);
+    }
+    await until(
+      () => scrolls().length > scrollCount,
+      "the mobile web viewer did not route wheel input",
+    );
+  }
+
+  const monitor = button("切换显示器");
+  await monitor.click();
+  const external = page.getByRole(phone ? "button" : "menuitem", { name: "显示器 2", exact: true });
+  await external.waitFor();
+  await capture("monitor-picker");
+  await external.click();
+  await until(async () => {
+    const box = await picture.boundingBox();
+    return (
+      box &&
+      box.height > box.width &&
+      (await monitor.isEnabled()) &&
+      (phone || (await picture.getAttribute("tabindex")) === "0")
+    );
+  }, "the portrait display did not become the active viewer");
+  assert.equal(count("open"), 1, "switching displays must reuse the current viewer");
+  const secondaryFrame = host.currentRevision();
+  assert(secondaryFrame.startsWith("display-"));
+  const secondaryBox = await picture.boundingBox();
+  if (phone)
+    await page.touchscreen.tap(
+      secondaryBox.x + secondaryBox.width / 2,
+      secondaryBox.y + secondaryBox.height / 2,
+    );
+  else
+    await page.mouse.click(
+      secondaryBox.x + secondaryBox.width / 2,
+      secondaryBox.y + secondaryBox.height / 2,
+    );
+  await until(
+    () =>
+      calls.some(
+        ({ method, args }) =>
+          method === "remote_screen_input" &&
+          args.revision === secondaryFrame &&
+          args.action.kind === "click",
+      ),
+    "input was not bound to the newly selected display",
+  );
+  host.unplugDisplay();
+  await monitor.waitFor({ state: "detached" });
+  await until(async () => {
+    const box = await picture.boundingBox();
+    return box && box.width > box.height;
+  }, "unplugging the active display did not restore the primary display");
   await button(phone ? "退出全屏" : "返回设备").click();
   await closed(1);
   const openDesktopChoices = async () => {
@@ -658,8 +823,22 @@ async function verifyScreen(page, host, phone, capture) {
     await button("管理设备").waitFor({ state: "hidden" });
     await button("切换设备：测试电脑").click();
     await tab("任务").click();
-    await page.getByText("当前电脑的 Lumo 远程连接不可用", { exact: true }).waitFor();
-    await tab("会话").waitFor();
+    await page.getByTestId("remote-access-unavailable").waitFor();
+    await tab("会话").click();
+    await button("切换会话").waitFor();
+    const unavailable = page.getByTestId("remote-access-unavailable");
+    const title = unavailable.getByRole("heading", {
+      name: "当前电脑的 Lumo 远程连接不可用",
+      exact: true,
+    });
+    await title.waitFor();
+    const area = await unavailable.boundingBox();
+    const top = await title.boundingBox();
+    const bottom = await unavailable.getByRole("button", { name: "连接管理" }).boundingBox();
+    assert(area && top && bottom);
+    assert(Math.abs((top.y + bottom.y + bottom.height) / 2 - (area.y + area.height / 2)) < 3);
+    assert(Math.abs(bottom.x + bottom.width / 2 - (area.x + area.width / 2)) < 2);
+    await capture("remote-access-unavailable");
     await tab("设备").click();
     await page.getByText(/确认桌面配对/).waitFor();
   } else {
@@ -676,9 +855,14 @@ async function verifyScreen(page, host, phone, capture) {
   for (const { args } of inputs) {
     assert.equal(args.id, ids[0]);
     if (phone && args.action.kind === "drag") assert.equal(args.revision, "next");
-    else assert(/^(next|during-drag|scroll-\d+)$/.test(args.revision));
+    else assert(/^(next|during-drag|scroll-\d+|display-.+)$/.test(args.revision));
   }
-  return { actions: actions.map(({ kind }) => kind), idlePolls };
+  return {
+    actions: actions.map(({ kind }) => kind),
+    idlePolls,
+    actualScrollOffset: true,
+    displaySwitch: true,
+  };
 }
 
 async function verifySecureInputIsolation({
@@ -834,21 +1018,27 @@ export async function verifyRemoteWindowWeb({
           });
         };
         const images = await page.evaluate(() =>
-          ["#274361", "#30624b"].map((color, i) => {
+          ["#274361", "#30624b", "#4c3a5f"].map((color, i) => {
             const canvas = document.createElement("canvas");
-            canvas.width = 960;
-            canvas.height = 540;
+            canvas.width = i === 2 ? 540 : 960;
+            canvas.height = i === 2 ? 960 : 540;
             const ctx = canvas.getContext("2d");
             ctx.fillStyle = color;
-            ctx.fillRect(0, 0, 960, 540);
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
             ctx.fillStyle = "white";
             ctx.font = "32px sans-serif";
-            ctx.fillText("Lumo QA · simulated desktop " + (i + 1), 40, 60);
+            ctx.fillText(i === 2 ? "Lumo QA · display 2" : "Lumo QA · main display", 40, 60);
             ctx.fillRect(286, 306, 80, 46);
             return canvas.toDataURL("image/jpeg", 0.75);
           }),
         );
-        host = await screenHost(phone ? phoneConfig : desktopConfig, images);
+        host = await screenHost(
+          phone ? phoneConfig : desktopConfig,
+          images,
+          false,
+          "测试电脑",
+          secureInputOnly ? undefined : await desktopScroller(browser),
+        );
         try {
           if (phone) {
             const server = phoneConfig.server;

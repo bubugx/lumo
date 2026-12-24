@@ -16,12 +16,16 @@ const quietCommands = new Set([
   "notification_control_pending",
   "notification_control_status",
 ]);
-const pollingCommands = new Set([
+// Keep slow calls and failures without logging another IPC for every fast background call.
+const frequentCommands = new Set([
   "host_event_replay",
   "terminal_list",
   "project_git_branch",
   "editor_extensions_layout",
   "terminal_resize",
+  "device_socket_send",
+  "git_changes",
+  "lumo_work_list",
 ]);
 export async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (desktop) {
@@ -40,7 +44,7 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
       const elapsed = performance.now() - started;
       if (
         !quietCommands.has(command) &&
-        (!pollingCommands.has(command) || elapsed >= 250) &&
+        (!frequentCommands.has(command) || elapsed >= 250) &&
         !(command === "plugin_tool_runtime" && args?.action === "claim")
       )
         diagnostic("native_ok", command, elapsed);

@@ -2057,13 +2057,14 @@ async fn provider_reasoning_discovery_and_execution_use_the_selected_model() {
         ("fixture", "acp", "reasoning-runtime", "fixture-second", Some("extra.high"), None),
         ("fixture", "acp", "reasoning-reset", "fixture-second", None, Some("acp1")),
         ("cursor", "acp", "reasoning-cursor-runtime", "fixture-second", Some("extra.high"), None),
+        ("cursor", "acp", "reasoning-cursor-variant-resume", "", None, Some("acp1")),
         ("claude", "claude", "reasoning-runtime", "fixture-second", Some("high"), None),
         ("antigravity", "acp", "reasoning-antigravity", "family", Some("high"), None),
         ("opencode", "acp", "reasoning-opencode", "vendor/deep", Some("high"), None),
     ] {
         let request = serde_json::from_value(json!({
             "runId":format!("{protocol}-{mode}"),"sessionId":"reasoning","cwd":root,
-            "agent":agent(id,protocol,mode),"prompt":"fixture","nativeModel":model,
+            "agent":agent(id,protocol,mode),"prompt":"fixture","nativeModel":(!model.is_empty()).then_some(model),
             "reasoningEffort":effort,"resumeId":resume
         })).unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
@@ -2077,10 +2078,13 @@ async fn provider_reasoning_discovery_and_execution_use_the_selected_model() {
 }
 
 #[tokio::test]
-async fn cursor_discovery_reads_the_selected_model_with_or_without_the_extended_catalog() {
+async fn cursor_discovery_lists_cli_variants_without_probing_reasoning() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let fixture = root.join("tests/fixtures/agent.py");
-    for mode in ["reasoning-cursor", "reasoning-cursor-no-catalog"] {
+    for (mode, expected) in [
+        ("reasoning-cursor-catalog", ["auto", "fixture-second-low", "fixture-second-high"]),
+        ("reasoning-cursor-fallback", ["fixture-model", "fixture-second", "fixture-plain"]),
+    ] {
         let models = discover_models(
             serde_json::from_value(json!({
                 "id":"cursor", "name":"Cursor", "protocol":"acp", "command":"python3",
@@ -2092,15 +2096,8 @@ async fn cursor_discovery_reads_the_selected_model_with_or_without_the_extended_
             Some("fixture-second".into()),
         ).await.unwrap();
         assert_eq!(models[0]["isDefault"], true);
-        assert_eq!(models[0]["defaultReasoningEffort"], "low");
-        assert_eq!(models[1]["defaultReasoningEffort"], "off");
-        assert_eq!(models[1]["supportedReasoningEfforts"][1]["reasoningEffort"], "extra.high");
-        assert_eq!(models[2]["id"], "fixture-plain");
-        assert_eq!(models[2]["supportedReasoningEfforts"], json!([]));
-        if mode == "reasoning-cursor" {
-            assert_eq!(models[3]["id"], "fixture-catalog-only");
-            assert_eq!(models[3]["supportedReasoningEfforts"][1]["reasoningEffort"], "high");
-        }
+        assert_eq!(models.iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+        assert!(models.iter().all(|model| model["supportedReasoningEfforts"] == json!([])));
     }
 }
 

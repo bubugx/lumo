@@ -689,6 +689,7 @@ kbd {
   width: 100%;
   max-width: 760px;
   margin: 0 auto;
+  --composer-radius: 18px;
   --composer-edge: color-mix(in srgb, var(--text) 10%, var(--surface));
   --composer-shadow: 0 2px 5px #00000004, 0 10px 32px #0000000b;
 }
@@ -711,7 +712,7 @@ kbd {
 .composer {
   position: relative;
   border: 1px solid var(--composer-edge);
-  border-radius: 18px;
+  border-radius: var(--composer-radius, 18px);
   background: var(--surface);
   padding: 6px 9px 9px;
   box-shadow: var(--composer-shadow);
@@ -4544,16 +4545,23 @@ html.is-dragging-float iframe {
 }
 
 /* One continuous frame joins project context to the editor at every scale. */
-.composer-wrap > .context-bar {
+.conversation-composer-frame {
+  position: relative;
+  border-radius: var(--composer-radius);
+}
+.conversation-composer-frame:has(> .workflow-question) {
+  border-radius: 14px;
+}
+.conversation-composer-frame > .context-bar {
   margin-bottom: 0;
   border-color: var(--composer-edge);
   border-bottom: 0;
   padding-bottom: 8px;
-  border-radius: 18px 18px 0 0;
+  border-radius: var(--composer-radius) var(--composer-radius) 0 0;
   box-shadow: 0 -4px 20px #00000003;
 }
-.composer-wrap > .context-bar + .composer {
-  border-radius: 0 0 18px 18px;
+.conversation-composer-frame > .context-bar + .composer {
+  border-radius: 0 0 var(--composer-radius) var(--composer-radius);
 }
 .project-heading-row {
   position: relative;
@@ -4635,7 +4643,7 @@ html.is-dragging-float iframe {
 }
 
 /* Conversation controls share one vertical center and preserve literal input. */
-.composer-wrap > .context-bar {
+.conversation-composer-frame > .context-bar {
   padding: 6px 12px;
   min-height: 42px;
   height: 42px;
@@ -6634,8 +6642,29 @@ html.is-dragging-float iframe {
   max-height: none;
   overflow: visible;
 }
-.composer-wrap:is(.is-file-drop, [data-session-drag-over]) {
+.composer-wrap[data-session-drag-over] {
   outline: none;
+}
+.conversation-file-drop-hint {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--composer-edge);
+  border-radius: inherit;
+  background: var(--soft);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: center;
+  pointer-events: none;
+}
+.conversation-file-drop-hint > svg {
+  flex: none;
 }
 .composer-drop-hint {
   position: absolute;

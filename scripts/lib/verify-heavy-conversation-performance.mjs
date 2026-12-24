@@ -70,6 +70,7 @@ export async function verifyHeavyConversationPerformance(page, output, phase) {
   await client.send("Profiler.start");
   const switches = [];
   const clickToPaintMs = [];
+  const projectChats = page.getByRole("region", { name: "项目 A 的会话", exact: true });
   for (const i of [0, 1, 0, 2]) {
     await page.evaluate((i) => {
       window.__clickPaint = undefined;
@@ -95,7 +96,7 @@ export async function verifyHeavyConversationPerformance(page, output, phase) {
       );
     }, i);
     const started = performance.now();
-    await page.getByRole("button", { name: "长会话 " + i, exact: true }).click();
+    await projectChats.getByRole("button", { name: "长会话 " + i, exact: true }).click();
     await page.locator(`#message-heavy-${i}-179`).waitFor();
     await page.evaluate(
       () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),

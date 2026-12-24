@@ -616,6 +616,7 @@ try {
   await confirmPairing.waitFor();
   assert.equal(await permission.count(), 0);
   await confirmPairing.click();
+  await confirmDesktop.getByText(/各显示器的完整画面/).waitFor();
   await confirmDesktop.getByRole("button", { name: "取消", exact: true }).click();
   assert.deepEqual(await scopeWrites(), initialWrites);
   await confirmPairing.click();

@@ -49,6 +49,38 @@ fn effective_scope(settings: &Value, enabled: bool) -> &'static str {
         _ => "approval",
     }
 }
+fn consent_scope(scope: &'static str, hello: &Value) -> &'static str {
+    if scope == "collaboration_screen"
+        && !hello["capabilities"].as_array().is_some_and(|capabilities| {
+            capabilities.iter().any(|value| value == "collaboration_screen")
+        })
+    {
+        return "collaboration";
+    }
+    scope
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_clients_keep_the_existing_conversation_scope_when_screen_control_is_added() {
+        let legacy = json!({"capabilities":["snapshot_ack"]});
+        let current = json!({"capabilities":["snapshot_ack","collaboration_screen"]});
+        assert_eq!(
+            consent_scope("collaboration_screen", &legacy),
+            "collaboration"
+        );
+        assert_eq!(
+            consent_scope("collaboration_screen", &current),
+            "collaboration_screen"
+        );
+        assert_eq!(consent_scope("screen", &legacy), "screen");
+        assert_eq!(consent_scope("approval", &legacy), "approval");
+    }
+}
+
 async fn collaboration_access(app: &AppHandle) -> Option<super::access::Access> {
     app.state::<Relay>().0.lock().await.collaboration_access()
 }
@@ -201,7 +233,7 @@ pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Resu
                                         if let Some(settings)=trusted(&owner,&c) {
                                             authenticated_peer=true;
                                             let scope=effective_scope(&settings,collaboration_access(&owner).await.is_some());
-                                            let consent=json!({"type":"consent","allowed":true,"scope":scope});
+                                            let consent=json!({"type":"consent","allowed":true,"scope":consent_scope(scope,&body)});
                                             transmit_peer(&write,packet(&c,consent)?)?;
                                             if matches!(scope,"collaboration"|"collaboration_screen") {
                                                 transmit_peer(&write,packet(&c,json!({"type":"host_status","availability":owner.state::<crate::remote_availability::Availability>().status()}))?)?;

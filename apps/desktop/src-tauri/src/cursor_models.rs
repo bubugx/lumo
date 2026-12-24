@@ -96,7 +96,7 @@ fn parse(text: &str) -> Vec<Value> {
     let mut seen = std::collections::HashSet::new();
     plain(text).lines().filter_map(|line| {
         let (id, label) = line.trim().split_once(" - ")?;
-        if id.is_empty() || id.len() > 200 || !id.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_./:[]=".contains(ch)) || !seen.insert(id.to_string()) { return None; }
+        if id.is_empty() || id.len() > 200 || !id.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_./:[]=,".contains(ch)) || !seen.insert(id.to_string()) { return None; }
         let label = label.trim();
         if label.is_empty() { return None; }
         let is_default = label.ends_with("(current, default)") || label.ends_with("(default)");

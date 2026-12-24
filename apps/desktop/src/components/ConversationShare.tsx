@@ -9,7 +9,7 @@ import {
   type RefObject,
 } from "react";
 import { ArrowLeft, ArrowRight, Link2, Pencil, RefreshCw, Trash2, X } from "lucide-react";
-import { Button, Checkbox, Input, confirmAction, message } from "@lumo/ui";
+import { Button, Checkbox, Empty, Input, confirmAction, message } from "@lumo/ui";
 import { useShareDraft, useShareManager, type DraftMessage } from "@lumo/ui/conversation-share";
 import { ShareSelection } from "@lumo/ui/share-selection";
 import {
@@ -399,7 +399,7 @@ function ManagedLinks({ deviceId }: { deviceId?: string }) {
       </div>
       {list.error && <p role="alert">{list.error}</p>}
       {list.working && !list.shares && <p role="status">正在读取分享…</p>}
-      {list.shares?.length === 0 && <p>暂无分享链接</p>}
+      {!list.error && list.shares?.length === 0 && <Empty image={<Link2 />} title="暂无分享链接" />}
       {list.shares?.map((row) => (
         <section key={row.id} className="share-record">
           <div className="share-record-info">
@@ -450,26 +450,30 @@ function ManagedLinks({ deviceId }: { deviceId?: string }) {
 
 export function ConversationShareManager() {
   const computers = useComputerWorkspace((state) => state.computers);
+  const availableComputers = computers.filter((device) => device.status === "connected");
   const [source, setSource] = useState("local");
-  if (source !== "local" && !computers.some((device) => device.id === source)) setSource("local");
+  if (source !== "local" && !availableComputers.some((device) => device.id === source))
+    setSource("local");
   return (
-    <div className="share-settings-content">
-      {computers.length ? (
-        <Select
-          label="分享所在设备"
-          value={source}
-          onValueChange={setSource}
-          options={[
-            { value: "local", label: "本机" },
-            ...computers.map((device) => ({
-              value: device.id,
-              label: device.name,
-              disabled: device.status !== "connected",
-            })),
-          ]}
-        />
-      ) : null}
+    <section className="share-settings-content">
+      <header className="settings-heading share-settings-heading">
+        <div>
+          <h1>分享管理</h1>
+        </div>
+        {!!availableComputers.length && (
+          <Select
+            className="share-device-select"
+            label="分享所在设备"
+            value={source}
+            onValueChange={setSource}
+            options={[
+              { value: "local", label: "本机" },
+              ...availableComputers.map((device) => ({ value: device.id, label: device.name })),
+            ]}
+          />
+        )}
+      </header>
       <ManagedLinks key={source} deviceId={source === "local" ? undefined : source} />
-    </div>
+    </section>
   );
 }

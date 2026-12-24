@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import type { RemoteWindowFrame, RemoteScreenInput } from "@lumo/protocol/remote-types";
 
+import { screenWheelDelta } from "@lumo/ui/remote-window";
+
 type Submit = (action: RemoteScreenInput) => Promise<boolean>;
 type Point = { x: number; y: number; submit: Submit };
 
@@ -34,7 +36,7 @@ export function DesktopScreen({
   input,
   width,
   error,
-  live,
+  live: available,
   onFrameError,
 }: {
   frame: RemoteWindowFrame;
@@ -53,6 +55,8 @@ export function DesktopScreen({
   const sending = useRef<RemoteScreenInput["kind"] | undefined>(undefined);
   const latest = useRef(input);
   const [interrupted, setInterrupted] = useState(false);
+  const [painted, setPainted] = useState(false);
+  const live = available && painted;
   useLayoutEffect(() => {
     latest.current = input;
   }, [input]);
@@ -126,35 +130,20 @@ export function DesktopScreen({
   useEffect(() => {
     const target = image.current!;
     const wheel = (event: WheelEvent) => {
+      const delta = screenWheelDelta(event, wheelMotion.current);
       if (
-        event.ctrlKey ||
-        event.shiftKey ||
-        !event.deltaY ||
-        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+        !delta ||
+        !live ||
+        (sending.current && sending.current !== "move") ||
+        queue.current.length
       )
         return;
-      event.preventDefault();
-      if (!live || (sending.current && sending.current !== "move") || queue.current.length) return;
       clearTimeout(hover.current);
-      const motion = wheelMotion.current;
-      const amount =
-        event.deltaMode === 1
-          ? event.deltaY
-          : event.deltaMode === 2
-            ? event.deltaY * 8
-            : event.deltaY / 40;
-      const now = performance.now();
-      if (now - motion.at > 200 || Math.sign(motion.delta) !== Math.sign(amount)) motion.delta = 0;
-      motion.at = now;
-      motion.delta += amount;
-      const steps = Math.trunc(motion.delta);
-      motion.delta -= steps;
-      if (!steps) return;
       const rect = target.getBoundingClientRect();
       const x = (event.clientX - rect.left) / rect.width;
       const y = (event.clientY - rect.top) / rect.height;
       if (x >= 0 && x <= 1 && y >= 0 && y <= 1)
-        void latest.current({ kind: "scroll", delta: Math.max(-10, Math.min(10, -steps)), x, y });
+        void latest.current({ kind: "scroll", delta, x, y });
     };
     target.addEventListener("wheel", wheel, { passive: false });
     return () => target.removeEventListener("wheel", wheel);
@@ -164,6 +153,7 @@ export function DesktopScreen({
       <img
         ref={image}
         src={frame.image}
+        onLoad={() => setPainted(true)}
         onError={({ currentTarget }) => {
           if (currentTarget.complete && !currentTarget.naturalWidth) onFrameError(frame);
         }}

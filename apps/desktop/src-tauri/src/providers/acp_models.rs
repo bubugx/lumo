@@ -142,11 +142,13 @@ pub(super) fn catalog(agent: &str, initial: &Value, selected: &Value) -> Vec<Val
     for model in &mut models {
         let id = model_id(model).unwrap_or_default();
         let is_default = Some(id) == default;
-        if let Some(option) = session_effort(id, initial, selected) {
-            set_efforts(model, option);
-        } else if let Some(options) = model["_meta"]["effortOptions"].as_array() {
-            let option = json!({"options":options});
-            set_efforts(model, &option);
+        if agent != "cursor" {
+            if let Some(option) = session_effort(id, initial, selected) {
+                set_efforts(model, option);
+            } else if let Some(options) = model["_meta"]["effortOptions"].as_array() {
+                let option = json!({"options":options});
+                set_efforts(model, &option);
+            }
         }
         model["isDefault"] = json!(is_default);
     }
@@ -174,24 +176,6 @@ pub(super) fn catalog(agent: &str, initial: &Value, selected: &Value) -> Vec<Val
                 .map(|level| json!({"reasoningEffort":level})).collect::<Vec<_>>()
         }))
     }).collect()
-}
-
-pub(super) fn cursor_catalog(result: &Value, initial: &Value, selected: &Value) -> Vec<Value> {
-    result["models"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|model| {
-            let id = model_id(model)?;
-            let mut row = json!({"id":id, "name":model["name"], "isDefault":Some(id) == current_model(initial)});
-            if let Some(option) = session_effort(id, initial, selected)
-                .or_else(|| effort_option(&model["configOptions"]))
-            {
-                set_efforts(&mut row, option);
-            }
-            Some(row)
-        })
-        .collect()
 }
 
 pub(super) fn adopt_options(state: &mut Value, reply: &Value) {
@@ -323,6 +307,10 @@ pub(super) async fn apply(p: &Process, session: &str, state: &mut Value) -> Resu
             && (Some(*model) != current || (agent == "opencode" && effort.is_none()))
     }) {
         set_model(p, session, state, model).await?;
+    }
+    // A concrete Cursor model ID already determines the effort, including on resume.
+    if is_cursor && effort.is_none() {
+        return Ok(());
     }
     if agent == "opencode" && effort_option(&state["configOptions"]).is_none() {
         if let Some(effort) = effort {

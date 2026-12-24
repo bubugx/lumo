@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
+import { watchGitChanges } from "../lib/run-file-changes";
 import { sameArtifactPath, useSessionArtifacts } from "../lib/session-artifacts";
 import { executionOverview } from "../lib/execution-overview";
 import { SourcePreview } from "./SourceWorkbench";
@@ -75,6 +76,9 @@ const ExtensionWorkbench = lazy(() =>
 
 type Entry = { name: string; path: string; directory: boolean };
 type Changed = { path: string; status: string };
+const refreshPriority = { files: 0, observed: 1, cached: 2, fresh: 3 } as const;
+type RefreshMode = keyof typeof refreshPriority;
+const emptyChanges: Changed[] = [];
 export function FileWorkbench({
   cwd,
   visible = true,
@@ -253,7 +257,7 @@ export function FileWorkbench({
     !source && browseProject ? projectBrowseDirectories(browseProject, browseSession) : [];
   if (browseDirectories.length && !browseDirectories.some((entry) => entry.path === cwd))
     browseDirectories.unshift({ id: "execution", name: "当前执行目录", path: cwd });
-  const busy = useHub((state) => {
+  const localBusy = useHub((state) => {
     const workspaceIds = new Set(
       state.workspaces
         .filter(
@@ -269,11 +273,18 @@ export function FileWorkbench({
         (session.id === sessionId || workspaceIds.has(session.workspaceId)),
     );
   });
+  const busy = source ? sessionBusy(source.session) : localBusy;
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [tree, setTree] = useState<Record<string, Entry[]>>({});
   const [expanded, setExpanded] = useState(new Set<string>());
-  const [changes, setChanges] = useState<Changed[]>([]);
-  const [branch, setBranch] = useState("");
+  const worktree = JSON.stringify([source?.deviceId, cwd]);
+  const [gitState, setGitState] = useState<{
+    worktree: string;
+    files: Changed[];
+    branch: string;
+  }>();
+  const changes = gitState?.worktree === worktree ? gitState.files : emptyChanges;
+  const branch = gitState?.worktree === worktree ? gitState.branch : "";
   const [filter, setFilter] = useState("");
   const [list, setList] = useState<"files" | "changes" | "artifacts" | "sources">(
     tab.sourceRevision || tab.kind === "sources"
@@ -283,6 +294,7 @@ export function FileWorkbench({
         : "files",
   );
   const sourceMode = list === "sources";
+  const showGit = list === "files" || list === "changes";
   const localSourceSession = useHub((state) =>
     state.sessions.find((item) => item.id === sessionId),
   );
@@ -539,24 +551,34 @@ export function FileWorkbench({
     setTree((t) => ({ ...t, [path]: entries }));
   }
   const refreshing = useRef<Promise<void> | null>(null);
-  const refreshPending = useRef(false);
+  const refreshPending = useRef<RefreshMode | undefined>(undefined);
   const latestRefresh = useRef(refresh);
   latestRefresh.current = refresh;
-  function refresh() {
-    if (!visible || !cwd) return;
+  function refresh(mode: RefreshMode = "fresh") {
+    if (!visible || !cwd || source?.online === false) return;
     if (refreshing.current) {
-      refreshPending.current = true;
+      if (
+        !refreshPending.current ||
+        refreshPriority[mode] > refreshPriority[refreshPending.current]
+      )
+        refreshPending.current = mode;
       return refreshing.current;
     }
     setRefreshVersion((version) => version + 1);
     setListError("");
-    const git = invoke<{ files: Changed[]; branch: string }>("git_changes", { cwd }).then(
-      (result) => {
-        setChanges(result.files);
-        setBranch(result.branch || "");
-      },
-    );
-    refreshing.current = Promise.allSettled([git, ...["", ...expanded].map(directory)])
+    const reads: Promise<void>[] = ["", ...expanded].map(directory);
+    if (mode !== "files") {
+      reads.push(
+        invoke<{ files: Changed[]; branch: string } | null>("git_changes", {
+          cwd,
+          ...(mode === "fresh" ? { fresh: true } : {}),
+          ...(mode === "observed" ? { cachedOnly: true } : {}),
+        }).then((result) => {
+          if (result) setGitState({ ...result, worktree });
+        }),
+      );
+    }
+    refreshing.current = Promise.allSettled(reads)
       .then((results) => {
         const failed = results.find((result) => result.status === "rejected");
         if (failed) setListError(errorText(failed.reason));
@@ -564,42 +586,106 @@ export function FileWorkbench({
       .finally(() => {
         refreshing.current = null;
         if (refreshPending.current) {
-          refreshPending.current = false;
-          void latestRefresh.current();
+          const pending = refreshPending.current;
+          refreshPending.current = undefined;
+          return latestRefresh.current(pending);
         }
       });
     return refreshing.current;
   }
+  const priorBusy = useRef(busy);
+  const remoteChange = source?.session.messages.findLast((message) => message.fileChanges);
+  const remoteReceipt =
+    remoteChange &&
+    JSON.stringify([remoteChange.id, remoteChange.fileChangeCount, remoteChange.fileChanges]);
+  const priorRemoteReceipt = useRef(remoteReceipt);
   useEffect(() => {
-    const refreshVisible = () => {
-      if (!document.hidden) void refresh();
+    if (visible && !document.hidden) {
+      if (showGit && remoteReceipt && remoteReceipt !== priorRemoteReceipt.current)
+        void latestRefresh.current("observed");
+      else if (priorBusy.current && !busy)
+        void latestRefresh.current(source && showGit ? "fresh" : "files");
+    }
+    priorBusy.current = busy;
+    priorRemoteReceipt.current = remoteReceipt;
+  }, [busy, visible, showGit, source?.deviceId, remoteReceipt]);
+  useEffect(() => {
+    if (visible && !document.hidden)
+      void latestRefresh.current(!showGit ? "files" : source ? "fresh" : "cached");
+  }, [worktree, visible, showGit, source?.online]);
+  const priorList = useRef(list);
+  useEffect(() => {
+    if (priorList.current === "files" && list === "changes" && visible && !document.hidden)
+      void latestRefresh.current("fresh");
+    priorList.current = list;
+  }, [list, visible]);
+  useEffect(() => {
+    if (!visible || !showGit || !cwd || source) return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void watchGitChanges(cwd, ({ files, branch }) => {
+      if (disposed || document.hidden) return;
+      setGitState({ worktree, files, branch: branch || "" });
+      void latestRefresh.current("files");
+    }).then((unsubscribe) => {
+      if (disposed) unsubscribe?.();
+      else stop = unsubscribe;
+    });
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, [cwd, worktree, visible, showGit]);
+  useEffect(() => {
+    if (!visible) return;
+    const refreshVisible = (mode: RefreshMode) => {
+      if (!document.hidden) void latestRefresh.current(mode);
+    };
+    let lastFocus = -Infinity;
+    const focused = () => {
+      if (document.hidden || performance.now() - lastFocus < 1000) return;
+      lastFocus = performance.now();
+      refreshVisible(showGit ? "fresh" : "files");
     };
     const changed = (event: Event) => {
-      const detail = (event as CustomEvent<{ sessionId?: string; cwd?: string }>).detail;
-      if (
-        !detail ||
-        (!detail.sessionId && !detail.cwd) ||
-        detail.sessionId === sessionId ||
-        detail.cwd === cwd
-      )
-        refreshVisible();
+      const {
+        cwd: directory,
+        sessionId: owner,
+        gitReady,
+        worktreeChanged,
+      } = (
+        event as CustomEvent<{
+          sessionId?: string;
+          cwd?: string;
+          gitReady?: boolean;
+          worktreeChanged?: boolean;
+        }>
+      ).detail ?? {};
+      if (worktreeChanged === false) return;
+      if (directory ? directory !== cwd || !!source : owner && owner !== sessionId) return;
+      refreshVisible(!showGit ? "files" : gitReady ? "observed" : "fresh");
     };
-    // Host-managed runs and non-Git workspaces do not always emit a file event.
-    // Poll while this project is busy and synchronize once more when it finishes.
-    const timer = visible ? setInterval(refreshVisible, busy ? 4000 : 30000) : undefined;
-    if (visible) {
-      refreshVisible();
-      window.addEventListener("lumo:files-changed", changed);
-      window.addEventListener("focus", refreshVisible);
-      document.addEventListener("visibilitychange", refreshVisible);
-    }
+    window.addEventListener("lumo:files-changed", changed);
+    window.addEventListener("lumo:project-git-change", changed);
+    window.addEventListener("focus", focused);
+    document.addEventListener("visibilitychange", focused);
     return () => {
-      clearInterval(timer);
       window.removeEventListener("lumo:files-changed", changed);
-      window.removeEventListener("focus", refreshVisible);
-      document.removeEventListener("visibilitychange", refreshVisible);
+      window.removeEventListener("lumo:project-git-change", changed);
+      window.removeEventListener("focus", focused);
+      document.removeEventListener("visibilitychange", focused);
     };
-  }, [cwd, expanded, sessionId, visible, busy]);
+  }, [cwd, sessionId, source?.deviceId, visible, showGit]);
+  useEffect(() => {
+    if (!visible) return;
+    const timer = setInterval(
+      () => {
+        if (!document.hidden) void latestRefresh.current("files");
+      },
+      busy ? 4000 : 30000,
+    );
+    return () => clearInterval(timer);
+  }, [visible, busy]);
   const matches = (entry: Entry) =>
     !filter || entry.directory || entry.path.toLowerCase().includes(filter.toLowerCase());
   const changedPaths = useMemo(() => new Map(changes.map((c) => [c.path, c])), [changes]);
@@ -985,7 +1071,7 @@ export function FileWorkbench({
                       reportPanelLayout(undefined, false);
                       setConnectedHost(undefined);
                       setExtensionStarted(false);
-                      void refresh();
+                      void refresh("files");
                     }}
                   />
                 </Suspense>

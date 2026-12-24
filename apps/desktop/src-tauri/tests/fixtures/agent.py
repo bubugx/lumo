@@ -10,7 +10,13 @@ if sys.argv[1:] == ['cursor-auth', 'models']:
     assert os.environ.get('NO_OPEN_BROWSER') == '1'
     print('Not logged in', file=sys.stderr)
     sys.exit(1)
+if sys.argv[1:] == ['reasoning-cursor-catalog', 'models']:
+    print('auto - Auto (default)\nfixture-second-low - Fixture Second Low\nfixture-second-high - Fixture Second High')
+    sys.exit(0)
+if sys.argv[1:] == ['reasoning-cursor-fallback', 'models']:
+    sys.exit(1)
 protocol,mode=sys.argv[1:3]
+assert mode != 'reasoning-cursor-catalog', 'Cursor model discovery should use the CLI catalog'
 authenticated=False
 antigravity_prompt_count=0
 reasoning_model='fixture-model'
@@ -174,20 +180,6 @@ for line in sys.stdin:
     elif method=='session/subscribe':reply(v,{})
     elif method=='session/read':
         reply(v,{'messages':[{'info':{'messageId':'answer','role':'assistant'},'parts':[{'type':'text','text':'allowed' if mode!='deny' else 'denied'}]}]});sys.exit(0)
-    elif method=='cursor/list_available_models' and mode=='cursor-auth':
-        send({'jsonrpc':'2.0','id':v['id'],'error':{'code':-32000,'message':'Authentication required'}})
-    elif method=='cursor/list_available_models' and mode.startswith('reasoning-cursor'):
-        if mode=='reasoning-cursor-no-catalog':
-            send({'jsonrpc':'2.0','id':v['id'],'error':{'code':-32601,'message':'Method not found'}})
-        else:
-            time.sleep(4.2)
-            reply(v,{'models':[
-                {'value':'fixture-model','name':'Fixture Model','configOptions':[]},
-                {'value':'fixture-second','name':'Fixture Second','configOptions':[]},
-                {'value':'fixture-plain','name':'Fixture Plain','configOptions':[]},
-                {'value':'fixture-catalog-only','name':'Fixture Catalog Only',
-                 'configOptions':[reasoning_options()[1]]},
-            ]})
     elif method in ('session/new','session/load'):
         acp_session_id=v['params'].get('sessionId','acp1')
         if mode=='cursor-auth' and not authenticated:
@@ -199,6 +191,9 @@ for line in sys.stdin:
             reply(v,{'sessionId':acp_session_id,'models':{'currentModelId':'vendor/plain',
                 'availableModels':[{'modelId':model,'name':model} for model in ['vendor/plain','vendor/deep']]}});continue
         if mode.startswith('reasoning-cursor'):
+            if mode=='reasoning-cursor-variant-resume':
+                assert method=='session/load'
+                reasoning_model,reasoning_level='fixture-second','extra.high'
             reply(v,{'sessionId':acp_session_id,'configOptions':cursor_reasoning_options()});continue
         if mode.startswith('reasoning-'):
             if method=='session/load':
@@ -206,6 +201,7 @@ for line in sys.stdin:
             reply(v,{'sessionId':acp_session_id,'configOptions':reasoning_options()});continue
         reply(v,{'sessionId':v['params'].get('sessionId','acp1'),'models':{'availableModels':[{'modelId':'fixture-model','name':'Fixture Model'}]}})
     elif method=='session/set_config_option' and mode.startswith('reasoning-'):
+        assert mode not in ('reasoning-cursor-fallback','reasoning-cursor-variant-resume')
         option,value=v['params']['configId'],v['params']['value']
         assert v['params']['sessionId']==acp_session_id
         if option=='agent-model':
@@ -225,7 +221,7 @@ for line in sys.stdin:
             assert reasoning_model=='fixture-second'
             assert reasoning_level==('extra.high' if mode=='reasoning-runtime' else 'off')
         if mode.startswith('reasoning-cursor'):
-            assert mode=='reasoning-cursor-runtime'
+            assert mode in ('reasoning-cursor-runtime','reasoning-cursor-variant-resume')
             assert reasoning_model=='fixture-second' and reasoning_level=='extra.high'
         if mode=='reasoning-antigravity':
             assert reasoning_model=='family:high'

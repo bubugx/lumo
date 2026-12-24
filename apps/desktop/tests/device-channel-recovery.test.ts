@@ -233,6 +233,36 @@ test("switching collaboration retains the active desktop request and clears priv
   }
 });
 
+test("granting or removing screen control leaves conversation state and pending reads intact", async () => {
+  const h = recoveryHarness();
+  try {
+    const socket = await h.connect();
+    const consent = (scope: string) => h.packet(socket, { type: "consent", allowed: true, scope });
+    const epoch = h.channel.state.connectionEpoch;
+    const snapshot = { ...emptySnapshot, workspaces: [{ id: "legacy", name: "Legacy workspace" }] };
+    h.packet(socket, { type: "snapshot", result: snapshot });
+
+    const read = h.channel.request("view_session", { sessionId: "legacy" });
+    const id = h.packets.at(-1)?.id;
+    consent("collaboration_screen");
+    expect(h.channel.state.snapshot.workspaces).toEqual(snapshot.workspaces);
+    expect(h.channel.state.snapshot.capabilities).toContain("remote_screen_v1");
+    expect(h.channel.state.connectionEpoch).toBe(epoch);
+
+    const input = h.channel.request("remote_screen_input", { id: "viewer" });
+    const inputRejected = expect(input).rejects.toThrow("权限已变化");
+    consent("collaboration");
+    await inputRejected;
+    expect(h.channel.state.snapshot.workspaces).toEqual(snapshot.workspaces);
+    expect(h.channel.state.snapshot.capabilities).not.toContain("remote_screen_v1");
+    expect(h.channel.state.connectionEpoch).toBe(epoch);
+    h.packet(socket, { type: "response", id, result: { sessionId: "legacy" } });
+    await expect(read).resolves.toEqual({ sessionId: "legacy" });
+  } finally {
+    await h.channel.forget();
+  }
+});
+
 test("screen reconnect clears stale capabilities and never replays a desktop gesture", async () => {
   vi.useFakeTimers();
   const h = recoveryHarness();

@@ -5,6 +5,7 @@ import { ExecutionTrace } from "../src/components/ExecutionTrace";
 import { agentFailureGuidance, agentFailureText } from "../src/lib/agent-health";
 import type { Message, ToolBlock } from "../src/lib/types";
 import {
+  lumoRelatedMessageId,
   messageFailureText,
   visibleAssistantText,
   visibleConversationMessages,
@@ -71,11 +72,27 @@ test("literal code samples and unrelated custom elements remain visible", () => 
   );
 });
 
+test("preserves long plain ranges around controls, unmatched markup, and code", () => {
+  const paragraph = "保留完整正文 👩‍💻  with Unicode spacing\n".repeat(1024);
+  const code = "`<lumo-related>sample</lumo-related>`";
+  const text = paragraph + code + " ~ < " + paragraph + "<lumo-related>actual</lumo-related>\n";
+  expect(visibleAssistantText(text)).toBe((paragraph + code + " ~ < " + paragraph).trimEnd());
+  expect(lumoRelatedMessageId(text)).toBe("actual");
+  expect(visibleAssistantText(text + "</thi", true)).toBe(visibleAssistantText(text));
+});
+
 test("hides automatic task protocol while keeping quoted examples", () => {
   expect(visibleAssistantText("成果已保存。\n<lumo-task>review</lumo-task>")).toBe("成果已保存。");
   expect(visibleAssistantText("`<lumo-task>continue</lumo-task>`")).toBe(
     "`<lumo-task>continue</lumo-task>`",
   );
+});
+
+test("keeps dense markup while hiding partial thinking tags at the end of a stream", () => {
+  const body = "正文 <em>Hello</em> <table>结果</table>\n".repeat(2048);
+  for (const suffix of ["<Th", "</ThIn", "</THINK"])
+    expect(visibleAssistantText(body + suffix, true)).toBe(body.trimEnd());
+  expect(visibleAssistantText(body + "<thinker>", true)).toBe(body + "<thinker>");
 });
 
 test("uses the canonical execution diagnostic while preserving legacy explicit error blocks", () => {

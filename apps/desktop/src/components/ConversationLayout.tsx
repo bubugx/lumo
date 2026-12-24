@@ -1,5 +1,5 @@
 import { useRef, type ReactNode, type RefObject } from "react";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, FilePlus2 } from "lucide-react";
 import { Button } from "@lumo/ui";
 import type { useConversationScroll } from "../lib/use-conversation-scroll";
 import type { Session } from "../lib/types";
@@ -97,7 +97,6 @@ export function ConversationComposerArea({
   deviceId,
   hasMessages,
   busy,
-  fileDrop,
   sessionDropTarget,
   wrapRef,
   children,
@@ -107,7 +106,6 @@ export function ConversationComposerArea({
   deviceId?: string;
   hasMessages: boolean;
   busy: boolean;
-  fileDrop: boolean;
   sessionDropTarget?: string;
   wrapRef?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
@@ -133,16 +131,31 @@ export function ConversationComposerArea({
             <ArrowDown size={17} className="scroll-arrow" />
           </Button>
         )}
-        <div
-          className={`composer-wrap${fileDrop ? " is-file-drop" : ""}`}
-          data-session-drop-target={sessionDropTarget}
-          ref={wrapRef}
-        >
-          {fileDrop && <div className="composer-drop-hint">松开即可添加到当前会话</div>}
+        <div className="composer-wrap" data-session-drop-target={sessionDropTarget} ref={wrapRef}>
           {children}
         </div>
       </div>
       {share && <ShareSelectionFooter />}
     </>
+  );
+}
+
+export function ConversationComposerFrame({
+  fileDrop,
+  children,
+}: {
+  fileDrop: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className="conversation-composer-frame">
+      {children}
+      {fileDrop && (
+        <div className="conversation-file-drop-hint" role="status">
+          <FilePlus2 size={16} aria-hidden="true" />
+          <span>松开即可添加到当前会话</span>
+        </div>
+      )}
+    </div>
   );
 }

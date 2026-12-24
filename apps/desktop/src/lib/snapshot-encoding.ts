@@ -71,7 +71,8 @@ function pump() {
             (typeof next.value.value === "string" ? next.value.value.length * 2 : 128);
           next = parts.next();
         }
-        if (first && next.done) worker!.postMessage({ id, snapshot: job.snapshot, gzip: job.gzip });
+        if (first && batch.length === 1 && next.done)
+          worker!.postMessage({ id, snapshot: job.snapshot, gzip: job.gzip });
         else worker!.postMessage({ id, parts: batch, complete: next.done, gzip: job.gzip });
         copyMs += performance.now() - started;
         first = false;

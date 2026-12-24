@@ -12,6 +12,7 @@ import { ComposerSuggestions, useComposerCatalog } from "./ComposerSuggestions";
 import { composerToken } from "./composer-catalog";
 import { ModelOptions, useModelCatalog } from "./ModelOptions";
 import { reasoningEffortLabel, selectedReasoningModel } from "./model-catalog";
+import { usesCursorModelVariants } from "@lumo/protocol/reasoning-effort";
 import { ProjectGit } from "./ProjectGit";
 import type {
   RemoteAgentSelection,
@@ -1251,12 +1252,14 @@ function Mobile() {
       : "";
   const canConfigureAgent = !!state.snapshot.capabilities?.includes("session_agent");
   const canConfigureReasoning = !!state.snapshot.capabilities?.includes("session_reasoning");
+  const cursorModelVariants = usesCursorModelVariants(agentId);
   const selectedEffort = current
     ? current.reasoningEffort || ""
     : canReuseModel && canConfigureReasoning
       ? preferences.reasoningEffort
       : "";
   const reasoningTarget =
+    !cursorModelVariants &&
     selectedModel.startsWith("native:") &&
     state.snapshot.agents.find((agent) => agent.id === agentId)?.customModels === false
       ? selectedModel.slice(7)
@@ -1278,7 +1281,6 @@ function Mobile() {
         }
       : undefined,
     connected,
-    !!reasoningTarget || picker === "model" || picker === "effort" || picker === "composer",
     state.authorization !== "revoked",
     deviceId,
   );
@@ -1984,7 +1986,7 @@ function Mobile() {
         sessionId={current.id}
         segments={message.runId ? lumoConversation.runs.get(message.runId) : undefined}
         relatedCount={related?.length}
-        work={lumo.work}
+        work={lumoConversation.messageWork.get(message.id)}
         catalog={state.snapshot}
         reducedMotion={reduceMotion}
         onRelated={!inPanel && related ? () => open("discussion") : undefined}
@@ -2339,13 +2341,24 @@ function Mobile() {
         contentTab !== "device" &&
         contentTab !== "settings" &&
         contentTab !== "shares" ? (
-          <View style={styles.emptyChat}>
-            <Text style={styles.emptyChatTitle}>当前电脑的 Lumo 远程连接不可用</Text>
-            <Text style={styles.emptyChatBody}>
-              要使用会话和任务，请在被控电脑的设备设置中开启「允许 Lumo 远程连接」。
-            </Text>
-            <Action secondary title="连接管理" onPress={() => openPage("device")} />
-          </View>
+          <ScrollView
+            testID="remote-access-unavailable"
+            style={styles.messageViewport}
+            contentContainerStyle={styles.emptyChatScroll}
+          >
+            <View style={styles.emptyChat}>
+              <Text
+                accessibilityRole="header"
+                style={[styles.emptyChatTitle, { textAlign: "center" }]}
+              >
+                当前电脑的 Lumo 远程连接不可用
+              </Text>
+              <Text style={styles.emptyChatBody}>
+                要使用会话和任务，请在被控电脑的设备设置中开启「允许 Lumo 远程连接」。
+              </Text>
+              <Action secondary title="连接管理" onPress={() => openPage("device")} />
+            </View>
+          </ScrollView>
         ) : contentTab === "tasks" ? (
           <TaskCenter
             key={deviceId}
@@ -4052,6 +4065,7 @@ function Mobile() {
                               : []),
                             ...(!background &&
                             canConfigureReasoning &&
+                            !cursorModelVariants &&
                             agentId &&
                             (!!reasoningModel?.supportedReasoningEfforts?.length ||
                               !!selectedEffort)
@@ -4659,7 +4673,14 @@ function Mobile() {
                           loading={modelLoading}
                           error={modelError}
                           disabled={agentSettingsDisabled}
-                          onModel={(value) => selectAgentSettings(agentId, accountId, value)}
+                          onModel={(value) =>
+                            selectAgentSettings(
+                              agentId,
+                              accountId,
+                              value,
+                              cursorModelVariants ? "" : undefined,
+                            )
+                          }
                           onEffort={(value) =>
                             selectAgentSettings(agentId, accountId, selectedModel, value)
                           }

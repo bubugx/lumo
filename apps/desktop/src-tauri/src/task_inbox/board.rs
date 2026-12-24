@@ -29,7 +29,7 @@ pub(super) fn reject_deleted(
     db: &Connection,
     source: &str,
     key: &str,
-    hash: &str,
+    matches_request: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
     let deleted: Option<String> = db
         .query_row(
@@ -40,7 +40,7 @@ pub(super) fn reject_deleted(
         .optional()
         .map_err(error)?;
     match deleted {
-        Some(prior) if prior != hash => Err("相同请求标识已用于不同内容".into()),
+        Some(prior) if !matches_request(&prior) => Err("相同请求标识已用于不同内容".into()),
         Some(_) => Err("此任务已被永久删除；相同请求不会重新创建任务".into()),
         None => Ok(()),
     }

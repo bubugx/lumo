@@ -165,9 +165,19 @@ function parseAssistantText(
   streaming = false,
 ): string {
   let visible = "";
+  const markup = /[<`~]/g;
   for (let index = 0; index < text.length;) {
+    const char = text[index];
+    if (char !== "<" && char !== "`" && char !== "~") {
+      markup.lastIndex = index + 1;
+      const next = markup.exec(text)?.index ?? text.length;
+      visible += text.slice(index, next);
+      index = next;
+      continue;
+    }
+
     const rest = text.slice(index);
-    const code = /^(?:`+|~{3,})/.exec(rest)?.[0];
+    const code = char === "<" ? undefined : /^(?:`+|~{3,})/.exec(rest)?.[0];
     if (code) {
       const end = text.indexOf(code, index + code.length);
       if (end < 0) {
@@ -178,7 +188,7 @@ function parseAssistantText(
       index = end + code.length;
       continue;
     }
-    if (rest[0] === "<") {
+    if (char === "<") {
       const thinking = /^<(\/?)(think(?::[0-9a-f]{1,64})?)>/i.exec(rest);
       if (thinking) {
         if (thinking[1]) {
@@ -194,7 +204,11 @@ function parseAssistantText(
         continue;
       }
       if (/^<\/?think(?::[0-9a-f]{0,64})?$/i.test(rest)) break;
-      if (streaming && ["<think>", "</think>"].some((tag) => tag.startsWith(rest.toLowerCase())))
+      if (
+        streaming &&
+        rest.length < "</think>".length &&
+        ["<think>", "</think>"].some((tag) => tag.startsWith(rest.toLowerCase()))
+      )
         break;
     }
     const tag =

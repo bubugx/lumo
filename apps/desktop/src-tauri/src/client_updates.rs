@@ -4,6 +4,7 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -41,6 +42,31 @@ pub struct Updates {
     update: Mutex<Option<Update>>,
     pub installing: AtomicBool,
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallDeferred {
+    active_session_ids: Vec<String>,
+}
+
+async fn active_session_ids(hub: &crate::Hub) -> Vec<String> {
+    // Only this host's live executions are registered here. Session snapshots
+    // can also show work delegated to another computer or already ended.
+    hub.runs
+        .lock()
+        .await
+        .values()
+        .filter(|process| !*process.done.borrow())
+        .map(|process| process.request.session_id.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+pub(crate) fn runs_changed(app: &AppHandle) {
+    let _ = app.emit_to("main", "client-update-runs-changed", ());
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -323,6 +349,14 @@ pub fn client_update_status(window: Webview, app: AppHandle) -> Result<Status, S
     Ok(status(&app))
 }
 #[tauri::command]
+pub async fn client_update_active_sessions(
+    window: Webview,
+    app: AppHandle,
+) -> Result<Vec<String>, String> {
+    main_only(&window)?;
+    Ok(active_session_ids(&app.state::<crate::Hub>()).await)
+}
+#[tauri::command]
 pub async fn client_update_check(window: Webview, app: AppHandle) -> Result<Status, String> {
     main_only(&window)?;
     let state = app.state::<Updates>();
@@ -475,7 +509,10 @@ pub async fn client_update_download(window: Webview, app: AppHandle) -> Result<S
     Ok(status(&app))
 }
 #[tauri::command]
-pub async fn client_update_install(window: Webview, app: AppHandle) -> Result<(), String> {
+pub async fn client_update_install(
+    window: Webview,
+    app: AppHandle,
+) -> Result<InstallDeferred, String> {
     main_only(&window)?;
     let state = app.state::<Updates>();
     let _guard = state.operation.try_lock().map_err(|_| "更新操作正在进行")?;
@@ -493,8 +530,9 @@ pub async fn client_update_install(window: Webview, app: AppHandle) -> Result<()
     }
     let hub = app.state::<crate::Hub>();
     let _lifecycle = hub.lifecycle.lock().await;
-    if !hub.runs.lock().await.is_empty() {
-        return Err("仍有 Agent 任务执行中，请完成任务后再安装更新".into());
+    let active_session_ids = active_session_ids(&hub).await;
+    if !active_session_ids.is_empty() {
+        return Ok(InstallDeferred { active_session_ids });
     }
     let update = state.update.lock().unwrap().clone().ok_or("请先检查更新")?;
     let bytes = read_package(&cache(&app))?;
