@@ -1334,7 +1334,9 @@ export function createHubRuntime(get: () => Hub) {
         get().sessions.find((t) => t.id === sessionId)?.teamRun?.status !== "active")
     )
       return "cancelled";
-    const filesJob = hostExecution ? undefined : runFileChanges(cwd);
+    // The manager routes implementation to ordinary execution sessions. Its
+    // own conversation has no project edits to baseline before every launch.
+    const filesJob = hostExecution || session.kind === "lumo" ? undefined : runFileChanges(cwd);
     patchSession(sessionId, (t) => ({
       ...t,
       status: t.messages.some((m) => m.status === "approval") ? "approval" : "thinking",

@@ -84,11 +84,13 @@ await build({
     contents: `
     import {useHub,patchSession} from './apps/desktop/src/lib/store';
     import {dispatchRemote,useRemote} from './apps/desktop/src/lib/remote';
+    import {useRemoteAccess} from './apps/desktop/src/lib/remote-access';
     import {taskInbox,createTaskInboxClient,refreshTaskInbox,useTaskInbox} from './apps/desktop/src/lib/task-inbox';
     import {call} from './apps/desktop/src/lib/bridge';
     import {referenceBlock} from './apps/desktop/src/lib/text-references';
     if(${process.argv.includes("--task-models-only") || taskStatesOnly || lumoOnly})Object.assign(taskInbox,createTaskInboxClient({request:call,refresh:refreshTaskInbox,synchronize:async()=>{}}));
     useRemote.setState({approved:true});
+    useRemoteAccess.setState({access:{id:'qa-collaboration',accepting:true}});
     useHub.setState({sessions:[],detections:[{id:'codex',installed:true}],roles:[{id:'writer',name:'写作成员',agentId:'codex'},{id:'reviewer',name:'审阅成员',agentId:'codex'}],save:async()=>{},send:async(text,files,options)=>{
       globalThis.__mobileSmoke.sent={text,files,sessionId:options.sessionId,textReferences:options.textReferences};
       const current=useHub.getState().sessions.find(s=>s.id===options.sessionId);
@@ -200,9 +202,20 @@ if (sharesOnly) {
             blocks: [{ id: "text", type: "text", text: "公开内容。".repeat(4000) }],
           })),
           {
+            id: "branded",
+            role: "assistant",
+            agentId: "codex",
+            time: Date.now() + 3,
+            status: "completed",
+            blocks: [
+              { id: "branded-text", type: "text", text: "这是公开答复。" },
+              { id: "local-trace", type: "thinking", text: "这段执行内容不会公开。" },
+            ],
+          },
+          {
             id: "reviewed",
             role: "user",
-            time: Date.now() + 3,
+            time: Date.now() + 4,
             blocks: [
               {
                 id: "text",
@@ -214,7 +227,7 @@ if (sharesOnly) {
           {
             id: "excluded",
             role: "assistant",
-            time: Date.now() + 4,
+            time: Date.now() + 5,
             blocks: [{ id: "text", type: "text", text: "这条回复不会公开" }],
           },
         ],
@@ -427,11 +440,14 @@ verification: try {
               throw new Error("电脑暂时无法接收，请重试");
             }
             assert.equal(request.args.clientMessageId, firstSendId);
-            delayedSnapshot = await getSnapshot();
-            sendProjection = new Promise((done) => {
-              releaseSendProjection = done;
-            });
-            await new Promise((resolve) => setTimeout(resolve, 500));
+            // Only the main delivery scenario releases this hold on view_session.
+            if (!sessionSwitch) {
+              delayedSnapshot = await getSnapshot();
+              sendProjection = new Promise((done) => {
+                releaseSendProjection = done;
+              });
+              await new Promise((resolve) => setTimeout(resolve, 500));
+            }
           }
           if (request.method === "view_session" && sendProjection) await sendProjection;
           const fixtures = {
@@ -631,7 +647,7 @@ verification: try {
     await reviewed.getByRole("checkbox", { checked: true }).waitFor();
     const selectAll = page.getByRole("switch", { name: "全选消息", exact: true });
     if (!(await selectAll.isChecked())) await selectAll.click();
-    await page.getByRole("checkbox", { name: "选择这条助手消息", exact: true }).click();
+    await history.locator("#conversation-message-excluded").getByRole("checkbox").click();
     const selectText = async (locator, value) =>
       locator.evaluate((node, text) => {
         node.scrollIntoView({ block: "center" });
@@ -647,14 +663,50 @@ verification: try {
         selection.removeAllRanges();
         selection.addRange(range);
       }, value);
+    const reviewedCheck = reviewed.getByRole("checkbox");
+    const highlights = () =>
+      page.evaluate(() =>
+        Array.from(CSS.highlights?.get("share-annotation") || [], (range) => range.toString()),
+      );
+    await reviewedCheck.click();
     await selectText(bodyText, "内部项目代号");
     await button("遮盖").click();
     await reviewed.getByText("已标注遮盖", { exact: true }).waitFor();
+    assert.equal(await reviewedCheck.isChecked(), false);
+    assert.deepEqual(await highlights(), []);
+    await reviewedCheck.click();
+    if (await page.evaluate(() => !!CSS.highlights && typeof Highlight !== "undefined"))
+      assert.deepEqual(await highlights(), ["内部项目代号"]);
     await button("预览分享").click();
     const preview = page.locator('[data-share-row="reviewed"]').last();
+    const branded = page.locator('[data-share-row="branded"]').last();
+    await branded.getByText("Codex", { exact: true }).waitFor();
+    assert.equal(
+      await branded.locator("img").evaluate((img) => img.complete && img.naturalWidth > 0),
+      true,
+    );
     await preview.getByText("【已遮盖】", { exact: true }).waitFor();
     assert.match(await preview.innerText(), /【邮箱】/);
     assert.doesNotMatch(await preview.innerText(), /内部项目代号|qa-share@example.test|\*\*/);
+    await selectText(preview, "第二段代号");
+    await button("遮盖").click();
+    const secondMask = preview.getByText("【已遮盖】", { exact: true }).last();
+    await selectText(secondMask, "已遮盖");
+    await button("仅保留选区").waitFor();
+    assert.equal(await button("取消遮盖").count(), 0);
+    const point = await secondMask.evaluate((node) => {
+      window.getSelection().removeAllRanges();
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const rect = range.getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    });
+    await page.touchscreen.tap(point.x, point.y);
+    await button("取消遮盖").waitFor();
+    await page.screenshot({ path: capture("mobile-share-unmask") });
+    await button("取消遮盖").click();
+    await preview.getByText("第二段代号", { exact: true }).waitFor();
+    assert.match(await preview.innerText(), /【已遮盖】/);
     await selectText(preview, "第二段代号");
     await button("遮盖").click();
     await button("返回选择").click();
@@ -681,8 +733,12 @@ verification: try {
     }, body);
     assert.equal(displayedText, publishedText);
     assert.match(body, /【已遮盖】/);
-    assert.doesNotMatch(body, /内部项目代号|第二段代号|qa-share@example.test|这条回复不会公开/);
-    assert.equal((body.match(/<article /g) || []).length, 4);
+    assert.doesNotMatch(
+      body,
+      /内部项目代号|第二段代号|qa-share@example.test|这条回复不会公开|这段执行内容不会公开/,
+    );
+    assert.match(body, /\/share\/agent-logos\/codex\.png/);
+    assert.equal((body.match(/<article /g) || []).length, 5);
     await button("完成").click();
     await more();
     await button("设置").click();
@@ -903,20 +959,20 @@ verification: try {
   }
   await more();
   await page.getByText("连接管理", { exact: true }).click();
-  await page.getByText("你的桌面，已连接", { exact: true }).waitFor();
+  await page.getByText("电脑已连接", { exact: true }).waitFor();
   assert.equal(await page.getByText("离开电脑后工作", { exact: true }).count(), 0);
   assert.equal(await page.getByText("多电脑协作", { exact: true }).count(), 0);
   assert.equal(await page.getByRole("button", { name: "重新连接", exact: true }).count(), 0);
   assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 5));
   await page.reload();
   assert.ok(page.url().includes("#/device"));
-  await page.getByText("你的桌面，已连接", { exact: true }).waitFor();
+  await page.getByText("电脑已连接", { exact: true }).waitFor();
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: capture("mobile-devices") });
   await context.setOffline(true);
   await page.waitForTimeout(300);
   await context.setOffline(false);
-  await page.getByText("你的桌面，已连接", { exact: true }).waitFor({ timeout: 30000 });
+  await page.getByText("电脑已连接", { exact: true }).waitFor({ timeout: 30000 });
   console.log(
     "PASS: saved pairing restores after reload/network recovery; connected device screen fits viewport",
   );

@@ -18,7 +18,7 @@ import {
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import shots from "./product-shots.json";
-import { publicPlatformFeatures } from "./site-settings";
+import { publicMarketplace, publicPlatformFeatures } from "./site-settings";
 import "./home.less";
 const OrbitScene = lazy(() => import("./OrbitScene"));
 gsap.registerPlugin(ScrollTrigger);
@@ -320,9 +320,11 @@ export default function Home() {
               <br />
               用插件拓展能力，让工作台长成你想要的样子。
             </p>
-            <Link to="/plugins" className="lh-button light">
-              探索插件市场 <Puzzle size={17} />
-            </Link>
+            {publicMarketplace && (
+              <Link to="/plugins" className="lh-button light">
+                探索插件市场 <Puzzle size={17} />
+              </Link>
+            )}
             {publicPlatformFeatures && (
               <Link to="/docs/plugins" className="extension-doc">
                 也可以，亲手创造一种可能 <ArrowUpRight size={14} />

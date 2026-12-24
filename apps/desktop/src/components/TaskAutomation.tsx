@@ -69,15 +69,22 @@ export function TaskRoleFields({
       </summary>
       <div className="inbox-field">
         <span>选择方式</span>
-        <Select
-          label="角色选择方式"
-          disabled={disabled}
-          value={policy.roleMode}
-          onValueChange={(roleMode) =>
-            patch({ roleMode: roleMode as TaskAutomation["roleMode"], roleId: undefined })
-          }
-          options={roleOptions}
-        />
+        <div className="inbox-role-fields-row">
+          <Select
+            label="角色选择方式"
+            disabled={disabled}
+            value={policy.roleMode}
+            onValueChange={(roleMode) =>
+              patch({ roleMode: roleMode as TaskAutomation["roleMode"], roleId: undefined })
+            }
+            options={roleOptions}
+          />
+          {onSave && (
+            <Button className="secondary" disabled={disabled} loading={saving} onClick={onSave}>
+              保存角色分配
+            </Button>
+          )}
+        </div>
         {policy.roleMode === "auto" && (
           <p className="inbox-muted">系统按任务内容匹配角色。没有合适的角色时，使用所选执行器。</p>
         )}
@@ -97,13 +104,6 @@ export function TaskRoleFields({
                 .map((role) => ({ value: role.id, label: role.name })),
             ]}
           />
-        </div>
-      )}
-      {onSave && (
-        <div className="inbox-field">
-          <Button className="secondary" disabled={disabled} loading={saving} onClick={onSave}>
-            保存角色分配
-          </Button>
         </div>
       )}
     </details>

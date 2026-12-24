@@ -210,7 +210,11 @@ function ScheduleRunCleanup({
   const [boundaryId, setBoundaryId] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const boundaryGroup = useId();
+  const cleanupId = useId();
+  const selectMode = (value: typeof mode) => {
+    setMode(value);
+    setError("");
+  };
   const clearable = clearableScheduleRuns(task, sessions);
   const boundaryIndex = task.runs.findIndex((run) => run.id === boundaryId);
   const ids = new Set(selected);
@@ -252,80 +256,102 @@ function ScheduleRunCleanup({
         if (!pending) onClose();
       }}
     >
-      <div className="schedule-cleanup-modes" role="group" aria-label="清理方式">
+      <div className="lumo-segmented" role="tablist" aria-label="清理方式">
         {(["selected", "before"] as const).map((value) => (
           <UiButton
-            className="secondary"
             key={value}
-            aria-pressed={mode === value}
+            type="button"
+            id={`${cleanupId}-${value}`}
+            role="tab"
+            aria-selected={mode === value}
+            aria-controls={`${cleanupId}-panel`}
+            tabIndex={mode === value ? 0 : -1}
             disabled={pending}
-            onClick={() => {
-              setMode(value);
-              setError("");
+            onClick={() => selectMode(value)}
+            onKeyDown={(event) => {
+              if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+              event.preventDefault();
+              const next =
+                event.key === "Home"
+                  ? "selected"
+                  : event.key === "End"
+                    ? "before"
+                    : value === "selected"
+                      ? "before"
+                      : "selected";
+              selectMode(next);
+              document.getElementById(`${cleanupId}-${next}`)?.focus();
             }}
           >
             {value === "selected" ? "勾选记录" : "按位置清理"}
           </UiButton>
         ))}
       </div>
-      <p className="form-hint">
-        {mode === "selected"
-          ? "可跨页勾选。关联会话和文件会保留。"
-          : "选择一条记录作为分界，清理它之前已结束的记录。分界记录、关联会话和文件会保留。"}
-      </p>
-      <ol className="schedule-cleanup-list" aria-label="选择执行记录">
-        {task.runs.slice(page * 5, page * 5 + 5).map((run, index) => {
-          const available = clearable.has(run.id);
-          const includes =
-            mode === "selected"
-              ? ids.has(run.id)
-              : boundaryIndex >= 0 && page * 5 + index > boundaryIndex;
-          const date = new Date(run.started).toLocaleString("zh-CN", { hour12: false });
-          const status =
-            run.dispatchState === "unknown"
-              ? "派发待核对"
-              : run.dispatchState === "not-started"
-                ? "未启动"
-                : statusLabels[run.status] || "状态未知";
-          return (
-            <li key={run.id} className={includes && available ? "is-selected" : undefined}>
-              <label>
-                {mode === "selected" ? (
-                  <Checkbox
-                    aria-label={`选择 ${date} 的执行记录`}
-                    checked={includes && available}
-                    disabled={pending || !available}
-                    onChange={(event) =>
-                      setSelected(
-                        event.target.checked
-                          ? [...selected, run.id]
-                          : selected.filter((id) => id !== run.id),
-                      )
-                    }
-                  />
-                ) : (
-                  <input
-                    type="radio"
-                    name={boundaryGroup}
-                    aria-label={`以 ${date} 的执行记录为分界`}
-                    checked={run.id === boundaryId}
-                    disabled={pending}
-                    onChange={() => setBoundaryId(run.id)}
-                  />
-                )}
-                <time dateTime={new Date(run.started).toISOString()}>{date}</time>
-                <span>{available ? status : `${status} · 保留`}</span>
-              </label>
-            </li>
-          );
-        })}
-      </ol>
-      <Pagination page={page} total={task.runs.length} onChange={setPage} label="清理记录分页" />
-      {error && (
-        <p className="form-error" role="alert">
-          {error}
+      <div
+        id={`${cleanupId}-panel`}
+        role="tabpanel"
+        aria-labelledby={`${cleanupId}-${mode}`}
+        tabIndex={0}
+      >
+        <p className="form-hint">
+          {mode === "selected"
+            ? "可跨页勾选。关联会话和文件会保留。"
+            : "选择一条记录作为分界，清理它之前已结束的记录。分界记录、关联会话和文件会保留。"}
         </p>
-      )}
+        <ol className="schedule-cleanup-list" aria-label="选择执行记录">
+          {task.runs.slice(page * 5, page * 5 + 5).map((run, index) => {
+            const available = clearable.has(run.id);
+            const includes =
+              mode === "selected"
+                ? ids.has(run.id)
+                : boundaryIndex >= 0 && page * 5 + index > boundaryIndex;
+            const date = new Date(run.started).toLocaleString("zh-CN", { hour12: false });
+            const status =
+              run.dispatchState === "unknown"
+                ? "派发待核对"
+                : run.dispatchState === "not-started"
+                  ? "未启动"
+                  : statusLabels[run.status] || "状态未知";
+            return (
+              <li key={run.id} className={includes && available ? "is-selected" : undefined}>
+                <label>
+                  {mode === "selected" ? (
+                    <Checkbox
+                      aria-label={`选择 ${date} 的执行记录`}
+                      checked={includes && available}
+                      disabled={pending || !available}
+                      onChange={(event) =>
+                        setSelected(
+                          event.target.checked
+                            ? [...selected, run.id]
+                            : selected.filter((id) => id !== run.id),
+                        )
+                      }
+                    />
+                  ) : (
+                    <input
+                      type="radio"
+                      name={`${cleanupId}-boundary`}
+                      aria-label={`以 ${date} 的执行记录为分界`}
+                      checked={run.id === boundaryId}
+                      disabled={pending}
+                      onChange={() => setBoundaryId(run.id)}
+                    />
+                  )}
+                  <time dateTime={new Date(run.started).toISOString()}>{date}</time>
+                  <span>{available ? status : `${status} · 保留`}</span>
+                </label>
+              </li>
+            );
+          })}
+        </ol>
+        <Pagination page={page} total={task.runs.length} onChange={setPage} label="清理记录分页" />
+        {error && (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
       <div className="modal-actions schedule-cleanup-actions">
         <span role="status">
           {mode === "selected"

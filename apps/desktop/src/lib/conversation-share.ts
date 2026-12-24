@@ -1,16 +1,19 @@
 import {
   redactShareText,
+  shareLimits,
   type ShareCreate,
   type ShareDraftMessage,
   type ShareHistory,
   type ShareRecord,
 } from "@lumo/protocol/conversation-share";
+import { agentLogoFile } from "@lumo/protocol/agent-brand";
 import { isLumoReceiptMessage } from "@lumo/protocol/message-text";
 import { call } from "./bridge";
+import { AGENTS } from "./hub-defaults";
 import { messageMarkdownText, messageTextRevision } from "./message-text";
 import { serviceAddress } from "./service";
 import { readTranscriptBlock } from "./transcript-text";
-import type { Message, Session } from "./types";
+import type { Agent, Message, Session } from "./types";
 
 const pageSize = 6;
 const textPageSize = 32000;
@@ -46,7 +49,24 @@ function textPage(text: string, offset = 0) {
   return { text: text.slice(offset, end), nextOffset: end < text.length ? end : null };
 }
 
-async function history(session: Session, before: unknown): Promise<ShareHistory> {
+function shareAgent(message: Message, session: Session, agents: readonly Agent[]) {
+  if (message.role !== "assistant") return;
+  const id = message.agentId || (session.mode === "team" ? undefined : session.agentId);
+  const agent = agents.find((agent) => agent.id === id) || AGENTS.find((agent) => agent.id === id);
+  const name = redactShareText(agent?.name || message.name || "")
+    .replace(/[\s\u202a-\u202e\u2066-\u2069]+/g, " ")
+    .slice(0, shareLimits.agentName)
+    .replace(/\p{Surrogate}/gu, "")
+    .trim();
+  if (!name) return;
+  return { name, ...(agentLogoFile(id) ? { logo: id } : {}) };
+}
+
+async function history(
+  session: Session,
+  before: unknown,
+  agents: readonly Agent[],
+): Promise<ShareHistory> {
   const messages = sourceMessages(session);
   const end =
     before === undefined ? messages.length : messages.findIndex((message) => message.id === before);
@@ -56,11 +76,13 @@ async function history(session: Session, before: unknown): Promise<ShareHistory>
     messages.slice(start, end).map(async (message): Promise<ShareDraftMessage | undefined> => {
       const full = await shareText(message);
       const { text, nextOffset } = textPage(full);
+      const agent = shareAgent(message, session, agents);
       return text.trim()
         ? {
             id: message.id,
             role: message.role,
             text,
+            ...(agent ? { agent } : {}),
             ...(nextOffset === null
               ? {}
               : { truncated: true, revision: messageTextRevision(full) }),
@@ -78,11 +100,12 @@ export async function dispatchConversationShare(
   method: string,
   args: Record<string, unknown>,
   sessions: readonly Session[],
+  agents: readonly Agent[] = AGENTS,
 ): Promise<unknown> {
   if (method === "share_history" || method === "share_text") {
     const session = sessions.find((item) => item.id === args.sessionId);
     if (!session) throw Error("会话不存在，请重新选择。");
-    if (method === "share_history") return history(session, args.before);
+    if (method === "share_history") return history(session, args.before, agents);
     const message = sourceMessages(session).find((item) => item.id === args.messageId);
     const offset = args.offset;
     if (!message || typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0)
@@ -102,16 +125,29 @@ export async function dispatchConversationShare(
   )[method];
   if (!action) throw Error("未知的会话分享操作。");
   const id = action === "update" || action === "delete" ? args.id : undefined;
-  const payload =
-    action === "create"
-      ? (args.payload as ShareCreate)
-      : action === "update"
-        ? args.payload
-        : undefined;
-  const result = await call<{ shares?: ShareRecord[]; share?: ShareRecord } | null>(
-    "remote_conversation_share",
-    { action, id, payload },
-  );
+  const request = (payload?: unknown) =>
+    call<{ shares?: ShareRecord[]; share?: ShareRecord } | null>("remote_conversation_share", {
+      action,
+      id,
+      payload,
+    });
+  const payload = action === "create" || action === "update" ? args.payload : undefined;
+  const result = await request(payload).catch((error: unknown) => {
+    const detail = error instanceof Error ? error.message : error;
+    const share = payload as ShareCreate | undefined;
+    if (
+      action !== "create" ||
+      typeof detail !== "string" ||
+      !/^body\/messages\/\d+ must NOT have additional properties$/.test(detail) ||
+      !share?.messages?.some((item) => item.agent)
+    )
+      throw error;
+    // Older share servers validate the message fields before processing the request ID.
+    return request({
+      ...share,
+      messages: share.messages.map(({ role, text }) => ({ role, text })),
+    });
+  });
   for (const share of result?.shares ?? (result?.share ? [result.share] : [])) {
     if (!publicPath.test(share.url)) throw Error("分享服务返回了无效的链接。");
     share.url = new URL(share.url, serviceAddress()).href;

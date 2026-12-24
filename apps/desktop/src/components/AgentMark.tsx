@@ -1,27 +1,7 @@
 import { Bot } from "lucide-react";
+import { agentLogoFile } from "@lumo/protocol/agent-brand";
 import { Avatar } from "./Avatar";
 import type { Agent } from "../lib/types";
-
-const brandedAgents = new Set([
-  "antigravity",
-  "claude",
-  "cline",
-  "codebuddy",
-  "codex",
-  "cursor",
-  "deveco",
-  "dsh",
-  "gemini",
-  "hermes",
-  "kimi",
-  "kiro",
-  "omp",
-  "openclaude",
-  "opencode",
-  "pi",
-  "qwen",
-  "zcode",
-]);
 
 export function AgentMark({
   agent,
@@ -31,11 +11,12 @@ export function AgentMark({
   size?: number;
 }) {
   if (agent?.avatar) return <Avatar avatar={agent.avatar} name={agent.name} size={size} />;
-  if (agent && brandedAgents.has(agent.id)) {
+  const logo = agentLogoFile(agent?.id);
+  if (logo) {
     return (
       <img
         className="agent-mark agent-brand-mark"
-        src={`/agent-logos/${agent.id}.png`}
+        src={`/agent-logos/${logo}`}
         width={size}
         height={size}
         style={{
@@ -43,7 +24,7 @@ export function AgentMark({
           height: size,
           objectFit: "contain",
           borderRadius: size * 0.15,
-          background: agent.id === "pi" ? "#fff" : undefined,
+          background: agent?.id === "pi" ? "#fff" : undefined,
         }}
         alt=""
         draggable={false}

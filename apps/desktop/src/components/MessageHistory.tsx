@@ -328,12 +328,7 @@ export const MessageHistory = memo(function MessageHistory({
                 disabled={draft.working}
                 onChange={() => draft.include(message.id, !row?.included)}
               />
-              {!!(row?.masks.length || row?.kept) && (
-                <span
-                  title={row.kept ? "仅分享选区" : "已标注遮盖"}
-                  aria-label={row.kept ? "仅分享选区" : "已标注遮盖"}
-                />
-              )}
+              {row?.kept && <span title="仅分享选区" aria-label="仅分享选区" />}
             </div>
           ) : undefined
         }
@@ -404,9 +399,8 @@ export const MessageHistory = memo(function MessageHistory({
           {share ? (
             <ShareSelection
               host={host}
-              highlight
+              draft={share.draft}
               className="message-selection-actions share-selection-actions"
-              onEdit={share.draft.editRendered}
             />
           ) : (
             <MessageSelection

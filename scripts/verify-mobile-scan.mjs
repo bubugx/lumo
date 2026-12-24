@@ -164,11 +164,12 @@ try {
       updated: Date.now(),
     },
   });
-  await page.getByText("你的桌面，已连接", { exact: true }).waitFor();
+  await page.getByText("电脑已连接", { exact: true }).waitFor();
   console.log(
     "PASS: real QR video decoded, automatic relay connection, desktop approval and camera cleanup",
   );
-  await page.getByRole("button", { name: "管理设备：Office Mac", exact: true }).click();
+  await page.getByRole("button", { name: "更多操作：Office Mac", exact: true }).click();
+  await page.getByRole("button", { name: "管理设备", exact: true }).click();
   await page.getByRole("textbox", { name: "设备名称", exact: true }).fill("工作电脑");
   await page.getByRole("button", { name: "保存名称", exact: true }).click();
   await page.getByRole("button", { name: "切换设备：工作电脑", exact: true }).waitFor();
@@ -227,9 +228,10 @@ try {
   });
   await page.getByRole("button", { name: "切换设备：Home Windows", exact: true }).waitFor();
   await page.getByRole("button", { name: "切换设备：工作电脑", exact: true }).click();
-  await page.getByText("你的桌面，已连接", { exact: true }).waitFor();
+  await page.getByText("电脑已连接", { exact: true }).waitFor();
   await page.screenshot({ path: "work/deploy/screenshots/mobile-multi-device.png" });
-  await page.getByRole("button", { name: "管理设备：Home Windows", exact: true }).click();
+  await page.getByRole("button", { name: "更多操作：Home Windows", exact: true }).click();
+  await page.getByRole("button", { name: "管理设备", exact: true }).click();
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "移除设备", exact: true }).click();
   await page

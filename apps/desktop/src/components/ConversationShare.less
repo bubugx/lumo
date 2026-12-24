@@ -105,6 +105,9 @@
   color: inherit;
   background: #f5db9f;
 }
+::highlight(share-preview-annotation) {
+  background: var(--workbench-selection);
+}
 @keyframes share-mode-enter {
   from {
     opacity: 0;
@@ -156,12 +159,20 @@
   max-width: min(78%, 580px);
 }
 .share-thread-role {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   color: var(--muted);
   margin-block-end: 4px;
 }
 .share-thread-row[data-role="user"] .share-thread-role {
-  text-align: end;
+  justify-content: flex-end;
+}
+.share-thread-role > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .share-thread-text {
   font-size: 14px;
@@ -176,6 +187,22 @@
   padding: 8px 12px;
   background: var(--hover);
   border-radius: 12px 12px 4px 12px;
+
+  > .markdown {
+    font-size: inherit;
+    line-height: inherit;
+
+    > :first-child,
+    :is(blockquote, li:first-child) > :first-child {
+      margin-block-start: 0;
+    }
+
+    > :last-child,
+    > :has(+ .markdown-pending:empty),
+    :is(blockquote, li) > :last-child {
+      margin-block-end: 0;
+    }
+  }
 }
 .share-selection-actions {
   z-index: 300;

@@ -94,14 +94,7 @@
   border-top: 1px solid var(--border);
 }
 .device-list-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
   margin-left: auto;
-}
-.device-list-actions > button {
-  white-space: nowrap;
 }
 .device-row-feedback {
   flex-basis: 100%;
@@ -115,11 +108,6 @@
   align-items: center;
   gap: 8px;
   font-size: 12px;
-}
-.device-task-checkbox input {
-  width: 15px;
-  height: 15px;
-  accent-color: var(--text);
 }
 .device-assignment {
   display: grid;
@@ -291,14 +279,27 @@
     flex-wrap: wrap;
   }
 }
-.computer-pairing-content {
-  min-width: 0;
-  width: 100%;
+.remote-pair-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+
+  .row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
+.remote-pairing-note {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
 }
 .computer-pairing-label {
-  display: block;
   font-size: 12px;
-  margin: 16px 0 8px;
 }
 .computer-pairing-code {
   width: 100%;
@@ -311,39 +312,28 @@
   overflow-wrap: anywhere;
   user-select: text;
 }
-.mobile-pairing-header {
+.remote-pairing-card-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 8px;
+  font-size: 13px;
 }
-.mobile-pairing-header > strong {
+.remote-pairing-card-heading > strong {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.mobile-pairing-header > button {
-  flex: none;
-  white-space: nowrap;
-}
 .mobile-pairing-entry {
-  margin-top: 16px;
-  padding-top: 16px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
   text-align: center;
-}
-.mobile-pairing-entry summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: fit-content;
-  cursor: pointer;
-  font-size: 12px;
 }
 .mobile-pairing-entry img {
   display: block;
   max-width: 100%;
   height: auto;
-  margin: 16px auto 0;
+  margin: 0 auto;
 }
 
 .device-connection-tabs,
@@ -423,9 +413,8 @@
   display: block;
   line-height: 1.7;
 }
-.remote-access-settings > [role="switch"]:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
+.remote-access-settings:focus-within {
+  background: var(--soft);
 }
 .device-connection-list {
   margin-top: 20px;
@@ -434,6 +423,9 @@
 .remote-pairing-heading h3 {
   margin: 0 0 8px;
   font-size: 14px;
+}
+.remote-pairing-heading h3:last-child {
+  margin-bottom: 0;
 }
 .remote-pairing-heading {
   display: flex;
@@ -485,8 +477,9 @@
   background: var(--hover);
 }
 .remote-disclosure > summary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: none;
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--selection-border);
 }
 .remote-disclosure > summary > svg {
   flex: none;
@@ -511,8 +504,10 @@
   border-bottom-left-radius: 9px;
   border-bottom-right-radius: 9px;
 }
-.remote-connection-options > details[open] > summary {
+.remote-connection-options > details[open] > summary:not(:is(:hover, :focus-visible)) {
   background: var(--soft);
+}
+.remote-connection-options > details[open] > summary {
   border-bottom: 1px solid var(--border);
 }
 .remote-disclosure-label {
@@ -601,21 +596,40 @@
 }
 .authorized-computers {
   margin: 20px 0;
+
+  > .device-section-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  > p {
+    margin: 0;
+  }
 }
 .authorized-computer-row {
   display: flex;
   gap: 12px;
-  align-items: flex-start;
-  padding: 14px 0;
+  align-items: center;
+  padding: 12px 0;
   border-bottom: 1px solid var(--border);
+
+  > svg {
+    flex: none;
+    color: var(--muted);
+  }
   > div {
     flex: 1;
     min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  > button {
+    flex: none;
   }
   p {
-    margin: 6px 0;
+    margin: 4px 0 0;
     color: var(--muted);
-    overflow-wrap: anywhere;
   }
 }
 .settings-layout:has(.remote-player-screen) > .settings-tabs,
@@ -643,7 +657,9 @@
   color: var(--player-text);
   background: var(--player-stage);
 }
-.settings-page-body > .remote-player-screen {
+.settings-page-body > .remote-player-screen,
+.main-shell > .remote-player-screen {
+  flex: 1;
   height: 100%;
 }
 .remote-player-heading,

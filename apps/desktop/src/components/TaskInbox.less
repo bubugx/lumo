@@ -1234,7 +1234,7 @@
     transition: none;
     will-change: transform;
   }
-  .inbox-task-drag-preview .inbox-task-menu {
+  .inbox-task-drag-preview .inbox-task-actions {
     right: 9px;
     bottom: 9px;
     color: var(--muted);
@@ -1362,17 +1362,20 @@
   .inbox-task-meta.attention > .inbox-status-badge:not(.inbox-task-automation-badge) {
     color: var(--inbox-attention);
   }
-  .inbox-task-menu {
+  .inbox-task-actions {
     position: absolute;
     right: 5px;
     bottom: 5px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
   }
-  .inbox-task-menu .icon-button {
+  .inbox-task-actions > .icon-button {
     height: 22px;
     width: 22px;
     color: var(--muted);
   }
-  .inbox-task-menu .icon-button > svg {
+  .inbox-task-actions > .icon-button > svg {
     width: 14px;
     height: 14px;
   }
@@ -2267,6 +2270,19 @@
 .inbox-automation-fields {
   font-size: 12px;
 }
+.inbox-role-fields-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  > .lumo-select-trigger {
+    flex: 1;
+    min-width: 0;
+  }
+  > .lumo-button {
+    flex-shrink: 0;
+  }
+}
 .inbox-workspace-input {
   display: flex;
   align-items: center;
@@ -2433,11 +2449,6 @@
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
-.inbox-task-role-corner {
-  position: absolute;
-  right: 32px;
-  bottom: 4px;
-}
 .inbox-role-stack {
   display: inline-flex;
   align-items: center;
@@ -2512,7 +2523,7 @@
     background: var(--hover);
   }
 }
-.inbox-task-card:has(.inbox-task-role-corner .inbox-role-stack) .inbox-task-meta {
+.inbox-task-card:has(.inbox-task-actions > .inbox-role-stack) .inbox-task-meta {
   padding-inline-end: 54px;
 }
 .modal.task-automation-settings-modal {

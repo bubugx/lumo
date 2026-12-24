@@ -38,20 +38,32 @@ export const emptyVoice: VoiceState = {
   startedAt: 0,
   background: false,
 };
-const shortcutQuietMs = 2_000;
+const shortcutTextStableMs = 1_200;
+const shortcutSpeechQuietMs = 600;
+// A microphone meter is not a speech detector. Audio alone may protect a
+// pending recognition update briefly, but cannot keep a shortcut open forever.
+const shortcutRecognitionGraceMs = 8_000;
 const shortcutSpeechLevel = 0.12;
+const shortcutSpeechBurstMs = 160;
+const shortcutSpeechProbeMs = 250;
+const voiceSendCommands = ["确认发送", "lumo发送", "lumosend"];
 const normalizedCommand = (text: string) =>
   text
     .normalize("NFKC")
     .replace(/[\s，。！？、,.!?：:;；]/g, "")
     .toLowerCase();
 export function isVoiceSendCommand(utterance: string) {
-  return ["确认发送", "lumo发送", "lumosend"].includes(normalizedCommand(utterance));
+  return voiceSendCommands.includes(normalizedCommand(utterance));
 }
 export function stripVoiceSendCommand(text: string) {
-  return text
-    .replace(/(?:确认发送|lumo[\s，,：:]*?(?:发送|send))[\s，。！？,.!?]*$/i, "")
-    .trimEnd();
+  // Match the same variants as command detection, preserving the original draft.
+  let suffix = "";
+  for (let i = text.length - 1; i >= 0; i--) {
+    suffix = normalizedCommand(text[i]) + suffix;
+    if (voiceSendCommands.includes(suffix)) return text.slice(0, i).trimEnd();
+    if (!voiceSendCommands.some((command) => command.endsWith(suffix))) break;
+  }
+  return text.trimEnd();
 }
 /** Preserve edits outside our insertion. Editing the dictated span gives ownership back to typing. */
 export class VoiceDraftRange {
@@ -106,7 +118,10 @@ export class VoiceController {
   state: VoiceState = { ...emptyVoice };
   private limit?: ReturnType<typeof setTimeout>;
   private silence?: ReturnType<typeof setTimeout>;
-  private lastSpeechAt = 0;
+  private lastTranscriptAt = 0;
+  private lastSpeechAt?: number;
+  private speechBurstAt?: number;
+  private lastHighLevelAt?: number;
   private range?: VoiceDraftRange;
   private sendAfterStop = false;
   private commandSeen = false;
@@ -125,17 +140,44 @@ export class VoiceController {
     clearTimeout(this.silence);
     this.silence = undefined;
   }
-  private noteSpeech() {
-    this.lastSpeechAt = performance.now();
+  private scheduleSilenceCheck() {
     if (this.silence) return;
     const check = () => {
       this.silence = undefined;
       if (this.state.phase !== "listening" || !this.state.text.trim()) return;
-      const remaining = shortcutQuietMs - (performance.now() - this.lastSpeechAt);
+      const audioUntil = Math.max(
+        this.lastSpeechAt === undefined ? 0 : this.lastSpeechAt + shortcutSpeechQuietMs,
+        this.speechBurstAt === undefined ? 0 : this.speechBurstAt + shortcutSpeechProbeMs,
+      );
+      const deadline = Math.max(
+        this.lastTranscriptAt + shortcutTextStableMs,
+        Math.min(this.lastTranscriptAt + shortcutRecognitionGraceMs, audioUntil),
+      );
+      const remaining = deadline - performance.now();
       if (remaining > 0) this.silence = setTimeout(check, remaining);
       else void this.stop();
     };
-    this.silence = setTimeout(check, shortcutQuietMs);
+    this.silence = setTimeout(check, shortcutTextStableMs);
+  }
+  private noteTranscript() {
+    this.lastTranscriptAt = performance.now();
+    this.scheduleSilenceCheck();
+  }
+  private noteAudio(level: number) {
+    const now = performance.now();
+    if (level < shortcutSpeechLevel) {
+      this.speechBurstAt = undefined;
+      this.lastHighLevelAt = undefined;
+      return;
+    }
+    if (
+      this.speechBurstAt === undefined ||
+      this.lastHighLevelAt === undefined ||
+      now - this.lastHighLevelAt > shortcutSpeechProbeMs
+    )
+      this.speechBurstAt = now;
+    else if (now - this.speechBurstAt >= shortcutSpeechBurstMs) this.lastSpeechAt = now;
+    this.lastHighLevelAt = now;
   }
   open(target: VoiceTarget, autoSubmit = false) {
     if (this.state.phase !== "idle") return;
@@ -165,6 +207,10 @@ export class VoiceController {
     this.sendAfterStop = false;
     this.commandSeen = false;
     this.manualSend = false;
+    this.lastTranscriptAt = 0;
+    this.lastSpeechAt = undefined;
+    this.speechBurstAt = undefined;
+    this.lastHighLevelAt = undefined;
     this.range = autoSubmit ? undefined : new VoiceDraftRange(text);
     const id = this.createId();
     this.patch({
@@ -182,9 +228,19 @@ export class VoiceController {
     }, 90_000);
     try {
       await this.adapter.start(id);
-      if (this.state.id !== id) await this.adapter.stop(id, true).catch(() => {});
+      if (
+        this.state.id !== id ||
+        !["starting", "listening", "processing"].includes(this.state.phase)
+      )
+        await this.adapter.stop(id, true).catch(() => {});
+      // A stop sent before the native helper registered this ID is a no-op.
+      else if (this.state.phase === "processing") await this.adapter.stop(id, false);
     } catch (error) {
-      if (this.state.id === id) this.fail(String(error));
+      if (
+        this.state.id === id &&
+        ["starting", "listening", "processing"].includes(this.state.phase)
+      )
+        this.fail(String(error));
     }
   }
   receive(event: VoiceEvent) {
@@ -195,12 +251,11 @@ export class VoiceController {
       return;
     if (event.kind === "ready" && this.state.phase === "starting") {
       this.patch({ phase: "listening" });
-      if (this.state.autoSubmit && this.state.text.trim()) this.noteSpeech();
+      if (this.state.autoSubmit && this.state.text.trim()) this.noteTranscript();
     }
     if (event.kind === "level" && this.state.phase === "listening") {
       const level = Math.max(0, Math.min(1, event.level || 0));
-      if (this.state.autoSubmit && this.state.text.trim() && level >= shortcutSpeechLevel)
-        this.noteSpeech();
+      if (this.state.autoSubmit) this.noteAudio(level);
       this.patch({ level });
     }
     if (event.kind === "error") {
@@ -213,7 +268,7 @@ export class VoiceController {
         const text = event.text || "";
         if (text.trim() && text !== this.state.text) {
           this.patch({ text });
-          if (this.state.phase === "listening") this.noteSpeech();
+          if (this.state.phase === "listening") this.noteTranscript();
         }
       }
       if (event.kind === "final") {
@@ -307,7 +362,7 @@ export class VoiceController {
     try {
       await this.adapter.stop(id, false);
     } catch (error) {
-      if (id === this.state.id) {
+      if (id === this.state.id && this.state.phase === "processing") {
         this.sendAfterStop = false;
         this.fail(String(error));
       }

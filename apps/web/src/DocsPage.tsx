@@ -4,7 +4,7 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import pluginGuide from "../../../docs/plugin-api.md?raw";
 import userGuide from "../../../docs/user-guide.md?raw";
-import { publicPlatformFeatures } from "./site-settings";
+import { publicMarketplace, publicPlatformFeatures } from "./site-settings";
 
 const guideImages = import.meta.glob<string>("../../../docs/assets/user-guide/*.webp", {
   eager: true,
@@ -15,7 +15,7 @@ const guideImages = import.meta.glob<string>("../../../docs/assets/user-guide/*.
 export default function Docs({ developer = true }) {
   const source = developer ? pluginGuide : userGuide;
   const showFullGuide = developer || publicPlatformFeatures;
-  const guide = showFullGuide
+  const guideContent = showFullGuide
     ? source
     : source
         .split(/(?=^## )/m)
@@ -24,6 +24,9 @@ export default function Docs({ developer = true }) {
         .replace("或团队角色", "")
         .replace("[插件开发指南](https://lumo.org.cn/docs/plugins)", "")
         .replace(/^内置角色的职责分类及来源映射参见.*\n?/m, "");
+  const guide = publicMarketplace
+    ? guideContent
+    : guideContent.replace("[插件市场](https://lumo.org.cn/plugins)", "");
   const title = developer ? "插件开发指南" : "使用指南";
   const sections = [...source.matchAll(/^## (.+)$/gm)]
     .map((m, i) => ({ title: m[1], id: `section-${i}` }))

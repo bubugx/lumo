@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, confirmAction } from "@lumo/ui";
 import { Monitor } from "lucide-react";
 import {
+  authorizeComputerDesktop,
   listAuthorizedComputers,
   revokeAuthorizedComputer,
 } from "../lib/pairing-delegation-runtime";
@@ -19,6 +20,27 @@ export function AuthorizedComputers() {
   useEffect(() => {
     void refresh();
   }, []);
+  const grantDesktop = async (channel: string, name: string) => {
+    if (pending.current) return;
+    pending.current = true;
+    try {
+      if (
+        !(await confirmAction(`允许「${name}」查看主屏幕并使用鼠标和键盘操作各应用？`, {
+          title: "确认桌面配对",
+          confirmText: "允许控制桌面",
+        }))
+      )
+        return;
+      setBusy(channel);
+      await authorizeComputerDesktop(channel);
+      await refresh();
+    } catch (error) {
+      useHub.getState().notify(errorText(error));
+    } finally {
+      setBusy("");
+      pending.current = false;
+    }
+  };
   const revoke = async (channel: string, name: string) => {
     if (
       pending.current ||
@@ -46,19 +68,28 @@ export function AuthorizedComputers() {
     <section className="authorized-computers" aria-label="已授权访问此电脑的协作电脑">
       <div className="device-section-heading">
         <h3>已授权访问这台电脑</h3>
-        <Button className="plain" onClick={() => void refresh()}>
+        <Button className="text-button" onClick={() => void refresh()}>
           刷新
         </Button>
       </div>
       <p className="device-muted">这些电脑通过手机核对后获得独立连接，可以分别解除。</p>
       {items.map((item) => (
         <article key={item.channel} className="authorized-computer-row">
-          <Monitor size={17} />
+          <Monitor size={17} aria-hidden="true" />
           <div>
             <strong>{item.name}</strong>
             <p className="device-pairing-fingerprint">{item.fingerprint}</p>
             {item.revokePending && <p role="status">本机已暂停，服务端撤销尚未确认，请重试。</p>}
           </div>
+          {!item.revokePending && !item.desktopAuthorized && (
+            <Button
+              className="secondary"
+              disabled={!!busy}
+              onClick={() => void grantDesktop(item.channel, item.name)}
+            >
+              确认桌面配对
+            </Button>
+          )}
           <Button
             className="secondary"
             disabled={!!busy && busy !== item.channel}

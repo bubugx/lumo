@@ -115,14 +115,28 @@
 .resource-scope-panel.project
   > :is(
     .resource-list,
+    .resource-item,
     .mcp-grid,
     .lumo-empty,
+    .knowledge-retrieval,
     .knowledge-results,
-    .knowledge-search,
     .knowledge-retrieval-note,
     .message-feedback
   ) {
   grid-column: 1 / -1;
+}
+.resource-scope-panel.project:has(> .knowledge-retrieval) {
+  grid-template-columns: minmax(0, min(240px, 40%)) minmax(0, 1fr);
+
+  > .knowledge-retrieval {
+    margin-bottom: 0;
+  }
+  > .rule-project-scope:empty {
+    display: none;
+  }
+  > .rule-project-scope:empty + .management-toolbar {
+    grid-column: 1 / -1;
+  }
 }
 .rule-form-scope {
   display: grid;
@@ -314,20 +328,11 @@
   font-size: 11px;
 }
 .management-catalog .knowledge-search {
-  height: 32px;
-  min-height: 32px;
-  margin: 12px 0 16px;
   gap: 8px;
-  padding: 0 0 0 9px;
-  border: 0;
-  border-radius: 7px;
-  background: var(--soft);
-}
-.management-catalog .knowledge-search input {
-  height: 30px;
-  min-height: 30px;
-  padding-block: 4px;
-  font-size: 12px;
+
+  > .lumo-button {
+    flex: none;
+  }
 }
 @media (max-width: 900px) {
   .settings-content.management-catalog {

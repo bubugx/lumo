@@ -182,12 +182,13 @@ fn explicit_a2a_target_keeps_lumo_as_the_local_executor() {
         "command": "",
         "args": [],
         "env": {},
-        "a2a": {"url": "https://example.com/a2a", "version": "1.0", "binding": "JSONRPC", "streaming": false}
+        "a2a": {"url": "https://example.com/a2a", "version": "1.1.2", "binding": "JSONRPC", "streaming": false}
     }));
     let user = request.session["messages"].as_array_mut().unwrap().last_mut().unwrap();
     user["mentionIds"] = json!(["a2a:merlin-a2a"]);
     let ordinary = prepare(request.clone()).unwrap();
     assert_eq!(ordinary.request.agent.id, "merlin-a2a");
+    assert_eq!(ordinary.request.agent.a2a.unwrap().version, "1.1.2");
     assert_ne!(ordinary.assistant["lumoContext"], true);
 
     request.session["kind"] = json!("lumo");

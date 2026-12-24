@@ -7,6 +7,7 @@ import { initial } from "../../apps/desktop/src/lib/hub-defaults";
 import { useTaskInbox } from "../../apps/desktop/src/lib/task-inbox";
 import { devices } from "../../apps/desktop/src/lib/devices";
 import { createRemote } from "../../apps/desktop/src/lib/remote";
+import { useRemoteAccess } from "../../apps/desktop/src/lib/remote-access";
 import { referenceBlock } from "../../apps/desktop/src/lib/text-references";
 import {
   initComputerWorkspace,
@@ -403,6 +404,7 @@ if (role === "A") {
   createRoot(document.getElementById("root")!).render(<App initialOnboarding={false} />);
 } else {
   const host = config.hosts[role];
+  useRemoteAccess.setState({ access: { id: "qa-collaboration", accepting: true } });
   const remote = createRemote("desktop-qa-" + role);
   remote.useRemote.setState({ approved: true });
   const socket = new WebSocket(config.relay.replace("http", "ws") + "/v1/relay");

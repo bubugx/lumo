@@ -130,20 +130,21 @@ and artifacts.
 
 ## Computers and mobile access
 
-Remote access is off by default. On the host, enable it in **设置 → 设备与协作**
+On the host, generate a QR code or pairing code in **设置 → 设备与协作**
 (Settings → Devices and collaboration). Scan the QR code with your phone or
 paste the pairing code on another computer. Device connections use end-to-end
-encryption. Select **允许控制桌面** (Allow desktop control) only for a device
+encryption. Select **允许配对与桌面控制** (Allow pairing and desktop control) only for a device
 you trust. It can reconnect without asking again.
 
-**Remote desktop** starts when you select **控制电脑桌面** under **设备** on
+**Remote desktop** starts when you select **更多 → 控制电脑桌面** under **设备** on
 your phone or **已添加电脑** on another computer. You can see the entire
 primary display, switch apps, click, drag, and type. Keep the Mac or Windows
-host online and unlocked with Lumo running. Existing pairings need explicit
+host online and unlocked with Lumo running. Collaboration-only pairings need explicit
 desktop access on the host.
 
-**Lumo collaboration only** is available under **设备权限 → 仅 Lumo 设备协作**
-on the host. Use the **管家** tab on mobile to assign work, or continue a
+**允许 Lumo 远程连接** (Allow remote Lumo connections) is off by default.
+Turning it off leaves authorized desktop control available. Turn it on at
+the host to use the **管家** tab on mobile to assign work, or continue a
 conversation, send attachments, handle approvals, and manage tasks and
 schedules from another computer. You can also distribute tasks across
 computers and collect the results. Projects, tools, and execution stay on

@@ -105,8 +105,6 @@ try {
       `${entry.id} package SHA-512 verified`,
     );
   }
-  const plugin = catalog.find((p) => p.id === "lumo.knowledge-studio");
-  const agentplay = catalog.find((p) => p.id === "lumo.agentplay");
   check(
     (await request("/downloads/not-a-real-package.apk")).status === 404,
     "Missing download returns 404",
@@ -255,19 +253,20 @@ try {
   await page.getByRole("button", { name: "连接电脑", exact: true }).first().waitFor();
   check(new URL(page.url()).pathname === "/mobile/", "iOS entry navigates to mobile application");
   await page.goto(origin + "/plugins", { waitUntil: "domcontentloaded" });
-  const npmLink = page
-    .locator(`a[href="https://www.npmjs.com/package/${plugin.packageName}"]`)
-    .first();
-  await npmLink.waitFor();
-  check(
-    (await npmLink.innerText()).includes("npm"),
-    "Official plugin links to real npm package page",
-  );
-  await page
-    .locator(`a[href="https://www.npmjs.com/package/${agentplay.packageName}"]`)
-    .first()
-    .waitFor();
-  check(true, "AgentPlay marketplace links to public npm package");
+  if (environment.VITE_LUMO_PUBLIC_MARKETPLACE === "true") {
+    for (const id of ["lumo.knowledge-studio", "lumo.agentplay"]) {
+      const plugin = catalog.find((p) => p.id === id);
+      const npmLink = page
+        .locator(`a[href="https://www.npmjs.com/package/${plugin.packageName}"]`)
+        .first();
+      await npmLink.waitFor();
+      check((await npmLink.innerText()).includes("npm"), `${id} links to its public npm page`);
+    }
+  } else {
+    await page.waitForURL(new URL("/", origin).href);
+    await page.locator(".lh-hero h1").waitFor();
+    check((await page.locator('a[href="/plugins"]').count()) === 0, "Public marketplace closed");
+  }
   await page.goto(origin + "/download", { waitUntil: "domcontentloaded" });
   await page.locator("a.download-action").waitFor();
   await mkdir(resolve("work/deploy/screenshots"), { recursive: true });

@@ -10,6 +10,7 @@
     "base64-js": "^1.5.1"
   },
   "exports": {
+    "./agent-brand": "./agent-brand.ts",
     "./lumo": "./lumo.ts",
     "./lumo-discussion": "./lumo-discussion.ts",
     "./lumo-links": "./lumo-links.ts",

@@ -225,7 +225,44 @@ export type RemoteApproval = {
     lumo?: import("./approval-details").LumoApproval;
   };
 };
-export type RemoteScope = "approval" | "screen" | "collaboration";
+export type RemoteScope = "approval" | "screen" | "collaboration" | "collaboration_screen";
+
+export function remoteScope(value: unknown): RemoteScope {
+  if (value === undefined) return "collaboration";
+  if (value === "collaboration" || value === "screen" || value === "collaboration_screen")
+    return value;
+  return "approval";
+}
+
+export function allowsCollaboration(scope: RemoteScope) {
+  return scope === "collaboration" || scope === "collaboration_screen";
+}
+
+export function allowsDesktopControl(scope: RemoteScope) {
+  return scope === "screen" || scope === "collaboration_screen";
+}
+
+export function canControlDesktop(state?: ConnectionState) {
+  return (
+    state?.status === "connected" &&
+    state.authorization === "authorized" &&
+    state.snapshot.capabilities?.includes("remote_screen_v1") === true
+  );
+}
+export function canKeepDesktop(device?: SavedDevice, state?: ConnectionState) {
+  return (
+    !!device &&
+    !device.paused &&
+    !!state?.pairing &&
+    !state.replaced &&
+    state.authorization !== "revoked" &&
+    (state.status !== "connected" || canControlDesktop(state))
+  );
+}
+
+export const positionedScrollCapability = "remote_screen_positioned_scroll";
+export const remoteScreenTimeout = (method: string) =>
+  method === "remote_screen_input" ? 4500 : 8000;
 export const screenKeys = {
   Enter: "回车",
   Backspace: "退格",
@@ -245,7 +282,7 @@ export const screenKeys = {
 export type RemoteScreenInput =
   | { kind: "click" | "double" | "right" | "move"; x: number; y: number }
   | { kind: "drag"; x: number; y: number; toX: number; toY: number }
-  | { kind: "scroll"; delta: number }
+  | { kind: "scroll"; delta: number; x?: number; y?: number }
   | { kind: "text"; text: string }
   | { kind: "key"; key: keyof typeof screenKeys };
 export type RemoteWindowFrame = {
@@ -274,6 +311,7 @@ export type Snapshot = {
 };
 export type ConnectionState = {
   connectionEpoch?: number;
+  replaced?: true;
   authorization?: "authorized" | "revoked";
   pairingRequest?: {
     requestId: string;

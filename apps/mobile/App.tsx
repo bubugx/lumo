@@ -41,6 +41,9 @@ import { TeamTasks } from "./TeamTasks";
 import { colors, navigationColors as nav, warn } from "./mobile-theme";
 import { styles } from "./mobile-styles";
 import { DevicePage } from "./DevicePage";
+import { canControlDesktop } from "./device-connections";
+import { canKeepDesktop } from "@lumo/protocol/remote-types";
+import { RemoteWindow } from "./RemoteWindow";
 import { DeviceTaskReply } from "./DeviceCoordination";
 import { DeviceMentions, type DeviceMention } from "./DeviceMentions";
 import { backgroundSession, useBackgroundCatalog, useBackgroundTasks } from "./background-tasks";
@@ -208,14 +211,27 @@ function Mobile() {
   const wide = appWidth >= 600;
   const pagePadding = wide ? 20 : Math.max(12, inset.left, inset.right);
   const moreAnchor = useRef<View>(null);
+  const deviceMoreAnchor = useRef<View>(null);
   const [morePosition, setMorePosition] = useState<{
     top: number;
     right: number;
   } | null>(null);
-  const measureMore = () =>
-    moreAnchor.current?.measureInWindow((x, y, w, h) =>
-      setMorePosition({ top: y - viewportTop + h + 4, right: Math.max(12, width - x - w) }),
-    );
+  const measureMore = (deviceMenu = false, onMeasured?: () => void) => {
+    const anchor = deviceMenu ? deviceMoreAnchor.current : moreAnchor.current;
+    anchor?.measureInWindow((x, y, w, h) => {
+      const anchorTop = y - viewportTop;
+      const below = anchorTop + h + 4;
+      const deviceMenuHeight = 2 * 44 + 12;
+      setMorePosition({
+        top:
+          deviceMenu && below + deviceMenuHeight > height - bottomInset - 8
+            ? Math.max(inset.top + 4, anchorTop - deviceMenuHeight - 4)
+            : below,
+        right: Math.max(12, width - x - w),
+      });
+      onMeasured?.();
+    });
+  };
   const [picker, setPickerState] = useState<
     | "agent"
     | "account"
@@ -228,6 +244,8 @@ function Mobile() {
     | "sessions"
     | "projects"
     | "device"
+    | "deviceMore"
+    | "remoteDesktop"
     | "availability"
     | "permission"
     | "composer"
@@ -250,6 +268,7 @@ function Mobile() {
   const lastPicker = useRef(picker);
   if (picker !== null) lastPicker.current = picker;
   const presentedPicker = picker ?? lastPicker.current;
+  const floatingMenu = presentedPicker === "more" || presentedPicker === "deviceMore";
   const manageOrigin = useRef<"sessions" | "search" | null>(null);
   const drawerOpen =
     picker === "sessions" || (picker === "manage" && manageOrigin.current !== null);
@@ -305,6 +324,7 @@ function Mobile() {
   const [showLatest, setShowLatest] = useState(false);
 
   const [state, setState] = useState(connection.state);
+  const [remoteDesktop, setRemoteDesktop] = useState<string>();
   const [devicesRestored, setDevicesRestored] = useState(false);
   const {
     tab,
@@ -323,12 +343,7 @@ function Mobile() {
   const previousTab = useRef(tab === "search" ? "new" : tab);
   if (tab !== "search") previousTab.current = tab;
   const remoteApprovalOnly = state.snapshot.capabilities?.includes("approval_only_v1");
-  const contentTab =
-    remoteApprovalOnly && tab !== "settings"
-      ? "device"
-      : tab === "search"
-        ? previousTab.current
-        : tab;
+  const contentTab = tab === "search" ? previousTab.current : tab;
   const lumoPage = contentTab === "lumo";
   const lumo = useLumo(state, lumoPage);
   const sessionId = lumoPage ? lumo.parent?.id || "" : routeSessionId;
@@ -411,10 +426,20 @@ function Mobile() {
     setTab(page);
   };
   useEffect(() => {
-    if (picker !== "more") return;
-    const frame = requestAnimationFrame(measureMore);
+    if (picker !== "more" && picker !== "deviceMore") return;
+    const frame = requestAnimationFrame(() => measureMore(picker === "deviceMore"));
     return () => cancelAnimationFrame(frame);
-  }, [picker, width, height, viewportTop]);
+  }, [picker, width, height, viewportTop, inset.top, bottomInset]);
+  useEffect(() => {
+    if (Platform.OS !== "web" || (picker !== "more" && picker !== "deviceMore")) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      setPickerState(null);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [picker]);
   useLayoutEffect(() => {
     setShowLatest(!followMessages.current);
     setSendError("");
@@ -561,6 +586,16 @@ function Mobile() {
     const dispose = connection.subscribe((next) => {
       conversationCache.reconcile(next);
       messageImageCache.reconcile(next);
+      setRemoteDesktop((id) => {
+        if (!id) return undefined;
+        const target = connection.snapshotFor(id);
+        return canKeepDesktop(
+          next.devices?.find((device) => device.id === id),
+          target,
+        )
+          ? id
+          : undefined;
+      });
       setState(next);
     });
     void connection
@@ -579,9 +614,13 @@ function Mobile() {
         connectCode(url);
       }
     });
-    const active = AppState.addEventListener("change", (s) => connection.setActive(s === "active"));
+    const setActive = (active: boolean) => {
+      if (!active) setRemoteDesktop(undefined);
+      connection.setActive(active);
+    };
+    const active = AppState.addEventListener("change", (s) => setActive(s === "active"));
     const online = () => connection.setActive(true);
-    const visibility = () => connection.setActive(document.visibilityState === "visible");
+    const visibility = () => setActive(document.visibilityState === "visible");
     if (Platform.OS === "web") {
       window.addEventListener("online", online);
       document.addEventListener("visibilitychange", visibility);
@@ -2029,12 +2068,28 @@ function Mobile() {
         composerInput.current?.focus();
       }
     });
+  const openRemoteDesktop = (id: string) => {
+    const target = connection.snapshotFor(id);
+    if (!canControlDesktop(target)) {
+      warn("这台电脑当前无法控制桌面，请检查连接和桌面配对状态。");
+      return;
+    }
+    Keyboard.dismiss();
+    setPicker(null);
+    setRemoteDesktop(id);
+  };
+  const desktopTarget = remoteDesktop ? connection.snapshotFor(remoteDesktop) : undefined;
+  const desktopChoices =
+    picker === "remoteDesktop"
+      ? (state.devices?.filter(({ id }) => canControlDesktop(connection.snapshotFor(id))) ?? [])
+      : [];
   const connectionsContent = (
     <DevicePage
       state={state}
       connected={connected}
       busy={busy}
       uploading={!!uploading}
+      expandedDeviceId={picker === "deviceMore" ? editingDevice : undefined}
       onReconnect={() => void run(() => connection.connect())}
       onDisconnect={() => void run(() => connection.disconnect())}
       onScan={() => {
@@ -2042,10 +2097,11 @@ function Mobile() {
         setScanning(true);
       }}
       onSelect={(device) => void run(() => connection.switchDevice(device.id))}
-      onManage={(device) => {
+      onMore={(device, anchor) => {
+        deviceMoreAnchor.current = anchor;
         setEditingDevice(device.id);
         setDeviceName(device.name);
-        setPicker("device");
+        measureMore(true, () => setPicker("deviceMore"));
       }}
     />
   );
@@ -2200,7 +2256,7 @@ function Mobile() {
                 </View>
               )}
             </View>
-            {!utilityPage && (
+            {!utilityPage && !remoteApprovalOnly && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="新建会话"
@@ -2217,10 +2273,7 @@ function Mobile() {
                   accessibilityLabel="更多"
                   accessibilityState={{ expanded: picker === "more" }}
                   style={styles.iconButton}
-                  onPress={() => {
-                    measureMore();
-                    setPicker("more");
-                  }}
+                  onPress={() => measureMore(false, () => setPicker("more"))}
                 >
                   <Ionicons name="ellipsis-horizontal" size={19} color={colors.text} />
                 </Pressable>
@@ -2228,7 +2281,7 @@ function Mobile() {
             )}
           </View>
         )}
-        {!utilityPage && (lumoPage || current?.lumoDelegation) && (
+        {!utilityPage && !remoteApprovalOnly && (lumoPage || current?.lumoDelegation) && (
           <View style={styles.lumoToolbar}>
             {lumoPage ? (
               <>
@@ -2282,7 +2335,18 @@ function Mobile() {
           </View>
         )}
         {!messageTool && !lumoPanel && lumoLinkFeedback}
-        {contentTab === "tasks" ? (
+        {remoteApprovalOnly &&
+        contentTab !== "device" &&
+        contentTab !== "settings" &&
+        contentTab !== "shares" ? (
+          <View style={styles.emptyChat}>
+            <Text style={styles.emptyChatTitle}>当前电脑的 Lumo 远程连接不可用</Text>
+            <Text style={styles.emptyChatBody}>
+              要使用会话和任务，请在被控电脑的设备设置中开启「允许 Lumo 远程连接」。
+            </Text>
+            <Action secondary title="连接管理" onPress={() => openPage("device")} />
+          </View>
+        ) : contentTab === "tasks" ? (
           <TaskCenter
             key={deviceId}
             deviceId={deviceId || ""}
@@ -3304,119 +3368,117 @@ function Mobile() {
           { page: "lumo" as const, title: "管家", icon: "sparkles-outline" },
           { page: "tasks" as const, title: "任务", icon: "file-tray-outline" },
           { page: "device" as const, title: "设备", icon: "desktop-outline" },
-        ]
-          .filter(({ page }) => !remoteApprovalOnly || page === "device")
-          .map((entry) => (
-            <Pressable
-              key={entry.page}
-              accessibilityRole="tab"
-              accessibilityLabel={
-                entry.page === "lumo"
-                  ? `Lumo 管家${lumo.activity ? `，${connected ? "" : "上次同步："}${lumo.activity.label}` : ""}`
-                  : entry.title
-              }
-              accessibilityState={{ selected: contentTab === entry.page }}
-              onPress={() => {
-                setPicker(null);
-                if (entry.page === "lumo") enterLumo();
-                else if (entry.page === "new" && current?.kind === "lumo") newConversation();
-                else setTab(entry.page);
-              }}
+        ].map((entry) => (
+          <Pressable
+            key={entry.page}
+            accessibilityRole="tab"
+            accessibilityLabel={
+              entry.page === "lumo"
+                ? `Lumo 管家${lumo.activity ? `，${connected ? "" : "上次同步："}${lumo.activity.label}` : ""}`
+                : entry.title
+            }
+            accessibilityState={{ selected: contentTab === entry.page }}
+            onPress={() => {
+              setPicker(null);
+              if (entry.page === "lumo") enterLumo();
+              else if (entry.page === "new" && current?.kind === "lumo") newConversation();
+              else setTab(entry.page);
+            }}
+            style={{
+              minHeight: 46,
+              flex: 1,
+              minWidth: 0,
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 3,
+            }}
+          >
+            <View
               style={{
-                minHeight: 46,
-                flex: 1,
-                minWidth: 0,
+                position: "relative",
+                width: 26,
+                height: 22,
                 alignItems: "center",
                 justifyContent: "center",
-                gap: 3,
               }}
             >
-              <View
-                style={{
-                  position: "relative",
-                  width: 26,
-                  height: 22,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                {entry.page === "lumo" ? (
-                  <LumoAvatar
-                    appearance={lumo.appearance}
-                    state={connected ? lumo.motion : "paused"}
-                    reducedMotion={reduceMotion}
-                    size={28}
-                    testID="mobile-lumo-tab-avatar"
-                  />
-                ) : (
-                  <Ionicons
-                    name={entry.icon as never}
-                    size={18}
-                    color={contentTab === entry.page ? nav.accent : colors.muted}
-                  />
-                )}
-                {entry.page === "lumo" && lumo.activity && (
-                  <View
-                    testID="lumo-activity-badge"
-                    aria-hidden
-                    style={[
-                      styles.lumoTabBadge,
-                      {
-                        backgroundColor:
-                          lumo.activity.state === "approval"
-                            ? colors.warning
-                            : lumo.activity.state === "running"
-                              ? nav.accent
-                              : colors.muted,
-                      },
-                    ]}
-                  />
-                )}
-                {entry.page === "tasks" && !!state.snapshot.taskInboxCounts?.pending && (
-                  <View
-                    testID="task-pending-badge"
-                    accessible
-                    accessibilityLabel={`${state.snapshot.taskInboxCounts.pending} 项待处理任务`}
+              {entry.page === "lumo" ? (
+                <LumoAvatar
+                  appearance={lumo.appearance}
+                  state={connected ? lumo.motion : "paused"}
+                  reducedMotion={reduceMotion}
+                  size={28}
+                  testID="mobile-lumo-tab-avatar"
+                />
+              ) : (
+                <Ionicons
+                  name={entry.icon as never}
+                  size={18}
+                  color={contentTab === entry.page ? nav.accent : colors.muted}
+                />
+              )}
+              {entry.page === "lumo" && lumo.activity && (
+                <View
+                  testID="lumo-activity-badge"
+                  aria-hidden
+                  style={[
+                    styles.lumoTabBadge,
+                    {
+                      backgroundColor:
+                        lumo.activity.state === "approval"
+                          ? colors.warning
+                          : lumo.activity.state === "running"
+                            ? nav.accent
+                            : colors.muted,
+                    },
+                  ]}
+                />
+              )}
+              {entry.page === "tasks" && !!state.snapshot.taskInboxCounts?.pending && (
+                <View
+                  testID="task-pending-badge"
+                  accessible
+                  accessibilityLabel={`${state.snapshot.taskInboxCounts.pending} 项待处理任务`}
+                  style={{
+                    position: "absolute",
+                    top: -4,
+                    right: -9,
+                    minWidth: 16,
+                    height: 16,
+                    paddingHorizontal: 3,
+                    borderRadius: 8,
+                    backgroundColor: nav.accent,
+                    borderWidth: 1.5,
+                    borderColor: colors.surface,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Text
                     style={{
-                      position: "absolute",
-                      top: -4,
-                      right: -9,
-                      minWidth: 16,
-                      height: 16,
-                      paddingHorizontal: 3,
-                      borderRadius: 8,
-                      backgroundColor: nav.accent,
-                      borderWidth: 1.5,
-                      borderColor: colors.surface,
-                      alignItems: "center",
-                      justifyContent: "center",
+                      fontSize: 9,
+                      fontWeight: "600",
+                      color: colors.surface,
+                      lineHeight: 12,
                     }}
                   >
-                    <Text
-                      style={{
-                        fontSize: 9,
-                        fontWeight: "600",
-                        color: colors.surface,
-                        lineHeight: 12,
-                      }}
-                    >
-                      {state.snapshot.taskInboxCounts.pending > 99
-                        ? "99+"
-                        : state.snapshot.taskInboxCounts.pending}
-                    </Text>
-                  </View>
-                )}
-              </View>
-              <Text
-                style={{
-                  fontSize: 10,
-                  color: contentTab === entry.page ? nav.accent : colors.muted,
-                }}
-              >
-                {entry.title}
-              </Text>
-            </Pressable>
-          ))}
+                    {state.snapshot.taskInboxCounts.pending > 99
+                      ? "99+"
+                      : state.snapshot.taskInboxCounts.pending}
+                  </Text>
+                </View>
+              )}
+            </View>
+            <Text
+              style={{
+                fontSize: 10,
+                color: contentTab === entry.page ? nav.accent : colors.muted,
+              }}
+            >
+              {entry.title}
+            </Text>
+          </Pressable>
+        ))}
       </View>
       <LumoPanel
         key={deviceId}
@@ -3498,13 +3560,22 @@ function Mobile() {
           )
         }
       />
-      {(picker !== null || scanning || searchPresented) && (
+      {(remoteDesktop || picker !== null || scanning || searchPresented) && (
         <Modal
           visible
-          transparent
-          animationType={reduceMotion || presentedPicker === "sessions" ? "none" : "fade"}
+          transparent={!remoteDesktop}
+          presentationStyle={remoteDesktop ? "fullScreen" : "overFullScreen"}
+          supportedOrientations={
+            remoteDesktop
+              ? ["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]
+              : undefined
+          }
+          animationType={
+            remoteDesktop || reduceMotion || presentedPicker === "sessions" ? "none" : "fade"
+          }
           onRequestClose={() => {
-            if (scanning) setScanning(false);
+            if (remoteDesktop) setRemoteDesktop(undefined);
+            else if (scanning) setScanning(false);
             else if (picker === "manage") {
               if (manageStep !== "actions" && !busy) changeManageStep("actions");
               else closePicker();
@@ -3513,7 +3584,14 @@ function Mobile() {
             else closePicker();
           }}
         >
-          {scanning ? (
+          {remoteDesktop ? (
+            <RemoteWindow
+              deviceId={remoteDesktop}
+              epoch={desktopTarget?.connectionEpoch}
+              online={canControlDesktop(desktopTarget)}
+              onClose={() => setRemoteDesktop(undefined)}
+            />
+          ) : scanning ? (
             <View style={{ flex: 1, backgroundColor: colors.strong }}>
               <PairingScanner onScan={connectCode} onCancel={() => setScanning(false)} />
             </View>
@@ -3681,7 +3759,7 @@ function Mobile() {
                     (presentedPicker === "device" || (presentedPicker === "manage" && wide)) &&
                       styles.modalOverlay,
                     presentedPicker === "manage" && { backgroundColor: "#24182b50", zIndex: 1 },
-                    presentedPicker === "more" && { backgroundColor: "#00000018" },
+                    floatingMenu && { backgroundColor: "#00000018" },
                     searchPresented && picker === null && { opacity: 0 },
                   ]}
                 >
@@ -3697,16 +3775,19 @@ function Mobile() {
                     accessibilityLabel={
                       presentedPicker === "device"
                         ? "编辑设备"
-                        : presentedPicker === "manage"
-                          ? "编辑会话"
-                          : presentedPicker === "availability"
-                            ? "远程可用性"
-                            : "选择面板"
+                        : presentedPicker === "deviceMore"
+                          ? "设备操作"
+                          : presentedPicker === "manage"
+                            ? "编辑会话"
+                            : presentedPicker === "availability"
+                              ? "远程可用性"
+                              : presentedPicker === "remoteDesktop"
+                                ? "控制电脑桌面"
+                                : "选择面板"
                     }
                     style={[
                       styles.sheet,
-                      (presentedPicker === "manage" || presentedPicker === "more") &&
-                        styles.floatingSurface,
+                      (presentedPicker === "manage" || floatingMenu) && styles.floatingSurface,
                       {
                         paddingBottom: bottomInset + 20,
                         maxHeight: height - inset.top - bottomInset - 24,
@@ -3716,7 +3797,7 @@ function Mobile() {
                         { paddingBottom: Math.max(16, bottomInset + 10) },
                         wide && { borderRadius: 28, paddingBottom: 22 },
                       ],
-                      presentedPicker === "more" && {
+                      floatingMenu && {
                         position: "absolute",
                         top: morePosition?.top ?? inset.top + 56,
                         right: morePosition?.right ?? (width - appWidth) / 2 + pagePadding,
@@ -3735,10 +3816,8 @@ function Mobile() {
                       ],
                     ]}
                   >
-                    {(presentedPicker === "more" || presentedPicker === "manage") && (
-                      <GlassMaterial />
-                    )}
-                    {presentedPicker !== "more" && presentedPicker !== "manage" && (
+                    {(floatingMenu || presentedPicker === "manage") && <GlassMaterial />}
+                    {!floatingMenu && presentedPicker !== "manage" && (
                       <View style={styles.sheetHeader}>
                         {configurationParent && (
                           <Pressable
@@ -3766,6 +3845,8 @@ function Mobile() {
                               members: "角色目录",
                               projects: "电脑上的文件与文件夹",
                               device: "设备管理",
+                              deviceMore: "设备操作",
+                              remoteDesktop: "控制电脑桌面",
                               availability: "远程可用性",
                               more: "更多",
                             }[presentedPicker || "agent"]
@@ -3890,6 +3971,17 @@ function Mobile() {
                               {connected ? "已连接" : "未连接"}
                             </Text>
                           </Pressable>
+                          {!!state.devices?.length && (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel="控制电脑桌面"
+                              style={styles.sheetOption}
+                              onPress={() => setPicker("remoteDesktop")}
+                            >
+                              <Ionicons name="desktop-outline" size={20} color={colors.secondary} />
+                              <Text style={styles.sheetOptionText}>控制电脑桌面</Text>
+                            </Pressable>
+                          )}
                           {state.pairing && (
                             <Pressable
                               accessibilityRole="button"
@@ -4041,6 +4133,58 @@ function Mobile() {
                         ))
                       ) : presentedPicker === "availability" ? (
                         <RemoteAvailabilityCard key={state.activeDeviceId} state={state} />
+                      ) : presentedPicker === "remoteDesktop" ? (
+                        desktopChoices.length ? (
+                          desktopChoices.map((device) => (
+                            <Pressable
+                              key={device.id}
+                              accessibilityRole="button"
+                              accessibilityLabel={`控制桌面：${device.name}`}
+                              style={styles.sheetOption}
+                              onPress={() => openRemoteDesktop(device.id)}
+                            >
+                              <Ionicons name="desktop-outline" size={20} color={colors.secondary} />
+                              <Text numberOfLines={1} style={styles.sheetOptionText}>
+                                {device.name}
+                              </Text>
+                              <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+                            </Pressable>
+                          ))
+                        ) : (
+                          <View style={{ gap: 12 }}>
+                            <Text style={styles.smallMuted}>
+                              请连接一台已与此手机确认桌面配对的电脑。
+                            </Text>
+                            <Action
+                              secondary
+                              title="打开连接管理"
+                              onPress={() => openPage("device")}
+                            />
+                          </View>
+                        )
+                      ) : presentedPicker === "deviceMore" ? (
+                        <View>
+                          {canControlDesktop(connection.snapshotFor(editingDevice)) && (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel="控制电脑桌面"
+                              style={styles.sheetOption}
+                              onPress={() => openRemoteDesktop(editingDevice)}
+                            >
+                              <Ionicons name="desktop-outline" size={20} color={colors.secondary} />
+                              <Text style={styles.sheetOptionText}>控制电脑桌面</Text>
+                            </Pressable>
+                          )}
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="管理设备"
+                            style={styles.sheetOption}
+                            onPress={() => setPicker("device")}
+                          >
+                            <Ionicons name="settings-outline" size={20} color={colors.secondary} />
+                            <Text style={styles.sheetOptionText}>管理设备</Text>
+                          </Pressable>
+                        </View>
                       ) : presentedPicker === "device" ? (
                         <View style={{ gap: 16 }}>
                           <TextInput

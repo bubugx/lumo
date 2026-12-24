@@ -14,7 +14,7 @@ import React,{useState}from'react';import{createRoot}from'react-dom/client';impo
 localStorage.setItem('lumo.telemetry','false');initializeTheme();const requests=[];const notifications=[];
 const target={sessionId:'voice-qa-chat',workspaceId:'voice-qa-project',name:'Lumo · 交互优化'};
 const session={id:target.sessionId,name:target.name,created:Date.now(),workspaceId:target.workspaceId,agentId:'codex',profileId:'',permissionMode:'auto',roleIds:[],contextIds:[],nativeIds:{},mode:'single',status:'idle',messages:[{id:'a',role:'assistant',name:'Codex',time:Date.now(),blocks:[{id:'at',type:'text',text:'继续描述希望调整的交互细节，或者直接开始语音输入。'}]}]};
-useHub.setState({ready:true,page:'workbench',activeSession:session.id,activeWorkspace:target.workspaceId,init:async()=>{},scan:async()=>{},notify:message=>notifications.push(message),sessions:[session],workspaces:[{id:target.workspaceId,name:'Lumo',path:'/example/Lumo'}],detections:[{id:'codex',installed:true}],plugins:[],resources:[],send:async(text,attachments,options)=>{if(window.__voiceQA?.reject)return;requests.push({text,attachments,sessionId:options?.sessionId});const id=options?.clientMessageId||crypto.randomUUID();useHub.setState(s=>({sessions:s.sessions.map(item=>item.id===options?.sessionId?{...item,status:'thinking',messages:[...item.messages,{id,role:'user',name:'你',time:Date.now(),blocks:[{id:id+'t',type:'text',text}]}]}:item)}));options?.onAccepted?.();setTimeout(()=>useHub.setState(s=>({sessions:s.sessions.map(item=>item.id===options?.sessionId?{...item,status:'completed',messages:[...item.messages,{id:id+'reply',role:'assistant',name:'Codex',time:Date.now(),blocks:[{id:id+'replytext',type:'text',text:'已检查输入流程，正在整理修改结果。'}]}]}:item)})),600);}});
+useHub.setState({ready:true,page:'workbench',activeSession:session.id,activeWorkspace:target.workspaceId,init:async()=>{},scan:async()=>{},notify:message=>notifications.push(message),sessions:[session],workspaces:[{id:target.workspaceId,name:'Lumo',path:'/example/Lumo'}],detections:[{id:'codex',installed:true}],plugins:[],resources:[],send:async(text,attachments,options)=>{if(window.__voiceQA?.reject)return;requests.push({text,attachments,sessionId:options?.sessionId,acceptedAt:performance.now()});const id=options?.clientMessageId||crypto.randomUUID();useHub.setState(s=>({sessions:s.sessions.map(item=>item.id===options?.sessionId?{...item,status:'thinking',messages:[...item.messages,{id,role:'user',name:'你',time:Date.now(),blocks:[{id:id+'t',type:'text',text}]}]}:item)}));options?.onAccepted?.();setTimeout(()=>useHub.setState(s=>({sessions:s.sessions.map(item=>item.id===options?.sessionId?{...item,status:'completed',messages:[...item.messages,{id:id+'reply',role:'assistant',name:'Codex',time:Date.now(),blocks:[{id:id+'replytext',type:'text',text:'已检查输入流程，正在整理修改结果。'}]}]}:item)})),600);}});
 let partial='';let lastUtterance='';let manual=false;
 window.__voiceQA={target,requests,notifications,start:async id=>{partial='';lastUtterance='';manual=false;setTimeout(()=>voice.receive({id,kind:'ready'}),100);['检查任务中心','检查任务中心的交互细节，','检查任务中心的交互细节，补齐相关测试。'].forEach((text,i)=>setTimeout(()=>{if(!manual&&voice.state.id===id&&voice.state.phase==='listening'){partial=text;voice.receive({id,kind:'partial',text})}},900*(i+1)))},stop:async(id,cancel)=>{if(!cancel)setTimeout(()=>voice.receive({id,kind:'final',text:partial,utterance:lastUtterance,confirmed:true}),220)},text:text=>{manual=true;partial=text;voice.receive({id:voice.state.id,kind:'partial',text})},utterance:text=>{manual=true;lastUtterance=text;partial=partial+(partial?'。':'')+text;voice.receive({id:voice.state.id,kind:'utterance',text:partial,utterance:text})},level:level=>voice.receive({id:voice.state.id,kind:"level",level}),state:()=>voice.state,draft:()=>readVoiceDraft(target.workspaceId,target.sessionId),seed:text=>writeVoiceDraft(target.workspaceId,target.sessionId,text),clear:()=>writeVoiceDraft(target.workspaceId,target.sessionId,''),theme:mode=>useTheme.getState().set({mode}),motion:mode=>document.documentElement.dataset.motion=mode};
 function action(a){if(a==='cancel')void closeVoice();if(a==='stop')void voice.stop();if(a==='record')void voice.start(target,true);if(a==='send')void voice.requestSend();if(a.startsWith('edit:')){if(voice.state.phase==='idle')voice.open(target);voice.edit(a.slice(5))}}
@@ -471,8 +471,12 @@ else {
     await page.evaluate(() => window.__voiceQA.text("先运行测试。"));
     await pause(700);
     assert.equal(await page.evaluate(() => window.__voiceQA.requests.length), before);
-    await page.evaluate(() => window.__voiceQA.text("先运行测试。再整理结果。"));
+    const lastTranscriptAt = await page.evaluate(() => {
+      window.__voiceQA.text("先运行测试。再整理结果。");
+      return performance.now();
+    });
     assert.equal(await automatic.getByRole("textbox").inputValue(), "先运行测试。再整理结果。");
+    await page.screenshot({ path: resolve(output, "21-shortcut-listening.png") });
     const receipt = await automatic.getByRole("region", { name: "Lumo 管家回执" });
     await receipt.getByRole("button", { name: "打开 Lumo 管家" }).waitFor();
     await automatic.getByRole("textbox").waitFor({ state: "hidden" });
@@ -490,6 +494,12 @@ else {
     assert.equal(delivery.request.text, "先运行测试。再整理结果。");
     assert.equal(delivery.request.sessionId, delivery.concierge);
     assert.equal(delivery.active, "voice-qa-chat");
+    metrics.shortcutLastTranscriptToAcceptanceMs = Math.round(
+      delivery.request.acceptedAt - lastTranscriptAt,
+    );
+    metrics.shortcutTimingSource =
+      "browser wall clock, synthetic ASR final after 220ms; no model call";
+    await page.screenshot({ path: resolve(output, "22-shortcut-receipt.png") });
     checks.push(
       "shortcut submits both sentences once after silence to the background Lumo session",
     );

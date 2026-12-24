@@ -507,7 +507,19 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     void perform(action, async () => {
       const updated = await taskInbox.action(entry, { action, note });
       replace(updated);
-      setDraft(inboxDraft(updated));
+      const opened = itemRef.current;
+      if (opened?.id !== updated.id || opened.revision > updated.revision) return;
+      // The board can move a different card while a draft is open. A queue
+      // change only persists the column, leaving text and role edits untouched.
+      if (action === "queue")
+        setDraft((current) => ({
+          ...current,
+          automation: {
+            ...(current.automation ?? updated.automation ?? defaultTaskAutomation()),
+            columnId: updated.automation?.columnId,
+          },
+        }));
+      else setDraft(inboxDraft(updated));
     });
   const batch = async (action: "start" | "archive" | "unarchive" | "release") => {
     const entries = items.filter((entry) => checked.includes(entry.id));
@@ -740,9 +752,22 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const editable =
     !!item && item.state === "pending" && !item.recordedStage && !item.management?.archivedAt;
   const canLinkSession = editable && !item.sessionId && !item.runId;
+  const itemStage = item && taskInboxStage(item);
+  const canContinue =
+    item &&
+    !editable &&
+    itemStage === "ready" &&
+    item.executionLinked &&
+    !item.management?.archivedAt;
   const executionUnavailable = item
     ? taskInboxExecutionUnavailable({ ...item, ...draft }, hub)
     : "";
+  const editExecutionHint =
+    item && editable
+      ? (importingResources && "正在添加附件，请完成后保存或执行。") ||
+        taskInboxMissing({ ...item, ...draft })
+      : "";
+  const executionHint = editExecutionHint || executionUnavailable;
   const createMissing = !draft.title.trim()
     ? "请填写任务名称"
     : createStage === "clarify"
@@ -928,87 +953,32 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               </section>
             )}
             {editable ? (
-              <>
-                <div className="inbox-editor-fields">
-                  <TaskInboxFields
-                    key={item.id}
-                    draft={draft}
-                    computerId={remoteComputer}
-                    remoteDefaultPermissionMode={
-                      remoteComputer === computerPage.scope
-                        ? automationSettings?.defaultPermissionMode
+              <div className="inbox-editor-fields">
+                <TaskInboxFields
+                  key={item.id}
+                  draft={draft}
+                  computerId={remoteComputer}
+                  remoteDefaultPermissionMode={
+                    remoteComputer === computerPage.scope
+                      ? automationSettings?.defaultPermissionMode
+                      : undefined
+                  }
+                  taskDefaults={
+                    remoteComputer
+                      ? remoteComputer === computerPage.scope
+                        ? taskDefaults
                         : undefined
-                    }
-                    taskDefaults={
-                      remoteComputer
-                        ? remoteComputer === computerPage.scope
-                          ? taskDefaults
-                          : undefined
-                        : taskDefaults
-                    }
-                    item={item}
-                    disabled={!!busy}
-                    onChange={change}
-                    onImportingChange={setImportingResources}
-                  />
-                  {item.clarificationNote && taskInboxStage(item) === "clarify" && (
-                    <p className="inbox-clarification-note">待澄清：{item.clarificationNote}</p>
-                  )}
-                </div>
-                <footer className="inbox-editor-footer">
-                  <div className="inbox-editor-actions">
-                    <Button
-                      className="secondary"
-                      disabled={!!busy || importingResources || !draft.title.trim()}
-                      loading={busy === "save"}
-                      onClick={saveDraft}
-                    >
-                      保存任务
-                    </Button>
-                    {taskInboxStage(item) === "clarify" && (
-                      <Button
-                        className="secondary"
-                        disabled={
-                          !!busy || importingResources || !!taskInboxMissing({ ...item, ...draft })
-                        }
-                        loading={busy === "ready"}
-                        onClick={confirmReady}
-                      >
-                        确认待执行
-                      </Button>
-                    )}
-                    <Button
-                      className="primary"
-                      aria-describedby={
-                        importingResources ||
-                        executionUnavailable ||
-                        taskInboxMissing({ ...item, ...draft })
-                          ? "inbox-execution-hint"
-                          : undefined
-                      }
-                      disabled={
-                        !!busy ||
-                        importingResources ||
-                        !!executionUnavailable ||
-                        !!taskInboxMissing({ ...item, ...draft })
-                      }
-                      loading={busy === "start"}
-                      onClick={start}
-                    >
-                      {taskInboxStage(item) === "clarify" ? "确认并执行" : "开始执行"}
-                    </Button>
-                  </div>
-                  {(importingResources ||
-                    taskInboxMissing({ ...item, ...draft }) ||
-                    executionUnavailable) && (
-                    <p className="inbox-muted" id="inbox-execution-hint" role="status">
-                      {(importingResources && "正在添加附件，请完成后保存或执行。") ||
-                        taskInboxMissing({ ...item, ...draft }) ||
-                        executionUnavailable}
-                    </p>
-                  )}
-                </footer>
-              </>
+                      : taskDefaults
+                  }
+                  item={item}
+                  disabled={!!busy}
+                  onChange={change}
+                  onImportingChange={setImportingResources}
+                />
+                {item.clarificationNote && itemStage === "clarify" && (
+                  <p className="inbox-clarification-note">待澄清：{item.clarificationNote}</p>
+                )}
+              </div>
             ) : (
               <>
                 <h3>任务目标</h3>
@@ -1044,19 +1014,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   <span>当前状态</span>
                   <span>{inboxStageName(item)}</span>
                 </div>
-                {taskInboxStage(item) === "ready" &&
-                  item.executionLinked &&
-                  !item.management?.archivedAt && (
-                    <Button
-                      className="primary"
-                      disabled={!!busy || !!executionUnavailable}
-                      loading={busy === "start"}
-                      onClick={start}
-                    >
-                      继续执行
-                    </Button>
-                  )}
-                {executionUnavailable && taskInboxStage(item) === "ready" && (
+                {!canContinue && executionUnavailable && itemStage === "ready" && (
                   <p className="inbox-muted" role="status">
                     {executionUnavailable}
                   </p>
@@ -1210,6 +1168,46 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
           <TaskInboxResources key={item.id} item={item} disabled={!!busy} onChange={replace} />
         )}
       </div>
+      {tab === "task" && (editable || canContinue) && (
+        <footer className="inbox-editor-footer">
+          <div className="inbox-editor-actions">
+            {editable && (
+              <Button
+                className="secondary"
+                disabled={!!busy || importingResources || !draft.title.trim()}
+                loading={busy === "save"}
+                onClick={saveDraft}
+              >
+                保存任务
+              </Button>
+            )}
+            {editable && itemStage === "clarify" && (
+              <Button
+                className="secondary"
+                disabled={!!busy || !!editExecutionHint}
+                loading={busy === "ready"}
+                onClick={confirmReady}
+              >
+                确认待执行
+              </Button>
+            )}
+            <Button
+              className="primary"
+              aria-describedby={executionHint ? "inbox-execution-hint" : undefined}
+              disabled={!!busy || !!executionHint}
+              loading={busy === "start"}
+              onClick={start}
+            >
+              {editable ? (itemStage === "clarify" ? "确认并执行" : "开始执行") : "继续执行"}
+            </Button>
+          </div>
+          {executionHint && (
+            <p className="inbox-muted" id="inbox-execution-hint" role="status">
+              {executionHint}
+            </p>
+          )}
+        </footer>
+      )}
     </section>
   );
 

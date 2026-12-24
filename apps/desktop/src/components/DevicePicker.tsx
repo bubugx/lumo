@@ -44,7 +44,7 @@ export function DevicePicker({
     >
       <div className="device-picker">
         <strong>当前会话可调度的电脑</strong>
-        <p className="muted">勾选后允许 Agent 分配子任务；也可以直接 @ 电脑派活。</p>
+        <p className="muted">勾选后，Agent 可分配子任务，你也可以在当前会话中 @ 这台电脑。</p>
         {targets.map((t) => (
           <div className="device-picker-item" key={t.deviceId}>
             <label>

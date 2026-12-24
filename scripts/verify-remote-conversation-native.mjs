@@ -66,10 +66,10 @@ const source = `
 import React from'react';import{createRoot}from'react-dom/client';
 import{ArtifactPreview}from'./components/ArtifactPreview';import{ConversationSourceScope}from'./lib/conversation-source';
 import{readComputerFile}from'./lib/computer-session-source';import{devices}from'./lib/devices';import{useComputerWorkspace}from'./lib/computer-workspace';
-import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{call}from'./lib/bridge';import{createRemote}from'./lib/remote';
+import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{call}from'./lib/bridge';import{createRemote}from'./lib/remote';import{useRemoteAccess}from'./lib/remote-access';
 import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
 const checks=[],check=(value,name)=>{if(!value)throw Error(name);checks.push(name)},project=${JSON.stringify(project)},other=${JSON.stringify(other)};
-const request=createRemote('qa-remote-preview');request.useRemote.setState({approved:true});
+const request=createRemote('qa-remote-preview');request.useRemote.setState({approved:true});useRemoteAccess.setState({access:{id:'qa-collaboration',accepting:true}});
 const session={id:'owner',name:'Remote owner',agentId:'codex',profileId:'',workspaceId:'project',directory:project,status:'idle',mode:'single',roleIds:[],nativeIds:{},created:Date.now(),permissionMode:'ask',messages:[]};
 const snapshot={...initial,workspaces:[{id:'project',name:'Remote project',path:project}],sessions:[session],activeSession:session.id,plugins:[],roles:[],resources:[]};
 const save=async()=>call('save_state',{snapshot});

@@ -197,16 +197,20 @@ test("new connections accept only the current deployment service", async () => {
     key: config.key,
     connectionId: expect.any(String),
     channel: "desktop",
-    accessId: "test-access",
   });
 });
 
-test("a disabled or replaced authorization cannot restart even a saved pairing", async () => {
-  useRemoteAccess.setState({ access: { id: "new-window", accepting: true } });
-  await expect(remoteStart(config, "test-access")).rejects.toThrow("远程接入未开启或已关闭");
-  useRemoteAccess.setState({ access: { id: "new-window", accepting: false } });
-  await expect(restoreRemote()).rejects.toThrow("远程接入未开启或已关闭");
-  expect(call).not.toHaveBeenCalled();
+test("a saved desktop pairing restores without enabling Lumo collaboration", async () => {
+  const saved = { ...config, trusted: true, scope: "collaboration_screen" as const };
+  useRemoteAccess.setState({ access: null });
+  call.mockImplementation(async (name) => (name === "remote_credentials" ? saved : null));
+  await restoreRemote();
+  expect(useRemote.getState().config).toEqual(saved);
+  expect(call).toHaveBeenCalledWith(
+    "remote_connect",
+    expect.objectContaining({ room: saved.room }),
+  );
+  expect(call.mock.calls.some(([name]) => name === "remote_access_open")).toBe(false);
 });
 
 test("a saved pairing can be inspected while access is off without opening a relay", async () => {

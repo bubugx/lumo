@@ -8,6 +8,7 @@ import { useHub } from "./store";
 import { openLumo, sendLumoMessage } from "./lumo";
 import { projectVoiceOutput, type VoiceOutput } from "./voice-output";
 import { composerDraftKey, readVoiceDraft, writeVoiceDraft } from "./composer-draft";
+import { diagnostic } from "./diagnostics";
 import {
   emptyVoice,
   VoiceController,
@@ -149,8 +150,11 @@ export function matchesVoiceTarget(target: VoiceTarget) {
   return current?.sessionId === target.sessionId && current?.workspaceId === target.workspaceId;
 }
 let overlayHideTimer: ReturnType<typeof setTimeout> | undefined;
+let voiceTiming:
+  { id: string; phase: VoiceState["phase"]; started: number; stopping?: number } | undefined;
 async function submitToLumo(text: string) {
   const messageId = voice.state.id;
+  const submitted = performance.now();
   const run = {
     target: lumoVoiceTarget,
     baseline: new Set<string>(),
@@ -168,11 +172,13 @@ async function submitToLumo(text: string) {
   });
   try {
     const receipt = await sendLumoMessage(text, messageId);
+    diagnostic("native_ok", "voice_submit", performance.now() - submitted);
     if (outputRun === run) {
       outputRun.target = { ...lumoVoiceTarget, sessionId: receipt.sessionId };
       refreshOutput();
     }
   } catch (error) {
+    diagnostic("native_error", "voice_submit", performance.now() - submitted);
     if (outputRun === run) {
       outputRun = undefined;
       publishOutput(null);
@@ -240,6 +246,16 @@ export const voice = new VoiceController({
   },
   changed: (state) => {
     if (disposed) return;
+    const now = performance.now();
+    if (state.phase === "starting" && voiceTiming?.id !== state.id)
+      voiceTiming = { id: state.id, phase: state.phase, started: now };
+    if (voiceTiming?.id === state.id && voiceTiming.phase !== state.phase) {
+      if (state.phase === "listening")
+        diagnostic("native_ok", "voice_ready", now - voiceTiming.started);
+      if (state.phase === "processing") voiceTiming.stopping = now;
+      voiceTiming.phase = state.phase;
+    }
+    if (state.phase === "idle") voiceTiming = undefined;
     useVoice.setState({ state });
     if (desktop) {
       void emitTo("voice", "voice-state", overlayDismissed ? emptyVoice : state).catch(() => {});
@@ -291,7 +307,22 @@ export function initVoice() {
     if (!desktop) return;
     retainSubscription(
       await listen<VoiceEvent>("voice-event", (event) => {
-        if (!disposed) voice.receive(event.payload);
+        if (disposed) return;
+        const timing = voiceTiming;
+        if (
+          event.payload.id === timing?.id &&
+          timing.phase === "processing" &&
+          timing.stopping !== undefined &&
+          ["final", "error"].includes(event.payload.kind)
+        ) {
+          diagnostic(
+            event.payload.kind === "final" ? "native_ok" : "native_error",
+            "voice_finalize",
+            performance.now() - timing.stopping,
+          );
+          timing.stopping = undefined;
+        }
+        voice.receive(event.payload);
       }),
     );
     if (disposed) return;

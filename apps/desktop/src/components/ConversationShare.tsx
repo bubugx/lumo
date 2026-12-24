@@ -34,13 +34,15 @@ import {
   type ConversationShareTarget,
 } from "../lib/conversation-share-mode";
 import { MessageMarkdown } from "./MessageMarkdown";
+import { AgentMark } from "./AgentMark";
 import "./ConversationShare.less";
 
 function shareCall(deviceId?: string): ShareCall {
-  return async <T,>(method: string, args: Record<string, unknown> = {}) =>
-    deviceId
-      ? computerRequest<T>(deviceId, method, args)
-      : ((await dispatchConversationShare(method, args, useHub.getState().sessions)) as T);
+  return async <T,>(method: string, args: Record<string, unknown> = {}) => {
+    if (deviceId) return computerRequest<T>(deviceId, method, args);
+    const { sessions, agents } = useHub.getState();
+    return (await dispatchConversationShare(method, args, sessions, agents)) as T;
+  };
 }
 
 async function copyLink(url: string) {
@@ -95,7 +97,15 @@ function ShareMessage({
   return (
     <article className="share-thread-row" data-share-row={row.id} data-role={row.role}>
       <div className="share-thread-message">
-        <div className="share-thread-role">{shareRoleLabels[row.role]}</div>
+        <div className="share-thread-role">
+          {row.role === "assistant" && (
+            <AgentMark
+              size={16}
+              agent={row.agent && { id: row.agent.logo || "", name: row.agent.name }}
+            />
+          )}
+          <span>{row.agent?.name || shareRoleLabels[row.role]}</span>
+        </div>
         <div className="share-thread-text" dir="auto">
           {raw ? (
             <div data-message-body style={{ whiteSpace: "pre-wrap" }}>
@@ -348,8 +358,9 @@ function SharePreview() {
           ))}
           <ShareSelection
             host={thread}
+            draft={draft}
+            preview
             className="message-selection-actions share-selection-actions"
-            onEdit={(id, rendered, mode) => draft.editRendered(id, rendered, mode, true)}
           />
         </div>
       </div>

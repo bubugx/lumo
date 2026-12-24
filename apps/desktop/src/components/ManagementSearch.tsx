@@ -29,7 +29,12 @@ export function ManagementSearch({
         onChange={(event) => onChange(event.target.value)}
       />
       {value && (
-        <UiButton className="icon-button" aria-label="清除搜索" onClick={() => onChange("")}>
+        <UiButton
+          type="button"
+          className="icon-button"
+          aria-label="清除搜索"
+          onClick={() => onChange("")}
+        >
           <X size={14} />
         </UiButton>
       )}

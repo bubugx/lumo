@@ -7,6 +7,8 @@ const results = [];
 const origin = process.env.LUMO_WEB_URL || "http://127.0.0.1:1430";
 const output = resolve(process.env.LUMO_WEB_QA_OUTPUT || "work/deploy");
 const platformFeatures = process.argv.includes("--platform-features");
+const marketplace =
+  process.argv.includes("--marketplace") || process.env.VITE_LUMO_PUBLIC_MARKETPLACE === "true";
 await mkdir(join(output, "screenshots"), { recursive: true });
 try {
   const page = await browser.newPage();
@@ -40,6 +42,13 @@ try {
   for (const width of [320, 393, 430, 600, 768, 1280]) {
     await page.setViewportSize({ width, height: 852 });
     await page.goto(origin + "/plugins");
+    if (!marketplace) {
+      await page.waitForURL(origin + "/");
+      await page.locator(".lh-hero h1").waitFor();
+      assert.equal(await page.locator('a[href="/plugins"]').count(), 0);
+      results.push({ width, redirected: true });
+      continue;
+    }
     const search = page.getByRole("searchbox", { name: "搜索插件" });
     await page.getByRole("heading", { name: "知识空间", exact: true }).waitFor();
     assert.equal(
@@ -103,6 +112,13 @@ try {
     const footer = page.locator("footer.site-footer");
     await footer.getByRole("link", { name: "蜀ICP备2026068073号-1", exact: true }).waitFor();
     assert.equal(await footer.count(), 1);
+    if (path === "/docs/guide") {
+      await page.locator(".docs-page article h2").first().waitFor();
+      assert.equal(
+        await page.locator('.docs-page a[href="https://lumo.org.cn/plugins"]').count(),
+        Number(marketplace),
+      );
+    }
   }
   await page.goto(origin + "/docs/plugins");
   await page.waitForURL(origin + (platformFeatures ? "/docs/plugins" : "/docs/guide"));
@@ -116,7 +132,7 @@ try {
   if (!platformFeatures) {
     assert.equal(await page.getByRole("heading", { name: "角色模式与自动协作" }).count(), 0);
     await page.goto(origin + "/console");
-    await page.waitForURL(origin + "/plugins");
+    await page.waitForURL(origin + (marketplace ? "/plugins" : "/"));
   } else {
     await page.route("**/v1/auth/me", (route) =>
       route.fulfill({ json: { user: { id: "qa", name: "验收用户", role: "publisher" } } }),
@@ -136,10 +152,12 @@ try {
   }
   await writeFile(
     join(output, "market-responsive-result.json"),
-    JSON.stringify({ passed: true, platformFeatures, results }, null, 2),
+    JSON.stringify({ passed: true, platformFeatures, marketplace, results }, null, 2),
   );
   console.log(
-    "PASS plugin market at 320/393/430/600/768/1280px: single-column mobile cards, usable search, metadata wrapping, top-right badges without overlap, no horizontal overflow",
+    marketplace
+      ? "PASS plugin market layout, search and metadata at six viewport widths"
+      : "PASS closed marketplace redirects and hidden links at six viewport widths",
   );
 } finally {
   await browser.close();

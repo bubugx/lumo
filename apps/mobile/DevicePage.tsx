@@ -1,49 +1,37 @@
-import React, { useEffect, useState } from "react";
-import { AppState, View, Text } from "react-native";
+import React from "react";
+import { View, Text } from "react-native";
 import { Glass, Action } from "./MobileControls";
 import { DeviceList } from "./DeviceList";
 import { PairingDelegation } from "./PairingDelegation";
 import { deviceLayout as d } from "./device-layout";
 import type { ConnectionState, SavedDevice } from "./connection-types";
-import { RemoteWindow } from "./RemoteWindow";
+import { canControlDesktop } from "./device-connections";
 interface Props {
   state: ConnectionState;
   connected: boolean;
   busy: boolean;
   uploading: boolean;
+  expandedDeviceId?: string;
   onReconnect: () => void;
   onDisconnect: () => void;
   onScan: () => void;
   onSelect: (device: SavedDevice) => void;
-  onManage: (device: SavedDevice) => void;
+  onMore: (device: SavedDevice, anchor: View) => void;
 }
 export function DevicePage({
   state,
   connected,
   busy,
   uploading,
+  expandedDeviceId,
   onReconnect,
   onDisconnect,
   onScan,
   onSelect,
-  onManage,
+  onMore,
 }: Props) {
   const device = state.devices?.find(({ id }) => id === state.activeDeviceId);
-  const screenEnabled = connected && !!state.snapshot.capabilities?.includes("remote_screen_v1");
   const restricted = state.snapshot.capabilities?.includes("approval_only_v1");
-  const [viewer, setViewer] = useState<{ id: string; epoch?: number }>();
-  const viewerCurrent =
-    viewer && screenEnabled && viewer.id === device?.id && viewer.epoch === state.connectionEpoch;
-  useEffect(() => {
-    if (!viewerCurrent) setViewer(undefined);
-  }, [viewerCurrent]);
-  useEffect(() => {
-    if (!viewer) return;
-    const subscription = AppState.addEventListener("change", (status) => {
-      if (status !== "active") setViewer(undefined);
-    });
-    return () => subscription.remove();
-  }, [viewer]);
   const paired = !!(device || state.pairing);
   const canDisconnect = connected || state.status === "connecting" || state.status === "waiting";
   return (
@@ -51,7 +39,7 @@ export function DevicePage({
       <View style={d.row}>
         <Text style={d.title}>
           {connected
-            ? "你的桌面，已连接"
+            ? "电脑已连接"
             : state.status === "waiting"
               ? "等待电脑响应"
               : device?.paused
@@ -70,9 +58,11 @@ export function DevicePage({
       <View style={d.row}>
         <Text style={d.caption}>
           {paired
-            ? device?.paused
-              ? "配对已保存，点击重新连接即可恢复"
-              : "配对已保存"
+            ? connected && device
+              ? `当前设备 · ${device.name}`
+              : device?.paused
+                ? "配对已保存，点击重新连接即可恢复"
+                : "配对已保存"
             : "在电脑端「设备与协作」生成二维码，扫码后确认。"}
         </Text>
         {paired &&
@@ -83,30 +73,15 @@ export function DevicePage({
           ))}
       </View>
       <DeviceList
-        compact
         devices={state.devices || []}
         activeId={state.activeDeviceId}
+        expandedId={expandedDeviceId}
         disabled={busy || uploading}
         onSelect={onSelect}
-        onManage={onManage}
+        onMore={onMore}
       />
-      {screenEnabled && device && (
-        <Action
-          title="控制电脑桌面"
-          onPress={() => setViewer({ id: device.id, epoch: state.connectionEpoch })}
-        />
-      )}
-      {viewerCurrent && (
-        <RemoteWindow
-          deviceId={viewer.id}
-          epoch={viewer.epoch}
-          onClose={() => setViewer(undefined)}
-        />
-      )}
-      {connected && restricted && !screenEnabled && (
-        <Text style={d.caption}>
-          请在被控电脑上开启桌面控制。如没有此选项，请更新电脑上的 Lumo。
-        </Text>
+      {connected && !canControlDesktop(state) && (
+        <Text style={d.caption}>请在这台电脑的「移动端连接」确认桌面配对。</Text>
       )}
       {!restricted && <PairingDelegation key={state.activeDeviceId} state={state} />}
       {state.error && (

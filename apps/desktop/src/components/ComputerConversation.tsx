@@ -120,6 +120,9 @@ export function ComputerConversation({
   const share = useConversationShareMode(target.sessionId, deviceId);
   const draftSessionId = target.sessionId || `new:${target.workspaceId || ""}`;
   const connection = useComputerConnection(deviceId);
+  const restricted =
+    connection?.status === "connected" &&
+    connection.snapshot.capabilities?.includes("approval_only_v1");
   const name = computerName(deviceId);
   const summary = useComputerWorkspace((state) =>
     state.indexes[deviceId]?.items.find((item) => item.id === target.sessionId),
@@ -703,7 +706,12 @@ export function ComputerConversation({
               </Button>
             </div>
           )}
-          {(!online || !knownComputer) && (
+          {restricted && (
+            <div className="computer-connection-notice" role="status">
+              要使用会话和任务，请在被控电脑的设备设置中开启「允许 Lumo 远程连接」。
+            </div>
+          )}
+          {!restricted && (!online || !knownComputer) && (
             <div className="computer-connection-notice" role="status">
               {knownComputer
                 ? `${name} 暂时无法连接。${sourceSnapshot?.updated ? `以下为 ${new Date(sourceSnapshot!.updated).toLocaleTimeString("zh-CN")} 的记录，当前执行状态待核对。` : "连接后可读取完整会话。"}`
@@ -726,7 +734,7 @@ export function ComputerConversation({
               </div>
             </div>
           )}
-          {online && !capable && (
+          {!restricted && online && !capable && (
             <div className="computer-connection-notice">
               请更新 {name} 上的 Lumo，以使用完整会话索引、发送回执和远程跟进。
             </div>

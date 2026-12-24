@@ -41,8 +41,9 @@ import {
   approveRemote,
   remoteClose,
   useRemote,
+  dispatchRemote,
 } from "../src/lib/remote";
-test("startup is silent, explicit access restores consent and shutdown cancels retries", async () => {
+test("collaboration consent changes without interrupting desktop control or its reconnects", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("window", new EventTarget());
   vi.stubEnv("VITE_LUMO_API", "http://127.0.0.1:4545");
@@ -54,21 +55,22 @@ test("startup is silent, explicit access restores consent and shutdown cancels r
     key: encode64(crypto.getRandomValues(new Uint8Array(32))),
     expires: 1,
     trusted: true,
+    scope: "screen" as const,
   };
   const window = { id: "test-access", accepting: true };
   boundary.call.mockImplementation(async (command, args) => {
     if (command === "remote_access_open") return window;
-    if (command === "remote_credentials" && args.channel === "desktop") return config;
+    if (command === "remote_credentials" && args.channel === "desktop" && !args.clear)
+      return config;
     return null;
   });
   try {
     await initRemote();
-    expect(boundary.call.mock.calls).toEqual([["remote_access_status"]]);
-    await startRemoteAccess();
     expect(boundary.call).toHaveBeenCalledWith(
       "remote_connect",
-      expect.objectContaining({ room: config.room, accessId: window.id }),
+      expect.objectContaining({ room: config.room }),
     );
+    expect(boundary.call).not.toHaveBeenCalledWith("remote_access_open");
     const hello = () =>
       encryptPacket(config.key, config.room, { type: "hello", name: "Android" }, (n) =>
         crypto.getRandomValues(new Uint8Array(n)),
@@ -81,10 +83,19 @@ test("startup is silent, explicit access restores consent and shutdown cancels r
       payload: { type: "packet", payload: hello(), connectionId: activeId() },
     });
     expect(useRemote.getState()).toMatchObject({ approved: true, pending: false });
-    const packets = boundary.call.mock.calls
-      .filter(([name]) => name === "remote_send")
-      .map(([, args]) => decryptPacket(config.key, config.room, args.packet));
-    expect(packets).toContainEqual({ type: "consent", allowed: true });
+    const packets = () =>
+      boundary.call.mock.calls
+        .filter(([name]) => name === "remote_send")
+        .map(([, args]) => decryptPacket(config.key, config.room, args.packet));
+    expect(packets()).toContainEqual({ type: "consent", allowed: true, scope: "screen" });
+    const desktopId = activeId();
+    await startRemoteAccess();
+    expect(activeId()).toBe(desktopId);
+    expect(packets()).toContainEqual({
+      type: "consent",
+      allowed: true,
+      scope: "collaboration_screen",
+    });
     const oldId = activeId();
     await remoteStart(config);
     const newId = activeId();
@@ -148,20 +159,22 @@ test("startup is silent, explicit access restores consent and shutdown cancels r
       .filter(([name]) => name === "remote_send")
       .map(([, args]) => decryptPacket(config.key, config.room, args.packet) as { id?: string });
     expect(responses.some((packet) => packet.id === oldReadId)).toBe(false);
-    await boundary.listener({ payload: { type: "disconnected", connectionId: activeId() } });
-    const retryCount = boundary.call.mock.calls.filter(
-      ([name]) => name === "remote_connect",
-    ).length;
+    const desktopBeforeClosing = activeId();
     boundary.ended({ payload: { id: window.id, saved: true } });
-    await vi.advanceTimersByTimeAsync(25000);
-    expect(useRemote.getState()).toMatchObject({
-      config: { ...config, expires: 0 },
-      approved: false,
-      status: "disconnected",
-    });
-    expect(boundary.call.mock.calls.filter(([name]) => name === "remote_connect")).toHaveLength(
-      retryCount,
+    await vi.advanceTimersByTimeAsync(750);
+    expect(activeId()).toBe(desktopBeforeClosing);
+    expect(useRemote.getState().approved).toBe(true);
+    expect(
+      packets()
+        .filter((packet) => (packet as { type: string }).type === "consent")
+        .at(-1),
+    ).toEqual({ type: "consent", allowed: true, scope: "screen" });
+    await expect(dispatchRemote({ type: "request", method: "task_inbox_list" })).rejects.toThrow(
+      "当前无法使用 Lumo 远程连接",
     );
+    await boundary.listener({ payload: { type: "disconnected", connectionId: activeId() } });
+    await vi.advanceTimersByTimeAsync(2200);
+    expect(activeId()).not.toBe(desktopBeforeClosing);
   } finally {
     await remoteClose(false);
     vi.useRealTimers();

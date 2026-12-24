@@ -8,6 +8,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    collections::VecDeque,
     hash::{DefaultHasher, Hasher},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -37,8 +38,10 @@ mod platform {
 }
 
 const IDLE: Duration = Duration::from_secs(15);
+const RECENT_REVISION: Duration = Duration::from_secs(1);
 const CLOSED: &str = "远程桌面已关闭，请重新连接";
 const CHANGED: &str = "桌面画面已变化，请核对后重试";
+const RETRY_FRAME: &str = "桌面画面暂时无法更新";
 
 #[derive(Deserialize, Debug)]
 enum Key {
@@ -89,6 +92,8 @@ enum Input {
     },
     Scroll {
         delta: i32,
+        x: Option<f64>,
+        y: Option<f64>,
     },
     Text {
         text: String,
@@ -107,7 +112,14 @@ impl Input {
             | Self::Right { x, y }
             | Self::Move { x, y } => point(x, y),
             Self::Drag { x, y, to_x, to_y } => point(x, y) && point(to_x, to_y),
-            Self::Scroll { delta } => (1..=10).contains(&delta.unsigned_abs()),
+            Self::Scroll { delta, x, y } => {
+                (1..=10).contains(&delta.unsigned_abs())
+                    && match (x, y) {
+                        (None, None) => true,
+                        (Some(x), Some(y)) => point(x, y),
+                        _ => false,
+                    }
+            }
             Self::Text { text } => {
                 (1..=256).contains(&text.chars().count()) && !text.chars().any(char::is_control)
             }
@@ -124,6 +136,7 @@ pub(super) struct Control(Arc<Mutex<Option<View>>>);
 
 struct View {
     id: String,
+    viewer: Option<String>,
     connection: String,
     channel: String,
     last: Instant,
@@ -131,7 +144,7 @@ struct View {
     size: (u32, u32),
     hash: Option<u64>,
     revision: String,
-    previous: Option<(String, Instant)>,
+    previous: VecDeque<(String, Instant)>,
     last_input: Option<Instant>,
 }
 
@@ -150,8 +163,8 @@ impl View {
             && (rev == &self.revision
                 || self
                     .previous
-                    .as_ref()
-                    .is_some_and(|(prev, at)| rev == prev && at.elapsed() < Duration::from_secs(1)))
+                    .iter()
+                    .any(|(prev, at)| rev == prev && at.elapsed() < RECENT_REVISION))
     }
 }
 
@@ -233,15 +246,10 @@ fn ready() -> Result<(u32, u32), String> {
 }
 
 #[tauri::command]
-pub async fn remote_screen_check(
-    window: super::Webview,
-    relay: super::State<'_, super::Relay>,
-    access_id: String,
-) -> Result<(), String> {
+pub async fn remote_screen_check(window: super::Webview) -> Result<(), String> {
     super::access::ensure_main(&window)?;
-    let access = relay.0.lock().await.require_access(&access_id)?;
     ready()?;
-    access.ensure_active()
+    Ok(())
 }
 
 pub(super) async fn dispatch(
@@ -274,29 +282,45 @@ fn handle(
             return Err(CLOSED.into());
         }
         if method == "remote_screen_open" {
-            if let Some(other) = guard.as_ref() {
-                if other.last.elapsed() < IDLE {
+            let viewer = args["viewer"]
+                .as_str()
+                .filter(|value| !value.is_empty() && value.len() <= 80);
+            let size = ready()?;
+            if let Some(current) = guard.as_mut().filter(|view| view.last.elapsed() < IDLE) {
+                if current.connection != c.connection_id
+                    || current.channel != c.channel
+                    || viewer.is_none()
+                    || current.viewer.as_deref() != viewer
+                {
                     return Err("已有一台设备正在控制电脑，请先退出".into());
                 }
-                status(app, &other.connection, false);
+                if current.capturing {
+                    return Err(RETRY_FRAME.into());
+                }
+                current.capturing = true;
+                (current.id.clone(), None, size)
+            } else {
+                if let Some(other) = guard.as_ref() {
+                    status(app, &other.connection, false);
+                }
+                let id = Uuid::new_v4().to_string();
+                *guard = Some(View {
+                    id: id.clone(),
+                    viewer: viewer.map(str::to_owned),
+                    connection: c.connection_id.clone(),
+                    channel: c.channel.clone(),
+                    size,
+                    capturing: true,
+                    last: Instant::now(),
+                    revision: String::new(),
+                    previous: VecDeque::new(),
+                    hash: None,
+                    last_input: None,
+                });
+                status(app, &c.connection_id, true);
+                access.screen.expire(app.clone(), id.clone());
+                (id, None, size)
             }
-            let size = ready()?;
-            let id = Uuid::new_v4().to_string();
-            *guard = Some(View {
-                id: id.clone(),
-                connection: c.connection_id.clone(),
-                channel: c.channel.clone(),
-                size,
-                capturing: true,
-                last: Instant::now(),
-                revision: String::new(),
-                previous: None,
-                hash: None,
-                last_input: None,
-            });
-            status(app, &c.connection_id, true);
-            access.screen.expire(app.clone(), id.clone());
-            (id, None, size)
         } else {
             let view = guard
                 .as_mut()
@@ -336,7 +360,14 @@ fn handle(
             if method != "remote_screen_frame" {
                 return Err("不支持的桌面请求".into());
             }
-            if view.capturing || view.last.elapsed() < Duration::from_millis(180) {
+            if view.capturing {
+                // A capture still in progress cannot certify the freshness of the last frame.
+                return Err(RETRY_FRAME.into());
+            }
+            if view.last.elapsed() < Duration::from_millis(180)
+                && size == view.size
+                && args["revision"] == view.revision
+            {
                 return Ok(Value::Null);
             }
             view.capturing = true;
@@ -356,11 +387,24 @@ fn handle(
         } else {
             Some(jpeg(&pixels, target)?)
         };
-        if !live() || ready()? != size {
-            return Err(CHANGED.to_string());
-        }
         Ok((hash, image))
     })();
+    let capture = if !live() {
+        Err(CLOSED.to_string())
+    } else {
+        match ready() {
+            Ok(current) if current == size => capture.map_err(|error| {
+                if method == "remote_screen_frame" {
+                    RETRY_FRAME.to_string()
+                } else {
+                    error
+                }
+            }),
+            Ok(_) if method == "remote_screen_frame" => Err(RETRY_FRAME.to_string()),
+            Ok(_) => Err(CHANGED.to_string()),
+            Err(error) => Err(error),
+        }
+    };
     let mut guard = lock();
     let view = guard
         .as_mut()
@@ -368,6 +412,10 @@ fn handle(
         .ok_or(CLOSED)?;
     let (hash, image) = match capture {
         Ok(result) => result,
+        Err(err) if err == RETRY_FRAME => {
+            view.capturing = false;
+            return Err(err);
+        }
         Err(err) => {
             *guard = None;
             status(app, &c.connection_id, false);
@@ -379,9 +427,17 @@ fn handle(
     let Some(image) = image else {
         return Ok(Value::Null);
     };
-    view.previous =
-        (view.size == size && view.hash.is_some()).then(|| (view.revision.clone(), Instant::now()));
-    view.revision = Uuid::new_v4().to_string();
+    let previous = std::mem::replace(&mut view.revision, Uuid::new_v4().to_string());
+    if view.size != size {
+        view.previous.clear();
+    } else if view.hash.is_some() {
+        view.previous
+            .retain(|(_, at)| at.elapsed() < RECENT_REVISION);
+        if view.previous.len() == 8 {
+            view.previous.pop_front();
+        }
+        view.previous.push_back((previous, Instant::now()));
+    }
     view.hash = Some(hash);
     view.size = size;
     Ok(json!({"id":id,"width":target.0,"height":target.1,"revision":view.revision,"image":image}))
@@ -395,6 +451,7 @@ mod tests {
         for action in [
             json!({"kind":"click","x":0,"y":1}),
             json!({"kind":"scroll","delta":-10}),
+            json!({"kind":"scroll","delta":3,"x":0.2,"y":0.7}),
             json!({"kind":"drag","x":0.1,"y":0.2,"toX":0.4,"toY":0.9}),
             json!({"kind":"key","key":"SwitchApp"}),
             json!({"kind":"text","text":"好🙂".repeat(128)}),
@@ -404,6 +461,8 @@ mod tests {
         for action in [
             json!({"kind":"right","x":1.1,"y":1}),
             json!({"kind":"scroll","delta":-11}),
+            json!({"kind":"scroll","delta":1,"x":0.2}),
+            json!({"kind":"scroll","delta":-1,"x":0.2,"y":1.5}),
             json!({"kind":"drag","x":0.1,"y":0.2,"toX":0.4,"toY":-1}),
             json!({"kind":"key","key":"Unknown"}),
             json!({"kind":"text","text":"a".repeat(257)}),
@@ -443,9 +502,13 @@ mod tests {
             connection: "a".into(),
             channel: "mobile".into(),
             id: "viewer".into(),
+            viewer: Some("request".into()),
             size,
             revision: "now".into(),
-            previous: Some(("last".into(), Instant::now())),
+            previous: VecDeque::from([
+                ("earlier".into(), Instant::now()),
+                ("last".into(), Instant::now()),
+            ]),
             hash: Some(99),
             last: Instant::now(),
             capturing: false,
@@ -463,9 +526,10 @@ mod tests {
         assert!(!view.matches(&c, &json!({"id":"old"})));
         assert!(view.accepts(&json!("now"), size));
         assert!(view.accepts(&json!("last"), size));
+        assert!(view.accepts(&json!("earlier"), size));
         assert!(!view.accepts(&json!("other"), size));
         assert!(!view.accepts(&json!("now"), (800, 600)));
-        view.previous = Some(("last".into(), Instant::now() - Duration::from_secs(2)));
+        view.previous[1].1 = Instant::now() - Duration::from_secs(2);
         assert!(!view.accepts(&json!("last"), size));
         view.last = Instant::now() - IDLE;
         assert!(!view.matches(&c, &args));

@@ -531,7 +531,7 @@ export function TaskInboxBoard(props: BoardProps) {
                                   item.controlPending ||
                                   !!item.management?.archivedAt ||
                                   (event.target as HTMLElement).closest(
-                                    "input,.inbox-task-menu,.inbox-role-stack,[role=menuitem]",
+                                    "input,.inbox-task-actions,.inbox-role-popover,[role=menuitem]",
                                   )
                                 )
                                   return;
@@ -577,16 +577,12 @@ export function TaskInboxBoard(props: BoardProps) {
                                 />
                               </Button>
                               {!props.selecting && (
-                                <div className="inbox-task-role-corner">
+                                <div className="inbox-task-actions">
                                   <TaskExecutionRoles
                                     items={[item]}
                                     label="任务执行角色"
                                     onTask={props.onOpen}
                                   />
-                                </div>
-                              )}
-                              {!props.selecting && (
-                                <div className="inbox-task-menu">
                                   <Menu
                                     label={`管理任务：${item.title}`}
                                     items={
@@ -726,7 +722,7 @@ export function TaskInboxBoard(props: BoardProps) {
                 <div className="inbox-task-open">
                   <TaskCardContent item={dragged} board={props} />
                 </div>
-                <span className="inbox-task-menu">
+                <span className="inbox-task-actions">
                   <MoreHorizontal size={14} />
                 </span>
               </div>

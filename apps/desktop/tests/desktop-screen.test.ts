@@ -5,8 +5,9 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { DesktopScreen } from "../src/components/DesktopScreen";
 
 const input = vi.fn();
+const onFrameError = vi.fn();
 let image: HTMLImageElement;
-let render: (id: string, submit?: typeof input, width?: number) => Promise<void>;
+let render: (id: string, submit?: typeof input, width?: number, live?: boolean) => Promise<void>;
 const key = (key: string, options: KeyboardEventInit = {}) => {
   const event = new KeyboardEvent("keydown", { key, ...options, bubbles: true, cancelable: true });
   act(() => {
@@ -27,12 +28,22 @@ beforeEach(async () => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   input.mockReset().mockResolvedValue(true);
+  onFrameError.mockReset();
   const div = document.body.appendChild(document.createElement("div"));
   const root = createRoot(div);
-  render = async (id, submit = input, width = 960) => {
+  render = async (id, submit = input, width = 960, live = true) => {
     const frame = { id, revision: id, image: "test.jpeg", width, height: 540 };
     await act(async () =>
-      root.render(createElement(DesktopScreen, { key: id, frame, input: submit, width: "100%" })),
+      root.render(
+        createElement(DesktopScreen, {
+          key: id,
+          frame,
+          input: submit,
+          width: "100%",
+          live,
+          onFrameError,
+        }),
+      ),
     );
     image = div.querySelector("img")!;
     image.setPointerCapture = vi.fn();
@@ -45,6 +56,15 @@ beforeEach(async () => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
   };
+});
+
+test("image errors are reported only after the current source finishes loading without pixels", () => {
+  Object.defineProperty(image, "complete", { value: false, configurable: true });
+  image.dispatchEvent(new Event("error"));
+  expect(onFrameError).not.toHaveBeenCalled();
+  Object.defineProperty(image, "complete", { value: true });
+  image.dispatchEvent(new Event("error"));
+  expect(onFrameError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "A" }));
 });
 
 test("only the focused image takes plain keys and Escape releases it", async () => {
@@ -115,6 +135,27 @@ test("resizing the screen during a drag cancels the gesture and releases keyboar
   await drain();
   expect(input).not.toHaveBeenCalled();
   expect(document.activeElement).not.toBe(image);
+});
+
+test("a stale frame cancels pending clicks and wheel motion before the image becomes live", async () => {
+  const wheel = (deltaY: number) =>
+    image.dispatchEvent(new WheelEvent("wheel", { deltaY, clientX: 240, clientY: 270 }));
+  wheel(20);
+  pointer("pointerdown");
+  pointer("pointerup");
+  await render("A", input, 960, false);
+  expect(document.activeElement).not.toBe(image);
+  expect(image.tabIndex).toBe(-1);
+  image.focus();
+  expect(document.activeElement).not.toBe(image);
+  expect(key("a")).toBe(false);
+  wheel(80);
+  await render("A");
+  wheel(20);
+  await drain();
+  expect(input).not.toHaveBeenCalled();
+  wheel(-80);
+  expect(input).toHaveBeenCalledExactlyOnceWith({ kind: "scroll", x: 0.25, y: 0.5, delta: 2 });
 });
 
 test.each(["blur", "window", "Escape", "device", "failed", "stale", "overflow"])(

@@ -17,6 +17,7 @@ export interface SelectProps {
   scopeKey?: string;
   searchable?: boolean;
   classes?: { trigger?: string; menu?: string; option?: string };
+  onCloseAutoFocus?: Primitive.SelectContentProps["onCloseAutoFocus"];
 }
 
 import * as Primitive from "@radix-ui/react-select";
@@ -33,6 +34,7 @@ export function Select({
   scopeKey,
   classes = {},
   searchable = shouldShowSelectSearch(options.length),
+  onCloseAutoFocus,
 }: SelectProps) {
   const trigger = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -89,6 +91,7 @@ export function Select({
           align="start"
           sideOffset={6}
           collisionPadding={12}
+          onCloseAutoFocus={onCloseAutoFocus}
         >
           {searchable && (
             <label className="lumo-select-search">

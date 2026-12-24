@@ -217,6 +217,70 @@ describe("Agent execution lifecycle", () => {
       );
     });
   });
+  it("starts the Lumo manager without a project file baseline, while retaining the durable save gate", async () => {
+    useHub.setState({ sessions: [{ ...session(), kind: "lumo" }] });
+    let releaseSave!: () => void;
+    const saving = new Promise<void>((resolve) => (releaseSave = resolve));
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "save_state") await saving;
+      if (command === "run_agent") complete(args.request);
+    });
+    const sending = useHub.getState().send("核对管家进度");
+    await vi.waitFor(() => expect(mock.call).toHaveBeenCalledWith("save_state", expect.anything()));
+    expect(mock.call.mock.calls.some(([command]) => command === "git_change_baseline")).toBe(false);
+    expect(mock.call.mock.calls.some(([command]) => command === "run_agent")).toBe(false);
+    releaseSave();
+    await sending;
+    expect(mock.call.mock.calls.filter(([command]) => command === "run_agent")).toHaveLength(1);
+    expect(mock.call.mock.calls.some(([command]) => command === "git_changes")).toBe(false);
+    expect(useHub.getState().sessions[0].status).toBe("completed");
+  });
+  it.each([false, true])(
+    "keeps project file tracking on ordinary and Lumo-delegated execution sessions (delegated=%s)",
+    async (delegated) => {
+      useHub.setState({
+        sessions: [
+          {
+            ...session(),
+            ...(delegated
+              ? {
+                  lumoDelegation: {
+                    parentSessionId: "manager",
+                    sourceRunId: "manager-run",
+                    kind: "task" as const,
+                  },
+                }
+              : {}),
+          },
+        ],
+      });
+      mock.call.mockImplementation(async (command, args) => {
+        if (command === "git_change_baseline" || command === "git_changes") return { files: [] };
+        if (command === "run_agent") complete(args.request);
+      });
+      await useHub.getState().send("检查并修复项目文件");
+      const baseline = mock.call.mock.calls.findIndex(
+        ([command]) => command === "git_change_baseline",
+      );
+      const launch = mock.call.mock.calls.findIndex(([command]) => command === "run_agent");
+      expect(baseline).toBeGreaterThanOrEqual(0);
+      expect(launch).toBeGreaterThan(baseline);
+      expect(mock.call).toHaveBeenCalledWith("git_changes", { cwd: "/fixture" });
+    },
+  );
+  it("does not launch the Lumo manager when its durable snapshot fails", async () => {
+    useHub.setState({ sessions: [{ ...session(), kind: "lumo" }] });
+    mock.call.mockImplementation(async (command) => {
+      if (command === "save_state") throw Error("snapshot unavailable");
+    });
+    await useHub.getState().send("打开浏览器");
+    expect(mock.call.mock.calls.some(([command]) => command === "run_agent")).toBe(false);
+    expect(mock.call.mock.calls.some(([command]) => command === "git_change_baseline")).toBe(false);
+    expect(useHub.getState().sessions[0].status).toBe("error");
+    expect(useHub.getState().sessions[0].messages.at(-1)?.sendError).toContain(
+      "snapshot unavailable",
+    );
+  });
   it("keeps an A2A mention on the user turn while launching the local Lumo executor", async () => {
     useHub.setState({
       sessions: [{ ...session(), kind: "lumo" }],

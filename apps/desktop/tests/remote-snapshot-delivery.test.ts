@@ -39,7 +39,7 @@ test("saving a desktop control pairing does not reconnect a departed peer or sen
   vi.stubGlobal("window", new EventTarget());
   const server = "http://127.0.0.1:4545";
   vi.stubEnv("VITE_LUMO_API", server);
-  useRemoteAccess.setState({ access: { id: "test-access", accepting: true } });
+  useRemoteAccess.setState({ access: null });
   const remote = createRemote("mobile");
   const saved = Promise.withResolvers<void>();
   boundary.call.mockReset().mockImplementation(async (name) => {
@@ -176,8 +176,27 @@ test("the production host negotiates snapshot receipts and fences them across pe
     await receive({ type: "snapshot_ack", id: snapshots()[2].receiptId });
     await vi.advanceTimersByTimeAsync(750);
     expect(snapshots()).toHaveLength(4);
+
+    // Toggling collaboration on the same socket must retire the previous
+    // receipt while still waiting for the next one before streaming changes.
+    useRemoteAccess.setState({ access: null });
+    await vi.advanceTimersByTimeAsync(750);
+    expect(snapshots()).toHaveLength(5);
+    useRemoteAccess.setState({ access: { id: "reopened", accepting: true } });
+    await vi.advanceTimersByTimeAsync(750);
+    expect(snapshots()).toHaveLength(6);
+    const latest = snapshots()[5].receiptId;
+    expect(latest).toMatch(/^\d+$/);
+    boundary.changed();
+    await receive({ type: "snapshot_ack", id: snapshots()[3].receiptId });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(snapshots()).toHaveLength(6);
+    await receive({ type: "snapshot_ack", id: latest });
+    await vi.advanceTimersByTimeAsync(750);
+    expect(snapshots()).toHaveLength(7);
   } finally {
-    await remote.remoteSuspend();
+    remote.dispose();
+    useRemoteAccess.setState({ access: null });
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();

@@ -16,12 +16,14 @@ import { useHub, patchSession } from "../src/lib/store";
 import { dispatchRemote, useRemote } from "../src/lib/remote";
 import { computerSessionIndex } from "../src/lib/computer-session-index";
 import { emptyInboxPage, useTaskInbox } from "../src/lib/task-inbox";
+import { useRemoteAccess } from "../src/lib/remote-access";
 import { invalidateModelCatalogs } from "../src/lib/agent-models";
 import { lumoAppearances } from "../src/lib/lumo-appearance";
 
 const seed = useHub.getState();
 const request = (method: string, args = {}) => dispatchRemote({ type: "request", method, args });
 beforeEach(() => {
+  useRemoteAccess.setState({ access: { id: "test-access", accepting: true } });
   invalidateModelCatalogs();
   mock.call.mockReset().mockResolvedValue({ items: [] });
   useTaskInbox.setState({ page: emptyInboxPage });

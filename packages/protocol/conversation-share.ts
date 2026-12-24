@@ -9,6 +9,7 @@ export const shareDefaultLifetimeMs = 7 * 86400 * 1000;
 
 export const shareLimits = {
   title: 120,
+  agentName: 120,
   messages: 100,
   message: 32000,
   bytes: 5 * 1024 * 1024,
@@ -20,7 +21,8 @@ export const shareUploadCapability = "conversation_share_upload_v1";
 
 export type ShareLifetime = (typeof shareLifetimeOptions)[number]["seconds"];
 export type ShareRole = "user" | "assistant" | "system";
-export type ShareMessage = { role: ShareRole; text: string };
+export type ShareAgent = { name: string; logo?: string };
+export type ShareMessage = { role: ShareRole; text: string; agent?: ShareAgent };
 export type ShareContent = { title: string; messages: ShareMessage[] };
 export type ShareDraftMessage = ShareMessage & {
   id: string;

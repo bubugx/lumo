@@ -224,7 +224,10 @@ acceptance: try {
       "cleanup-5",
     ]);
     await open();
-    await dialog.getByRole("button", { name: "按位置清理", exact: true }).click();
+    const before = dialog.getByRole("tab", { name: "按位置清理", exact: true });
+    await dialog.getByRole("tab", { name: "勾选记录", selected: true }).press("ArrowRight");
+    assert.equal(await before.getAttribute("aria-selected"), "true");
+    assert(await before.evaluate((tab) => tab === document.activeElement));
     await dialog.getByRole("radio").nth(0).check();
     await shot("remote-schedule-cleanup");
     await confirm(3);

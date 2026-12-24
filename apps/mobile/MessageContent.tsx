@@ -1,6 +1,6 @@
 import { ArtifactScope } from "./ArtifactViewer";
 import React, { useState, useEffect, useRef } from "react";
-import { View, Text, Pressable, ActivityIndicator, ScrollView } from "react-native";
+import { View, Text, Pressable, ActivityIndicator, ScrollView, Platform } from "react-native";
 import Ionicons from "./MobileIcon";
 import {
   activityDetails,
@@ -144,7 +144,9 @@ function ProcessItem({
           )
         : "";
     return (
-      <View>
+      <View
+        {...(Platform.OS === "web" && block.textReference ? { dataSet: { shareExclude: "" } } : {})}
+      >
         {excerpt ? (
           <View style={styles.lumoQuotedReply}>
             <Ionicons name="arrow-undo-outline" size={13} color={colors.secondary} />
@@ -425,7 +427,10 @@ function ProcessGroup({
   const [open, setOpen] = useState(() => view.expanded.has(expansionKey));
   const running = !messageStopped && blocks.some(activityRunning);
   return (
-    <View style={{ marginVertical: 8 }}>
+    <View
+      style={{ marginVertical: 8 }}
+      {...(Platform.OS === "web" ? { dataSet: { shareExclude: "" } } : {})}
+    >
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`执行过程，共 ${blocks.length} 项`}

@@ -1,5 +1,12 @@
 import { HistoryCache } from "./message-history";
-import type { Snapshot, ConnectionState, RemoteScope } from "./remote-types";
+import {
+  allowsCollaboration,
+  allowsDesktopControl,
+  remoteScope,
+  type Snapshot,
+  type ConnectionState,
+  type RemoteScope,
+} from "./remote-types";
 import {
   parsePairingLink,
   encryptPacket,
@@ -338,6 +345,7 @@ export class DeviceChannel {
       resolve: (r: any) => void;
       reject: (e: Error) => void;
       timer: ReturnType<typeof setTimeout>;
+      method: string;
     }
   >();
   private seen = new Map<string, number>();
@@ -348,9 +356,18 @@ export class DeviceChannel {
     };
   };
   update(p: Partial<ConnectionState>, replaceHistoryFor?: string) {
-    if (this.scope !== "collaboration" && p.status && p.status !== "connected")
+    if (!allowsCollaboration(this.scope) && p.status && p.status !== "connected")
       p = { ...p, snapshot: emptySnapshot };
     const approvalOnly = p.snapshot?.capabilities?.includes("approval_only_v1");
+    if (
+      !allowsCollaboration(this.scope) &&
+      p.snapshot &&
+      p.snapshot !== emptySnapshot &&
+      !approvalOnly
+    ) {
+      p = { ...p };
+      delete p.snapshot;
+    }
     if (p.snapshot === emptySnapshot || approvalOnly || p.authorization === "revoked")
       this.history.clear();
     this.state = {
@@ -396,6 +413,7 @@ export class DeviceChannel {
     this.update({
       status: this.active ? "connecting" : "offline",
       connectionEpoch: this.nextEpoch(),
+      replaced: undefined,
       pairing,
       error: "",
       ...(link ? { snapshot: emptySnapshot } : {}),
@@ -501,39 +519,36 @@ export class DeviceChannel {
         this.peerVersion++;
         this.probeFailures = 0;
         if (message.type === "consent") {
-          const scope =
-            message.scope === "screen"
-              ? "screen"
-              : message.scope === undefined || message.scope === "collaboration"
-                ? "collaboration"
-                : "approval";
+          const scope = remoteScope(message.scope);
+          const collaboration = allowsCollaboration(scope);
           const changed = this.scope !== scope;
+          const keepsScreen = allowsDesktopControl(this.scope) && allowsDesktopControl(scope);
           this.scope = scope;
           if (changed) {
             this.rejectPending(
               new RemoteConnectionError("authorization", "远程权限已变化，请重新读取。"),
+              keepsScreen,
             );
           }
-          const reset =
-            changed || (scope !== "collaboration" && this.state.snapshot === emptySnapshot);
+          const reset = changed || (!collaboration && this.state.snapshot === emptySnapshot);
           this.update({
             authorization: message.allowed ? "authorized" : "revoked",
             ...(!message.allowed || reset
               ? {
                   snapshot:
-                    message.allowed && scope !== "collaboration"
+                    message.allowed && (!collaboration || allowsDesktopControl(scope))
                       ? {
                           ...emptySnapshot,
-                          capabilities:
-                            scope === "screen"
-                              ? ["approval_only_v1", "remote_screen_v1"]
-                              : ["approval_only_v1"],
+                          capabilities: [
+                            ...(!collaboration ? ["approval_only_v1"] : []),
+                            ...(allowsDesktopControl(scope) ? ["remote_screen_v1"] : []),
+                          ],
                         }
                       : emptySnapshot,
                   availability: undefined,
                 }
               : {}),
-            ...(changed ? { connectionEpoch: this.nextEpoch() } : {}),
+            ...(changed && !keepsScreen ? { connectionEpoch: this.nextEpoch() } : {}),
             status: message.allowed ? "connected" : "offline",
             error: message.allowed ? "" : "桌面拒绝了这次连接",
           });
@@ -548,19 +563,19 @@ export class DeviceChannel {
             this.clearTimers();
             socket.close();
           }
-          if (message.allowed && scope === "collaboration")
+          if (message.allowed && collaboration)
             void this.request("availability_status")
               .then((availability) => {
                 if (
                   this.socket === socket &&
-                  this.scope === "collaboration" &&
+                  allowsCollaboration(this.scope) &&
                   availability?.settings
                 )
                   this.update({ availability });
               })
               .catch(() => {});
         }
-        if (message.type === "host_status" && this.scope === "collaboration") {
+        if (message.type === "host_status" && allowsCollaboration(this.scope)) {
           const availability = (
             message as unknown as { availability: ConnectionState["availability"] }
           ).availability;
@@ -569,7 +584,7 @@ export class DeviceChannel {
         if (message.type === "snapshot") {
           const snapshot = message.result as Snapshot;
           if (
-            this.scope !== "collaboration" &&
+            !allowsCollaboration(this.scope) &&
             !snapshot?.capabilities?.includes("approval_only_v1")
           )
             return;
@@ -625,6 +640,7 @@ export class DeviceChannel {
         );
         this.update({
           connectionEpoch: this.nextEpoch(),
+          replaced: event.code === 4001 ? true : undefined,
           ...(permanent && event.code !== 4001
             ? { authorization: "revoked" as const, snapshot: emptySnapshot }
             : {}),
@@ -650,12 +666,17 @@ export class DeviceChannel {
   private nextEpoch() {
     return (this.state.connectionEpoch || 0) + 1;
   }
-  private rejectPending(error: RemoteConnectionError) {
-    for (const request of this.pending.values()) {
+  private rejectPending(error: RemoteConnectionError, keepDesktop = false) {
+    for (const [id, request] of this.pending) {
+      if (
+        keepDesktop &&
+        (request.method.startsWith("remote_screen_") || request.method === "desktop_ping")
+      )
+        continue;
       clearTimeout(request.timer);
       request.reject(error);
+      this.pending.delete(id);
     }
-    this.pending.clear();
   }
 
   private recover(socket: DeviceSocket) {
@@ -678,12 +699,12 @@ export class DeviceChannel {
     );
   }
 
-  private probe(socket: DeviceSocket) {
+  private probe(socket: DeviceSocket, idleBeforeProbe = 20000) {
     if (
       this.probing === socket ||
       this.socket !== socket ||
       this.state.status !== "connected" ||
-      Date.now() - this.lastPeerMessage < 20000
+      Date.now() - this.lastPeerMessage < idleBeforeProbe
     )
       return;
     this.probing = socket;
@@ -802,9 +823,13 @@ export class DeviceChannel {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new RemoteConnectionError("timeout", "电脑响应超时，请重试"));
-        if (method === "send_message" && socket) this.probe(socket);
+        if (socket) {
+          if (method === "remote_screen_frame" || method === "remote_screen_open")
+            this.probe(socket, 8000);
+          else if (method === "send_message") this.probe(socket);
+        }
       }, timeout);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, method });
       try {
         this.send({ type: "request", id, method, args });
       } catch (e) {

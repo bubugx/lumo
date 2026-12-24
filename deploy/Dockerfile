@@ -12,6 +12,7 @@ COPY packages/protocol/package.json packages/protocol/package.json
 RUN pnpm --filter @lumo/server... install --prod --frozen-lockfile --ignore-scripts --config.node-linker=isolated
 COPY apps/server/src apps/server/src
 COPY apps/server/scripts apps/server/scripts
+COPY apps/desktop/public/agent-logos apps/desktop/public/agent-logos
 COPY packages/protocol packages/protocol
 ENV NODE_ENV=production LUMO_SERVER_HOST=0.0.0.0 PORT=4545 LUMO_SERVER_DB=/data/lumo.sqlite
 USER node

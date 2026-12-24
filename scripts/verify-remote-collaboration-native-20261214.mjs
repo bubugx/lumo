@@ -126,7 +126,7 @@ function source(side) {
  await call('save_state',{snapshot:seed});useHub.setState(seed);useHub.setState({detect:async()=>useHub.setState({detections:[{id:'codex',installed:true}],detecting:false}),scan:async()=>{}});createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);await until(()=>state().ready,'production store initialization');
  ${
    remote
-     ? `await desktopRemote.rememberRemote(bootstrap.config);await desktopRemote.remoteStart(bootstrap.config);await post('progress',{side:'remote',ready:true});`
+     ? `const {startRemoteAccess}=await import('./lib/remote');await startRemoteAccess();await desktopRemote.rememberRemote(bootstrap.config);await desktopRemote.remoteStart(bootstrap.config);await post('progress',{side:'remote',ready:true});`
      : `
  await devices.connect(bootstrap.link);await until(()=>devices.state.status==='connected','remote trusted consent');const deviceId=devices.state.activeDeviceId;
  await until(()=>devices.snapshotFor(deviceId)?.snapshot.capabilities?.includes('collaboration_workcopies'),'remote capability snapshot');

@@ -127,26 +127,32 @@ const bridge = createServer(async (request, response) => {
 });
 await new Promise((done) => bridge.listen(0, "127.0.0.1", done));
 const endpoint = `http://127.0.0.1:${bridge.address().port}/${secret}/`;
-const source = `import React from'react';import{createRoot}from'react-dom/client';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{call}from'./lib/bridge';import{devices}from'./lib/devices';import{SettingsPage}from'./components/Management';import{mobileRemote,desktopRemote,initRemote,startRemoteAccess}from'./lib/remote';import{endRemoteAccess,useRemoteAccess}from'./lib/remote-access';import'./styles.less';import'./theme.less';
+const source = `import React from'react';import{createRoot}from'react-dom/client';import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{call}from'./lib/bridge';import{devices}from'./lib/devices';import{SettingsPage}from'./components/Management';import{App}from'./App';import{initComputerWorkspace,openComputerSession}from'./lib/computer-workspace';import{mobileRemote,desktopRemote,initRemote,startRemoteAccess}from'./lib/remote';import{endRemoteAccess,useRemoteAccess}from'./lib/remote-access';import'./styles.less';import'./theme.less';
 const endpoint=${JSON.stringify(endpoint)};const post=(route,data)=>fetch(endpoint+route,{method:'POST',body:JSON.stringify(data)});(async()=>{try{
 if(new URLSearchParams(location.search).has('controller')){
   useHub.setState({settingsTarget:{tab:'remote',itemId:'desktop'}});
-  createRoot(document.getElementById('root')).render(<div className="main-shell" style={{height:'100%'}}>
+  const controller=createRoot(document.getElementById('root'));controller.render(<div className="main-shell" style={{height:'100%'}}>
     <div className="settings-back">返回聊天</div><SettingsPage/>
   </div>);
   window.__qaPair=(link)=>devices.connect(link);
+  window.__qaOpenSession=async(sessionId)=>{
+    const id=devices.state.activeDeviceId;
+    useHub.setState({ready:true,detecting:false,init:async()=>{},page:"workbench"});
+    await initComputerWorkspace();
+    openComputerSession(id,sessionId);
+    controller.render(<App initialOnboarding={false}/>);
+  };
   return;
 }
-const configs=await(await fetch(endpoint+'bootstrap')).json();const seed={...initial,workspaces:[],sessions:[],roles:[],profiles:[],plugins:[],petEnabled:false,hostEventCursor:0};await call('save_state',{snapshot:seed});useHub.setState({...seed,ready:true});const startupAccess=await call('remote_access_status');if(Boolean(startupAccess?.accepting)!==(configs.bootMode==='restore'))throw Error('远程接入开关未按预期恢复');await initRemote();if(!startupAccess){let blocked=false;try{const cfg=configs.phoneConfig;await call('remote_connect',{server:cfg.server,room:cfg.room,token:cfg.desktopToken,key:cfg.key,channel:'mobile',accessId:'closed',connectionId:'closed-access'});}catch(error){blocked=String(error).includes('远程接入未开启');}if(!blocked)throw Error('宿主允许在远程接入关闭时建连');}if(configs.bootMode==='enable'){await mobileRemote.rememberRemote(configs.phoneConfig);await desktopRemote.rememberRemote(configs.desktopConfig);await startRemoteAccess();}createRoot(document.getElementById('root')).render(<main style={{padding:32}}><h1>手机协助电脑配对原生验收</h1><p>隔离数据目录、实际加密中继、实际原生桥</p></main>);await post('ready',{passed:true});let polling=false;setInterval(async()=>{if(polling)return;polling=true;try{const command=await(await fetch(endpoint+'access-command')).json();const access=useRemoteAccess.getState().access;
+const configs=await(await fetch(endpoint+'bootstrap')).json();const seed={...initial,workspaces:[],sessions:[],roles:[],profiles:[],plugins:[],petEnabled:false,hostEventCursor:0};await call('save_state',{snapshot:seed});useHub.setState({...seed,ready:true});const startupAccess=await call('remote_access_status');if(Boolean(startupAccess?.accepting)!==(configs.bootMode==='restore'))throw Error('远程接入开关未按预期恢复');await initRemote();if(!startupAccess){let blocked=false;try{const cfg=configs.phoneConfig;await call('remote_connect',{server:cfg.server,room:cfg.room,token:cfg.desktopToken,key:cfg.key,channel:'mobile',accessId:'closed',connectionId:'closed-access'});}catch(error){blocked=String(error).includes('远程连接未开启');}if(!blocked)throw Error('宿主接受了已经失效的协作令牌');}if(configs.bootMode==='enable'){await mobileRemote.rememberRemote(configs.phoneConfig);await desktopRemote.rememberRemote(configs.desktopConfig);await startRemoteAccess();await Promise.all([mobileRemote.restoreRemote(),desktopRemote.restoreRemote()]);}createRoot(document.getElementById('root')).render(<main style={{padding:32}}><h1>手机协助电脑配对原生验收</h1><p>隔离数据目录、实际加密中继、实际原生桥</p></main>);await post('ready',{passed:true});let polling=false;setInterval(async()=>{if(polling)return;polling=true;try{const command=await(await fetch(endpoint+'access-command')).json();const access=useRemoteAccess.getState().access;
 
-if(command==='check'&&access){
-  globalThis.screenCheck=await call('remote_screen_check',{accessId:access.id}).then(()=>'ready',error=>String(error));
+if(command==='check'){
+  globalThis.screenCheck=await call('remote_screen_check').then(()=>'ready',error=>String(error));
 }
 if(command==='disconnect')await mobileRemote.remoteSuspend();
 if(command==='resume')await mobileRemote.restoreRemote();
 if(command==='unpair')await desktopRemote.remoteClose();
-if(command?.scope)await mobileRemote.setScope(command.scope);
-if(command?.desktopScope)await desktopRemote.setScope(command.desktopScope);
+if(command==='authorize-desktops')await Promise.all([mobileRemote.authorizeDesktop(),desktopRemote.authorizeDesktop()]);
 if(command==='end'&&access)await endRemoteAccess(access.id);if(command==='open'&&!access)await startRemoteAccess();const raw=await call('device_controller_storage',{key:'assisted-registry',action:'read'});const channels=raw?JSON.parse(raw):[];const credentials=[];for(const channel of channels){const value=await call('remote_credentials',{channel,clear:false});credentials.push({channel,trusted:value?.trusted,delegated:value?.delegated,peerName:value?.peerName,peerFingerprint:value?.peerFingerprint,room:value?.room})}await post('status',{screenCheck:globalThis.screenCheck,sharing:mobileRemote.useRemote.getState().sharing,desktopSharing:desktopRemote.useRemote.getState().sharing,phoneRoom:mobileRemote.useRemote.getState().config?.room,desktopRoom:desktopRemote.useRemote.getState().config?.room,phoneApproved:mobileRemote.useRemote.getState().approved,accessId:useRemoteAccess.getState().access?.id,channels,credentials})}finally{polling=false}},150)}catch(error){await post('ready',{passed:false,error:String(error)})}})();`;
 const clients = [];
 verification: try {
@@ -390,7 +396,7 @@ verification: try {
   assert.deepEqual(await phone.request("desktop_ping"), { ok: true });
 
   await assert.rejects(phone.request("remote_screen_open"), /未授权/);
-  accessCommand = { scope: "screen", desktopScope: "screen" };
+  accessCommand = "authorize-desktops";
   const screensReady = () =>
     [phone, originalDesktop].every(
       (client) =>
@@ -398,6 +404,15 @@ verification: try {
         client.state.snapshot.capabilities?.includes("remote_screen_v1"),
     );
   await until(screensReady, "desktop control available on both devices");
+  const screenEpoch = phone.state.connectionEpoch;
+  accessCommand = "end";
+  await until(
+    () =>
+      result && !result.accessId && phone.state.snapshot.capabilities?.includes("approval_only_v1"),
+    "Lumo collaboration stops while screen control stays available",
+  );
+  assert(screensReady());
+  assert.equal(phone.state.connectionEpoch, screenEpoch);
   assert.deepEqual(phone.state.snapshot.sessions, []);
   accessCommand = "check";
   await until(() => !!result?.screenCheck, "read-only native desktop permission check");
@@ -406,8 +421,8 @@ verification: try {
   // Never request a real frame on the developer's desktop.
   await assert.rejects(phone.request("remote_screen_input", { id: "closed" }), /已关闭/);
   await assert.rejects(phone.request("remote_window_open"), /桌面/);
-  await assert.rejects(phone.request("native_catalog"), /桌面/);
-  await assert.rejects(phone.request("session_index"), /桌面/);
+  await assert.rejects(phone.request("native_catalog"), /Lumo 远程连接/);
+  await assert.rejects(phone.request("session_index"), /Lumo 远程连接/);
   assert(!result.sharing && !result.desktopSharing);
   phone.disconnect();
   await until(() => result && !result.phoneApproved, "phone disconnected");
@@ -420,23 +435,18 @@ verification: try {
   );
   accessCommand = "resume";
   await until(screensReady, "host resumes without a new invitation");
-  const beforeRestart = result.accessId;
-  await boot("restore");
+  await boot("closed");
   await until(
-    () =>
-      !!result?.accessId &&
-      result.accessId !== beforeRestart &&
-      result.phoneApproved &&
-      screensReady(),
+    () => result && !result.accessId && result.phoneApproved && screensReady(),
     "desktop control survives restart",
   );
   await assert.rejects(phone.request("remote_screen_frame", { id: "closed" }), /已关闭/);
-  accessCommand = { scope: "collaboration" };
+  accessCommand = "open";
   await until(
     () => phone.state.snapshot.capabilities?.includes("device_tasks"),
     "collaboration restored",
   );
-  await assert.rejects(phone.request("remote_screen_open"), /未授权/);
+  assert(screensReady());
 
   const revoke = await relay.inject({
     method: "DELETE",
@@ -457,7 +467,7 @@ verification: try {
   accessCommand = "end";
   await until(
     () => result && !result.accessId && phone.state.status !== "connected",
-    "access disabled locally and phone disconnected",
+    "collaboration is disabled after unpairing the phone",
   );
   assert.equal(result.credentials[0].trusted, true);
   await boot("closed");
@@ -487,7 +497,7 @@ verification: try {
       permission,
       persisted: true,
       idleUntilOpened: true,
-      scopeDowngrade: true,
+      collaborationToggleKeepsDesktopControl: true,
       hostDisconnect: true,
       permanentUnpairBothWays: true,
     },

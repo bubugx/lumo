@@ -36,6 +36,12 @@ export type DraftMessage = ShareDraftMessage & {
 export type ShareTextPart = { text: string; marked?: boolean; masked?: boolean };
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+function splitsSurrogate(text: string, offset: number) {
+  const before = text.charCodeAt(offset - 1);
+  const after = text.charCodeAt(offset);
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
+}
+
 export function shareTextParts(row: DraftMessage, preview: boolean): ShareTextPart[] {
   const parts: ShareTextPart[] = [];
   let start = 0;
@@ -59,11 +65,31 @@ export function shareTextParts(row: DraftMessage, preview: boolean): ShareTextPa
   return parts;
 }
 
-function sharePreviewText(row: DraftMessage) {
+export function sharePreviewText(row: DraftMessage) {
   if (!row.masks.length) return row.text;
   return shareTextParts(row, true)
     .map((part) => part.text)
     .join("");
+}
+
+export function shareMaskRanges(row: DraftMessage, preview: boolean) {
+  let delta = 0;
+  return row.masks.map((mask) => {
+    const start = mask.start + delta;
+    const end = preview ? start + shareMaskToken.length : mask.end;
+    if (preview) delta += shareMaskToken.length - (mask.end - mask.start);
+    return { start, end, mask };
+  });
+}
+
+export function shareMasksInSelection(
+  row: DraftMessage,
+  selection: TextSelection,
+  preview: boolean,
+) {
+  return shareMaskRanges(row, preview)
+    .filter(({ start, end }) => selection.start <= start && selection.end >= end)
+    .map(({ mask }) => mask);
 }
 
 function sourceOffset(masks: TextSelection[], offset: number, end: boolean) {
@@ -81,21 +107,29 @@ function mergeMasks(masks: TextSelection[]) {
   const result: TextSelection[] = [];
   for (const mask of masks.sort((left, right) => left.start - right.start)) {
     const last = result.at(-1);
-    if (last && last.end >= mask.start) last.end = Math.max(last.end, mask.end);
+    if (last && last.end > mask.start) last.end = Math.max(last.end, mask.end);
     else result.push({ ...mask });
   }
   return result;
 }
 
-const markdownGap = /^(?:[\s*_~`>|#[\]{}()+.\\-]|<br\s*\/?>)*$/i;
-const contextText = (value: string) => value.replace(/[\s*_~`>|#[\]{}()+.\\-]+/g, "");
+const markdownGap = /^(?:[\s*_~`>|#[\]{}()+.\\-]|\n[\t ]*\d{1,9}[.)](?=[\t ])|<br\s*\/?>)*$/i;
+const contextText = (value: string) =>
+  value.replace(/^[\t ]*\d{1,9}[.)](?=[\t ])/gm, "").replace(/[\s*_~`>|#[\]{}()+.\\-]+/g, "");
 
-export function shareSelectionInSource(text: string, selection: RenderedShareSelection) {
-  const pieces = selection.pieces.map((piece) => redactShareText(piece).trim()).filter(Boolean);
+export function shareSelectionInSource(
+  text: string,
+  selection: RenderedShareSelection,
+  redact: "selection" | "source" | false = "selection",
+) {
+  const matchText = (value: string) => (redact === "selection" ? redactShareText(value) : value);
+  const sourceContext = (value: string) =>
+    contextText(redact === "source" ? redactShareText(value) : value);
+  const pieces = selection.pieces.map((piece) => matchText(piece).trim()).filter(Boolean);
   if (!pieces.length) return;
   const [first, ...rest] = pieces;
-  const prefix = contextText(selection.prefix);
-  const suffix = contextText(selection.suffix);
+  const prefix = contextText(matchText(selection.prefix));
+  const suffix = contextText(matchText(selection.suffix));
   let best: TextSelection | undefined;
   let bestScore = -1;
   for (let start = text.indexOf(first); start !== -1; start = text.indexOf(first, start + 1)) {
@@ -109,8 +143,8 @@ export function shareSelectionInSource(text: string, selection: RenderedShareSel
       end = next + piece.length;
     }
     if (end === -1) continue;
-    const before = contextText(text.slice(Math.max(0, start - 120), start));
-    const after = contextText(text.slice(end, end + 120));
+    const before = sourceContext(text.slice(Math.max(0, start - 120), start));
+    const after = sourceContext(text.slice(end, end + 120));
     let left = 0;
     let right = 0;
     while (
@@ -270,11 +304,12 @@ export function useShareDraft(
   function edit(id: string, selection: TextSelection, mode: "mask" | "keep", preview: boolean) {
     if (selection.start >= selection.end) return;
     change(id, (row) => {
-      const start = preview ? sourceOffset(row.masks, selection.start, false) : selection.start;
-      const end = preview ? sourceOffset(row.masks, selection.end, true) : selection.end;
+      let start = preview ? sourceOffset(row.masks, selection.start, false) : selection.start;
+      let end = preview ? sourceOffset(row.masks, selection.end, true) : selection.end;
       if (start < 0 || start >= end || end > row.text.length) return row;
-      if (mode === "mask")
-        return { ...row, included: true, masks: mergeMasks([...row.masks, { start, end }]) };
+      if (splitsSurrogate(row.text, start)) start--;
+      if (splitsSurrogate(row.text, end)) end++;
+      if (mode === "mask") return { ...row, masks: mergeMasks([...row.masks, { start, end }]) };
       return {
         ...row,
         included: true,
@@ -289,6 +324,17 @@ export function useShareDraft(
         truncated: false,
       };
     });
+  }
+
+  function unmask(id: string, masks: readonly TextSelection[]) {
+    if (operation.current || !masks.length) return;
+    setError("");
+    change(id, (row) => ({
+      ...row,
+      masks: row.masks.filter(
+        (mask) => !masks.some(({ start, end }) => start === mask.start && end === mask.end),
+      ),
+    }));
   }
 
   function editRendered(
@@ -341,7 +387,11 @@ export function useShareDraft(
         .slice(0, shareLimits.title)
         .replace(/\p{Surrogate}/gu, "")
         .trimEnd(),
-      messages: included.map((row) => ({ role: row.role, text: sharePreviewText(row) })),
+      messages: included.map((row) => ({
+        role: row.role,
+        text: sharePreviewText(row).replace(/\p{Surrogate}/gu, "�"),
+        ...(row.agent ? { agent: row.agent } : {}),
+      })),
     }),
     [included, title],
   );
@@ -391,6 +441,7 @@ export function useShareDraft(
     withMessage,
     edit,
     editRendered,
+    unmask,
     publish,
     include: (id: string, included: boolean) =>
       withMessage(id, () => change(id, (row) => ({ ...row, included }))),

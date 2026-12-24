@@ -174,6 +174,10 @@ test("one failed computer does not terminate the other; aggregate uses full fetc
   f.complete(run.tasks[1]);
   await f.coordinator.sync();
   expect(run.summary?.deviceId).toBe("b");
+  expect(run.summary?.commandId).toBe(run.summary?.id);
+  expect(run.summary?.attemptId).not.toBe(run.tasks[1].attemptId);
+  expect(run.summary?.contextSnapshot?.taskId).toBe(run.summary?.id);
+  expect(run.summary?.contextSnapshot?.intent.instruction).toBe(run.summary?.instruction);
   expect(run.summary?.instruction).toContain("执行失败");
   expect(run.summary?.instruction).toContain("b 完整结果");
   expect(run.summary?.instruction).not.toContain("截取的快照");

@@ -234,6 +234,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   mentionNames,
   sessionId,
   messageBody,
+  shareExclude,
   appLinks = false,
   tail,
   messageId,
@@ -245,6 +246,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   mentionNames?: readonly string[];
   sessionId?: string;
   messageBody?: boolean;
+  shareExclude?: boolean;
   appLinks?: boolean;
   tail?: ReactNode;
   messageId?: string;
@@ -304,6 +306,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
       ref={container}
       className={`markdown${streaming ? " is-streaming" : ""}`}
       data-message-body={messageBody || undefined}
+      data-share-exclude={shareExclude || undefined}
     >
       <MarkdownImageSession.Provider key="formatted" value={sessionId}>
         <RemoteMarkdown.Provider value={remote}>

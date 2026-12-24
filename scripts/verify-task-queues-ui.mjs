@@ -102,8 +102,45 @@ try {
     "Assigning and filtering groups preserves all five stages; only ready tasks show the global badge when enabled; new tasks inherit the selected queue",
   );
 
-  await page.getByRole("button", { name: "查看任务：移动端任务详情调整", exact: true }).click();
   const detail = page.getByRole("region", { name: "任务详情", exact: true });
+  await page.getByRole("button", { name: "查看任务：核对任务状态与操作", exact: true }).click();
+  const instruction = detail.getByRole("textbox", { name: "任务说明", exact: true });
+  const draft = "仅核对选中的任务，保留这段尚未保存的说明";
+  await instruction.fill(draft);
+  await detail.locator(".inbox-execution-settings > summary").click();
+  await detail.locator(".inbox-automation-fields summary").click();
+  await detail.getByRole("combobox", { name: "角色选择方式" }).click();
+  await page.getByRole("option", { name: "使用所选执行器", exact: true }).click();
+  await page.getByRole("button", { name: "管理任务：补充发布渠道", exact: true }).click();
+  await page.getByRole("menuitem", { name: "移入内容制作", exact: true }).click();
+  await page.locator('[data-task-id="clarify-task"]').waitFor({ state: "hidden" });
+  const afterOtherTitle = await detail.getByRole("textbox", { name: "任务名称" }).inputValue();
+  const afterOtherMove = await instruction.inputValue();
+  await detail.getByRole("combobox", { name: "任务队列", exact: true }).click();
+  await page.getByRole("option", { name: "内容制作", exact: true }).click();
+  await page.locator('[data-task-id="delete-task"]').waitFor({ state: "hidden" });
+  assert.deepEqual(
+    [afterOtherTitle, afterOtherMove, await instruction.inputValue()],
+    ["核对任务状态与操作", draft, draft],
+  );
+  await detail.getByRole("button", { name: "保存任务", exact: true }).click();
+  await page.waitForFunction(() =>
+    window.taskManagementQA.writes.some((write) => write.action === "edit"),
+  );
+  const saved = await page.evaluate(() => window.taskManagementQA.items());
+  const active = saved.find((item) => item.id === "delete-task");
+  assert.equal(active.title, "核对任务状态与操作");
+  assert.equal(active.instruction, draft);
+  assert.equal(active.automation.columnId, content.id);
+  assert.equal(active.automation.roleMode, "direct");
+  assert.equal(
+    saved.find((item) => item.id === "clarify-task").instruction,
+    original.find((item) => item.id === "clarify-task").instruction,
+  );
+  await detail.getByRole("button", { name: "关闭任务详情", exact: true }).click();
+  checks.push("Moving another card and the open task preserves its unsaved text and role on save");
+
+  await page.getByRole("button", { name: "查看任务：移动端任务详情调整", exact: true }).click();
   await detail.getByRole("button", { name: "任务", exact: true }).click();
   await detail.getByRole("combobox", { name: "任务队列", exact: true }).click();
   await page.getByRole("option", { name: "内容制作", exact: true }).click();

@@ -29,7 +29,7 @@ export async function verifyExperience(page, pass, screenshot, png) {
         id: "b-running",
         name: "B 正在运行",
         workspaceId: "b",
-        status: "thinking",
+        status: "completed",
         messages: [],
         pluginContexts: [],
       },
@@ -56,17 +56,32 @@ export async function verifyExperience(page, pass, screenshot, png) {
     "固定项目",
     "普通项目",
     "执行项目",
-  ]); // Both A and B execute; retain stable order.
+  ]);
   await page.evaluate(() => {
     const h = window.__qa.hub.getState();
     h.update({
       sessions: h.sessions.map((s) => (s.id === "qa" ? { ...s, status: "completed" } : s)),
     });
   });
+  await page.waitForFunction(() => window.__qa.hub.getState().sessions[0].status === "completed");
+  assert.deepEqual(await page.locator(".project-heading span").allTextContents(), [
+    "固定项目",
+    "普通项目",
+    "执行项目",
+  ]);
+  await page.evaluate(() => {
+    const h = window.__qa.hub.getState();
+    h.update({
+      sessions: h.sessions.map((s) =>
+        s.id === "b-running" ? { ...s, status: "thinking", runId: "run-b" } : s,
+      ),
+    });
+  });
   await page.waitForFunction(
     () => document.querySelectorAll(".project-heading span")[1]?.textContent === "执行项目",
   );
-  assert.equal(await page.locator('.chat-open[title="B 正在运行"]').count(), 1);
+  const projectB = page.getByRole("region", { name: "执行项目 的会话", exact: true });
+  assert.equal(await projectB.getByRole("button", { name: /^B 正在运行/ }).count(), 1);
   assert.equal(await page.locator(".project-manage").count(), 0);
   await page.getByRole("button", { name: "执行项目", exact: true }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "在文件夹中打开", exact: true }).click();
@@ -75,16 +90,21 @@ export async function verifyExperience(page, pass, screenshot, png) {
       (c) => c.command === "open_project" && c.args.target === "folder" && c.args.path === "/qa/b",
     ),
   );
+  await page.getByRole("button", { name: "固定项目", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "取消固定项目", exact: true }).click();
+  await page.waitForFunction(() => window.__qa.hub.getState().workspaces.every((w) => !w.pinnedAt));
   await page.getByRole("button", { name: "执行项目", exact: true }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "固定项目到顶部", exact: true }).click();
   await page.waitForFunction(
-    () => document.querySelector(".project-heading span")?.textContent === "执行项目",
+    () =>
+      window.__qa.hub.getState().workspaces.find((w) => w.id === "b")?.pinnedAt &&
+      document.querySelector(".project-heading span")?.textContent === "执行项目",
   );
   await page.getByRole("button", { name: "执行项目", exact: true }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "查看项目归档会话", exact: true }).click();
   await page.getByRole("heading", { name: "归档会话", exact: true }).waitFor();
   assert.equal(await page.locator(".archive-session").count(), 2);
-  const search = page.getByRole("textbox", { name: "搜索归档会话", exact: true });
+  const search = page.getByRole("searchbox", { name: "搜索归档会话", exact: true });
   await search.focus();
   const searchStyle = await search.evaluate((el) => ({
     border: getComputedStyle(el).borderWidth,
@@ -108,7 +128,7 @@ export async function verifyExperience(page, pass, screenshot, png) {
   await page.waitForFunction(
     () => window.__qa.hub.getState().sessions.filter((s) => s.archivedAt).length === 0,
   );
-  pass("项目整体按固定/执行排序且不重复会话；右键固定、打开文件夹和跳转项目归档；批量恢复");
+  pass("任务完成后项目保留原顺序，启动任务时项目置于固定项之后，右键打开文件夹并批量恢复归档");
   await page.evaluate(() => {
     const h = window.__qa.hub.getState();
     h.update({
@@ -139,8 +159,8 @@ export async function verifyExperience(page, pass, screenshot, png) {
   );
   await page.getByRole("combobox", { name: "选择 Agent", exact: true }).click();
   await page.getByRole("option", { name: "Codex", exact: true }).click();
-  const choose = page.getByRole("button", { name: "选择模型", exact: true });
-  await choose.click();
+  await page.getByRole("button", { name: "选择思考深度", exact: true }).click();
+  await page.getByRole("button", { name: "切换模型", exact: true }).click();
   await page.getByRole("option", { name: "模型 A", exact: true }).click();
   assert.equal(
     await page.evaluate(
@@ -222,10 +242,12 @@ export async function verifyExperience(page, pass, screenshot, png) {
   });
   await page.getByRole("button", { name: "新建任务", exact: true }).click();
   await page.getByRole("textbox", { name: "任务名称", exact: true }).fill("富文本计划验收");
-  await page.getByRole("button", { name: "选择模型", exact: true }).click();
+  const choose = page.getByRole("button", { name: "选择模型", exact: true });
+  await choose.click();
   await page.getByRole("option", { name: "模型 A", exact: true }).click();
   await page.getByRole("combobox", { name: "选择思考深度", exact: true }).click();
   await page.getByRole("option", { name: "高", exact: true }).click();
+  await page.getByText("高级选项", { exact: true }).click();
   await page.getByRole("combobox", { name: "定时任务项目", exact: true }).click();
   await page.getByRole("option", { name: "普通项目", exact: true }).click();
   const prompt = page.getByRole("textbox", { name: "定时任务指令", exact: true });
@@ -297,25 +319,22 @@ export async function verifyExperience(page, pass, screenshot, png) {
   );
   pass("角色配置可发现并选择 Agent 账号下的具体原生模型");
   await page.getByRole("button", { name: "知识库", exact: true }).click();
-  for (const label of ["搜索知识库", "试搜知识库"]) {
-    const input = page.getByRole(label === "搜索知识库" ? "searchbox" : "textbox", {
-      name: label,
-      exact: true,
-    });
-    await input.focus();
-    const style = await input.evaluate((el) => ({
-      border: getComputedStyle(el).borderWidth,
-      shadow: getComputedStyle(el).boxShadow,
-      outline: getComputedStyle(el).outlineStyle,
-      appearance: getComputedStyle(el).appearance,
-    }));
-    assert.equal(style.border, "0px");
-    assert.equal(style.shadow, "none");
-    assert.equal(style.outline, "none");
-    assert.equal(style.appearance, "none");
-  }
+  const knowledge = page.getByRole("tabpanel", { name: "全局知识库" });
+  const knowledgeSearch = knowledge.getByRole("searchbox", { name: "搜索全局知识库", exact: true });
+  await knowledgeSearch.focus();
+  assert.equal(await knowledge.locator("input").count(), 1);
+  const knowledgeSearchStyle = await knowledgeSearch.evaluate((el) => ({
+    border: getComputedStyle(el).borderWidth,
+    shadow: getComputedStyle(el).boxShadow,
+    outline: getComputedStyle(el).outlineStyle,
+    appearance: getComputedStyle(el).appearance,
+  }));
+  assert.equal(knowledgeSearchStyle.border, "0px");
+  assert.equal(knowledgeSearchStyle.shadow, "none");
+  assert.equal(knowledgeSearchStyle.outline, "none");
+  assert.equal(knowledgeSearchStyle.appearance, "none");
   await page.screenshot({ path: resolve(screenshot, "16-knowledge-inputs.png") });
-  pass("知识库列表搜索和试搜输入统一单层边框，聚焦无额外边框、阴影或原生外观");
+  pass("知识库使用单个搜索框，聚焦时保持单层边框");
   await page.evaluate(() => {
     localStorage.setItem(
       "lumo.browser-history",
@@ -354,15 +373,24 @@ export async function verifyExperience(page, pass, screenshot, png) {
       role = h.roles.find((r) => r.name === "原生模型角色"),
       session = h.sessions.find((s) => s.id === "qa");
     h.update({
-      tool: "team",
+      tool: null,
       sessions: h.sessions.map((s) =>
         s.id !== "qa"
           ? s
           : {
               ...session,
               mode: "team",
+              collaborationView: "summary",
               roleIds: [role.id],
               status: "completed",
+              messages: [
+                {
+                  id: "u",
+                  role: "user",
+                  time: 1,
+                  blocks: [{ type: "text", id: "request", text: "请复核设计" }],
+                },
+              ],
               teamRun: {
                 id: "review-run",
                 coordinatorId: role.id,
@@ -387,7 +415,9 @@ export async function verifyExperience(page, pass, screenshot, png) {
       ),
     });
   });
-  await page.getByRole("region", { name: "协作工作流", exact: true }).waitFor();
+  const summary = page.getByRole("region", { name: "协作摘要", exact: true });
+  await summary.getByText("设计复核", { exact: true }).waitFor();
+  assert.equal(await page.getByText("历史复核保留", { exact: false }).count(), 0);
   assert.equal(await page.locator(".workflow-review").count(), 0);
   assert.equal(
     await page.evaluate(
@@ -396,5 +426,5 @@ export async function verifyExperience(page, pass, screenshot, png) {
     "qa-snapshot",
   );
   await page.screenshot({ path: resolve(screenshot, "17-workflow-without-evidence-banner.png") });
-  pass("协作工作流顶部不再展示复核证据，既存复核快照数据保留");
+  pass("协作摘要显示任务标题，未展示历史复核证据，既存复核快照数据保留");
 }

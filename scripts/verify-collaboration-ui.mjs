@@ -4,8 +4,10 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { resolve, join, extname } from "node:path";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-const output = resolve("work/deploy/collaboration-ui");
-await mkdir("work/deploy/screenshots", { recursive: true });
+const qaRoot = resolve(process.env.LUMO_COLLABORATION_QA_OUTPUT || "work/deploy");
+const output = join(qaRoot, "collaboration-ui");
+const screenshots = join(qaRoot, "screenshots");
+await mkdir(screenshots, { recursive: true });
 const roles = ["产品战略负责人", "界面质量工程师", "架构设计负责人"].map((name, i) => ({
   id: "r" + i,
   name,
@@ -288,7 +290,7 @@ try {
   await page.locator(".tiptap").getByText("第一项", { exact: true }).waitFor();
   await page.locator('.composer-attachments .attachment-card[title="验收附件.txt"]').waitFor();
   assert.equal(await page.locator(".queue-tray textarea").count(), 0);
-  await page.screenshot({ path: "work/deploy/screenshots/queue-edit-restored-composer.png" });
+  await page.screenshot({ path: join(screenshots, "queue-edit-restored-composer.png") });
   checks.push("queue_drag_persisted_and_edit_restores_text_and_attachment");
   await page.evaluate(() => {
     const hub = window.__qa.hub.getState();
@@ -371,7 +373,7 @@ try {
     );
   }
   await page.screenshot({
-    path: "work/deploy/screenshots/memory-list-long-text.png",
+    path: join(screenshots, "memory-list-long-text.png"),
   });
   await page.setViewportSize({ width: 1500, height: 1000 });
   checks.push("long_memory_text_stays_inside_card_at_all_widths");
@@ -405,7 +407,7 @@ try {
   checks.push("long_modal_body_scrolls_with_fixed_footer");
   await page.setViewportSize({ width: 1500, height: 1000 });
   await page.screenshot({
-    path: "work/deploy/screenshots/memory-settings-aligned.png",
+    path: join(screenshots, "memory-settings-aligned.png"),
   });
   await page.getByRole("button", { name: "保存设置", exact: true }).click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
@@ -455,12 +457,11 @@ try {
   const connectionList = page.getByRole("tab", { name: "电脑配对", exact: true });
   const collaborationTab = page.getByRole("tab", { name: "协作任务", exact: true });
   const connectionPanel = page.getByRole("tabpanel", { name: "电脑配对", exact: true });
-  const accessSwitch = page.getByRole("switch", { name: "允许远程接入这台电脑" });
+  const accessSwitch = page.getByRole("switch", { name: "允许 Lumo 远程连接" });
   const accessGuide = page.getByRole("button", { name: "前往开启远程接入", exact: true });
   await connectionPanel.getByRole("heading", { name: "让其他电脑接入本机", exact: true }).waitFor();
   await connectionPanel.getByRole("heading", { name: "已添加电脑", exact: true }).waitFor();
-  await accessGuide.click();
-  assert(await accessSwitch.evaluate((button) => document.activeElement === button));
+  assert.equal(await accessGuide.count(), 0);
   assert.equal(await accessSwitch.getAttribute("aria-checked"), "false");
   await connectionList.waitFor();
   assert.equal(await connectionList.getAttribute("aria-selected"), "true");
@@ -508,16 +509,15 @@ try {
   await page.locator(".device-add-computer:focus").waitFor();
   await mobileTab.click();
   const pairingButton = page.getByRole("button", { name: "生成手机二维码", exact: true });
-  assert.equal(await pairingButton.count(), 0);
-  await accessGuide.click();
-  assert(await accessSwitch.evaluate((button) => document.activeElement === button));
+  assert.equal(await pairingButton.count(), 1);
+  assert.equal(await accessGuide.count(), 0);
   assert.equal(await accessSwitch.getAttribute("aria-checked"), "false");
   const expectedActions = [
+    "remote_pair",
+    "remote_connect",
+    "remote_pair",
+    "remote_connect",
     "remote_access_open",
-    "remote_pair",
-    "remote_connect",
-    "remote_pair",
-    "remote_connect",
     "remote_access_end",
   ];
   const remoteActions = () =>
@@ -527,20 +527,19 @@ try {
       expectedActions,
     );
   assert.deepEqual(await remoteActions(), []);
-  await accessSwitch.click();
   await pairingButton.click();
-  assert.equal(await accessSwitch.getAttribute("aria-checked"), "true");
+  assert.equal(await accessSwitch.getAttribute("aria-checked"), "false");
   await page.getByAltText("手机专属配对二维码").waitFor();
   const mobileRoom = await page.evaluate(() => window.__qa.mobile.useRemote.getState().config.room);
   await computerTab.click();
   await page.getByRole("button", { name: "生成配对串", exact: true }).click();
   await page.locator("#computer-pairing-code").waitFor();
-  const rooms = await page.evaluate(() => ({
-    mobile: window.__qa.mobile.useRemote.getState().config.room,
-    desktop: window.__qa.computer.useRemote.getState().config.room,
+  const pairings = await page.evaluate(() => ({
+    mobile: window.__qa.mobile.useRemote.getState().config,
+    desktop: window.__qa.computer.useRemote.getState().config,
   }));
-  assert.equal(rooms.mobile, mobileRoom);
-  assert.notEqual(rooms.mobile, rooms.desktop);
+  assert.equal(pairings.mobile.room, mobileRoom);
+  assert.notEqual(pairings.mobile.room, pairings.desktop.room);
   await mobileTab.click();
   const download = page.locator("summary").filter({ hasText: "下载或打开 Lumo 移动端" });
   await download.press("Enter");
@@ -571,11 +570,12 @@ try {
   await popup.close();
   checks.push("separate_mobile_platform_qr_and_working_entry_link");
   await computerTab.click();
-  assert.equal(await accessSwitch.getAttribute("aria-checked"), "true");
   await accessSwitch.click();
-  await page.getByRole("switch", { name: "允许远程接入这台电脑", checked: false }).waitFor();
-  await accessGuide.waitFor();
-  assert.equal(await page.getByRole("button", { name: "生成配对串", exact: true }).count(), 0);
+  await page.getByRole("switch", { name: "允许 Lumo 远程连接", checked: true }).waitFor();
+  await accessSwitch.click();
+  await page.getByRole("switch", { name: "允许 Lumo 远程连接", checked: false }).waitFor();
+  assert.equal(await accessGuide.count(), 0);
+  assert.equal(await page.getByRole("button", { name: "重新生成配对串", exact: true }).count(), 1);
   const availability = page.locator("summary").filter({ hasText: "休眠、唤醒与其他设置" });
   const wakeSettings = page.locator("summary").filter({ hasText: "睡眠唤醒设置" });
   await availability.press("Enter");
@@ -589,12 +589,46 @@ try {
   assert.equal(await accessSwitch.count(), 0);
   await mobileTab.click();
   assert.equal(await accessSwitch.getAttribute("aria-checked"), "false");
-  await accessGuide.waitFor();
+  assert.equal(await accessGuide.count(), 0);
   assert.deepEqual(await remoteActions(), expectedActions);
   checks.push(
     "independent_mobile_and_computer_pairings_and_download_entry",
     "original_segmented_tabs_mobile_default_shared_switch_and_contextual_empty_states",
   );
+  await page.evaluate(({ mobile, desktop }) => {
+    window.__qa.mobile.useRemote.setState({
+      config: { ...mobile, trusted: true, scope: "collaboration" },
+    });
+    window.__qa.computer.useRemote.setState({
+      config: { ...desktop, trusted: true, scope: "collaboration" },
+    });
+  }, pairings);
+  const permission = page.getByRole("combobox", { name: "设备权限", exact: true });
+  const confirmPairing = page.getByRole("button", { name: "确认桌面配对", exact: true });
+  const confirmDesktop = page.getByRole("dialog", { name: "确认桌面配对", exact: true });
+  const scopeWrites = () =>
+    page.evaluate(() =>
+      window.__calls
+        .filter(({ command, args }) => command === "remote_credentials" && args.value?.scope)
+        .map(({ args }) => [args.channel, args.value.scope]),
+    );
+  const initialWrites = await scopeWrites();
+  await confirmPairing.waitFor();
+  assert.equal(await permission.count(), 0);
+  await confirmPairing.click();
+  await confirmDesktop.getByRole("button", { name: "取消", exact: true }).click();
+  assert.deepEqual(await scopeWrites(), initialWrites);
+  await confirmPairing.click();
+  await confirmDesktop.getByRole("button", { name: "允许控制桌面", exact: true }).click();
+  await page.getByRole("button", { name: "检查桌面权限", exact: true }).waitFor();
+  assert.equal(await accessSwitch.getAttribute("aria-checked"), "false");
+  assert.deepEqual(await scopeWrites(), [...initialWrites, ["mobile", "collaboration_screen"]]);
+  await computerTab.click();
+  await connectionList.click();
+  await confirmPairing.waitFor();
+  assert.equal(await permission.count(), 0);
+  assert.deepEqual(await remoteActions(), expectedActions);
+  checks.push("legacy_desktop_pairing_requires_local_confirmation_while_collaboration_is_off");
   await page.evaluate(() => {
     const h = window.__qa.hub;
     h.setState({
@@ -646,7 +680,7 @@ try {
   assert.equal(await page.getByRole("region", { name: "团队需要你的确认" }).count(), 0);
   assert.equal(await page.locator(".team-progress-summary").count(), 0);
   await page.screenshot({
-    path: "work/deploy/screenshots/team-empty-without-prompts.png",
+    path: join(screenshots, "team-empty-without-prompts.png"),
   });
   await page.evaluate(() => {
     const h = window.__qa.hub;
@@ -679,7 +713,7 @@ try {
   checks.push("empty_conversation_hides_stale_workflow_and_questions");
   await page.getByRole("button", { name: "面向新用户，三页产品介绍", exact: true }).click();
   await page.screenshot({
-    path: "work/deploy/screenshots/team-requirements-confirmation.png",
+    path: join(screenshots, "team-requirements-confirmation.png"),
   });
   await page.getByRole("button", { name: "提交并继续", exact: true }).click();
   assert.equal((await page.evaluate(() => window.__teamResponse))[2], "面向新用户，三页产品介绍");
@@ -720,7 +754,7 @@ try {
     "BUTTON",
   );
   await page.screenshot({
-    path: "work/deploy/screenshots/team-role-admission.png",
+    path: join(screenshots, "team-role-admission.png"),
   });
   await createRole.click();
   const response = await page.evaluate(() => window.__teamResponse);
@@ -735,7 +769,7 @@ try {
     errors,
     checkedAt: new Date().toISOString(),
   };
-  await writeFile("work/deploy/collaboration-ui-result.json", JSON.stringify(report, null, 2));
+  await writeFile(join(qaRoot, "collaboration-ui-result.json"), JSON.stringify(report, null, 2));
   console.log(report);
 } catch (error) {
   console.error({
@@ -750,7 +784,7 @@ try {
     })),
   });
   await page.screenshot({
-    path: "work/deploy/screenshots/collaboration-failure.png",
+    path: join(screenshots, "collaboration-failure.png"),
   });
   throw error;
 } finally {

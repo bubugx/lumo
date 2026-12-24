@@ -77,7 +77,7 @@ export const ExecutionTrace = memo(
     const health = working || stopped ? message.agentHealth : undefined;
     if (!visible.length && !health) return null;
     return (
-      <div className={`execution-summary ${working ? "working" : ""}`}>
+      <div className={`execution-summary ${working ? "working" : ""}`} data-share-exclude>
         <UiButton
           type="button"
           className="process-toggle"

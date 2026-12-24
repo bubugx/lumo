@@ -51,7 +51,8 @@ async function host(name, index) {
   await bundle({
     stdin: {
       contents: `
-import{useHub,patchSession}from'./apps/desktop/src/lib/store';import{dispatchRemote,useRemote}from'./apps/desktop/src/lib/remote';
+import{useHub,patchSession}from'./apps/desktop/src/lib/store';import{dispatchRemote,useRemote}from'./apps/desktop/src/lib/remote';import{useRemoteAccess}from'./apps/desktop/src/lib/remote-access';
+useRemoteAccess.setState({access:{id:'qa-collaboration',accepting:true}});
 let sent=0;useRemote.setState({approved:false});useHub.setState({sessions:[],activeSession:'local-task',page:'settings',workspaces:[{id:'project',name:${JSON.stringify(name + " 项目")},path:'/fixture'}],detections:[{id:'codex',installed:true}],save:async()=>{},send:async(text,files,options)=>{sent++;patchSession(options.sessionId,s=>({...s,status:'thinking',messages:[{id:'user',role:'user',name:'控制端',time:1,blocks:[{id:'u',type:'text',text}]},{id:'reply',role:'assistant',name:'Codex',time:2,status:'streaming',blocks:[{id:'answer',type:'text',text:'任务执行中'}]}]}));},approve:async(message,allow)=>{patchSession(message.sessionId,s=>({...s,status:allow?'thinking':'error',messages:s.messages.map(m=>({...m,approval:undefined,status:allow?'streaming':'error'}))}));},stop:async id=>{patchSession(id,s=>({...s,status:'idle',messages:s.messages.map(m=>m.role==='assistant'?{...m,status:'cancelled'}:m)}));}});
 export{useHub,dispatchRemote,useRemote};export const sentCount=()=>sent;
 export function finish(status='completed',result){for(const s of useHub.getState().sessions)if(s.deviceTask&&!s.messages.some(m=>m.role==='assistant'&&m.status==='completed'))patchSession(s.id,current=>({...current,status:'idle',messages:current.messages.map(m=>m.role==='assistant'?{...m,status,approval:undefined,blocks:[{id:'answer',type:'text',text:result||${JSON.stringify(name)}+' 完整结果 '+ '产出'.repeat(2200)}]}:m)}));}
@@ -151,7 +152,8 @@ export function ask(){const s=useHub.getState().sessions[0];patchSession(s.id,cu
       } catch (error) {
         send({ type: "response", id: request.id, error: error.message });
       }
-      send({ type: "snapshot", result: await snapshot() });
+      if (request.method !== "device_task_state" && request.method !== "device_task_events")
+        send({ type: "snapshot", result: await snapshot() });
     })();
   });
   socket.send(
@@ -263,7 +265,7 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
       window.deviceQa.useRemote.setState({ pending: true, peer: "调度电脑", approved: false }),
     );
     await page.getByRole("alertdialog", { name: "确认设备连接" }).waitFor();
-    await page.getByRole("button", { name: "允许连接", exact: true }).click();
+    await page.getByRole("button", { name: "允许配对与桌面控制", exact: true }).click();
     await page.waitForFunction(() => window.deviceQa.useRemote.getState().approved);
     for (const computer of hosts) {
       await page.getByRole("button", { name: "添加电脑", exact: true }).click();
@@ -343,7 +345,8 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
       fullPage: true,
     });
     await page.getByRole("tab", { name: "电脑配对", exact: true }).click();
-    await page.getByRole("button", { name: "重命名 工作电脑" }).click();
+    await page.getByRole("button", { name: "更多操作：工作电脑" }).click();
+    await page.getByRole("menuitem", { name: "重命名", exact: true }).click();
     await page.getByRole("textbox", { name: "设备名称" }).fill("办公室");
     await page.getByRole("button", { name: "保存名称" }).click();
     await page.getByRole("dialog").waitFor({ state: "hidden" });
@@ -355,7 +358,8 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
       path: join(shots, "device-coordination-narrow-dark.png"),
       fullPage: true,
     });
-    await page.getByRole("button", { name: "移除 办公室" }).click();
+    await page.getByRole("button", { name: "更多操作：办公室" }).click();
+    await page.getByRole("menuitem", { name: "移除", exact: true }).click();
     await page.getByRole("button", { name: "确认移除" }).click();
     await page.getByRole("dialog").waitFor({ state: "hidden" });
     assert.equal(await page.locator(".device-list-row").count(), 1);
@@ -394,7 +398,7 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
     await composer.waitFor();
     const counts = hosts.map((h) => h.runtime.sentCount());
     for (const host of hosts) {
-      await mobile.getByRole("button", { name: "提及电脑", exact: true }).click();
+      await composer.pressSequentially("@");
       const suggestion = mobile.getByRole("button", { name: "@" + host.name, exact: true });
       await suggestion.click();
       await mobile.getByRole("button", { name: "移除 @" + host.name, exact: true }).waitFor();
@@ -429,7 +433,7 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
     await mobileContext.close();
     if (process.env.LUMO_CONVERSATION_DEVICES_QA) {
       await page.setViewportSize({ width: 1280, height: 900 });
-      await page.evaluate(() => {
+      const sourceSession = await page.evaluate(() => {
         document.documentElement.dataset.theme = "light";
         const { devices, useHub, initDeviceConversations } = window.deviceQa;
         devices.setActive(true);
@@ -443,19 +447,23 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
           save: async () => {},
         });
         const session = useHub.getState().newSession("single", "local-project");
-        useHub.setState({
-          sessions: [{ ...session, agentId: "codex" }],
-          activeSession: session.id,
-        });
+        useHub.getState().renameSession(session.id, "协作检查构建");
         initDeviceConversations();
         window.showDeviceConversation();
+        return { id: session.id, name: useHub.getState().sessions[0].name };
       });
       await page.waitForFunction(() =>
         window.deviceQa.devices.state.devices.every((d) => d.status === "connected"),
       );
       const firstCount = hosts[1].runtime.sentCount();
+      await page.getByRole("button", { name: /协作电脑/ }).click();
+      const picker = page.getByRole("dialog", { name: "协作电脑" });
+      await picker.getByRole("checkbox", { name: /家用电脑/ }).check();
+      await page.keyboard.press("Escape");
+      await picker.waitFor({ state: "hidden" });
       const editor = page.getByRole("textbox", { name: "任务输入", exact: true });
-      await editor.fill("@家用");
+      await editor.click();
+      await editor.pressSequentially("@家用");
       await page.getByRole("option", { name: /家用电脑.*派发到电脑/ }).click();
       await editor.press("End");
       await editor.pressSequentially(" 在目标电脑检查构建并回传结果");
@@ -463,9 +471,9 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
       await wait(() => hosts[1].runtime.sentCount() === firstCount + 1);
       const remoteSession = hosts[1].runtime.useHub
         .getState()
-        .sessions.find((s) => s.deviceTask?.origin);
-      assert.ok(remoteSession.deviceTask.origin.sessionId);
-      assert.equal(remoteSession.deviceTask.origin.sessionName.includes("检查构建"), true);
+        .sessions.find((s) => s.deviceTask?.origin?.sessionId === sourceSession.id);
+      assert.equal(remoteSession.deviceTask.origin.sessionName, sourceSession.name);
+      assert.match(remoteSession.deviceTask.text, /在目标电脑检查构建并回传结果/);
       assert.equal(hosts[1].runtime.useHub.getState().activeSession, "local-task");
       hosts[1].runtime.finish(
         "completed",
@@ -477,9 +485,6 @@ window.deviceQa={devices,deviceCoordinator,useRemote,useHub,initDeviceConversati
           .sessions[0].messages.some((m) => m.deviceExecution && m.status === "completed"),
       );
       await page.locator(".message-device-badge").first().waitFor();
-      await page.getByRole("button", { name: /协作电脑/ }).click();
-      await page.getByRole("checkbox").check();
-      await page.keyboard.press("Escape");
       const toolRun = await page.evaluate(async () => {
         const { useHub, handleDeviceTool, devices } = window.deviceQa;
         const sessionId = useHub.getState().activeSession;

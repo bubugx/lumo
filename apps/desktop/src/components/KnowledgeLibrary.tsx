@@ -6,7 +6,7 @@ import {
   MessageFeedback,
 } from "@lumo/ui";
 import { ManagementSearch, matchesSearch } from "./ManagementSearch";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { resourceScope, type ResourceScope } from "../lib/resource-scope";
 import {
   ResourceScopeControls,
@@ -14,17 +14,7 @@ import {
   useResourceScope,
 } from "./ResourceScopeControls";
 import type { SettingsTarget } from "../lib/settings-navigation";
-import {
-  BookOpen,
-  Download,
-  FileText,
-  FolderOpen,
-  Globe2,
-  Plus,
-  RefreshCw,
-  Search,
-  X,
-} from "lucide-react";
+import { BookOpen, Download, FileText, FolderOpen, Globe2, Plus, RefreshCw, X } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { call, chooseDirectory, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
@@ -101,39 +91,43 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
   const [editorScope, setEditorScope] = useState<ResourceScope>();
   const handledTarget = useRef<SettingsTarget | undefined>(undefined);
   const searchVersion = useRef(0);
-  const [filter, setFilter] = useState("");
-  const resources = scopeState.visible
-    .map(({ resource }) => resource)
-    .filter((r) => matchesSearch(filter, r.name, r.path));
+  const [busy, setBusy] = useState("");
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<Hit[]>();
+  const [retrieval, setRetrieval] = useState("");
+  const [error, setError] = useState("");
   const [editing, setEditing] = useState<Resource | null>();
+  const resources = scopeState.visible.map(({ resource }) => resource);
+  const matchingResources = resources.filter((resource) =>
+    matchesSearch(query, resource.name, resource.path),
+  );
+  const searchDisabled = !!busy || scopeState.scanning || !query.trim() || !resources.length;
+  const changeQuery = useCallback((value: string) => {
+    searchVersion.current++;
+    setBusy((current) => (current === "search" ? "" : current));
+    setQuery(value);
+    setHits(undefined);
+    setError("");
+  }, []);
   useEffect(() => {
     if (!target?.itemId || handledTarget.current === target) return;
     const entry = scopeState.entries.find(({ resource }) => resource.id === target.itemId);
     if (!entry) return;
     handledTarget.current = target;
     scopeState.selectResource(entry.resource);
-    setFilter("");
+    changeQuery("");
     setEditorScope(entry.scope);
     setEditing(entry.resource);
-  }, [target, scopeState]);
+  }, [target, scopeState, changeQuery]);
   const beginEdit = (resource?: Resource) => {
     setEditorScope(
       resource ? resourceScope(resource, s.libraryRoot, s.workspaces) : scopeState.scope,
     );
     setEditing(resource || null);
   };
-  const [busy, setBusy] = useState("");
-  const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<Hit[]>();
-  const [retrieval, setRetrieval] = useState("");
-  const [error, setError] = useState("");
   useEffect(() => {
-    searchVersion.current++;
-    setFilter("");
-    setQuery("");
-    setHits(undefined);
-    setError("");
-  }, [scopeState.view, scopeState.projectId]);
+    changeQuery("");
+  }, [scopeState.view, scopeState.projectId, changeQuery]);
   const rootFor = (resource: Resource) => resourceScope(resource, s.libraryRoot, s.workspaces).root;
   const persist = async (
     name: string,
@@ -149,6 +143,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
       sources,
       cwd: resource || destination.kind === "project" ? cwd : null,
     });
+    setHits(undefined);
     const latest = useHub.getState();
     latest.update({
       resources: [
@@ -179,21 +174,22 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
     }
   };
   const search = async () => {
-    if (!query.trim()) return;
-    const version = searchVersion.current;
+    if (searchDisabled) return;
+    const version = ++searchVersion.current;
     setBusy("search");
+    setHits(undefined);
     setError("");
     try {
-      // Search the selected scope, independently of the conversation's project.
+      // A document can match even when its knowledge base name and path do not.
       const scopes = new Map<string, string[]>();
-      for (const resource of resources) {
-        const cwd = rootFor(resource);
+      for (const { resource, scope } of scopeState.visible) {
+        const cwd = scope.root;
         if (!cwd) throw new Error(`知识库 ${resource.name} 的项目不可用`);
         scopes.set(cwd, [...(scopes.get(cwd) || []), resource.path]);
       }
       const results = await Promise.all(
         [...scopes].map(([cwd, paths]) =>
-          call<SearchResult>("search_knowledge", { paths, query, cwd }),
+          call<SearchResult>("search_knowledge", { paths, query: query.trim(), cwd }),
         ),
       );
       if (searchVersion.current !== version) return;
@@ -207,7 +203,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
     } catch (e) {
       if (searchVersion.current === version) setError(errorText(e));
     } finally {
-      setBusy("");
+      if (searchVersion.current === version) setBusy("");
     }
   };
   return (
@@ -239,39 +235,31 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
       <ResourceScopeControls
         state={scopeState}
         label="知识库"
-        onChange={() => {
-          searchVersion.current++;
-          setFilter("");
-          setQuery("");
-          setHits(undefined);
-          setError("");
-        }}
+        panelIntro={<KnowledgeRetrieval resources={resources} />}
+        onChange={() => changeQuery("")}
       >
-        <KnowledgeRetrieval resources={resources} />
-        {!!resources.length && (
-          <form
-            className="knowledge-search"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void search();
-            }}
+        <form
+          className="management-toolbar knowledge-search"
+          role="search"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void search();
+          }}
+        >
+          <ManagementSearch
+            value={query}
+            onChange={changeQuery}
+            label={`搜索${scopeState.view === "global" ? "全局" : "项目"}知识库`}
+          />
+          <UiButton
+            type="submit"
+            className="secondary"
+            loading={busy === "search"}
+            disabled={searchDisabled}
           >
-            <Search size={16} />
-            <UiInput
-              aria-label="试搜知识库"
-              placeholder="试搜知识库，检查哪些片段会被检索到…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <UiButton
-              loading={busy === "search"}
-              className="secondary"
-              disabled={!!busy || !query.trim()}
-            >
-              {"检索"}
-            </UiButton>
-          </form>
-        )}
+            检索
+          </UiButton>
+        </form>
         {error && <MessageFeedback>{error}</MessageFeedback>}
         {hits && (
           <section className="knowledge-results" aria-label="知识库检索结果">
@@ -304,12 +292,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
             ))}
           </section>
         )}
-        <ManagementSearch
-          value={filter}
-          onChange={setFilter}
-          label={`搜索${scopeState.view === "global" ? "全局" : "项目"}知识库`}
-        />
-        {resources.map((resource) => {
+        {matchingResources.map((resource) => {
           const info = knowledgeInfo(resource);
           return (
             <section className="resource-item" key={resource.id}>
@@ -376,32 +359,36 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
             </section>
           );
         })}
-        {!resources.length && (
+        {!matchingResources.length && !hits && busy !== "search" && (
           <Empty
             image={<BookOpen />}
             size="compact"
             title={
               scopeState.scanning
                 ? "正在读取知识库…"
-                : filter
-                  ? "没有匹配的知识库"
+                : resources.length
+                  ? "没有匹配名称或路径的知识库"
                   : scopeState.view === "global"
                     ? "还没有全局知识库"
                     : !scopeState.projectId
                       ? "还没有项目"
                       : "该项目还没有知识库"
             }
-            description={scopeState.canCreate ? "添加文档，随时检索与引用。" : undefined}
+            description={
+              resources.length
+                ? "按回车检索文档内容。"
+                : scopeState.canCreate
+                  ? "添加文档，随时检索与引用。"
+                  : undefined
+            }
           >
-            {(filter || scopeState.canCreate) && (
+            {!resources.length && scopeState.canCreate && (
               <UiButton
                 className="secondary"
                 disabled={scopeState.scanning}
-                onClick={() => (filter ? setFilter("") : beginEdit())}
+                onClick={() => beginEdit()}
               >
-                {filter
-                  ? "清除搜索"
-                  : `添加${scopeState.view === "global" ? "全局" : "项目"}知识库`}
+                {`添加${scopeState.view === "global" ? "全局" : "项目"}知识库`}
               </UiButton>
             )}
           </Empty>

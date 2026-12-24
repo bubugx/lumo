@@ -198,12 +198,17 @@ fn events(action: Input) -> Vec<INPUT> {
                 button(MOUSEEVENTF_LEFTUP),
             ]);
         }
-        Input::Scroll { delta } => batch.push(mouse(
-            MOUSEEVENTF_WHEEL,
-            0.,
-            0.,
-            (delta * WHEEL_DELTA as i32) as u32,
-        )),
+        Input::Scroll { delta, x, y } => {
+            if let (Some(x), Some(y)) = (x, y) {
+                batch.push(point(x, y));
+            }
+            batch.push(mouse(
+                MOUSEEVENTF_WHEEL,
+                0.,
+                0.,
+                (delta * WHEEL_DELTA as i32) as u32,
+            ));
+        }
         Input::Text { text } => {
             for unit in text.encode_utf16() {
                 batch.push(keyboard(0, unit, KEYEVENTF_UNICODE));
@@ -297,6 +302,22 @@ pub(super) fn input(action: Input, size: (u32, u32)) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn positioned_scroll_moves_to_the_target_before_sending_the_signed_wheel_delta() {
+        for delta in [-3, 4] {
+            let batch = events(Input::Scroll {
+                delta,
+                x: Some(0.25),
+                y: Some(0.75),
+            });
+            assert_eq!(batch.len(), 2);
+            let (point, wheel) = unsafe { (batch[0].Anonymous.mi, batch[1].Anonymous.mi) };
+            assert_eq!(point.dwFlags, MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE);
+            assert_eq!((point.dx, point.dy), (16384, 49151));
+            assert_eq!(wheel.dwFlags, MOUSEEVENTF_WHEEL);
+            assert_eq!(wheel.mouseData as i32, delta * WHEEL_DELTA as i32);
+        }
+    }
 
     #[test]
     fn odd_width_dib_keeps_rows_in_order_and_removes_padding() {

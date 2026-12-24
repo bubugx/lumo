@@ -12,6 +12,7 @@ import { startupPhase } from "./lib/startup";
 import { lazyView } from "./components/lazy-view";
 import { preparePluginOverlay } from "./lib/plugins/overlay";
 import { MessageNotice, Button as UiButton, useMotion } from "@lumo/ui";
+import { canControlDesktop, canKeepDesktop } from "@lumo/protocol/remote-types";
 import {
   ArrowLeft,
   ArrowRight,
@@ -61,7 +62,7 @@ const Onboarding = lazyView(() =>
 );
 const Pet = lazyView(() => import("./components/Pet").then((m) => ({ default: m.Pet })));
 import { PluginIcon } from "./components/PluginIcon";
-import { RemoteAccessIndicator, RemoteConsent } from "./components/RemoteSettings";
+import { RemoteConsent } from "./components/RemoteSettings";
 import { ResizeHandle } from "./components/ResizeHandle";
 const SchedulesPage = lazyView(() =>
   import("./components/Schedules").then((m) => ({ default: m.SchedulesPage })),
@@ -76,6 +77,7 @@ import type { ConversationShareTarget } from "./lib/conversation-share-mode";
 import ConversationShare from "./components/ConversationShare";
 import { SessionTaskDialog } from "./components/ConversationTask";
 import { SessionList } from "./components/SessionList";
+import { Menu } from "./components/Select";
 import { ToolPanel } from "./components/Tools";
 import { UsageViewer } from "./components/UsageViewer";
 import { desktop, errorText } from "./lib/bridge";
@@ -89,10 +91,12 @@ import {
   newComputerSession,
   openComputerSession,
   setComputerScope,
+  useComputerConnection,
   useComputerWorkspace,
 } from "./lib/computer-workspace";
 import { computerObjectId, computerReference } from "./lib/computer-identity";
 import { ComputerIndexStatus, ComputerScopePicker } from "./components/ComputerScopePicker";
+import { RemoteDesk } from "./components/RemoteDesk";
 const ComputerConversation = lazyView(() =>
   import("./components/ComputerConversation").then((module) => ({
     default: module.ComputerConversation,
@@ -163,6 +167,32 @@ function startWorkbench() {
         throw error;
       },
     ));
+}
+
+const getPairedComputers = () => devices.state.devices;
+
+function RemoteDesktopMenu({
+  targetId,
+  onOpen,
+}: {
+  targetId: string;
+  onOpen: (id: string) => void;
+}) {
+  const paired = useSyncExternalStore(devices.subscribe, getPairedComputers);
+  const available = (paired ?? []).filter(({ id }) => canControlDesktop(devices.snapshotFor(id)));
+  if (!available.length) return null;
+  const current = available.find(({ id }) => id === targetId);
+  return (
+    <Menu
+      label="更多操作"
+      items={[
+        ...(current ? [{ label: "控制电脑桌面", onSelect: () => onOpen(current.id) }] : []),
+        ...available
+          .filter(({ id }) => id !== targetId)
+          .map(({ id, name }) => ({ label: `控制桌面 · ${name}`, onSelect: () => onOpen(id) })),
+      ]}
+    />
+  );
 }
 
 export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
@@ -292,6 +322,18 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       s.update({ page: "workbench", pluginSurface: "tool", tool: "files" });
   }, [s.page, s.pluginSurface, s.pluginId, s.plugins]);
   const chatPage = s.page === "workbench";
+  const [desktopTarget, setDesktopTarget] = useState<string>();
+  const desktopConnection = useComputerConnection(desktopTarget ?? "");
+  const pairedDesktop = devices.state.devices?.find(({ id }) => id === desktopTarget);
+  const desktopDevice =
+    chatPage && canKeepDesktop(pairedDesktop, desktopConnection) ? pairedDesktop : undefined;
+  useEffect(() => {
+    if (desktopTarget && !desktopDevice) setDesktopTarget(undefined);
+  }, [desktopTarget, desktopDevice]);
+  const openDesktop = (id: string) => {
+    const connection = devices.snapshotFor(id);
+    if (canControlDesktop(connection)) setDesktopTarget(id);
+  };
   const activeShare =
     chatPage &&
     shareTarget?.sessionId === (remoteTarget ? remoteTarget.sessionId : s.activeSession) &&
@@ -815,6 +857,12 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 <PanelRight size={18} />
               </UiButton>
             )}
+            {chatPage && !desktopDevice && (
+              <RemoteDesktopMenu
+                targetId={remoteTarget?.deviceId || computers.scopes.sessions}
+                onOpen={openDesktop}
+              />
+            )}
           </div>
         </header>
         <div className="app-body">
@@ -983,7 +1031,20 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {s.page === "schedules" && <SchedulesPage />}
             {s.page === "inbox" && <TaskInboxPage />}
             <PluginPages plugins={s.plugins} activeId={s.page === "plugin" ? s.pluginId : ""} />
-            <div ref={workbench} className="workbench" hidden={s.page !== "workbench"}>
+            {desktopDevice && (
+              <RemoteDesk
+                key={desktopDevice.id}
+                device={desktopDevice}
+                returnLabel="返回会话"
+                onClose={() => setDesktopTarget(undefined)}
+                onDisconnect={() =>
+                  void devices
+                    .disconnect(desktopDevice.id)
+                    .catch((error) => s.notify(errorText(error)))
+                }
+              />
+            )}
+            <div ref={workbench} className="workbench" hidden={!chatPage || !!desktopDevice}>
               <ConversationShare target={activeShare} onClose={() => setShareTarget(undefined)}>
                 <Conversation hidden={!!remoteTarget} />
                 {!remoteTarget && <ActivityFloat inert={!!activeShare} />}
@@ -1074,7 +1135,6 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           onSelect={selectSearchResult}
         />
       )}
-      <RemoteAccessIndicator />
       <RemoteConsent />
       <RemoteConsent kind="mobile" />
       <PluginRuntimes plugins={s.plugins} />

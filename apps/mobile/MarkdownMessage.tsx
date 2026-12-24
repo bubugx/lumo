@@ -115,7 +115,10 @@ function blocks(
         <View key={i} nativeID={nativeID} style={[styles.list, compact && styles.compactList]}>
           {token.items.map((item: any, n: number) => (
             <View key={n} style={styles.listRow}>
-              <Text style={[styles.bullet, compact && styles.compactBullet]}>
+              <Text
+                style={[styles.bullet, compact && styles.compactBullet]}
+                {...(Platform.OS === "web" ? { dataSet: { shareExclude: "" } } : {})}
+              >
                 {token.ordered
                   ? `${Number(token.start || 1) + n}.`
                   : item.task
@@ -220,7 +223,7 @@ const styles = StyleSheet.create({
   root: { gap: 10, flexShrink: 1 },
   paragraph: { fontSize: 16, lineHeight: 25, color: c.text },
   compact: { gap: 6 },
-  compactText: { fontSize: 15, lineHeight: 23 },
+  compactText: { fontSize: 15, lineHeight: 23, includeFontPadding: false },
   compactList: { gap: 3 },
   compactBullet: { fontSize: 15, lineHeight: 23, minWidth: 12 },
   compactQuote: { paddingLeft: 8, gap: 4 },

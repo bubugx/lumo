@@ -15,7 +15,9 @@ pub struct Relay(Mutex<RelayState>);
 #[derive(Default)]
 struct RelayState {
     access: Option<access::Access>,
-    connections: std::collections::HashMap<String, (mpsc::Sender<String>, JoinHandle<()>)>,
+    desktop: access::Access,
+    connections:
+        std::collections::HashMap<String, (mpsc::Sender<transport::Outgoing>, JoinHandle<()>)>,
 }
 impl RelayState {
     async fn stop_channel(&mut self, channel: &str) {
@@ -24,9 +26,7 @@ impl RelayState {
             job.abort();
             let _ = job.await;
         }
-        if let Some(access) = &self.access {
-            access.screen.clear(Some(channel));
-        }
+        self.desktop.screen.clear(Some(channel));
     }
 }
 fn remote_channel(channel: Option<String>) -> Result<String, String> {
@@ -209,13 +209,19 @@ pub fn remote_open_mobile_download(
 pub async fn remote_pair(
     window: Webview,
     relay: State<'_, Relay>,
-    access_id: String,
+    access_id: Option<String>,
     server: String,
     ttl_seconds: Option<u32>,
 ) -> Result<Value, String> {
     access::ensure_main(&window)?;
-    let access = relay.0.lock().await.require_access(&access_id)?;
-    if ttl_seconds.is_some_and(|ttl| !(15..=600).contains(&ttl)) {return Err("邀请有效期需为15至600秒".into());}
+    let access = relay
+        .0
+        .lock()
+        .await
+        .connection_access(access_id.as_deref())?;
+    if ttl_seconds.is_some_and(|ttl| !(15..=600).contains(&ttl)) {
+        return Err("邀请有效期需为15至600秒".into());
+    }
     let url = base(&server)?
         .join("/v1/pairings")
         .map_err(|e| e.to_string())?;
@@ -244,13 +250,13 @@ pub async fn remote_connect(
     connection_id: String,
     channel: Option<String>,
     key: Option<String>,
-    access_id: String,
+    access_id: Option<String>,
 ) -> Result<(), String> {
     access::ensure_main(&window)?;
     let channel = remote_channel(channel)?;
     transport::connect(
         app,
-        &access_id,
+        access_id.as_deref(),
         transport::Config {
             server,
             room,
@@ -268,13 +274,18 @@ pub async fn remote_send(
     relay: State<'_, Relay>,
     packet: Value,
     channel: Option<String>,
-    access_id: String,
+    access_id: Option<String>,
 ) -> Result<(), String> {
     access::ensure_main(&window)?;
     let channel = remote_channel(channel)?;
-    enqueue(&relay, &access_id, &channel, packet).await
+    enqueue(&relay, access_id.as_deref(), &channel, packet).await
 }
-async fn enqueue(relay: &Relay, access_id: &str, channel: &str, packet: Value) -> Result<(), String> {
+async fn enqueue(
+    relay: &Relay,
+    access_id: Option<&str>,
+    channel: &str,
+    packet: Value,
+) -> Result<(), String> {
     let text = json!({"type":"packet","payload":packet}).to_string();
     if text.len() > 1024 * 1024 {
         return Err("远程消息过大".into());
@@ -282,7 +293,7 @@ async fn enqueue(relay: &Relay, access_id: &str, channel: &str, packet: Value) -
     // Never hold the registry lock while a slow channel waits for space.
     let (access, tx) = {
         let state = relay.0.lock().await;
-        let access = state.require_access(access_id)?;
+        let access = state.connection_access(access_id)?;
         let tx = state.connections.get(channel)
             .map(|(tx, _)| tx.clone())
             .ok_or("远程连接已断开")?;
@@ -291,7 +302,10 @@ async fn enqueue(relay: &Relay, access_id: &str, channel: &str, packet: Value) -
     tokio::select! {
         biased;
         _ = access.closed() => Err("远程接入已结束".into()),
-        result = tokio::time::timeout(std::time::Duration::from_secs(5), tx.send(text)) =>
+        result = tokio::time::timeout(std::time::Duration::from_secs(5), tx.send(transport::Outgoing {
+            text,
+            grant: access_id.map(|_| access.clone()),
+        })) =>
             result.map_err(|_| "远程发送队列繁忙，请稍后核对原操作".to_string())?
                 .map_err(|_| "远程连接已断开".to_string()),
     }
@@ -506,8 +520,13 @@ mod usage_tests {
     #[tokio::test]
     async fn a_full_channel_does_not_lock_out_other_devices_or_disconnect() {
         let relay = std::sync::Arc::new(Relay::default());
-        let (tx, mut rx) = mpsc::channel::<String>(1);
-        tx.send("full".into()).await.unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.send(transport::Outgoing {
+            text: "full".into(),
+            grant: None,
+        })
+        .await
+        .unwrap();
         let job = tokio::spawn(std::future::pending());
         let access = access::Access::new();
         let id = access.info.id.clone();
@@ -517,22 +536,30 @@ mod usage_tests {
             state.connections.insert("desktop".into(), (tx, job));
         }
         let owner = relay.clone();
-        let send = tokio::spawn(async move { enqueue(&owner, &id, "desktop", json!({"v":1})).await });
+        let send =
+            tokio::spawn(
+                async move { enqueue(&owner, Some(&id), "desktop", json!({"v":1})).await },
+            );
         tokio::task::yield_now().await;
         assert!(!send.is_finished());
         let mut channels = relay.0.try_lock().expect("backpressure held the connection registry lock");
         let (_, job) = channels.connections.remove("desktop").unwrap();
         job.abort();
         drop(channels);
-        assert_eq!(rx.recv().await.unwrap(), "full");
+        assert_eq!(rx.recv().await.unwrap().text, "full");
         send.await.unwrap().unwrap();
     }
 
     #[tokio::test]
     async fn timed_out_packets_are_not_sent_when_queue_space_returns() {
         let relay = Relay::default();
-        let (tx, mut rx) = mpsc::channel::<String>(1);
-        tx.send("full".into()).await.unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.send(transport::Outgoing {
+            text: "full".into(),
+            grant: None,
+        })
+        .await
+        .unwrap();
         let job = tokio::spawn(std::future::pending());
         let access = access::Access::new();
         let id = access.info.id.clone();
@@ -541,9 +568,9 @@ mod usage_tests {
             state.access = Some(access);
             state.connections.insert("desktop".into(), (tx, job));
         }
-        let result = enqueue(&relay, &id, "desktop", json!({"v":1})).await;
+        let result = enqueue(&relay, Some(&id), "desktop", json!({"v":1})).await;
         assert!(result.unwrap_err().contains("队列繁忙"));
-        assert_eq!(rx.recv().await.unwrap(), "full");
+        assert_eq!(rx.recv().await.unwrap().text, "full");
         assert!(rx.try_recv().is_err());
         relay.0.lock().await.connections.remove("desktop").unwrap().1.abort();
     }

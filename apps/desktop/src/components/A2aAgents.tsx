@@ -3,7 +3,7 @@ import * as Context from "@radix-ui/react-context-menu";
 import { Button, Checkbox, Empty, Input, confirmAction } from "@lumo/ui";
 import { Network, Plus, Trash2 } from "lucide-react";
 import type { A2aConnection } from "@lumo/protocol/native-wire";
-import { defaultA2aConnection, sameA2aEndpoint } from "../lib/a2a";
+import { defaultA2aConnection, isLegacyA2aVersion, sameA2aEndpoint } from "../lib/a2a";
 import {
   removeA2aAgent,
   saveA2aAgent,
@@ -110,13 +110,16 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState({ error: false, text: "" });
   const connection = form.a2a || defaultA2aConnection;
+  const version = connection.version.trim();
+  const legacy = isLegacyA2aVersion(version);
   const clean = {
     ...form,
     name: form.name.trim(),
     a2a: {
       ...connection,
       url: connection.url.trim(),
-      tenant: connection.tenant?.trim() || undefined,
+      version,
+      tenant: legacy ? undefined : connection.tenant?.trim() || undefined,
     },
   };
   const existing = Boolean(agent.name);
@@ -180,7 +183,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
         className="a2a-form"
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy || !clean.name || !clean.a2a.url || !headers) return;
+          if (busy || !clean.name || !clean.a2a.url || !version || !headers) return;
           void perform("save", async () => {
             await saveA2aAgent(existing ? agent : undefined, clean, {
               token: token?.trim(),
@@ -247,13 +250,12 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
         <div className="form-row a2a-columns">
           <label>
             协议版本
-            <Select
-              label="协议版本"
+            <Input
+              required
+              maxLength={64}
+              placeholder="如 0.3 或 1.1"
               value={connection.version}
-              options={["1.0", "0.3"].map((value) => ({ value, label: value }))}
-              onValueChange={(version) =>
-                change({ version, tenant: version === "1.0" ? connection.tenant : undefined })
-              }
+              onChange={(event) => change({ version: event.target.value })}
             />
           </label>
           <label>
@@ -269,7 +271,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
             />
           </label>
         </div>
-        {connection.version === "1.0" && (
+        {version && !legacy && (
           <label>
             租户
             <Input
@@ -405,7 +407,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
             type="button"
             className="secondary"
             loading={busy === "test"}
-            disabled={!clean.a2a.url || !headers || !!busy}
+            disabled={!clean.a2a.url || !version || !headers || !!busy}
             onClick={() =>
               void perform("test", async () => {
                 await call("a2a_test", { agent: clean, tokenOverride: token?.trim(), headers });
@@ -419,7 +421,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
             className="primary"
             type="submit"
             loading={busy === "save"}
-            disabled={!clean.name || !clean.a2a.url || !headers || !!busy}
+            disabled={!clean.name || !clean.a2a.url || !version || !headers || !!busy}
           >
             保存
           </Button>

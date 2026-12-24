@@ -12,6 +12,7 @@ import {
   type PairingJoinRequest,
   type Packet,
 } from "@lumo/protocol";
+import { allowsDesktopControl, remoteScope, type RemoteScope } from "@lumo/protocol/remote-types";
 import { call } from "./bridge";
 import { deviceRead, deviceWrite, deviceRemove } from "./device-storage";
 import { currentRemoteAccess, requireRemoteAccess } from "./remote-access";
@@ -29,6 +30,7 @@ export interface DelegatedRemoteConfig {
   delegated: true;
   approvedAt?: number;
   revokePending?: boolean;
+  scope?: RemoteScope;
 }
 interface InvitationState {
   invitation: PairingInvitation;
@@ -51,7 +53,8 @@ export type PairingDelegationOptions = {
   server: () => string;
   targetDeviceName: () => string;
   authorizerId: () => string;
-  registerHost: (channel: string, config: DelegatedRemoteConfig, accessId: string) => Promise<void>;
+  registerHost: (channel: string, config: DelegatedRemoteConfig) => Promise<void>;
+  authorizeDesktop?: (channel: string, config: DelegatedRemoteConfig) => Promise<void>;
   stopHost?: (channel: string) => Promise<void>;
 };
 const scopeDescription =
@@ -95,14 +98,12 @@ export class PairingDelegationHost {
       throw error;
     }));
   }
-  async resume(accessId: string) {
+  async resume() {
     await this.init();
     return this.enqueue(async () => {
-      requireRemoteAccess(accessId);
-      // Revoke unfinished invitations only on a new, locally opened window.
+      // Unfinished invitations cannot be resumed after restarting the host.
       const pending = await deviceRead("pairing-delegation");
       if (pending && !this.current) {
-        requireRemoteAccess(accessId);
         const item = JSON.parse(pending);
         if (validChannel(item.channel)) {
           await call("remote_disconnect", { channel: item.channel }).catch(() => {});
@@ -120,7 +121,6 @@ export class PairingDelegationHost {
         throw Error("获准电脑连接索引无效，请在设备管理中核对");
       let failure: unknown;
       for (const channel of channels) {
-        requireRemoteAccess(accessId);
         try {
           const config = await call<DelegatedRemoteConfig | null>("remote_credentials", {
             channel,
@@ -132,7 +132,7 @@ export class PairingDelegationHost {
             config.peerFingerprint &&
             !config.revokePending
           )
-            await this.options.registerHost(channel, config, accessId);
+            await this.options.registerHost(channel, config);
         } catch (error) {
           failure ??= error;
         }
@@ -141,8 +141,13 @@ export class PairingDelegationHost {
     });
   }
   suspend() {
-    clearTimeout(this.current?.timer);
+    const invitation = this.current;
+    if (!invitation) return;
+    clearTimeout(invitation.timer);
     this.current = undefined;
+    void this.enqueue(() =>
+      this.close(invitation, invitation.state === "consumed" ? "consumed" : "revoked"),
+    ).catch(() => {});
   }
   async authorizedConnections() {
     await this.init();
@@ -162,10 +167,22 @@ export class PairingDelegationHost {
           fingerprint: config.peerFingerprint,
           approvedAt: config.approvedAt,
           revokePending: !!config.revokePending,
+          desktopAuthorized: allowsDesktopControl(remoteScope(config.scope)),
         };
       }),
     );
     return entries.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  }
+  async authorizeDesktop(channel: string) {
+    await this.init();
+    return this.enqueue(async () => {
+      const config = validChannel(channel)
+        ? await call<DelegatedRemoteConfig | null>("remote_credentials", { channel, clear: false })
+        : null;
+      if (!config?.delegated || !config.trusted || config.revokePending)
+        throw Error("此电脑的配对已失效，请刷新设备列表");
+      await this.options.authorizeDesktop?.(channel, config);
+    });
   }
   async revokeAuthorizedConnection(channel: string, revokedRoom?: string) {
     await this.init();
@@ -475,7 +492,7 @@ export class PairingDelegationHost {
       if (!Array.isArray(registry) || registry.length >= 32 || !registry.every(validChannel))
         throw Error("获准连接索引异常");
       await deviceWrite("assisted-registry", JSON.stringify([...registry, channel]));
-      await this.options.registerHost(channel, config, current.accessId);
+      await this.options.registerHost(channel, config);
       const secret = await delegationSecret(
         current.privateKey,
         request.publicKey,

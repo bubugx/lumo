@@ -12,7 +12,7 @@ import {
   useLocation,
 } from "react-router-dom";
 import { pluginSource } from "./plugin-source.ts";
-import { publicPlatformFeatures } from "./site-settings";
+import { publicMarketplace, publicPlatformFeatures } from "./site-settings";
 import { ArrowUpRight, Download, Menu, X, Wand2 } from "lucide-react";
 import { api } from "@lumo/web-shared";
 import "@lumo/web-shared/style.less";
@@ -44,7 +44,7 @@ function Header() {
         <Wand2 className="brand-symbol" size={23} aria-hidden="true" /> Lumo
       </Link>
       <nav id="site-navigation" className={open ? "open" : ""}>
-        <NavLink to="/plugins">插件市场</NavLink>
+        {publicMarketplace && <NavLink to="/plugins">插件市场</NavLink>}
         <NavLink to="/docs/guide">使用指南</NavLink>
         {publicPlatformFeatures && <NavLink to="/docs/plugins">开发文档</NavLink>}
         <NavLink to="/connect">移动连接</NavLink>
@@ -84,7 +84,7 @@ function Footer() {
       <span>为想法留一盏灯。</span>
       <nav aria-label="页脚导航">
         <Link to="/download">下载客户端</Link>
-        <Link to="/plugins">插件市场</Link>
+        {publicMarketplace && <Link to="/plugins">插件市场</Link>}
         <Link to="/docs/guide">使用指南</Link>
         {publicPlatformFeatures && (
           <>
@@ -206,7 +206,10 @@ function App() {
           <Route path="/" element={<Home />} />
           <Route path="/connect" element={<DownloadPage key="mobile" mobileOnly />} />
           <Route path="/download" element={<DownloadPage key="all" />} />
-          <Route path="/plugins" element={<Market />} />
+          <Route
+            path="/plugins"
+            element={publicMarketplace ? <Market /> : <Navigate to="/" replace />}
+          />
           <Route
             path="/docs/plugins"
             element={publicPlatformFeatures ? <Docs /> : <Navigate to="/docs/guide" replace />}
@@ -214,7 +217,13 @@ function App() {
           <Route path="/docs/guide" element={<Docs developer={false} />} />
           <Route
             path="/console/*"
-            element={PublisherConsole ? <PublisherConsole /> : <Navigate to="/plugins" replace />}
+            element={
+              PublisherConsole ? (
+                <PublisherConsole />
+              ) : (
+                <Navigate to={publicMarketplace ? "/plugins" : "/"} replace />
+              )
+            }
           />
           <Route
             path="*"

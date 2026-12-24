@@ -11,7 +11,7 @@ fn a2a_tools(page: &Value) -> Vec<Value> {
     let id = json!({"type":"string","minLength":1,"maxLength":96});
     let connection = json!({"type":"object","properties":{
         "url":{"type":"string","minLength":1,"maxLength":4000},
-        "version":{"type":"string","enum":["0.3","1.0"]},
+        "version":{"type":"string","minLength":1,"maxLength":64,"description":"A2A 协议版本，例如 0.3、0.3.2 或 1.1。默认发送主版本.次版本，0.3.x 默认省略版本头。可通过 headers 指定 A2A-Version。"},
         "binding":{"type":"string","enum":["JSONRPC","HTTP+JSON"]},
         "tenant":{"type":"string","maxLength":1000,"description":"传空字符串可清除租户。"},
         "streaming":{"type":"boolean"}
@@ -150,6 +150,25 @@ pub(crate) async fn dispatch_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a2a_management_accepts_custom_versions() {
+        for tool in a2a_tools(&json!({})) {
+            if matches!(tool["name"].as_str(), Some("a2a_create" | "a2a_update")) {
+                let input = json!({
+                    "id":"agent", "connection":{"version":"1.1.2"}
+                });
+                let input = if tool["name"] == "a2a_update" {
+                    let mut input = input;
+                    input["revision"] = json!("saved");
+                    input
+                } else {
+                    input
+                };
+                crate::plugin_tools::validate_input(&tool["inputSchema"], &input, 0).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn workspace_cleanup_is_a_write_tool_with_revision_and_idempotency_guards() {

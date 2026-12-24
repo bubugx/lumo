@@ -9,6 +9,10 @@ export const defaultA2aConnection: A2aConnection = {
   streaming: false,
 };
 
+export function isLegacyA2aVersion(version: string) {
+  return version.trim().startsWith("0.");
+}
+
 export function sameA2aEndpoint(saved: string, draft: string) {
   try {
     return new URL(saved).href === new URL(draft).href;

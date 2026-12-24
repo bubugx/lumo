@@ -11,6 +11,7 @@ import {
   Alert,
   Animated,
   BackHandler,
+  Image,
   Modal,
   Platform,
   Pressable,
@@ -35,6 +36,7 @@ import {
   type ShareCall,
 } from "@lumo/protocol/conversation-share";
 import {
+  shareMasksInSelection,
   shareTextParts,
   useShareDraft,
   useShareManager,
@@ -51,6 +53,26 @@ import { colors, navigationColors as nav, warn } from "./mobile-theme";
 
 export type ConversationShareTarget = ShareDraftTarget & { deviceId: string };
 const web = Platform.OS === "web";
+const agentLogos: Record<string, number> = {
+  antigravity: require("../desktop/public/agent-logos/antigravity.png"),
+  claude: require("../desktop/public/agent-logos/claude.png"),
+  cline: require("../desktop/public/agent-logos/cline.png"),
+  codebuddy: require("../desktop/public/agent-logos/codebuddy.png"),
+  codex: require("../desktop/public/agent-logos/codex.png"),
+  cursor: require("../desktop/public/agent-logos/cursor.png"),
+  deveco: require("../desktop/public/agent-logos/deveco.png"),
+  dsh: require("../desktop/public/agent-logos/dsh.png"),
+  gemini: require("../desktop/public/agent-logos/gemini.png"),
+  hermes: require("../desktop/public/agent-logos/hermes.png"),
+  kimi: require("../desktop/public/agent-logos/kimi.png"),
+  kiro: require("../desktop/public/agent-logos/kiro.png"),
+  omp: require("../desktop/public/agent-logos/omp.png"),
+  openclaude: require("../desktop/public/agent-logos/openclaude.png"),
+  opencode: require("../desktop/public/agent-logos/opencode.png"),
+  pi: require("../desktop/public/agent-logos/pi.png"),
+  qwen: require("../desktop/public/agent-logos/qwen.png"),
+  zcode: require("../desktop/public/agent-logos/zcode.png"),
+};
 
 function Action({
   label,
@@ -231,12 +253,29 @@ const webMenuStyle: CSSProperties = {
   gap: 6,
   alignItems: "center",
   padding: "4px 6px",
-  background: "white",
+  background: colors.surface,
   borderRadius: 8,
   border: `1px solid ${colors.border}`,
   boxShadow: "0 4px 16px #0002",
   fontSize: 13,
 };
+
+const webMenuButtons = `
+  .mobile-share-selection > button {
+    appearance: none;
+    min-height: 30px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: ${colors.text};
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .mobile-share-selection > button:is(:hover, :active) { background: ${colors.hover}; }
+  .mobile-share-selection > button:focus-visible { outline: 2px solid currentColor; }
+`;
 
 export function MobileShareMessageControls({
   id,
@@ -264,9 +303,8 @@ export function MobileShareMessageControls({
         >
           {row?.included && <Ionicons name="checkmark" size={13} color="#fff" />}
         </Pressable>
-        {!!(row?.masks.length || row?.kept) && (
-          <Text style={styles.muted}>{row.kept ? "仅分享选区" : "已标注遮盖"}</Text>
-        )}
+        {!!row?.masks.length && <Text style={styles.muted}>已标注遮盖</Text>}
+        {row?.kept && <Text style={styles.muted}>仅分享选区</Text>}
         {!web && (
           <Action
             label={annotating ? "完成标注" : "标注文字"}
@@ -296,17 +334,40 @@ function ShareMessage({
 }) {
   const [annotating, setAnnotating] = useState(false);
   const user = row.role === "user";
+  const logo =
+    row.agent?.logo && Object.hasOwn(agentLogos, row.agent.logo)
+      ? agentLogos[row.agent.logo]
+      : undefined;
   return (
     <View {...(web ? { dataSet: { shareRow: row.id } } : {})} style={styles.row}>
       <View style={[styles.bubbleWrap, user && styles.userWrap]}>
-        <Text style={[styles.role, user && styles.userRole]}>{shareRoleLabels[row.role]}</Text>
+        <View style={[styles.roleLine, user && styles.userRole]}>
+          {row.role === "assistant" &&
+            (logo ? (
+              <Image
+                source={logo}
+                accessible={false}
+                style={styles.agentLogo}
+                resizeMode="contain"
+              />
+            ) : (
+              <Ionicons name="hardware-chip-outline" size={16} color={colors.muted} aria-hidden />
+            ))}
+          <Text style={styles.role} numberOfLines={1}>
+            {row.agent?.name || shareRoleLabels[row.role]}
+          </Text>
+        </View>
         <View style={user ? styles.userBubble : undefined}>
           {raw ? (
-            <Text selectable style={styles.text} {...(web ? { dataSet: { messageBody: "" } } : {})}>
+            <Text
+              selectable
+              style={[styles.text, user && styles.userText]}
+              {...(web ? { dataSet: { messageBody: "" } } : {})}
+            >
               {text}
             </Text>
           ) : (
-            <MarkdownMessage text={text} />
+            <MarkdownMessage text={text} compact={user} />
           )}
         </View>
         {!web && (
@@ -342,6 +403,7 @@ function NativeShareText({
   const body = parts.map(({ text }) => text).join("");
   const [selection, setSelection] = useState<TextSelection>();
   const input = useRef<TextInput>(null);
+  const masks = selection ? shareMasksInSelection(row, selection, preview) : [];
   const choose = (mode: "mask" | "keep") => {
     if (!selection || draft.working) return;
     input.current?.blur();
@@ -374,7 +436,13 @@ function NativeShareText({
           {parts.map((part, index) => (
             <Text
               key={index}
-              style={part.marked ? styles.marked : part.masked ? styles.masked : undefined}
+              style={
+                part.marked && row.included
+                  ? styles.marked
+                  : part.masked
+                    ? styles.masked
+                    : undefined
+              }
             >
               {part.text}
             </Text>
@@ -383,8 +451,22 @@ function NativeShareText({
       </TextInput>
       {selection && (
         <View style={styles.actions} accessibilityLabel="处理选中文字">
-          <Action label="遮盖" onPress={() => choose("mask")} />
-          <Action label="仅保留选区" onPress={() => choose("keep")} />
+          {masks.length ? (
+            <Action
+              label="取消遮盖"
+              disabled={draft.working}
+              onPress={() => {
+                input.current?.blur();
+                draft.unmask(row.id, masks);
+                setSelection(undefined);
+              }}
+            />
+          ) : (
+            <>
+              <Action label="遮盖" onPress={() => choose("mask")} />
+              <Action label="仅保留选区" onPress={() => choose("keep")} />
+            </>
+          )}
         </View>
       )}
       {!preview && row.truncated && (
@@ -556,14 +638,18 @@ export function MobileShareTextSelection({
 }) {
   return web ? (
     <>
-      {!preview && (
-        <style>{"::highlight(share-annotation) { color: inherit; background: #f5db9f; }"}</style>
-      )}
+      <style>
+        {webMenuButtons +
+          (preview
+            ? `::highlight(share-preview-annotation) { background: ${colors.canvas}; }`
+            : "::highlight(share-annotation) { color: inherit; background: #f5db9f; }")}
+      </style>
       <ShareSelection
         host={host}
-        highlight={!preview}
+        draft={draft}
+        preview={preview}
+        className="mobile-share-selection"
         style={webMenuStyle}
-        onEdit={(id, rendered, mode) => draft.editRendered(id, rendered, mode, preview)}
       />
     </>
   ) : null;
@@ -838,8 +924,11 @@ const styles = StyleSheet.create({
   checked: { borderColor: colors.strong, backgroundColor: colors.strong },
   bubbleWrap: { maxWidth: "88%", minWidth: 0, flexShrink: 1 },
   userWrap: { marginStart: "auto", maxWidth: "79%" },
-  role: { fontSize: 12, color: colors.muted, marginBottom: 4 },
-  userRole: { textAlign: "right" },
+  roleLine: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 4 },
+  role: { fontSize: 12, color: colors.muted, flexShrink: 1 },
+  userRole: { justifyContent: "flex-end" },
+  agentLogo: { width: 16, height: 16, borderRadius: 3 },
+  userText: { lineHeight: 23, includeFontPadding: false },
   userBubble: {
     backgroundColor: colors.hover,
     paddingVertical: 8,

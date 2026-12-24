@@ -45,6 +45,7 @@ export async function verifyMobileComposerInteractions({
     await button("切换会话").click();
     await button("打开会话：会话 B 独立内容").click();
     await page.getByText("会话 B 的独立答复", { exact: true }).waitFor();
+    await button("关闭会话列表").waitFor({ state: "detached" });
     const baseline = await dock.boundingBox();
     await input.fill("@");
     await panel.waitFor();

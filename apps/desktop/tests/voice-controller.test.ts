@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import {
   VoiceController,
   VoiceDraftRange,
@@ -7,6 +9,38 @@ import {
   type VoiceState,
 } from "../src/lib/voice-controller";
 const target = { sessionId: "a", workspaceId: "project", name: "原始会话" };
+const timingSamples: Record<string, unknown>[] = [];
+afterAll(async () => {
+  const output = process.env.LUMO_VOICE_TIMING_OUTPUT;
+  if (!output) return;
+  await mkdir(dirname(output), { recursive: true });
+  await writeFile(
+    output,
+    JSON.stringify(
+      {
+        measurement:
+          "Vitest virtual monotonic clock; production VoiceController with mocked recognizer and submit adapters",
+        finalTailMs: 250,
+        finalTailSource:
+          "simulated in quiet-text timing test; not measured system recognition latency",
+        modelOrNetworkCalls: false,
+        samples: timingSamples,
+        priorQuietComparison: {
+          method:
+            "derived from prior 2000ms silence policy with the same simulated 250ms terminal-result tail",
+          stopMs: 2000,
+          sendMs: 2250,
+          quietStopReductionMs: 800,
+          quietSendReductionMs: 800,
+        },
+        limitation:
+          "A volume meter cannot distinguish sustained speech from sustained noise. Without any transcript change for 8000ms, audio-only protection expires and endAudio is requested, even if the user is still speaking. Audio captured before stop is finalized; speech after stop is not captured. No real-microphone or model-latency conclusion follows from these virtual timings.",
+      },
+      null,
+      2,
+    ),
+  );
+});
 function setup(base = "", patch: Partial<VoiceAdapter> = {}) {
   let draft = base;
   const snapshots: VoiceState[] = [];
@@ -44,14 +78,18 @@ describe("automatic shortcut submission", () => {
     const id = c.state.id;
     c.receive({ id, kind: "ready" });
     c.receive({ id, kind: "partial", text: "先运行测试。" });
-    await vi.advanceTimersByTimeAsync(1600);
+    await vi.advanceTimersByTimeAsync(900);
     c.receive({ id, kind: "level", level: 0.3 });
-    await vi.advanceTimersByTimeAsync(600);
+    await vi.advanceTimersByTimeAsync(90);
+    c.receive({ id, kind: "level", level: 0.3 });
+    await vi.advanceTimersByTimeAsync(90);
+    c.receive({ id, kind: "level", level: 0.3 });
+    await vi.advanceTimersByTimeAsync(120);
     c.receive({ id, kind: "partial", text: "先运行测试。再整理结果。" });
-    await vi.advanceTimersByTimeAsync(1900);
+    await vi.advanceTimersByTimeAsync(1199);
     expect(c.state.phase).toBe("listening");
     expect(c.state.text).toBe("先运行测试。再整理结果。");
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(1);
     expect(adapter.stop).toHaveBeenCalledExactlyOnceWith(id, false);
     expect(adapter.send).not.toHaveBeenCalled();
     const final = {
@@ -107,6 +145,235 @@ describe("automatic shortcut submission", () => {
     await vi.waitFor(() => expect(adapter.send).toHaveBeenCalledOnce());
     expect(adapter.send).toHaveBeenCalledWith(target, "帮我打开浏览器");
   });
+
+  it("requests final recognition at 1200ms and submits only after the terminal result", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const times: { stop?: number; send?: number } = {};
+    const { c, adapter } = setup("", {
+      stop: vi.fn(async () => {
+        times.stop = performance.now();
+      }),
+      send: vi.fn(async () => {
+        times.send = performance.now();
+      }),
+    });
+    await c.start(target, true, true);
+    const id = c.state.id;
+    c.receive({ id, kind: "ready" });
+    c.receive({ id, kind: "partial", text: "帮我打开浏览器" });
+    await vi.advanceTimersByTimeAsync(1199);
+    expect(adapter.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(times.stop).toBe(1200);
+    expect(adapter.send).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(250);
+    c.receive({ id, kind: "final", text: "帮我打开浏览器", confirmed: true });
+    expect(times.send).toBe(1450);
+    timingSamples.push({
+      scenario: "stable transcript then silence",
+      stopMs: times.stop,
+      sendMs: times.send,
+      submittedBeforeFinal: false,
+    });
+  });
+
+  it("ignores an isolated meter spike once the next low sample arrives", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    let stoppedAt = 0;
+    const { c } = setup("", {
+      stop: vi.fn(async () => {
+        stoppedAt = performance.now();
+      }),
+    });
+    await c.start(target, true, true);
+    const id = c.state.id;
+    c.receive({ id, kind: "ready" });
+    c.receive({ id, kind: "partial", text: "检查项目" });
+    await vi.advanceTimersByTimeAsync(1100);
+    c.receive({ id, kind: "level", level: 0.8 });
+    await vi.advanceTimersByTimeAsync(90);
+    c.receive({ id, kind: "level", level: 0.02 });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(stoppedAt).toBe(1200);
+    timingSamples.push({
+      scenario: "isolated meter spike at 1100ms then low sample at 1190ms",
+      stopMs: stoppedAt,
+    });
+  });
+
+  it("allows a speech burst to resume just before the silence deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    let stoppedAt = 0;
+    const { c, adapter } = setup("", {
+      stop: vi.fn(async () => {
+        stoppedAt = performance.now();
+      }),
+    });
+    await c.start(target, true, true);
+    const id = c.state.id;
+    c.receive({ id, kind: "ready" });
+    c.receive({ id, kind: "partial", text: "检查项目" });
+    await vi.advanceTimersByTimeAsync(1100);
+    c.receive({ id, kind: "level", level: 0.4 });
+    await vi.advanceTimersByTimeAsync(90);
+    c.receive({ id, kind: "level", level: 0.4 });
+    await vi.advanceTimersByTimeAsync(90);
+    c.receive({ id, kind: "level", level: 0.4 });
+    expect(adapter.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(120);
+    c.receive({ id, kind: "partial", text: "检查项目，再运行测试" });
+    c.receive({ id, kind: "level", level: 0.02 });
+    await vi.advanceTimersByTimeAsync(1199);
+    expect(adapter.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stoppedAt).toBe(2600);
+    timingSamples.push({
+      scenario: "speech resumes at 1100ms; new transcript at 1400ms",
+      stopMs: stoppedAt,
+      protectedResumedSpeech: true,
+    });
+  });
+
+  it("bounds persistent background noise to 8000ms without new transcript progress", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    let stoppedAt = 0;
+    const { c, adapter } = setup("", {
+      stop: vi.fn(async () => {
+        stoppedAt = performance.now();
+      }),
+    });
+    await c.start(target, true, true);
+    const id = c.state.id;
+    c.receive({ id, kind: "ready" });
+    c.receive({ id, kind: "partial", text: "检查项目" });
+    for (let index = 0; index < 88; index++) {
+      await vi.advanceTimersByTimeAsync(90);
+      c.receive({ id, kind: "level", level: 0.5 });
+    }
+    expect(adapter.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(80);
+    expect(stoppedAt).toBe(8000);
+    expect(adapter.stop).toHaveBeenCalledExactlyOnceWith(id, false);
+    expect(adapter.send).not.toHaveBeenCalled();
+    timingSamples.push({
+      scenario: "continuous level 0.5 every 90ms with unchanged transcript",
+      stopMs: stoppedAt,
+      submittedBeforeFinal: false,
+    });
+  });
+
+  it("protects ongoing speech when a slow recognizer only resumes text after 3600ms", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    let stoppedAt = 0;
+    const { c, adapter } = setup("", {
+      stop: vi.fn(async () => {
+        stoppedAt = performance.now();
+      }),
+    });
+    await c.start(target, true, true);
+    const id = c.state.id;
+    c.receive({ id, kind: "ready" });
+    c.receive({ id, kind: "partial", text: "检查项目" });
+    for (let index = 1; index <= 44; index++) {
+      await vi.advanceTimersByTimeAsync(90);
+      c.receive({ id, kind: "level", level: 0.5 });
+      if (index === 40)
+        c.receive({ id, kind: "partial", text: "检查项目，还要运行所有相关的测试" });
+    }
+    expect(c.state.phase).toBe("listening");
+    expect(adapter.stop).not.toHaveBeenCalled();
+    c.receive({ id, kind: "level", level: 0.01 });
+    await vi.advanceTimersByTimeAsync(839);
+    expect(adapter.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stoppedAt).toBe(4800);
+    timingSamples.push({
+      scenario: "slow recognizer resumes transcript after 3600ms of continuous speech",
+      stopMs: stoppedAt,
+      protectedSpeechBeyondThreeSeconds: true,
+    });
+  });
+
+  it("keeps actual continuous speech open when recognition keeps making progress", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const { c, adapter } = setup();
+    await c.start(target, true, true);
+    const id = c.state.id;
+    c.receive({ id, kind: "ready" });
+    c.receive({ id, kind: "partial", text: "开始检查" });
+    for (let index = 1; index <= 70; index++) {
+      await vi.advanceTimersByTimeAsync(90);
+      c.receive({ id, kind: "level", level: 0.5 });
+      if (index % 10 === 0) c.receive({ id, kind: "partial", text: `检查项目，第 ${index} 项` });
+    }
+    expect(c.state.phase).toBe("listening");
+    expect(adapter.stop).not.toHaveBeenCalled();
+    c.receive({ id, kind: "level", level: 0.01 });
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(adapter.stop).toHaveBeenCalledExactlyOnceWith(id, false);
+    timingSamples.push({
+      scenario: "continuous level 0.5 with transcript updates every 900ms through 6300ms",
+      stopMs: performance.now(),
+      protectedContinuousSpeech: true,
+    });
+  });
+
+  it.each(["cancel", "edit"] as const)(
+    "fences a final result after %s at the shortened deadline",
+    async (action) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const { c, adapter } = setup();
+      await c.start(target, true, true);
+      const id = c.state.id;
+      c.receive({ id, kind: "ready" });
+      c.receive({ id, kind: "partial", text: "不要提交的请求" });
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(c.state.phase).toBe("processing");
+      if (action === "cancel") await c.cancel();
+      else c.edit("我已经手动修正");
+      c.receive({ id, kind: "final", text: "迟到的请求", confirmed: true });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(adapter.send).not.toHaveBeenCalled();
+      expect(c.state.phase).toBe(action === "cancel" ? "idle" : "review");
+      if (action === "edit") expect(c.state.text).toBe("我已经手动修正");
+      timingSamples.push({
+        scenario: action + " at 1200ms before a late terminal result",
+        sends: vi.mocked(adapter.send).mock.calls.length,
+        finalPhase: c.state.phase,
+      });
+    },
+  );
+
+  it.each(["start", "stop"] as const)(
+    "preserves manual edits after a delayed %s failure",
+    async (operation) => {
+      let reject!: (error: Error) => void;
+      const pending = vi
+        .fn(async () => {})
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((_, fail) => {
+              reject = fail;
+            }),
+        );
+      const { c } = setup("", { [operation]: pending });
+      const starting = c.start(target, true, true);
+      if (operation === "stop") await starting;
+      const id = c.state.id;
+      c.receive({ id, kind: "ready" });
+      c.receive({ id, kind: "partial", text: "识别的原文" });
+      const stopping = operation === "stop" ? c.stop() : Promise.resolve();
+      c.edit("用户已接管并修正");
+      reject(Error("迟到的系统错误"));
+      await starting;
+      await stopping;
+      expect(c.state).toMatchObject({
+        phase: "review",
+        text: "用户已接管并修正",
+        error: undefined,
+      });
+    },
+  );
 });
 describe("direct dictation", () => {
   it("streams revisions directly into the existing draft without duplication or an extra confirmation", async () => {
@@ -220,6 +487,28 @@ describe("direct dictation", () => {
     expect(c.state.phase).toBe("starting");
     await c.cancel();
   });
+  it("honors stop while the native helper is still waiting for the previous microphone", async () => {
+    let release!: () => void;
+    let recording = false;
+    const { c, adapter } = setup("", {
+      start: async () => {
+        await new Promise<void>((resolve) => (release = resolve));
+        recording = true;
+      },
+      stop: async (id, cancel) => {
+        if (!recording) return;
+        recording = false;
+        if (!cancel) c.receive({ id, kind: "final", text: "" });
+      },
+    });
+    const starting = c.start(target, true, true);
+    await c.stop();
+    release();
+    await starting;
+    expect(recording).toBe(false);
+    expect(c.state.phase).toBe("idle");
+    expect(adapter.send).not.toHaveBeenCalled();
+  });
   it("retains the full draft when submission fails", async () => {
     const { c, draft } = setup("保留任务", {
       send: async () => {
@@ -268,6 +557,19 @@ describe("spoken send command", () => {
     expect(adapter.send).not.toHaveBeenCalled();
     expect(c.state.phase).toBe("idle");
   });
+  it.each(["确认，发送。", "Lumo：send；", "Ｌｕｍｏ 发送"])(
+    "strips the normalized spoken command %s without changing the preceding text",
+    async (utterance) => {
+      const { c, adapter } = setup();
+      await c.start(target);
+      const id = c.state.id;
+      c.receive({ id, kind: "ready" });
+      const text = "检查 ＡＰＩ。 " + utterance;
+      c.receive({ id, kind: "utterance", text, utterance });
+      c.receive({ id, kind: "final", text, utterance, confirmed: true });
+      expect(adapter.send).toHaveBeenCalledExactlyOnceWith(target, "检查 ＡＰＩ。");
+    },
+  );
   it("strips the explicit command and sends only after final recognition once", async () => {
     const { c, adapter, draft } = setup("前置内容");
     await c.start(target);

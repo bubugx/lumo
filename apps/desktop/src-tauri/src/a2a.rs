@@ -1,6 +1,7 @@
 use crate::types::{A2aConnection, Agent};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
 use reqwest::{Client, Method, RequestBuilder, Response, Url};
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{path::Path, time::Duration};
@@ -21,16 +22,33 @@ fn url(value: &str) -> Result<Url, String> {
         .ok_or_else(|| "请输入有效的 HTTP(S) 地址，凭证请填写在连接表单中".into())
 }
 
-pub(crate) fn validate(config: &A2aConnection) -> Result<Url, String> {
-    if !matches!(config.version.as_str(), "0.3" | "1.0")
-        || !matches!(config.binding.as_str(), "JSONRPC" | "HTTP+JSON")
-        || config.tenant.as_ref().is_some_and(|s| {
-            config.version != "1.0" || s.len() > 1000 || s.chars().any(char::is_control)
-        })
-    {
-        return Err("当前支持 A2A 0.3 / 1.0 的 JSON-RPC 和 HTTP+JSON 接口".into());
+fn protocol_version(value: &str) -> Result<Version, String> {
+    if value.len() <= 64 {
+        let parsed = if value.split('.').count() == 2 {
+            Version::parse(&format!("{value}.0"))
+        } else {
+            Version::parse(value)
+        };
+        if let Ok(version) = parsed {
+            return Ok(version);
+        }
     }
-    url(&config.url)
+    Err("请输入有效的 A2A 协议版本，例如 0.3、0.3.2 或 1.1".into())
+}
+
+pub(crate) fn validate(config: &A2aConnection) -> Result<(Url, Version), String> {
+    let version = protocol_version(&config.version)?;
+    if !matches!(config.binding.as_str(), "JSONRPC" | "HTTP+JSON") {
+        return Err("A2A 接口类型须为 JSON-RPC 或 HTTP+JSON".into());
+    }
+    if config
+        .tenant
+        .as_ref()
+        .is_some_and(|s| version.major == 0 || s.len() > 1000 || s.chars().any(char::is_control))
+    {
+        return Err("A2A 租户无效，租户仅适用于 1.x 及更高版本格式".into());
+    }
+    Ok((url(&config.url)?, version))
 }
 
 pub(crate) fn configured(agent: &Value) -> bool {
@@ -60,7 +78,7 @@ fn client(url: &Url) -> Result<Client, String> {
 }
 
 fn key_id(agent: &Agent) -> Result<String, String> {
-    let endpoint = validate(config(agent)?)?;
+    let endpoint = url(&config(agent)?.url)?;
     Ok(format!(
         "a2a:{}:{}",
         agent.id,
@@ -118,7 +136,6 @@ impl Credentials {
             if matches!(
                 name.as_str(),
                 "accept"
-                    | "a2a-version"
                     | "connection"
                     | "content-length"
                     | "content-type"
@@ -137,6 +154,9 @@ impl Credentials {
             }
             let mut value =
                 HeaderValue::from_str(value).map_err(|_| format!("第 {row} 个请求头的值无效"))?;
+            if name == "a2a-version" {
+                protocol_version(value.to_str().map_err(|_| "A2A-Version 请求头格式无效")?)?;
+            }
             value.set_sensitive(true);
             headers
                 .try_insert(name, value)
@@ -189,7 +209,7 @@ pub(crate) fn a2a_save_auth(
     if view.label() != "main" {
         return Err("只有客户端可以保存 A2A 凭证".into());
     }
-    let endpoint = validate(config(&agent)?)?;
+    let (endpoint, _) = validate(config(&agent)?)?;
     let root = state.file.parent().ok_or("应用目录不存在")?;
     let key = key_id(&agent)?;
     let current = if token.is_some() && headers.is_some() {
@@ -229,23 +249,17 @@ pub(crate) async fn a2a_discover(address: String) -> Result<Value, String> {
     let connection = |interface: &Value| {
         let version = interface["protocolVersion"]
             .as_str()
-            .or(card["protocolVersion"].as_str())
-            .and_then(|value| {
-                if value == "1.0" || value.starts_with("1.0.") {
-                    Some("1.0")
-                } else if value == "0.3" || value.starts_with("0.3.") {
-                    Some("0.3")
-                } else {
-                    None
-                }
-            })?;
+            .or(card["protocolVersion"].as_str())?;
+        let preferred = interface["preferredTransport"]
+            .as_str()
+            .unwrap_or("JSONRPC");
         let config = A2aConnection {
             url: interface["url"].as_str()?.into(),
             version: version.into(),
             binding: interface["protocolBinding"]
                 .as_str()
                 .or(interface["transport"].as_str())
-                .or_else(|| (version == "0.3").then_some("JSONRPC"))?
+                .or_else(|| version.starts_with("0.").then_some(preferred))?
                 .into(),
             streaming,
             tenant: interface["tenant"].as_str().map(str::to_owned),
@@ -264,7 +278,7 @@ pub(crate) async fn a2a_discover(address: String) -> Result<Value, String> {
                 .flatten(),
         )
         .find_map(connection)
-        .ok_or("Agent Card 中没有兼容的 A2A 0.3 / 1.0 接口")?;
+        .ok_or("Agent Card 中没有有效的 A2A JSON-RPC 或 HTTP+JSON 接口")?;
     let name = card["name"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
@@ -279,17 +293,26 @@ pub(crate) struct Endpoint {
     config: A2aConnection,
     url: Url,
     headers: HeaderMap,
+    modern: bool,
 }
 
 impl Endpoint {
     fn new(config: &A2aConnection, credentials: &Credentials) -> Result<Self, String> {
-        let url = validate(config)?;
-        let headers = credentials.request_headers(&url)?;
+        let (url, version) = validate(config)?;
+        let mut headers = credentials.request_headers(&url)?;
+        // A2A 0.3 is the default when the service parameter is absent.
+        if (version.major, version.minor) != (0, 3) {
+            headers.entry("a2a-version").or_insert(
+                HeaderValue::from_str(&format!("{}.{}", version.major, version.minor))
+                    .map_err(|_| "A2A-Version 请求头格式无效")?,
+            );
+        }
         Ok(Self {
             client: client(&url)?,
             config: config.clone(),
             url,
             headers,
+            modern: version.major > 0,
         })
     }
 
@@ -301,6 +324,9 @@ impl Endpoint {
         let endpoint = Self::new(config(agent)?, &credentials)?;
         let mut secrets = credentials.token.into_iter().collect::<Vec<_>>();
         for (name, value) in credentials.headers {
+            if name.trim().eq_ignore_ascii_case("a2a-version") {
+                continue;
+            }
             let value = value.trim_matches([' ', '\t']);
             if !value.is_empty() {
                 secrets.push(value.to_owned());
@@ -321,7 +347,7 @@ impl Endpoint {
     }
 
     pub(crate) fn modern(&self) -> bool {
-        self.config.version == "1.0"
+        self.modern
     }
 
     pub(crate) fn streaming(&self) -> bool {
@@ -382,23 +408,18 @@ impl Endpoint {
                 if modern == "CancelTask" {
                     params.as_object_mut().unwrap().remove("id");
                 }
-                let req = req.json(&params);
-                if self.modern() {
+                let req = if self.modern() {
                     req.header("Content-Type", "application/a2a+json")
                 } else {
                     req
-                }
+                };
+                req.json(&params)
             }
         };
         let req = req.timeout(timeout).header(
             "Accept",
             "application/json, application/a2a+json, text/event-stream",
         );
-        let req = if self.modern() {
-            req.header("A2A-Version", "1.0")
-        } else {
-            req
-        };
         req.headers(self.headers.clone())
     }
 
@@ -540,4 +561,126 @@ pub(crate) fn response_value(value: Value) -> Result<Value, String> {
             .ok_or("A2A JSON-RPC 响应缺少结果".into());
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{extract::Request, routing::get, Json, Router};
+
+    #[tokio::test]
+    async fn legacy_card_respects_preferred_transport_and_falls_back_to_compatible_interfaces() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let root = base.clone();
+        let router = Router::new().fallback(move |request: Request| async move {
+            Json(json!({
+                "name": "Legacy fixture", "protocolVersion": "0.3.2",
+                "url": format!("{root}/primary"),
+                "preferredTransport": if request.uri().path() == "/http" { "HTTP+JSON" } else { "GRPC" },
+                "additionalInterfaces": [{"transport":"HTTP+JSON","url":format!("{root}/alternate")}]
+            }))
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        for (card, path) in [("http", "primary"), ("grpc", "alternate")] {
+            let result = a2a_discover(format!("{base}/{card}")).await.unwrap();
+            assert_eq!(result["connection"]["binding"], "HTTP+JSON");
+            assert_eq!(result["connection"]["url"], format!("{base}/{path}"));
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn custom_versions_survive_discovery_and_reach_the_server() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let url = format!("{base}/rpc");
+        let card = move || async move {
+            Json(json!({
+                "name":"Version fixture",
+                "supportedInterfaces":[{
+                    "url":url,"protocolVersion":"1.1.2","protocolBinding":"JSONRPC"
+                }]
+            }))
+        };
+        let router = Router::new()
+            .route("/.well-known/agent-card.json", get(card))
+            .fallback(|request: Request| async move {
+                let (parts, body) = request.into_parts();
+                let body = axum::body::to_bytes(body, 8192).await.unwrap();
+                let headers = parts.headers;
+                Json(json!({
+                    "versions":headers.get_all("a2a-version").iter()
+                        .map(|value| value.to_str().unwrap()).collect::<Vec<_>>(),
+                    "contentTypes":headers.get_all("content-type").iter()
+                        .map(|value| value.to_str().unwrap()).collect::<Vec<_>>(),
+                    "path":parts.uri.path(),
+                    "body":serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null)
+                }))
+            });
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let card = a2a_discover(base.clone()).await.unwrap();
+        let mut config: A2aConnection = serde_json::from_value(card["connection"].clone()).unwrap();
+        assert_eq!(config.version, "1.1.2");
+
+        let endpoint = Endpoint::new(&config, &Credentials::default()).unwrap();
+        let message = read_json(endpoint.message(json!({})).await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(message["versions"], json!(["1.1"]));
+        assert_eq!(message["body"]["method"], "SendMessage");
+        let task = endpoint.task("test", false).await.unwrap();
+        assert_eq!(task["versions"], json!(["1.1"]));
+        assert_eq!(task["body"]["method"], "GetTask");
+
+        config.binding = "HTTP+JSON".into();
+        let credentials = Credentials {
+            headers: vec![("A2A-Version".into(), "1.1.2".into())],
+            ..Default::default()
+        };
+        let endpoint = Endpoint::new(&config, &credentials).unwrap();
+        let message = read_json(endpoint.message(json!({})).await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(message["versions"], json!(["1.1.2"]));
+        assert_eq!(message["path"], "/rpc/message:send");
+        assert_eq!(message["contentTypes"], json!(["application/a2a+json"]));
+        let task = endpoint.task("test", true).await.unwrap();
+        assert_eq!(task["versions"], json!(["1.1.2"]));
+        assert_eq!(task["path"], "/rpc/tasks/test:cancel");
+
+        config.binding = "JSONRPC".into();
+        for (version, header) in [("0.3", json!([])), ("0.2.5", json!(["0.2"]))] {
+            config.version = version.into();
+            let endpoint = Endpoint::new(&config, &Credentials::default()).unwrap();
+            let message = read_json(endpoint.message(json!({})).await.unwrap())
+                .await
+                .unwrap();
+            assert_eq!(message["versions"], header);
+            assert_eq!(message["body"]["method"], "message/send");
+        }
+        config.version = "1.0".into();
+        let endpoint = Endpoint::new(&config, &Credentials::default()).unwrap();
+        assert_eq!(endpoint.headers["a2a-version"], "1.0");
+        server.abort();
+    }
+
+    #[test]
+    fn invalid_protocol_versions_and_duplicate_overrides_are_rejected() {
+        for invalid in ["", "1", "latest", "1..2", "1.0\r\nX-Foo: nope"] {
+            assert!(protocol_version(invalid).is_err());
+        }
+        let url = url("http://127.0.0.1:18080").unwrap();
+        let credentials = Credentials {
+            headers: vec![
+                ("A2A-Version".into(), "1.1".into()),
+                ("a2a-version".into(), "1.2".into()),
+            ],
+            ..Default::default()
+        };
+        assert!(credentials
+            .request_headers(&url)
+            .unwrap_err()
+            .contains("重复"));
+    }
 }

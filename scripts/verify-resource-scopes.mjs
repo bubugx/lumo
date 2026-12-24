@@ -56,7 +56,10 @@ export async function call(command,args={}){
   const resource={id:path,path,name:args.name,content:JSON.stringify({lumoKnowledge:1,name:args.name,sources:args.sources,documents:1,chunks:2,indexedAt:1,warnings:[]}),kind:'knowledge',enabled:true};
   window.__files=window.__files.filter(f=>f.resource.path!==path);window.__files.push({root,resource});return resource;
  }
- if(command==='search_knowledge')return{results:args.paths.map(path=>({id:path,title:'命中知识',source:path,position:1,text:'当前范围的检索内容',retrieval:['fulltext']})),mode:'fulltext'};
+ if(command==='search_knowledge'){
+  if(window.__holdKnowledgeSearch)await new Promise(resolve=>window.__finishKnowledgeSearch=resolve);
+  return{results:args.paths.map(path=>({id:path,title:'命中知识 '+args.query,source:path,position:1,text:'当前范围的检索内容',retrieval:['fulltext']})),mode:'fulltext'};
+ }
  if(command==='write_workspace_file'){const f=window.__files.find(f=>f.resource.path===args.path);if(!f)throw Error('missing file');f.resource={...f.resource,content:args.content};return;}
  if(command==='remove_resource'){window.__files=window.__files.filter(f=>f.resource.path!==args.path);return args.cwd+'/trash/resources/test';}
  if(command==='session_deliveries')return{resources:[],errors:[]};
@@ -174,6 +177,26 @@ try {
     assert.equal(await rows.count(), 1);
     assert((await rows.textContent()).includes("全局资源"));
     assert(!(await rows.textContent()).includes("项目资源"));
+    if (kind === "knowledge") {
+      const panel = main.getByRole("tabpanel", { name: "全局知识库", exact: true });
+      const search = panel.getByRole("searchbox", { name: "搜索全局知识库", exact: true });
+      await search.focus();
+      assert.equal(await panel.locator("input").count(), 1);
+      assert.deepEqual(
+        await search.evaluate((input) => {
+          const style = getComputedStyle(input);
+          return {
+            focused: document.activeElement === input,
+            border: style.borderWidth,
+            shadow: style.boxShadow,
+            outline: style.outlineStyle,
+            appearance: style.appearance,
+          };
+        }),
+        { focused: true, border: "0px", shadow: "none", outline: "none", appearance: "none" },
+      );
+      check("知识库: the single global search field adds no extra border or shadow on focus");
+    }
     await page.screenshot({
       animations: "disabled",
       path: join(output, `${kind}-global-${engine}.png`),
@@ -251,15 +274,55 @@ try {
     assert.equal(await rows.count(), 2);
     check(`${label}: creation writes to the selected project`);
     if (kind === "knowledge") {
-      await main.getByRole("textbox", { name: "试搜知识库" }).fill("项目");
-      await main.getByRole("button", { name: "检索", exact: true }).click();
-      await main.getByRole("region", { name: "知识库检索结果" }).waitFor();
+      const searchbox = main.getByRole("searchbox", { name: "搜索项目知识库", exact: true });
+      const submit = main.getByRole("button", { name: "检索", exact: true });
+      const results = main.getByRole("region", { name: "知识库检索结果" });
+      assert.equal(await main.locator("input").count(), 1);
+      await searchbox.fill("新项目知识");
+      assert.equal(await rows.count(), 1);
+      await searchbox.fill("专用知识");
+      assert.equal(await rows.count(), 0);
+      assert.equal(await lastCall("search_knowledge"), undefined);
+      await searchbox.press("Enter");
+      await results.waitFor();
       const call = await lastCall("search_knowledge");
       assert.equal(call.args.cwd, "/projects/Lumo-mobile");
+      assert.equal(call.args.paths.length, 2);
       assert(call.args.paths.every((path) => path.startsWith("/projects/Lumo-mobile/")));
+      assert.equal(call.args.query, "专用知识");
       await pick("/projects/Lumo");
-      assert.equal(await main.getByRole("region", { name: "知识库检索结果" }).count(), 0);
-      check("知识库: search only reads the chosen project and clears results when switching");
+      assert.equal(await results.count(), 0);
+      assert.equal(await searchbox.inputValue(), "");
+      check(
+        "知识库: one input filters names, submits content search across the chosen scope, and resets on project changes",
+      );
+
+      await page.evaluate(() => (window.__holdKnowledgeSearch = true));
+      await searchbox.fill("第一个关键词");
+      await submit.click();
+      await page.waitForFunction(() => typeof window.__finishKnowledgeSearch === "function");
+      await searchbox.fill("第二个关键词");
+      assert.equal(await results.count(), 0);
+      assert.equal((await lastCall("search_knowledge")).args.query, "第一个关键词");
+      assert(await submit.isEnabled(), "a stale search must not block the new query");
+      await page.evaluate(() => (window.__holdKnowledgeSearch = false));
+      await searchbox.press("Enter");
+      await results.getByText("命中知识 第二个关键词").first().waitFor();
+      await page.evaluate(() => window.__finishKnowledgeSearch());
+      assert(!(await results.innerText()).includes("第一个关键词"));
+      await main.getByRole("button", { name: "清除搜索", exact: true }).click();
+      assert.equal(await searchbox.inputValue(), "");
+      assert.equal((await lastCall("search_knowledge")).args.query, "第二个关键词");
+      assert.equal(await results.count(), 0);
+      check("知识库: a new query can finish before a pending search without stale results");
+
+      await searchbox.fill("项目资源");
+      await searchbox.press("Enter");
+      await results.waitFor();
+      await main.getByTitle("更新 项目资源 索引", { exact: true }).click();
+      await results.waitFor({ state: "hidden" });
+      assert.equal(await searchbox.inputValue(), "项目资源");
+      check("知识库: refreshing an index clears old hits and keeps the search text");
     }
     if (kind === "skill" || kind === "knowledge") {
       await pick("/projects/Lumo-mobile");

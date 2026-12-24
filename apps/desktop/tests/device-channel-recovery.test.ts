@@ -198,6 +198,41 @@ test("screen consent clears collaboration data and a downgrade cancels pending d
   }
 });
 
+test("switching collaboration retains the active desktop request and clears private workspace data", async () => {
+  const h = recoveryHarness();
+  try {
+    const socket = await h.connect(false);
+    const consent = (scope: string) => h.packet(socket, { type: "consent", allowed: true, scope });
+    consent("screen");
+    const epoch = h.channel.state.connectionEpoch;
+    const frame = h.channel.request("remote_screen_frame", { id: "viewer" });
+    const frameId = h.packets.at(-1)?.id;
+    consent("collaboration_screen");
+    expect(h.channel.state.connectionEpoch).toBe(epoch);
+    const privateSnapshot = {
+      ...emptySnapshot,
+      workspaces: [{ id: "private", name: "Private" }],
+      capabilities: ["remote_screen_v1"],
+    };
+    h.packet(socket, { type: "snapshot", result: privateSnapshot });
+    expect(h.channel.state.snapshot.workspaces).toEqual(privateSnapshot.workspaces);
+    const read = h.channel.request("message_history", { sessionId: "private" });
+    const rejected = expect(read).rejects.toThrow("权限已变化");
+    consent("screen");
+    h.packet(socket, { type: "snapshot", result: privateSnapshot });
+    h.channel.update({ snapshot: privateSnapshot });
+    await rejected;
+    expect(h.channel.state.snapshot.workspaces).toEqual([]);
+    expect(h.channel.state.snapshot.capabilities).toContain("remote_screen_v1");
+    expect(h.channel.state.connectionEpoch).toBe(epoch);
+    h.packet(socket, { type: "response", id: frameId, result: { id: "viewer" } });
+    await expect(frame).resolves.toEqual({ id: "viewer" });
+    expect(socket.close).not.toHaveBeenCalled();
+  } finally {
+    await h.channel.forget();
+  }
+});
+
 test("screen reconnect clears stale capabilities and never replays a desktop gesture", async () => {
   vi.useFakeTimers();
   const h = recoveryHarness();
@@ -553,6 +588,41 @@ test("peer activity received during a delayed probe prevents false recovery", as
     await vi.advanceTimersByTimeAsync(4_000);
     expect(h.channel.state.status).toBe("connected");
     expect(socket.close).not.toHaveBeenCalled();
+  } finally {
+    await h.channel.forget();
+    vi.useRealTimers();
+  }
+});
+
+test("screen timeouts probe the computer early and recover only after two unanswered probes", async () => {
+  vi.useFakeTimers();
+  const h = recoveryHarness();
+  try {
+    const socket = await h.connect();
+    const frame = () =>
+      expect(h.channel.request("remote_screen_frame", { id: "desktop" }, 8000)).rejects.toThrow(
+        "超时",
+      );
+    const first = frame();
+    await vi.advanceTimersByTimeAsync(8000);
+    await first;
+    expect(h.methods).toEqual(["remote_screen_frame", "desktop_ping"]);
+    await vi.advanceTimersByTimeAsync(8100);
+    expect(h.channel.state.status).toBe("connected");
+    expect(socket.close).not.toHaveBeenCalled();
+    const second = frame();
+    await vi.advanceTimersByTimeAsync(8000);
+    await second;
+    expect(h.methods).toEqual([
+      "remote_screen_frame",
+      "desktop_ping",
+      "remote_screen_frame",
+      "desktop_ping",
+    ]);
+    await vi.advanceTimersByTimeAsync(3900);
+    expect(h.channel.state.status).toBe("offline");
+    await vi.advanceTimersByTimeAsync(1050);
+    expect(h.sockets).toHaveLength(2);
   } finally {
     await h.channel.forget();
     vi.useRealTimers();

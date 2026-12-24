@@ -107,6 +107,7 @@ export function GlassMaterial() {
 }
 export function Action({
   title,
+  accessibilityLabel = title,
   icon,
   onPress,
   secondary = false,
@@ -115,6 +116,7 @@ export function Action({
   compact = false,
 }: {
   title: string;
+  accessibilityLabel?: string;
   icon?: any;
   onPress: () => void;
   secondary?: boolean;
@@ -126,7 +128,7 @@ export function Action({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={title}
+      accessibilityLabel={accessibilityLabel}
       disabled={disabled}
       hitSlop={compact ? 4 : undefined}
       onPress={onPress}

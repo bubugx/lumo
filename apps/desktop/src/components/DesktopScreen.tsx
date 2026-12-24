@@ -34,18 +34,23 @@ export function DesktopScreen({
   input,
   width,
   error,
+  live,
+  onFrameError,
 }: {
   frame: RemoteWindowFrame;
   input: Submit;
   width: string;
   error?: string;
+  live: boolean;
+  onFrameError: (frame: RemoteWindowFrame) => void;
 }) {
   const image = useRef<HTMLImageElement>(null);
   const down = useRef<(Point & { id: number; rect: DOMRect }) | null>(null);
   const pending = useRef<(Point & { timer: number }) | null>(null);
   const hover = useRef<number | undefined>(undefined);
+  const wheelMotion = useRef({ delta: 0, at: 0 });
   const queue = useRef<{ action: RemoteScreenInput; at: number; submit?: Submit }[]>([]);
-  const sending = useRef(false);
+  const sending = useRef<RemoteScreenInput["kind"] | undefined>(undefined);
   const latest = useRef(input);
   const [interrupted, setInterrupted] = useState(false);
   useLayoutEffect(() => {
@@ -60,33 +65,36 @@ export function DesktopScreen({
     down.current = null;
     cancelClick();
     clearTimeout(hover.current);
+    wheelMotion.current = { delta: 0, at: 0 };
+  };
+  const stop = () => {
+    reset();
+    image.current?.blur();
   };
   useLayoutEffect(() => {
-    const stop = () => {
-      reset();
-      image.current?.blur();
-    };
     window.addEventListener("blur", stop);
     return () => {
       window.removeEventListener("blur", stop);
       reset();
     };
   }, []);
+  useLayoutEffect(() => {
+    if (!live) stop();
+  }, [live]);
   const interrupt = () => {
-    reset();
-    image.current?.blur();
+    stop();
     setInterrupted(true);
   };
   const send = async (action: RemoteScreenInput, submit?: Submit) => {
-    if (sending.current && (action.kind === "move" || action.kind === "scroll")) return;
+    if (sending.current && action.kind === "move") return;
     if (queue.current.length >= 128) return interrupt();
     queue.current.push({ action, at: performance.now(), submit });
     if (sending.current) return;
-    sending.current = true;
     try {
       while (queue.current.length) {
         const batch = queue.current;
         const { action, at, submit } = batch.shift()!;
+        sending.current = action.kind;
         if (performance.now() - at > 1500) return interrupt();
         if (
           (action.kind === "key" || action.kind === "text") &&
@@ -106,7 +114,7 @@ export function DesktopScreen({
         await new Promise((resolve) => window.setTimeout(resolve, 32));
       }
     } finally {
-      sending.current = false;
+      sending.current = undefined;
     }
   };
   const click = () => {
@@ -118,26 +126,58 @@ export function DesktopScreen({
   useEffect(() => {
     const target = image.current!;
     const wheel = (event: WheelEvent) => {
-      if (event.ctrlKey || event.shiftKey || !event.deltaY) return;
+      if (
+        event.ctrlKey ||
+        event.shiftKey ||
+        !event.deltaY ||
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+      )
+        return;
       event.preventDefault();
-      void send({ kind: "scroll", delta: -Math.sign(event.deltaY) * 3 });
+      if (!live || (sending.current && sending.current !== "move") || queue.current.length) return;
+      clearTimeout(hover.current);
+      const motion = wheelMotion.current;
+      const amount =
+        event.deltaMode === 1
+          ? event.deltaY
+          : event.deltaMode === 2
+            ? event.deltaY * 8
+            : event.deltaY / 40;
+      const now = performance.now();
+      if (now - motion.at > 200 || Math.sign(motion.delta) !== Math.sign(amount)) motion.delta = 0;
+      motion.at = now;
+      motion.delta += amount;
+      const steps = Math.trunc(motion.delta);
+      motion.delta -= steps;
+      if (!steps) return;
+      const rect = target.getBoundingClientRect();
+      const x = (event.clientX - rect.left) / rect.width;
+      const y = (event.clientY - rect.top) / rect.height;
+      if (x >= 0 && x <= 1 && y >= 0 && y <= 1)
+        void latest.current({ kind: "scroll", delta: Math.max(-10, Math.min(10, -steps)), x, y });
     };
     target.addEventListener("wheel", wheel, { passive: false });
     return () => target.removeEventListener("wheel", wheel);
-  }, []);
+  }, [live]);
   return (
     <>
       <img
         ref={image}
         src={frame.image}
+        onError={({ currentTarget }) => {
+          if (currentTarget.complete && !currentTarget.naturalWidth) onFrameError(frame);
+        }}
         alt="远程电脑桌面"
         width={frame.width}
         height={frame.height}
         style={{ width, touchAction: "none", userSelect: "none" }}
         draggable={false}
-        tabIndex={0}
+        tabIndex={live ? 0 : -1}
         title="键盘输入将发往远程电脑，按 Esc 退出"
-        onFocus={() => setInterrupted(false)}
+        onFocus={(event) => {
+          if (live) setInterrupted(false);
+          else event.currentTarget.blur();
+        }}
         onBlur={reset}
         onKeyDown={(event) => {
           if (
@@ -155,6 +195,7 @@ export function DesktopScreen({
             event.currentTarget.blur();
             return;
           }
+          if (!live) return;
           const action = keyboardAction(event.key);
           if (!action || (event.shiftKey && action.kind === "key")) return;
           event.preventDefault();
@@ -165,7 +206,7 @@ export function DesktopScreen({
         onContextMenu={(event) => event.preventDefault()}
         onPointerMove={(event) => {
           clearTimeout(hover.current);
-          if (event.buttons || pending.current || event.pointerType !== "mouse") return;
+          if (!live || event.buttons || pending.current || event.pointerType !== "mouse") return;
           const point = relativePoint(event);
           hover.current = window.setTimeout(
             () => void send({ kind: "move", ...point }, input),
@@ -175,7 +216,7 @@ export function DesktopScreen({
         onPointerLeave={() => clearTimeout(hover.current)}
         onPointerDown={(event) => {
           clearTimeout(hover.current);
-          if (!event.isPrimary || (event.button !== 0 && event.button !== 2)) return;
+          if (!live || !event.isPrimary || (event.button !== 0 && event.button !== 2)) return;
           event.currentTarget.focus({ preventScroll: true });
           event.currentTarget.setPointerCapture(event.pointerId);
           const rect = event.currentTarget.getBoundingClientRect();

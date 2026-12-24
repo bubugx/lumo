@@ -2,13 +2,22 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
-import { shareLimits, type ShareCall, type ShareHistory } from "@lumo/protocol/conversation-share";
 import {
+  redactShareText,
+  shareLimits,
+  shareMaskToken,
+  type ShareCall,
+  type ShareHistory,
+} from "@lumo/protocol/conversation-share";
+import {
+  shareMasksInSelection,
   shareSelectionInSource,
   useShareDraft,
   type ShareDraftTarget,
 } from "@lumo/ui/conversation-share";
+import { ShareSelection } from "@lumo/ui/share-selection";
 import { dispatchConversationShare } from "../src/lib/conversation-share";
+import * as bridge from "../src/lib/bridge";
 import type { Message, Session } from "../src/lib/types";
 
 test("overlapping text is masked at the selected position or rejected if ambiguous", () => {
@@ -17,13 +26,25 @@ test("overlapping text is masked at the selected position or rejected if ambiguo
   expect(shareSelectionInSource("哈哈哈", { ...selection, prefix: "" })).toBeUndefined();
 });
 
-async function mountDraft(call: ShareCall, target: ShareDraftTarget) {
+test("a repeated label next to an automatically redacted address stays at its selected position", () => {
+  const suffix = " qa@example.test，项目 qa";
+  expect(
+    shareSelectionInSource(redactShareText("项目" + suffix), {
+      pieces: ["项目"],
+      prefix: "",
+      suffix,
+    }),
+  ).toEqual({ start: 0, end: 2 });
+});
+
+async function mountDraft(call: ShareCall, target: ShareDraftTarget, host?: HTMLElement) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(document.createElement("div"));
+  const ref = { current: host ?? null };
   let draft: ReturnType<typeof useShareDraft>;
   function Draft({ target }: { target?: ShareDraftTarget }) {
     draft = useShareDraft(call, target, () => "test-request");
-    return null;
+    return host ? createElement(ShareSelection, { host: ref, draft }) : null;
   }
   const render = (target: ShareDraftTarget) =>
     act(async () => root.render(createElement(Draft, { target })));
@@ -52,6 +73,121 @@ test("a repeated history cursor stops loading and leaves reviewed rows selectabl
     expect(draft.current().content.messages).toEqual([{ role: "user", text: "可分享" }]);
   } finally {
     await draft.close();
+  }
+});
+
+test("masks can be cancelled independently and preserve whole Unicode characters", async () => {
+  const agent = { name: "Codex", logo: "codex" };
+  const call = vi.fn<ShareCall>().mockResolvedValue({
+    messages: [{ id: "reply", role: "assistant", text: "前🙂后🦊尾", agent }],
+    previous: null,
+  });
+  const draft = await mountDraft(call, { sessionId: "history" });
+  try {
+    await act(async () => {
+      draft.current().edit("reply", { start: 2, end: 3 }, "mask", false);
+      draft.current().edit("reply", { start: 4, end: 5 }, "mask", false);
+    });
+    expect(draft.current().included).toEqual([]);
+    await act(async () => draft.current().include("reply", true));
+    expect(draft.current().content.messages).toEqual([
+      { role: "assistant", text: `前${shareMaskToken}后${shareMaskToken}尾`, agent },
+    ]);
+    const [first, second] = draft.current().included[0].masks;
+    expect([first, second]).toEqual([
+      { start: 1, end: 3 },
+      { start: 4, end: 6 },
+    ]);
+    const row = draft.current().included[0];
+    expect(shareMasksInSelection(row, { start: 2, end: 6 }, false)).toEqual([second]);
+    const secondPreviewStart = 2 + shareMaskToken.length;
+    expect(shareMasksInSelection(row, { start: 2, end: secondPreviewStart }, true)).toEqual([]);
+    expect(
+      shareMasksInSelection(
+        row,
+        { start: 2, end: secondPreviewStart + shareMaskToken.length },
+        true,
+      ),
+    ).toEqual([second]);
+    expect(
+      shareMasksInSelection(row, { start: 0, end: 3 + 2 * shareMaskToken.length }, true),
+    ).toEqual([first, second]);
+    await act(async () => draft.current().unmask("reply", [first]));
+    expect(draft.current().content.messages[0].text).toBe(`前🙂后${shareMaskToken}尾`);
+    await act(async () => draft.current().unmask("reply", [second]));
+    expect(draft.current().content.messages[0].text).toBe("前🙂后🦊尾");
+    await act(async () => draft.current().edit("reply", { start: 1, end: 2 }, "keep", false));
+    expect(draft.current().content.messages[0].text).toBe("🙂");
+  } finally {
+    await draft.close();
+  }
+});
+
+test("manual masks stay highlighted in the original text after redaction and trimming", async () => {
+  const original = "项目 qa@example.test，项目 qa 确认内部项目代号，再继续";
+  const call = vi.fn<ShareCall>().mockResolvedValue({
+    messages: [{ id: "reply", role: "assistant", text: redactShareText(original) }],
+    previous: null,
+  });
+  const highlights = new Map<string, Set<Range>>();
+  vi.stubGlobal("Highlight", Set);
+  vi.stubGlobal("CSS", { highlights });
+  const host = document.createElement("div");
+  host.innerHTML = '<article data-share-row="reply"><p data-message-body></p></article>';
+  host.querySelector("p")!.textContent = original;
+  const draft = await mountDraft(call, { sessionId: "history" }, host);
+  const marked = () =>
+    Array.from(highlights.get("share-annotation") ?? [], (r) => [r.toString(), r.startOffset]);
+  const select = (piece: string, mode: "keep" | "mask") =>
+    act(async () => {
+      const start = original.indexOf(piece);
+      const prefix = original.slice(0, start);
+      const suffix = original.slice(start + piece.length);
+      draft.current().editRendered("reply", { pieces: [piece], prefix, suffix }, mode);
+    });
+  try {
+    await act(async () => draft.current().include("reply", true));
+    await select("项目", "mask");
+    expect(draft.current().content.messages[0].text).toBe(
+      `${shareMaskToken} 【邮箱】，项目 qa 确认内部项目代号，再继续`,
+    );
+    expect(marked()).toEqual([["项目", 0]]);
+    await select("确认内部项目代号", "keep");
+    expect(marked()).toEqual([]);
+    await select("内部项目代号", "mask");
+    expect(draft.current().content.messages[0].text).toBe(`确认${shareMaskToken}`);
+    expect(marked()).toEqual([["内部项目代号", original.indexOf("内部项目代号")]]);
+  } finally {
+    await draft.close();
+  }
+});
+
+test("publishing to an older server retries with the same request ID and without branding", async () => {
+  const request = vi.spyOn(bridge, "call");
+  const payload = {
+    requestId: "same-request",
+    title: "分享",
+    lifetime: 3600,
+    messages: [{ role: "assistant", text: "公开正文", agent: { name: "Codex", logo: "codex" } }],
+  };
+  request
+    .mockRejectedValueOnce("body/messages/0 must NOT have additional properties")
+    .mockResolvedValueOnce({ share: { url: `/share/${"x".repeat(32)}` } });
+  try {
+    await dispatchConversationShare("share_create", { payload }, []);
+    expect(request.mock.calls).toEqual([
+      ["remote_conversation_share", { action: "create", id: undefined, payload }],
+      [
+        "remote_conversation_share",
+        {
+          action: "create",
+          id: undefined,
+          payload: { ...payload, messages: [{ role: "assistant", text: "公开正文" }] },
+        },
+      ],
+    ]);
+  } finally {
+    request.mockRestore();
   }
 });
 

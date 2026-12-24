@@ -108,8 +108,8 @@ describe("phone-delegated pairing identities", () => {
       authorizerId: () => "phone",
       registerHost,
     });
-    await expect(host.resume("test-access")).rejects.toThrow("offline");
-    expect(registerHost).toHaveBeenLastCalledWith(channels[1], expect.any(Object), "test-access");
+    await expect(host.resume()).rejects.toThrow("offline");
+    expect(registerHost).toHaveBeenLastCalledWith(channels[1], expect.any(Object));
   });
 
   it("retains a visible revocation-pending credential until the relay confirms revocation", async () => {

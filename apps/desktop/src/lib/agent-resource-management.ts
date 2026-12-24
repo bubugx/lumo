@@ -1,7 +1,7 @@
 import { manageSessionTool } from "./session-tool-management";
 import { call } from "./bridge";
 import { useHub } from "./store";
-import { defaultA2aConnection, sameA2aEndpoint } from "./a2a";
+import { defaultA2aConnection, isLegacyA2aVersion, sameA2aEndpoint } from "./a2a";
 import { saveA2aAgent, type A2aAuthView } from "./a2a-configuration";
 import { manageTaskCenter, scheduleRevision } from "./task-center";
 import { inboxDraft, taskInbox } from "./task-inbox";
@@ -124,7 +124,7 @@ async function manageA2a(method: string, args: Record<string, unknown>) {
     ...(card?.connection ?? previous?.a2a ?? defaultA2aConnection),
     ...(args.connection as Partial<A2aConnection> | undefined),
   };
-  const cleanupTenant = connection.tenant?.trim() || undefined;
+  const version = connection.version.trim();
   const agent: Agent = {
     id,
     protocol: "a2a",
@@ -138,7 +138,8 @@ async function manageA2a(method: string, args: Record<string, unknown>) {
     a2a: {
       ...connection,
       url: connection.url.trim(),
-      tenant: connection.version === "0.3" ? undefined : cleanupTenant,
+      version,
+      tenant: isLegacyA2aVersion(version) ? undefined : connection.tenant?.trim() || undefined,
     },
   };
   if (!agent.name || !agent.a2a?.url) throw Error("请填写 A2A Agent 名称和服务地址");

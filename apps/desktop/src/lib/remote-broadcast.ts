@@ -56,13 +56,13 @@ export function coalesceBroadcast(
         });
     }, delay);
   };
-  const cancel = () => {
+  const cancel = ({ keepNegotiation = false } = {}) => {
     generation++;
     running = false;
     clearTimeout(timer);
     timer = undefined;
     dirty = false;
-    acknowledged = false;
+    if (!keepNegotiation) acknowledged = false;
     if (receipt) confirm(receipt.id);
   };
   return {

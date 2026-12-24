@@ -6,9 +6,11 @@ const fixture = vi.hoisted(() => ({
   notify: vi.fn(),
   sendLumoMessage: vi.fn(),
   openLumo: vi.fn(),
+  diagnostic: vi.fn(),
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
 }));
 vi.mock("../src/lib/bridge", () => ({ desktop: true, call: fixture.call }));
+vi.mock("../src/lib/diagnostics", () => ({ diagnostic: fixture.diagnostic }));
 vi.mock("../src/lib/lumo", () => ({
   sendLumoMessage: fixture.sendLumoMessage,
   openLumo: fixture.openLumo,
@@ -46,6 +48,7 @@ beforeEach(() => {
   fixture.notify.mockReset();
   fixture.sendLumoMessage.mockReset().mockResolvedValue({ sessionId: "concierge" });
   fixture.openLumo.mockReset();
+  fixture.diagnostic.mockReset();
   fixture.listeners.clear();
   vi.mocked(listen).mockClear();
   vi.mocked(emitTo).mockClear();
@@ -90,6 +93,36 @@ it("routes the global shortcut final transcript directly to Lumo once", async ()
   expect(submitComposer).not.toHaveBeenCalled();
   fixture.listeners.get("voice-action")!({ payload: "open-session" });
   expect(fixture.openLumo).toHaveBeenCalledOnce();
+});
+it("measures microphone startup, finalization and acceptance without logging dictated content", async () => {
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  try {
+    const { initVoice, openVoice, voice } = await load();
+    await initVoice();
+    await openVoice({ workspaceId: "", name: "Lumo 管家" }, true);
+    const id = voice.state.id;
+    const receive = (event: Record<string, unknown>) =>
+      fixture.listeners.get("voice-event")!({ payload: { id, ...event } });
+    now = 40;
+    receive({ kind: "ready" });
+    receive({ kind: "partial", text: "帮我打开浏览器" });
+    now = 1200;
+    await voice.stop();
+    now = 1550;
+    receive({ kind: "final", text: "帮我打开浏览器", confirmed: true });
+    now = 1560;
+    await Promise.resolve();
+    expect(fixture.diagnostic.mock.calls).toEqual([
+      ["native_ok", "voice_ready", 40],
+      ["native_ok", "voice_finalize", 350],
+      ["native_ok", "voice_submit", 10],
+    ]);
+    receive({ kind: "final", text: "迟到结果", confirmed: true });
+    expect(fixture.diagnostic).toHaveBeenCalledTimes(3);
+  } finally {
+    clock.mockRestore();
+  }
 });
 it("opens and starts listening automatically, preserves the draft, and deduplicates wakeups", async () => {
   const { openVoice, voice } = await load();

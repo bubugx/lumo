@@ -11,6 +11,10 @@ pub struct Config {
     pub connection_id: String,
     pub channel: String,
 }
+pub(super) struct Outgoing {
+    pub text: String,
+    pub grant: Option<super::access::Access>,
+}
 fn saved(app: &AppHandle, channel: &str) -> Result<Value, String> {
     let hub = app.state::<crate::Hub>();
     let key = super::credential_key(channel);
@@ -27,16 +31,26 @@ fn trusted(app: &AppHandle, c: &Config) -> Option<Value> {
             && s["key"].as_str() == c.key.as_deref()
     })
 }
-fn collaboration(settings: &Value) -> bool {
-    scope(settings) == "collaboration"
+fn screen_allowed(settings: &Value) -> bool {
+    matches!(
+        settings["scope"].as_str(),
+        Some("screen" | "collaboration_screen")
+    )
 }
-fn scope(settings: &Value) -> &'static str {
-    match settings.get("scope") {
-        None => "collaboration",
-        Some(value) if value == "collaboration" => "collaboration",
-        Some(value) if value == "screen" => "screen",
+fn effective_scope(settings: &Value, enabled: bool) -> &'static str {
+    match (screen_allowed(settings), enabled) {
+        (true, true) => "collaboration_screen",
+        (true, false) => "screen",
+        (false, true)
+            if settings.get("scope").is_none() || settings["scope"] == "collaboration" =>
+        {
+            "collaboration"
+        }
         _ => "approval",
     }
+}
+async fn collaboration_access(app: &AppHandle) -> Option<super::access::Access> {
+    app.state::<Relay>().0.lock().await.collaboration_access()
 }
 fn event(app: &AppHandle, c: &Config, mut v: Value) {
     // Local delivery metadata separates a stalled renderer from relay latency.
@@ -78,12 +92,21 @@ async fn native(
         return Ok(None);
     }
     let settings = trusted(app, c).ok_or("请先在电脑端确认设备配对")?;
-    if screen && scope(&settings) != "screen" {
+    if screen && !screen_allowed(&settings) {
         return Err("本机未授权远程桌面".into());
     }
-    if !screen && method != "desktop_ping" && !collaboration(&settings) {
-        return Err("当前设备未授权 Lumo 协作，请通过远程桌面操作".into());
-    }
+    let grant = if !screen && method != "desktop_ping" {
+        let grant = collaboration_access(app)
+            .await
+            .ok_or("Lumo 远程连接已关闭")?;
+        if effective_scope(&settings, true) == "approval" {
+            return Err("当前设备未授权 Lumo 远程连接".into());
+        }
+        grant.ensure_active()?;
+        Some(grant)
+    } else {
+        None
+    };
     let args = || value.get("args").cloned().unwrap_or(json!({}));
     let result = if screen {
         super::screen::dispatch(app.clone(), c.clone(), access.clone(), peer, value).await
@@ -94,21 +117,24 @@ async fn native(
     } else {
         crate::remote_availability::dispatch(app, method, args()).await
     };
+    if let Some(grant) = grant {
+        grant.ensure_active()?;
+    }
     Ok(Some(match result {
         Ok(result) => json!({"type":"response","id":value["id"],"result":result}),
         Err(error) => json!({"type":"response","id":value["id"],"error":error}),
     }))
 }
-pub async fn connect(app: AppHandle, access_id: &str, c: Config) -> Result<(), String> {
+pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Result<(), String> {
     let mut url = base(&c.server)?
         .join("/v1/relay")
         .map_err(|e| e.to_string())?;
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url.set_scheme(scheme).map_err(|_| "连接地址无效")?;
-    let (tx, mut rx) = mpsc::channel::<String>(32);
+    let (tx, mut rx) = mpsc::channel::<Outgoing>(32);
     let relay = app.state::<Relay>();
     let mut state = relay.0.lock().await;
-    let access = state.require_access(access_id)?;
+    let access = state.connection_access(access_id)?;
     state.stop_channel(&c.channel).await;
     let name = c.channel.clone();
     let owner = app.clone();
@@ -148,7 +174,7 @@ pub async fn connect(app: AppHandle, access_id: &str, c: Config) -> Result<(), S
                         let elapsed=last.elapsed().as_millis();
                         if elapsed>if ready{45_000}else{15_000}{return Err("连接心跳超时，正在恢复".into());}
                         transmit(&write,Message::Text(json!({"type":"ping"}).to_string().into()))?;
-                        if authenticated_peer && trusted(&owner,&c).as_ref().is_some_and(collaboration){
+                        if authenticated_peer && collaboration_access(&owner).await.is_some() && trusted(&owner,&c).as_ref().is_some_and(|settings| effective_scope(settings,true) != "approval") {
                             transmit_peer(&write,packet(&c,json!({"type":"host_status","availability":owner.state::<crate::remote_availability::Availability>().status()}))?)?;
                         }
                     },
@@ -174,10 +200,10 @@ pub async fn connect(app: AppHandle, access_id: &str, c: Config) -> Result<(), S
                                     if body["type"]=="hello" {
                                         if let Some(settings)=trusted(&owner,&c) {
                                             authenticated_peer=true;
-                                            let mut consent=json!({"type":"consent","allowed":true});
-                                            if !collaboration(&settings) {consent["scope"]=json!(scope(&settings));}
+                                            let scope=effective_scope(&settings,collaboration_access(&owner).await.is_some());
+                                            let consent=json!({"type":"consent","allowed":true,"scope":scope});
                                             transmit_peer(&write,packet(&c,consent)?)?;
-                                            if collaboration(&settings) {
+                                            if matches!(scope,"collaboration"|"collaboration_screen") {
                                                 transmit_peer(&write,packet(&c,json!({"type":"host_status","availability":owner.state::<crate::remote_availability::Availability>().status()}))?)?;
                                             }
                                         }
@@ -218,7 +244,13 @@ pub async fn connect(app: AppHandle, access_id: &str, c: Config) -> Result<(), S
                             if request_epoch==peer_epoch && trusted(&owner,&c).is_some() {write.send(packet(&c,response)?,false,Some(request_epoch))?;}
                         }
                     },
-                    outgoing=rx.recv()=>{access.ensure_active()?;let Some(outgoing)=outgoing else{return Err("stopped".into())};write.send(Message::Text(outgoing.into()),false,Some(peer_epoch))?;}
+                    outgoing=rx.recv()=>{
+                        access.ensure_active()?;
+                        let Some(outgoing)=outgoing else{return Err("stopped".into())};
+                        if outgoing.grant.as_ref().is_none_or(super::access::Access::active) {
+                            write.send(Message::Text(outgoing.text.into()),false,Some(peer_epoch))?;
+                        }
+                    }
                 }}
             }.await;
             access.screen.disconnect(&owner, &c);

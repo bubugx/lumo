@@ -472,10 +472,11 @@ export class DeviceRegistry {
     id: string,
     method: string,
     args: Record<string, unknown> = {},
+    timeout?: number,
   ): Promise<T> {
     const client = this.clients.get(id);
     if (!client) return Promise.reject(new Error("设备不存在"));
-    return client.request<T>(method, args);
+    return client.request<T>(method, args, timeout);
   }
   forget() {
     return this.state.activeDeviceId

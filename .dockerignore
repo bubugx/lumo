@@ -24,6 +24,7 @@ work
 .git
 .agents
 apps/desktop/assets
-apps/desktop/public
+apps/desktop/public/*
+!apps/desktop/public/agent-logos
 apps/mobile/android
 apps/mobile/ios

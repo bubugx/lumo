@@ -155,6 +155,7 @@ const MessageText = memo(function MessageText({
   return (
     <MessageMarkdown
       messageBody
+      shareExclude={!!block?.textReference}
       appLinks={assistant}
       remote={remote}
       streaming={streaming && expanded === undefined}

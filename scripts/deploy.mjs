@@ -173,6 +173,7 @@ for (const dir of [
   "deploy",
   "patches",
   "apps/server",
+  "apps/desktop/public/agent-logos",
   "packages/protocol",
   "apps/web/dist",
   "apps/admin/dist",

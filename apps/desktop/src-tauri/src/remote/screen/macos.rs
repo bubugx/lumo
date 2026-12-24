@@ -154,14 +154,13 @@ fn events(action: Input, size: (u32, u32), src: CGEventSource) -> Result<Vec<CGE
                 }
             }
         }
-        Input::Scroll { delta } => batch.push(CGEvent::new_scroll_event(
-            src.clone(),
-            ScrollEventUnit::LINE,
-            1,
-            delta,
-            0,
-            0,
-        )?),
+        Input::Scroll { delta, x, y } => {
+            let scroll = CGEvent::new_scroll_event(src, ScrollEventUnit::LINE, 1, delta, 0, 0)?;
+            if let (Some(x), Some(y)) = (x, y) {
+                scroll.set_location(point(x, y, size));
+            }
+            batch.push(scroll);
+        }
         Input::Text { text } => {
             for ch in text.chars() {
                 let mut buf = [0; 2];
@@ -199,6 +198,29 @@ pub(super) fn input(action: Input, size: (u32, u32)) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scroll_targets_the_selected_point_and_keeps_both_directions() {
+        for delta in [-3, 4] {
+            let batch = events(
+                Input::Scroll {
+                    delta,
+                    x: Some(0.25),
+                    y: Some(0.75),
+                },
+                (1001, 801),
+                source().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(batch.len(), 1);
+            let location = batch[0].location();
+            assert_eq!((location.x, location.y), (250., 600.));
+            assert_eq!(
+                batch[0].get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1),
+                i64::from(delta)
+            );
+        }
+    }
+
     #[test]
     fn main_display_points_use_logical_coordinates_and_stay_on_screen() {
         let size = (1512, 982);

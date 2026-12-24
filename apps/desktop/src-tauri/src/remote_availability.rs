@@ -111,7 +111,12 @@ pub fn start(app: &AppHandle, root: PathBuf) {
                 .clone();
             let ac = platform::on_ac();
             let error = guard
-                .set(desired(&current, ac, tasks, crate::remote::access::enabled(&owner)))
+                .set(desired(
+                    &current,
+                    ac,
+                    tasks,
+                    crate::remote::access::has_connections(&owner),
+                ))
                 .err()
                 .unwrap_or_default();
             let mut next = Status {

@@ -3,8 +3,8 @@ use std::path::Path;
 use tauri::Manager;
 use tokio::sync::{watch, Mutex};
 
-const CLOSED: &str = "远程接入未开启或已关闭";
-const PREFERENCE: &str = "remote:access-enabled";
+const CLOSED: &str = "Lumo 远程连接未开启或已关闭";
+const PREFERENCE: &str = "remote:collaboration-enabled";
 const ENABLED: &str = "enabled-v1";
 
 #[derive(Clone, serde::Serialize)]
@@ -53,6 +53,12 @@ impl Access {
     }
 }
 
+impl Default for Access {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub(crate) fn restore(root: &Path) -> Relay {
     let enabled = crate::credentials::read(root, PREFERENCE)
         .ok()
@@ -65,12 +71,30 @@ pub(crate) fn restore(root: &Path) -> Relay {
     }))
 }
 
-pub(crate) fn enabled(app: &AppHandle) -> bool {
-    app.state::<Relay>().0.try_lock().is_ok_and(|state|
-        state.access.as_ref().is_some_and(Access::active))
+pub(crate) fn has_connections(app: &AppHandle) -> bool {
+    app.state::<Relay>()
+        .0
+        .blocking_lock()
+        .connections
+        .values()
+        .any(|(_, job)| !job.is_finished())
 }
 
 impl super::RelayState {
+    pub(super) fn collaboration_access(&self) -> Option<Access> {
+        self.access
+            .as_ref()
+            .filter(|access| access.active())
+            .cloned()
+    }
+
+    pub(super) fn connection_access(&self, id: Option<&str>) -> Result<Access, String> {
+        match id {
+            Some(id) => self.require_access(id),
+            None => Ok(self.desktop.clone()),
+        }
+    }
+
     pub(super) fn require_access(&self, id: &str) -> Result<Access, String> {
         self.access
             .as_ref()
@@ -81,7 +105,7 @@ impl super::RelayState {
 
     fn enable(&mut self, root: &Path) -> Result<AccessInfo, String> {
         if self.access.is_some() {
-            return Err("远程接入已经开启".into());
+            return Err("Lumo 远程连接已经开启".into());
         }
         crate::credentials::write(root, PREFERENCE, Some(ENABLED))?;
         let access = Access::new();
@@ -95,13 +119,9 @@ impl super::RelayState {
             return Ok(false);
         };
         access.revoked.send_replace(true);
-        access.screen.clear(None);
-        for (_, (_, job)) in self.connections.drain() {
-            job.abort();
-        }
         // Retain the ID on a write error so the local UI can retry saving the choice.
         crate::credentials::write(root, PREFERENCE, None)
-            .map_err(|error| format!("已断开远程连接，关闭设置保存失败，请重试：{error}"))?;
+            .map_err(|error| format!("Lumo 远程连接已暂停，关闭设置保存失败，请重试：{error}"))?;
         self.access = None;
         Ok(true)
     }
@@ -248,7 +268,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn explicit_permission_survives_restart_and_disable_revokes_existing_relays() {
+    async fn disabling_collaboration_preserves_desktop_relays_and_revokes_the_collaboration_grant()
+    {
         let root = TestRoot::new();
         let relay = restore(root.path());
         let mut state = relay.0.lock().await;
@@ -267,20 +288,17 @@ mod tests {
         assert!(restored.require_access(&first.id).is_err());
 
         assert!(state.disable(root.path(), &first.id).unwrap());
-        assert!(state.connections.is_empty());
+        assert!(state.connections.contains_key("mobile"));
+        assert!(state.connection_access(None).unwrap().active());
+        assert!(!abort.is_finished());
         tokio::time::timeout(Duration::from_secs(1), grant.closed())
             .await
             .unwrap();
         assert!(!grant.active());
         assert!(state.require_access(&first.id).is_err());
         assert!(restore(root.path()).0.lock().await.access.is_none());
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while !abort.is_finished() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        state.stop_channel("mobile").await;
+        assert!(abort.is_finished());
 
         let second = state.enable(root.path()).unwrap();
         assert!(!state.disable(root.path(), &first.id).unwrap());
@@ -293,6 +311,16 @@ mod tests {
         let root = TestRoot::new();
         crate::credentials::write(root.path(), PREFERENCE, Some("unexpected")).unwrap();
         assert!(restore(root.path()).0.lock().await.access.is_none());
+    }
+
+    #[tokio::test]
+    async fn old_transport_preference_does_not_enable_collaboration() {
+        let root = TestRoot::new();
+        crate::credentials::write(root.path(), "remote:access-enabled", Some(ENABLED)).unwrap();
+        let relay = restore(root.path());
+        let state = relay.0.lock().await;
+        assert!(state.collaboration_access().is_none());
+        assert!(state.connection_access(None).unwrap().active());
     }
 
     #[tokio::test]

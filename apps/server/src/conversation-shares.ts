@@ -1,7 +1,9 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import type { DatabaseSync } from "node:sqlite";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { agentLogoFile } from "@lumo/protocol/agent-brand";
 import {
   shareExpiryError,
   shareLifetimeOptions,
@@ -57,6 +59,15 @@ const createSchema = {
         properties: {
           role: { type: "string", enum: ["user", "assistant", "system"] },
           text: { type: "string", minLength: 1, maxLength: shareLimits.message },
+          agent: {
+            type: "object",
+            required: ["name"],
+            additionalProperties: false,
+            properties: {
+              name: { type: "string", minLength: 1, maxLength: shareLimits.agentName },
+              logo: { type: "string", pattern: "^[a-z]+$", maxLength: 24 },
+            },
+          },
         },
       },
     },
@@ -118,7 +129,7 @@ function owner(request: FastifyRequest) {
 
 const fields = "id,title,created,expires,closed,message_count";
 const pagePolicy =
-  "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+  "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const missingPage = sharePage();
 
 export function registerConversationShares(
@@ -375,6 +386,17 @@ export function registerConversationShares(
       .header("X-Robots-Tag", "noindex, nofollow, noarchive")
       .send(body);
   }
+  app.get<{ Params: { logo: string } }>(
+    "/share/agent-logos/:logo.png",
+    async ({ params }, reply) => {
+      const file = agentLogoFile(params.logo);
+      if (!file) return page(reply, missingPage, 404);
+      const logo = await readFile(
+        new URL(`../../desktop/public/agent-logos/${file}`, import.meta.url),
+      );
+      return reply.type("image/png").send(logo);
+    },
+  );
   app.head<{ Params: { id: string } }>(
     "/share/:id",
     { config: { rateLimit: rate(120) } },

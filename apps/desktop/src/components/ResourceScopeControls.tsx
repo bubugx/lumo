@@ -107,11 +107,13 @@ export function ResourceScopeControls({
   state,
   label,
   onChange,
+  panelIntro,
   children,
 }: {
   state: ReturnType<typeof useResourceScope>;
   label: string;
   onChange: () => void;
+  panelIntro?: ReactNode;
   children: ReactNode;
 }) {
   const id = useId();
@@ -158,6 +160,7 @@ export function ResourceScopeControls({
         aria-busy={state.scanning}
         tabIndex={0}
       >
+        {panelIntro}
         {state.view === "project" && (
           <div className="rule-project-scope">
             {!!state.projectId && (

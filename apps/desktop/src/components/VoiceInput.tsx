@@ -26,7 +26,7 @@ import "../voice.less";
 
 const automaticVoiceStatus: Partial<Record<VoiceState["phase"], string>> = {
   starting: "正在启动麦克风 · Esc 取消",
-  listening: "停顿约 2 秒后自动发送 · Esc 取消",
+  listening: "说完后自动发送 · Esc 取消",
   processing: "正在完成转写 · Esc 取消",
   review: "检查内容后可手动发送",
   sending: "正在发送…",
@@ -506,7 +506,7 @@ export function VoiceSettingsPanel() {
             <p>
               会话内的麦克风会把识别文字填入输入框。可编辑后发送，也可停顿后单独说「确认发送」。
             </p>
-            <p>全局快捷键会立即开始录音，停顿约 2 秒后发给 Lumo 管家。发送前可按 Esc 取消。</p>
+            <p>全局快捷键会立即开始录音，说完后自动发给 Lumo 管家。发送前可按 Esc 取消。</p>
             <p>macOS 可能由 Apple 联网识别；Windows 需安装对应语言的语音功能。</p>
           </Popover>
         </div>

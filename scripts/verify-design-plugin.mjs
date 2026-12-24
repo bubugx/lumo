@@ -125,13 +125,14 @@ await build({
         if (/(?:^|\/)bridge$/.test(source) && importer?.includes("/apps/desktop/src/"))
           return "\0qa-bridge";
         if (source === "@tauri-apps/api/event") return "\0qa-events";
-        if (source === "@tauri-apps/api/window") return "\0qa-window";
+        if (source === "@tauri-apps/api/window" || source === "@tauri-apps/api/webview")
+          return "\0qa-window";
       },
       load(id) {
         if (id === "\0qa-events")
-          return `export const listen=async()=>()=>{};export const emit=async()=>{};`;
+          return `export const listen=async()=>()=>{};export const emit=async()=>{};export const emitTo=emit;`;
         if (id === "\0qa-window")
-          return `export const getCurrentWindow=()=>({onDragDropEvent:async()=>()=>{},startDragging:async()=>{},minimize:async()=>{},toggleMaximize:async()=>{},hide:async()=>{}});`;
+          return `export const getCurrentWindow=()=>({onDragDropEvent:async()=>()=>{},startDragging:async()=>{},minimize:async()=>{},toggleMaximize:async()=>{},hide:async()=>{}});export const getCurrentWebview=getCurrentWindow;`;
         if (id !== "\0qa-bridge") return;
         return `export const desktop=true;export const uid=()=>crypto.randomUUID();export const errorText=e=>e.message||String(e);export const formatTime=v=>new Date(v).toLocaleTimeString('zh-CN');export const chooseDirectory=async()=>window.__pickedDirectory||null;export const chooseFile=async()=>window.__pickedFile||null;
   const snapshot=${JSON.stringify(snapshot)};window.__calls=[];const figmaFile=${JSON.stringify(designFile)},figmaNode=${JSON.stringify(designNode)};
@@ -158,8 +159,15 @@ await build({
    if(command==='detect_agents')return args.agents.map(a=>({id:a.id,installed:['codex','cursor','claude'].includes(a.id)}));
    if(command==='library_directory')return '/qa/library';
    if(command==='detect_project_apps')return [{id:'vscode',name:'VS Code',kind:'editor'}];
-   if(command==='task_checkpoint_restores'||command==='task_checkpoint_seed_pending'||command==='terminal_list'||command==='scan_resources'||command==='agent_commands'||command==='detect_project_apps')return [];
-   if(command==='discover_agent_models') {await new Promise(r=>setTimeout(r,200));return args.agent.id==='codex'?[{id:'model-a',name:'模型 A',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}],defaultReasoningEffort:'high'}]:[{id:'auto',name:'自动',isDefault:true},{id:'model-b',name:'模型 B'}];}
+   if(command==='task_checkpoint_restores'||command==='task_checkpoint_seed_pending'||command==='terminal_list'||command==='scan_resources'||command==='agent_commands'||command==='notification_channels')return [];
+   if(command==='discover_agent_models') {
+    await new Promise(r=>setTimeout(r,200));
+    if(args.agent.id!=='codex')return [{id:'auto',name:'自动',isDefault:true},{id:'model-b',name:'模型 B'}];
+    return [
+      {id:'model-a',name:'模型 A',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}],defaultReasoningEffort:'high'},
+      ...Array.from('BCDEF',name=>({id:'model-'+name.toLowerCase(),name:'模型 '+name})),
+    ];
+   }
    if(command==='workspace_target')return {path:'/qa/files',filePath:args.path,name:args.path.split('/').pop()};
    if(command==='project_git_info')return {repository:true,branch:'main'};
    if(command==='git_changes')return {repository:true,branch:'main',files:window.__changed?[{path:'src/main.ts',status:'M',additions:7,deletions:1,fingerprint:'after'}]:[]};

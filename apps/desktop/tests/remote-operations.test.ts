@@ -10,6 +10,7 @@ vi.mock("../src/lib/bridge", () => ({
 }));
 import { useHub, patchSession } from "../src/lib/store";
 import { dispatchRemote, useRemote, remoteClose } from "../src/lib/remote";
+import { useRemoteAccess } from "../src/lib/remote-access";
 import { invalidateModelCatalogs } from "../src/lib/agent-models";
 import { useTaskInbox, emptyInboxPage } from "../src/lib/task-inbox";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
@@ -199,6 +200,7 @@ test("desktop message removal validates ownership and current session state", as
   expect(remove).toHaveBeenCalledExactlyOnceWith(id, ["owned"]);
 });
 beforeEach(async () => {
+  useRemoteAccess.setState({ access: { id: "test-access", accepting: true } });
   invalidateModelCatalogs();
   mock.call.mockReset();
   useTaskInbox.setState({ page: emptyInboxPage, error: "" });
@@ -2085,13 +2087,16 @@ test.each(["approval", "window", "screen"])(
     useRemote.setState({
       config: { ...useRemote.getState().config!, scope: scope as "screen" | "approval" },
     });
+    useRemoteAccess.setState({ access: null });
     const snapshot = await request("snapshot");
     expect(snapshot).toMatchObject({
       agents: [],
       workspaces: [],
       sessions: [],
       capabilities:
-        scope === "screen" ? ["approval_only_v1", "remote_screen_v1"] : ["approval_only_v1"],
+        scope === "screen"
+          ? ["approval_only_v1", "remote_screen_v1", "remote_screen_positioned_scroll"]
+          : ["approval_only_v1"],
     });
     expect(read).not.toHaveBeenCalled();
     for (const method of [
@@ -2111,10 +2116,23 @@ test.each(["approval", "window", "screen"])(
           approvalId: "approval-check",
           allow: true,
         }),
-      ).rejects.toThrow("当前权限");
+      ).rejects.toThrow("当前无法使用 Lumo 远程连接");
     expect(approve).not.toHaveBeenCalled();
   },
 );
+
+test("explicit combined permission keeps Lumo operations and advertises desktop control", async () => {
+  useRemote.setState({
+    config: { ...useRemote.getState().config!, scope: "collaboration_screen" },
+  });
+  const { id } = await request("new_session", { agentId: "codex" });
+  const snapshot = await request("snapshot");
+  expect(snapshot.sessions.some((session: { id: string }) => session.id === id)).toBe(true);
+  expect(snapshot.capabilities).toEqual(
+    expect.arrayContaining(["device_tasks", "remote_screen_v1", "remote_screen_positioned_scroll"]),
+  );
+  expect(snapshot.capabilities).not.toContain("approval_only_v1");
+});
 
 test("full transcript paging rejects mixed revisions when the source text changes", async () => {
   const { id } = await request("new_session", { agentId: "codex" });

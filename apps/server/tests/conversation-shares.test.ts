@@ -77,6 +77,35 @@ test("the preview and server both reject blank text and multiline titles", async
   }
 });
 
+test("public shares show each assistant's name and only serve built-in logos", async (t) => {
+  const app = await createApp({ database: ":memory:" });
+  t.after(() => app.close());
+  const created = await app.inject({
+    method: "POST",
+    url: "/v1/shares",
+    headers: owner,
+    payload: {
+      ...draft(),
+      messages: [
+        { role: "assistant", text: "第一条", agent: { name: "Codex", logo: "codex" } },
+        { role: "assistant", text: "第二条", agent: { name: "<自定义 Agent>", logo: "unknown" } },
+        { role: "assistant", text: "旧分享" },
+      ],
+    },
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  const page = await app.inject(created.json().share.url);
+  assert.match(page.body, /src="\/share\/agent-logos\/codex\.png"[^>]*>.*>Codex<\/span>/);
+  assert.match(page.body, /&lt;自定义 Agent&gt;/);
+  assert.match(page.body, /<h2>助手<\/h2>/);
+  assert.doesNotMatch(page.body, /<自定义 Agent>|unknown\.png/);
+  const logo = await app.inject("/share/agent-logos/codex.png");
+  assert.equal(logo.statusCode, 200);
+  assert.equal(logo.headers["content-type"], "image/png");
+  assert.deepEqual(logo.rawPayload.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  assert.equal((await app.inject("/share/agent-logos/unknown.png")).statusCode, 404);
+});
+
 test("a 5 MiB snapshot can be uploaded in relay-sized parts, and larger snapshots are rejected", async (t) => {
   const app = await createApp({ database: ":memory:" });
   const upload = createShareUpload();
@@ -87,7 +116,7 @@ test("a 5 MiB snapshot can be uploaded in relay-sized parts, and larger snapshot
   const content: ShareContent = { title: "容量测试", messages: [] };
   for (let i = 0; i < 60; i++) content.messages.push({ role: "user", text: "界🙂".repeat(10_000) });
   const bytesLeft = shareLimits.bytes - Buffer.byteLength(JSON.stringify(content));
-  const row = { role: "assistant" as const, text: "a" };
+  const row = { role: "assistant" as const, text: "a", agent: { name: "Codex", logo: "codex" } };
   const rowOverhead = Buffer.byteLength(JSON.stringify(row));
   const extraRows = Math.ceil(bytesLeft / (shareLimits.message + rowOverhead));
   let remaining = bytesLeft;
@@ -116,7 +145,9 @@ test("a 5 MiB snapshot can be uploaded in relay-sized parts, and larger snapshot
   };
   const { share } = await publishPairedShare(call, payload);
   assert.ok(parts > 1);
-  assert.equal((await app.inject(share.url)).statusCode, 200);
+  const page = await app.inject(share.url);
+  assert.equal(page.statusCode, 200);
+  assert.match(page.body, /src="\/share\/agent-logos\/codex\.png"[^>]*>.*>Codex<\/span>/);
   assert.equal((await post(payload, { authorization: "" })).statusCode, 401);
   assert.throws(
     () => upload.accept({ requestId: payload.requestId, index: 1, chunk: "missing first part" }),
