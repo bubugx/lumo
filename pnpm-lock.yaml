@@ -510,6 +510,18 @@ importers:
         specifier: ^6.3.0
         version: 6.4.5(@types/node@26.6.6)(jiti@2.7.0)(less@4.9.1)(lightningcss@1.33.0)(terser@5.51.3)(yaml@2.9.1)
 
+  examples/pixel-office:
+    devDependencies:
+      '@lumo/plugin-build':
+        specifier: workspace:*
+        version: link:../../packages/plugin-build
+      react:
+        specifier: 19.1.0
+        version: 19.1.0
+      react-dom:
+        specifier: 19.1.0
+        version: 19.1.0(react@19.1.0)
+
   packages/design-tokens: {}
 
   packages/document-editor:

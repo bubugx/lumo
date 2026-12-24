@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { chromium } from "playwright";
+import type { Snapshot } from "../src/model.ts";
+
+const browser = await chromium.launch(
+  process.env.CHROME_CHANNEL ? { channel: process.env.CHROME_CHANNEL } : {},
+);
+try {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const read = (name: string) => readFile(new URL("../dist/" + name, import.meta.url), "utf8");
+  await page.setContent(await read("panel.html"));
+  await page.evaluate(() => {
+    const listeners = new Map<string, () => void>();
+    Object.assign(window, {
+      lumo: {
+        invoke(method: string) {
+          if (method !== "collaboration.snapshot") throw Error(method);
+          return new Promise((resolve) => Object.assign(window, { reply: resolve }));
+        },
+        on(name: string, fn: () => void) {
+          listeners.set(name, fn);
+        },
+      },
+      emit: (name: string) => {
+        listeners.get(name)();
+      },
+    });
+  });
+  await page.addScriptTag({ content: await read("index.js") });
+  const reply = (data: Snapshot) =>
+    page.evaluate((value) => Reflect.get(window, "reply")(value), data);
+  const emit = (event: string) => page.evaluate((name) => Reflect.get(window, "emit")(name), event);
+  const data: Snapshot = {
+    session: { id: "a", name: "A" },
+    roles: Array.from({ length: 12 }, (_, i) => ({ id: i, name: "成员" + i })),
+    run: {
+      tasks: [
+        { id: 1, roleId: 0, status: "running", title: "<b>task</b>" },
+        { id: 2, roleId: 0, status: "completed", title: "done" },
+      ],
+    },
+  };
+  await reply(data);
+  await page.locator("#seats button").first().click();
+  assert.equal(await page.innerText("#task"), "<b>task</b>");
+  await emit("collaboration.changed");
+  data.run.tasks.reverse();
+  await reply(data);
+  assert.equal(await page.innerText("#task"), "<b>task</b>");
+  await page.keyboard.press("Escape");
+  await page.click("#next");
+  await page.locator("#seats button").first().click();
+  await emit("collaboration.changed");
+  await emit("context.changed");
+  await reply(data);
+  assert.equal(await page.locator("#seats button").count(), 0);
+  assert.equal(await page.isVisible("#card"), false);
+  await reply({ ...data, session: { id: "b", name: "B" } });
+  assert.equal(await page.innerText("#project"), "B");
+  await page.click("#toggle");
+  assert.equal(await page.innerText("#mode"), "演示模式");
+  for (const [width, height] of [
+    [335, 690],
+    [1024, 576],
+    [1280, 720],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    assert.ok(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <= innerWidth &&
+          document.documentElement.scrollHeight <= innerHeight,
+      ),
+    );
+  }
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}

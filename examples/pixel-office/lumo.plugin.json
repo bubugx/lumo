@@ -1,0 +1,20 @@
+{
+  "apiVersion": 1,
+  "id": "ydyangdan.pixel-office",
+  "name": "像素办公室",
+  "version": "0.2.0",
+  "description": "在像素办公室查看团队的工作状态、任务和等待原因，支持日景与落日。",
+  "permissions": ["session.read"],
+  "panel": "panel.html",
+  "entry": "index.js",
+  "contributes": {
+    "sidebar": {
+      "id": "pixel-office",
+      "label": "像素办公室"
+    },
+    "tool": {
+      "id": "pixel-team",
+      "label": "像素团队"
+    }
+  }
+}

@@ -1,0 +1,395 @@
+html,
+body,
+#po {
+  width: 100%;
+  height: 100%;
+  overflow: hidden !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: #ffe6c1 !important;
+}
+#po {
+  position: fixed;
+  inset: 0;
+  color: #534032;
+  font:
+    14px/1.4 "Segoe UI",
+    "Microsoft YaHei",
+    sans-serif;
+  isolation: isolate;
+  user-select: none;
+  --glass: #fffaf0f5;
+  --shadow: 0 3px 0 #844c3a32, 0 5px 14px #7c3e2524;
+}
+#po * {
+  box-sizing: border-box;
+}
+#po [hidden] {
+  display: none !important;
+}
+#po canvas,
+#po #seats {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+#po header,
+#po footer,
+#po nav,
+#po .row,
+#po .tag {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#po header,
+#po footer {
+  position: absolute;
+  inset: 14px 16px auto;
+  justify-content: space-between;
+  pointer-events: none;
+}
+#po footer {
+  inset: auto 16px 14px;
+  gap: 5px;
+}
+#po .chip,
+#po article,
+#po #note {
+  background: var(--glass);
+  border-radius: 15px;
+  box-shadow: var(--shadow);
+  pointer-events: auto;
+  padding: 7px 11px;
+}
+#po button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  padding: 5px 8px;
+  min-width: 28px;
+  border-radius: 9px;
+  line-height: 1.4;
+}
+#po button:hover,
+#po button:focus-visible {
+  background: #ffdfa8;
+  outline: none;
+}
+#po button:focus-visible {
+  outline: 2px solid #398470;
+}
+#po button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+#po nav.chip {
+  gap: 3px;
+  padding: 5px;
+}
+#po .logo {
+  width: 25px;
+  height: 25px;
+  background: #f59653;
+  clip-path: polygon(
+    0 25%,
+    25% 25%,
+    25% 0,
+    75% 0,
+    75% 25%,
+    100% 25%,
+    100% 75%,
+    75% 75%,
+    75% 100%,
+    25% 100%,
+    25% 75%,
+    0 75%
+  );
+  position: relative;
+  flex: none;
+}
+#po .logo:before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  left: 6px;
+  width: 4px;
+  height: 6px;
+  background: #653f41;
+  box-shadow: 9px 0 #653f41;
+}
+#po strong {
+  font-size: 16px;
+}
+#po #mode {
+  font-size: 12px;
+  border-radius: 9px;
+  padding: 3px 8px;
+  color: #955222;
+  background: #ffe7bf;
+  font-weight: bold;
+}
+#po #mode.live {
+  background: #ceefda;
+  color: #20604f;
+}
+#po .chip {
+  white-space: nowrap;
+}
+#po #seats button {
+  position: absolute;
+  display: flex;
+  justify-content: center;
+  align-items: start;
+  background: none;
+  transform: translateX(-50%);
+  padding: 0;
+  outline: none;
+}
+#po .tag {
+  max-width: 100%;
+  background: var(--glass);
+  border-radius: 10px;
+  box-shadow: 0 3px #88412d38;
+  padding: 4px 10px;
+  gap: 5px;
+  position: relative;
+  transition: transform 0.14s;
+}
+#po .tag:after {
+  content: "";
+  position: absolute;
+  bottom: -5px;
+  left: calc(50% - 5px);
+  border: 5px solid transparent;
+  border-bottom: 0;
+  border-top-color: var(--glass);
+}
+#po b,
+#po #project {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+#po i {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--c);
+  width: 16px;
+  height: 16px;
+  font: 700 12px monospace;
+  color: white;
+  flex: none;
+}
+#po #seats button:is(:hover, :focus-visible, [aria-pressed="true"]) .tag {
+  transform: translateY(-4px);
+  box-shadow:
+    0 0 0 3px #ffad55,
+    0 6px 12px #80433450;
+}
+#po #seats small {
+  font-size: 11px;
+  white-space: nowrap;
+  color: #796353;
+}
+#po #summary {
+  min-width: 0;
+  font-size: 13px;
+  gap: 12px;
+  padding: 10px 14px;
+}
+#po #project {
+  max-width: 26vw;
+  font-weight: bold;
+}
+#po #stats {
+  font-variant-numeric: tabular-nums;
+}
+#po #pages {
+  margin-left: auto;
+}
+#po #page {
+  font-weight: 600;
+  font-size: 12px;
+}
+#po #note {
+  position: absolute;
+  left: 50%;
+  top: 49%;
+  transform: translate(-50%, -50%);
+  max-width: 88%;
+  width: max-content;
+  text-align: center;
+  padding: 14px;
+}
+#po article {
+  position: absolute;
+  width: min(310px, 94%);
+  padding: 15px 17px;
+  overflow-wrap: anywhere;
+  box-shadow: 0 6px 35px #70382750;
+}
+#po #who {
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+#po #state,
+#po #detail {
+  color: #805a42;
+  font-size: 12px;
+}
+#po #task {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 8px 0 4px;
+  user-select: text;
+}
+#po progress {
+  width: 100%;
+  height: 8px;
+  accent-color: #38987b;
+}
+#po #history {
+  justify-content: space-between;
+  font-size: 12px;
+  margin-top: 4px;
+}
+#po #cat {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 7%;
+  height: 9%;
+  background: transparent;
+}
+#po #cat:hover {
+  background: #fff3;
+}
+@media (max-width: 680px), (max-height: 510px) {
+  #po header {
+    inset: 7px 7px auto;
+  }
+  #po footer {
+    inset: auto 7px 7px;
+  }
+  #po button,
+  #po .tag,
+  #po #mode,
+  #po #summary {
+    font-size: 11px;
+    padding: 4px 6px;
+  }
+  #po #summary {
+    padding: 9px 8px;
+  }
+  #po .chip {
+    gap: 4px;
+    padding: 5px 6px;
+  }
+  #po .logo {
+    width: 20px;
+    height: 20px;
+  }
+  #po .logo:before {
+    top: 7px;
+    left: 4px;
+  }
+  #po strong {
+    font-size: 13px;
+  }
+  #po #project,
+  #po #seats small {
+    display: none;
+  }
+  #po nav.chip {
+    gap: 0;
+    padding: 3px;
+  }
+}
+@media (max-width: 450px) {
+  #po header strong,
+  #po .logo {
+    display: none;
+  }
+  #po #mode {
+    padding: 3px;
+  }
+  #po .tag {
+    font-size: 11px;
+  }
+  #po article {
+    font-size: 12px;
+  }
+}
+@media (max-width: 310px) {
+  #po #refresh {
+    display: none;
+  }
+  #po #stats {
+    font-size: 10px;
+  }
+  #po #summary {
+    padding: 7px 4px;
+  }
+}
+
+#po .tip {
+  position: absolute;
+  bottom: 106%;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: #fffdf4;
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  display: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+#po #seats button[aria-pressed="false"]:is(:hover, :focus-visible) .tip {
+  display: block;
+}
+#po #card {
+  background: #fffcf2;
+}
+#po #task,
+#po #detail,
+#po #state {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+#po #state {
+  -webkit-line-clamp: 1;
+}
+@media (max-height: 380px) {
+  #po #task,
+  #po #detail {
+    -webkit-line-clamp: 1;
+  }
+  #po #card {
+    padding: 6px 12px;
+  }
+}
+@media (max-width: 360px) {
+  #po #summary {
+    padding: 6px;
+  }
+  #po header .chip:first-child {
+    padding: 3px;
+  }
+  #po header nav button {
+    padding: 4px;
+  }
+}
