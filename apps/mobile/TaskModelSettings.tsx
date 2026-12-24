@@ -6,6 +6,7 @@ import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
 import { colors } from "./mobile-theme";
 import { reasoningEffortLabel, selectedReasoningModel } from "./model-catalog";
+import { usesCursorModelVariants } from "@lumo/protocol/reasoning-effort";
 import { taskModelPatch, taskModelValue, type TaskModelSelection } from "./task-model-settings";
 
 export function TaskModelSettings({
@@ -26,6 +27,7 @@ export function TaskModelSettings({
   onChange: (patch: Partial<TaskModelSelection>) => void;
 }) {
   const [picker, setPicker] = useState<"model" | "effort">();
+  const cursorModelVariants = usesCursorModelVariants(value.agentId);
   const customModels = agents.find((agent) => agent.id === value.agentId)?.customModels !== false;
   const { catalog, loading, error, refresh } = useModelCatalog(
     deviceId && value.agentId
@@ -33,11 +35,10 @@ export function TaskModelSettings({
           deviceId,
           agentId: value.agentId,
           workspaceId: value.workspaceId,
-          reasoningModel: !customModels ? value.nativeModel : undefined,
+          reasoningModel: !cursorModelVariants && !customModels ? value.nativeModel : undefined,
         }
       : undefined,
     connected,
-    true,
     authorized,
     deviceId,
   );
@@ -72,7 +73,8 @@ export function TaskModelSettings({
     <View style={s.root}>
       <View style={s.columns}>
         {button("model", "模型", modelName)}
-        {(!!model?.supportedReasoningEfforts?.length || !!value.reasoningEffort) &&
+        {!cursorModelVariants &&
+          (!!model?.supportedReasoningEfforts?.length || !!value.reasoningEffort) &&
           button(
             "effort",
             "思考深度",

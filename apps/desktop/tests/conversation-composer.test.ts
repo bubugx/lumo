@@ -57,8 +57,14 @@ test("ordinary typing keeps the conversation stable and submits the latest persi
     const view = container.querySelector('[role="textbox"]') as HTMLElement & { editor: Editor };
     const submit = container.querySelector<HTMLButtonElement>('button[aria-label="发送任务"]')!;
     expect(submit.disabled).toBe(true);
+    renderProgress.mockClear();
     await act(async () => view.editor.commands.insertContent("初稿"));
     expect(submit.disabled).toBe(false);
+    expect(renderProgress).not.toHaveBeenCalled();
+    await act(async () => view.editor.commands.clearContent());
+    expect(submit.disabled).toBe(true);
+    expect(renderProgress).not.toHaveBeenCalled();
+    await act(async () => view.editor.commands.insertContent("初稿"));
 
     renderProgress.mockClear();
     for (const fragment of ["甲", "乙", "丙"]) {

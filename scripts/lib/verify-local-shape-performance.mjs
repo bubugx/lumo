@@ -45,6 +45,7 @@ export async function verifyLocalShapePerformance(page, output, phase) {
   await client.send("Profiler.enable");
   await client.send("Profiler.start");
   const switches = [];
+  const projectChats = page.getByRole("region", { name: "项目 A 的会话", exact: true });
   for (const i of [0, 1, 0]) {
     await page.evaluate((i) => {
       window.__shapePaint = undefined;
@@ -73,7 +74,7 @@ export async function verifyLocalShapePerformance(page, output, phase) {
       );
     }, i);
     const start = performance.now();
-    await page.getByRole("button", { name: "重日志会话 " + i, exact: true }).click();
+    await projectChats.getByRole("button", { name: "重日志会话 " + i, exact: true }).click();
     await page.waitForFunction(() => window.__shapePaint !== undefined);
     switches.push({
       endToEndMs: performance.now() - start,

@@ -145,7 +145,7 @@ const source = `import React from 'react';import{createRoot}from'react-dom/clien
 const post=(path,value)=>fetch(${JSON.stringify(endpoint)}+path,{method:'POST',body:JSON.stringify(value)});const wait=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{try{const{pairing,agent,project}=await(await fetch(${JSON.stringify(endpoint + "/bootstrap")})).json();const prior=await call('load_state');
 const firstStart=!prior?.agents?.some(a=>a.name==='隔离验收执行器');
-if(firstStart){await call('save_state',{snapshot:{...initial,agents:[agent],profiles:[],roles:[],resources:[],plugins:[],workspaces:[{id:'project',name:'隔离验收项目',path:project}],sessions:[],schedules:[],petEnabled:false,hostEventCursor:0,hostSessionRevision:0}});}
+if(firstStart){await call('save_state',{snapshot:{...initial,agents:[agent],profiles:[],roles:[{id:'task-reviewer',name:'验收评审',agentId:'codex',profileId:'',automaticPaused:true,identity:'核对交付'}],resources:[],plugins:[],workspaces:[{id:'project',name:'隔离验收项目',path:project}],sessions:[],schedules:[],petEnabled:false,hostEventCursor:0,hostSessionRevision:0}});}
 await useHub.getState().init();useHub.getState().update({detections:[{id:'codex',installed:true}],page:'inbox'});await initTaskInbox();
 if(firstStart){await mobileRemote.rememberRemote(pairing);await startRemoteAccess();}
 await initRemote();
@@ -319,6 +319,19 @@ try {
   assert.equal(received.source.kind, "mcp");
   assert.equal(received.sessionId, undefined);
   checks.push("外部通道通过真实 PKCE 鉴权、HTTP MCP、HTTP 提案和幂等重投，只生成待确认任务");
+  const taskDefaults = await rpc("call", { command: "task_defaults_settings" });
+  const savedDefaults = await rpc("call", {
+    command: "task_defaults_save",
+    args: {
+      settings: {
+        ...taskDefaults,
+        permissionMode: "full",
+        roleMode: "specified",
+        roleId: "task-reviewer",
+      },
+    },
+  });
+  assert.equal(savedDefaults.permissionMode, "full");
   const inspectPlan = await rpc("remote", {
     method: "schedule_action",
     args: {
@@ -347,15 +360,52 @@ try {
     () => rpc("approve-scheduled-proposal", { scheduleId: inspectPlan.id }),
     "scheduled proposal approval",
   );
-  await until(async () => {
+  const finding = await until(async () => {
     const list = await rpc("call", { command: "task_inbox_list", args: { state: "pending" } });
-    return list.items.some(
+    return list.items.find(
       (i) => i.title === "定时检查真实工具提案" && i.source.kind === "schedule",
     );
   }, "scheduled proposal through production MCP");
-  checks.push(
-    "真实定时运行经按需工具目录调用 task_inbox_propose，收件箱保留 schedule 来源且未直接执行",
+  assert.equal(finding.permissionMode, "default");
+  assert.equal(finding.sessionId, undefined);
+  assert.equal(finding.automation.roleMode, "specified");
+  assert.equal(finding.automation.roleId, "task-reviewer");
+  const inherited = await rpc("remote", {
+    method: "task_inbox_start",
+    args: {
+      id: finding.id,
+      revision: finding.revision,
+      draft: {
+        ...draft,
+        title: finding.title,
+        instruction: "TASK_FOLLOWUP",
+        workspaceId: finding.workspaceId,
+        agentId: finding.agentId,
+        permissionMode: finding.permissionMode,
+        automation: finding.automation,
+      },
+    },
+  });
+  await until(async () => {
+    const task = await rpc("call", { command: "task_inbox_get", args: { id: finding.id } });
+    return task.stage === "review";
+  }, "scheduled proposal ran with inherited permissions");
+  const execution = (await rpc("state")).sessions.find(
+    (session) => session.id === inherited.sessionId,
   );
+  assert.equal(execution.permissionMode, "full");
+  assert.deepEqual(execution.roleIds, ["task-reviewer"]);
+  await rpc("call", {
+    command: "task_defaults_save",
+    args: {
+      settings: {
+        ...taskDefaults,
+        roleMode: taskDefaults.roleMode || "auto",
+        revision: savedDefaults.revision,
+      },
+    },
+  });
+  checks.push("定时检查通过真实工具网关提交提案，启动后执行会话使用全局权限和指定的默认角色");
   browser = await chromium.launch({ headless: true, channel: "chrome" });
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -555,6 +605,8 @@ try {
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await page.getByText("NATIVE_QUEUE_RESULT_TASK_HOLD", { exact: false }).first().waitFor();
   await until(async () => !(await composer.inputValue()), "hold turn accepted");
+  const runningSessions = () => rpc("call", { command: "client_update_active_sessions" });
+  assert.deepEqual(await runningSessions(), [launched.sessionId]);
   await composer.fill("TASK_MOBILE_QUEUED");
   // The host fixture delays admission so this frame is observed before the durable receipt.
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
@@ -588,6 +640,8 @@ try {
         ),
     "held run stopped",
   );
+  await until(async () => !(await runningSessions()).length, "update check after task stop");
+  checks.push("更新检查能识别本机正在执行的会话，停止任务后自动解除阻塞");
   checks.push("运行中发送的消息第一帧只显示在待执行区，延迟受理后由正式队列接替，不闪入正文");
   await page.getByRole("tab", { name: /^任务/ }).click();
   for (

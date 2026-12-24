@@ -1,9 +1,10 @@
+import { decodeSnapshotPage, pendingBlockPages, type SnapshotPage } from "./snapshot-pages";
+
 export type SnapshotPart = {
   path: (string | number)[];
-  value: unknown;
-  append?: boolean;
   estimatedBytes?: number;
-};
+  append?: boolean;
+} & ({ value: unknown; page?: false } | { value: SnapshotPage; page: true });
 
 const groupLimit = 128 * 1024;
 const groupFields = 64;
@@ -60,8 +61,23 @@ export function* snapshotParts(
     }
     ancestors.add(value);
     yield { path, value: Array.isArray(value) ? new Array(value.length) : {} };
-    for (const key of keys)
-      yield* snapshotParts((value as Record<string, unknown>)[key], [...path, key], ancestors);
+    for (const key of keys) {
+      const field = [...path, key];
+      const history = key === "blocks" ? pendingBlockPages(value) : undefined;
+      if (!history) {
+        yield* snapshotParts((value as Record<string, unknown>)[key], field, ancestors);
+        continue;
+      }
+      // A full save also keeps unopened messages compressed on the UI thread.
+      yield { path: field, value: [] };
+      let offset = 0;
+      for (const [size, length, count] of history.pages) {
+        // Cloning a subarray would copy the entire backing buffer for each page.
+        const bytes = history.bytes.slice(offset, offset + size);
+        yield { path: field, page: true, value: { bytes, length, count }, estimatedBytes: size };
+        offset += size;
+      }
+    }
     ancestors.delete(value);
   } else yield { path, value };
 }
@@ -74,6 +90,10 @@ export function applySnapshotPart(root: { value: unknown }, part: SnapshotPart) 
   let target = root.value as Record<string, unknown>;
   for (const key of part.path.slice(0, -1)) target = target[key] as Record<string, unknown>;
   const key = part.path.at(-1)!;
+  if (part.page) {
+    (target[key] as unknown[]).push(...decodeSnapshotPage(part.value));
+    return;
+  }
   Object.defineProperty(target, key, {
     value: part.append ? String(target[key]) + part.value : part.value,
     writable: true,

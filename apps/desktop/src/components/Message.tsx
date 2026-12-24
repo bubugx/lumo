@@ -1,4 +1,5 @@
 import { LumoTasks } from "./LumoTasks";
+import type { LumoWork } from "@lumo/protocol/lumo";
 import { executionMessage } from "../lib/execution";
 import { messageBody, messageReferences } from "../lib/text-references";
 import { requestSessionTask, useTaskInbox } from "../lib/task-inbox";
@@ -233,6 +234,7 @@ export const MessageView = memo(function MessageView({
   assignmentReceipts,
   display = "timeline",
   relatedCount,
+  messageWork,
   beforeReply,
   shareControl,
   shareSelected,
@@ -243,6 +245,7 @@ export const MessageView = memo(function MessageView({
   assignmentReceipts?: Message[];
   display?: "timeline" | "execution" | "discussion";
   relatedCount?: number;
+  messageWork?: LumoWork[];
   beforeReply?: () => void;
   shareControl?: React.ReactNode;
   shareSelected?: boolean;
@@ -999,18 +1002,14 @@ export const MessageView = memo(function MessageView({
             instruction={messageBody(receipt)}
           />
         ))}
-        {display !== "execution" &&
-          m.role === "assistant" &&
-          (m.runId || m.lumoWorkIds?.length) &&
-          session &&
-          (source || session.kind === "lumo" || m.lumoContext || m.lumoWorkIds?.length) && (
-            <LumoTasks
-              sessionId={session.id}
-              runId={m.runId}
-              workIds={m.lumoWorkIds}
-              variant="message"
-            />
-          )}
+        {session && !!messageWork?.length && (
+          <LumoTasks
+            sessionId={session.id}
+            messageWork={messageWork}
+            relatedWork={!!m.lumoWorkIds?.length}
+            variant="message"
+          />
+        )}
         {m.role === "user" && (
           <div className="user-message-actions">
             {taskLink}

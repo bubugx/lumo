@@ -89,6 +89,14 @@ await build({
  export async function call(command,args={}){
    if(command==='load_state')return structuredClone(snapshot);
    if(command==='save_state')return;
+   if(command==='client_update_active_sessions'){
+     if(window.__qaUpdateReadFailed)throw Error('检测服务暂不可用');
+     return window.__qaUpdateSessionIds || [];
+   }
+   if(command==='client_update_install'){
+     window.__qaUpdateSessionIds=['update-local'];
+     return {activeSessionIds:window.__qaUpdateSessionIds};
+   }
    if(command==='detect_agents')return args.agents.map(a=>({...a,installed:true}));
    if(command==='scan_resources')return [];
    if(command==='list_workspace_files'){
@@ -205,12 +213,9 @@ try {
       ],
     });
   });
-  const firstChat = page
-    .locator(".chat-open")
-    .filter({ has: page.getByText("验收会话", { exact: true }) });
-  const secondChat = page
-    .locator(".chat-open")
-    .filter({ has: page.getByText("排序验收会话", { exact: true }) });
+  const projectChats = page.getByRole("region", { name: "QA 的会话", exact: true });
+  const firstChat = projectChats.getByRole("button", { name: "验收会话", exact: true });
+  const secondChat = projectChats.getByRole("button", { name: "排序验收会话", exact: true });
   await secondChat.waitFor();
   await page.mouse.move(0, 0);
   const initial = await firstChat.boundingBox();
@@ -1288,8 +1293,48 @@ try {
   await page.emulateMedia({ colorScheme: "dark" });
   await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
   await page.screenshot({ path: resolve("work/deploy/screenshots/sidebar-update-dark.png") });
-  await page.evaluate(() =>
-    window.__qa.updates.setState({
+  await page.evaluate((session) => {
+    const { hub, updates } = window.__qa;
+    const state = hub.getState();
+    const localSessions = [
+      { id: "update-local", name: "验证桌面更新流程", workspaceId: "project" },
+      { id: "update-local-queue", name: "检查任务队列的状态刷新", workspaceId: "project" },
+      { id: "update-local-release", name: "整理本周发布验收结果", workspaceId: "release-qa" },
+    ];
+    hub.setState({
+      workspaces: [
+        ...state.workspaces,
+        { id: "release-qa", name: "发布验收", path: "/qa/release" },
+      ],
+      sessions: [
+        ...state.sessions,
+        ...localSessions.map((local) => ({ ...session, ...local, status: "idle", messages: [] })),
+        {
+          ...session,
+          id: "update-remote",
+          name: "协作电脑执行会话",
+          status: "thinking",
+          messages: [
+            {
+              id: "remote-reply",
+              role: "assistant",
+              time: Date.now(),
+              status: "thinking",
+              blocks: [],
+              deviceExecution: {
+                deviceId: "peer",
+                deviceName: "协作电脑",
+                taskId: "remote-task",
+                runId: "remote-run",
+                userMessageId: "remote-request",
+              },
+            },
+          ],
+        },
+      ],
+    });
+    window.__qaUpdateSessionIds = localSessions.map(({ id }) => id);
+    updates.setState({
       status: {
         phase: "ready",
         currentVersion: "0.1.2",
@@ -1297,10 +1342,59 @@ try {
         downloaded: 100,
         total: 100,
       },
-    }),
+    });
+  }, snapshot.sessions[0]);
+  const readyUpdate = page.getByRole("button", { name: "安装更新 v0.1.3", exact: true });
+  const updateDialog = page.getByRole("dialog", { name: "Lumo v0.1.3" });
+  const installUpdate = updateDialog.getByRole("button", { name: "安装并重启", exact: true });
+  const taskSummary = updateDialog.locator(".client-update-task-details > summary");
+  const openLocal = updateDialog.getByRole("button", {
+    name: "打开会话 整理本周发布验收结果",
+    exact: true,
+  });
+  await readyUpdate.click();
+  await taskSummary.waitFor();
+  assert.match(await taskSummary.innerText(), /本机有 3 个会话正在执行任务/);
+  assert.equal(await openLocal.isVisible(), false);
+  assert.equal(await installUpdate.isDisabled(), true);
+  await updateDialog.screenshot({ path: resolve("work/deploy/screenshots/update-collapsed.png") });
+  await taskSummary.press("Enter");
+  await openLocal.waitFor();
+  assert.equal(await updateDialog.getByRole("listitem").count(), 3);
+  assert.equal(await updateDialog.getByText("协作电脑执行会话", { exact: true }).count(), 0);
+  await updateDialog.screenshot({ path: resolve("work/deploy/screenshots/update-expanded.png") });
+  await taskSummary.click();
+  await openLocal.waitFor({ state: "hidden" });
+  await taskSummary.click();
+  await openLocal.click();
+  await updateDialog.waitFor({ state: "hidden" });
+  assert.equal(
+    await page.evaluate(() => window.__qa.hub.getState().activeSession),
+    "update-local-release",
   );
-  await page.getByRole("button", { name: "安装更新 v0.1.3", exact: true }).click();
-  await page.getByRole("button", { name: "安装并重启", exact: true }).waitFor();
+  await readyUpdate.click();
+  await taskSummary.waitFor();
+  assert.equal(await openLocal.isVisible(), false);
+  const refreshTasks = updateDialog.getByRole("button", { name: "刷新检测", exact: true });
+  await page.evaluate(() => {
+    window.__qaUpdateReadFailed = true;
+  });
+  await refreshTasks.click();
+  await updateDialog.getByText(/本机任务检测失败.*检测服务暂不可用/).waitFor();
+  assert.equal(await installUpdate.isDisabled(), true);
+  await page.evaluate(() => {
+    window.__qaUpdateReadFailed = false;
+    window.__qaUpdateSessionIds = [];
+  });
+  await refreshTasks.click();
+  await updateDialog.getByText("本机没有正在执行的任务。", { exact: true }).waitFor();
+  assert.equal(await installUpdate.isEnabled(), true);
+  await installUpdate.click();
+  await taskSummary.waitFor();
+  assert.match(await taskSummary.innerText(), /本机有 1 个会话正在执行任务/);
+  assert.equal(await installUpdate.isDisabled(), true);
+  assert.equal(await updateDialog.locator("details[open]").count(), 0);
+  console.log("PASS failed checks block installation and a late local run defers restart");
   await page.getByRole("button", { name: "稍后", exact: true }).click();
   await page.evaluate(() =>
     window.__qa.updates.setState({
@@ -1309,7 +1403,7 @@ try {
   );
   assert.equal(await page.locator(".client-update-entry").count(), 0);
   console.log(
-    "PASS prominent bottom-left update entry, direct modal, deferred reminder and ready/latest states in light/dark themes",
+    "PASS update entry, collapsed local execution list, session links and manual task refresh",
   );
   const cspPage = await context.newPage();
   try {

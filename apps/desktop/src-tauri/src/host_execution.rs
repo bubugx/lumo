@@ -1,6 +1,7 @@
 //! Durable single-agent goals and loops. The WebView is a projection, never
 //! the clock or continuation owner. A process restart requires explicit resume.
 use crate::{
+    git_change_watch::Watch,
     host_store::{fingerprint, HostStore, StoredEvent},
     types::RunRequest,
 };
@@ -8,7 +9,7 @@ use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -813,7 +814,7 @@ pub fn start(app: AppHandle, id: String) {
 async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
     let runtime = app.state::<Arc<Runtime>>().inner().clone();
     let store = app.state::<crate::Hub>().host.clone();
-    let mut files_at = tokio::time::Instant::now();
+    let mut files: Option<(String, Option<Watch>)> = None;
     let mut published_files = None;
     loop {
         let wake = runtime.changed.notified();
@@ -830,14 +831,27 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
         }
         if let Some(run) = value.run_id.clone() {
             let db = store.clone();
-            let next = tauri::async_runtime::spawn_blocking(move || db.execution_result(&run))
+            let result_run = run.clone();
+            let next = tauri::async_runtime::spawn_blocking(move || db.execution_result(&result_run))
                 .await
                 .map_err(database)??;
-            if next.is_some() || files_at.elapsed() >= std::time::Duration::from_secs(4) {
-                capture_files(app, &store, &value, &mut published_files).await;
-                files_at = tokio::time::Instant::now();
+            if next.is_none()
+                && value.baseline.is_some()
+                && files.as_ref().is_none_or(|(id, _)| id != &run)
+            {
+                let watch = Watch::new(value.spec.request.cwd.clone()).await;
+                files = Some((run, watch));
+            }
+            let since = if next.is_some() {
+                Some(std::time::Instant::now())
+            } else {
+                files.as_mut().and_then(|(_, watch)| watch.as_mut()?.take_due())
+            };
+            if let Some(since) = since {
+                capture_files(app, &store, &value, &mut published_files, since).await;
             }
             if let Some(result) = next {
+                files = None;
                 let revision = value.revision;
                 let next = advance(value, result);
                 let db = store.clone();
@@ -870,7 +884,9 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
         crate::checkpoints::turns::rebind(&mut request, &message, None)?;
         value.run_id = Some(request.run_id.clone());
         value.spec.execution.next_run = None;
+        let watch = Watch::new(request.cwd.clone()).await;
         value.baseline = crate::git_change_baseline(request.cwd.clone()).await.ok();
+        files = value.baseline.as_ref().map(|_| (request.run_id.clone(), watch));
         value.started += 1;
         let revision = value.revision;
         let db = store.clone();
@@ -884,7 +900,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
         }
         publish(app, events);
         let run = request.run_id.clone();
-        let result = crate::run_agent(app.clone(), app.state::<crate::Hub>(), request).await;
+        let result = crate::run_agent(app.clone(), app.state::<crate::Hub>(), request, None).await;
         // A pause can arrive during launch registration. Recheck the durable
         // authority after registration so cancellation cannot be lost.
         let db = store.clone();
@@ -902,19 +918,24 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
     }
 }
 pub(crate) fn file_delta(before: &Value, after: &Value) -> Vec<Value> {
+    fn stamp(file: &Value) -> &Value {
+        file.get("stamp")
+            .or_else(|| file.get("fingerprint"))
+            .unwrap_or(file)
+    }
     let Some(before) = before["files"].as_array() else {
         return vec![];
     };
+    let mut by_path = HashMap::with_capacity(before.len());
+    for file in before {
+        by_path.entry(&file["path"]).or_insert(file);
+    }
     let mut files = vec![];
     for file in after["files"].as_array().into_iter().flatten() {
-        let prior = before.iter().find(|v| v["path"] == file["path"]);
-        let stamp = |v: &Value| {
-            v.get("stamp")
-                .or_else(|| v.get("fingerprint"))
-                .cloned()
-                .unwrap_or_else(|| v.clone())
-        };
-        if prior.is_some_and(|old| stamp(old) == stamp(file)) {
+        if by_path
+            .get(&file["path"])
+            .is_some_and(|old| stamp(old) == stamp(file))
+        {
             continue;
         }
         let mut file = file.clone();
@@ -932,13 +953,16 @@ async fn capture_files(
     store: &HostStore,
     value: &Workflow,
     published: &mut Option<Value>,
+    since: std::time::Instant,
 ) {
     let Some(before) = value.baseline.as_ref() else {
         return;
     };
-    let Ok(after) = crate::git_changes(value.spec.request.cwd.clone()).await else {
+    let cwd = &value.spec.request.cwd;
+    let Ok(after) = crate::git_changes_since(cwd.clone(), since).await else {
         return;
     };
+    let _ = app.emit_to("main", "git-changes-observed", json!({"cwd":cwd}));
     let files = file_delta(before, &after);
     let data = json!({"runId":value.run_id,"files":files});
     if published.as_ref() == Some(&data) {
@@ -1059,6 +1083,24 @@ pub async fn host_execution_guide(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_delta_preserves_first_match_order_and_legacy_fingerprints() {
+        let before = json!({"files":[
+            {"path":"a","fingerprint":"old"}, {"path":"a","stamp":"new"},
+            {"path":"b","stamp":"same"}, {"path":"c","status":"D"}
+        ]});
+        let after = json!({"files":[
+            {"path":"d","stamp":"new","status":"??"}, {"path":"c","status":"D"},
+            {"path":"b","fingerprint":"same"}, {"path":"a","stamp":"new","status":"M"}
+        ]});
+        assert_eq!(
+            file_delta(&before, &after),
+            vec![
+                json!({"path":"d","status":"??"}),
+                json!({"path":"a","status":"M"})
+            ]
+        );
+    }
     fn store() -> (std::path::PathBuf, HostStore) {
         let root = std::env::temp_dir().join(format!("lumo-execution-{}", uuid::Uuid::new_v4()));
         let store = HostStore::open(&root).unwrap();

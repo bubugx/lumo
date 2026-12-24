@@ -101,14 +101,19 @@ export async function verifyMobileModelSettings({ page, useHub, smoke, output, s
     await click("选择账号实例");
     await click("默认账号");
     const beforeReload = smoke.modelRequests.length;
+    let releaseRefresh;
+    smoke.modelRequestGate = new Promise((resolve) => (releaseRefresh = resolve));
     await page.reload();
     await page.getByRole("button", { name: "任务配置", exact: true }).click();
+    await until(() => smoke.modelRequests.length === beforeReload + 1);
     await click("选择模型");
     await settings.getByRole("button", { name: "QA Model", exact: true }).waitFor();
-    assert.equal(smoke.modelRequests.length, beforeReload);
-    pass("账号目录隔离，重新载入页面后恢复持久缓存", {
-      requestsAfterReload: smoke.modelRequests.length,
-    });
+    assert.equal(await settings.getByLabel("正在读取模型", { exact: true }).count(), 0);
+    assert.equal(await settings.getByRole("alert").count(), 0);
+    assert.equal(smoke.modelRequests.at(-1).refresh, false);
+    delete smoke.modelRequestGate;
+    releaseRefresh();
+    pass("账号目录隔离，重新载入后先展示缓存并静默刷新");
 
     await click("QA Model");
     await click("思考深度");
@@ -201,6 +206,26 @@ export async function verifyMobileModelSettings({ page, useHub, smoke, output, s
     assert.equal(claude.nativeModel, "sonnet");
     assert.equal(claude.reasoningEffort, "max");
     pass("移动端可选择 Claude Code 的模型档位，电脑端收到最高思考深度");
+
+    await page.getByRole("button", { name: "新建会话", exact: true }).click();
+    await page.getByRole("button", { name: "任务配置", exact: true }).click();
+    await click("选择 Agent");
+    await settings.getByText("Cursor", { exact: true }).click();
+    await click("选择模型");
+    await click("Grok 4.7 Low");
+    assert.equal(await settings.getByRole("button", { name: "思考深度", exact: true }).count(), 0);
+    const cursorRequests = smoke.modelRequests.filter((request) => request.agentId === "cursor");
+    assert.equal(cursorRequests.length, 1);
+    await click("选择模型");
+    await click("Grok 4.7 Extra High Fast");
+    assert.equal(await settings.getByRole("button", { name: "思考深度", exact: true }).count(), 0);
+    assert.equal(smoke.modelRequests.filter((request) => request.agentId === "cursor").length, 1);
+    await page.mouse.click(8, 65);
+    const cursor = await sendMessage("验证 Cursor 直接选择模型版本");
+    assert.equal(cursor.agentId, "cursor");
+    assert.equal(cursor.nativeModel, "grok-4.7-xhigh-fast");
+    assert.equal(cursor.reasoningEffort, undefined);
+    pass("手机端 Cursor 直接切换版本，只读取一次模型列表");
 
     send({ type: "consent", allowed: false });
     await page.waitForFunction(

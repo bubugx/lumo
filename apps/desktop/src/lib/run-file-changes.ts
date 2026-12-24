@@ -1,51 +1,69 @@
-import { call } from "./bridge";
+import { listen } from "@tauri-apps/api/event";
+import { call, desktop } from "./bridge";
 import type { Message } from "./types";
 
 type Changes = NonNullable<Message["fileChanges"]>;
 type GitFile = Changes[number] & { stamp?: string; fingerprint?: string };
-type Listener = (files: GitFile[]) => void;
+export type GitChanges = { files: GitFile[]; branch: string };
+type Listener = (changes: GitChanges) => void;
 const watchers = new Map<
   string,
-  { listeners: Set<Listener>; timer: ReturnType<typeof setInterval> }
+  { listeners: Set<Listener>; ready: Promise<(() => void) | undefined> }
 >();
 
-function readChanges(cwd: string) {
-  return call<{ files: GitFile[] }>("git_changes", { cwd }).catch(() => null);
+function readChanges(cwd: string, fresh = false) {
+  return call<GitChanges | null>("git_changes", {
+    cwd,
+    ...(fresh ? { fresh: true } : { cachedOnly: true }),
+  }).catch(() => null);
 }
 
-function subscribe(cwd: string, listener: Listener) {
+export async function watchGitChanges(cwd: string, listener: Listener) {
+  if (!desktop) return;
   let watcher = watchers.get(cwd);
   if (!watcher) {
     const listeners = new Set<Listener>();
     let reading = false;
-    const timer = setInterval(async () => {
+    let pending = false;
+    const ready = listen<{ cwd: string }>("git-changes-observed", async ({ payload }) => {
+      if (payload.cwd !== cwd) return;
+      pending = true;
       if (reading) return;
       reading = true;
-      // Runs joining mid-read need a sample taken after their own baseline.
-      const current = [...listeners];
-      const result = await readChanges(cwd);
-      reading = false;
-      if (!result?.files) return;
-      for (const notify of current) {
-        if (!listeners.has(notify)) continue;
-        try {
-          notify(result.files);
-        } catch {
-          // One failed preview must not suppress other runs or their final captures.
+      try {
+        while (pending && listeners.size) {
+          pending = false;
+          // Runs joining mid-read need a sample after their own baseline.
+          const current = [...listeners];
+          const result = await readChanges(cwd);
+          if (!result?.files) continue;
+          for (const notify of current) {
+            if (!listeners.has(notify)) continue;
+            try {
+              notify(result);
+            } catch {
+              // A failed preview must not suppress other subscribers.
+            }
+          }
         }
+      } finally {
+        reading = false;
       }
-    }, 4000);
-    watcher = { listeners, timer };
+    }).catch(() => undefined);
+    watcher = { listeners, ready };
     watchers.set(cwd, watcher);
   }
-  const { listeners, timer } = watcher;
+  const { listeners, ready } = watcher;
   listeners.add(listener);
-  return () => {
+  const off = await ready;
+  const unsubscribe = () => {
     if (listeners.delete(listener) && !listeners.size) {
-      clearInterval(timer);
+      off?.();
       watchers.delete(cwd);
     }
   };
+  if (off) return unsubscribe;
+  unsubscribe();
 }
 
 const stamp = (f: GitFile) => f.stamp || f.fingerprint || JSON.stringify(f);
@@ -61,11 +79,10 @@ export async function runFileChanges(cwd: string) {
       .map(({ fingerprint: _fingerprint, stamp: _stamp, ...file }) => file);
   return {
     watch(update: (files: Changes) => void) {
-      if (initial?.files) return subscribe(cwd, (files) => update(changes(files)));
+      if (initial?.files) return watchGitChanges(cwd, ({ files }) => update(changes(files)));
     },
     async finish() {
-      // Never reuse a poll that started before the terminal event.
-      const result = await readChanges(cwd);
+      const result = await readChanges(cwd, true);
       return result?.files && changes(result.files);
     },
   };

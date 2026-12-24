@@ -2,6 +2,7 @@ import { useConversationShareMode } from "../lib/conversation-share-mode";
 import { MessageHistory } from "./MessageHistory";
 import {
   ConversationComposerArea,
+  ConversationComposerFrame,
   ConversationModePicker,
   ConversationTimeline,
   ConversationWelcome,
@@ -899,7 +900,6 @@ export function ComputerConversation({
                 deviceId={deviceId}
                 hasMessages={!!messages.length}
                 busy={busy}
-                fileDrop={fileDrop}
               >
                 {!embedded &&
                   target.sessionId &&
@@ -974,219 +974,223 @@ export function ComputerConversation({
                     disabled={!online || busy || !!pending || sending || !!draft.pending}
                   />
                 )}
-                <div className="context-bar">
-                  <ComputerSessionInfo target={target} name={name} />
-                  <ConversationModePicker
-                    mode={session?.mode || summary?.mode || draftMode}
-                    disabled={!online || !!pending || busy || isLumo || !!session?.modeLocked}
-                    teamDisabled={session?.mode !== "team" && !sourceSnapshot?.roles?.length}
-                    onChange={(mode) =>
-                      target.sessionId
-                        ? configure("configure_session", { mode })
-                        : setDraftMode(mode)
-                    }
-                  />
-                  {target.sessionId ? (
-                    <span className="project-button">
-                      <FolderOpen size={14} aria-hidden="true" />
-                      {sourceSnapshot?.workspaces.find(
-                        (workspace) => workspace.id === session?.workspaceId,
-                      )?.name || "原会话项目"}
-                    </span>
-                  ) : (
-                    <>
-                      <Select
-                        label="执行电脑的项目"
-                        value={workspaceId}
-                        disabled={!online || !!pending}
-                        onValueChange={(value) => {
-                          setWorkspaceId(value);
-                          setDraftContexts([]);
-                        }}
-                        options={[
-                          { value: "", label: "独立会话" },
-                          ...(sourceSnapshot?.workspaces || []).map((workspace) => ({
-                            value: workspace.id,
-                            label: workspace.name,
-                          })),
-                        ]}
-                      />
-                    </>
-                  )}
-                </div>
-                <ComposerSurface>
-                  <TextReferences
-                    references={references}
-                    onRemove={(ids) => {
-                      const latest = computerDraft(deviceId, draftSessionId);
-                      patchDraft({
-                        textReferences: latest.textReferences?.filter(
-                          (reference) => !ids.includes(reference.id),
-                        ),
-                      });
-                      editorRef.current?.focus();
-                    }}
-                  />
-                  {contextEnabled && (
-                    <ComposerContexts
-                      ids={contextIds}
-                      resources={contextResources}
-                      disabled={contextDisabled}
-                      onRemove={(id) => setContexts(contextIds.filter((entry) => entry !== id))}
+                <ConversationComposerFrame fileDrop={fileDrop}>
+                  <div className="context-bar">
+                    <ComputerSessionInfo target={target} name={name} />
+                    <ConversationModePicker
+                      mode={session?.mode || summary?.mode || draftMode}
+                      disabled={!online || !!pending || busy || isLumo || !!session?.modeLocked}
+                      teamDisabled={session?.mode !== "team" && !sourceSnapshot?.roles?.length}
+                      onChange={(mode) =>
+                        target.sessionId
+                          ? configure("configure_session", { mode })
+                          : setDraftMode(mode)
+                      }
                     />
-                  )}
-                  <ComposerAttachmentList
-                    attachments={files}
-                    importing={importing}
-                    uploadProgress={draft.upload?.files}
-                    removeDisabled={sending || !!draft.pending}
-                    onRemove={(id) => setFiles((files) => files.filter((file) => file.id !== id))}
-                    renderImage={(attachment) => (
-                      <ImagePreviewDialog
-                        name={attachment.name}
-                        sessionId={target.sessionId || undefined}
-                        trigger={
-                          <button
-                            type="button"
-                            className="composer-image-trigger"
-                            aria-label={`预览 ${attachment.name}`}
-                          >
-                            <img src={attachment.preview} alt="" />
-                          </button>
-                        }
-                      >
-                        <img src={attachment.preview} alt={attachment.name} />
-                      </ImagePreviewDialog>
-                    )}
-                  />
-                  <ComputerDraftEditor
-                    ref={editorRef}
-                    draftKey={draftKey}
-                    label={`发给 ${name} 的消息`}
-                    onChange={(text, mentionIds) => patchDraft({ text, mentionIds })}
-                    onSubmit={send}
-                    onFiles={addFiles}
-                    placeholder={
-                      !online
-                        ? "可以先写下内容，连接后由你发送…"
-                        : busy
-                          ? "追加任务或补充要求…"
-                          : isLumo
-                            ? "告诉 Lumo 你的目标…"
-                            : "描述任务，或继续这项工作…"
-                    }
-                    members={members}
-                    commands={knownComputer ? catalog?.commands : undefined}
-                    fileActionsOnly={!contextEnabled || !catalog || contextDisabled}
-                    onAdd={(kind) => {
-                      if (kind === "file") pickFiles();
-                      else if (contextEnabled && !contextDisabled) setContextKind(kind);
-                    }}
-                  />
-                  <ComposerToolbarLayout
-                    add={
+                    {target.sessionId ? (
+                      <span className="project-button">
+                        <FolderOpen size={14} aria-hidden="true" />
+                        {sourceSnapshot?.workspaces.find(
+                          (workspace) => workspace.id === session?.workspaceId,
+                        )?.name || "原会话项目"}
+                      </span>
+                    ) : (
                       <>
-                        {fileInput}
-                        <ComposerAddMenu
-                          onPickFiles={pickFiles}
-                          onPickContext={
-                            contextEnabled && !contextDisabled ? setContextKind : undefined
+                        <Select
+                          label="执行电脑的项目"
+                          value={workspaceId}
+                          disabled={!online || !!pending}
+                          onValueChange={(value) => {
+                            setWorkspaceId(value);
+                            setDraftContexts([]);
+                          }}
+                          options={[
+                            { value: "", label: "独立会话" },
+                            ...(sourceSnapshot?.workspaces || []).map((workspace) => ({
+                              value: workspace.id,
+                              label: workspace.name,
+                            })),
+                          ]}
+                        />
+                      </>
+                    )}
+                  </div>
+                  <ComposerSurface>
+                    <TextReferences
+                      references={references}
+                      onRemove={(ids) => {
+                        const latest = computerDraft(deviceId, draftSessionId);
+                        patchDraft({
+                          textReferences: latest.textReferences?.filter(
+                            (reference) => !ids.includes(reference.id),
+                          ),
+                        });
+                        editorRef.current?.focus();
+                      }}
+                    />
+                    {contextEnabled && (
+                      <ComposerContexts
+                        ids={contextIds}
+                        resources={contextResources}
+                        disabled={contextDisabled}
+                        onRemove={(id) => setContexts(contextIds.filter((entry) => entry !== id))}
+                      />
+                    )}
+                    <ComposerAttachmentList
+                      attachments={files}
+                      importing={importing}
+                      uploadProgress={draft.upload?.files}
+                      removeDisabled={sending || !!draft.pending}
+                      onRemove={(id) => setFiles((files) => files.filter((file) => file.id !== id))}
+                      renderImage={(attachment) => (
+                        <ImagePreviewDialog
+                          name={attachment.name}
+                          sessionId={target.sessionId || undefined}
+                          trigger={
+                            <button
+                              type="button"
+                              className="composer-image-trigger"
+                              aria-label={`预览 ${attachment.name}`}
+                            >
+                              <img src={attachment.preview} alt="" />
+                            </button>
+                          }
+                        >
+                          <img src={attachment.preview} alt={attachment.name} />
+                        </ImagePreviewDialog>
+                      )}
+                    />
+                    <ComputerDraftEditor
+                      ref={editorRef}
+                      draftKey={draftKey}
+                      label={`发给 ${name} 的消息`}
+                      onChange={(text, mentionIds) => patchDraft({ text, mentionIds })}
+                      onSubmit={send}
+                      onFiles={addFiles}
+                      placeholder={
+                        !online
+                          ? "可以先写下内容，连接后由你发送…"
+                          : busy
+                            ? "追加任务或补充要求…"
+                            : isLumo
+                              ? "告诉 Lumo 你的目标…"
+                              : "描述任务，或继续这项工作…"
+                      }
+                      members={members}
+                      commands={knownComputer ? catalog?.commands : undefined}
+                      fileActionsOnly={!contextEnabled || !catalog || contextDisabled}
+                      onAdd={(kind) => {
+                        if (kind === "file") pickFiles();
+                        else if (contextEnabled && !contextDisabled) setContextKind(kind);
+                      }}
+                    />
+                    <ComposerToolbarLayout
+                      add={
+                        <>
+                          {fileInput}
+                          <ComposerAddMenu
+                            onPickFiles={pickFiles}
+                            onPickContext={
+                              contextEnabled && !contextDisabled ? setContextKind : undefined
+                            }
+                          />
+                          {contextEnabled && contextKind && (
+                            <ContextPicker
+                              kind={contextKind}
+                              catalog={contextResources}
+                              selected={contextIds}
+                              disabled={contextDisabled}
+                              onChange={setContexts}
+                              onClose={() => setContextKind(null)}
+                            />
+                          )}
+                        </>
+                      }
+                      permission={
+                        <PermissionPicker
+                          value={
+                            target.sessionId ? session?.permissionMode || "ask" : permissionMode
+                          }
+                          disabled={
+                            !online ||
+                            !!pending ||
+                            (!!target.sessionId && (!session || !!session.archivedAt))
+                          }
+                          running={busy}
+                          onChange={(mode) =>
+                            target.sessionId
+                              ? configure("set_session_permission", { mode })
+                              : setPermissionMode(mode)
                           }
                         />
-                        {contextEnabled && contextKind && (
-                          <ContextPicker
-                            kind={contextKind}
-                            catalog={contextResources}
-                            selected={contextIds}
-                            disabled={contextDisabled}
-                            onChange={setContexts}
-                            onClose={() => setContextKind(null)}
-                          />
-                        )}
-                      </>
-                    }
-                    permission={
-                      <PermissionPicker
-                        value={target.sessionId ? session?.permissionMode || "ask" : permissionMode}
-                        disabled={
-                          !online ||
-                          !!pending ||
-                          (!!target.sessionId && (!session || !!session.archivedAt))
-                        }
-                        running={busy}
-                        onChange={(mode) =>
-                          target.sessionId
-                            ? configure("set_session_permission", { mode })
-                            : setPermissionMode(mode)
-                        }
-                      />
-                    }
-                    settings={
-                      session?.mode === "team" ? null : (
-                        <>
-                          <Select
-                            label="选择 Agent"
-                            value={target.sessionId ? session?.agentId || "" : agentId}
-                            disabled={!online || !!pending || busy}
-                            placeholder={
-                              sourceSnapshot?.agents.length ? "选择 Agent" : "无可用 Agent"
-                            }
-                            options={(sourceSnapshot?.agents || []).map((agent) => ({
-                              value: agent.id,
-                              label: agent.name,
-                            }))}
-                            onValueChange={(value) => {
-                              if (target.sessionId)
-                                configure("set_session_agent", { agentId: value, profileId: "" });
-                              else {
-                                setAgentId(value);
-                                setModel({ profileId: "" });
+                      }
+                      settings={
+                        session?.mode === "team" ? null : (
+                          <>
+                            <Select
+                              label="选择 Agent"
+                              value={target.sessionId ? session?.agentId || "" : agentId}
+                              disabled={!online || !!pending || busy}
+                              placeholder={
+                                sourceSnapshot?.agents.length ? "选择 Agent" : "无可用 Agent"
                               }
-                            }}
-                          />
-                          <ComputerModelPicker
-                            variant="compact"
-                            deviceId={deviceId}
-                            sessionId={target.sessionId || undefined}
-                            agentId={target.sessionId ? session?.agentId || "" : agentId}
-                            providerInstanceId={session?.providerInstanceId}
-                            workspaceId={target.sessionId ? session?.workspaceId : workspaceId}
-                            nativeModel={
-                              target.sessionId ? session?.nativeModel : model.nativeModel
-                            }
-                            profileId={target.sessionId ? session?.profileId : model.profileId}
-                            reasoningEffort={
-                              target.sessionId ? session?.reasoningEffort : model.reasoningEffort
-                            }
-                            allowReasoning={canConfigureReasoning}
-                            disabled={!online || !!pending || busy}
-                            onChange={(model) =>
-                              target.sessionId
-                                ? configure("set_session_agent", {
-                                    agentId: session?.agentId,
-                                    providerInstanceId: session?.providerInstanceId,
-                                    ...model,
-                                    reasoningEffort: canConfigureReasoning
-                                      ? model.reasoningEffort || ""
-                                      : undefined,
-                                  })
-                                : setModel(model)
-                            }
-                          />
-                        </>
-                      )
-                    }
-                  >
-                    <ComposerSendButton
-                      busy={showStop}
-                      title={showStop ? stopLabel : sendTitle}
-                      aria-label={showStop ? stopLabel : busy ? "追加到队列" : "发送任务"}
-                      disabled={showStop ? !online || !!pending || !!draft.stop : !canSend}
-                      loading={showStop ? pending === "stop" : sending}
-                      onClick={showStop ? stop : send}
-                    />
-                  </ComposerToolbarLayout>
-                </ComposerSurface>
+                              options={(sourceSnapshot?.agents || []).map((agent) => ({
+                                value: agent.id,
+                                label: agent.name,
+                              }))}
+                              onValueChange={(value) => {
+                                if (target.sessionId)
+                                  configure("set_session_agent", { agentId: value, profileId: "" });
+                                else {
+                                  setAgentId(value);
+                                  setModel({ profileId: "" });
+                                }
+                              }}
+                            />
+                            <ComputerModelPicker
+                              variant="compact"
+                              deviceId={deviceId}
+                              sessionId={target.sessionId || undefined}
+                              agentId={target.sessionId ? session?.agentId || "" : agentId}
+                              providerInstanceId={session?.providerInstanceId}
+                              workspaceId={target.sessionId ? session?.workspaceId : workspaceId}
+                              nativeModel={
+                                target.sessionId ? session?.nativeModel : model.nativeModel
+                              }
+                              profileId={target.sessionId ? session?.profileId : model.profileId}
+                              reasoningEffort={
+                                target.sessionId ? session?.reasoningEffort : model.reasoningEffort
+                              }
+                              allowReasoning={canConfigureReasoning}
+                              disabled={!online || !!pending || busy}
+                              onChange={(model) =>
+                                target.sessionId
+                                  ? configure("set_session_agent", {
+                                      agentId: session?.agentId,
+                                      providerInstanceId: session?.providerInstanceId,
+                                      ...model,
+                                      reasoningEffort: canConfigureReasoning
+                                        ? model.reasoningEffort || ""
+                                        : undefined,
+                                    })
+                                  : setModel(model)
+                              }
+                            />
+                          </>
+                        )
+                      }
+                    >
+                      <ComposerSendButton
+                        busy={showStop}
+                        title={showStop ? stopLabel : sendTitle}
+                        aria-label={showStop ? stopLabel : busy ? "追加到队列" : "发送任务"}
+                        disabled={showStop ? !online || !!pending || !!draft.stop : !canSend}
+                        loading={showStop ? pending === "stop" : sending}
+                        onClick={showStop ? stop : send}
+                      />
+                    </ComposerToolbarLayout>
+                  </ComposerSurface>
+                </ConversationComposerFrame>
               </ConversationComposerArea>
             </div>
           </div>

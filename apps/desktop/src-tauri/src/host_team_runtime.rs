@@ -1,6 +1,7 @@
 //! One host actor per team. Launch intents and transcript events are durable;
 //! in-flight CLI work is reconciled, never implicitly replayed after restart.
 use crate::{
+    git_change_watch::Watch,
     host_execution::{self, TurnResult},
     host_queue::{database, event, now},
     host_store::{fingerprint, HostStore},
@@ -12,7 +13,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{Mutex, Notify};
 #[derive(Default)]
 pub struct Runtime {
@@ -64,12 +65,14 @@ async fn read(app: &AppHandle, id: &str) -> Result<Workflow, String> {
 async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
     let store = app.state::<crate::Hub>().host.clone();
     let runtime = app.state::<Arc<Runtime>>().inner().clone();
-    let mut samples: HashMap<String, (Instant, Option<String>)> = HashMap::new();
-    let mut launches = tokio::task::JoinSet::new();
+    let mut samples: HashMap<String, (Option<Watch>, Option<String>)> = HashMap::new();
+    let mut launches = tokio::task::JoinSet::<Result<Option<(String, Watch)>, String>>::new();
     let mut handoffs = tokio::task::JoinSet::new();
     loop {
         while let Some(result) = launches.try_join_next() {
-            result.map_err(database)??;
+            if let Some((run, watch)) = result.map_err(database)?? {
+                samples.insert(run, (Some(watch), None));
+            }
         }
         while handoffs.try_join_next().is_some() {}
         let wake = runtime.changed.notified();
@@ -92,6 +95,13 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
                 .get(&a.run_id)
                 .cloned();
             if let Some(process) = process {
+                if a.baseline.is_some() && launches.is_empty() {
+                    if let std::collections::hash_map::Entry::Vacant(slot) =
+                        samples.entry(a.run_id.clone())
+                    {
+                        slot.insert((Watch::new(process.request.cwd.clone()).await, None));
+                    }
+                }
                 let scoped=value.task_guidance.iter().find(|g|g.attempt_id==a.run_id&&g.task_id==a.task_id&&g.state=="queued").cloned();
                 if let Some(guidance)=scoped {
                     if process.checkpoint_ready().await&&process.checkpoint_safe() {
@@ -155,17 +165,13 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
             })
             .await
             .map_err(database)??;
-            let due = result.is_some()
-                || samples
-                    .get(&a.run_id)
-                    .is_none_or(|(at, _)| at.elapsed() >= Duration::from_millis(1500));
-
-            if due {
-                let prior = samples.get(&a.run_id).and_then(|(_, s)| s.as_deref());
-
-                let digest = capture(app, &store, &value, a, prior).await;
-
-                samples.insert(a.run_id.clone(), (Instant::now(), digest));
+            if result.is_some() {
+                let prior = samples.get(&a.run_id).and_then(|(_, digest)| digest.as_deref());
+                capture(app, &store, &value, a, prior, Instant::now()).await;
+            } else if let Some((Some(watch), digest)) = samples.get_mut(&a.run_id) {
+                if let Some(since) = watch.take_due() {
+                    *digest = capture(app, &store, &value, a, digest.as_deref(), since).await;
+                }
             }
             if let Some(mut result) = result {
                 let db = store.clone();
@@ -225,7 +231,11 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
         }
         tokio::select! {
             result = launches.join_next(), if !launches.is_empty() => {
-                if let Some(result) = result { result.map_err(database)??; }
+                if let Some(result) = result {
+                    if let Some((run, watch)) = result.map_err(database)?? {
+                        samples.insert(run, (Some(watch), None));
+                    }
+                }
             },
             _ = wake => {},
             _ = tokio::time::sleep(Duration::from_millis(300)) => {}
@@ -238,12 +248,12 @@ async fn launch_member(
     app: &AppHandle,
     id: &str,
     mut launch: host_team::Launch,
-) -> Result<(), String> {
+) -> Result<Option<(String, Watch)>, String> {
     let store = app.state::<crate::Hub>().host.clone();
     let run = launch.attempt.run_id.clone();
     let current = read(app, id).await?;
     if !launch_allowed(&current, &run) {
-        return Ok(());
+        return Ok(None);
     }
     let db = store.clone();
     let key = id.to_owned();
@@ -286,11 +296,12 @@ async fn launch_member(
                 TurnResult { status: "failed".into(), text: format!("未启动执行：{error}"), thread: None, goal: None },
             )).await.map_err(database)??;
             host_execution::publish(app, records);
-            return Ok(());
+            return Ok(None);
         }
     }
     let current = read(app, id).await?;
-    if !launch_allowed(&current, &run) { return Ok(()); }
+    if !launch_allowed(&current, &run) { return Ok(None); }
+    let mut watch = None;
     if current
         .spec
         .team
@@ -298,6 +309,7 @@ async fn launch_member(
         .iter()
         .any(|t| t.id == launch.attempt.task_id && t.access == "write")
     {
+        watch = Watch::new(launch.request.cwd.clone()).await;
         if let Ok(before) = crate::git_change_baseline(launch.request.cwd.clone()).await {
             let db = store.clone();
             let key = id.to_owned();
@@ -307,11 +319,13 @@ async fn launch_member(
             })
             .await
             .map_err(database)??;
+        } else {
+            watch = None;
         }
     }
     let current = read(app, id).await?;
     if !launch_allowed(&current, &run) {
-        return Ok(());
+        return Ok(None);
     }
     if let Some(role) = current
         .spec
@@ -328,8 +342,8 @@ async fn launch_member(
     let db=store.clone();let key=id.to_owned();let checking_run=run.clone();
     let (allowed,events)=tauri::async_runtime::spawn_blocking(move||host_team::role_policy::check_launch(&db,&key,&checking_run)).await.map_err(database)??;
     host_execution::publish(app,events);
-    if !allowed {return Ok(());}
-    if crate::run_agent(app.clone(), app.state::<crate::Hub>(), launch.request)
+    if !allowed {return Ok(None);}
+    if crate::run_agent(app.clone(), app.state::<crate::Hub>(), launch.request, None)
         .await
         .is_err()
     {
@@ -356,8 +370,9 @@ async fn launch_member(
     // A control command may race the final registration in run_agent.
     if !launch_allowed(&read(app, id).await?, &run) {
         let _ = crate::stop_agent(app.clone(), run).await;
+        return Ok(None);
     }
-    Ok(())
+    Ok(watch.map(|watch| (run, watch)))
 }
 fn launch_allowed(value: &Workflow, run: &str) -> bool {
     !value.cleared
@@ -399,6 +414,7 @@ async fn capture(
     value: &Workflow,
     a: &host_team::Attempt,
     previous: Option<&str>,
+    since: Instant,
 ) -> Option<String> {
     let task = value.spec.team.tasks.iter().find(|t| t.id == a.task_id)?;
     if task.access != "write" {
@@ -414,7 +430,8 @@ async fn capture(
         .cwd;
     let cwd = host_team::collaboration::actual_target(value, &a.run_id)
         .map(|target| &target.working_directory).unwrap_or(template_cwd);
-    let after = crate::git_changes(cwd.clone()).await.ok()?;
+    let after = crate::git_changes_since(cwd.clone(), since).await.ok()?;
+    let _ = app.emit_to("main", "git-changes-observed", json!({"cwd":cwd}));
     let mut files = host_execution::file_delta(before, &after);
     if !task.paths.is_empty() {
         files.retain(|file| {
