@@ -1,5 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
 import { JSDOM } from "jsdom";
 const dom = new JSDOM('<!doctype html><div id="root"></div>', {
   pretendToBeVisual: true,
@@ -53,7 +54,7 @@ await build({
   outfile: output,
 });
 window.lumo = { invoke: async <T>() => ({ roles: [], profiles: [] }) as T, on: () => () => {} };
-const { renderMarkdown, createMarkdownEditor } = await import(output);
+const { renderMarkdown, createMarkdownEditor } = await import(pathToFileURL(output).href);
 
 test("Markdown preview supports GFM and removes executable content", () => {
   const html = renderMarkdown(
