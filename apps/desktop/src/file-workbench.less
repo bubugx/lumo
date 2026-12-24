@@ -479,6 +479,22 @@
   max-height: 100%;
   margin: auto;
 }
+.remote-preview-progress {
+  gap: 10px;
+  padding-inline: 20px;
+
+  > p {
+    margin: 0;
+  }
+  > progress {
+    width: min(260px, 100%);
+    height: 6px;
+    accent-color: var(--accent);
+  }
+  > .remote-preview-size {
+    font-variant-numeric: tabular-nums;
+  }
+}
 .pdf-preview {
   flex: 1;
   min-height: 0;

@@ -79,6 +79,9 @@ export async function verifyMobileVoice({ page, smoke, output }) {
   );
   await start();
   await text("原始识别");
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="任务消息"]').value === "原始识别",
+  );
   await input.fill("手动编辑后的内容");
   await text("迟到结果", true);
   await button("语音输入").waitFor();

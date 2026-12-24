@@ -10,7 +10,7 @@ const source = `
 import React from 'react';import{createRoot}from'react-dom/client';
 import{TaskInboxPage}from'./components/TaskInbox';import{useHub}from'./lib/store';
 import{useTaskInbox,useTaskAutomation}from'./lib/task-inbox';
-import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
+import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';import'./motion.less';
 const now=Date.now(),settings={revision:0,enabled:false,concurrency:3,maxWaiting:6,rules:'',notificationChannelIds:[],columns:[],retentionDays:7};
 const titles=['对比 feature/headless-win-web 的执行差异','【插件体系 2/3 · 快速开发】补齐会话展示','实现「原生短剧」剧集详情页加载','开发「企微加热」获客链接'];
 const items=Array.from({length:10},(_,i)=>({id:'task-'+i,title:titles[i%4],instruction:'检查项目中的任务展示和操作。',note:'',workspaceId:'project-'+i%3,workspaceIds:['project-'+i%3],agentId:'codex',profileId:'',permissionMode:'ask',parameters:{},revision:1,state:'started',stage:['clarify','ready','running','review','done'][i%5],executionStatus:['clarify','ready','running','review','done'][i%5],executionLinked:true,sessionId:'session-'+i,runId:'run-'+i,source:{kind:'manual',id:'manual',name:'手动创建',eventId:'event-'+i},projectRequired:false,requiredParameters:[],createdAt:now-i,updatedAt:now-i}));
@@ -62,13 +62,25 @@ else {
   const key = "lumo.task-board.preferences.v1";
   const sidebar = page.getByRole("complementary", { name: "任务管理导航" });
   const handle = page.getByRole("separator", { name: "调整任务导航宽度" });
-  const width = async () => Math.round((await sidebar.boundingBox()).width);
+  const width = () =>
+    sidebar.evaluate(async (element) => {
+      // Keyboard resizing and reopening animate the grid, pointer dragging does not.
+      await Promise.all(
+        element.parentElement.getAnimations().map((animation) => animation.finished),
+      );
+      return Math.round(element.getBoundingClientRect().width);
+    });
   const stored = () => page.evaluate((key) => JSON.parse(localStorage.getItem(key)), key);
   const drag = async (delta) => {
     const b = await handle.boundingBox();
     await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
     await page.mouse.down();
     await page.mouse.move(b.x + b.width / 2 + delta, b.y + b.height / 2, { steps: 20 });
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+    assert.equal(
+      await page.locator(".task-board-page").evaluate((el) => el.getAnimations().length),
+      0,
+    );
     await page.mouse.up();
     assert.equal(await page.locator(".resize-shield").count(), 0);
     assert(!(await page.locator("body").evaluate((el) => el.classList.contains("resizing"))));

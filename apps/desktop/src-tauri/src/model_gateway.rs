@@ -30,6 +30,7 @@ use tokio::{
     task::JoinHandle,
 };
 const LIMIT: usize = 32 * 1024 * 1024;
+const UPSTREAM_APIS: [Api; 3] = [Api::Chat, Api::Responses, Api::Messages];
 #[derive(Clone, Copy)]
 struct UpstreamRoute {
     api: Api,
@@ -227,21 +228,35 @@ async fn count_tokens(State(state): State<Arc<Shared>>, headers: HeaderMap) -> R
     // the selected model provider does not implement this optional endpoint.
     error(StatusCode::NOT_FOUND, "当前模型不提供远程 token 计数")
 }
-fn endpoint(profile: &Profile, api: Api) -> String {
-    let mut base = profile.base_url.trim_end_matches('/').to_string();
-    for suffix in ["/chat/completions", "/responses", "/messages"] {
-        if let Some(b) = base.strip_suffix(suffix) {
-            base = b.into();
-            break;
+fn upstream_base(url: &str) -> (&str, Option<Api>) {
+    let url = url.trim_end_matches('/');
+    let parsed = reqwest::Url::parse(url).ok();
+    for api in UPSTREAM_APIS {
+        if parsed.as_ref().is_some_and(|url| {
+            url.path()
+                .strip_suffix(api.path())
+                .is_some_and(|prefix| prefix.ends_with('/'))
+        }) {
+            if let Some(base) = url
+                .strip_suffix(api.path())
+                .and_then(|base| base.strip_suffix('/'))
+            {
+                return (base, Some(api));
+            }
         }
     }
+    (url, None)
+}
+
+fn endpoint(base: &str, configured_api: Option<Api>, api: Api) -> String {
     // A root URL is common for Anthropic; OpenAI-compatible gateways usually
     // include /v1 (or a custom prefix) already.
-    if reqwest::Url::parse(&base)
-        .ok()
-        .is_some_and(|u| u.path().is_empty() || u.path() == "/")
+    if configured_api.is_none()
+        && reqwest::Url::parse(base)
+            .ok()
+            .is_some_and(|u| u.path().is_empty() || u.path() == "/")
     {
-        base.push_str("/v1")
+        return format!("{base}/v1/{}", api.path());
     }
     format!("{base}/{}", api.path())
 }
@@ -290,17 +305,35 @@ fn provider_message(value: &Value) -> Option<&str> {
         .or(value["error_msg"].as_str())
 }
 
-// Some compatible gateways encode endpoint/auth errors inside HTTP 200. Only
-// an explicit endpoint rejection permits another API attempt; an unrecognized
-// response may already represent a paid generation and must never be replayed.
-fn reported_status(value: &Value) -> StatusCode {
-    for code in [
+fn provider_codes(value: &Value) -> [&Value; 5] {
+    [
         &value["error"]["code"],
         &value["error"]["type"],
         &value["code"],
         &value["status"],
         &value["status_code"],
-    ] {
+    ]
+}
+
+fn credential_rejected(value: &Value) -> bool {
+    provider_codes(value)
+        .into_iter()
+        .chain([&value["error"]])
+        .filter_map(Value::as_str)
+        .any(|code| {
+            code.eq_ignore_ascii_case("invalid_api_key")
+                || code.eq_ignore_ascii_case("invalid_token")
+        })
+}
+
+// Some compatible gateways encode endpoint/auth errors inside HTTP 200. Only
+// an explicit endpoint rejection permits another API attempt; an unrecognized
+// response may already represent a paid generation and must never be replayed.
+fn reported_status(value: &Value) -> StatusCode {
+    if credential_rejected(value) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    for code in provider_codes(value) {
         if let Some(number) = code.as_u64().and_then(|n| u16::try_from(n).ok()) {
             if let Ok(status) = StatusCode::from_u16(number) {
                 if status.is_client_error() || status.is_server_error() {
@@ -314,7 +347,7 @@ fn reported_status(value: &Value) -> StatusCode {
             }
             "405" | "method_not_allowed" => return StatusCode::METHOD_NOT_ALLOWED,
             "501" | "not_implemented" => return StatusCode::NOT_IMPLEMENTED,
-            "401" | "authentication_error" | "invalid_api_key" => return StatusCode::UNAUTHORIZED,
+            "401" | "authentication_error" => return StatusCode::UNAUTHORIZED,
             "403" | "permission_error" => return StatusCode::FORBIDDEN,
             "429" | "rate_limit_error" => return StatusCode::TOO_MANY_REQUESTS,
             _ => {}
@@ -374,17 +407,23 @@ async fn connect(
     request: &Value,
 ) -> Result<Upstream, (StatusCode, String)> {
     let selected = *state.selected.lock().await;
+    let (base_url, configured_api) = upstream_base(&state.profile.base_url);
     let candidates = if let Some(api) = explicit(&state.profile) {
         vec![api]
     } else {
-        let mut options = vec![selected.map_or(from, |route| route.api)];
-        for api in [Api::Chat, Api::Responses, Api::Messages] {
+        let preferred = selected
+            .map(|route| route.api)
+            .or(configured_api)
+            .unwrap_or(from);
+        let mut options = vec![preferred];
+        for api in UPSTREAM_APIS {
             if !options.contains(&api) {
                 options.push(api)
             }
         }
         options
     };
+    let mut auth_failure = None;
     for (i, api) in candidates.iter().copied().enumerate() {
         let (mut body, catalog) = if api == from {
             (request.clone(), vec![])
@@ -401,13 +440,13 @@ async fn connect(
         body["model"] = json!(state.profile.model);
         #[cfg(test)]
         eprintln!("MODEL_GATEWAY request {:?} bytes={} messages={} tools={} sourceThinking={} sourceEffort={}", api, body.to_string().len(), body["messages"].as_array().map_or(0, Vec::len), body["tools"].as_array().map_or(0, Vec::len), request["thinking"], request["output_config"]["effort"]);
-        let endpoint = endpoint(&state.profile, api);
+        let endpoint = endpoint(base_url, configured_api, api);
         let mut route = UpstreamRoute {
             api,
             bearer: api != Api::Messages
                 || selected.is_some_and(|route| route.api == api && route.bearer),
         };
-        let (mut status, headers, bytes, details) = loop {
+        let (mut status, headers, bytes, details, missing_bearer) = loop {
             #[cfg(test)]
             let request_started = Instant::now();
             let mut req = state
@@ -454,16 +493,15 @@ async fn connect(
             let headers = response.headers().clone();
             let bytes = read_body(response).await?;
             let details: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            let missing_bearer =
+                !state.key.is_empty() && headers_require_bearer(status, &headers, &details);
             // Some gateways authenticate before routing and accept only Bearer.
             // Retry the same URL once after an explicit missing-auth rejection.
-            if !route.bearer
-                && !state.key.is_empty()
-                && headers_require_bearer(status, &headers, &details)
-            {
+            if !route.bearer && missing_bearer {
                 route.bearer = true;
                 continue;
             }
-            break (status, headers, bytes, details);
+            break (status, headers, bytes, details, missing_bearer);
         };
         if status.is_success() {
             if valid_json_reply(api, &details) {
@@ -486,7 +524,6 @@ async fn connect(
                 .and_then(|value| value.to_str().ok()?.trim().parse::<u64>().ok());
             backoff::record(backoff::Account::Profile(state.profile.id.clone()), delay);
         }
-        let code = details["error"]["code"].as_str().unwrap_or("");
         let message = provider_message(&details).unwrap_or(if details.is_null() {
             if bytes.is_empty() {
                 "模型供应商返回无效响应：正文为空"
@@ -496,26 +533,38 @@ async fn connect(
         } else {
             "响应不是所选协议的有效模型数据，请检查供应商接口地址与协议设置"
         });
-        // Switch API paths only when the provider rejects the endpoint.
-        if i + 1 < candidates.len()
-            && [
-                StatusCode::NOT_FOUND,
-                StatusCode::METHOD_NOT_ALLOWED,
-                StatusCode::NOT_IMPLEMENTED,
-            ]
-            .contains(&status)
-            && !code.to_ascii_lowercase().contains("model")
-            && !message.to_ascii_lowercase().contains("model")
-        {
+        let code = details["error"]["code"].as_str().unwrap_or("");
+        let endpoint_rejected = matches!(
+            status,
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
+        ) && !code.to_ascii_lowercase().contains("model")
+            && !provider_codes(&details)
+                .iter()
+                .filter_map(|code| code.as_str())
+                .any(|code| code.eq_ignore_ascii_case("model_not_found"))
+            && !message.to_ascii_lowercase().contains("model");
+        let has_alternative = i + 1 < candidates.len();
+        if has_alternative && endpoint_rejected {
             continue;
         }
-        return Err((
+        let failure = (
             status,
             scrub(
                 state,
                 &format!("模型供应商返回 HTTP {}：{message}", status.as_u16()),
             ),
-        ));
+        );
+        // A fresh route may issue a missing-auth challenge even after Bearer
+        // was sent. Auto mode can check other API paths at this same base URL.
+        if has_alternative && missing_bearer && selected.is_none_or(|route| route.api != api) {
+            auth_failure.get_or_insert(failure);
+            continue;
+        }
+        return Err(if endpoint_rejected {
+            auth_failure.unwrap_or(failure)
+        } else {
+            failure
+        });
     }
     Err((
         StatusCode::BAD_GATEWAY,
@@ -524,22 +573,38 @@ async fn connect(
 }
 
 fn headers_require_bearer(status: StatusCode, headers: &HeaderMap, details: &Value) -> bool {
-    if status != StatusCode::UNAUTHORIZED {
+    if status != StatusCode::UNAUTHORIZED || credential_rejected(details) {
         return false;
     }
     let message = provider_message(details)
         .unwrap_or_default()
+        .trim_start()
         .to_ascii_lowercase();
-    let challenge = headers
-        .get("www-authenticate")
-        .and_then(|value| value.to_str().ok());
-    let advertised = message.contains("bearer")
-        || challenge.is_some_and(|value| {
-            value
-                .split_whitespace()
-                .next()
-                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer"))
-        });
+    if message.contains("invalid bearer token") || message.contains("bearer token has expired") {
+        return false;
+    }
+    let mut advertised = message.contains("bearer");
+    for header in headers.get_all("www-authenticate") {
+        let Ok(value) = header.to_str() else { continue };
+        let mut parts = value.trim_start().splitn(2, char::is_whitespace);
+        if !parts
+            .next()
+            .unwrap_or_default()
+            .eq_ignore_ascii_case("bearer")
+        {
+            continue;
+        }
+        // RFC 6750 distinguishes a rejected token from a missing header.
+        if parts.next().unwrap_or_default().split(',').any(|param| {
+            param.split_once('=').is_some_and(|(name, value)| {
+                name.trim().eq_ignore_ascii_case("error")
+                    && value.trim().trim_matches('"') == "invalid_token"
+            })
+        }) {
+            return false;
+        }
+        advertised = true;
+    }
     advertised
         && (message.starts_with("authentication required")
             || message.contains("missing authorization header")

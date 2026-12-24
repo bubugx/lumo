@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { call, desktop, errorText } from "./bridge";
 import { previewKind } from "./file-preview";
+import type { PreviewProgress, PreviewTransfer } from "./remote-preview";
 
 export type ArtifactMediaOptions = {
   cwd: string;
   path: string;
   readAsset?: () => Promise<{ data: string }>;
+  readPreview?: (transfer: PreviewTransfer) => Promise<Uint8Array>;
   openImage?: () => Promise<{ id: string; url: string }>;
   revision?: number;
   enabled?: boolean;
@@ -45,6 +47,7 @@ export function useArtifactMedia({
   cwd,
   path,
   readAsset,
+  readPreview,
   openImage,
   revision = 0,
   enabled = true,
@@ -53,13 +56,43 @@ export function useArtifactMedia({
   const [data, setData] = useState<Uint8Array>();
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
+  const [progress, setProgress] = useState<PreviewProgress>();
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true,
       objectURL = "";
     setData(undefined);
     setUrl("");
     setError("");
+    setProgress(undefined);
     if (!enabled || ["code", "markdown", "html", "unsupported"].includes(kind)) return;
+    const display = (value: Uint8Array) => {
+      if (!active) return;
+      if (["image", "audio", "video"].includes(kind)) {
+        objectURL = URL.createObjectURL(new Blob([value as BlobPart], { type: mediaMime(path) }));
+        setUrl(objectURL);
+      } else setData(value);
+      setProgress(undefined);
+    };
+    if (readPreview) {
+      const controller = new AbortController();
+      setProgress({ received: 0, total: 0 });
+      void readPreview({
+        signal: controller.signal,
+        onProgress: (value) => {
+          if (active) setProgress(value);
+        },
+      })
+        .then(display)
+        .catch((reason) => {
+          if (active) setError(errorText(reason));
+        });
+      return () => {
+        active = false;
+        controller.abort();
+        if (objectURL) URL.revokeObjectURL(objectURL);
+      };
+    }
     if (
       desktop &&
       (openImage ||
@@ -86,19 +119,13 @@ export function useArtifactMedia({
     }
     void (readAsset ? readAsset() : call<{ data: string }>("read_preview_asset", { cwd, path }))
       .then((value) => {
-        if (!active) return;
-        if (["image", "audio", "video"].includes(kind)) {
-          objectURL = URL.createObjectURL(
-            new Blob([bytes(value.data) as BlobPart], { type: mediaMime(path) }),
-          );
-          setUrl(objectURL);
-        } else setData(bytes(value.data));
+        if (active) display(bytes(value.data));
       })
       .catch((reason) => active && setError(errorText(reason)));
     return () => {
       active = false;
       if (objectURL) URL.revokeObjectURL(objectURL);
     };
-  }, [cwd, path, kind, readAsset, openImage, revision, enabled]);
-  return { data, url, error, setError };
+  }, [cwd, path, kind, readAsset, readPreview, openImage, revision, enabled, attempt]);
+  return { data, url, error, progress, setError, retry: () => setAttempt((value) => value + 1) };
 }

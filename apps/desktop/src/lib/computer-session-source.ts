@@ -11,6 +11,7 @@ import {
 import { refreshComputerConversation } from "./computer-conversation";
 import { devices } from "./devices";
 import { errorText } from "./bridge";
+import { readRemotePreview } from "./remote-preview";
 import type {
   ConversationSource,
   ConversationTextBlock,
@@ -258,6 +259,17 @@ export function useComputerSessionSource(
       deviceId,
       call: <T>(command: string, args?: Record<string, unknown>) =>
         readComputerFile<T>(deviceId, sessionId, command, args),
+      readPreview: (path, transfer) =>
+        readRemotePreview(
+          (offset, maxBytes) =>
+            readComputerFile(deviceId, sessionId, "read_preview_page", {
+              path,
+              offset,
+              maxBytes,
+              text: false,
+            }),
+          transfer,
+        ),
       readBlock: (messageId: string, block: ToolBlock) =>
         readComputerBlock(deviceId, sessionId, messageId, block),
       readUserMessage: async (messageId: string) =>

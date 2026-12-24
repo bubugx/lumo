@@ -589,6 +589,10 @@ pub(crate) fn update_on(
         }
         _ => return Err("任务已开始执行或状态已改变，请刷新后操作".into()),
     }
+    // A dispatched role describes the current run until the next turn starts.
+    if item.state == "pending" {
+        roles::clear_if_direct(&mut item.management, &mut item.draft);
+    }
     item.revision += 1;
     item.updated_at = host_store::now();
     write_on(tx, &item)?;

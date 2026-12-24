@@ -5,7 +5,7 @@ use core_foundation::{
 };
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
-    fn IsSecureEventInputEnabled() -> bool;
+    fn IsSecureEventInputEnabled() -> u8;
 }
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -71,8 +71,12 @@ fn confirm_focus(owner: FocusOwner, front: i32) -> bool {
             FocusOwner::Unknown => false,
         }
 }
-pub(super) fn secure_input() -> bool {
-    unsafe { IsSecureEventInputEnabled() }
+pub(crate) fn secure_input() -> bool {
+    // Carbon reports the login session's Secure Input state and documents the
+    // query as not thread-safe.
+    static CHECK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = CHECK.lock().unwrap_or_else(|error| error.into_inner());
+    (unsafe { IsSecureEventInputEnabled() }) != 0
 }
 pub(super) fn check_secure_focus(secure_input: bool, focused_secure: bool) -> Result<(), String> {
     if secure_input && !focused_secure {

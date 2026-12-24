@@ -17,6 +17,10 @@ const page = await context.newPage(),
   errors = [];
 page.setDefaultTimeout(12000);
 page.on("pageerror", (error) => errors.push(error.message));
+page.on("console", (message) => {
+  if (message.type() === "error" && !message.location().url.endsWith("/favicon.ico"))
+    errors.push(message.text());
+});
 const capture = (name) => page.screenshot({ path: join(output, name + ".png") });
 const open = async (name) => {
   await page.getByRole("button", { name: "更多任务操作", exact: true }).click();
@@ -103,20 +107,50 @@ try {
   );
 
   const detail = page.getByRole("region", { name: "任务详情", exact: true });
+  const settings = detail.locator(".inbox-task-setting");
+  const settingsSummary = settings.locator("summary").filter({ hasText: /^任务配置$/ });
+  const roleSelect = detail.getByRole("combobox", { name: "角色选择方式" });
+  const queueSelect = detail.getByRole("combobox", { name: "任务队列", exact: true });
+  const panelStyle = (summary) =>
+    summary.evaluate((element) => {
+      const header = getComputedStyle(element);
+      const panel = getComputedStyle(element.parentElement);
+      return [header.minHeight, header.padding, header.fontSize, panel.border, panel.borderRadius];
+    });
+  const checkCollapsedSettings = async () => {
+    await settingsSummary.waitFor();
+    assert.equal(await settings.count(), 1);
+    assert.equal(await settings.getAttribute("open"), null);
+    assert.equal(await roleSelect.isVisible(), false);
+    assert.equal(await queueSelect.isVisible(), false);
+  };
+  const checkExpandedSettings = async () => {
+    await roleSelect.waitFor();
+    await queueSelect.waitFor();
+    const fields = settings.locator(".inbox-task-setting-fields > .inbox-field");
+    const [role, queue] = await Promise.all([
+      fields.first().boundingBox(),
+      fields.last().boundingBox(),
+    ]);
+    assert(queue.y - role.y - role.height >= 15.5, "Role and queue fields have space between them");
+  };
+
   await page.getByRole("button", { name: "查看任务：核对任务状态与操作", exact: true }).click();
   const instruction = detail.getByRole("textbox", { name: "任务说明", exact: true });
   const draft = "仅核对选中的任务，保留这段尚未保存的说明";
   await instruction.fill(draft);
   await detail.locator(".inbox-execution-settings > summary").click();
-  await detail.locator(".inbox-automation-fields summary").click();
-  await detail.getByRole("combobox", { name: "角色选择方式" }).click();
+  await checkCollapsedSettings();
+  await settingsSummary.click();
+  await checkExpandedSettings();
+  await roleSelect.click();
   await page.getByRole("option", { name: "使用所选执行器", exact: true }).click();
   await page.getByRole("button", { name: "管理任务：补充发布渠道", exact: true }).click();
   await page.getByRole("menuitem", { name: "移入内容制作", exact: true }).click();
   await page.locator('[data-task-id="clarify-task"]').waitFor({ state: "hidden" });
   const afterOtherTitle = await detail.getByRole("textbox", { name: "任务名称" }).inputValue();
   const afterOtherMove = await instruction.inputValue();
-  await detail.getByRole("combobox", { name: "任务队列", exact: true }).click();
+  await queueSelect.click();
   await page.getByRole("option", { name: "内容制作", exact: true }).click();
   await page.locator('[data-task-id="delete-task"]').waitFor({ state: "hidden" });
   assert.deepEqual(
@@ -138,11 +172,23 @@ try {
     original.find((item) => item.id === "clarify-task").instruction,
   );
   await detail.getByRole("button", { name: "关闭任务详情", exact: true }).click();
+  const saveToast = page.locator(".lumo-message").filter({ hasText: "任务已保存。" });
+  if (await saveToast.isVisible()) await saveToast.locator(".lumo-message-close").click();
   checks.push("Moving another card and the open task preserves its unsaved text and role on save");
 
   await page.getByRole("button", { name: "查看任务：移动端任务详情调整", exact: true }).click();
   await detail.getByRole("button", { name: "任务", exact: true }).click();
-  await detail.getByRole("combobox", { name: "任务队列", exact: true }).click();
+  await checkCollapsedSettings();
+  const taskPanelStyle = await panelStyle(settingsSummary);
+  await capture("queues-collapsed");
+  await settingsSummary.press("Enter");
+  await checkExpandedSettings();
+  await capture("queues-expanded");
+  await settingsSummary.press("Space");
+  await checkCollapsedSettings();
+  await settingsSummary.press("Space");
+  await checkExpandedSettings();
+  await queueSelect.click();
   await page.getByRole("option", { name: "内容制作", exact: true }).click();
   await page.locator('[data-task-id="review-task"]').waitFor({ state: "hidden" });
   const moved = (await page.evaluate(() => window.taskManagementQA.items())).find(
@@ -152,7 +198,7 @@ try {
   assert.equal(moved.automation.columnId, content.id);
   await page.getByRole("button", { name: "关闭任务详情", exact: true }).click();
   checks.push(
-    "Task detail offers every business queue after entering review; moving queues updates the filtered board and preserves stage",
+    "One task settings panel starts collapsed, opens and closes both fields with the keyboard, and preserves the task stage when moving queues",
   );
 
   for (const scenario of [
@@ -164,6 +210,15 @@ try {
       document.documentElement.dataset.theme = theme;
       document.documentElement.dataset.motion = "reduce";
     }, scenario);
+    await page.getByRole("button", { name: "查看任务：整理需求验收记录", exact: true }).click();
+    await detail.getByRole("button", { name: "任务", exact: true }).click();
+    await checkCollapsedSettings();
+    await settingsSummary.click();
+    await checkExpandedSettings();
+    await settings.locator(".inbox-settings-panel-body").scrollIntoViewIfNeeded();
+    assert(await settings.evaluate((panel) => panel.scrollWidth <= panel.clientWidth));
+    await capture(`task-settings-${scenario.theme}-${scenario.width}`);
+    await detail.getByRole("button", { name: "关闭任务详情", exact: true }).click();
     const manage = await open("管理任务队列");
     await capture(scenario.name);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -171,6 +226,21 @@ try {
   }
   checks.push(
     "Light and dark themes, narrow window and reduced motion keep queue controls within the viewport",
+  );
+
+  await page.getByRole("button", { name: "接入与测试", exact: true }).click();
+  const sources = page.getByRole("dialog", { name: "接入与测试", exact: true });
+  await sources.getByRole("tab", { name: "外部 MCP / HTTP", exact: true }).click();
+  for (const name of ["测试接口", "调用示例与参数"]) {
+    const summary = sources.locator(".inbox-settings-panel > summary").filter({ hasText: name });
+    await summary.waitFor();
+    assert.deepEqual(await panelStyle(summary), taskPanelStyle);
+  }
+  const examples = sources.getByText("调用示例与参数", { exact: true });
+  await examples.click();
+  await sources.getByText("lumo_propose_task", { exact: true }).waitFor();
+  checks.push(
+    "Task settings and the existing integration panels share the same header and border styles",
   );
   assert.deepEqual(errors, []);
   passed = true;

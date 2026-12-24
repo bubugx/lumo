@@ -4,6 +4,7 @@ import { ToolIconButton } from "./Tooltip";
 import { MousePointer2 } from "lucide-react";
 import { ArtifactImagePreview } from "./ArtifactImagePreview";
 import { useArtifactMedia } from "../lib/use-artifact-media";
+import type { PreviewProgress, PreviewTransfer } from "../lib/remote-preview";
 import { useHub } from "../lib/store";
 import { ErrorState, Button as UiButton } from "@lumo/ui";
 import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
@@ -21,6 +22,30 @@ import {
 import { openWorkspaceBrowser } from "../lib/browser-navigation";
 import "../file-workbench.less";
 const SpreadsheetPreview = lazy(() => import("./SpreadsheetPreview"));
+
+function RemotePreviewProgress({ received, total }: PreviewProgress) {
+  const units = total >= 1024 * 1024 ? 1024 * 1024 : 1024;
+  const unit = units === 1024 ? "KiB" : "MiB";
+  const format = (value: number) =>
+    (value / units).toLocaleString(undefined, {
+      maximumFractionDigits: 1,
+    });
+  return (
+    <div className="tool-empty remote-preview-progress">
+      <p role="status">正在从远程电脑加载文件…</p>
+      <progress
+        aria-label="远程文件加载进度"
+        max={total || 1}
+        value={total ? received : undefined}
+      />
+      {!!total && (
+        <p className="remote-preview-size">
+          {format(received)} / {format(total)} {unit} · {Math.floor((received / total) * 100)}%
+        </p>
+      )}
+    </div>
+  );
+}
 
 function VideoPreview({
   url,
@@ -679,22 +704,29 @@ export function ArtifactPreview({
 }) {
   const source = useConversationSource();
   const suppliedAsset = !!readAsset;
-  const remoteAsset = useCallback(() => {
-    if (!source) throw Error("文件来源已失效");
-    return source.call<{ data: string }>("read_preview_asset", { cwd, path });
-  }, [source?.call, cwd, path]);
-  readAsset = readAsset || (source ? remoteAsset : undefined);
+  const readRemote = useCallback(
+    (transfer: PreviewTransfer) => {
+      if (!source) throw Error("文件来源已失效");
+      return source.readPreview(path, transfer);
+    },
+    [source?.readPreview, path],
+  );
+  const remotePreview = !!source && !suppliedAsset && !openImage;
+  const localFile = !source && !suppliedAsset;
   const kind = previewKind(path);
   const delimited = isDelimitedSpreadsheet(kind);
   const {
     data: fetchedData,
     url,
     error,
+    progress,
     setError,
+    retry,
   } = useArtifactMedia({
     cwd,
     path,
     readAsset,
+    readPreview: remotePreview ? readRemote : undefined,
     openImage,
     revision,
     enabled: assetData === undefined && (!delimited || spreadsheetText === undefined),
@@ -757,8 +789,17 @@ export function ArtifactPreview({
   }, [data, kind]);
   if (error)
     return (
-      <ErrorState error={error} title="无法预览此文件">
-        {!readAsset && !assetData && desktop && (
+      <ErrorState
+        error={remotePreview ? "" : error}
+        title="无法预览此文件"
+        description={remotePreview ? error : undefined}
+      >
+        {remotePreview && (
+          <UiButton className="secondary" onClick={retry}>
+            重新加载
+          </UiButton>
+        )}
+        {localFile && !assetData && desktop && (
           <UiButton
             onClick={() =>
               void call("open_preview_in_system", { cwd, path }).catch((reason) =>
@@ -822,7 +863,7 @@ export function ArtifactPreview({
     return (
       <div className="tool-empty">
         此格式暂不支持内嵌预览。文档、演示文稿和表格可以分别另存为 .docx、.pptx 和 .xlsx 后查看。
-        {!readAsset && desktop && (
+        {localFile && desktop && (
           <UiButton
             onClick={() =>
               void call("open_preview_in_system", { cwd, path }).catch((reason) =>
@@ -835,6 +876,8 @@ export function ArtifactPreview({
         )}
       </div>
     );
+  if (progress && !data && !url && !(kind === "image" && thumbnail))
+    return <RemotePreviewProgress {...progress} />;
   if (kind === "image")
     return (
       <ArtifactImagePreview
@@ -848,7 +891,7 @@ export function ArtifactPreview({
         openInSystem={
           desktop
             ? (openImageInSystem ??
-              (!readAsset ? () => call("open_preview_in_system", { cwd, path }) : undefined))
+              (localFile ? () => call("open_preview_in_system", { cwd, path }) : undefined))
             : undefined
         }
       />
@@ -877,7 +920,7 @@ export function ArtifactPreview({
         data={data}
         url={url || undefined}
         openInSystem={
-          !readAsset && !assetData && desktop
+          localFile && !assetData && desktop
             ? () => call("open_preview_in_system", { cwd, path })
             : undefined
         }
@@ -890,7 +933,7 @@ export function ArtifactPreview({
         url={url}
         openInSystem={
           openImageInSystem ??
-          (!readAsset && desktop ? () => call("open_preview_in_system", { cwd, path }) : undefined)
+          (localFile && desktop ? () => call("open_preview_in_system", { cwd, path }) : undefined)
         }
       />
     );

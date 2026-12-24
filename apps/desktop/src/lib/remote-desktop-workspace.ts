@@ -81,6 +81,11 @@ export class RemoteDesktopWorkspace {
         offset,
         workspaceOnly: true,
         text: args.text === true,
+        ...(command === "read_preview_page" &&
+          args.text !== true &&
+          typeof args.maxBytes === "number" &&
+          Number.isSafeInteger(args.maxBytes) &&
+          args.maxBytes > 0 && { maxBytes: args.maxBytes }),
       });
       return command === "read_preview_size" ? page.bytes : page;
     }

@@ -508,16 +508,19 @@ impl Process {
     }
 }
 pub async fn discover_models(
-    agent: Agent,
+    mut agent: Agent,
     cwd: String,
     path: String,
     state_root: Option<String>,
     reasoning_model: Option<String>,
 ) -> Result<Vec<Value>, String> {
     crate::agent_storage::validate_instance(&agent)?;
+    let cursor = crate::cursor_models::is_cursor(&agent);
+    if cursor {
+        agent.env.insert("NO_OPEN_BROWSER".into(), "1".into());
+    }
     let mut req: RunRequest = serde_json::from_value(json!({"runId":uuid::Uuid::new_v4().to_string(),"sessionId":"model-discovery","agent":agent,"cwd":cwd,"prompt":"","profile":null,"resumeId":null,"nativeModel":reasoning_model})).map_err(|e| e.to_string())?;
     req.state_root = state_root;
-    let cursor = crate::cursor_models::is_cursor(&agent);
     let p = match launch_with_sink(req, None, path.clone(), Arc::new(|_| {})).await {
         Ok(process) => process,
         Err(_) if cursor => return crate::cursor_models::discover(&agent, &cwd, &path).await,
@@ -912,6 +915,7 @@ async fn launch_context(
         key.clone()
     };
     let mut cmd = Command::new(&req.agent.command);
+    crate::cli_process::hide_console(&mut cmd);
     adapter.configure_prefix(&mut cmd, &req)?;
     cmd.args(&req.agent.args)
         .current_dir(&req.cwd)
@@ -1301,6 +1305,17 @@ fn redact(value: &mut Value, secret: &str) {
         _ => {}
     }
 }
+#[cfg(test)]
+fn cli_test_report(name: &str) -> std::path::PathBuf {
+    std::env::var_os("LUMO_BRIDGE_TEST_OUTPUT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../work/agent-install-research")
+        })
+        .join(name)
+}
+
 #[cfg(test)]
 #[path = "engine_context_tests.rs"]
 mod context_tests;

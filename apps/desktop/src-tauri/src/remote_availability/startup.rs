@@ -36,7 +36,9 @@ pub fn set(app: &AppHandle, enabled: bool) -> Result<(), String> {
 }
 #[cfg(target_os = "windows")]
 pub fn installed(app: &AppHandle) -> bool {
-    std::process::Command::new("reg.exe")
+    let mut command = std::process::Command::new("reg.exe");
+    crate::cli_process::hide_console_std(&mut command);
+    command
         .args([
             "query",
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
@@ -49,6 +51,7 @@ pub fn installed(app: &AppHandle) -> bool {
 #[cfg(target_os = "windows")]
 pub fn set(app: &AppHandle, enabled: bool) -> Result<(), String> {
     let mut cmd = std::process::Command::new("reg.exe");
+    crate::cli_process::hide_console_std(&mut cmd);
     if enabled {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         cmd.args([

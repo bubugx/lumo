@@ -14,6 +14,7 @@ import {
   readComputerBlock,
   readComputerFile,
 } from "../src/lib/computer-session-source";
+import { readRemotePreview } from "../src/lib/remote-preview";
 
 beforeEach(() => mock.request.mockReset());
 
@@ -101,6 +102,65 @@ test("binary pages decode independently and report transfer and connection failu
     "desktop_workspace",
     { sessionId: "s", command: "write_workspace_file", args: { path: "notes.md", content: "x" } },
   ]);
+});
+
+test("preview supports empty files and cancellation on WebViews without throwIfAborted", async () => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  Object.defineProperty(signal, "throwIfAborted", { value: undefined });
+  Object.defineProperty(signal, "reason", { value: undefined });
+  const read = vi.fn(async () => ({ data: "", bytes: 0, nextOffset: null }));
+  const transfer = { signal, onProgress: vi.fn() };
+  await expect(readRemotePreview(read, transfer)).resolves.toEqual(new Uint8Array(0));
+  controller.abort();
+  await expect(readRemotePreview(read, transfer)).rejects.toHaveProperty("name", "AbortError");
+  expect(read).toHaveBeenCalledOnce();
+});
+
+test("preview reads older fixed-size pages in parallel and assembles out-of-order replies", async () => {
+  const pending = new Map<number, () => void>();
+  const onProgress = vi.fn();
+  const source = "abcdefghijklm";
+  const readPage = vi.fn(async (offset: number) => {
+    if (offset) await new Promise<void>((resolve) => pending.set(offset, resolve));
+    const end = Math.min(offset + 2, source.length);
+    return {
+      data: btoa(source.slice(offset, end)),
+      bytes: source.length,
+      revision: "v1",
+      nextOffset: end < source.length ? end : null,
+    };
+  });
+  const job = readRemotePreview(readPage, { signal: new AbortController().signal, onProgress });
+  await vi.waitFor(() => expect([...pending.keys()]).toEqual([2, 4, 6, 8]));
+  pending.get(8)!();
+  pending.get(2)!();
+  await vi.waitFor(() => expect([...pending.keys()]).toEqual([2, 4, 6, 8, 10, 12]));
+  for (const offset of [12, 10, 6, 4]) pending.get(offset)!();
+  expect(new TextDecoder().decode(await job)).toBe(source);
+  expect(onProgress.mock.calls[0]).toEqual([{ received: 2, total: 13 }]);
+  expect(onProgress).toHaveBeenLastCalledWith({ received: 13, total: 13 });
+});
+
+test("preview stops scheduling chunks when closed and refuses chunks from a new file revision", async () => {
+  const controller = new AbortController();
+  const first = { data: btoa("ab"), bytes: 20, revision: "v1", nextOffset: 2 };
+  const readPage = vi.fn(async (offset: number) => {
+    if (!offset) return first;
+    controller.abort();
+    return { ...first, nextOffset: offset + 2 };
+  });
+  await expect(
+    readRemotePreview(readPage, { signal: controller.signal, onProgress: vi.fn() }),
+  ).rejects.toHaveProperty("name", "AbortError");
+  expect(readPage.mock.calls.map(([offset]) => offset)).toEqual([0, 2]);
+
+  await expect(
+    readRemotePreview(async (offset) => (offset ? { ...first, revision: "v2" } : first), {
+      signal: new AbortController().signal,
+      onProgress: vi.fn(),
+    }),
+  ).rejects.toThrow("文件已变化");
 });
 
 test("expanded execution records keep their revision and reject non-advancing pages", async () => {

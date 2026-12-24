@@ -48,6 +48,8 @@ async function until(test, detail) {
 }
 
 // Exercise the encrypted local relay with a synthetic desktop. Never capture or control the host.
+const secureInputMessage = "Mac 正在接收安全输入，远程桌面已暂停";
+const lockedMessage = "电脑已锁定或不在当前登录桌面";
 const chat = {
   id: "screen-entry-chat",
   name: "验收会话",
@@ -57,7 +59,7 @@ const chat = {
   messages: [],
 };
 
-async function screenHost(config, images, collaboration = false) {
+async function screenHost(config, images, collaboration = false, name = "测试电脑") {
   const { server, room, desktopToken, mobileToken, key } = config;
   assert.equal(new URL(server).hostname, "127.0.0.1");
   let socket;
@@ -77,14 +79,14 @@ async function screenHost(config, images, collaboration = false) {
   let scrollDelay = 0;
   let scrollRevision = 0;
   let paintedScroll = 0;
+  let screenError;
+  let refreshedAfterProtection = false;
   let scope = collaboration ? "collaboration" : "screen";
   const snapshot = {
     sessions: collaboration ? [chat] : [],
     workspaces: [],
     agents: collaboration ? [{ id: "qa", name: "验收执行器" }] : [],
-    device: collaboration
-      ? { id: "collaboration-fixture", name: "协作电脑" }
-      : { id: "screen-fixture", name: "测试电脑" },
+    device: collaboration ? { id: "collaboration-fixture", name: "协作电脑" } : { id: name, name },
     capabilities: collaboration
       ? []
       : ["approval_only_v1", "remote_screen_v1", positionedScrollCapability],
@@ -105,6 +107,11 @@ async function screenHost(config, images, collaboration = false) {
       return { ok: true };
     }
     if (method === "remote_screen_frame") {
+      if (refreshedAfterProtection) {
+        refreshedAfterProtection = false;
+        frame = { ...frame, revision: "after-secure-input", image: images[1] };
+        return frame;
+      }
       if (corruptFrame) {
         corruptFrame = false;
         frame = { ...frame, revision: "invalid", image: "data:image/jpeg;base64,AA==" };
@@ -140,6 +147,16 @@ async function screenHost(config, images, collaboration = false) {
       send({ type: "snapshot", result: snapshot });
     }
     if (message.type === "request") {
+      if (
+        screenError &&
+        ["remote_screen_open", "remote_screen_frame", "remote_screen_input"].includes(
+          message.method,
+        )
+      ) {
+        calls.push({ method: message.method, args: message.args });
+        send({ type: "response", id: message.id, error: screenError });
+        return;
+      }
       const result = respond(message);
       const reply = () => send({ type: "response", id: message.id, result });
       let delay = message.args?.action?.kind === "scroll" ? scrollDelay : 0;
@@ -168,6 +185,10 @@ async function screenHost(config, images, collaboration = false) {
     link: pairingLink(server, room, mobileToken, key),
     calls,
     actions,
+    setScreenError(error) {
+      refreshedAfterProtection = !error && screenError === secureInputMessage;
+      screenError = error;
+    },
     delayScroll(milliseconds) {
       scrollDelay = milliseconds;
     },
@@ -329,6 +350,12 @@ async function verifyScreen(page, host, phone, capture) {
     assert(offsets.some(({ x }) => x < -40) && offsets.some(({ x }) => x > 40));
     assert(offsets.some(({ y }) => y < -40) && offsets.some(({ y }) => y > 40));
     await capture("wheel");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await button("收起远程工具").click();
+    await button("键盘").waitFor({ state: "detached" });
+    await button("展开远程工具").click();
+    await button("键盘").waitFor();
+    assert.deepEqual(await button("收起远程工具").boundingBox(), center);
     const angle = Math.PI / 8;
     await page.touchscreen.tap(
       center.x + center.width / 2 + 103 * Math.sin(angle),
@@ -336,8 +363,11 @@ async function verifyScreen(page, host, phone, capture) {
     );
   } else await button("放大").click();
   await until(enlarged, "desktop image did not resize");
-  if (phone) await openTool("适应屏幕");
-  else await button("适应屏幕").click();
+  if (phone) {
+    await button("键盘").waitFor({ state: "detached" });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await openTool("适应屏幕");
+  } else await button("适应屏幕").click();
   await until(
     async () => Math.abs((await picture.boundingBox())?.width - original.width) < 1,
     "desktop did not fit the screen",
@@ -651,7 +681,126 @@ async function verifyScreen(page, host, phone, capture) {
   return { actions: actions.map(({ kind }) => kind), idlePolls };
 }
 
-export async function verifyRemoteWindowWeb({ output, phoneConfig, desktopConfig }) {
+async function verifySecureInputIsolation({
+  page,
+  browser,
+  host,
+  phone,
+  desktop,
+  images,
+  server,
+  capture,
+  errors,
+}) {
+  const count = (target, action) =>
+    target.calls.filter(({ method }) => method === "remote_screen_" + action).length;
+  const picture = page.locator(phone ? '[aria-label="远程电脑桌面"]' : 'img[alt="远程电脑桌面"]');
+  if (phone) await page.getByRole("tab", { name: "设备", exact: true }).click();
+  await page.getByRole("button", { name: "更多操作：测试电脑", exact: true }).click();
+  await page
+    .getByRole(phone ? "button" : "menuitem", { name: "控制电脑桌面", exact: true })
+    .click();
+  await picture.waitFor();
+
+  const response = await fetch(`${server}/v1/pairings`, { method: "POST" });
+  assert(response.ok);
+  const otherHost = await screenHost(
+    { ...(await response.json()), server, key: randomBytes(32).toString("base64") },
+    images,
+    false,
+    "第二台电脑",
+  );
+  const other = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  other.on("pageerror", (error) => errors.push(String(error)));
+  const otherPicture = other.getByAltText("远程电脑桌面", { exact: true });
+  try {
+    const frameCount = host.calls.length;
+    await other.goto(desktop.origin + "/?controller=1");
+    await other.waitForFunction(() => typeof window.__qaPair === "function");
+    await other.evaluate((link) => window.__qaPair(link), otherHost.link);
+    await other.getByRole("button", { name: "更多操作：第二台电脑", exact: true }).waitFor();
+    await until(
+      () => host.calls.length > frameCount,
+      "first desktop stopped polling after second controller connected",
+    );
+    assert.equal(count(otherHost, "open"), 0, "establishing a connection starts no screen capture");
+    assert.equal(await picture.isVisible(), true);
+    assert.equal(count(host, "open"), 1);
+
+    await other.getByRole("button", { name: "更多操作：第二台电脑", exact: true }).click();
+    await other.getByRole("menuitem", { name: "控制电脑桌面", exact: true }).click();
+    await otherPicture.waitFor();
+    const protection = page.getByText("安全输入保护中", { exact: true });
+    host.setScreenError(secureInputMessage);
+    await protection.waitFor();
+    await picture.waitFor({ state: "detached" });
+    const placeholder = page.getByText("被控 Mac 结束安全输入后，桌面会自动恢复。", {
+      exact: true,
+    });
+    if (phone) await placeholder.tap();
+    else await placeholder.click();
+    await page.keyboard.press("Enter");
+    await capture("secure-input");
+    assert.equal(await otherPicture.isVisible(), true);
+    await otherPicture.click();
+    await until(
+      () => otherHost.actions.some(({ kind }) => kind === "click"),
+      "input on the other computer was blocked by the first computer's prompt",
+    );
+    assert.equal(count(host, "input"), 0);
+    assert.equal(count(otherHost, "open"), 1);
+    host.setScreenError(undefined);
+    await picture.waitFor();
+    assert.equal(count(host, "open"), 1, "secure input must not reopen or replace a live session");
+    if (phone) {
+      const box = await picture.boundingBox();
+      assert(box);
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    } else await picture.click();
+    await until(
+      () => host.actions.some(({ kind }) => kind === "click"),
+      "input did not resume after the protected prompt",
+    );
+    const input = host.calls.find(({ method }) => method === "remote_screen_input");
+    assert.equal(input.args.revision, "after-secure-input");
+    host.setScreenError(secureInputMessage);
+    await protection.waitFor();
+    await picture.waitFor({ state: "detached" });
+    host.setScreenError(lockedMessage);
+    await page.getByText(lockedMessage, { exact: true }).waitFor();
+    await page.getByText("画面中断", { exact: true }).waitFor();
+    assert.equal(await protection.count(), 0);
+    assert.equal(await picture.count(), 0);
+    await until(() => count(host, "close") === 1, "lock must release the protected viewer");
+    assert.equal(count(host, "open"), 1);
+    await capture("locked");
+    host.setScreenError(undefined);
+    await page
+      .getByRole("button", { name: phone ? "重新打开画面" : "查看画面", exact: true })
+      .click();
+    await picture.waitFor();
+    assert.equal(count(host, "open"), 2);
+    await other.getByRole("button", { name: "返回设备", exact: true }).click();
+    await page.getByRole("button", { name: phone ? "退出全屏" : "返回设备", exact: true }).click();
+    await until(
+      () => count(host, "close") === 2 && count(otherHost, "close") === 1,
+      "both desktops should release their own viewer",
+    );
+    const closed = host.calls.filter(({ method }) => method === "remote_screen_close");
+    assert.equal(closed[0].args.id, input.args.id);
+    assert.notEqual(closed[1].args.id, input.args.id);
+  } finally {
+    await other.close();
+    otherHost.close();
+  }
+}
+
+export async function verifyRemoteWindowWeb({
+  output,
+  phoneConfig,
+  desktopConfig,
+  secureInputOnly = false,
+}) {
   const mobile = await serve(process.env.LUMO_MOBILE_DIST || "apps/mobile/dist");
   const desktop = await serve(join(output, "frontend"));
   const checks = [];
@@ -731,6 +880,28 @@ export async function verifyRemoteWindowWeb({ output, phoneConfig, desktopConfig
             await page.goto(desktop.origin + "/?controller=1");
             await page.waitForFunction(() => typeof window.__qaPair === "function");
             await page.evaluate((link) => window.__qaPair(link), host.link);
+          }
+          if (secureInputOnly) {
+            await verifySecureInputIsolation({
+              page,
+              browser,
+              host,
+              phone,
+              desktop,
+              images,
+              server: phoneConfig.server,
+              capture,
+              errors,
+            });
+            assert.deepEqual(errors, []);
+            checks.push({
+              browser: kind,
+              independentConnections: true,
+              secureInputRecovery: true,
+              terminalErrorRecovery: true,
+            });
+            console.log("PASS secure-input isolation", JSON.stringify(checks.at(-1)));
+            continue;
           }
           const result = await verifyScreen(page, host, phone, capture);
           if (!phone) {

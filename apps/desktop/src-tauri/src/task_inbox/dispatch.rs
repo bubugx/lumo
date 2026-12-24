@@ -482,6 +482,7 @@ fn continue_turn(
     logical["nativeModel"] = json!(draft.native_model);
     logical["reasoningEffort"] = json!(draft.reasoning_effort);
     logical["permissionMode"] = json!(draft.permission_mode);
+    logical["roleIds"] = json!(item.management.role.as_ref().and_then(|role| role.id.clone()).into_iter().collect::<Vec<_>>());
     logical["messages"]
         .as_array_mut()
         .ok_or("关联会话消息无效")?

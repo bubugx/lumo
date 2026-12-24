@@ -356,6 +356,8 @@ kbd {
 .chat-list {
   padding: 0 9px;
   overflow: auto;
+  // Activity updates reorder rows. Keep the viewport at its current scroll offset.
+  overflow-anchor: none;
   flex: 1;
   min-height: 0;
 }

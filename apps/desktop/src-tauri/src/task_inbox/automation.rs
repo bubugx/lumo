@@ -721,15 +721,24 @@ pub(crate) fn bind_preparation(
                 last["mentionIds"] = json!(selected);
             }
         }
-        if item.management.workspace.is_some() {
-            input.session["inboxId"] = json!(item.id);
-            input.session["roleIds"] = json!(item
+        input.session["roleIds"] = if item
+            .draft
+            .automation
+            .as_ref()
+            .is_some_and(|policy| policy.role_mode == "direct")
+        {
+            json!([])
+        } else {
+            json!(item
                 .management
                 .role
                 .as_ref()
                 .and_then(|role| role.id.as_ref())
                 .into_iter()
-                .collect::<Vec<_>>());
+                .collect::<Vec<_>>())
+        };
+        if item.management.workspace.is_some() {
+            input.session["inboxId"] = json!(item.id);
             let work = item.management.workspace.as_ref().unwrap();
             if !std::path::Path::new(&input.cwd).exists()
                 && std::path::Path::new(&work.path).is_dir()
@@ -832,6 +841,7 @@ pub(crate) fn guard_request(
         let tx = write_transaction(&db)?;
         let mut current = get_on(&tx, &item.id)?;
         snapshot_rules(store, &mut current, &item.draft)?;
+        super::roles::clear_if_direct(&mut current.management, &mut current.draft);
         current.management.attempt += 1;
         current.revision += 1;
         current.management.rules_run = Some(request.run_id.clone());

@@ -3587,6 +3587,7 @@ function Mobile() {
           {remoteDesktop ? (
             <RemoteWindow
               deviceId={remoteDesktop}
+              reduceMotion={reduceMotion}
               epoch={desktopTarget?.connectionEpoch}
               online={canControlDesktop(desktopTarget)}
               onClose={() => setRemoteDesktop(undefined)}

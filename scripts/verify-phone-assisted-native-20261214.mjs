@@ -185,9 +185,14 @@ verification: try {
       },
     ],
   });
-  if (process.argv.includes("--screen-only")) {
+  if (process.argv.includes("--screen-only") || process.argv.includes("--secure-input-only")) {
     const { verifyRemoteWindowWeb } = await import("./lib/verify-remote-window-web.mjs");
-    await verifyRemoteWindowWeb({ output, phoneConfig, desktopConfig });
+    await verifyRemoteWindowWeb({
+      output,
+      phoneConfig,
+      desktopConfig,
+      secureInputOnly: process.argv.includes("--secure-input-only"),
+    });
     break verification;
   }
   const tauriConfig = join(temporary, "tauri.qa.json");

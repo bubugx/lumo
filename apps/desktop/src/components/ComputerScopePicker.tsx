@@ -145,18 +145,18 @@ export function ComputerIndexStatus({ section = "sessions" }: { section?: Comput
   const selected = computers.filter((computer) => scope === "all" || computer.id === scope);
   const unavailable = selected.filter((computer) => computer.status !== "connected");
   const failed = selected.filter((computer) => indexes[computer.id]?.error);
-  const loading = selected.filter(
-    (computer) =>
-      computer.status === "connected" && (!indexes[computer.id] || indexes[computer.id].loading),
-  );
-  if (!unavailable.length && !failed.length && !loading.length) return null;
+  const initialLoading = selected.filter((computer) => {
+    const index = indexes[computer.id];
+    return computer.status === "connected" && (!index || (index.loading && !index.updated));
+  });
+  if (!unavailable.length && !failed.length && !initialLoading.length) return null;
   return (
     <div className="computer-index-status" role="status">
       {unavailable.length
         ? `${unavailable.length} 台电脑未连接，显示上次同步的记录。`
         : failed.length
           ? failed.map((computer) => indexes[computer.id].error).join(" ")
-          : `正在读取 ${loading.map((computer) => computer.name).join("、")} 的会话列表…`}
+          : `正在读取 ${initialLoading.map((computer) => computer.name).join("、")} 的会话列表…`}
       {!!failed.length && (
         <Button
           className="plain"

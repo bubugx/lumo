@@ -19,8 +19,6 @@ pub async fn read(agent: &Agent, cwd: &str, path: &str) -> Result<Value, String>
             .env("PATH", path)
             .envs(&agent.env)
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
         cmd
     };
     let version = cli_process::output_with_limits(

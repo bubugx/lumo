@@ -170,7 +170,8 @@ page.on("dialog", (dialog) => {
   errors.push("Unexpected dialog: " + dialog.message());
   void dialog.dismiss();
 });
-const editor = page.locator(".tool-pane:not([hidden]) .workspace-file-editor:not([hidden])");
+const viewer = page.locator(".tool-pane:not([hidden])");
+const editor = viewer.locator(".workspace-file-editor:not([hidden])");
 const codeContains = async (text) => {
   await page.waitForFunction(
     (value) =>
@@ -259,7 +260,7 @@ try {
   checks.push(
     "Starting a project promotes and persists it despite a previous manual order; overlapping tasks can complete in either order without demotion; pinned projects retain their group.",
   );
-  const move = page.getByRole("button", { name: "排序 Project C", exact: true });
+  const move = page.getByRole("button", { name: "Project C", exact: true });
   await move.focus();
   await move.press("Alt+ArrowDown");
   await waitOrder(["p", "a", "c", "b"]);
@@ -351,11 +352,9 @@ try {
   await change("example.ts", "export const answer = 'EXTERNAL_WHILE_DIRTY';\n");
   await page.waitForTimeout(300);
   await codeContains("UNSAVED_DRAFT");
-  assert.equal(
-    await editor.getByRole("button", { name: "保存文件", exact: true }).isEnabled(),
-    true,
-  );
-  await editor.getByRole("button", { name: "保存文件", exact: true }).click();
+  const save = viewer.getByRole("button", { name: "保存文件", exact: true });
+  assert.equal(await save.isEnabled(), true);
+  await save.click();
   await page.waitForFunction(() =>
     window.__qa.fixture.files["example.ts"].includes("UNSAVED_DRAFT"),
   );
@@ -382,7 +381,7 @@ try {
   await page.evaluate(() => window.__qa.fixture.resumeRead());
   await page.waitForTimeout(300);
   await codeContains("TYPED_DURING_READ");
-  await editor.getByRole("button", { name: "保存文件", exact: true }).click();
+  await save.click();
   await page.waitForFunction(
     () =>
       !window.__qa.dock
@@ -423,16 +422,16 @@ try {
     .locator(".tool-pane:not([hidden]) .workspace-file-row")
     .filter({ hasText: "notes.md" })
     .click();
-  await editor.getByRole("button", { name: "预览", exact: true }).click();
+  await viewer.getByRole("button", { name: "预览", exact: true }).click();
   await page.getByRole("heading", { name: "Initial notes" }).waitFor();
   await change("example.ts", "export const answer = 'TAB_RETURN';\n", false);
   await fileTabs.getByRole("tab", { name: "example.ts", exact: true }).click();
   await codeContains("TAB_RETURN");
-  await editor.getByRole("button", { name: "差异", exact: true }).click();
+  await viewer.getByRole("button", { name: "差异", exact: true }).click();
   await change("example.ts", "export const answer = 'LIVE_DIFF';\n");
   await codeContains("LIVE_DIFF");
   assert.equal(
-    await editor.getByRole("button", { name: "差异", exact: true }).getAttribute("aria-pressed"),
+    await viewer.getByRole("button", { name: "差异", exact: true }).getAttribute("aria-pressed"),
     "true",
   );
   checks.push(
@@ -458,7 +457,8 @@ try {
   );
   checks.push("Historical task checkpoint comparisons retain their saved before/after contents.");
 
-  await page.getByRole("button", { name: "文件", exact: true }).click();
+  const filesTab = viewer.getByRole("tab", { name: "文件", exact: true });
+  await filesTab.click();
   await page
     .locator(".tool-pane:not([hidden]) .workspace-file-row")
     .filter({ hasText: "image.svg" })
@@ -477,7 +477,7 @@ try {
   );
 
   const search = page.getByRole("textbox", { name: "筛选文件", exact: true });
-  await page.getByRole("button", { name: "文件", exact: true }).click();
+  await filesTab.click();
   await search.fill("generated");
   await page.getByText("没有匹配的文件", { exact: true }).waitFor();
   await change("generated.ts", "export const generated = true;\n");
@@ -495,14 +495,14 @@ try {
     "readme",
   );
   await search.fill("");
-  await page.locator(".workspace-list-modes button").last().click();
+  await viewer.getByRole("tab", { name: /^变更 / }).click();
   assert.equal(
     await page
       .locator('.workspace-file-row[title="example.ts"] .workspace-file-icon')
       .getAttribute("data-file-kind"),
     "typescript",
   );
-  await page.locator(".workspace-list-modes button").first().click();
+  await filesTab.click();
   checks.push("Search results and Git changes reuse the same file-type icons.");
 
   const before = await page.evaluate(

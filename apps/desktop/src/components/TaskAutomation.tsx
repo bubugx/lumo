@@ -1,6 +1,16 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button, ErrorState, Input, message } from "@lumo/ui";
-import { ArrowDown, ArrowUp, MoreHorizontal, Pause, Play, Plus, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  MoreHorizontal,
+  Pause,
+  Play,
+  Plus,
+  Settings2,
+  X,
+} from "lucide-react";
 import type {
   TaskAutomation,
   TaskAutomationSettings,
@@ -37,6 +47,32 @@ export const defaultTaskAutomation = (): TaskAutomation => ({
   rules: "",
 });
 
+export function TaskSettingSection({
+  label,
+  value,
+  children,
+}: {
+  label: string;
+  value?: string;
+  children: ReactNode;
+}) {
+  return (
+    <details className="inbox-settings-panel inbox-task-setting">
+      <summary>
+        <Settings2 size={16} aria-hidden="true" />
+        <span>{label}</span>
+        {value && (
+          <span className="inbox-task-setting-value" title={value}>
+            {value}
+          </span>
+        )}
+        <ChevronDown size={14} aria-hidden="true" />
+      </summary>
+      <div className="inbox-settings-panel-body inbox-task-setting-fields">{children}</div>
+    </details>
+  );
+}
+
 export function TaskRoleFields({
   draft,
   item,
@@ -61,14 +97,10 @@ export function TaskRoleFields({
     { value: "specified", label: "指定角色", disabled: remote },
     { value: "direct", label: "使用所选执行器" },
   ];
-  const roleLabel = roleOptions.find((option) => option.value === policy.roleMode)?.label;
-  return (
-    <details className="inbox-automation-fields">
-      <summary>
-        角色分配<span>{roleLabel}</span>
-      </summary>
+  const fields = (
+    <>
       <div className="inbox-field">
-        <span>选择方式</span>
+        <span>{item ? "角色分配" : "选择方式"}</span>
         <div className="inbox-role-fields-row">
           <Select
             label="角色选择方式"
@@ -106,7 +138,16 @@ export function TaskRoleFields({
           />
         </div>
       )}
-    </details>
+    </>
+  );
+  if (item) return fields;
+  return (
+    <TaskSettingSection
+      label="角色分配"
+      value={roleOptions.find((option) => option.value === policy.roleMode)?.label}
+    >
+      {fields}
+    </TaskSettingSection>
   );
 }
 

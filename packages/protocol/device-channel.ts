@@ -470,7 +470,8 @@ export class DeviceChannel {
         const data = JSON.parse(event.data);
         // Any received relay traffic proves the transport is alive. Peer
         // health is tracked separately after authenticated decryption below.
-        this.lastPong = Date.now();
+        const receivedAt = Date.now();
+        this.lastPong = receivedAt;
         if (data.type === "ready") {
           clearTimeout(this.setupTimeout);
           this.setupTimeout = undefined;
@@ -490,10 +491,10 @@ export class DeviceChannel {
           );
         }
         if (data.type !== "packet") return;
-        if (Date.now() > this.nextSeenExpiry) {
+        if (receivedAt > this.nextSeenExpiry) {
           this.nextSeenExpiry = Infinity;
           for (const [nonce, expires] of this.seen) {
-            if (expires < Date.now()) this.seen.delete(nonce);
+            if (expires < receivedAt) this.seen.delete(nonce);
             else this.nextSeenExpiry = Math.min(this.nextSeenExpiry, expires);
           }
         }

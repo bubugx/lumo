@@ -80,6 +80,7 @@ async fn verify_with_deadline(
 ) -> Result<String, String> {
     let _generation = super::generations::use_program(program)?;
     let mut command = Command::new(program);
+    crate::cli_process::hide_console(&mut command);
     command
         .env("PATH", path)
         .envs(environment)

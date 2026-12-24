@@ -25,19 +25,24 @@ const pptx = (await readFile(resolve("apps/desktop/tests/fixtures/preview.pptx")
 const source = `
 import React from 'react';import{createRoot}from'react-dom/client';
 import{App}from'./App';import{useHub,patchSession}from'./lib/store';
-import{useComputerWorkspace,openComputerSession,leaveComputerSession}from'./lib/computer-workspace';
+import{useComputerWorkspace,openComputerSession,leaveComputerSession,refreshComputerIndex}from'./lib/computer-workspace';
 import{computerObjectId}from'./lib/computer-identity';import{devices}from'./lib/devices';
 import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-preview';
 import{useComputerDrafts}from'./lib/computer-conversation';
-import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
+import'./styles.less';import'./theme.less';import'./motion.less';import'@lumo/ui/style.less';
 const now=Date.now(),listeners=new Set(),log=[];
 const md='# 远程会话验收报告\\n\\n这里使用桌面端相同的 **Markdown**、执行摘要和右侧文件查看器。\\n\\n| 验收项 | 状态 |\\n| --- | --- |\\n| 消息展示 | 通过 |\\n| 右侧预览 | 通过 |\\n\\n[图像](overview.png) · [演示文稿](slides.pptx)';
 const tool={id:'command',type:'tool',title:'运行命令',status:'completed',text:JSON.stringify({type:'commandExecution',command:'pnpm test',aggregated_output:'All remote conversation checks passed',exit_code:0})};
 const user={id:'user',role:'user',name:'你',time:now-30000,blocks:[{id:'request',type:'text',text:'请检查远程会话的桌面展示和产物预览。'}],attachments:[{id:'image-source',name:'input.png',size:10240,mime:'image/png'}]};
 const reply={id:'assistant',role:'assistant',name:'Codex',agentId:'codex',time:now-28000,finishedAt:now-20000,status:'completed',runId:'run',blocks:[tool,{...tool,id:'read',title:'读取文件',text:JSON.stringify({type:'mcpToolCall',server:'files',tool:'read',arguments:{path:'report.md'},result:'报告内容已核对'})},{id:'answer',type:'text',text:md}],fileChanges:[{path:'notes.txt',status:'M',additions:2,deletions:1}],artifacts:[{path:'report.md',name:'report.md',extension:'MD'},{path:'overview.png',name:'overview.png',extension:'PNG'},{path:'slides.pptx',name:'slides.pptx',extension:'PPTX'},{path:'preview.html',name:'preview.html',extension:'HTML'}]};
 const remoteSession={id:'same-session',name:'远程桌面会话',status:'idle',mode:'single',agentId:'codex',workspaceId:'project',profileId:'',roleIds:[],nativeIds:{},created:now-60000,messageView:'full',messageTotal:2,messages:[{...user,text:user.blocks[0].text},{...reply,text:md}],permissionMode:'ask'};
+const history = Array.from({ length: 45 }, (_, index) => ({
+  ...remoteSession, id: 'history-' + index, name: '远程历史 ' + index,
+  created: remoteSession.created - index - 1, messages: undefined,
+}));
+let indexRevision = 0;
 const files={a:{'report.md':md,'notes.txt':'device a current\\nsecond line','preview.html':'<style>body{font:22px system-ui;background:#e5eee7;padding:30px;color:#254d39}h1{font-size:32px}</style><h1>远程 HTML 预览正常</h1><p>样式与脚本随产物取回，在右侧查看器显示。</p><script>document.body.dataset.ready="yes"</script>'},b:{'report.md':'# 设备 B 的报告\\n\\n设备 B 独立文件内容。','notes.txt':'device b current','preview.html':'<h1>设备 B HTML</h1>'},local:{'report.md':'# 本机会话报告\\n\\n本机 Markdown 首次显示正常。','notes.txt':'local content'}};
-const binary={'overview.png':${JSON.stringify(image)},'slides.pptx':${JSON.stringify(pptx)}};
+const binary={'overview.png':atob(${JSON.stringify(image)}),'slides.pptx':atob(${JSON.stringify(pptx)})};
 const manager=(id)=>({...remoteSession,id:'manager',kind:'lumo',name:'Lumo',queueCount:1,queuedMessages:[{id:'waiting',text:'远程排队消息 '+id,revision:1}],messages:[{...user,attachments:[]},{...reply,id:'manager-reply',name:'Lumo',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'已由电脑 '+id+' 上的管家安排工作。</think:6124c78e>'}]}]});
 const child=(id)=>({...remoteSession,id:'child',name:'核对远程项目 '+id,lumoDelegation:{kind:'task',parentSessionId:'manager',sourceRunId:'run'},messages:[{...reply,name:'Codex',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'执行电脑 '+id+' 的子任务已完成。'}]}]});
 const snapshot=(id)=>({selectedSessionId:'same-session',capabilities:['desktop_workspace_v1','artifact_pages','session_cache','lumo','desktop_queue_tray_v1'],sessions:[id==='a'?remoteSession:{...remoteSession,name:'设备 B 的会话'},manager(id),child(id)],agents:[{id:'codex',name:'Codex'}],workspaces:[{id:'project',name:'远程项目'}],updated:now});
@@ -77,8 +82,17 @@ async function fileCall(device,command,args={}){
  if(command==='read_preview_size')return(files[device][path]||binary[path]||'').length;
  if(command==='read_preview_page'){
   if(window.remoteQA.failPath===path)throw Error('远程文件读取失败，请重试');
-  const value=args.text?files[device][path]:(binary[path]||btoa(unescape(encodeURIComponent(files[device][path]||''))));
-  if(value===undefined)throw Error('文件不存在');return page(value,args.offset,args.text);
+  if(args.text){
+   if(files[device][path]===undefined)throw Error('文件不存在');
+   return page(files[device][path],args.offset);
+  }
+  const value=binary[path]??unescape(encodeURIComponent(files[device][path]||''));
+  const offset=args.offset||0,end=Math.min(value.length,offset+(args.maxBytes||144*1024));
+  if(path==='large-fixture.webm'&&args.maxBytes){
+   if(window.remoteQA.failLarge&&offset)throw Error('远程文件读取失败，请重试');
+   await new Promise(resolve=>setTimeout(resolve,120));
+  }
+  return{data:btoa(value.slice(offset,end)),bytes:value.length,revision:'revision-1',nextOffset:end<value.length?end:null};
  }
  if(command==='git_file_original')return page(path==='notes.txt'?'device '+device+' original\\n':files[device][path]||'',args.offset);
  if(command==='portable_html')return page(files[device][path],args.offset);
@@ -97,7 +111,18 @@ devices.requestToDevice=async(device,method,args={})=>{
  if(method==='manage_queue'&&args.action==='read')return{text:'远程排队消息 '+device};
  if(method==='session_environment')return{sessionId:args.sessionId,project:{id:'project',name:'远程项目',directory:'/remote/'+device},executor:{id:'codex',name:'Codex',model:'默认'},run:{status:'idle',busy:false,token:'done'},permissionMode:'ask',authorized:true,checkedAt:now};
  if(method==='composer_catalog')return{mentions:[],commands:[]};
- if(method==='session_index')return{items:[{...remoteSession,messages:undefined}],version:'1',nextCursor:null,total:1};
+ if (method === 'session_index') {
+  await new Promise((resolve, reject) => {
+   window.remoteQA.finishIndex = (error) => {
+    delete window.remoteQA.finishIndex;
+    if (error) reject(Error(error));
+    else resolve();
+   };
+  });
+  const name = indexRevision ? remoteSession.name + ' · 同步 ' + indexRevision : remoteSession.name;
+  const items = [{ ...remoteSession, name, messages: undefined }, ...history];
+  return {items, version: String(++indexRevision), nextCursor: null, total: items.length};
+ }
  if(method==='desktop_workspace')return fileCall(device,args.command,args.args);
  if(method==='get_message_image')return{...page(${JSON.stringify(image)},args.offset,false),mime:'image/png',width:640,height:360};
  if(method==='get_message')return{text:args.blockId?'完整远程执行记录':user.blocks[0].text,revision:'1',nextOffset:null};
@@ -124,7 +149,7 @@ devices.requestToDevice=async(device,method,args={})=>{
  }
  throw Error('Unexpected remote method '+method);
 };
-window.remoteQA={log,files,connections,failPath:'',useComputerDrafts,prepareReview,invoke:async(command,args)=>{
+window.remoteQA={log,files,connections,binary,failPath:'',useComputerDrafts,prepareReview,loadIndex:()=>refreshComputerIndex('a',true),invoke:async(command,args)=>{
  if(command==='session_directory')return'/local';
  if(command==='agent_commands'||command==='list_workflows'||command==='agent_history_status')return[];
  if(command==='task_inbox_list')return{items:[],total:0,hasMore:false,counts:{pending:0,started:0,dismissed:0}};
@@ -133,7 +158,7 @@ window.remoteQA={log,files,connections,failPath:'',useComputerDrafts,prepareRevi
 },switch:device=>{if(device==='local'){leaveComputerSession();useHub.getState().update({activeSession:'local-session',activeWorkspace:'local-project'})}else openComputerSession(device,'same-session')},open:(path,diff=false)=>{const active=useComputerWorkspace.getState().active;openArtifact(path,diff,active?computerObjectId(active.deviceId,active.sessionId):'local-session','user',undefined,'assistant')},offline:device=>{connections[device]={...connections[device],status:'offline'};for(const fn of listeners)fn()},restore:device=>{connections[device]={...connections[device],status:'connected'};for(const fn of listeners)fn()}};
 useHub.setState({ready:true,init:()=>new Promise(()=>{}),save:async()=>{},sessions:[{...remoteSession,id:'local-session',name:'本机正常会话',workspaceId:'local-project',messages:[{...user,attachments:[]},{...reply,blocks:[tool,{id:'answer',type:'text',text:md.replace('远程','本机')}]}]}],activeSession:'local-session',activeWorkspace:'local-project',workspaces:[{id:'local-project',name:'本机项目',path:'/local'}],detections:[{id:'codex',installed:true}],roles:[],resources:[],plugins:[],profiles:[],page:'workbench',tool:null,toolWidth:660,sidebarCollapsed:false});
 const computers=['a','b'].map(id=>({id,name:id==='a'?'工作 Mac':'设备 B',computerId:'computer-'+id,authorized:true,status:'connected'}));
-useComputerWorkspace.setState({computers,scopes:{sessions:'all',tasks:'local',schedules:'local'},indexes:Object.fromEntries(computers.map(computer=>[computer.id,{items:[{...remoteSession,name:computer.id==='a'?'远程桌面会话':'设备 B 的会话',messages:undefined}],version:'1',updated:now,complete:true,loading:false,error:''}]))});
+useComputerWorkspace.setState({computers,scopes:{sessions:'all',tasks:'local',schedules:'local'},indexes:{b:{items:[{...remoteSession,name:'设备 B 的会话',messages:undefined}],version:'1',updated:now,complete:true,loading:false,error:''}}});
 createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
 `;
 
@@ -197,6 +222,65 @@ else {
     checks.push(
       "remote messages use the shared desktop execution summary, Markdown table and artifact cards",
     );
+
+    const sidebar = page.locator(".sidebar");
+    const list = sidebar.locator(".chat-list");
+    const status = sidebar.locator(".computer-index-status");
+    const remoteProject = sidebar.getByRole("region", { name: "远程项目 · 工作 Mac 的会话" });
+    const waitForIndexRequest = () => page.waitForFunction(() => !!window.remoteQA.finishIndex);
+    const finishIndex = (error) =>
+      page.evaluate((error) => window.remoteQA.finishIndex(error), error);
+    const sidebarLayout = () =>
+      list.evaluate(async (node) => {
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        return {
+          top: node.getBoundingClientRect().top,
+          height: node.clientHeight,
+          scrollTop: node.scrollTop,
+          notice: node.closest(".sidebar").querySelector(".computer-index-status")?.textContent,
+        };
+      });
+    await page.evaluate(() => {
+      void window.remoteQA.loadIndex();
+    });
+    await waitForIndexRequest();
+    await status.getByText("正在读取 工作 Mac 的会话列表…", { exact: true }).waitFor();
+    await finishIndex();
+    await status.waitFor({ state: "detached" });
+    await remoteProject.getByRole("button", { name: "展开显示" }).click();
+    await remoteProject.getByText("远程历史 44", { exact: true }).waitFor();
+    await list.evaluate((node) => (node.scrollTop = 360));
+    const beforeRefresh = await sidebarLayout();
+    assert.equal(beforeRefresh.scrollTop, 360);
+
+    const sendAndWaitForIndex = async (text) => {
+      await conversation.getByRole("textbox", { name: /^发给 .+ 的消息$/ }).fill(text);
+      await conversation.getByRole("button", { name: "发送任务", exact: true }).click();
+      await waitForIndexRequest();
+    };
+    await sendAndWaitForIndex("验证远程发送后的静默刷新");
+    assert.deepEqual(await sidebarLayout(), beforeRefresh, "sending must not move the sidebar");
+    await remoteProject.getByText("远程桌面会话", { exact: true }).waitFor();
+    await finishIndex();
+    await remoteProject.getByText("远程桌面会话 · 同步 1", { exact: true }).waitFor();
+    assert.deepEqual(
+      await sidebarLayout(),
+      beforeRefresh,
+      "updated rows must keep scroll position",
+    );
+    checks.push("first remote index shows loading, while sending updates cached rows in place");
+
+    await sendAndWaitForIndex("验证会话索引读取失败后可以重试");
+    await finishIndex("验收用会话索引读取失败");
+    await status.filter({ hasText: "验收用会话索引读取失败" }).waitFor();
+    await remoteProject.getByText("远程桌面会话 · 同步 1", { exact: true }).waitFor();
+    await status.getByRole("button", { name: "重新读取" }).click();
+    await waitForIndexRequest();
+    await status.waitFor({ state: "detached" });
+    await finishIndex();
+    await remoteProject.getByText("远程桌面会话 · 同步 2", { exact: true }).waitFor();
+    checks.push("a failed refresh retains cached rows and offers a working retry");
+
     await conversation
       .locator(".message-artifact-card")
       .filter({ hasText: "report.md" })
@@ -243,6 +327,60 @@ else {
       .waitFor({ timeout: 30_000 });
     await page.screenshot({ path: join(output, "07-pptx-preview.png") });
     checks.push("remote PowerPoint uses the standard Office renderer");
+    await page.evaluate(async () => {
+      // Record an animated canvas without audio and append an EBML Void to make it multi-page.
+      const canvas = document.createElement("canvas");
+      canvas.width = 320;
+      canvas.height = 180;
+      const drawing = canvas.getContext("2d");
+      const stream = canvas.captureStream(30);
+      const recorder = new MediaRecorder(stream, { mimeType: "video/webm;codecs=vp8" });
+      const chunks = [];
+      const stopped = new Promise((resolve) => (recorder.onstop = resolve));
+      recorder.ondataavailable = (event) => chunks.push(event.data);
+      recorder.start();
+      for (let frame = 0; frame < 12; frame++) {
+        drawing.fillStyle = frame % 2 ? "#235659" : "#469495";
+        drawing.fillRect(0, 0, canvas.width, canvas.height);
+        await new Promise((resolve) => setTimeout(resolve, 35));
+      }
+      recorder.stop();
+      await stopped;
+      stream.getTracks().forEach((track) => track.stop());
+      const buffer = new Uint8Array(await new Blob(chunks).arrayBuffer());
+      const padding = 12 * 1024 * 1024;
+      window.remoteQA.binary["large-fixture.webm"] =
+        Array.from(buffer, (byte) => String.fromCharCode(byte)).join("") +
+        String.fromCharCode(0xec, 0x10, padding >> 16, 0, 0) +
+        "\0".repeat(padding);
+      window.remoteQA.failLarge = true;
+      window.remoteQA.open("large-fixture.webm");
+    });
+    const progress = tools.getByRole("progressbar", { name: "远程文件加载进度" });
+    await tools.getByText("无法预览此文件", { exact: true }).waitFor();
+    await page.evaluate(() => (window.remoteQA.failLarge = false));
+    await tools.getByRole("button", { name: "重新加载", exact: true }).click();
+    await progress.waitFor();
+    await page.waitForFunction(() => {
+      const element = document.querySelector(".app-tools .remote-preview-progress progress");
+      return element?.value > 0 && element.value < element.max;
+    });
+    await page.screenshot({ path: join(output, "07b-large-video-progress.png") });
+    await page.waitForFunction(
+      () => document.querySelector(".app-tools video")?.videoWidth === 320,
+    );
+    await progress.waitFor({ state: "detached" });
+    const probe = await page.evaluate(
+      () =>
+        window.remoteQA.log.find(
+          ({ args }) =>
+            args.command === "read_preview_page" && args.args.path === "large-fixture.webm",
+        ).args.args,
+    );
+    assert.equal(probe.maxBytes, 1, "a revision check must not download the entire first page");
+    checks.push(
+      "multi-page remote video reports byte progress, retries a failed read, and loads video metadata",
+    );
     await page.evaluate(() => window.remoteQA.open("notes.txt", true));
     await tools.locator(".monaco-diff-editor .line-delete").first().waitFor();
     await page.screenshot({ path: join(output, "08-diff.png") });
@@ -265,7 +403,10 @@ else {
       "editing and saving through the shared editor changes only the selected remote file",
     );
     await conversation.getByRole("button", { name: "编辑", exact: true }).click();
-    await conversation.getByRole("textbox", { name: "编辑消息内容" }).fill("编辑后的远程消息");
+    const messageEditor = conversation.getByRole("textbox", { name: "编辑消息内容" });
+    await messageEditor.click();
+    await messageEditor.press("ControlOrMeta+A");
+    await page.keyboard.insertText("编辑后的远程消息");
     await conversation.getByRole("button", { name: "保存并重新发送", exact: true }).click();
     await page.waitForFunction(() =>
       window.remoteQA.log.some(

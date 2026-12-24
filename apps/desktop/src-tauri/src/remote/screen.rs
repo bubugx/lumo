@@ -42,6 +42,7 @@ const RECENT_REVISION: Duration = Duration::from_secs(1);
 const CLOSED: &str = "远程桌面已关闭，请重新连接";
 const CHANGED: &str = "桌面画面已变化，请核对后重试";
 const RETRY_FRAME: &str = "桌面画面暂时无法更新";
+const SECURE_INPUT: &str = "Mac 正在接收安全输入，远程桌面已暂停";
 
 #[derive(Deserialize, Debug)]
 enum Key {
@@ -146,6 +147,7 @@ struct View {
     revision: String,
     previous: VecDeque<(String, Instant)>,
     last_input: Option<Instant>,
+    protection_epoch: u64,
 }
 
 impl View {
@@ -175,6 +177,22 @@ fn status(app: &AppHandle, id: &str, sharing: bool) {
         json!({"connectionId":id,"sharing":sharing}),
     );
 }
+
+fn pause_for_secure_input(slot: &mut Option<View>) -> Option<&str> {
+    // Until the first frame arrives the viewer has no id to close.
+    slot.take_if(|view| !view.capturing && view.revision.is_empty());
+    let view = slot.as_mut()?;
+    view.protection_epoch = view.protection_epoch.wrapping_add(1);
+    view.previous.clear();
+    view.hash.take().map(|_| view.connection.as_str())
+}
+
+fn pause_sharing(app: &AppHandle, slot: &mut Option<View>) {
+    if let Some(connection) = pause_for_secure_input(slot) {
+        status(app, connection, false);
+    }
+}
+
 impl Control {
     pub(super) fn clear(&self, channel: Option<&str>) {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -245,6 +263,26 @@ fn ready() -> Result<(u32, u32), String> {
     Ok(size)
 }
 
+fn checked_capture(
+    method: &str,
+    same_size: Result<bool, String>,
+    interrupted: bool,
+    capture: Result<(u64, Option<String>), String>,
+) -> Result<(u64, Option<String>), String> {
+    // A locked desktop ends the viewer even if secure input interrupted this frame.
+    let same_size = same_size?;
+    if interrupted {
+        return Err(SECURE_INPUT.into());
+    }
+    match capture {
+        Err(error) if error == SECURE_INPUT => Err(error),
+        Ok(frame) if same_size => Ok(frame),
+        _ if method == "remote_screen_frame" => Err(RETRY_FRAME.into()),
+        _ if !same_size => Err(CHANGED.into()),
+        result => result,
+    }
+}
+
 #[tauri::command]
 pub async fn remote_screen_check(window: super::Webview) -> Result<(), String> {
     super::access::ensure_main(&window)?;
@@ -276,7 +314,7 @@ fn handle(
 ) -> Result<Value, String> {
     let live = || access.active() && peer.has_changed().is_ok();
     let lock = || access.screen.0.lock().unwrap_or_else(|e| e.into_inner());
-    let (id, old_hash, size) = {
+    let (id, old_hash, size, protection_epoch) = {
         let mut guard = lock();
         if !live() {
             return Err(CLOSED.into());
@@ -285,7 +323,11 @@ fn handle(
             let viewer = args["viewer"]
                 .as_str()
                 .filter(|value| !value.is_empty() && value.len() <= 80);
-            let size = ready()?;
+            let size = ready().inspect_err(|err| {
+                if err == SECURE_INPUT {
+                    pause_sharing(app, &mut guard);
+                }
+            })?;
             if let Some(current) = guard.as_mut().filter(|view| view.last.elapsed() < IDLE) {
                 if current.connection != c.connection_id
                     || current.channel != c.channel
@@ -298,7 +340,7 @@ fn handle(
                     return Err(RETRY_FRAME.into());
                 }
                 current.capturing = true;
-                (current.id.clone(), None, size)
+                (current.id.clone(), None, size, current.protection_epoch)
             } else {
                 if let Some(other) = guard.as_ref() {
                     status(app, &other.connection, false);
@@ -316,10 +358,10 @@ fn handle(
                     previous: VecDeque::new(),
                     hash: None,
                     last_input: None,
+                    protection_epoch: 0,
                 });
-                status(app, &c.connection_id, true);
                 access.screen.expire(app.clone(), id.clone());
-                (id, None, size)
+                (id, None, size, 0)
             }
         } else {
             let view = guard
@@ -333,6 +375,10 @@ fn handle(
             }
             let size = match ready() {
                 Ok(size) => size,
+                Err(err) if err == SECURE_INPUT => {
+                    pause_sharing(app, &mut guard);
+                    return Err(err);
+                }
                 Err(err) => {
                     *guard = None;
                     status(app, &c.connection_id, false);
@@ -354,7 +400,12 @@ fn handle(
                     return Err(CLOSED.into());
                 }
                 view.last_input = (!matches!(action, Input::Move { .. })).then(Instant::now);
-                platform::input(action, size)?;
+                if let Err(err) = platform::input(action, size) {
+                    if err == SECURE_INPUT {
+                        pause_sharing(app, &mut guard);
+                    }
+                    return Err(err);
+                }
                 return Ok(json!({"ok":true}));
             }
             if method != "remote_screen_frame" {
@@ -365,6 +416,7 @@ fn handle(
                 return Err(RETRY_FRAME.into());
             }
             if view.last.elapsed() < Duration::from_millis(180)
+                && view.hash.is_some()
                 && size == view.size
                 && args["revision"] == view.revision
             {
@@ -372,7 +424,12 @@ fn handle(
             }
             view.capturing = true;
             let same = size == view.size && args["revision"] == view.revision;
-            (view.id.clone(), view.hash.filter(|_| same), size)
+            (
+                view.id.clone(),
+                view.hash.filter(|_| same),
+                size,
+                view.protection_epoch,
+            )
         }
     };
     // Capture and encode outside the lock so a local stop never waits for JPEG compression.
@@ -389,40 +446,31 @@ fn handle(
         };
         Ok((hash, image))
     })();
-    let capture = if !live() {
+    let same_size = if !live() {
         Err(CLOSED.to_string())
     } else {
-        match ready() {
-            Ok(current) if current == size => capture.map_err(|error| {
-                if method == "remote_screen_frame" {
-                    RETRY_FRAME.to_string()
-                } else {
-                    error
-                }
-            }),
-            Ok(_) if method == "remote_screen_frame" => Err(RETRY_FRAME.to_string()),
-            Ok(_) => Err(CHANGED.to_string()),
-            Err(error) => Err(error),
-        }
+        ready().map(|current| current == size)
     };
     let mut guard = lock();
     let view = guard
         .as_mut()
         .filter(|v| v.id == id && live())
         .ok_or(CLOSED)?;
-    let (hash, image) = match capture {
+    view.capturing = false;
+    let interrupted = view.protection_epoch != protection_epoch;
+    let (hash, image) = match checked_capture(method, same_size, interrupted, capture) {
         Ok(result) => result,
-        Err(err) if err == RETRY_FRAME => {
-            view.capturing = false;
+        Err(err) if err == SECURE_INPUT => {
+            pause_sharing(app, &mut guard);
             return Err(err);
         }
+        Err(err) if err == RETRY_FRAME => return Err(err),
         Err(err) => {
             *guard = None;
             status(app, &c.connection_id, false);
             return Err(err);
         }
     };
-    view.capturing = false;
     view.last = Instant::now();
     let Some(image) = image else {
         return Ok(Value::Null);
@@ -438,7 +486,9 @@ fn handle(
         }
         view.previous.push_back((previous, Instant::now()));
     }
-    view.hash = Some(hash);
+    if view.hash.replace(hash).is_none() {
+        status(app, &c.connection_id, true);
+    }
     view.size = size;
     Ok(json!({"id":id,"width":target.0,"height":target.1,"revision":view.revision,"image":image}))
 }
@@ -487,6 +537,80 @@ mod tests {
         let decoded = image::load_from_memory(&decoded).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (160, 90));
     }
+
+    fn active_view() -> View {
+        View {
+            connection: "a".into(),
+            channel: "mobile".into(),
+            id: "viewer".into(),
+            viewer: Some("request".into()),
+            size: (1920, 1080),
+            revision: "now".into(),
+            previous: VecDeque::from([
+                ("earlier".into(), Instant::now()),
+                ("last".into(), Instant::now()),
+            ]),
+            hash: Some(99),
+            last: Instant::now(),
+            capturing: false,
+            last_input: None,
+            protection_epoch: 0,
+        }
+    }
+
+    #[test]
+    fn a_display_resize_cannot_mask_secure_input_during_capture() {
+        for method in ["remote_screen_frame", "remote_screen_open"] {
+            assert_eq!(
+                checked_capture(method, Ok(false), false, Err(SECURE_INPUT.into())).unwrap_err(),
+                SECURE_INPUT
+            );
+        }
+        assert_eq!(
+            checked_capture("remote_screen_frame", Ok(false), false, Ok((99, None))).unwrap_err(),
+            RETRY_FRAME
+        );
+        assert_eq!(
+            checked_capture("remote_screen_open", Ok(false), false, Ok((99, None))).unwrap_err(),
+            CHANGED
+        );
+    }
+
+    #[test]
+    fn a_locked_desktop_ends_even_an_interrupted_capture() {
+        let interrupted = |size| checked_capture("remote_screen_frame", size, true, Ok((99, None)));
+        let locked = "电脑已锁定或不在当前登录桌面";
+        assert_eq!(interrupted(Err(locked.into())), Err(locked.into()));
+        assert_eq!(interrupted(Ok(true)), Err(SECURE_INPUT.into()));
+    }
+
+    #[test]
+    fn secure_input_pauses_active_viewers_and_releases_unpublished_first_frames() {
+        let mut slot = Some(active_view());
+        assert_eq!(pause_for_secure_input(&mut slot), Some("a"));
+        assert_eq!(pause_for_secure_input(&mut slot), None);
+        let view = slot.as_mut().unwrap();
+        assert_eq!(view.protection_epoch, 2);
+        assert!(!view.accepts(&json!("now"), view.size));
+        assert!(!view.accepts(&json!("earlier"), view.size));
+        view.revision = "resumed".into();
+        view.hash = Some(99);
+        assert!(view.accepts(&json!("resumed"), view.size));
+        assert!(!view.accepts(&json!("earlier"), view.size));
+
+        let mut opening = Some(View {
+            revision: String::new(),
+            previous: VecDeque::new(),
+            hash: None,
+            capturing: true,
+            ..active_view()
+        });
+        assert_eq!(pause_for_secure_input(&mut opening), None);
+        opening.as_mut().unwrap().capturing = false;
+        assert_eq!(pause_for_secure_input(&mut opening), None);
+        assert!(opening.is_none());
+    }
+
     #[test]
     fn only_the_current_viewer_can_use_recent_frames_at_the_same_resolution() {
         let c = Config {
@@ -497,23 +621,8 @@ mod tests {
             token: String::new(),
             key: None,
         };
-        let size = (1920, 1080);
-        let mut view = View {
-            connection: "a".into(),
-            channel: "mobile".into(),
-            id: "viewer".into(),
-            viewer: Some("request".into()),
-            size,
-            revision: "now".into(),
-            previous: VecDeque::from([
-                ("earlier".into(), Instant::now()),
-                ("last".into(), Instant::now()),
-            ]),
-            hash: Some(99),
-            last: Instant::now(),
-            capturing: false,
-            last_input: None,
-        };
+        let mut view = active_view();
+        let size = view.size;
         let args = json!({"id":"viewer"});
         assert!(view.matches(&c, &args));
         assert!(!view.matches(

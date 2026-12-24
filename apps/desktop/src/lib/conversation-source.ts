@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { MessageArtifact } from "./message-artifacts";
+import type { PreviewTransfer } from "./remote-preview";
 import type { Attachment, Message, SendOptions, Session, ToolBlock } from "./types";
 
 export type ConversationTextBlock = ToolBlock & { truncated?: boolean; contentVersion?: string };
@@ -23,6 +24,7 @@ export interface ConversationSource {
   artifacts: ReadonlyMap<string, MessageArtifact[]>;
   messageText: ConversationTextReader;
   call: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+  readPreview: (path: string, transfer: PreviewTransfer) => Promise<Uint8Array>;
   readBlock: (messageId: string, block: ToolBlock) => Promise<ToolBlock>;
   readUserMessage: (messageId: string) => Promise<string>;
   readChanges: (

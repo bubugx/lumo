@@ -9,6 +9,13 @@ const SCROLL_LIFETIME_MS = 450;
 // Match the host's input freshness limit even before a broken socket closes.
 const FRAME_DEADLINE_MS = 4000;
 const JPEG_PREFIX = "data:image/jpeg;base64,";
+const SECURE_INPUT_RETRY_MS = 1000;
+function isSecureInput(text: string) {
+  return (
+    text === "Mac 正在接收安全输入，远程桌面已暂停" ||
+    text === "Mac 正在接收安全输入，远程桌面已停止"
+  );
+}
 let viewerSequence = 0;
 type Scroll = Extract<RemoteScreenInput, { kind: "scroll" }>;
 type ScrollBatch = { action: Scroll; frame: RemoteWindowFrame; until: number };
@@ -45,6 +52,7 @@ export function useRemoteWindow(
   const [issue, setIssue] = useState<{ identity: string; text: string }>();
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(true);
+  const [secureInput, setSecureInput] = useState(false);
   const viewer = useRef<{
     identity: string;
     request: Request;
@@ -55,6 +63,9 @@ export function useRemoteWindow(
     scrolling?: Promise<boolean>;
     pendingScroll?: ScrollBatch;
     lastInput: number;
+    protectionEpoch: number;
+    secureInput: boolean;
+    pauseForSecureInput: () => void;
     refresh: () => void;
     fail: (text: string) => void;
   } | null>(null);
@@ -63,6 +74,7 @@ export function useRemoteWindow(
     setIssue(undefined);
     setBusy(false);
     setStale(true);
+    setSecureInput(false);
     if (!identity || !online) return;
     const viewerId = `${Date.now()}-${++viewerSequence}`;
     const session: NonNullable<typeof viewer.current> = {
@@ -71,6 +83,19 @@ export function useRemoteWindow(
       submitting: false,
       stale: true,
       lastInput: -Infinity,
+      protectionEpoch: 0,
+      secureInput: false,
+      pauseForSecureInput: () => {
+        if (!current()) return;
+        session.protectionEpoch++;
+        session.secureInput = true;
+        session.scrolling = undefined;
+        markStale(true);
+        setEntry(undefined);
+        setIssue(undefined);
+        setSecureInput(true);
+        if (!polling) schedule(SECURE_INPUT_RETRY_MS);
+      },
       refresh: () => {
         interval = POLL_MS;
         if (!polling && timer && nextPoll > Date.now() + POLL_MS) schedule(POLL_MS);
@@ -80,6 +105,8 @@ export function useRemoteWindow(
         setIssue({ identity, text });
         setEntry(undefined);
         setBusy(false);
+        setStale(true);
+        setSecureInput(false);
         stop();
       },
     };
@@ -113,10 +140,18 @@ export function useRemoteWindow(
     const poll = async () => {
       polling = true;
       const previous = session.frame;
+      const protectionEpoch = session.protectionEpoch;
       try {
         const result = await (previous
           ? request("remote_screen_frame", { id: previous.id, revision: previous.revision })
           : request("remote_screen_open", { viewer: viewerId }));
+        if (
+          session.protectionEpoch !== protectionEpoch ||
+          (session.secureInput && result == null)
+        ) {
+          if (current()) schedule(SECURE_INPUT_RETRY_MS);
+          return;
+        }
         if (!previous || result != null) {
           const next = readFrame(result);
           if (previous && next.id !== previous.id) throw Error("远程画面已切换，请重新打开");
@@ -129,6 +164,10 @@ export function useRemoteWindow(
           setEntry({ identity, frame: next });
         }
         if (current()) {
+          if (session.secureInput) {
+            session.secureInput = false;
+            setSecureInput(false);
+          }
           clearTimeout(freshness);
           markStale(false);
           freshness = setTimeout(() => markStale(true), FRAME_DEADLINE_MS);
@@ -139,7 +178,10 @@ export function useRemoteWindow(
         if (!current()) return;
         const text = error instanceof Error ? error.message : String(error);
         const code = error instanceof Error && "code" in error ? error.code : undefined;
-        if (previous && text === "远程桌面已关闭，请重新连接") {
+        if (isSecureInput(text)) {
+          session.pauseForSecureInput();
+          schedule(SECURE_INPUT_RETRY_MS);
+        } else if (previous && text === "远程桌面已关闭，请重新连接") {
           session.frame = undefined;
           markStale(true);
           schedule(POLL_MS);
@@ -178,7 +220,9 @@ export function useRemoteWindow(
       session.frame?.id !== displayed.id
     )
       return false;
-    const current = () => viewer.current === session && session.frame?.id === displayed.id;
+    const protectionEpoch = session.protectionEpoch;
+    const sameViewer = () => viewer.current === session && session.frame?.id === displayed.id;
+    const current = () => sameViewer() && session.protectionEpoch === protectionEpoch;
     const send = (action: RemoteScreenInput, frame: RemoteWindowFrame) =>
       request("remote_screen_input", { id: frame.id, revision: frame.revision, action });
     const ready = async () => {
@@ -187,11 +231,13 @@ export function useRemoteWindow(
       return current() && !session.stale;
     };
     const reportInputError = (error: unknown) => {
-      if (!current()) return;
-      setIssue({
-        identity: session.identity,
-        text: error instanceof Error ? error.message : String(error),
-      });
+      if (!sameViewer()) return;
+      const text = error instanceof Error ? error.message : String(error);
+      // A lock ends this viewer even if a secure prompt just paused its input.
+      if (text === "电脑已锁定或不在当前登录桌面") return session.fail(text);
+      if (session.protectionEpoch !== protectionEpoch) return;
+      if (isSecureInput(text)) session.pauseForSecureInput();
+      else setIssue({ identity: session.identity, text });
     };
     if (action.kind === "scroll") {
       const pending = session.pendingScroll;
@@ -233,8 +279,10 @@ export function useRemoteWindow(
           reportInputError(error);
           return false;
         } finally {
-          session.pendingScroll = undefined;
-          session.scrolling = undefined;
+          if (session.protectionEpoch === protectionEpoch) {
+            session.pendingScroll = undefined;
+            session.scrolling = undefined;
+          }
         }
       })();
       return true;
@@ -293,9 +341,11 @@ export function useRemoteWindow(
     error: issue?.identity === identity ? issue?.text : undefined,
     busy,
     stale: !online || stale,
+    secureInput: online && secureInput,
     onFrameError: (failed: RemoteWindowFrame) => {
       const session = viewer.current;
-      if (session?.frame === failed) session.fail("无法显示电脑桌面画面，请重新打开");
+      if (session?.frame === failed && !session.secureInput)
+        session.fail("无法显示电脑桌面画面，请重新打开");
     },
     input,
   };

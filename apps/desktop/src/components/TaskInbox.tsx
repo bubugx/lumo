@@ -84,7 +84,12 @@ import {
   type InboxBoardStage,
   type TaskBoardMove,
 } from "./TaskInboxBoard";
-import { TaskAutomationToolbar, TaskRoleFields, defaultTaskAutomation } from "./TaskAutomation";
+import {
+  TaskAutomationToolbar,
+  TaskRoleFields,
+  TaskSettingSection,
+  defaultTaskAutomation,
+} from "./TaskAutomation";
 import { TaskInboxFields } from "./TaskInboxFields";
 import { TaskSessionLink } from "./TaskSessionLink";
 import { ComposerAttachments } from "./ComposerAttachments";
@@ -752,6 +757,53 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const editable =
     !!item && item.state === "pending" && !item.recordedStage && !item.management?.archivedAt;
   const canLinkSession = editable && !item.sessionId && !item.runId;
+  const taskQueueId = item?.automation?.columnId || "";
+  const taskQueues = automationSettings?.columns;
+  const taskQueue = taskQueues?.find((column) => column.id === taskQueueId);
+  const queueSetting =
+    item &&
+    remoteComputer === workflowOwner &&
+    taskQueues &&
+    (taskQueueId || taskQueues.length > 0) ? (
+      <div className="inbox-field">
+        <span>任务队列</span>
+        <Select
+          label="任务队列"
+          disabled={!!busy}
+          value={taskQueueId}
+          onValueChange={(value) => manage(item, "queue", value)}
+          options={[
+            { value: "", label: "默认队列" },
+            ...(taskQueueId && !taskQueue
+              ? [{ value: taskQueueId, label: "队列已不可用，请重新选择", disabled: true }]
+              : []),
+            ...taskQueues.map((column) => ({ value: column.id, label: column.name })),
+          ]}
+        />
+      </div>
+    ) : null;
+  const taskSettings = item && !item.management?.archivedAt && (
+    <TaskSettingSection key={`settings:${item.id}`} label="任务配置">
+      <TaskRoleFields
+        draft={draft}
+        item={item}
+        disabled={!!busy}
+        onChange={change}
+        saving={busy === "policy"}
+        onSave={
+          editable
+            ? undefined
+            : () =>
+                void perform("policy", async () => {
+                  const updated = await taskInbox.update(item, "policy", draft);
+                  replace(updated);
+                  setDraft(inboxDraft(updated));
+                })
+        }
+      />
+      {queueSetting}
+    </TaskSettingSection>
+  );
   const itemStage = item && taskInboxStage(item);
   const canContinue =
     item &&
@@ -978,6 +1030,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 {item.clarificationNote && itemStage === "clarify" && (
                   <p className="inbox-clarification-note">待澄清：{item.clarificationNote}</p>
                 )}
+                {taskSettings}
               </div>
             ) : (
               <>
@@ -1040,58 +1093,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 }
               />
             )}
-            {!item.management?.archivedAt && (
-              <>
-                {!editable && (
-                  <TaskRoleFields
-                    draft={draft}
-                    item={item}
-                    disabled={!!busy}
-                    onChange={change}
-                    saving={busy === "policy"}
-                    onSave={() =>
-                      void perform("policy", async () => {
-                        const updated = await taskInbox.update(item, "policy", draft);
-                        replace(updated);
-                        setDraft(inboxDraft(updated));
-                      })
-                    }
-                  />
-                )}
-                {remoteComputer === workflowOwner &&
-                  !!automationSettings &&
-                  (!!item.automation?.columnId || !!automationSettings.columns.length) && (
-                    <div className="inbox-field">
-                      <span>任务队列</span>
-                      <Select
-                        label="任务队列"
-                        disabled={!!busy}
-                        value={item.automation?.columnId || ""}
-                        onValueChange={(value) => manage(item, "queue", value)}
-                        options={[
-                          { value: "", label: "默认队列" },
-                          ...(item.automation?.columnId &&
-                          !automationSettings.columns.some(
-                            (column) => column.id === item.automation?.columnId,
-                          )
-                            ? [
-                                {
-                                  value: item.automation.columnId,
-                                  label: "队列已不可用，请重新选择",
-                                  disabled: true,
-                                },
-                              ]
-                            : []),
-                          ...automationSettings.columns.map((column) => ({
-                            value: column.id,
-                            label: column.name,
-                          })),
-                        ]}
-                      />
-                    </div>
-                  )}
-              </>
-            )}
+            {!editable && taskSettings}
           </div>
         )}
         {panel && tab === "session" && executionIsMainSession && (

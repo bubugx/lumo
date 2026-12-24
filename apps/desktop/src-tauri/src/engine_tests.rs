@@ -580,10 +580,9 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
     let _ = std::fs::remove_dir_all(root);
     let report = json!({"passed":true,"timings":timings});
     println!("REAL_CONNECTION_POOL {report}");
-    let output = startup_report.map(std::path::PathBuf::from).unwrap_or_else(|| {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../work/agent-install-research/connection-pool-real-timings.json")
-    });
+    let output = startup_report
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| cli_test_report("connection-pool-real-timings.json"));
     std::fs::write(
         output,
         serde_json::to_string_pretty(&report).unwrap(),
@@ -1284,7 +1283,7 @@ async fn real_claude_auto_detects_http_200_endpoint_errors() {
 }
 
 #[tokio::test]
-#[ignore = "Requires LUMO_REAL_CLAUDE; real CLI with a local Bearer-only upstream fixture"]
+#[ignore = "Requires LUMO_REAL_CLAUDE; real CLI with a local route-specific auth challenge"]
 async fn real_claude_uses_a_bearer_only_model_gateway() {
     real_cli_chat_with_mode("claude", "LUMO_REAL_CLAUDE", true, true).await;
 }
@@ -1336,8 +1335,8 @@ async fn real_cli_chat_with_mode(protocol: &str, variable: &str, automatic: bool
         let text=if had_tool {"LUMO_MODEL_BRIDGE_FINAL_OK"}else if calls.is_empty(){"LUMO_MODEL_BRIDGE_NO_SHELL"}else{""};
         let wire=format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",json!({"id":"chat-fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":text,"tool_calls":calls},"finish_reason":null}]}),json!({"id":"chat-fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":if had_tool||calls.is_empty(){"stop"}else{"tool_calls"}}],"usage":{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":if had_tool {6}else{0}},"completion_tokens":10}}));
         ([("content-type","text/event-stream")],wire).into_response()
-    }})).fallback(move |headers: HeaderMap| async move {
-        if requires_bearer(&headers) { return missing_bearer(); }
+    }})).fallback(move || async move {
+        if bearer_only { return missing_bearer(); }
         // Reproduce gateways which use HTTP 200 for an unsupported API path.
         axum::Json(json!({"error":{"code":"not_found_error","message":"Not Found"}})).into_response()
     });
@@ -2161,6 +2160,24 @@ async fn running_permission_switch_resolves_tools_but_never_answers_questions() 
             "completed"
         );
     }
+}
+
+#[tokio::test]
+async fn logged_out_cursor_model_discovery_returns_login_hint_without_authenticating() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture = root.join("tests/fixtures/agent.py");
+    let agent = serde_json::from_value(json!({
+        "id":"cursor", "name":"Cursor", "protocol":"acp", "command":"python3",
+        "args":[fixture,"acp","cursor-auth"], "env":{}
+    })).unwrap();
+    let error = discover_models(
+        agent,
+        root.to_string_lossy().into(),
+        std::env::var("PATH").unwrap(),
+        None,
+        None,
+    ).await.unwrap_err();
+    assert!(error.contains("Cursor 尚未登录"), "{error}");
 }
 
 #[tokio::test]

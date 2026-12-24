@@ -35,6 +35,18 @@ test("workspace requests bind roots, pagination and writes to the owning remote 
     workspaceOnly: true,
     text: true,
   });
+  await workspace.dispatch(hub, session, "read_preview_page", {
+    path: "video.mp4",
+    maxBytes: 384 * 1024,
+  });
+  expect(mock.call).toHaveBeenLastCalledWith("read_preview_page", {
+    cwd: "/remote/project",
+    path: "video.mp4",
+    offset: 0,
+    workspaceOnly: true,
+    text: false,
+    maxBytes: 384 * 1024,
+  });
   await workspace.dispatch(hub, session, "write_workspace_file", {
     cwd: "/forged",
     sessionId: "local-session",

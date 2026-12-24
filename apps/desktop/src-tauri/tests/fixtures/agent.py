@@ -6,6 +6,10 @@ import sys, json, time, os
 # console code page. This is a QA peer, never shipped in the application.
 for stream in (sys.stdin, sys.stdout, sys.stderr):
     stream.reconfigure(encoding='utf-8')
+if sys.argv[1:] == ['cursor-auth', 'models']:
+    assert os.environ.get('NO_OPEN_BROWSER') == '1'
+    print('Not logged in', file=sys.stderr)
+    sys.exit(1)
 protocol,mode=sys.argv[1:3]
 authenticated=False
 antigravity_prompt_count=0
@@ -170,6 +174,8 @@ for line in sys.stdin:
     elif method=='session/subscribe':reply(v,{})
     elif method=='session/read':
         reply(v,{'messages':[{'info':{'messageId':'answer','role':'assistant'},'parts':[{'type':'text','text':'allowed' if mode!='deny' else 'denied'}]}]});sys.exit(0)
+    elif method=='cursor/list_available_models' and mode=='cursor-auth':
+        send({'jsonrpc':'2.0','id':v['id'],'error':{'code':-32000,'message':'Authentication required'}})
     elif method=='cursor/list_available_models' and mode.startswith('reasoning-cursor'):
         if mode=='reasoning-cursor-no-catalog':
             send({'jsonrpc':'2.0','id':v['id'],'error':{'code':-32601,'message':'Method not found'}})

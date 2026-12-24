@@ -8,6 +8,7 @@ import {
 } from "react";
 import {
   Image,
+  Animated,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -99,6 +100,7 @@ function RemoteToolWheel({
   tools,
   size,
   expanded,
+  reduceMotion,
   disabled,
   rotated,
   onToggle,
@@ -107,11 +109,14 @@ function RemoteToolWheel({
   tools: RemoteTool[];
   size: number;
   expanded: boolean;
+  reduceMotion: boolean;
   disabled: boolean;
   rotated: boolean;
   onToggle: () => void;
   onSelect: (tool: RemoteTool) => void;
 }) {
+  const [mounted, setMounted] = useState(expanded);
+  const progress = useRef(new Animated.Value(expanded ? 1 : 0)).current;
   const center = size / 2;
   const step = (2 * Math.PI) / tools.length;
   const innerRadius = 38;
@@ -134,10 +139,30 @@ function RemoteToolWheel({
     onSelect(tools[index]);
   };
 
+  useEffect(() => {
+    let cancelled = false;
+    progress.stopAnimation();
+    if (expanded) setMounted(true);
+    Animated.timing(progress, {
+      toValue: expanded ? 1 : 0,
+      duration: reduceMotion ? 0 : expanded ? 220 : 180,
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (finished && !cancelled && !expanded) setMounted(false);
+    });
+    return () => {
+      cancelled = true;
+      progress.stopAnimation();
+    };
+  }, [expanded, progress, reduceMotion]);
+
   return (
     <View pointerEvents="box-none" style={[styles.wheel, { width: size, height: size }]}>
-      {expanded && (
-        <>
+      {mounted && (
+        <Animated.View
+          pointerEvents={expanded ? "auto" : "none"}
+          style={[StyleSheet.absoluteFill, { opacity: progress }]}
+        >
           <Pressable
             accessible={false}
             tabIndex={-1}
@@ -162,7 +187,7 @@ function RemoteToolWheel({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={tool.label}
-                  disabled={disabled}
+                  disabled={disabled || !expanded}
                   onPress={() => onSelect(tool)}
                   style={({ pressed }) => [
                     styles.wheelItem,
@@ -189,7 +214,7 @@ function RemoteToolWheel({
               { width: innerRadius * 2, height: innerRadius * 2, borderRadius: innerRadius },
             ]}
           />
-        </>
+        </Animated.View>
       )}
       <ScreenButton
         label={expanded ? "收起远程工具" : "展开远程工具"}
@@ -205,11 +230,13 @@ function RemoteToolWheel({
 
 export function RemoteWindow({
   deviceId,
+  reduceMotion,
   epoch,
   online,
   onClose,
 }: {
   deviceId: string;
+  reduceMotion: boolean;
   epoch?: number;
   online: boolean;
   onClose: () => void;
@@ -231,7 +258,7 @@ export function RemoteWindow({
     },
     [deviceId, epoch],
   );
-  const { frame, error, stale, busy, input, onFrameError } = useRemoteWindow(
+  const { frame, error, stale, busy, secureInput, input, onFrameError } = useRemoteWindow(
     `${deviceId}:${retry}`,
     request,
     {
@@ -241,13 +268,17 @@ export function RemoteWindow({
   );
   const [buffer, setBuffer] = useState<Buffer>({ front: 0 });
   useEffect(() => {
+    if (secureInput) {
+      setBuffer({ front: 0 });
+      return;
+    }
     if (!frame) {
       if (online && error) setBuffer({ front: 0 });
       return;
     }
     if (frame !== buffer.visible && frame !== buffer.skipped && !buffer.loading)
       setBuffer((previous) => ({ ...previous, loading: frame }));
-  }, [frame, error, online, buffer.visible, buffer.loading, buffer.skipped]);
+  }, [frame, error, online, secureInput, buffer.visible, buffer.loading, buffer.skipped]);
   const [layout, setLayout] = useState({ width: 0, height: 0 });
   const [forcedLandscape, setForcedLandscape] = useState<boolean>();
   const window = useWindowDimensions();
@@ -263,7 +294,7 @@ export function RemoteWindow({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
   const [mode, setMode] = useState<Mode>();
-  const visible = buffer.visible;
+  const visible = secureInput ? undefined : buffer.visible;
   const live = online && !stale && !!visible && !!frame && visible.id === frame.id;
   const ratio = visible ? visible.width / visible.height : 16 / 9;
   const imageWidth = Math.max(1, Math.min(stage.width, stage.height * ratio)) * zoom;
@@ -419,21 +450,23 @@ export function RemoteWindow({
         };
   const status = !online
     ? "连接恢复中"
-    : !frame && error
-      ? "画面中断"
-      : !visible
-        ? "正在连接"
-        : stale
-          ? "等待画面更新"
-          : busy
-            ? "操作中…"
-            : mode === "drag"
-              ? "按住滑动以拖动"
-              : mode === "move"
-                ? "轻点移动指针"
-                : mode === "pan"
-                  ? "滑动平移画面"
-                  : "轻点单击 · 上下滑动滚动";
+    : secureInput
+      ? "安全输入保护中"
+      : !frame && error
+        ? "画面中断"
+        : !visible
+          ? "正在连接"
+          : stale
+            ? "等待画面更新"
+            : busy
+              ? "操作中…"
+              : mode === "drag"
+                ? "按住滑动以拖动"
+                : mode === "move"
+                  ? "轻点移动指针"
+                  : mode === "pan"
+                    ? "滑动平移画面"
+                    : "轻点单击 · 上下滑动滚动";
   const deviceName =
     connection.state.devices?.find((item) => item.id === deviceId)?.name || "远程电脑";
   const tools: RemoteTool[] = [
@@ -573,12 +606,14 @@ export function RemoteWindow({
           ]}
         >
           <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-            {frameLayers}
+            {!secureInput && frameLayers}
           </View>
           {!visible && (
             <View style={styles.empty}>
               <Text style={styles.feedback} accessibilityRole={error ? "alert" : undefined}>
-                {error || (online ? "正在连接电脑桌面…" : "正在重新连接电脑…")}
+                {secureInput
+                  ? "被控 Mac 结束安全输入后，桌面会自动恢复。"
+                  : error || (online ? "正在连接电脑桌面…" : "正在重新连接电脑…")}
               </Text>
               {online && error && !frame && (
                 <ScreenButton label="重新打开画面" onPress={() => setRetry(retry + 1)} />
@@ -658,6 +693,7 @@ export function RemoteWindow({
               <RemoteToolWheel
                 tools={tools}
                 size={wheelSize}
+                reduceMotion={reduceMotion}
                 expanded={expanded}
                 disabled={!live}
                 rotated={rotated}

@@ -7,39 +7,67 @@ import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { build } from "vite";
 
-// Real SessionList, navigation selector, store and styles. Only task state is
-// simulated; this never starts a CLI or changes the installed workspace.
+// Real SessionList, navigation selector, store and styles with isolated task data.
 const option = (name, fallback) => {
   const index = process.argv.indexOf(name);
   return index < 0 ? fallback : process.argv[index + 1];
 };
 const baseline = process.argv.includes("--baseline");
+const scrollOnly = process.argv.includes("--scroll-only");
 const output = resolve(option("--output", "work/deploy/sidebar-session-order"));
 const temporaryRoot = option("--temp-root", tmpdir());
 await mkdir(output, { recursive: true });
 await mkdir(temporaryRoot, { recursive: true });
 const temporary = await mkdtemp(join(temporaryRoot, "sidebar-session-order-"));
+const baselineFile = scrollOnly
+  ? "apps/desktop/src/styles.less"
+  : "apps/desktop/src/components/SessionList.tsx";
 const original = baseline
-  ? execFileSync("git", ["show", "HEAD:apps/desktop/src/components/SessionList.tsx"], {
-      encoding: "utf8",
-    })
+  ? execFileSync("git", ["show", `HEAD:${baselineFile}`], { encoding: "utf8" })
   : undefined;
 const source = `
 import React,{useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {SessionList} from './components/SessionList';
+import {Conversation} from './components/Conversation';
 import {createNavigationSelector} from './lib/navigation-sessions';
-import {useHub} from './lib/store';
+import {handleEvent,useHub} from './lib/store';
 import {initial} from './lib/hub-defaults';
 import './styles.less';import './theme.less';
 const make=(id,name,workspaceId='lumo',extra={})=>({id,name,workspaceId,created:1,mode:'single',agentId:'codex',status:'idle',messages:[],profileId:'',nativeIds:{},roleIds:[],...extra});
 const workspaces=[{id:'pinned',name:'固定项目',path:'/qa/pinned',pinnedAt:1},{id:'lumo',name:'Lumo',path:'/qa/lumo'},{id:'other',name:'另一项目',path:'/qa/other'},{id:'computer/qa/project',name:'远程项目',path:''}];
 const sessions=[make('history-a','历史任务一'),make('history-b','历史任务二'),make('history-c','历史任务三'),make('run-a','自动化任务闭环方案设计'),make('run-b','接入 Skydive 电脑操作插件 · 分支'),make('run-c','优化执行任务提示的单行显示'),make('history-d','历史任务四'),make('pinned-chat','固定会话','lumo',{pinnedAt:1}),make('archived','已归档会话','lumo',{archivedAt:1}),make('scheduled','定时后台任务','lumo',{scheduleId:'schedule'}),make('other-idle','另一项目历史','other'),make('other-run','另一项目执行任务','other'),make('recent','无项目会话',''),make('computer/qa/idle','远程历史任务','computer/qa/project'),make('computer/qa/run','远程执行任务','computer/qa/project')];
 let saved;try{saved=JSON.parse(localStorage.getItem('lumo-preview'))}catch{}
-useHub.setState({...initial,...saved,workspaces:saved?.workspaces||workspaces,sessions:saved?.sessions||sessions,activeSession:'history-b',ready:true});
+useHub.setState({...initial,...saved,workspaces:saved?.workspaces||workspaces,sessions:saved?.sessions||sessions,activeSession:'history-b',ready:true,detections:[{id:'codex',installed:true}]});
 const navigation=createNavigationSelector();
 window.__qa={hub:useHub,status(changes){const hub=useHub.getState();hub.update({sessions:hub.sessions.map(session=>changes[session.id]?{...session,status:changes[session.id]}:session)});},finish(id,time,finishedAt){const hub=useHub.getState();hub.update({sessions:hub.sessions.map(session=>session.id===id?{...session,status:'completed',messages:[{id:id+'-'+finishedAt,role:'assistant',time,finishedAt,status:'completed',blocks:[]}]}:session)});},save:()=>useHub.getState().save()};
-function Fixture(){const state=useHub();const [version,remount]=useState(0);window.__qa.remount=()=>remount(value=>value+1);return <div style={{display:'flex',height:'100vh',background:'var(--bg)'}}><aside className='sidebar' style={{width:340,flex:'0 0 340px',position:'relative',padding:12,overflowY:'auto'}}><SessionList key={version} sessions={navigation(state)} workspaces={state.workspaces} activeId={state.activeSession} onSelect={id=>state.update({activeSession:id})} onAddProject={()=>{}}/></aside><main style={{padding:32}}><h1>项目内会话排序验收</h1><p>原始组件与状态投影；执行状态使用隔离数据。</p></main></div>}
+window.__qa.agent = ({ sessionId, runId }) => new Promise((resolve, reject) => {
+  window.__qa.finishSend = (fail) => {
+    delete window.__qa.finishSend;
+    if (fail) {
+      reject(Error('验收用执行器启动失败'));
+      return;
+    }
+    handleEvent({ sessionId, runId, kind: 'done', data: { status: 'completed' } });
+    resolve();
+  };
+});
+window.__qa.seedScroll = (group, index) => {
+  const grouped = group === 'projects';
+  const projects = grouped ? Array.from({ length: 18 }, (_, i) => ({
+    id: 'project-' + i, name: '验收项目 ' + i, path: '/qa/project-' + i,
+  })) : [];
+  const histories = Array.from({ length: 90 }, (_, i) => make(
+    'scroll-' + i, '验收会话 ' + i, grouped ? 'project-' + Math.floor(i / 5) : '',
+    { directory: '/qa', created: 90 - i },
+  ));
+  useHub.setState({
+    workspaces: projects, sessions: histories, activeSession: 'scroll-' + index,
+    activeWorkspace: histories[index].workspaceId,
+  });
+  window.__qa.remount();
+};
+function Fixture(){const state=useHub();const [version,remount]=useState(0);window.__qa.remount=()=>remount(value=>value+1);return <div style={{display:'flex',height:'100vh',background:'var(--bg)'}}><aside className='sidebar' style={{width:340,flex:'0 0 340px',position:'relative',padding:12,overflowY:${scrollOnly}?undefined:'auto'}}><SessionList key={version} sessions={navigation(state)} workspaces={state.workspaces} activeId={state.activeSession} onSelect={id=>state.update({activeSession:id})} onAddProject={()=>{}}/></aside>{${scrollOnly}?<Conversation/>:<main style={{padding:32}}><h1>项目内会话排序验收</h1><p>原始组件与状态投影；执行状态使用隔离数据。</p></main>}</div>}
 createRoot(document.getElementById('root')).render(<Fixture/>);
 `;
 let server, browser;
@@ -48,7 +76,7 @@ const pass = (name, details = {}) => {
   evidence.checks.push({ name, ...details });
   console.log("PASS", name, JSON.stringify(details));
 };
-try {
+acceptance: try {
   await build({
     root: resolve("apps/desktop"),
     configFile: resolve("apps/desktop/vite.config.ts"),
@@ -60,8 +88,12 @@ try {
         enforce: "pre",
         transform(code, id) {
           if (id === resolve("apps/desktop/src/main.tsx")) return source;
-          if (original && id === resolve("apps/desktop/src/components/SessionList.tsx"))
-            return original;
+          if (original && id === resolve(baselineFile)) return original;
+          if (scrollOnly && id === resolve("apps/desktop/src/lib/bridge.ts"))
+            return code.replace(
+              "  if (desktop) {",
+              '  if (command === "run_agent") return await (window as any).__qa.agent(args?.request);\n  if (desktop) {',
+            );
         },
       },
     ],
@@ -87,6 +119,7 @@ try {
     viewport: { width: 1100, height: 1000 },
     deviceScaleFactor: 2,
   });
+  page.setDefaultTimeout(10000);
   page.on("pageerror", (error) => evidence.errors.push(error.message));
   const seed = {
     projects: ["lumo", "other", "computer/qa/project"],
@@ -131,6 +164,88 @@ try {
     await page.locator("aside").screenshot({ path: join(output, name + ".png") });
     evidence.screenshots.push(name + ".png");
   };
+  if (scrollOnly) {
+    const list = page.locator(".chat-list");
+    const composer = page.locator(".composer .tiptap");
+    const paint = () =>
+      page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      );
+    for (const { group, index, fail, top } of [
+      { group: "recent", index: 42 },
+      { group: "projects", index: 65 },
+      { group: "recent", index: 43, fail: true },
+      { group: "recent", index: 44, top: true },
+    ]) {
+      const id = `scroll-${index}`;
+      const projectId = `project-${Math.floor(index / 5)}`;
+      await page.evaluate(({ group, index }) => window.__qa.seedScroll(group, index), {
+        group,
+        index,
+      });
+      if (group === "recent") await page.getByRole("button", { name: "展开最近会话" }).click();
+      const scope = group === "recent" ? "recentChats" : `workspace:${projectId}`;
+      const rows = list.locator(`[data-sort-scope="${scope}"]`);
+      const row = rows.and(list.locator(`[data-sort-id="${id}"]`));
+      await row.waitFor();
+      await composer.fill("验证发送后的侧栏位置");
+      const before = await row.evaluate((node, top) => {
+        const list = node.closest(".chat-list");
+        list.scrollTop = top
+          ? 0
+          : list.scrollTop +
+            node.getBoundingClientRect().top -
+            list.getBoundingClientRect().top -
+            2;
+        return list.scrollTop;
+      }, top);
+      await paint();
+      assert(top ? before === 0 : before > 700);
+      await composer.press("Enter");
+      await page.waitForFunction(() => !!window.__qa.finishSend, undefined, { timeout: 10000 });
+      await paint();
+      const sending = await list.evaluate((node) => node.scrollTop);
+      assert.equal(await rows.first().getAttribute("data-sort-id"), id);
+      if (group === "projects")
+        assert.equal(
+          await list.locator('[data-sort-scope="projects"]').first().getAttribute("data-sort-id"),
+          projectId,
+        );
+      assert.equal(await row.locator(".chat-open").getAttribute("aria-current"), "page");
+      await page.evaluate((fail) => window.__qa.finishSend(fail), fail);
+      const status = fail ? "error" : "completed";
+      await page.waitForFunction(
+        ({ id, status }) => {
+          const { activeSession, sessions } = window.__qa.hub.getState();
+          return (
+            activeSession === id && sessions.find((session) => session.id === id)?.status === status
+          );
+        },
+        { id, status },
+        { timeout: 10000 },
+      );
+      await page.getByText("验证发送后的侧栏位置", { exact: true }).waitFor();
+      if (fail) await page.getByText("验收用执行器启动失败", { exact: true }).first().waitFor();
+      await paint();
+      const completed = await list.evaluate((node) => node.scrollTop);
+      assert(
+        Math.abs(sending - before) <= 1,
+        `${group} scrolled when sending: ${before} to ${sending}`,
+      );
+      assert(
+        Math.abs(completed - before) <= 1,
+        `${group} scrolled when completing: ${before} to ${completed}`,
+      );
+      pass("发送和结束后的侧栏滚动位置", { group, status, before, sending, completed });
+    }
+    await list.hover();
+    await page.mouse.wheel(0, 250);
+    await page.waitForFunction(() => document.querySelector(".chat-list").scrollTop > 0);
+    pass("侧栏仍可用滚轮手动滚动");
+    assert.deepEqual(evidence.errors, []);
+    evidence.passed = true;
+    break acceptance;
+  }
   await waitOrder("lumo", seed["workspace:lumo"].slice(0, 5));
   pass("空闲会话沿用已有手动顺序，固定和定时会话不混入项目列表");
   await status({ "run-a": "thinking", "run-b": "approval", "run-c": "thinking" });

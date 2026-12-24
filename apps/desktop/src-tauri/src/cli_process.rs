@@ -6,6 +6,20 @@ use tokio::{
     time::{timeout, Duration},
 };
 
+/// Background CLI commands communicate through pipes, so Windows needs no console.
+pub(crate) fn hide_console(command: &mut Command) {
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
+#[cfg(windows)]
+pub(crate) fn hide_console_std(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+}
+
 /// A read-only query must reap its process before its installation-use permit
 /// is released. Dropping Command::output on timeout only requests termination.
 pub(crate) async fn output(
@@ -29,6 +43,7 @@ pub(crate) async fn output_with_limits(
         .to_str()
         .ok_or("CLI 入口编码无效")?;
     let generation = crate::cli_install::generations::use_program(program)?;
+    hide_console(command);
     #[cfg(unix)]
     command.process_group(0);
     command

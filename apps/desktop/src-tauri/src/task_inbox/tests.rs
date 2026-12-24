@@ -1736,13 +1736,79 @@ fn selected_role_reaches_actual_executor_model_and_instructions() {
     crate::storage::save(&file, &snapshot).unwrap();
     let mut item = submit(&store, ready_proposal("role-executor"), source()).unwrap();
     item.management.role = Some(roles::Choice { id: Some("writer".into()), name: "old".into(), version: 1, reason: "指定".into() });
+    item.management.role_policy = "specified:writer".into();
+    item.draft.native_model = Some("direct-model".into());
+    item.draft.automation = Some(automation::Policy {
+        role_mode: "specified".into(),
+        role_id: Some("writer".into()),
+        ..Default::default()
+    });
     write_on(&store.connection().unwrap(), &item).unwrap();
     let (started, _) = dispatch::start(&store, &file, &item.id, item.revision, item.draft.clone(), |session| { let path = dir.path().join("chats").join(session); std::fs::create_dir_all(&path).unwrap(); Ok(path.to_string_lossy().into()) }).unwrap();
     assert_eq!(started.management.role.as_ref().unwrap().version, 4);
-    let raw: String = store.connection().unwrap().query_row("SELECT document FROM host_queue_jobs WHERE json_extract(document,'$.request.runId')=?1", [started.run_id.as_deref()], |row| row.get(0)).unwrap();
-    let job: Value = serde_json::from_str(&raw).unwrap();
+    let queued_job = |task: &Item| -> Value {
+        let raw: String = store.connection().unwrap().query_row(
+            "SELECT document FROM host_queue_jobs WHERE json_extract(document,'$.request.runId')=?1",
+            [task.run_id.as_deref()],
+            |row| row.get(0),
+        ).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    };
+    let job = queued_job(&started);
     assert_eq!(job["request"]["nativeModel"], "specialist-model");
     assert!(job["request"]["instructions"].as_str().unwrap().contains("ROLE_SPECIALIST_INSTRUCTIONS"));
+
+    complete_queue(&store, &started);
+    let delivered = get_on(&store.connection().unwrap(), &started.id).unwrap();
+    let mut draft = delivered.draft.clone();
+    draft.automation = Some(automation::Policy { role_mode: "direct".into(), ..Default::default() });
+    let updated = update(&store, &delivered.id, delivered.revision, "policy", Some(draft)).unwrap();
+    assert_eq!(updated.management.role_policy, "specified:writer");
+    assert_eq!(updated.management.role.as_ref().unwrap().version, 4);
+
+    let mut request = action(&updated, "direct-rework", "rework");
+    request.note = Some("由所选执行器复核".into());
+    let (next, _) = dispatch::rework(&store, &file, &request).unwrap();
+    assert!(next.management.role.is_none());
+    let job = queued_job(&next);
+    assert_eq!(job["request"]["nativeModel"], "direct-model");
+    assert!(!job["request"]["instructions"].as_str().unwrap().contains("ROLE_SPECIALIST_INSTRUCTIONS"));
+}
+
+#[test]
+fn direct_role_policy_clears_previous_role_selection_and_mentions() {
+    let (_dir, store) = store();
+    let mut item = submit(&store, ready_proposal("direct-role-policy"), source()).unwrap();
+    item.management.role = Some(roles::Choice { id: Some("writer".into()), name: "文档专家".into(), version: 1, reason: "之前选择".into() });
+    let mut draft = item.draft.clone();
+    draft.automation = Some(automation::Policy { role_mode: "direct".into(), ..Default::default() });
+    draft.mention_ids = vec!["writer".into(), "resource:notes".into()];
+    let snapshot = json!({"roles":[{"id":"writer"}]});
+
+    roles::apply(&snapshot, &mut item, &mut draft, false).unwrap();
+
+    assert!(item.management.role.is_none());
+    assert!(item.management.role_policy.is_empty());
+    assert_eq!(draft.mention_ids, vec!["resource:notes"]);
+}
+
+#[test]
+fn saving_direct_role_policy_clears_persisted_role() {
+    let (_dir, store) = store();
+    for action in ["policy", "edit", "ready"] {
+        let mut item = submit(&store, ready_proposal(action), source()).unwrap();
+        item.management.role = Some(roles::Choice { id: Some("writer".into()), name: "文档专家".into(), version: 1, reason: "之前选择".into() });
+        item.management.role_policy = "specified:writer".into();
+        item.draft.mention_ids = vec!["writer".into(), "resource:notes".into()];
+        write_on(&store.connection().unwrap(), &item).unwrap();
+        let mut draft = item.draft.clone();
+        draft.automation = Some(automation::Policy { role_mode: "direct".into(), ..Default::default() });
+
+        let updated = update(&store, &item.id, item.revision, action, Some(draft)).unwrap();
+        assert!(updated.management.role.is_none(), "{action}");
+        assert!(updated.management.role_policy.is_empty());
+        assert_eq!(updated.draft.mention_ids, vec!["resource:notes"]);
+    }
 }
 
 #[test]
@@ -1751,6 +1817,11 @@ fn new_conversation_runs_get_current_rules_even_when_projection_already_points_a
     complete_queue(&store, &started);
     let config = automation::Settings { rules: "LATEST_TASK_RULE".into(), ..Default::default() };
     let db = store.connection().unwrap();
+    let mut delivered = get_on(&db, &started.id).unwrap();
+    delivered.management.role = Some(roles::Choice { id: Some("writer".into()), ..Default::default() });
+    delivered.management.role_policy = "specified:writer".into();
+    delivered.draft.automation = Some(automation::Policy { role_mode: "direct".into(), ..Default::default() });
+    write_on(&db, &delivered).unwrap();
     db.execute("INSERT INTO task_automation_settings VALUES(1,0,?1)", [serde_json::to_string(&config).unwrap()]).unwrap();
     let raw: String = db.query_row("SELECT document FROM host_queue_jobs LIMIT 1", [], |r| r.get(0)).unwrap();
     let value: Value = serde_json::from_str(&raw).unwrap();
@@ -1762,6 +1833,8 @@ fn new_conversation_runs_get_current_rules_even_when_projection_already_points_a
     automation::guard_request(&store, &mut request).unwrap();
     assert!(request.instructions.contains("LATEST_TASK_RULE"));
     let after = get_on(&db, &started.id).unwrap();
+    assert!(after.management.role.is_none());
+    assert!(after.management.role_policy.is_empty());
     assert_eq!(after.management.rules_run.as_deref(), Some("new-conversation-run"));
     assert_eq!(after.management.attempt, 2);
     request.instructions = "manual input".into();

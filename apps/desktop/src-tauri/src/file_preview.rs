@@ -32,6 +32,16 @@ fn preview_bytes(file: &std::path::Path) -> Result<Vec<u8>, String> {
 }
 
 pub fn file_page(file: &std::path::Path, offset: u64, text: bool) -> Result<Value, String> {
+    read_page(file, offset, text, 144 * 1024)
+}
+
+pub fn binary_page(file: &std::path::Path, offset: u64, max_bytes: u64) -> Result<Value, String> {
+    // The page is base64-encoded, then the encrypted relay envelope is
+    // base64-encoded again. Keep the result below the relay's 1 MiB frame limit.
+    read_page(file, offset, false, max_bytes.clamp(1, 384 * 1024))
+}
+
+fn read_page(file: &std::path::Path, offset: u64, text: bool, limit: u64) -> Result<Value, String> {
     use std::io::{Seek, SeekFrom};
     let mut input = std::fs::File::open(file).map_err(|e| e.to_string())?;
     let metadata = input.metadata().map_err(|e| e.to_string())?;
@@ -43,7 +53,7 @@ pub fn file_page(file: &std::path::Path, offset: u64, text: bool) -> Result<Valu
         .map(|time| format!("{}:{}", time.as_secs(), time.subsec_nanos()));
     input.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
     let mut buffer = Vec::new();
-    input.take(144 * 1024).read_to_end(&mut buffer).map_err(|e| e.to_string())?;
+    input.take(limit.min(total - offset)).read_to_end(&mut buffer).map_err(|e| e.to_string())?;
     let mut end = offset + buffer.len() as u64;
     let data = if text {
         if let Err(error) = std::str::from_utf8(&buffer) {
@@ -320,6 +330,22 @@ mod tests {
         let tail = file_page(&path, 56 * 1024 * 1024, true).unwrap();
         assert_eq!(tail["data"], "end");
         assert_eq!(tail["nextOffset"], Value::Null);
+        let binary = binary_page(&path, 0, u64::MAX).unwrap();
+        assert_eq!(binary["nextOffset"], 384 * 1024);
+        let data = binary["data"].as_str().unwrap();
+        assert_eq!(data.len(), 512 * 1024);
+        assert!(
+            base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap()
+                .starts_with(b"xxx")
+        );
+        let legacy = file_page(&path, 0, false).unwrap();
+        assert_eq!(legacy["nextOffset"], 144 * 1024);
+        let probe = binary_page(&path, 0, 1).unwrap();
+        assert_eq!(probe["data"], "eA==");
+        assert_eq!(probe["bytes"], 56 * 1024 * 1024 + 3);
+        assert_eq!(probe["revision"], legacy["revision"]);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

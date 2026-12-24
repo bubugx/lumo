@@ -83,7 +83,7 @@ export function RemoteDesk({
     },
     [device.id, epoch],
   );
-  const { frame, error, busy, stale, input, onFrameError } = useRemoteWindow(
+  const { frame, error, busy, stale, secureInput, input, onFrameError } = useRemoteWindow(
     attempt !== undefined ? `${device.id}:${attempt}` : undefined,
     request,
     {
@@ -93,7 +93,15 @@ export function RemoteDesk({
   );
   const playing = attempt !== undefined && (!!frame || !error);
   const live = online && !stale;
-  const status = !online ? "连接恢复中" : frame && stale ? "等待画面更新" : "已连接";
+  const status = !online
+    ? "连接恢复中"
+    : secureInput
+      ? "安全输入保护中"
+      : !frame && error
+        ? "画面中断"
+        : frame && stale
+          ? "等待画面更新"
+          : "已连接";
   const ratio = frame ? frame.width / frame.height : 16 / 9;
   const scale = zoom ? 1.65 : 1;
   const imageWidth = `calc(${scale} * min(100cqw - 32px, (100cqh - 32px) * ${ratio}))`;
@@ -135,7 +143,9 @@ export function RemoteDesk({
           </div>
         ) : (
           <div className="remote-player-placeholder" role={error ? "alert" : "status"}>
-            {error || (playing ? "正在连接电脑桌面…" : "画面已暂停")}
+            {secureInput
+              ? "被控 Mac 结束安全输入后，桌面会自动恢复。"
+              : error || (playing ? "正在连接电脑桌面…" : "画面已暂停")}
           </div>
         )}
       </div>
@@ -145,7 +155,6 @@ export function RemoteDesk({
             type="button"
             className="remote-player-control"
             onClick={() => setAttempt(playing ? undefined : (attempt ?? 0) + 1)}
-            disabled={playing && !frame}
           >
             {playing ? (
               <Pause size={17} aria-hidden="true" />

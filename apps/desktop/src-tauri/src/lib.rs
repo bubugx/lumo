@@ -119,6 +119,11 @@ use std::{collections::HashMap, io::Write, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::{process::Command, sync::Mutex};
 use types::*;
+fn background_command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    cli_process::hide_console(&mut command);
+    command
+}
 struct Hub {
     host: host_store::HostStore,
     installations: installations::Installations,
@@ -316,8 +321,15 @@ async fn refreshed_agent_path(base: &str) -> String {
     {
         let mut paths = paths;
         // A running GUI process does not inherit PATH changes made by a CLI installer.
-        let result=tokio::time::timeout(std::time::Duration::from_secs(5), Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command","[Environment]::GetEnvironmentVariable('Path','User'); [Environment]::GetEnvironmentVariable('Path','Machine')"]).kill_on_drop(true).output()).await;
-        if let Ok(Ok(output)) = result {
+        let mut registry_path = Command::new("powershell.exe");
+        registry_path.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Environment]::GetEnvironmentVariable('Path','User'); [Environment]::GetEnvironmentVariable('Path','Machine')",
+        ]);
+        let result = cli_process::output(&mut registry_path, std::time::Duration::from_secs(5)).await;
+        if let Ok(output) = result {
             if output.status.success() {
                 let registry = String::from_utf8_lossy(&output.stdout)
                     .lines()
@@ -571,6 +583,9 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
             let mut version_command = Command::new(&command);
             version_command.arg("--version").env("PATH", &path).envs(&a.env);
             agent_storage::configure(&mut version_command, &prepared, &a);
+            if cursor_models::is_cursor(&a) {
+                version_command.env("NO_OPEN_BROWSER", "1");
+            }
             let version = cli_process::output(&mut version_command, std::time::Duration::from_secs(7)).await;
             let output = match version {
                 Ok(output) if output.status.success() => output,
@@ -594,6 +609,9 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
                 let mut check=Command::new(&command);
                 check.args(args).env("PATH", &path).envs(&a.env).kill_on_drop(true);
                 agent_storage::configure(&mut check,&prepared,&a);
+                if cursor_models::is_cursor(&a) {
+                    check.env("NO_OPEN_BROWSER", "1");
+                }
                 match cli_process::output(&mut check, std::time::Duration::from_secs(8)).await {
                     Ok(output) => auth_readiness(output.status.success(), &format!("{} {}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr)), login),
                     _ => ("unknown".to_string(), format!("登录状态检查超时或不可用。可先在终端运行 {login}，再重新检测。")),
@@ -2127,11 +2145,14 @@ async fn read_preview_size(view: tauri::Webview, cwd: String, path: String) -> R
         .await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn read_preview_page(view: tauri::Webview, cwd: String, path: String, offset: u64, workspace_only: bool, text: bool) -> Result<Value, String> {
+async fn read_preview_page(view: tauri::Webview, cwd: String, path: String, offset: u64, workspace_only: bool, text: bool, max_bytes: Option<u64>) -> Result<Value, String> {
     if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
     tauri::async_runtime::spawn_blocking(move || {
         let file = if workspace_only { storage::within(&cwd, &path)? } else { file_access::preview_path(&cwd, &path)? };
-        file_preview::file_page(&file, offset, text)
+        match (text, max_bytes) {
+            (false, Some(max_bytes)) => file_preview::binary_page(&file, offset, max_bytes),
+            _ => file_preview::file_page(&file, offset, text),
+        }
     }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
@@ -2246,7 +2267,7 @@ async fn git_change_baseline(cwd: String) -> Result<Value, String> {
     git_snapshot(cwd, false).await
 }
 async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
-    let status = Command::new("git")
+    let status = background_command("git")
         // A read-only changes view must not race checkpoint capture for the index.
         .env("GIT_OPTIONAL_LOCKS", "0")
         .args([
@@ -2320,7 +2341,7 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
         return Err(format!("无法读取 Git 变更：{}", error.trim()));
     }
     let branch = if details {
-        Command::new("git")
+        background_command("git")
             .args(["branch", "--show-current"])
             .current_dir(&cwd)
             .output()
@@ -2337,7 +2358,7 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
         .collect::<Vec<_>>()
         .into_iter();
     let mut files = vec![];
-    let prefix_output = Command::new("git")
+    let prefix_output = background_command("git")
         .args(["rev-parse", "--show-prefix"])
         .current_dir(&cwd)
         .output()
@@ -2347,7 +2368,7 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
         .trim()
         .to_string();
     let stats = if details {
-        Command::new("git")
+        background_command("git")
             .args(["-c", "diff.autoRefreshIndex=false"])
             .args(["diff", "--numstat", "-z", "HEAD", "--", "."])
             .current_dir(&cwd)
@@ -2446,7 +2467,7 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
 #[tauri::command]
 async fn git_diff(cwd: String, path: String) -> Result<String, String> {
     storage::within(&cwd, &path)?;
-    let result = Command::new("git")
+    let result = background_command("git")
         .args(["diff", "HEAD", "--", &path])
         .current_dir(&cwd)
         .output()
@@ -2455,7 +2476,7 @@ async fn git_diff(cwd: String, path: String) -> Result<String, String> {
     if result.status.success() && !result.stdout.is_empty() {
         return Ok(String::from_utf8_lossy(&result.stdout).into());
     }
-    let tracked = Command::new("git")
+    let tracked = background_command("git")
         .args(["ls-files", "--error-unmatch", "--", &path])
         .current_dir(&cwd)
         .output()
@@ -2466,7 +2487,7 @@ async fn git_diff(cwd: String, path: String) -> Result<String, String> {
     if result.status.success() && tracked {
         return Ok(String::new());
     }
-    let repo = Command::new("git")
+    let repo = background_command("git")
         .args(["rev-parse", "--is-inside-work-tree"])
         .current_dir(&cwd)
         .output()

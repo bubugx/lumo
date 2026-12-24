@@ -155,15 +155,25 @@ pub(super) async fn choose(app: &AppHandle, draft: &Draft, automatic: bool) -> R
     )
 }
 
+pub(super) fn clear_if_direct(management: &mut automation::Management, draft: &mut Draft) -> bool {
+    if !draft.automation.as_ref().is_some_and(|p| p.role_mode == "direct") {
+        return false;
+    }
+    if let Some(id) = management.role.take().and_then(|role| role.id) {
+        draft.mention_ids.retain(|mentioned| mentioned != &id);
+    }
+    management.role_policy.clear();
+    true
+}
+
 pub(super) fn apply(snapshot: &Value, item: &mut Item, draft: &mut Draft, automatic: bool) -> Result<(), String> {
-    let Some(choice) = &item.management.role else {
-        return Ok(());
-    };
-    let Some(id) = choice.id.as_deref() else {
-        return Ok(());
-    };
-    let automatic = automatic || draft.automation.as_ref().is_none_or(|p| p.role_mode == "auto");
-    let current = selected(snapshot, id, &choice.reason, automatic)?;
+    if !clear_if_direct(&mut item.management, draft) {
+        let Some(Choice { id: Some(id), reason, .. }) = &item.management.role else {
+            return Ok(());
+        };
+        let automatic = automatic || draft.automation.as_ref().is_none_or(|p| p.role_mode == "auto");
+        item.management.role = Some(selected(snapshot, id, reason, automatic)?);
+    }
     draft.mention_ids.retain(|mentioned| {
         !snapshot["roles"]
             .as_array()
@@ -171,7 +181,8 @@ pub(super) fn apply(snapshot: &Value, item: &mut Item, draft: &mut Draft, automa
             .flatten()
             .any(|r| r["id"] == *mentioned)
     });
-    draft.mention_ids.push(id.into());
-    item.management.role = Some(current);
+    if let Some(id) = item.management.role.as_ref().and_then(|role| role.id.as_ref()) {
+        draft.mention_ids.push(id.clone());
+    }
     Ok(())
 }

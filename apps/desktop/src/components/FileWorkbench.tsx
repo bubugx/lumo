@@ -1422,6 +1422,7 @@ function FileEditor({
       cwd,
       path: selected,
       offset: 0,
+      maxBytes: 1,
       workspaceOnly: false,
       text: false,
     });

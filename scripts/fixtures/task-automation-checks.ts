@@ -14,7 +14,7 @@ import {
   refreshTaskInbox,
 } from "../../apps/desktop/src/lib/task-inbox";
 import { useHub, syncHostProjection } from "../../apps/desktop/src/lib/store";
-import { useTheme } from "../../apps/desktop/src/lib/theme";
+import { applyTheme, useTheme } from "../../apps/desktop/src/lib/theme";
 
 type QA = {
   click: (name: string, root?: ParentNode) => Promise<void>;
@@ -44,6 +44,13 @@ function check(value: unknown, message: string): asserts value {
   if (!value) throw Error(message);
 }
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+function setBoardAppearance(mode: "light" | "dark", motion: "system" | "reduce") {
+  // A native theme broadcast would clear the fixture's motion setting on its return.
+  const settings = { ...useTheme.getState().settings, mode };
+  useTheme.setState({ settings });
+  applyTheme(settings);
+  document.documentElement.dataset.motion = motion;
+}
 const policy = (patch: Partial<TaskAutomation> = {}): TaskAutomation => ({
   roleMode: "direct",
   rules: "TASK_RULE_CHECK",
@@ -441,8 +448,7 @@ export function taskAutomationChecks(qa: QA) {
     },
     async automationQueues() {
       await getCurrentWindow().setSize(new LogicalSize(1440, 940));
-      useTheme.getState().set({ mode: "light" });
-      document.documentElement.dataset.motion = "system";
+      setBoardAppearance("light", "system");
       await saveTaskAutomation({ ...(await settings()), enabled: false, columns: [] });
       await qa.click("显示设置");
       const display = document.querySelector(".inbox-display-popover")!;
@@ -659,14 +665,12 @@ export function taskAutomationChecks(qa: QA) {
         );
         await qa.click("取消", document.querySelector('[role="dialog"]')!);
         await qa.capture("queues-board-light");
-        useTheme.getState().set({ mode: "dark" });
-        document.documentElement.dataset.motion = "system";
+        setBoardAppearance("dark", "system");
         await qa.click("管理任务队列");
         await qa.capture("queues-manage-dark");
         await qa.click("取消", document.querySelector('[role="dialog"]')!);
         await getCurrentWindow().setSize(new LogicalSize(1050, 700));
-        useTheme.getState().set({ mode: "dark" });
-        document.documentElement.dataset.motion = "reduce";
+        setBoardAppearance("dark", "reduce");
         await qa.capture("queues-board-narrow");
         check(
           document.documentElement.scrollWidth <= window.innerWidth,
@@ -724,8 +728,8 @@ export function taskAutomationChecks(qa: QA) {
     },
     async automationShowcase({ reduced }: { reduced: boolean }) {
       const name = reduced ? "roles-and-motion-reduced" : "roles-and-motion-normal";
-      useTheme.getState().set({ mode: "light" });
-      document.documentElement.dataset.motion = reduced ? "reduce" : "system";
+      const motion = reduced ? "reduce" : "system";
+      setBoardAppearance("light", motion);
       await getCurrentWindow().setSize(new LogicalSize(1440, 940));
       await saveTaskAutomation({
         ...(await settings()),
@@ -833,6 +837,7 @@ export function taskAutomationChecks(qa: QA) {
               ),
             );
           });
+        check(document.documentElement.dataset.motion === motion, "Motion preference changed");
         if (!reduced) {
           check(interrupted, "The pending-animation refresh was not exercised");
           check(
@@ -1467,6 +1472,11 @@ export function taskAutomationChecks(qa: QA) {
       await saveTaskAutomation({ ...(await settings()), enabled: true });
       await waitStage(qa, target.id, "review");
       await open(qa, target.id, "任务");
+      const taskSettings = await qa.until(
+        () => document.querySelector<HTMLElement>(".inbox-task-setting > summary"),
+        "task settings",
+      );
+      taskSettings.click();
       await qa.click("任务队列");
       const defaultQueue = await qa.until(
         () =>

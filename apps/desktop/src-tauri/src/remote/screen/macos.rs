@@ -1,4 +1,4 @@
-use super::{Input, Key};
+use super::{Input, Key, SECURE_INPUT};
 use core_graphics::{
     access::ScreenCaptureAccess,
     base::{kCGBitmapByteOrder32Big, kCGImageAlphaNoneSkipLast},
@@ -17,19 +17,18 @@ use core_graphics::{
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
 }
-#[link(name = "Carbon", kind = "framework")]
-unsafe extern "C" {
-    fn IsSecureEventInputEnabled() -> bool;
+fn check_secure_input() -> Result<(), String> {
+    if crate::computer_tools::secure_input() {
+        return Err(SECURE_INPUT.into());
+    }
+    Ok(())
 }
 
 pub(super) fn ready() -> Result<(), String> {
     if !ScreenCaptureAccess.preflight() || !unsafe { AXIsProcessTrusted() } {
         return Err("请在被控 Mac 的「系统设置 → 隐私与安全性」中为 Lumo 开启屏幕录制和辅助功能，再重新打开 Lumo".into());
     }
-    if unsafe { IsSecureEventInputEnabled() } {
-        return Err("Mac 正在接收安全输入，远程桌面已停止".into());
-    }
-    Ok(())
+    check_secure_input()
 }
 pub(super) fn dimensions() -> Result<(u32, u32), String> {
     let size = CGDisplay::main().bounds().size;
@@ -42,6 +41,7 @@ fn source() -> Result<CGEventSource, String> {
 }
 
 pub(super) fn capture((width, height): (u32, u32)) -> Result<Vec<u8>, String> {
+    check_secure_input()?;
     let display = CGDisplay::main();
     let image = display.image().ok_or("macOS 未返回主屏幕图像")?;
     let mut bitmap = CGContext::create_bitmap_context(
@@ -189,6 +189,7 @@ fn events(action: Input, size: (u32, u32), src: CGEventSource) -> Result<Vec<CGE
 
 pub(super) fn input(action: Input, size: (u32, u32)) -> Result<(), String> {
     let batch = events(action, size, source()?).map_err(|_| "无法创建桌面操作")?;
+    check_secure_input()?;
     for event in batch {
         event.post(CGEventTapLocation::HID);
     }

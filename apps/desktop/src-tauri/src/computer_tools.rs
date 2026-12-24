@@ -6,6 +6,8 @@ mod background;
 #[cfg(target_os = "macos")]
 mod capture_scope;
 #[cfg(target_os = "macos")]
+pub(crate) use capture_scope::secure_input;
+#[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 mod permissions;

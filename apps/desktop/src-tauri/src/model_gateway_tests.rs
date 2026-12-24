@@ -115,6 +115,25 @@ async fn fixture(api: Api, mode: &str) -> Fixture {
         if matches!(mode.as_str(), "bearer_gate" | "bearer_rejected") && !bearer {
             return error(StatusCode::UNAUTHORIZED,BEARER_REQUIRED)
         }
+        if mode=="route_auth" && (!bearer || !path.ends_with(api.path())) {
+            return error(StatusCode::UNAUTHORIZED,BEARER_REQUIRED)
+        }
+        if mode=="route_model_missing" {
+            if path.ends_with("messages") {return error(StatusCode::UNAUTHORIZED,BEARER_REQUIRED)}
+            if path.ends_with(api.path()) {return Json(json!({"error":{"type":"model_not_found","message":"模型不存在"}})).into_response()}
+        }
+        if mode=="invalid_key" {
+            return (StatusCode::UNAUTHORIZED,Json(json!({"error":{"code":"invalid_api_key","message":"Authentication required. Invalid Bearer token."}}))).into_response()
+        }
+        if mode=="invalid_token_message" {
+            return (StatusCode::UNAUTHORIZED,Json(json!({"error":{"message":"Authentication required. Invalid Bearer token."}}))).into_response()
+        }
+        if mode=="invalid_token_header" {
+            return (StatusCode::UNAUTHORIZED,[("www-authenticate",r#"Bearer realm="models", error="invalid_token""#)],Json(json!({"message":"Authentication required"}))).into_response()
+        }
+        if mode=="soft_invalid_token" {
+            return Json(json!({"error":{"code":"invalid_token","message":"Token expired"}})).into_response()
+        }
         if mode=="rate_limit" {return (StatusCode::TOO_MANY_REQUESTS,[("retry-after","60")],"busy").into_response()}
         if mode=="soft_limit" {return Json(json!({"error":{"code":"rate_limit_error","message":"busy"}})).into_response()}
         if mode=="bearer_rejected" {return error(StatusCode::UNAUTHORIZED,"Invalid token")}
@@ -216,6 +235,125 @@ async fn a_rejected_bearer_does_not_retry_other_model_endpoints() {
     let records = server.requests.lock().await;
     assert_eq!(records.len(), 2);
     assert!(records.iter().all(|entry| entry.0 == "/v1/messages"));
+}
+
+#[tokio::test]
+async fn claude_auto_detects_an_openai_endpoint_after_a_route_specific_auth_challenge() {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for api in [Api::Chat, Api::Responses] {
+        let server = fixture(api, "route_auth").await;
+        let config = profile(&server.url, "auto");
+        // Use a fresh gateway first, before a model test or Codex can prime the cache.
+        let gateway = Gateway::start(&config, "upstream-secret").await.unwrap();
+        let response = client
+            .post(format!("{}/messages", gateway.base_url))
+            .bearer_auth(&gateway.token)
+            .json(&request(Api::Messages, true))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let reply = response.text().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert!(reply.contains("message_stop"));
+
+        let records = server.requests.lock().await;
+        let paths: Vec<_> = records.iter().map(|record| record.0.as_str()).collect();
+        let expected = if api == Api::Chat {
+            vec!["/v1/messages", "/v1/messages", "/v1/chat/completions"]
+        } else {
+            vec![
+                "/v1/messages",
+                "/v1/messages",
+                "/v1/chat/completions",
+                "/v1/responses",
+            ]
+        };
+        assert_eq!(paths, expected);
+        assert_eq!(records[0].2["x-api-key"], "upstream-secret");
+        assert!(records[1..]
+            .iter()
+            .all(|record| record.2["authorization"] == "Bearer upstream-secret"));
+    }
+}
+
+#[tokio::test]
+async fn model_errors_after_a_route_challenge_are_not_masked_by_the_first_401() {
+    let server = fixture(Api::Chat, "route_model_missing").await;
+    let config = profile(&format!("{}/messages", server.url), "auto");
+    let error = probe(&config, "upstream-secret").await.unwrap_err();
+    assert!(
+        error.contains("HTTP 404") && error.contains("模型不存在"),
+        "{error}"
+    );
+    let requests = server.requests.lock().await;
+    let paths: Vec<_> = requests.iter().map(|record| record.0.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["/v1/messages", "/v1/messages", "/v1/chat/completions"]
+    );
+}
+
+#[tokio::test]
+async fn explicit_credential_rejections_return_401_without_retrying() {
+    for mode in [
+        "invalid_key",
+        "soft_invalid_token",
+        "invalid_token_header",
+        "invalid_token_message",
+    ] {
+        let server = fixture(Api::Chat, mode).await;
+        let error = probe(&profile(&server.url, "auto"), "upstream-secret")
+            .await
+            .unwrap_err();
+        assert!(error.contains("HTTP 401"), "{mode}: {error}");
+        assert_eq!(server.requests.lock().await.len(), 1, "{mode}");
+    }
+}
+
+#[test]
+fn string_credential_errors_are_unauthorized_without_guessing_unknown_error_codes() {
+    for code in ["invalid_token", "invalid_api_key"] {
+        assert_eq!(
+            reported_status(&json!({"error":code})),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        reported_status(&json!({"error":"404"})),
+        StatusCode::BAD_GATEWAY
+    );
+    assert!(!headers_require_bearer(
+        StatusCode::UNAUTHORIZED,
+        &HeaderMap::new(),
+        &json!({"message":"Authentication required. Bearer token has expired."})
+    ));
+}
+
+#[tokio::test]
+async fn full_api_urls_are_used_first_and_explicit_protocols_stay_pinned() {
+    let server = fixture(Api::Chat, "route_auth").await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("{}/chat/completions", server.url.trim_end_matches("/v1"));
+    for (protocol, expected) in [
+        ("auto", StatusCode::OK),
+        ("anthropic", StatusCode::UNAUTHORIZED),
+    ] {
+        let gateway = Gateway::start(&profile(&url, protocol), "upstream-secret").await.unwrap();
+        let response = client
+            .post(format!("{}/messages", gateway.base_url))
+            .bearer_auth(&gateway.token)
+            .json(&request(Api::Messages, true))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert_eq!(status, expected, "{body}");
+    }
+    let records = server.requests.lock().await;
+    let paths: Vec<_> = records.iter().map(|record| record.0.as_str()).collect();
+    assert_eq!(paths, ["/chat/completions", "/messages", "/messages"]);
 }
 
 #[tokio::test]

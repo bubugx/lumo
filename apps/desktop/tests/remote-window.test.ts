@@ -452,3 +452,226 @@ test("a click behind a hover cannot follow it into a renewed desktop", async () 
   expect(sentInputs()).toEqual([move]);
   expect(viewer.busy).toBe(false);
 });
+
+test("an active Mac prompt clears the display, waits past the view lease and resumes without input replay", async () => {
+  request
+    .mockResolvedValueOnce(frame)
+    .mockRejectedValueOnce(Error("Mac 正在接收安全输入，远程桌面已暂停"))
+    .mockRejectedValueOnce(Error("远程桌面已关闭，请重新连接"))
+    .mockRejectedValueOnce(Error("Mac 正在接收安全输入，远程桌面已暂停"))
+    .mockResolvedValueOnce({ ...frame, id: "after-prompt" });
+  await render(true);
+  await poll();
+  expect(viewer.secureInput).toBe(true);
+  expect(viewer.frame).toBeUndefined();
+  expect(viewer.stale).toBe(true);
+  expect(await viewer.input(action, frame)).toBe(false);
+  await act(async () => vi.advanceTimersByTimeAsync(1220));
+  expect(viewer.secureInput).toBe(true);
+  expect(viewer.frame).toBeUndefined();
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(viewer.secureInput).toBe(false);
+  expect(viewer.frame?.id).toBe("after-prompt");
+  expect(sentInputs()).toEqual([]);
+  await act(async () => expect(await viewer.input(action)).toBe(true));
+  expect(request).toHaveBeenLastCalledWith(
+    "remote_screen_input",
+    expect.objectContaining({ id: "after-prompt" }),
+  );
+});
+
+test("a desktop opened during secure input waits without requiring a second click", async () => {
+  const prompt = Error("Mac 正在接收安全输入，远程桌面已暂停");
+  request.mockRejectedValueOnce(prompt).mockRejectedValueOnce(prompt).mockResolvedValueOnce(frame);
+  await render(true);
+  expect(viewer.secureInput).toBe(true);
+  expect(viewer.frame).toBeUndefined();
+  await act(async () => vi.advanceTimersByTimeAsync(2000));
+  expect(viewer.secureInput).toBe(false);
+  expect(viewer.frame).toEqual(frame);
+  expect(request.mock.calls).toHaveLength(3);
+  expect(
+    request.mock.calls.every(
+      ([method, args]) =>
+        method === "remote_screen_open" && args.viewer === request.mock.calls[0][1].viewer,
+    ),
+  ).toBe(true);
+});
+
+test("a protection error on input fences a concurrent frame and waits for a new image from a legacy host", async () => {
+  const delayed = Promise.withResolvers<typeof frame>();
+  request
+    .mockResolvedValueOnce(frame)
+    .mockReturnValueOnce(delayed.promise)
+    .mockRejectedValueOnce(Error("Mac 正在接收安全输入，远程桌面已停止"))
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ ...frame, revision: "safe" });
+  await render(true);
+  await poll();
+  await act(async () => expect(await viewer.input(action)).toBe(false));
+  expect(viewer.secureInput).toBe(true);
+  expect(viewer.frame).toBeUndefined();
+  await act(async () => delayed.resolve({ ...frame, revision: "in-flight" }));
+  expect(viewer.frame).toBeUndefined();
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(viewer.frame).toBeUndefined();
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(viewer.frame?.revision).toBe("safe");
+  expect(viewer.secureInput).toBe(false);
+});
+
+test("a lock reported by input clears the desktop immediately and discards any in-flight frame", async () => {
+  const locked = "电脑已锁定或不在当前登录桌面";
+  const delayed = Promise.withResolvers<typeof frame>();
+  request
+    .mockResolvedValueOnce(frame)
+    .mockReturnValueOnce(delayed.promise)
+    .mockRejectedValueOnce(Error(locked));
+  await render(true);
+  await poll();
+  await act(async () => expect(await viewer.input(action)).toBe(false));
+  expect(viewer.frame).toBeUndefined();
+  expect(viewer.stale).toBe(true);
+  expect(viewer.error).toBe(locked);
+  await act(async () => {
+    delayed.resolve({ ...frame, revision: "late" });
+    await vi.advanceTimersByTimeAsync(2000);
+  });
+  expect(viewer.frame).toBeUndefined();
+  expect(await viewer.input(action, frame)).toBe(false);
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(request).toHaveBeenLastCalledWith("remote_screen_close", { id: frame.id });
+});
+
+test("a host lock reported by a pending input stops secure input recovery for that viewer", async () => {
+  const locked = "电脑已锁定或不在当前登录桌面";
+  const pending = Promise.withResolvers<void>();
+  request
+    .mockResolvedValueOnce(frame)
+    .mockReturnValueOnce(pending.promise)
+    .mockRejectedValueOnce(Error("Mac 正在接收安全输入，远程桌面已暂停"));
+  await render(true);
+  await act(async () => {
+    void viewer.input(action);
+  });
+  await poll();
+  expect(viewer.secureInput).toBe(true);
+  await act(async () => pending.reject(Error(locked)));
+  expect(viewer.error).toBe(locked);
+  expect(viewer.secureInput).toBe(false);
+  await act(async () => vi.advanceTimersByTimeAsync(2000));
+  expect(request).toHaveBeenLastCalledWith("remote_screen_close", { id: frame.id });
+});
+
+test("a permanent failure after secure input replaces the recovery notice and stops polling", async () => {
+  const locked = "电脑已锁定或不在当前登录桌面";
+  request
+    .mockResolvedValueOnce(frame)
+    .mockRejectedValueOnce(Error("Mac 正在接收安全输入，远程桌面已暂停"))
+    .mockRejectedValueOnce(Error(locked));
+  await render(true);
+  await poll();
+  expect(viewer.secureInput).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(2000));
+  expect(viewer.error).toBe(locked);
+  expect(viewer.secureInput).toBe(false);
+  expect(viewer.frame).toBeUndefined();
+  expect(request).toHaveBeenLastCalledWith("remote_screen_close", { id: frame.id });
+});
+
+test("a late decode error from the hidden image does not cancel secure input recovery", async () => {
+  const next = { ...frame, revision: "resumed" };
+  request
+    .mockResolvedValueOnce(frame)
+    .mockRejectedValueOnce(Error("Mac 正在接收安全输入，远程桌面已暂停"))
+    .mockResolvedValueOnce(next);
+  await render(true);
+  const delayedError = viewer.onFrameError;
+  await poll();
+  await act(async () => delayedError(frame));
+  expect(viewer.secureInput).toBe(true);
+  expect(viewer.error).toBeUndefined();
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(viewer.frame).toEqual(next);
+  expect(viewer.stale).toBe(false);
+});
+
+test("going offline during secure input stops retries and discards a late recovery frame", async () => {
+  const retry = Promise.withResolvers<typeof frame>();
+  request
+    .mockResolvedValueOnce(frame)
+    .mockRejectedValueOnce(Error("Mac 正在接收安全输入，远程桌面已暂停"))
+    .mockReturnValueOnce(retry.promise);
+  await render(true);
+  await poll();
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  await render(true, false);
+  await act(async () => {
+    retry.resolve({ ...frame, revision: "late" });
+    await vi.advanceTimersByTimeAsync(3000);
+  });
+  expect(viewer.secureInput).toBe(false);
+  expect(viewer.frame).toBeUndefined();
+  expect(await viewer.input(action, frame)).toBe(false);
+  expect(request.mock.calls.map(([method]) => method)).toEqual([
+    "remote_screen_open",
+    "remote_screen_frame",
+    "remote_screen_frame",
+    "remote_screen_close",
+  ]);
+  request.mockResolvedValueOnce({ ...frame, id: "reconnected" });
+  await render(true);
+  expect(viewer.frame?.id).toBe("reconnected");
+  expect(viewer.stale).toBe(false);
+});
+
+test("a late scroll receipt cannot discard new scrolls after secure input", async () => {
+  const oldScroll = Promise.withResolvers<void>();
+  const newScroll = Promise.withResolvers<void>();
+  const reverse = { ...scroll, delta: 4 };
+  request
+    .mockResolvedValueOnce(frame)
+    .mockReturnValueOnce(oldScroll.promise)
+    .mockRejectedValueOnce(Error("Mac 正在接收安全输入，远程桌面已暂停"))
+    .mockResolvedValueOnce({ ...frame, revision: "resumed" })
+    .mockReturnValueOnce(newScroll.promise);
+  await render(true);
+  await act(async () => {
+    await viewer.input(scroll);
+    await viewer.input(scroll);
+  });
+  await poll();
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(viewer.frame?.revision).toBe("resumed");
+  await act(async () => {
+    await viewer.input(reverse);
+    await viewer.input(reverse);
+    oldScroll.resolve();
+  });
+  expect(sentInputs()).toEqual([scroll, reverse]);
+  await act(async () => {
+    newScroll.resolve();
+    await vi.advanceTimersByTimeAsync(32);
+  });
+  expect(sentInputs()).toEqual([scroll, reverse, reverse]);
+});
+
+test("secure input triggered by scrolling stays hidden through a transient frame error", async () => {
+  request
+    .mockResolvedValueOnce(frame)
+    .mockRejectedValueOnce(Error("Mac 正在接收安全输入，远程桌面已暂停"))
+    .mockRejectedValueOnce(Error("桌面画面暂时无法更新"))
+    .mockResolvedValueOnce({ ...frame, revision: "resumed" });
+  await render(true);
+  await act(async () => {
+    await viewer.input(scroll);
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(viewer.secureInput).toBe(true);
+  expect(viewer.frame).toBeUndefined();
+  expect(await viewer.input(action, frame)).toBe(false);
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  expect(viewer.frame?.revision).toBe("resumed");
+  expect(viewer.secureInput).toBe(false);
+  expect(sentInputs()).toEqual([scroll]);
+});

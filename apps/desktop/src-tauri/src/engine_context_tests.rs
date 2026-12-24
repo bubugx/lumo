@@ -445,6 +445,12 @@ async fn real_codex_forks_before_first_and_middle_turn_without_model_execution()
     // Durable dispatch/reconciliation policy is covered independently by the
     // host-store + real stdio fixture test above, not fabricated by this probe.
     request.resume_id = Some(prepared[0].thread_id.clone());
+    let artifacts = root
+        .join("workspace")
+        .canonicalize()
+        .unwrap()
+        .join(".lumo/sessions/fork-verification/artifacts");
+    let scratch = crate::data_paths::scratch(&request.session_id).unwrap();
     let mut first_text = None;
     for round in 0..2 {
         request.run_id = format!("real-seed-{round}");
@@ -484,10 +490,17 @@ async fn real_codex_forks_before_first_and_middle_turn_without_model_execution()
         .await
         .unwrap();
         assert_eq!(outcome["status"], "completed", "{outcome}");
-        first_text = Some(vec![format!(
-            "HISTORICAL_LUMO_中文😀\u{2028}\u{2029}\n{}",
-            "SEED_CURRENT_0. Reply briefly. Do not use tools."
-        )]);
+        let expected = format!(
+            "{}\n\n{}",
+            request.prompt,
+            crate::data_paths::instructions(&artifacts.join(&request.run_id), scratch.path())
+        );
+        assert_eq!(p.request.prompt, expected);
+        if round == 0 {
+            first_text = Some(vec![format!(
+                "HISTORICAL_LUMO_中文😀\u{2028}\u{2029}\n{expected}"
+            )]);
+        }
         p.connection.close();
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -500,8 +513,7 @@ async fn real_codex_forks_before_first_and_middle_turn_without_model_execution()
     let report = json!({"passed":true,"realCli":true,"modelSource":"isolated local synthetic service","emptyPrefix":prepared[0].retained_turns==0,"exactMiddlePrefix":prepared[1].retained_turns==1,"noModelCallDuringFork":true,"sourceNativeGoalPreserved":true,"forkNativeGoalsAbsent":true,"goalProofPersistable":prepared.iter().all(|f|f.goal_detached),"continuedContextExcludesRevertedTurn":true,"nativeEmptyHeadVerified":true,"nativeSeedInputHook":true,"nativePersistedFirstInputMatched":true,"unicodeLineSeparatorsPreserved":true,"historicalPrefixOccursOnce":true,"controlForks":2,"modelCalls":all.len()});
     println!("REAL_CONTEXT_FORK {report}");
     std::fs::write(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../work/agent-install-research/context-fork-real-result.json"),
+        cli_test_report("context-fork-real-result.json"),
         serde_json::to_string_pretty(&report).unwrap(),
     )
     .unwrap();

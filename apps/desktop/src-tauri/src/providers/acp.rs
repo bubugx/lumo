@@ -8,12 +8,12 @@ impl ProviderAdapter for Acp {
             let init = p.initialize_acp().await?;
             let params = json!({"cwd":p.request.cwd,"mcpServers":[]});
             let (session, list) = if cursor {
-                // The catalog can take several seconds on a fresh CLI process.
-                // Fetch it alongside the session so either response can supply model options.
+                // Model discovery can run at startup. Do not retry a session
+                // with authenticate here: Cursor can open browser sign-in.
                 let (session, list) = tokio::join!(
                     timeout(
                         Duration::from_secs(8),
-                        acp_session(&p, &init, "session/new", params)
+                        p.rpc("session/new", params)
                     ),
                     p.rpc_wait("cursor/list_available_models", json!({}), Some(8))
                 );
@@ -266,7 +266,6 @@ fn emit_message_chunk(p: &Process, text: &str) {
     p.emit("text", json!({"id":"acp","text":text,"delta":true}));
 }
 
-// Discover model identifiers from the CLI itself, without starting a user turn.
 async fn authenticate_acp(p: &Process, init: &Value) -> Result<(), String> {
     // Called only after an explicit authentication-required protocol error.
     if init["authMethods"]
