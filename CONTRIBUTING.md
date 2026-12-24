@@ -26,7 +26,7 @@ replace `YOUR_GITHUB_USERNAME` with your account name.
 ```sh
 git clone https://github.com/YOUR_GITHUB_USERNAME/lumo.git
 cd lumo
-git switch -c my-change
+git switch -c feature/my-change
 pnpm install --frozen-lockfile
 cp .env.example .env
 pnpm run dev:server
@@ -83,3 +83,5 @@ include the required flag.
   you ran, and include a screenshot or recording for a visible change.
   For code changes, run `pnpm run check` and `pnpm test`. For a docs change,
   verify the links and any commands you changed.
+
+Use `feature/<topic>` for features, `fix/<topic>` for fixes, and `perf/<topic>` for performance work. Open a pull request to `main` and wait for the required `Verified` check. Maintainers use `release/vX.Y.Z` and the matching tag for [client releases](docs/client-release-pipeline.md).
