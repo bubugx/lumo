@@ -307,6 +307,7 @@ export function RoleDirectory({
   );
 }
 import { knowledgeExtensions } from "./KnowledgeLibrary";
+import { knowledgeImportName } from "../lib/knowledge-import-name";
 export function ComposerContexts({
   ids,
   resources,
@@ -406,7 +407,7 @@ export function ContextPicker({
         kind === "knowledge"
           ? await call<Resource>("save_knowledge", {
               path: null,
-              name: (path.split("/").pop() || "知识文档").replace(/\.[^.]+$/, ""),
+              name: knowledgeImportName([path]),
               sources: [{ kind: "files", paths: [path] }],
               cwd: null,
             })

@@ -8,6 +8,7 @@ import {
 import { ManagementSearch, matchesSearch } from "./ManagementSearch";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { resourceScope, type ResourceScope } from "../lib/resource-scope";
+import { knowledgeImportName } from "../lib/knowledge-import-name";
 import {
   ResourceScopeControls,
   ResourceScopeInfo,
@@ -162,9 +163,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
     try {
       const paths = await pickKnowledgeFiles();
       if (!paths.length) return;
-      const name =
-        (paths[0].split("/").pop() || "知识文档").replace(/\.[^.]+$/, "") +
-        (paths.length > 1 ? ` 等 ${paths.length} 份文档` : "");
+      const name = knowledgeImportName(paths);
       const result = await persist(name, [{ kind: "files", paths }], undefined, destination);
       s.notify(`已解析 ${knowledgeInfo(result).documents} 份文档`);
     } catch (e) {
@@ -510,7 +509,7 @@ function KnowledgeForm({
                         if (paths.length) {
                           patch(i, { paths });
                           if (!name)
-                            setName((paths[0].split("/").pop() || "文档").replace(/\.[^.]+$/, ""));
+                            setName(knowledgeImportName(paths, source.kind === "directory"));
                         }
                       })
                       .catch((e) => setError(errorText(e)))
