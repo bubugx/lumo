@@ -1,11 +1,20 @@
 import { appendFile } from "node:fs/promises";
-import { githubClient, requireVerifiedMain } from "./lib/release-github.mjs";
+import {
+  githubClient,
+  requireVerifiedMain,
+  requireVerifiedRelease,
+} from "./lib/release-github.mjs";
 import { prepareRelease } from "./lib/release-publication.mjs";
 
 const repository = process.env.GITHUB_REPOSITORY;
 const sourceSha = process.env.LUMO_RELEASE_SHA;
 const api = githubClient(repository);
-await requireVerifiedMain(api, repository, sourceSha);
+const branch = process.env.LUMO_RELEASE_BRANCH;
+if (branch) {
+  await requireVerifiedRelease(api, repository, sourceSha, branch);
+} else {
+  await requireVerifiedMain(api, repository, sourceSha);
+}
 const prepared = await prepareRelease({
   api,
   repository,

@@ -1,14 +1,17 @@
-import { execFileSync } from "node:child_process";
 import { appendFile, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { desktopReleaseVersion } from "./desktop-release-version.mjs";
 import {
   githubClient,
+  hasVerifiedMain,
   tagCommit,
   requireVerifiedMain,
+  requireVerifiedRelease,
+  versionTag,
   requireReusableBuild,
 } from "./lib/release-github.mjs";
+import { assertReleaseChange, git as runGit, versionAt } from "./verify-release-policy.mjs";
 
 export async function planRelease({
   eventName,
@@ -16,11 +19,12 @@ export async function planRelease({
   repository,
   workflowSha,
   api,
-  git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim(),
+  git = runGit,
   readVersion = desktopReleaseVersion,
+  workflowRef,
 }) {
-  const automatic = eventName === "workflow_run";
-  const mode = automatic || eventName === "push" ? "publish" : event.inputs?.mode || "draft";
+  const automatic = eventName === "push";
+  const mode = automatic ? "publish" : event.inputs?.mode || "draft";
   const source = event.inputs?.source || "build";
   const artifactRunId = event.inputs?.artifact_run_id || "";
   if (
@@ -37,18 +41,64 @@ export async function planRelease({
     throw Error(
       "Artifact reuse requires a numeric run ID, source=build and draft, publish or sync mode",
     );
-  const ref = automatic ? event.workflow_run.head_sha : event.inputs?.ref || workflowSha;
+  const ref = automatic ? workflowRef : event.inputs?.ref || workflowSha;
+  const namedTag = ref.replace(/^refs\/tags\//, "");
+  const tagged = versionTag.test(namedTag);
+  if (automatic && (!tagged || !ref.startsWith("refs/tags/") || event.deleted || !event.created))
+    throw Error("A new stable vX.Y.Z tag is required for automatic publication");
   // Resolve dispatch input as an argument, never as shell code.
-  const sha = git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`);
-  if (!/^[a-f0-9]{40}$/.test(sha)) throw Error("Invalid source commit");
-  git("merge-base", "--is-ancestor", sha, "origin/main");
-  const { version } = JSON.parse(git("show", `${sha}:apps/desktop/package.json`));
-  const tag = "v" + version;
-  const changed =
-    !automatic || JSON.parse(git("show", `${sha}^:apps/desktop/package.json`)).version !== version;
+  const sha = git(
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    `${tagged ? `refs/tags/${namedTag}` : ref}^{commit}`,
+  );
+  if (
+    !/^[a-f0-9]{40}$/.test(sha) ||
+    (automatic && sha !== git("rev-parse", `${workflowSha}^{commit}`))
+  )
+    throw Error("Invalid source commit or moved release tag");
+  const version = versionAt(git, sha);
+  const tag = `v${version}`;
+  if (!versionTag.test(tag) || (tagged && namedTag !== tag))
+    throw Error("Tag must match the desktop version at the source commit");
+
+  const release =
+    mode === "check" ? undefined : await api(`releases/tags/${tag}`, { missing: true });
+  const published = release && !release.draft;
+  const branch = `release/${tag}`;
+  const main = "origin/main";
+  const base = git("merge-base", main, sha);
+  let releaseBranch = "";
+  let toolingSha = workflowSha;
+  if (base === sha && tagged && published) {
+    // Legacy tags were verified on main. For new tags, retain release branch
+    // provenance so a merge job can resume after the PR already merged.
+    if (automatic || !(await hasVerifiedMain(api, repository, sha))) {
+      await requireVerifiedRelease(api, repository, sha, branch);
+      releaseBranch = branch;
+      if (automatic) toolingSha = sha;
+    }
+  } else if (automatic || base !== sha || (tagged && mode !== "check" && !published)) {
+    if (!tagged || (await tagCommit(api, tag)) !== sha)
+      throw Error("Create the matching version tag before running the release");
+    const tip = await api(`git/ref/heads/${branch}`, { missing: true });
+    if (tip?.object?.sha !== sha) throw Error(`${tag} must identify the current head of ${branch}`);
+    assertReleaseChange(git, base, sha, tag);
+    if (versionAt(git, base) !== versionAt(git, main))
+      throw Error("main already contains another version; prepare a new release from main");
+    await requireVerifiedRelease(api, repository, sha, branch);
+    releaseBranch = branch;
+    if (automatic) toolingSha = base;
+  } else {
+    await requireVerifiedMain(api, repository, sha);
+  }
+  if (toolingSha !== sha) await requireVerifiedMain(api, repository, toolingSha);
+
   const result = {
     sha,
-    tooling_sha: automatic ? sha : workflowSha,
+    tooling_sha: toolingSha,
+    release_branch: releaseBranch,
     version,
     tag,
     mode,
@@ -57,26 +107,21 @@ export async function planRelease({
     build: false,
     sync: false,
   };
-  if (!changed) return result;
   git("checkout", "--detach", sha);
   await readVersion();
-  await requireVerifiedMain(api, repository, sha, automatic ? event.workflow_run.id : undefined);
   // Check builds never create or reuse public tags. They can verify a later
   // main commit before the next version is proposed, even while v<version>
   // still identifies the preceding public release.
   if (mode === "check") return { ...result, build: true };
-  // Keep automatic releases on the verified source even if main has advanced.
-  // Manual recovery can use newer verified tools with the original clients.
-  if (result.tooling_sha !== sha) await requireVerifiedMain(api, repository, result.tooling_sha);
   const existingSha = await tagCommit(api, tag);
   if (existingSha && existingSha !== sha)
     throw Error(`Tag ${tag} already belongs to a different source commit`);
-  const release = await api(`releases/tags/${tag}`, { missing: true });
-  if (release && !release.draft) {
+  if (published) {
     if (!existingSha || release.prerelease)
       throw Error("Expected a stable published release with a source tag");
     result.sync = ["publish", "sync"].includes(mode);
   } else {
+    if (!releaseBranch) throw Error("New publications require a verified release branch and tag");
     if (mode === "sync") throw Error("Sync requires an already published release");
     if (artifactRunId) await requireReusableBuild(api, repository, artifactRunId);
     result.build = true;
@@ -91,6 +136,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     event: JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, "utf8")),
     repository: process.env.GITHUB_REPOSITORY,
     workflowSha: process.env.GITHUB_SHA,
+    workflowRef: process.env.RELEASE_REF,
     api: githubClient(process.env.GITHUB_REPOSITORY),
   });
   for (const [key, value] of Object.entries(result)) {

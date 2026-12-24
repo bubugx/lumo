@@ -12,6 +12,9 @@ on:
       tag:
         type: string
         required: true
+      release_branch:
+        type: string
+        default: ""
       mode:
         type: string
         required: true
@@ -65,6 +68,7 @@ jobs:
           GH_TOKEN: ${{ secrets.LUMO_RELEASE_TOKEN || github.token }}
           LUMO_PUBLICATION_CREDENTIAL: ${{ secrets.LUMO_RELEASE_TOKEN != '' && 'LUMO_RELEASE_TOKEN' || 'GITHUB_TOKEN' }}
           LUMO_RELEASE_SHA: ${{ inputs.sha }}
+          LUMO_RELEASE_BRANCH: ${{ inputs.release_branch }}
           TAG: ${{ inputs.tag }}
           MODE: ${{ inputs.mode }}
         run: node scripts/prepare-github-release.mjs
