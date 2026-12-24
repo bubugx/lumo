@@ -4,6 +4,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
+import { deploymentBash } from "./deployment-bash.mjs";
 import {
   deploymentAdmin,
   deploymentAsset,
@@ -121,17 +122,19 @@ test("Bash loads the same private configuration and renders the template without
       template = resolve(directory, "nginx.conf"),
       target = resolve(directory, "rendered.conf");
     await writeFile(config, "LUMO_PUBLIC_ORIGIN=https://app.example.com\n");
-    const original = "server { server_name __LUMO_SERVER_NAME__; }\n";
+    const original = "# 测试\r\nserver { server_name __LUMO_SERVER_NAME__; }\n";
     await writeFile(template, original);
     const environment = { ...process.env, LUMO_DEPLOY_CONFIG: config };
     for (const key of ["LUMO_PUBLIC_ORIGIN", "LUMO_TLS_IP", "LUMO_TLS_DOMAIN", "LUMO_DEPLOY_ADMIN"])
       delete environment[key];
+    const bash = deploymentBash();
     const render = (env) => {
       const result = spawnSync(
-        "bash",
+        bash,
         [resolve(import.meta.dirname, "../../deploy/install-nginx.sh"), template, target],
         { env, encoding: "utf8" },
       );
+      assert.ifError(result.error);
       assert.equal(result.status, 0, result.stderr);
     };
     render(environment);

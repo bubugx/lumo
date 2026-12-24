@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
+import { deploymentBash } from "./deployment-bash.mjs";
 import { nativeVerificationPlan } from "../plan-native-verification.mjs";
 import { deploymentValidation } from "../lib/deployment-validation.mjs";
 import { mapConcurrent, readWithRetry } from "../lib/release-io.mjs";
@@ -196,10 +197,13 @@ test("the actual Verified shell gate rejects failed classification, workspace an
     resolve(import.meta.dirname, "../../.github/workflows/verify.yml"),
     "utf8",
   );
-  const block = workflow.match(
-    / {6}- name: Require every verification job[\s\S]*? {8}run: \|\n((?: {10}[^\n]*\n?)*)/,
-  )?.[1];
+  const block = workflow
+    .replaceAll("\r\n", "\n")
+    .match(
+      / {6}- name: Require every verification job[\s\S]*? {8}run: \|\n((?: {10}[^\n]*\n?)*)/,
+    )?.[1];
   assert.ok(block, "Verified gate must be present");
+  const bash = deploymentBash();
   const script = block.replace(/^ {10}/gm, "");
   const base = {
     CHANGES: "success",
@@ -218,10 +222,11 @@ test("the actual Verified shell gate rejects failed classification, workspace an
     [{ NATIVE_REQUIRED: "", NATIVE: "skipped" }, false],
     [{ NATIVE_REQUIRED: "false", NATIVE: "success" }, false],
   ]) {
-    const result = spawnSync("bash", ["-c", script], {
+    const result = spawnSync(bash, ["-c", script], {
       encoding: "utf8",
       env: { ...process.env, ...base, ...changes },
     });
+    assert.ifError(result.error);
     assert.equal(result.status === 0, expected, JSON.stringify(changes) + result.stderr);
   }
 });
