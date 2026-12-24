@@ -125,7 +125,8 @@ jobs:
           - platform: android
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # A cold aarch64 cross-build on the Intel runner can exceed one hour.
+    timeout-minutes: ${{ matrix.platform == 'mac-arm64' && 100 || 60 }}
     env:
       CARGO_INCREMENTAL: "0"
       GRADLE_USER_HOME: ${{ github.workspace }}/.tools/gradle
