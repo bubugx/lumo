@@ -708,7 +708,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           <div
             className={`titlebar-navigation${chatPage ? "" : " page-navigation"}`}
             style={{
-              width: sidebarVisible ? (s.sidebarWidth || 260) + 52 : nativeMac ? 218 : 104,
+              width: sidebarVisible ? (s.sidebarWidth || 260) + 52 : "max-content",
             }}
             data-tauri-drag-region
           >
