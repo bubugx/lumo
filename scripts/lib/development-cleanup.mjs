@@ -1,7 +1,10 @@
 import { readdir, lstat } from "node:fs/promises";
 import { join, relative, sep, isAbsolute } from "node:path";
 export function busy(p, open) {
-  return open.some((f) => f === p || f.startsWith(p + "/"));
+  return open.some((f) => {
+    const local = relative(p, f);
+    return local !== ".." && !local.startsWith(".." + sep) && !isAbsolute(local);
+  });
 }
 export async function size(p) {
   const m = await lstat(p);

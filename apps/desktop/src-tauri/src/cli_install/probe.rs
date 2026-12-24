@@ -194,7 +194,7 @@ async fn verify_with_deadline(
         }
         #[cfg(windows)]
         {
-            let _ = Command::new("taskkill.exe")
+            let _ = crate::background_command("taskkill.exe")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .output()
                 .await;
