@@ -52,6 +52,8 @@ import { listenForSearchShortcut } from "./lib/search-shortcut";
 import { openConversationFind } from "./lib/conversation-find-context";
 import { openSearchTarget } from "./lib/search-navigation";
 import type { SearchTarget } from "./lib/global-search";
+import { loadOnboardingProgress } from "./lib/onboarding";
+import { watchFirstTaskProgress } from "./lib/first-task";
 const Feedback = lazyView(
   () => import("./components/Feedback").then((m) => ({ default: m.Feedback })),
   null,
@@ -59,6 +61,9 @@ const Feedback = lazyView(
 import { Modal } from "./components/Modal";
 const Onboarding = lazyView(() =>
   import("./components/Onboarding").then((m) => ({ default: m.Onboarding })),
+);
+const FeatureTour = lazyView(() =>
+  import("./components/FeatureTour").then((m) => ({ default: m.FeatureTour })),
 );
 const Pet = lazyView(() => import("./components/Pet").then((m) => ({ default: m.Pet })));
 import { PluginIcon } from "./components/PluginIcon";
@@ -285,6 +290,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     setSearch(0);
   }, []);
   const [onboarding, setOnboarding] = useState(initialOnboarding);
+  const [featureTour, setFeatureTour] = useState(false);
   const [startupError, setStartupError] = useState("");
   const [startupAttempt, setStartupAttempt] = useState(0);
   const lastTool = useRef<NonNullable<typeof s.tool>>("browser");
@@ -519,9 +525,20 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   }, [isPet, startupAttempt]);
   useEffect(() => {
     const reopen = () => setOnboarding(true);
+    const tour = () => setFeatureTour(true);
     window.addEventListener("lumo:onboarding", reopen);
-    return () => window.removeEventListener("lumo:onboarding", reopen);
+    window.addEventListener("lumo:feature-tour", tour);
+    return () => {
+      window.removeEventListener("lumo:onboarding", reopen);
+      window.removeEventListener("lumo:feature-tour", tour);
+    };
   }, []);
+  useEffect(() => {
+    if (!isPet && s.ready) void loadOnboardingProgress();
+  }, [isPet, s.ready]);
+  useEffect(() => {
+    if (!isPet && s.ready) return watchFirstTaskProgress();
+  }, [isPet, s.ready]);
   useEffect(() => {
     if (!desktop || isPet || !s.ready) return;
     let disposed = false;
@@ -546,7 +563,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 openSearchTarget({ kind: "settings", target: { tab: "shortcuts" } });
               if (payload === "help")
                 hub.notify(
-                  "从「设置 → 通用 → 查看引导」重看入门步骤。在「设置 → Agents」连接本地 CLI 或 A2A Agent，也可通过侧栏的 Lumo 管家交办工作。",
+                  "从「设置 → 通用 → 开始设置」连接 Agent，或选择「了解功能」查看完整介绍。在「设置 → Agents」管理本地 CLI 或 A2A Agent。",
                 );
             },
             { target: "main" },
@@ -667,7 +684,6 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     };
   }, [isPet, s.ready, s.detecting]);
   if (isPet) return <Pet />;
-  if (onboarding && !startupError) return <Onboarding onClose={() => setOnboarding(false)} />;
   if (!s.ready)
     return (
       <StartupScreen
@@ -678,6 +694,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
         }}
       />
     );
+  if (onboarding && !startupError) return <Onboarding onClose={() => setOnboarding(false)} />;
+  if (featureTour) return <FeatureTour onClose={() => setFeatureTour(false)} />;
 
   return (
     <div

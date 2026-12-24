@@ -1,3 +1,4 @@
+import { ModelProfileForm } from "./ModelProfileForm";
 import { A2aAgents } from "./A2aAgents";
 import { LumoSettingsPanel } from "./LumoSettings";
 import { saveRole } from "../lib/role-persistence";
@@ -34,8 +35,6 @@ const ConversationShareManager = lazy(() =>
 import { AgentMark as SharedAgentMark } from "./AgentMark";
 import {
   Check,
-  Eye,
-  EyeOff,
   Archive,
   BookOpen,
   Bell,
@@ -329,13 +328,19 @@ function General() {
         </div>
         <div className="setting-row">
           <div>
-            <strong>新手引导</strong>
+            <strong>开始使用 Lumo</strong>
           </div>
           <UiButton
             className="secondary"
             onClick={() => window.dispatchEvent(new CustomEvent("lumo:onboarding"))}
           >
-            查看引导
+            开始设置
+          </UiButton>
+          <UiButton
+            className="secondary"
+            onClick={() => window.dispatchEvent(new CustomEvent("lumo:feature-tour"))}
+          >
+            了解功能
           </UiButton>
         </div>
       </section>
@@ -618,7 +623,7 @@ function Models() {
           支持的模型能力切换。
         </p>
       </details>
-      {editing && <ModelForm profile={editing} onClose={() => setEditing(null)} />}
+      {editing && <ModelProfileForm profile={editing} onClose={() => setEditing(null)} />}
     </>
   );
 }
@@ -1066,169 +1071,6 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
             取消
           </UiButton>
           <UiButton className="primary">
-            <Save size={14} />
-            保存配置
-          </UiButton>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-function ModelForm({ profile, onClose }: { profile: Profile; onClose: () => void }) {
-  const s = useHub();
-  const [form, setForm] = useState(profile);
-  const [key, setKey] = useState("");
-  const [showKey, setShowKey] = useState(false);
-  const [keyLoading, setKeyLoading] = useState(profile.hasKey);
-  useEffect(() => {
-    let alive = true;
-    if (profile.hasKey)
-      void call<string>("load_model_key", { profileId: profile.id })
-        .then((value) => {
-          if (alive) setKey(value);
-        })
-        .catch(() => {
-          if (alive) setError("已配置密钥，但读取失败，请重新打开或输入新密钥");
-        })
-        .finally(() => {
-          if (alive) setKeyLoading(false);
-        });
-    return () => {
-      alive = false;
-    };
-  }, [profile.id, profile.hasKey]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  return (
-    <Modal title={profile.name ? "编辑模型配置" : "添加模型配置"} onClose={onClose}>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void (async () => {
-            setBusy(true);
-            setError("");
-            try {
-              const url = new URL(form.baseUrl);
-              if (!["https:", "http:"].includes(url.protocol)) throw Error("地址必须使用 HTTP(S)");
-              if (!profile.hasKey && !key) throw Error("请填写 API Key");
-              if (key) await call("save_model_key", { profileId: form.id, key });
-              s.update({
-                profiles: [
-                  ...s.profiles.filter((p) => p.id !== form.id),
-                  { ...form, hasKey: !!key || profile.hasKey },
-                ],
-              });
-              await s.save();
-              onClose();
-            } catch (e) {
-              setError(errorText(e));
-            } finally {
-              setBusy(false);
-            }
-          })();
-        }}
-      >
-        <label>
-          配置名称
-          <UiInput
-            required
-            value={form.name}
-            placeholder="例如：我的 OpenAI / 公司网关"
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-          />
-        </label>
-        <details className="model-advanced">
-          <summary>高级设置</summary>
-          <label>
-            供应商接口
-            <SelectField
-              value={form.protocol}
-              onChange={(e) =>
-                setForm({
-                  ...form,
-                  protocol: e.target.value as Profile["protocol"],
-                })
-              }
-            >
-              <option value="auto">自动识别（推荐）</option>
-              <option value="responses">OpenAI Responses</option>
-              <option value="anthropic">Anthropic Messages</option>
-              <option value="openai">OpenAI Chat Completions</option>
-            </SelectField>
-          </label>
-          <p className="form-hint">自动识别失败时再手动选择。</p>
-        </details>
-        <label>
-          Base URL
-          <UiInput
-            required
-            type="url"
-            value={form.baseUrl}
-            onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
-          />
-        </label>
-        <label>
-          模型 ID
-          <UiInput
-            required
-            value={form.model}
-            placeholder="填写供应商实际支持的模型 ID"
-            onChange={(e) => setForm({ ...form, model: e.target.value })}
-          />
-        </label>
-        <label>
-          API Key
-          <span className="secret-input">
-            <UiInput
-              aria-label="API Key"
-              type={showKey ? "text" : "password"}
-              autoComplete="off"
-              spellCheck={false}
-              value={key}
-              disabled={keyLoading}
-              placeholder={keyLoading ? "正在读取已保存的密钥…" : "输入你的 API Key"}
-              onChange={(e) => setKey(e.target.value)}
-            />
-            <UiButton
-              type="button"
-              className="icon-button"
-              disabled={keyLoading || !key}
-              aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
-              aria-pressed={showKey}
-              onClick={() => setShowKey((value) => !value)}
-            >
-              {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
-            </UiButton>
-          </span>
-        </label>
-        <p className="form-hint">
-          <ShieldCheck size={13} />
-          API Key 保存在本机，仅当前用户可读写。
-        </p>
-        {error && <MessageFeedback>{error}</MessageFeedback>}
-        <div className="modal-actions">
-          {s.profiles.some((p) => p.id === profile.id) && (
-            <UiButton
-              type="button"
-              className="text-button danger"
-              onClick={() =>
-                void call("save_model_key", { profileId: profile.id, key: "" })
-                  .then(() => {
-                    s.update({
-                      profiles: s.profiles.filter((p) => p.id !== profile.id),
-                    });
-                    onClose();
-                  })
-                  .catch((e) => setError(errorText(e)))
-              }
-            >
-              删除配置与密钥
-            </UiButton>
-          )}
-          <UiButton type="button" className="secondary" onClick={onClose}>
-            取消
-          </UiButton>
-          <UiButton loading={busy} className="primary" disabled={busy || keyLoading}>
             <Save size={14} />
             保存配置
           </UiButton>

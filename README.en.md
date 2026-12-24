@@ -41,16 +41,26 @@ If you are comparing Orca, T3 Code, and Lumo, these are Lumo's design choices:
    or Windows x64. Android is available as a preview; iPhone and iPad can use
    the [mobile web app](https://lumo.org.cn/mobile/). Follow the download page
    for current platform availability and installation instructions.
-2. Open **Settings → Agents → 本地 Agent** to detect a CLI or use the
-   installation manager, then sign in. Built-in integrations include Codex,
+2. The first-run setup detects existing tools and configurations. Confirm an
+   agent, account, and model, or use the installer and account connection steps.
+   If you have an API key, setup helps select a compatible executor. Choose
+   **从其他 Agent 导入** to preview and migrate existing MCP tools, Skills,
+   rules, and conversation history from another agent. You can skip
+   and return through **Settings → General → 开始设置**. Integrations include Codex,
    Claude Code, Gemini CLI, OpenCode, Cursor, Kimi, Qwen Code, Kiro CLI, and Pi.
-   Switch to **A2A Agent** to import an Agent Card or enter a remote endpoint.
-3. Create a conversation and choose an agent, model, and permission mode.
+   Use **其他连接方式 · A2A** for a remote agent.
+3. In the workbench, choose **体验示例** to create a Markdown checklist or start
+   your own task. The optional example uses a separate single-agent conversation
+   with approvals. It uses your selected provider's allowance when you start it;
+   setup does not automatically run model probes or replay the example.
    To group work by project, use **添加项目** in the sidebar. Choose one or
    more directories, drop local files or folders into the project form,
    or enter a name for a project that uses Lumo-managed storage.
 4. Inspect execution, questions, approvals, and deliverables in the workbench.
-   Open **Lumo 管家** (Lumo concierge) in the sidebar or select `@lumo` from
+   Choose **打开成果** after the example finishes. Progress survives reloads
+   without sending another example. The optional feature tour is available at
+   **Settings → General → 了解功能**.
+   When you need task coordination, open **Lumo 管家** (Lumo concierge) or select `@lumo` from
    the mention menu in a single-agent chat to assign project work and track
    the resulting tasks. Name an existing task to continue it with new instructions.
    [Illustrated user guide](docs/user-guide.md)

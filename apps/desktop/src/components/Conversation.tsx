@@ -3,6 +3,7 @@ import { a2aAgentId, a2aMentions } from "../lib/a2a";
 import { projectRoots } from "../lib/projects";
 import { VoiceButton } from "./VoiceInput";
 import { LumoActivity } from "./LumoActivity";
+import { FirstTaskCard } from "./FirstTaskCard";
 import { watchLumoWork } from "../lib/lumo-work-host";
 import { useComposerDropZone } from "../lib/use-composer-drop-zone";
 import { browserReferenceFile } from "../lib/composer-browser-reference";
@@ -31,7 +32,8 @@ import { workflowAssistantEnabled, WORKFLOW_CAPTURE } from "../lib/workflow-auth
 import { ComposerAttachments, useComposerAttachments } from "./ComposerAttachments";
 import { ConversationComposerToolbar } from "./ConversationComposerToolbar";
 import { DevicePicker, useConversationDevices } from "./DevicePicker";
-import { rememberAgentSelection } from "../lib/agent-selection";
+import { agentSelection, lastAgentSelection, rememberAgentSelection } from "../lib/agent-selection";
+import { recommendedLaunchSelection } from "../lib/launch-selection";
 import { DesignReferences } from "./DesignReferences";
 import { lazyView } from "./lazy-view";
 import { Button as UiButton } from "@lumo/ui";
@@ -397,7 +399,14 @@ export const Conversation = memo(function Conversation({
     () => s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed)),
     [s.agents, s.detections],
   );
-  const agent = session?.agentId ? s.agents.find((a) => a.id === session.agentId) : installed[0];
+  const launch = !session
+    ? recommendedLaunchSelection(
+        s,
+        Object.fromEntries(s.agents.map((item) => [item.id, agentSelection(item.id)])),
+        lastAgentSelection(),
+      )
+    : undefined;
+  const agent = s.agents.find((item) => item.id === (session ? session.agentId : launch?.agentId));
   const a2aSuggestions = embedded || session?.mode === "team" ? [] : a2aMentions(s.agents);
   const project = s.workspaces.find((w) => w.id === workspaceId);
   const resourcePath = project?.path || session?.directory;
@@ -785,6 +794,9 @@ export const Conversation = memo(function Conversation({
           来自 {session.deviceTask.origin.deviceName} · {session.deviceTask.origin.sessionName}{" "}
           的协作任务，结果会回传到来源会话。
         </div>
+      )}
+      {!embedded && !hidden && session?.kind !== "lumo" && session?.mode !== "team" && (
+        <FirstTaskCard />
       )}
       <ConversationTimeline layout={layout} sessionId={session?.id}>
         {session?.messages.length ? (

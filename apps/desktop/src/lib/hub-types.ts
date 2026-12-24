@@ -40,7 +40,12 @@ export interface Hub extends Snapshot {
   newSession: (
     mode?: "single" | "team",
     workspaceId?: string,
-    options?: { activate?: boolean; id?: string; kind?: "lumo" },
+    options?: {
+      activate?: boolean;
+      id?: string;
+      kind?: "lumo";
+      selection?: import("./launch-selection").LaunchSelection;
+    },
   ) => Session | null;
   detect: () => Promise<void>;
   scan: (directory?: string | string[]) => Promise<void>;

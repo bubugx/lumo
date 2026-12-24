@@ -79,11 +79,13 @@ export function ProviderAccounts({
   agent,
   initialInstanceId,
   allowAccountSwitch = false,
+  onSelect,
   onClose,
 }: {
   agent: Agent;
   initialInstanceId?: string;
   allowAccountSwitch?: boolean;
+  onSelect?: (instanceId?: string) => void;
   onClose: () => void;
 }) {
   const saved = useHub((s) => s.providerInstances);
@@ -281,6 +283,15 @@ export function ProviderAccounts({
                 </div>
                 <p className="form-hint">切换将应用于此 Agent 的普通会话和新会话。</p>
               </>
+            )}
+            {onSelect && (
+              <UiButton
+                className="secondary"
+                disabled={busy || loggingIn}
+                onClick={() => onSelect(selected || undefined)}
+              >
+                为本次连接选择此账号
+              </UiButton>
             )}
             {instance ? (
               <>

@@ -389,6 +389,14 @@ fn claim_onboarding(state: State<Hub>, legacy_complete: bool) -> Result<bool, St
     onboarding::claim(&state.file, legacy_complete)
 }
 #[tauri::command]
+fn load_onboarding_progress(state: State<Hub>) -> Result<Value, String> {
+    onboarding::load_progress(&state.file)
+}
+#[tauri::command]
+fn save_onboarding_progress(state: State<Hub>, progress: Value) -> Result<(), String> {
+    onboarding::save_progress(&state.file, progress)
+}
+#[tauri::command]
 async fn load_state(app: AppHandle, state: State<'_, Hub>) -> Result<Value, String> {
     load_workspace(app, state, false, false).await.map(|(state,_)|state)
 }
@@ -3067,6 +3075,8 @@ pub fn run() {
             load_state,
             load_state_fast,
             claim_onboarding,
+            load_onboarding_progress,
+            save_onboarding_progress,
             save_state,
             save_state_fast,
             transcript_payload::read_transcript_text,

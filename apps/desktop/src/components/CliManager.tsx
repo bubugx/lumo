@@ -62,14 +62,20 @@ const actions: Record<string, string> = { install: "安装", update: "更新", r
 
 /** Shared lifecycle UI; only catalog IDs, platform selections and reviewed
  * digests cross IPC. CLI host permissions remain separate from plugin grants. */
-export function CliManager({ onClose }: { onClose: () => void }) {
+export function CliManager({
+  onClose,
+  initialAgentId = "",
+}: {
+  onClose: () => void;
+  initialAgentId?: string;
+}) {
   const detections = useHub((s) => s.detections);
   const [catalog, setCatalog] = useState<Catalog>();
   const [installed, setInstalled] = useState<Installed[]>([]);
   const [discovered, setDiscovered] = useState<Discovered[]>([]);
   const [view, setView] = useState<"available" | "installed">("available");
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(initialAgentId);
   const system = catalog?.system || "";
   const architecture = catalog?.architecture || "";
   const [method, setMethod] = useState("");
@@ -134,7 +140,24 @@ export function CliManager({ onClose }: { onClose: () => void }) {
           );
           working.current = true;
           setBusy("resume");
-        } else setBusy("");
+        } else {
+          if (initialAgentId) {
+            setMethod(
+              preferredInstallMethod(
+                value.catalog.agents.find((item) => item.id === initialAgentId)?.methods || [],
+                value.system,
+                value.architecture,
+              )?.id || "",
+            );
+            setView(
+              inventory.installations.some((item) => item.agentId === initialAgentId) ||
+                inventory.discovered.some((item) => item.agentId === initialAgentId)
+                ? "installed"
+                : "available",
+            );
+          }
+          setBusy("");
+        }
       } catch (e) {
         if (mounted.current) {
           setError(errorText(e));
