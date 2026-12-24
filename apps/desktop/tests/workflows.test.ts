@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   bindWorkflow,
+  workflowResources,
   executeWorkflow,
   parseWorkflow,
   runWorkflowGraph,
@@ -236,6 +237,55 @@ describe("workflow graph", () => {
     expect(() => bindWorkflow(workflow, state, { ...session, workspaceId: "another" })).toThrow(
       "Skill",
     );
+  });
+
+  it("binds Windows resources from all mounts, the project home and the global library", () => {
+    const state = {
+      activeWorkspace: "other",
+      workspaces: [
+        {
+          id: "project",
+          name: "Project",
+          path: "D:\\web",
+          homePath: "D:\\data\\projects\\p",
+          roots: [
+            { id: "web", name: "Web", path: "D:\\web\\" },
+            { id: "api", name: "API", path: "E:/api" },
+          ],
+        },
+        { id: "other", name: "Other", path: "D:\\other", homePath: "D:\\data\\projects\\other" },
+      ],
+      libraryRoot: "D:\\data\\",
+      agents: [{ id: "codex" }],
+      detections: [{ id: "codex", installed: true }],
+      roles: [],
+      resources: [
+        { id: "skill", kind: "skill", path: "D:\\web\\skills\\example.md" },
+        { id: "mcp", kind: "mcp", path: "\\\\?\\E:\\api\\.mcp.json" },
+        { id: "local", kind: "knowledge", path: "D:\\data\\projects\\p\\knowledge\\doc.md" },
+        { id: "shared", kind: "knowledge", path: "D:\\data\\knowledge\\common.md" },
+        { id: "other", kind: "knowledge", path: "D:\\data\\projects\\other\\knowledge\\doc.md" },
+        { id: "neighbor", kind: "knowledge", path: "E:/api-old/knowledge/doc.md" },
+      ],
+    } as Hub;
+    const session = { workspaceId: "project", agentId: "codex" };
+    const workflow = graph([
+      node("draft", { skillIds: ["skill"], mcpIds: ["mcp"], knowledgeIds: ["local", "shared"] }),
+    ]);
+    expect(bindWorkflow(workflow, state, session).get("draft")?.resourceIds).toEqual([
+      "skill",
+      "mcp",
+      "local",
+      "shared",
+    ]);
+    expect(workflowResources(state, session).map((r) => r.id)).toEqual([
+      "skill",
+      "mcp",
+      "local",
+      "shared",
+    ]);
+    expect(workflowResources(state).map((r) => r.id)).toEqual(["shared", "other"]);
+    expect(workflowResources(state, { workspaceId: "" }).map((r) => r.id)).toEqual(["shared"]);
   });
 
   it("keeps a node model tied to its execution Agent when a role changes", () => {

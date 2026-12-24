@@ -1,3 +1,4 @@
+import { workspaceResourceFilter } from "../lib/resource-scope";
 import { useShallow } from "zustand/react/shallow";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { shouldShowSelectSearch } from "@lumo/ui/select";
@@ -376,15 +377,14 @@ export function ContextPicker({
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const session = useHub((state) => state.sessions.find((t) => t.id === state.activeSession));
-  const root = s.workspaces.find((w) => w.id === (workspaceId ?? session?.workspaceId))?.path;
+  const inScope = workspaceResourceFilter(
+    s.workspaces,
+    s.libraryRoot,
+    workspaceId ?? session?.workspaceId,
+  );
   const available = catalog
     ? catalog.filter((resource) => resource.kind === kind)
-    : s.resources.filter(
-        (resource) =>
-          resource.kind === kind &&
-          ((root && resource.path.startsWith(root + "/")) ||
-            (s.libraryRoot && resource.path.startsWith(s.libraryRoot + "/"))),
-      );
+    : s.resources.filter((resource) => resource.kind === kind && inScope(resource));
   const searchable = shouldShowSelectSearch(available.length);
   const resources = available.filter(
     (r) => !searchable || r.name.toLowerCase().includes(query.toLowerCase()),

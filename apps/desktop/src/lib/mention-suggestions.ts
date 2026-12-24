@@ -19,13 +19,13 @@ export function resourceMentions(
   resources: Resource[],
   ...roots: (string | undefined)[]
 ): MentionCandidate[] {
+  return resourceCandidates(resources.filter((resource) => resourceInScope(resource, ...roots)));
+}
+
+export function resourceCandidates(resources: Resource[]): MentionCandidate[] {
   return resources.flatMap((resource) => {
     const { id, name, kind, path, content } = resource;
-    if (
-      !["skill", "rule", "knowledge", "mcp"].includes(kind) ||
-      !resourceInScope(resource, ...roots)
-    )
-      return [];
+    if (!["skill", "rule", "knowledge", "mcp"].includes(kind)) return [];
     let servers: string[] = [];
     if (kind === "mcp") {
       try {

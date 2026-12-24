@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resourceScope } from "../src/lib/resource-scope";
+import { resourceScope, workspaceResourceFilter } from "../src/lib/resource-scope";
 
 const projects = [
   { id: "a", name: "同名项目", path: "/work/app" },
@@ -79,5 +79,46 @@ describe("rule ownership in management", () => {
       workspace: { id: "win" },
       relativePath: ".lumo/rules/check.md",
     });
+  });
+});
+
+describe("workspace resource visibility", () => {
+  it("recognizes every mount and keeps managed homes private even under a broad mount", () => {
+    const workspaces = [
+      {
+        id: "p",
+        name: "Project",
+        path: "/web",
+        roots: [
+          { id: "web", name: "Web", path: "/web" },
+          { id: "api", name: "API", path: "/api/" },
+          { id: "data", name: "Data", path: "/data" },
+        ],
+      },
+      { id: "other", name: "Other", path: "/other", homePath: "/data/projects/other" },
+    ];
+    const paths = [
+      "/web/a",
+      "/api/b",
+      "/api-old/b",
+      "/data/projects/other/rules/c",
+      "/data/common",
+      "/other/d",
+    ].map((path) => ({ path }));
+    expect(
+      paths.filter(workspaceResourceFilter(workspaces, "/data", "p")).map((r) => r.path),
+    ).toEqual(["/web/a", "/api/b", "/data/common"]);
+    expect(
+      paths.filter(workspaceResourceFilter(workspaces, "/data", "", "/api")).map((r) => r.path),
+    ).toEqual(["/api/b", "/data/common"]);
+  });
+  it("does not use the launch path of a virtual project as a mount", () => {
+    const scope = workspaceResourceFilter(
+      [{ id: "v", name: "Virtual", path: "/legacy", roots: [], homePath: "/data/projects/v" }],
+      "/data",
+      "v",
+    );
+    expect(scope({ path: "/legacy/AGENTS.md" })).toBe(false);
+    expect(scope({ path: "/data/projects/v/rules/r.md" })).toBe(true);
   });
 });

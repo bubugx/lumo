@@ -1,3 +1,4 @@
+import { workspaceResourceFilter } from "../lib/resource-scope";
 import { useConversationShareMode } from "../lib/conversation-share-mode";
 import { a2aAgentId, a2aMentions } from "../lib/a2a";
 import { projectRoots } from "../lib/projects";
@@ -7,7 +8,7 @@ import { watchLumoWork } from "../lib/lumo-work-host";
 import { useComposerDropZone } from "../lib/use-composer-drop-zone";
 import { browserReferenceFile } from "../lib/composer-browser-reference";
 import { voice, matchesVoiceTarget, registerVoiceComposer } from "../lib/voice";
-import { resourceMentions } from "../lib/mention-suggestions";
+import { resourceCandidates } from "../lib/mention-suggestions";
 import { lumoMention } from "../lib/lumo-guide";
 import type { MentionCandidate } from "../lib/mention-suggestions";
 import { composerReferenceSources } from "../lib/composer-references";
@@ -400,10 +401,14 @@ export const Conversation = memo(function Conversation({
   const agent = session?.agentId ? s.agents.find((a) => a.id === session.agentId) : installed[0];
   const a2aSuggestions = embedded || session?.mode === "team" ? [] : a2aMentions(s.agents);
   const project = s.workspaces.find((w) => w.id === workspaceId);
-  const resourcePath = project?.path || session?.directory;
   const resourceSuggestions = useMemo(
-    () => resourceMentions(s.resources, resourcePath, s.libraryRoot),
-    [s.resources, resourcePath, s.libraryRoot],
+    () =>
+      resourceCandidates(
+        s.resources.filter(
+          workspaceResourceFilter(s.workspaces, s.libraryRoot, workspaceId, session?.directory),
+        ),
+      ),
+    [s.resources, s.workspaces, workspaceId, session?.directory, s.libraryRoot],
   );
   const memberSuggestions = useMemo(
     () => callableRoles(s.roles, s.detections),

@@ -1,3 +1,4 @@
+import { resourceScope } from "./resource-scope";
 import type { NavigationSession } from "./navigation-sessions";
 import { pluginContributions, resolvePluginSurface } from "./plugin-surfaces";
 import { settingsGroups, type SettingsTarget } from "./settings-navigation";
@@ -30,11 +31,13 @@ export type SearchEntry = {
 };
 
 export function clientSearchEntries({
+  libraryRoot = "",
   plugins,
   resources,
   schedules,
   workspaces,
 }: {
+  libraryRoot?: string;
   plugins: Plugin[];
   resources: Resource[];
   schedules?: ScheduledTask[];
@@ -122,10 +125,7 @@ export function clientSearchEntries({
   for (const resource of resources) {
     if (resource.kind === "map") continue;
     const label = { skill: "Skill", mcp: "MCP", rule: "规则", knowledge: "知识库" }[resource.kind];
-    const workspace =
-      workspaces
-        .filter((item) => resource.path.startsWith(item.path.replace(/[\\/]$/, "") + "/"))
-        .sort((a, b) => b.path.length - a.path.length)[0]?.name || "全局";
+    const workspace = resourceScope(resource, libraryRoot, workspaces).workspace?.name || "全局";
     entries.push({
       id: `resource:${resource.id}`,
       title: resource.name,

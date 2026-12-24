@@ -1,6 +1,6 @@
 import { a2aAgentId } from "./a2a";
 import { projectResourcePaths, sessionProjectDirectories } from "./projects";
-import { resourceInScope } from "./mention-suggestions";
+import { workspaceResourceFilter } from "./resource-scope";
 import { messageBody } from "./text-references";
 import { availableRoles } from "./role-mode";
 import { applySessionTitle, sessionTitleInstructions } from "./session-title";
@@ -1016,19 +1016,19 @@ export function createHubRuntime(get: () => Hub) {
       ...(role?.mentionIds || []),
     ])
       if (id.startsWith("resource:")) selectedIds.add(id.slice(9));
+    const inScope = workspaceResourceFilter(
+      s.workspaces,
+      s.libraryRoot,
+      session.workspaceId,
+      session.directory,
+    );
     const resources = s.resources.filter(
       (r) =>
         (selectedIds.has(r.id) ||
           (r.enabled && (!step || r.kind === "rule" || r.kind === "map"))) &&
         !r.path.split(/[\\/]/).includes("..") &&
         (r.kind !== "rule" || ruleApplies(r.content, taskText, selectedIds.has(r.id))) &&
-        resourceInScope(
-          r,
-          ...(workspace ? projectResourcePaths(workspace) : [session.directory]),
-          s.workspaces.some((project) => project.homePath && resourceInScope(r, project.homePath))
-            ? undefined
-            : s.libraryRoot,
-        ),
+        inScope(r),
     );
     const knowledgePaths = resources
       .filter((r) => r.kind === "knowledge")
