@@ -41,6 +41,8 @@ try {
       tasks: [
         { id: 1, roleId: 0, status: "running", title: "<b>task</b>" },
         { id: 2, roleId: 0, status: "completed", title: "done" },
+        { id: 3, roleId: 1, status: "pending", title: "queued" },
+        { id: 4, roleId: 1, status: "error", title: "review" },
       ],
     },
   };
@@ -51,6 +53,10 @@ try {
   data.run.tasks.reverse();
   await reply(data);
   assert.equal(await page.innerText("#task"), "<b>task</b>");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "成员1 · 失败", exact: true }).click();
+  assert.equal(await page.innerText("#task"), "review");
+  assert.equal(await page.innerText("#state"), "失败");
   await page.keyboard.press("Escape");
   await page.click("#next");
   await page.locator("#seats button").first().click();

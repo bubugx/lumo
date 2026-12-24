@@ -13,7 +13,9 @@ export type Snapshot = {
   run?: { tasks: Task[] };
 };
 export function office(snapshot?: Snapshot) {
-  const tasks = (snapshot?.run?.tasks ?? []).filter((t) => t.status !== "superseded");
+  const tasks = (snapshot?.run?.tasks ?? [])
+    .filter((t) => t.status !== "superseded")
+    .map((t) => (t.status === "error" ? { ...t, status: "failed" } : t));
   const byRole = new Map<string, Task[]>();
   for (const t of tasks) {
     const key = String(t.roleId);
@@ -24,7 +26,8 @@ export function office(snapshot?: Snapshot) {
     const own = byRole.get(String(role.id)) ?? [];
     const task =
       own.find((t) => t.status === "running") ??
-      own.find((t) => ["failed", "waiting", "blocked", "pending", "paused"].includes(t.status)) ??
+      own.find((t) => t.status === "failed") ??
+      own.find((t) => ["waiting", "blocked", "pending", "paused"].includes(t.status)) ??
       own.at(-1);
     return { role, own, task, status: task?.status ?? "idle" };
   });
