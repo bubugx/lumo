@@ -319,6 +319,15 @@ fn local_agent_path(base: &str) -> Vec<PathBuf> {
     }
     paths
 }
+#[cfg(windows)]
+const WINDOWS_PATH_QUERY: &str = concat!(
+    // Windows PowerShell otherwise encodes piped output with the legacy
+    // console code page, losing characters before Rust can decode the path.
+    "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); ",
+    "[Environment]::GetEnvironmentVariable('Path','User'); ",
+    "[Environment]::GetEnvironmentVariable('Path','Machine')",
+);
+
 async fn refreshed_agent_path(base: &str) -> String {
     let paths = local_agent_path(base);
     #[cfg(windows)]
@@ -330,7 +339,7 @@ async fn refreshed_agent_path(base: &str) -> String {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "[Environment]::GetEnvironmentVariable('Path','User'); [Environment]::GetEnvironmentVariable('Path','Machine')",
+            WINDOWS_PATH_QUERY,
         ]);
         let result = cli_process::output(&mut registry_path, std::time::Duration::from_secs(5)).await;
         if let Ok(output) = result {
@@ -743,6 +752,31 @@ fn executable_candidate(candidate: &std::path::Path) -> Option<String> {
 #[cfg(all(test, windows))]
 mod windows_command_resolution_tests {
     use super::*;
+    #[tokio::test]
+    async fn windows_agent_path_query_preserves_unicode_when_redirected() {
+        // Use a process-only fixture so the test never writes the user's PATH.
+        let root = std::env::temp_dir().join(format!("lumo-路径 é {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let cli = root.join("unicode-agent.exe");
+        std::fs::write(&cli, b"fixture").unwrap();
+        let mut command = Command::new("powershell.exe");
+        let query = format!(
+            "[Console]::OutputEncoding=[Text.Encoding]::ASCII; {WINDOWS_PATH_QUERY}; $env:LUMO_TEST_BIN"
+        );
+        command.args(["-NoProfile", "-NonInteractive", "-Command", &query])
+            .env("LUMO_TEST_BIN", &root);
+        let output = cli_process::output(&mut command, std::time::Duration::from_secs(10))
+            .await.unwrap();
+        let found = std::str::from_utf8(&output.stdout).ok()
+            .and_then(|text| text.lines().last())
+            .and_then(|line| resolve_command("unicode-agent", line))
+            .and_then(|file| std::fs::canonicalize(file).ok());
+        let expected = std::fs::canonicalize(&cli).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(output.status.success());
+        assert_eq!(found, Some(expected));
+    }
+
     #[tokio::test]
     async fn npm_style_windows_shims_precede_unix_siblings_and_execute_from_space_paths() {
         let root =
