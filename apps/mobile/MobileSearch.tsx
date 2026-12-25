@@ -16,6 +16,7 @@ import { colors, navigationColors as nav } from "./mobile-theme";
 import { styles } from "./mobile-styles";
 import { SessionFilters, SessionList, filterSessions, type SessionFilter } from "./SessionList";
 import type { MobileSession } from "./connection";
+import type { TaskIndicators } from "./TaskIndicator";
 
 /** Shares the drawer's modal and layout viewport; keyboard resizing only affects results. */
 export function MobileSearch({
@@ -35,6 +36,7 @@ export function MobileSearch({
   filter,
   onFilter,
   sessions,
+  indicators,
   workspaces,
   selected,
   connected,
@@ -59,6 +61,7 @@ export function MobileSearch({
   filter: SessionFilter;
   onFilter: (value: SessionFilter) => void;
   sessions: MobileSession[];
+  indicators: TaskIndicators;
   workspaces: { id: string; name: string }[];
   selected: string;
   connected: boolean;
@@ -196,6 +199,7 @@ export function MobileSearch({
         <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
           <SessionList
             sessions={filterSessions(sessions, filter, query, workspaces, true)}
+            indicators={indicators}
             workspaces={workspaces}
             selected={selected}
             connected={connected}

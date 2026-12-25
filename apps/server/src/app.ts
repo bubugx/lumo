@@ -15,6 +15,9 @@ import { database } from "./database.ts";
 import { isRetiredPlugin } from "./retired-plugins.ts";
 import { addRegister, estimate, mergeRegisters } from "./analytics.ts";
 import { addPluginUsage, pluginAnalytics, pluginUsageSchema } from "./plugin-analytics.ts";
+import { registerRecommendations } from "./recommendations.ts";
+import { registerSponsors } from "./sponsors.ts";
+import { registerSponsorAnalytics } from "./sponsor-analytics.ts";
 import { registerFeedback } from "./feedback.ts";
 import { registerClientUpdates } from "./client-updates.ts";
 import { registerDownloadRedirects } from "./downloads.ts";
@@ -246,7 +249,7 @@ export async function createApp(options: AppOptions = {}) {
     db.prepare("DELETE FROM daily_stats WHERE day<?").run(
       new Date(now() - 400 * 86400000).toISOString().slice(0, 10),
     );
-    for (const table of ["plugin_daily_stats", "plugin_daily_sketches"])
+    for (const table of ["plugin_daily_stats", "plugin_daily_sketches", "sponsor_daily_clicks"])
       db.prepare(`DELETE FROM ${table} WHERE day<?`).run(
         new Date(now() - 400 * 86400000).toISOString().slice(0, 10),
       );
@@ -629,14 +632,26 @@ export async function createApp(options: AppOptions = {}) {
     const since = new Date(Date.parse(until) - (days - 1) * 86400000).toISOString().slice(0, 10);
     return pluginAnalytics(db, since, until, platform, pluginId);
   });
+  registerRecommendations(app, { db, user, mutation, audit });
+  registerSponsors(app, { db, user, mutation, audit });
+  registerSponsorAnalytics(app, { db, user, mutation, secret });
   app.get<RequestData>("/v1/admin/audit", async (request) => {
     user(request, true);
+    const total = Number(db.prepare("SELECT COUNT(*) AS total FROM audit").get().total);
+    const pageSize = Math.min(100, Math.max(1, Math.floor(Number(request.query.pageSize) || 100)));
+    const page = Math.min(
+      Math.ceil(total / pageSize) || 1,
+      Math.max(1, Math.floor(Number(request.query.page) || 1)),
+    );
     return {
+      page,
+      pageSize,
+      total,
       entries: db
         .prepare(
-          "SELECT a.action,a.target,a.created,u.name AS actor FROM audit a LEFT JOIN users u ON u.id=a.actor ORDER BY a.id DESC LIMIT 100",
+          "SELECT a.id,a.action,a.target,a.created,u.name AS actor FROM audit a LEFT JOIN users u ON u.id=a.actor ORDER BY a.id DESC LIMIT ? OFFSET ?",
         )
-        .all(),
+        .all(pageSize, (page - 1) * pageSize),
     };
   });
   app.post<RequestData>(

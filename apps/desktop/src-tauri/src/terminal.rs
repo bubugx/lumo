@@ -12,6 +12,7 @@ pub struct Output {
     bytes: VecDeque<u8>,
     end: u64,
     running: bool,
+    exit_success: Option<bool>,
 }
 impl Output {
     pub fn running(&self) -> bool {
@@ -27,7 +28,7 @@ impl Output {
         offset
     }
     pub fn snapshot(&self) -> Value {
-        json!({"bytes":self.bytes.iter().copied().collect::<Vec<_>>(), "start":self.end-self.bytes.len() as u64, "end":self.end, "running":self.running})
+        json!({"bytes":self.bytes.iter().copied().collect::<Vec<_>>(), "start":self.end-self.bytes.len() as u64, "end":self.end, "running":self.running,"exitSuccess":self.exit_success})
     }
 }
 pub struct Terminal {
@@ -56,6 +57,55 @@ pub struct Launch {
     pub env: HashMap<String, String>,
     pub remove_env: Vec<String>,
 }
+fn launch_command(launch: &Launch) -> Result<CommandBuilder, String> {
+    #[cfg(windows)]
+    let batch = if std::path::Path::new(&launch.program)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+        }) {
+        // CreateProcess cannot execute npm batch shims. Keep the path in an
+        // environment variable so cmd expands it once, inside the quotes.
+        // Login arguments are fixed native tokens, never arbitrary shell text.
+        if launch.program.chars().any(|c| c == '"' || c.is_control())
+            || launch.args.iter().any(|argument| {
+                !argument
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            })
+        {
+            return Err("CLI 登录命令包含无法通过批处理启动的参数".into());
+        }
+        let shell = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
+        let command = format!(r#""{}" {}"#, launch.program, launch.args.join(" "));
+        let mut batch = CommandBuilder::new(shell);
+        batch.args(["/D", "/V:OFF", "/S", "/C", "%LUMO_ACCOUNT_SHIM_COMMAND%"]);
+        Some((batch, command))
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let batch: Option<(CommandBuilder, String)> = None;
+    let (mut cmd, command) = if let Some((batch, command)) = batch {
+        (batch, Some(command))
+    } else {
+        let mut direct = CommandBuilder::new(&launch.program);
+        direct.args(&launch.args);
+        (direct, None)
+    };
+    for variable in &launch.remove_env {
+        cmd.env_remove(variable);
+    }
+    for (name, value) in &launch.env {
+        cmd.env(name, value);
+    }
+    if let Some(command) = command {
+        cmd.env("LUMO_ACCOUNT_SHIM_COMMAND", command);
+    }
+    Ok(cmd)
+}
+
 pub fn open(
     app: AppHandle,
     cwd: String,
@@ -132,30 +182,21 @@ pub fn open(
         .as_ref()
         .map(|launch| crate::cli_install::generations::use_program(&launch.program))
         .transpose()?;
-    let mut cmd = CommandBuilder::new(
-        options
-            .launch
-            .as_ref()
-            .map(|launch| launch.program.as_str())
-            .unwrap_or(&shell),
-    );
-    if let Some(launch) = &options.launch {
-        cmd.args(&launch.args);
-        for variable in &launch.remove_env {
-            cmd.env_remove(variable);
-        }
-        for (name, value) in &launch.env {
-            cmd.env(name, value);
-        }
-    } else if let Some(command) = &options.command {
-        #[cfg(windows)]
-        cmd.args(["/D", "/S", "/C", command]);
-        #[cfg(not(windows))]
-        cmd.args(["-lc", command]);
+    let mut cmd = if let Some(launch) = &options.launch {
+        launch_command(launch)?
     } else {
-        #[cfg(not(windows))]
-        cmd.arg("-l");
-    }
+        let mut cmd = CommandBuilder::new(shell);
+        if let Some(command) = &options.command {
+            #[cfg(windows)]
+            cmd.args(["/D", "/S", "/C", command]);
+            #[cfg(not(windows))]
+            cmd.args(["-lc", command]);
+        } else {
+            #[cfg(not(windows))]
+            cmd.arg("-l");
+        }
+        cmd
+    };
     // cmd.exe treats verbatim drive paths returned by canonicalize as UNC and
     // silently falls back to C:\Windows. Only simplify unambiguous paths for
     // the child; retain the canonical spelling for terminal ownership checks.
@@ -177,7 +218,11 @@ pub fn open(
     let killer = child.clone_killer();
     let reused = reused_output.is_some();
     let output = reused_output.unwrap_or_else(|| Arc::new(Mutex::new(Output::default())));
-    output.lock().map_err(|_| "终端输出不可用")?.running = true;
+    {
+        let mut current = output.lock().map_err(|_| "终端输出不可用")?;
+        current.running = true;
+        current.exit_success = None;
+    }
     let title = options
         .title
         .unwrap_or_else(|| options.command.clone().unwrap_or_else(|| "交互终端".into()));
@@ -231,8 +276,16 @@ pub fn open(
             let _ = activity.complete();
         }
         publish(format!("\r\n[终端已退出：{status:?}]\r\n").as_bytes());
-        output.lock().unwrap().running = false;
-        let _ = app.emit("terminal-state", json!({"id":id,"running":false}));
+        let success = status.is_ok_and(|status| status.success());
+        {
+            let mut current = output.lock().unwrap();
+            current.running = false;
+            current.exit_success = Some(success);
+        }
+        let _ = app.emit(
+            "terminal-state",
+            json!({"id":id,"running":false,"exitSuccess":success}),
+        );
         crate::task_inbox::automation::wake(&app);
         // Keep the bounded output until the user closes this resource. Hiding UI never kills it.
     });
@@ -240,7 +293,24 @@ pub fn open(
 }
 pub fn list(terminals: &Terminals) -> Result<Value, String> {
     let registry = terminals.lock().map_err(|_| "终端注册表不可用")?;
-    Ok(Value::Array(registry.iter().map(|(id,t)|json!({"id":id,"cwd":t.cwd,"sessionId":t.session_id,"title":t.title,"running":t.output.lock().map(|v|v.running).unwrap_or(false),"startedAt":t.started_at,"runId":t.run_id})).collect()))
+    Ok(Value::Array(
+        registry
+            .iter()
+            .map(|(id, terminal)| {
+                let output = terminal.output.lock().ok();
+                json!({
+                    "id": id,
+                    "cwd": terminal.cwd,
+                    "sessionId": terminal.session_id,
+                    "title": terminal.title,
+                    "running": output.as_ref().is_some_and(|output| output.running),
+                    "exitSuccess": output.and_then(|output| output.exit_success),
+                    "startedAt": terminal.started_at,
+                    "runId": terminal.run_id,
+                })
+            })
+            .collect(),
+    ))
 }
 pub fn close(terminals: &Terminals, id: &str) -> Result<(), String> {
     let mut registry = terminals.lock().map_err(|_| "终端注册表不可用")?;
@@ -292,6 +362,49 @@ mod tests {
         killer
             .kill()
             .expect("closing an exited process must be idempotent");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_account_pty_starts_a_batch_shim_from_a_path_with_spaces_and_ampersands() {
+        let directory =
+            std::env::temp_dir().join(format!("lumo login & test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let file = directory.join("agent.cmd");
+        std::fs::write(
+            &file,
+            "@echo off\r\nif not \"%*\"==\"auth login\" exit /b 17\r\necho AUTH_PTY_OK\r\n",
+        )
+        .unwrap();
+        let pty = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut reader = pty.master.try_clone_reader().unwrap();
+        let mut child = pty
+            .slave
+            .spawn_command(
+                launch_command(&Launch {
+                    program: file.to_str().unwrap().into(),
+                    args: vec!["auth".into(), "login".into()],
+                    env: HashMap::new(),
+                    remove_env: Vec::new(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        drop(pty.slave);
+        let status = child.wait().unwrap();
+        drop(pty.master);
+        let mut output = String::new();
+        reader.read_to_string(&mut output).unwrap();
+        assert!(status.success(), "{output}");
+        assert!(output.contains("AUTH_PTY_OK"), "{output}");
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[cfg(windows)]

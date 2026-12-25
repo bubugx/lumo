@@ -1,5 +1,12 @@
 import { call } from "./bridge";
 import { portableHTML } from "./portable-html";
+import {
+  linkedArtifactPaths,
+  outsideWorkspace,
+  readRemoteArtifactPage,
+  sessionArtifactPath,
+} from "./remote-artifacts";
+import { sameArtifactPath } from "./message-artifacts";
 import { syncPluginState } from "./plugin-state-sync";
 import type { Hub } from "./hub-types";
 import type { Session } from "./types";
@@ -68,11 +75,20 @@ export class RemoteDesktopWorkspace {
         (args.runId != null && !session.messages.some((message) => message.runId === args.runId))
       )
         throw Error("产物请求无效");
+      const message = session.messages.find(
+        (item) =>
+          item.id === args.artifactMessageId && (item.runId ?? null) === (args.runId ?? null),
+      );
+      const paths = args.paths as string[];
+      const linkedPaths = (await linkedArtifactPaths(session, message)).filter((link) =>
+        paths.some((path) => sameArtifactPath(link, path, cwd)),
+      );
       return call(command, {
         cwd,
         sessionId: session.id,
         runId: args.runId ?? null,
-        paths: args.paths,
+        paths,
+        ...(linkedPaths.length ? { linkedPaths } : {}),
       });
     }
     if (command === "list_workspace_files")
@@ -80,18 +96,22 @@ export class RemoteDesktopWorkspace {
     if (typeof args.path !== "string" || !args.path) throw Error("请选择文件");
     const path = args.path;
     if (command === "read_preview_page" || command === "read_preview_size") {
-      const page = await call<{ bytes: number }>("read_preview_page", {
+      const page = await readRemoteArtifactPage<{ bytes: number }>(
+        session,
         cwd,
         path,
-        offset,
-        workspaceOnly: true,
-        text: args.text === true,
-        ...(command === "read_preview_page" &&
-          args.text !== true &&
-          typeof args.maxBytes === "number" &&
-          Number.isSafeInteger(args.maxBytes) &&
-          args.maxBytes > 0 && { maxBytes: args.maxBytes }),
-      });
+        args.artifactMessageId,
+        {
+          offset: command === "read_preview_size" ? 0 : offset,
+          text: args.text === true,
+          ...(command === "read_preview_size" && { maxBytes: 1 }),
+          ...(command === "read_preview_page" &&
+            args.text !== true &&
+            typeof args.maxBytes === "number" &&
+            Number.isSafeInteger(args.maxBytes) &&
+            args.maxBytes > 0 && { maxBytes: args.maxBytes }),
+        },
+      );
       return command === "read_preview_size" ? page.bytes : page;
     }
     if (command === "file_preview_access" || command === "write_workspace_file") {
@@ -108,11 +128,33 @@ export class RemoteDesktopWorkspace {
     }
     if (command === "git_file_original" || command === "portable_html") {
       // The native workspace check also rejects symlinks escaping this project.
-      if (command === "portable_html")
-        await call("read_preview_page", { cwd, path, offset: 0, workspaceOnly: true, text: false });
-      return this.page(`${session.id}:${command}:${path}`, Number(offset), true, async () => {
+      let deliveredPath: string | undefined;
+      if (command === "portable_html") {
+        try {
+          await call("read_preview_page", {
+            cwd,
+            path,
+            offset: 0,
+            workspaceOnly: true,
+            text: false,
+            maxBytes: 1,
+          });
+        } catch (error) {
+          if (!outsideWorkspace(error)) throw error;
+          deliveredPath = await sessionArtifactPath(session, cwd, args.artifactMessageId, path);
+          if (!deliveredPath) throw error;
+        }
+      }
+      const key = JSON.stringify([session.id, command, path, args.artifactMessageId]);
+      return this.page(key, Number(offset), true, async () => {
         if (command === "git_file_original")
           return call<string | null>(command, { cwd, path, workspaceOnly: true });
+        if (deliveredPath)
+          return call<string>("read_preview_file", {
+            cwd,
+            path: deliveredPath,
+            linkedArtifact: true,
+          });
         const html =
           typeof args.content === "string"
             ? args.content

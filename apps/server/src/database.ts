@@ -44,6 +44,21 @@ export function database(path) {
     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires);
     CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+    CREATE TABLE IF NOT EXISTS recommendations(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, placement TEXT NOT NULL, title TEXT NOT NULL,
+      description TEXT NOT NULL, url TEXT NOT NULL, position INTEGER NOT NULL, enabled INTEGER NOT NULL,
+      model_setup TEXT, logo_url TEXT
+    );
+    CREATE TABLE IF NOT EXISTS sponsors(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL CHECK(kind IN ('sponsor','supporter')),
+      name TEXT NOT NULL, description TEXT NOT NULL, url TEXT NOT NULL, image_url TEXT NOT NULL,
+      position INTEGER NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
+    );
+    CREATE TABLE IF NOT EXISTS sponsor_daily_clicks(
+      day TEXT NOT NULL, source TEXT NOT NULL, entry_id INTEGER NOT NULL, action TEXT NOT NULL,
+      name TEXT NOT NULL, clicks INTEGER NOT NULL, registers BLOB NOT NULL,
+      PRIMARY KEY(day,source,entry_id,action)
+    );
     CREATE INDEX IF NOT EXISTS audit_created ON audit(created);
     CREATE INDEX IF NOT EXISTS telemetry_receipts_created ON telemetry_receipts(created);
     CREATE INDEX IF NOT EXISTS conversation_shares_expires ON conversation_shares(expires);
@@ -51,6 +66,50 @@ export function database(path) {
     CREATE INDEX IF NOT EXISTS share_receipts_owner ON share_receipts(owner,created);
     CREATE INDEX IF NOT EXISTS share_receipts_network ON share_receipts(network,created);
     CREATE INDEX IF NOT EXISTS releases_latest ON releases(plugin_id,created DESC);`);
+    if (
+      !db
+        .prepare("PRAGMA table_info(recommendations)")
+        .all()
+        .some((column) => column.name === "model_setup")
+    )
+      db.exec("ALTER TABLE recommendations ADD COLUMN model_setup TEXT");
+    if (
+      !db
+        .prepare("PRAGMA table_info(recommendations)")
+        .all()
+        .some((column) => column.name === "logo_url")
+    )
+      db.exec("ALTER TABLE recommendations ADD COLUMN logo_url TEXT");
+    // The seed markers identify databases with automatic demo entries. Consume the
+    // markers in this transaction so later administrator-created entries are kept.
+    const yuzuUrl = "https://yuzuapi.com/auth.html?ref=ZNETVQRNBSQ3";
+    const yuzuLogo = "https://yuzuapi.com/assets/logo.svg";
+    const yuzuModelDescription =
+      "注册可获 $0.50，通过此邀请链接额外可获 $0.50，合计最高 $1 体验额度。";
+    const yuzuModelSetup = JSON.stringify({
+      endpoints: {
+        responses: "https://api.yuzuapi.com/v1",
+        anthropic: "https://api.yuzuapi.com",
+      },
+      docsUrl: "https://yuzuapi.com/docs.html",
+    });
+    db.prepare(
+      `DELETE FROM recommendations
+       WHERE placement='model' AND title='Yuzu' AND description=? AND url=?
+         AND position=10 AND enabled=1 AND logo_url=?
+         AND (model_setup IS NULL OR model_setup=?)
+         AND EXISTS (SELECT 1 FROM meta WHERE key IN ('seed_yuzu','seed_yuzu_model_setup'))`,
+    ).run(yuzuModelDescription, yuzuUrl, yuzuLogo, yuzuModelSetup);
+    db.prepare(
+      `DELETE FROM sponsors
+       WHERE kind='sponsor' AND name='Yuzu'
+         AND description='提供 OpenAI 和 Anthropic 兼容接口。通过赞助商链接注册，基础与邀请体验额度合计最高 $1，以 Yuzu 实际发放为准。'
+         AND url=? AND image_url=? AND position=10 AND enabled=1
+         AND EXISTS (SELECT 1 FROM meta WHERE key='seed_sponsor_yuzu')`,
+    ).run(yuzuUrl, yuzuLogo);
+    db.prepare(
+      "DELETE FROM meta WHERE key IN ('seed_yuzu','seed_sponsor_yuzu','seed_yuzu_model_setup')",
+    ).run();
     // Preserve release notes while adding a separate moderation decision to old databases.
     const releaseColumns = new Set(
       db

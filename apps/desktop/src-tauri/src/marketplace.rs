@@ -149,6 +149,52 @@ async fn get(server: &str, route: &str) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 #[tauri::command]
+pub async fn model_recommendations(server: String) -> Result<Value, String> {
+    get(&server, "/v1/recommendations?placement=model").await
+}
+
+#[tauri::command]
+pub async fn report_sponsor_click(
+    view: tauri::Webview,
+    server: String,
+    entry_id: u64,
+    action: String,
+    visitor_id: String,
+    event_id: String,
+) -> Result<(), String> {
+    if view.label() != "main"
+        || !matches!(action.as_str(), "setup" | "website" | "docs")
+        || !(20..=80).contains(&visitor_id.len())
+        || !visitor_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        || uuid::Uuid::parse_str(&event_id).is_err()
+    {
+        return Err("赞助点击统计参数无效".into());
+    }
+    let url = server_url(&server)?
+        .join("/v1/sponsors/clicks")
+        .map_err(|e| e.to_string())?;
+    let response = client(&url)?
+        .post(url)
+        .timeout(std::time::Duration::from_secs(5))
+        .json(&json!({
+            "source": "desktop",
+            "action": action,
+            "entryId": entry_id,
+            "visitorId": visitor_id,
+            "eventId": event_id,
+        }))
+        .send()
+        .await
+        .map_err(|e| crate::network::request_error(&e))?;
+    if !response.status().is_success() {
+        return Err(format!("赞助点击统计返回 {}", response.status()));
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn marketplace_catalog(server: String) -> Result<Value, String> {
     get(&server, "/v1/plugins").await
 }

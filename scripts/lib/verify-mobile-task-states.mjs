@@ -40,6 +40,11 @@ export function createMobileTaskStateFixture({ useHub, useTaskInbox }) {
       stage: "done",
       executionStatus: "completed",
     }),
+    task("failed", "检查部署结果", {
+      state: "started",
+      stage: "ready",
+      executionStatus: "error",
+    }),
     task("stopped", "继续核对目录权限", {
       state: "started",
       stage: "ready",
@@ -134,11 +139,16 @@ export async function verifyMobileTaskStates({ page, fixture, useTaskInbox, outp
   };
   try {
     await page.getByRole("tab", { name: "任务", exact: true }).click();
-    await page.getByRole("tab", { name: "全部 39", exact: true }).waitFor();
+    await page.getByRole("tab", { name: "全部 40", exact: true }).waitFor();
     assert.equal(await tab("全部").getAttribute("aria-selected"), "true");
-    assert.equal(await tab("全部").getAttribute("aria-label"), "全部 39");
+    assert.equal(await tab("全部").getAttribute("aria-label"), "全部 40");
     assert.equal(await tab("已归档").getAttribute("aria-label"), "已归档 2");
     assert.equal(await row("archived").count(), 0);
+    await row("waiting").getByTestId("task-indicator-approval").waitFor();
+    await row("review").getByTestId("task-indicator-review").waitFor();
+    await row("done").getByTestId("task-indicator-completed").waitFor();
+    await row("failed").getByTestId("task-indicator-error").waitFor();
+    assert.equal(await row("stopped").getByTestId("task-indicator-error").count(), 0);
     await capture("mobile-all-statuses");
     checks.push(
       "Complete paginated task records produce seven real status filters, accurate counts and separate archived records",
@@ -175,6 +185,10 @@ export async function verifyMobileTaskStates({ page, fixture, useTaskInbox, outp
       "Clarification opens editing; waiting execution offers authorization; task actions omit individual scheduler switches; stop submits once after confirmation",
     );
     await tab("待审核").click();
+    await row("review").getByTestId("task-indicator-review").tap();
+    await click("返回列表");
+    await row("review").getByTestId("task-indicator-review").waitFor();
+    await capture("mobile-review-status");
     await row("review").getByRole("button", { name: "验收完成", exact: true }).click();
     await row("review").waitFor({ state: "detached" });
     assert.equal(fixture.items.find((item) => item.id === "review").stage, "done");
@@ -195,6 +209,12 @@ export async function verifyMobileTaskStates({ page, fixture, useTaskInbox, outp
       "Review acceptance moves the real record to completed; rework requires a note and returns it to running",
     );
     await tab("已完成").click();
+    await row("review").getByTestId("task-indicator-completed").waitFor();
+    await capture("mobile-completed-status");
+    await row("done").getByTestId("task-indicator-completed").tap();
+    await click("返回列表");
+    assert.equal(await row("done").getByTestId("task-indicator-completed").count(), 0);
+    await row("review").getByTestId("task-indicator-completed").waitFor();
     await row("review").getByRole("button", { name: "更多", exact: true }).click();
     await click("归档任务");
     await click("确认归档");
@@ -212,6 +232,7 @@ export async function verifyMobileTaskStates({ page, fixture, useTaskInbox, outp
     await row("legacy-archive").waitFor({ state: "detached" });
     checks.push("Archive and restore preserve records and support legacy cleaned tasks");
     await tab("执行中").click();
+    await row("rework").getByTestId("task-indicator-running").waitFor();
     await row("rework").getByRole("button", { name: "更多", exact: true }).click();
     await click("停止执行");
     fixture.items.find((item) => item.id === "rework").revision++;
@@ -225,6 +246,13 @@ export async function verifyMobileTaskStates({ page, fixture, useTaskInbox, outp
     );
     await tab("待执行").click();
     await row("stopped").getByRole("button", { name: "继续执行", exact: true }).waitFor();
+    await row("failed").getByTestId("task-indicator-error").tap();
+    await click("返回列表");
+    await refresh();
+    assert.equal(await row("failed").getByTestId("task-indicator-error").count(), 0);
+    checks.push(
+      "任务执行显示加载动画，待审核和待授权显示黄点，打开任务后清除本次红绿点，刷新后保持",
+    );
     for (const width of [320, 390, 768]) {
       await page.setViewportSize({ width, height: 852 });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

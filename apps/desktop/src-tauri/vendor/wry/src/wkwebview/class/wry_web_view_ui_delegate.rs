@@ -3,17 +3,23 @@
 // SPDX-License-Identifier: MIT
 
 #[cfg(target_os = "macos")]
-use std::{cell::RefCell, ptr::null_mut, rc::Rc};
+use std::{
+  cell::RefCell,
+  ptr::{null, null_mut},
+  rc::Rc,
+};
 
 use block2::Block;
+#[cfg(target_os = "macos")]
+use objc2::Message;
 use objc2::{
   DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject,
 };
 #[cfg(target_os = "macos")]
-use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSOpenPanel, NSWindowDelegate};
+use objc2_app_kit::{NSMenu, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSWindowDelegate};
 use objc2_foundation::{MainThreadMarker, NSObjectProtocol};
 #[cfg(target_os = "macos")]
-use objc2_foundation::{NSArray, NSURL};
+use objc2_foundation::{NSArray, NSDictionary, NSURL};
 
 #[cfg(target_os = "macos")]
 use objc2_web_kit::WKOpenPanelParameters;
@@ -82,6 +88,8 @@ pub struct WryWebViewUIDelegateIvars {
   new_window_req_handler: Option<Box<dyn Fn(String, NewWindowFeatures) -> NewWindowResponse>>,
   #[cfg(target_os = "macos")]
   new_windows: Rc<RefCell<Vec<NewWindow>>>,
+  #[cfg(target_os = "macos")]
+  lumo_context_menu: bool,
   permission_handler: Option<Box<dyn Fn(PermissionKind) -> PermissionResponse + Send + Sync>>,
 }
 
@@ -92,6 +100,50 @@ define_class!(
   pub struct WryWebViewUIDelegate;
 
   unsafe impl NSObjectProtocol for WryWebViewUIDelegate {}
+
+  impl WryWebViewUIDelegate {
+    // Suppress WebKit's native menu while keeping the DOM contextmenu event available.
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:))]
+    fn get_context_menu(
+      &self,
+      _webview: &WryWebView,
+      menu: &NSMenu,
+      _element: &NSObject,
+      _user_info: Option<&NSDictionary>,
+      handler: &Block<dyn Fn(*const NSMenu)>,
+    ) {
+      let menu = if self.ivars().lumo_context_menu {
+        null()
+      } else {
+        menu
+      };
+      handler.call((menu,));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[unsafe(method_id(_webView:contextMenu:forElement:userInfo:))]
+    fn context_menu_with_user_info(
+      &self,
+      _webview: &WryWebView,
+      menu: &NSMenu,
+      _element: &NSObject,
+      _user_info: Option<&NSDictionary>,
+    ) -> Option<Retained<NSMenu>> {
+      (!self.ivars().lumo_context_menu).then(|| menu.retain())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[unsafe(method_id(_webView:contextMenu:forElement:))]
+    fn context_menu(
+      &self,
+      _webview: &WryWebView,
+      menu: &NSMenu,
+      _element: &NSObject,
+    ) -> Option<Retained<NSMenu>> {
+      (!self.ivars().lumo_context_menu).then(|| menu.retain())
+    }
+  }
 
   unsafe impl WKUIDelegate for WryWebViewUIDelegate {
     #[cfg(target_os = "macos")]
@@ -297,9 +349,10 @@ impl WryWebViewUIDelegate {
     mtm: MainThreadMarker,
     new_window_req_handler: Option<Box<dyn Fn(String, NewWindowFeatures) -> NewWindowResponse>>,
     permission_handler: Option<Box<dyn Fn(PermissionKind) -> PermissionResponse + Send + Sync>>,
+    lumo_context_menu: bool,
   ) -> Retained<Self> {
     #[cfg(target_os = "ios")]
-    let _new_window_req_handler = new_window_req_handler;
+    let _ = (new_window_req_handler, lumo_context_menu);
 
     let delegate = mtm
       .alloc::<WryWebViewUIDelegate>()
@@ -308,6 +361,8 @@ impl WryWebViewUIDelegate {
         new_window_req_handler,
         #[cfg(target_os = "macos")]
         new_windows: Rc::new(RefCell::new(vec![])),
+        #[cfg(target_os = "macos")]
+        lumo_context_menu,
         permission_handler,
       });
     unsafe { msg_send![super(delegate), init] }

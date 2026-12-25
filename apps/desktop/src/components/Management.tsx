@@ -1,3 +1,9 @@
+import {
+  ModelRecommendations,
+  modelInterfaces,
+  modelProtocols,
+  type ModelEndpoints,
+} from "./ModelRecommendations";
 import { A2aAgents } from "./A2aAgents";
 import { LumoSettingsPanel } from "./LumoSettings";
 import { saveRole } from "../lib/role-persistence";
@@ -439,7 +445,6 @@ function Agents() {
 
 function LocalAgents() {
   const [accounts, setAccounts] = useState<Agent | null>(null);
-  const [devecoSetup, setDevecoSetup] = useState<Agent>();
   const [query, setQuery] = useState("");
   const s = useHub(),
     [editing, setEditing] = useState<Agent | null>(null);
@@ -465,7 +470,7 @@ function LocalAgents() {
                         {
                           {
                             ready: "已就绪",
-                            login_required: a.protocol === "claude" ? "原生账号未登录" : "需要登录",
+                            login_required: "CLI 账号未登录",
                             unknown: a.id === "deveco" ? "已安装" : "状态待确认",
                             unavailable: "需要修复",
                           }[d?.readiness || "unknown"]
@@ -479,21 +484,14 @@ function LocalAgents() {
                   {d?.readiness !== "ready" && (
                     <p className={`agent-readiness ${d?.readiness || "unknown"}`}>
                       {d?.readiness === "login_required" && a.protocol === "claude"
-                        ? "可选择已配置 API Key 的自定义模型直接运行；使用 Claude 原生模型时，请先运行 claude auth login。"
+                        ? "可选择已配置 API Key 的自定义模型直接运行。使用 Claude 原生模型时，请从「账号」登录。"
                         : d?.detail || "已检测到 CLI，首次任务时验证可用性。"}
                     </p>
                   )}
                 </div>
-                {supportsInstances(a) && (
-                  <UiButton className="secondary" onClick={() => setAccounts(a)}>
-                    账号
-                  </UiButton>
-                )}
-                {a.id === "deveco" && (
-                  <UiButton className="secondary" onClick={() => setDevecoSetup(a)}>
-                    使用设置
-                  </UiButton>
-                )}
+                <UiButton className="secondary" onClick={() => setAccounts(a)}>
+                  {a.id === "deveco" ? "使用设置" : "账号"}
+                </UiButton>
                 <UiButton className="secondary" onClick={() => setEditing(a)}>
                   配置
                 </UiButton>
@@ -541,39 +539,45 @@ function LocalAgents() {
         </p>
       </details>
       {editing && <AgentForm agent={editing} onClose={() => setEditing(null)} />}
-      {devecoSetup && <DevecoSetup agent={devecoSetup} onClose={() => setDevecoSetup(undefined)} />}
-      {accounts && (
-        <ProviderAccounts agent={accounts} allowAccountSwitch onClose={() => setAccounts(null)} />
-      )}
+      {accounts &&
+        (accounts.id === "deveco" ? (
+          <DevecoSetup agent={accounts} onClose={() => setAccounts(null)} />
+        ) : (
+          <ProviderAccounts agent={accounts} allowAccountSwitch onClose={() => setAccounts(null)} />
+        ))}
     </>
   );
 }
+
 function Models() {
   const [query, setQuery] = useState("");
   const s = useHub(),
-    [editing, setEditing] = useState<Profile | null>(null),
+    [editing, setEditing] = useState<{ profile: Profile; endpoints?: ModelEndpoints } | null>(null),
     [testing, setTesting] = useState(""),
     [results, setResults] = useState<Record<string, string>>({});
+  function addModel(name = "", endpoints?: ModelEndpoints) {
+    const protocol = modelProtocols.find((key) => endpoints?.[key]);
+    setEditing({
+      endpoints: protocol ? endpoints : undefined,
+      profile: {
+        id: uid(),
+        name,
+        protocol: protocol ?? "auto",
+        baseUrl: protocol ? (endpoints?.[protocol] ?? "") : name ? "" : "https://api.openai.com/v1",
+        model: "",
+        hasKey: false,
+      },
+    });
+  }
   return (
     <>
       <Heading title="模型">
-        <UiButton
-          className="primary"
-          onClick={() =>
-            setEditing({
-              id: uid(),
-              name: "",
-              protocol: "auto",
-              baseUrl: "https://api.openai.com/v1",
-              model: "",
-              hasKey: false,
-            })
-          }
-        >
+        <UiButton className="primary" onClick={() => addModel()}>
           <Plus size={15} />
           添加模型
         </UiButton>
       </Heading>
+      {!query && <ModelRecommendations configure={addModel} />}
       <ManagementSearch value={query} onChange={setQuery} label="搜索模型" />
       {matchesSearch(query, "Agent 原生配置 默认 CLI 登录 模型") && (
         <article className="setting-row">
@@ -617,7 +621,7 @@ function Models() {
             <UiButton
               className="icon-button"
               title={`编辑模型 ${p.name}`}
-              onClick={() => setEditing(p)}
+              onClick={() => setEditing({ profile: p })}
             >
               <Settings2 size={16} />
             </UiButton>
@@ -630,7 +634,7 @@ function Models() {
           支持的模型能力切换。
         </p>
       </details>
-      {editing && <ModelForm profile={editing} onClose={() => setEditing(null)} />}
+      {editing && <ModelForm {...editing} onClose={() => setEditing(null)} />}
     </>
   );
 }
@@ -1086,7 +1090,15 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
     </Modal>
   );
 }
-function ModelForm({ profile, onClose }: { profile: Profile; onClose: () => void }) {
+function ModelForm({
+  profile,
+  endpoints,
+  onClose,
+}: {
+  profile: Profile;
+  endpoints?: ModelEndpoints;
+  onClose: () => void;
+}) {
   const s = useHub();
   const [form, setForm] = useState(profile);
   const [key, setKey] = useState("");
@@ -1112,7 +1124,10 @@ function ModelForm({ profile, onClose }: { profile: Profile; onClose: () => void
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   return (
-    <Modal title={profile.name ? "编辑模型配置" : "添加模型配置"} onClose={onClose}>
+    <Modal
+      title={s.profiles.some((item) => item.id === profile.id) ? "编辑模型配置" : "添加模型配置"}
+      onClose={onClose}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -1149,27 +1164,44 @@ function ModelForm({ profile, onClose }: { profile: Profile; onClose: () => void
             onChange={(e) => setForm({ ...form, name: e.target.value })}
           />
         </label>
-        <details className="model-advanced">
-          <summary>高级设置</summary>
+        {endpoints ? (
           <label>
             供应商接口
-            <SelectField
+            <Select
+              label="供应商接口"
               value={form.protocol}
-              onChange={(e) =>
-                setForm({
-                  ...form,
-                  protocol: e.target.value as Profile["protocol"],
-                })
-              }
-            >
-              <option value="auto">自动识别（推荐）</option>
-              <option value="responses">OpenAI Responses</option>
-              <option value="anthropic">Anthropic Messages</option>
-              <option value="openai">OpenAI Chat Completions</option>
-            </SelectField>
+              options={modelProtocols
+                .filter((protocol) => endpoints[protocol])
+                .map((value) => ({ value, label: modelInterfaces[value] }))}
+              onValueChange={(value) => {
+                const protocol = value as Profile["protocol"];
+                setForm({ ...form, protocol, baseUrl: endpoints[protocol] ?? "" });
+              }}
+            />
           </label>
-          <p className="form-hint">自动识别失败时再手动选择。</p>
-        </details>
+        ) : (
+          <details className="model-advanced">
+            <summary>高级设置</summary>
+            <label>
+              供应商接口
+              <SelectField
+                value={form.protocol}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    protocol: e.target.value as Profile["protocol"],
+                  })
+                }
+              >
+                <option value="auto">自动识别（推荐）</option>
+                <option value="responses">OpenAI Responses</option>
+                <option value="anthropic">Anthropic Messages</option>
+                <option value="openai">OpenAI Chat Completions</option>
+              </SelectField>
+            </label>
+            <p className="form-hint">自动识别失败时再手动选择。</p>
+          </details>
+        )}
         <label>
           Base URL
           <UiInput
@@ -1216,6 +1248,7 @@ function ModelForm({ profile, onClose }: { profile: Profile; onClose: () => void
         <p className="form-hint">
           <ShieldCheck size={13} />
           API Key 保存在本机，仅当前用户可读写。
+          {endpoints && "调用模型时，密钥将发送至上方地址。"}
         </p>
         {error && <MessageFeedback>{error}</MessageFeedback>}
         <div className="modal-actions">

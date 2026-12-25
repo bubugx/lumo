@@ -139,6 +139,21 @@ impl super::RelayState {
         Ok(info)
     }
 
+    fn enable_for_first_pairing(&mut self, root: &Path) -> Result<Option<AccessInfo>, String> {
+        if let Some(access) = &self.access {
+            return Ok(access.active().then(|| access.status()));
+        }
+        if crate::credentials::read(root, PREFERENCE)?.is_some()
+            || matches!(
+                crate::credentials::read(root, LEGACY_PREFERENCE)?.as_deref(),
+                Some(value) if value != ENABLED
+            )
+        {
+            return Ok(None);
+        }
+        self.enable(root).map(Some)
+    }
+
     fn disable(&mut self, root: &Path, id: &str) -> Result<bool, String> {
         let Some(access) = self.access.as_ref().filter(|access| access.info.id == id) else {
             return Ok(false);
@@ -178,6 +193,17 @@ pub async fn remote_access_open(
     ensure_main(&window)?;
     let root = hub.file.parent().ok_or("应用目录不可用")?;
     relay.0.lock().await.enable(root)
+}
+
+#[tauri::command]
+pub async fn remote_access_open_for_pairing(
+    window: Webview,
+    relay: State<'_, Relay>,
+    hub: State<'_, crate::Hub>,
+) -> Result<Option<AccessInfo>, String> {
+    ensure_main(&window)?;
+    let root = hub.file.parent().ok_or("应用目录不可用")?;
+    relay.0.lock().await.enable_for_first_pairing(root)
 }
 
 #[tauri::command]
@@ -290,6 +316,37 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn first_pairing_opens_collaboration_but_does_not_override_a_saved_off_switch() {
+        let root = TestRoot::new();
+        let relay = restore(root.path());
+        let mut state = relay.0.lock().await;
+        assert!(state.collaboration_access().is_none());
+        let first = state
+            .enable_for_first_pairing(root.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            state
+                .enable_for_first_pairing(root.path())
+                .unwrap()
+                .unwrap()
+                .id,
+            first.id
+        );
+        state.disable(root.path(), &first.id).unwrap();
+        assert!(state
+            .enable_for_first_pairing(root.path())
+            .unwrap()
+            .is_none());
+        assert!(restore(root.path())
+            .0
+            .lock()
+            .await
+            .collaboration_access()
+            .is_none());
     }
 
     #[tokio::test]

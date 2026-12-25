@@ -1,3 +1,6 @@
+import { Recommendations } from "./Recommendations";
+import { Sponsors } from "./Sponsors";
+import { AdminPagination, DEFAULT_PAGE_SIZE, useListPagination } from "./AdminPagination";
 import { Empty } from "@lumo/ui";
 import { MessageFeedback } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, Textarea as UiTextarea } from "@lumo/ui";
@@ -15,6 +18,8 @@ import {
   Inbox,
   MessageSquare,
   Download,
+  Megaphone,
+  HeartHandshake,
 } from "lucide-react";
 import { Auth, Brand, Modal, useAccount } from "@lumo/web-shared";
 import "@lumo/web-shared/style.less";
@@ -31,6 +36,15 @@ const statuses = {
   withdrawn: "已下架",
 };
 const actionNames = {
+  recommendation_created: "新增推荐",
+  recommendation_updated: "更新推荐",
+  recommendation_limit_updated: "更新默认展示数量",
+  recommendation_reordered: "调整推荐顺序",
+  recommendation_deleted: "删除推荐",
+  sponsor_created: "新增赞助条目",
+  sponsor_updated: "更新赞助条目",
+  sponsor_deleted: "删除赞助条目",
+  official_plugin_published: "发布官方插件",
   submit: "提交版本",
   published: "审核通过",
   rejected: "审核拒绝",
@@ -54,7 +68,7 @@ function App() {
   const [tab, setTab] = useState("overview");
   const [stats, setStats] = useState(null);
   const [plugins, setPlugins] = useState([]);
-  const [audit, setAudit] = useState([]);
+  const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [busy, setBusy] = useState(false);
@@ -67,19 +81,46 @@ function App() {
   const [pluginDetail, setPluginDetail] = useState(null);
   const [note, setNote] = useState("");
   const [reviewError, setReviewError] = useState("");
+  const pending = plugins.filter((p) => p.releaseStatus === "pending").length;
+  const grouped = [
+    ...plugins
+      .reduce((groups, release) => {
+        const existing = groups.get(release.id);
+        if (existing) existing.releases.push(release);
+        else groups.set(release.id, { ...release, releases: [release] });
+        return groups;
+      }, new Map())
+      .values(),
+  ].map((plugin) => {
+    const releases = plugin.releases.sort(
+      (a, b) =>
+        b.submittedAt - a.submittedAt ||
+        b.version.localeCompare(a.version, undefined, { numeric: true }),
+    );
+    return { ...releases[0], releases };
+  });
+  const shown = grouped.filter(
+    (p) =>
+      (filter === "all" || p.releases.some((r) => r.releaseStatus === filter)) &&
+      `${p.manifest.name} ${p.packageName} ${p.author}`
+        .toLowerCase()
+        .includes(query.trim().toLowerCase()),
+  );
+  const detailPlugin = grouped.find((p) => p.id === pluginDetail);
+  const pluginPages = useListPagination(shown, `${filter}/${query.trim().toLowerCase()}`);
+  const releasePages = useListPagination<any>(detailPlugin?.releases ?? [], pluginDetail ?? "");
   const analyticsPath = `/v1/admin/analytics?days=${days}&platform=${platform}`;
   const load = async () => {
     setBusy(true);
     setError("");
     try {
-      const [analytics, catalog, log] = await Promise.all([
+      const [analytics, catalog] = await Promise.all([
         account.request(analyticsPath),
         account.request("/v1/admin/plugins"),
-        account.request("/v1/admin/audit"),
       ]);
       setStats(analytics);
       setPlugins(catalog.plugins);
-      setAudit(log.entries);
+      setRevision((value) => value + 1);
       setLoaded(true);
     } catch (e) {
       setError(e.message);
@@ -93,23 +134,19 @@ function App() {
       setPluginDetail(null);
       setPlugins([]);
       setStats(null);
-      setAudit([]);
+
       setLoaded(false);
       return;
     }
     let current = true;
     setBusy(true);
     setError("");
-    Promise.all([
-      account.request(analyticsPath),
-      account.request("/v1/admin/plugins"),
-      account.request("/v1/admin/audit"),
-    ])
-      .then(([analytics, catalog, log]) => {
+    Promise.all([account.request(analyticsPath), account.request("/v1/admin/plugins")])
+      .then(([analytics, catalog]) => {
         if (current) {
           setStats(analytics);
           setPlugins(catalog.plugins);
-          setAudit(log.entries);
+          setRevision((value) => value + 1);
           setLoaded(true);
         }
       })
@@ -170,32 +207,6 @@ function App() {
         <Auth admin onLogin={account.onLogin} notice={account.error} />
       </main>
     );
-  const pending = plugins.filter((p) => p.releaseStatus === "pending").length;
-  const grouped = [
-    ...plugins
-      .reduce((groups, release) => {
-        const existing = groups.get(release.id);
-        if (existing) existing.releases.push(release);
-        else groups.set(release.id, { ...release, releases: [release] });
-        return groups;
-      }, new Map())
-      .values(),
-  ].map((plugin) => {
-    const releases = plugin.releases.sort(
-      (a, b) =>
-        b.submittedAt - a.submittedAt ||
-        b.version.localeCompare(a.version, undefined, { numeric: true }),
-    );
-    return { ...releases[0], releases };
-  });
-  const shown = grouped.filter(
-    (p) =>
-      (filter === "all" || p.releases.some((r) => r.releaseStatus === filter)) &&
-      `${p.manifest.name} ${p.packageName} ${p.author}`
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-  );
-  const detailPlugin = grouped.find((p) => p.id === pluginDetail);
   return (
     <div className="admin-shell">
       <aside className="admin-nav">
@@ -207,6 +218,8 @@ function App() {
               ["plugins", "插件管理", Puzzle],
               ["feedback", "问题反馈", MessageSquare],
               ["clients", "客户端版本", Download],
+              ["recommendations", "推荐管理", Megaphone],
+              ["sponsors", "赞助管理", HeartHandshake],
               ["audit", "操作记录", ShieldCheck],
             ] as const
           ).map(([id, label, Icon]) => (
@@ -252,6 +265,8 @@ function App() {
                 {
                   overview: "数据概览",
                   plugins: "插件管理",
+                  recommendations: "推荐管理",
+                  sponsors: "赞助管理",
                   audit: "操作记录",
                   feedback: "问题反馈",
                   clients: "客户端版本",
@@ -340,7 +355,7 @@ function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {shown.map((p) => (
+                      {pluginPages.items.map((p) => (
                         <tr key={p.id}>
                           <td>
                             <strong>{p.manifest.name}</strong>
@@ -407,6 +422,7 @@ function App() {
                     </tbody>
                   </table>
                 </div>
+                <AdminPagination {...pluginPages.pagination} label="插件分页" />
                 {!shown.length && (
                   <Empty
                     title={plugins.length ? "没有匹配的插件" : "尚无插件提交"}
@@ -419,34 +435,16 @@ function App() {
             )}
             {tab === "feedback" && <Feedback request={account.request} />}
             {tab === "clients" && <ClientReleases request={account.request} />}
+            {tab === "recommendations" && (
+              <Recommendations request={account.request} revision={revision} />
+            )}
+            {tab === "sponsors" && <Sponsors request={account.request} revision={revision} />}
             {tab === "audit" && (
-              <section className="card">
-                <h2>最近 100 条管理操作</h2>
-                <p className="muted">保留 {stats?.retention?.audit || 90} 天，用于追踪市场变更。</p>
-                <div className="table-scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>操作</th>
-                        <th>操作者</th>
-                        <th>目标</th>
-                        <th>时间</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {audit.map((a, i) => (
-                        <tr key={i}>
-                          <td>{actionNames[a.action] || a.action}</td>
-                          <td>{a.actor || "—"}</td>
-                          <td>{a.target}</td>
-                          <td>{time(a.created)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {!audit.length && <Empty title="暂无管理操作" size="compact" />}
-              </section>
+              <Audit
+                request={account.request}
+                revision={revision}
+                retention={stats?.retention?.audit || 90}
+              />
             )}
           </>
         )}
@@ -475,7 +473,7 @@ function App() {
                 </tr>
               </thead>
               <tbody>
-                {detailPlugin.releases.map((release) => (
+                {releasePages.items.map((release) => (
                   <tr key={release.version}>
                     <td>{release.version}</td>
                     <td>
@@ -501,6 +499,7 @@ function App() {
               </tbody>
             </table>
           </div>
+          <AdminPagination {...releasePages.pagination} label="插件发布记录分页" />
         </Modal>
       )}
       {review && (
@@ -599,3 +598,79 @@ function App() {
 createRoot(document.getElementById("root")).render(<App />);
 
 import "@lumo/ui/style.less";
+
+function Audit({ request, revision, retention }) {
+  const [{ page, pageSize }, setCursor] = useState({ page: 1, pageSize: DEFAULT_PAGE_SIZE });
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    request(`/v1/admin/audit?page=${page}&pageSize=${pageSize}`)
+      .then((result) => {
+        if (active) {
+          setData(result);
+          if (page !== result.page) setCursor({ page: result.page, pageSize });
+        }
+      })
+      .catch((e) => {
+        if (active) setError(e.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [page, pageSize, revision]);
+  return (
+    <section className="card" aria-busy={loading}>
+      <div className="recommendation-bar">
+        <h2>管理操作</h2>
+        <span className="muted">保留 {retention} 天</span>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {loading && !data && <p role="status">正在加载记录…</p>}
+      {data &&
+        (data.total ? (
+          <>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>操作</th>
+                    <th>操作者</th>
+                    <th>目标</th>
+                    <th>时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.entries.map((a) => (
+                    <tr key={a.id}>
+                      <td>{actionNames[a.action] || a.action}</td>
+                      <td>{a.actor || "—"}</td>
+                      <td>{a.target}</td>
+                      <td>{time(a.created)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <AdminPagination
+              total={data.total}
+              page={data.page}
+              pageSize={data.pageSize}
+              onChange={(nextPage, nextSize) => setCursor({ page: nextPage, pageSize: nextSize })}
+              disabled={loading}
+              label="操作记录分页"
+            />
+          </>
+        ) : (
+          <Empty title="暂无管理操作" size="compact" />
+        ))}
+    </section>
+  );
+}

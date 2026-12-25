@@ -601,15 +601,8 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
                 Err(error) => return json!({"id":a.id,"installed":true,"path":command,"readiness":"unknown","detail":format!("已找到 CLI，但版本检查未完成：{error}。请检查运行环境或重新检测。")}),
             };
             let ver: String = String::from_utf8_lossy(&output.stdout).trim().chars().take(160).collect();
-            let check: Option<(&[&str], &str)> = match a.id.as_str() {
-                "codex" => Some((&["login", "status"], "codex login")),
-                "claude" => Some((&["auth", "status", "--json"], "claude auth login")),
-                "antigravity" => Some((&["login", "--status"], "agy login")),
-                "cursor" => Some((&["status"], "cursor-agent login")),
-                "kiro" => Some((&["whoami"], "kiro-cli login")),
-                _ => None,
-            };
-            let (readiness, detail) = if let Some((args, login)) = check {
+            let auth = provider_accounts::Auth::for_agent(&a);
+            let (readiness, detail) = if let Some(args) = auth.and_then(|auth| auth.status) {
                 let mut check=Command::new(&command);
                 check.args(args).env("PATH", &path).envs(&a.env).kill_on_drop(true);
                 agent_storage::configure(&mut check,&prepared,&a);
@@ -617,12 +610,18 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
                     check.env("NO_OPEN_BROWSER", "1");
                 }
                 match cli_process::output(&mut check, std::time::Duration::from_secs(8)).await {
-                    Ok(output) => auth_readiness(output.status.success(), &format!("{} {}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr)), login),
-                    _ => ("unknown".to_string(), format!("登录状态检查超时或不可用。可先在终端运行 {login}，再重新检测。")),
+                    Ok(output) => {
+                        let stdout = String::from_utf8_lossy(&output.stdout);
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        auth_readiness(output.status.success(), &stdout, &stderr)
+                    }
+                    _ => ("unknown".to_string(), "登录状态检查超时或不可用，可在「账号」中重新检查。".into()),
                 }
             } else if a.id == "deveco" {
                 ("unknown".to_string(), "在「使用设置」中查看产品协议，或登录华为账号使用内置模型。".to_string())
-            } else { ("unknown".to_string(), "已检测到安装；此 CLI 未提供已适配的登录状态查询。若首次任务提示认证，请按 CLI 提示完成登录或配置模型凭据。".to_string()) };
+            } else if auth.is_some() {
+                ("unknown".into(), "登录或模型凭据可在「账号」中配置，模型访问权限将在执行任务时验证。".into())
+            } else { ("unknown".into(), "已检测到安装，当前 CLI 没有已适配的登录状态查询。".into()) };
             json!({"id":a.id,"installed":true,"path":command,"version":ver,"readiness":readiness,"detail":detail})
         });
     }
@@ -632,9 +631,9 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
     }
     Ok(result)
 }
-fn auth_readiness(success: bool, output: &str, login: &str) -> (String, String) {
-    let lower = output.to_lowercase();
-    let json_logged_out = serde_json::from_str::<Value>(output.trim())
+fn auth_readiness(success: bool, stdout: &str, stderr: &str) -> (String, String) {
+    let lower = format!("{stdout} {stderr}").to_lowercase();
+    let json_logged_out = serde_json::from_str::<Value>(stdout.trim())
         .ok()
         .and_then(|v| v.get("loggedIn").and_then(Value::as_bool))
         == Some(false);
@@ -646,6 +645,7 @@ fn auth_readiness(success: bool, output: &str, login: &str) -> (String, String) 
             "login required",
             "authentication required",
             "no active account",
+            "logged out",
             "please log in",
             "please login",
         ]
@@ -654,7 +654,7 @@ fn auth_readiness(success: bool, output: &str, login: &str) -> (String, String) 
     {
         return (
             "login_required".into(),
-            format!("尚未登录。请在终端运行 {login} 完成登录，然后重新检测。"),
+            "尚未登录，可在「账号」中发起登录。".into(),
         );
     }
     if lower.contains("unknown command")
@@ -663,10 +663,10 @@ fn auth_readiness(success: bool, output: &str, login: &str) -> (String, String) 
     {
         return (
             "unknown".into(),
-            "当前 CLI 版本不支持登录状态查询，可先升级 CLI 或在终端确认登录。".into(),
+            "当前 CLI 版本不支持登录状态查询，可在「账号」中发起登录。".into(),
         );
     }
-    if success {
+    if success && !lower.trim().is_empty() {
         (
             "ready".into(),
             "已安装，登录状态检查通过。模型访问权限将在执行任务时验证。".into(),
@@ -674,7 +674,7 @@ fn auth_readiness(success: bool, output: &str, login: &str) -> (String, String) 
     } else {
         (
             "unknown".into(),
-            format!("已安装，但暂时无法确认登录状态。可在终端运行 {login} 检查账号或网络连接。"),
+            "已安装，暂时无法确认登录状态，可在「账号」中重新检查。".into(),
         )
     }
 }
@@ -823,7 +823,9 @@ async fn agent_quota(state: State<'_, Hub>, mut agent: Agent) -> Result<Value, S
     agent_storage::validate_instance(&agent)?;
     let _reading = {
         let _lifecycle = state.lifecycle.lock().await;
-        if provider_accounts::login_in_progress(&state.terminals, agent.instance_id.as_deref())? {
+        if agent.instance_id.is_some()
+            && provider_accounts::login_in_progress(&state.terminals, &agent)?
+        {
             return Err("此账号正在登录，请在登录完成后刷新额度。".into());
         }
         state.quota_reads.begin(agent.instance_id.as_deref())?
@@ -849,22 +851,33 @@ async fn agent_quota(state: State<'_, Hub>, mut agent: Agent) -> Result<Value, S
         .await
 }
 #[tauri::command]
+fn provider_account_options(agent: Agent) -> Option<Value> {
+    provider_accounts::Auth::for_agent(&agent).map(|auth| auth.options())
+}
+#[tauri::command]
 async fn provider_account_login(
     app: AppHandle,
     state: State<'_, Hub>,
-    mut agent: Agent,
+    agent: Agent,
+    sign_out: Option<bool>,
 ) -> Result<Value, String> {
     agent_storage::validate_instance(&agent)?;
     let usage = state.installations.use_cli(&agent.id)?;
     let root = state.file.parent().ok_or("应用目录不存在")?;
     let path = cli_install::managed_path(root, &state.path);
     let (command, search) = agent_launch_path(&agent.command, &path).await?;
-    agent.command = command.clone();
+    // The Pi adapter has no interactive mode. Use its companion from the
+    // same installation first, including managed Node launchers.
+    let command = if agent.id == "pi" {
+        let sibling = std::path::Path::new(&command).with_file_name("pi");
+        executable_candidate(&sibling)
+            .or_else(|| resolve_command("pi", &search))
+            .ok_or("未找到 Pi 的交互式程序，请在安装管理中重新安装 Pi。")?
+    } else {
+        command
+    };
     let id = uuid::Uuid::new_v4().to_string();
-    let session = format!(
-        "account:{}",
-        agent.instance_id.as_deref().ok_or("请选择账号实例")?
-    );
+    let session = provider_accounts::login_session(&agent);
     let _lifecycle = state.lifecycle.lock().await;
     state.installations.assert_cli_available(&agent.id)?;
     let _login = state.quota_reads.begin(agent.instance_id.as_deref())?;
@@ -873,17 +886,23 @@ async fn provider_account_login(
         .lock()
         .await
         .values()
-        .any(|run| run.request.agent.instance_id == agent.instance_id && !*run.done.borrow())
+        .any(|run| {
+            run.request.agent.id == agent.id
+                && run.request.agent.instance_id == agent.instance_id
+                && (agent.instance_id.is_some() || run.request.profile.is_none())
+                && !*run.done.borrow()
+        })
     {
         return Err("该账号仍有任务执行中，请先停止任务再重新登录。".into());
     }
-    if provider_accounts::login_in_progress(&state.terminals, agent.instance_id.as_deref())? {
-        return Err("此账号的登录窗口仍在运行，请先完成或关闭登录终端。".into());
+    if provider_accounts::login_in_progress(&state.terminals, &agent)? {
+        return Err("此账号的认证仍在运行，请先完成或取消认证。".into());
     }
-    let (cwd, launch) = provider_accounts::login_plan(&root.join("agent-state"), &agent, command)?;
+    let signing_out = sign_out.unwrap_or(false);
+    let (cwd, launch) = provider_accounts::login_plan(&root.join("agent-state"), &agent, command, signing_out)?;
     let options = terminal::Options {
         session_id: session.clone(),
-        title: Some(format!("{} 账号登录", agent.name)),
+        title: Some(format!("{} {}", agent.name, if signing_out { "退出登录" } else { "账号登录" })),
         command: None,
         run_id: None,
         launch: Some(launch),
@@ -1146,9 +1165,10 @@ async fn launch_agent(
     })
     .await
     .map_err(|e| e.to_string())??;
-    if provider_accounts::login_in_progress(&state.terminals, request.agent.instance_id.as_deref())?
+    if request.agent.instance_id.is_some()
+        && provider_accounts::login_in_progress(&state.terminals, &request.agent)?
     {
-        return Err("账号正在登录，请先完成或关闭登录终端再执行任务。".into());
+        return Err("独立账号正在登录，请先完成或取消认证。".into());
     }
     if app
         .state::<client_updates::Updates>()
@@ -2142,8 +2162,22 @@ async fn message_file_directory(
     .map_err(|error| error.to_string())?
 }
 #[tauri::command]
-async fn read_workspace_asset(cwd: String, path: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || file_preview::asset(&cwd, &path))
+async fn read_workspace_asset(
+    view: tauri::Webview,
+    cwd: String,
+    path: String,
+    linked_artifact: Option<bool>,
+) -> Result<Value, String> {
+    if linked_artifact == Some(true) && view.label() != "main" {
+        return Err("只有客户端可以查看产物".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if linked_artifact == Some(true) {
+            let file = file_access::linked_artifact_path(&cwd, &path)?;
+            return file_preview::asset_file(&file);
+        }
+        file_preview::asset(&cwd, &path)
+    })
         .await
         .map_err(|e| e.to_string())?
 }
@@ -2154,7 +2188,18 @@ async fn git_file_original(view: tauri::Webview, cwd: String, path: String, work
     file_preview::original(cwd, path).await
 }
 #[tauri::command]
-async fn list_session_artifacts(state: State<'_, Hub>, cwd: String, session_id: String, run_id: Option<String>, paths: Vec<String>) -> Result<Vec<Value>, String> {
+async fn list_session_artifacts(
+    view: tauri::Webview,
+    state: State<'_, Hub>,
+    cwd: String,
+    session_id: String,
+    run_id: Option<String>,
+    paths: Vec<String>,
+    linked_paths: Option<Vec<String>>,
+) -> Result<Vec<Value>, String> {
+    if linked_paths.is_some() && view.label() != "main" {
+        return Err("只有客户端可以查看产物".into());
+    }
     let file = state.file.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut files = data_paths::list_artifacts(&cwd, &session_id, run_id.as_deref(), &paths)?;
@@ -2165,6 +2210,18 @@ async fn list_session_artifacts(state: State<'_, Hub>, cwd: String, session_id: 
                     if !files.iter().any(|file|file["path"] == entry["path"]) { files.push(entry); }
                 }
             }
+        }
+        for path in linked_paths.into_iter().flatten().take(200) {
+            if files.iter().any(|entry| entry["path"] == path)
+                || storage::within(&cwd, &path).is_ok()
+            {
+                continue;
+            }
+            let Ok(file) = file_access::linked_artifact_path(&cwd, &path) else { continue; };
+            let Ok(metadata) = file.metadata() else { continue; };
+            let modified = metadata.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|time| time.as_millis() as u64);
+            files.push(json!({"path":path,"size":metadata.len(),"modified":modified}));
         }
         Ok(files)
     }).await.map_err(|e| e.to_string())?
@@ -2180,10 +2237,25 @@ async fn read_preview_size(view: tauri::Webview, cwd: String, path: String) -> R
         .await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn read_preview_page(view: tauri::Webview, cwd: String, path: String, offset: u64, workspace_only: bool, text: bool, max_bytes: Option<u64>) -> Result<Value, String> {
+async fn read_preview_page(
+    view: tauri::Webview,
+    cwd: String,
+    path: String,
+    offset: u64,
+    workspace_only: bool,
+    text: bool,
+    max_bytes: Option<u64>,
+    linked_artifact: Option<bool>,
+) -> Result<Value, String> {
     if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
     tauri::async_runtime::spawn_blocking(move || {
-        let file = if workspace_only { storage::within(&cwd, &path)? } else { file_access::preview_path(&cwd, &path)? };
+        let file = if workspace_only {
+            storage::within(&cwd, &path)?
+        } else if linked_artifact == Some(true) {
+            file_access::linked_artifact_path(&cwd, &path)?
+        } else {
+            file_access::preview_path(&cwd, &path)?
+        };
         match (text, max_bytes) {
             (false, Some(max_bytes)) => file_preview::binary_page(&file, offset, max_bytes),
             _ => file_preview::file_page(&file, offset, text),
@@ -2196,9 +2268,20 @@ async fn read_workspace_diff(view: tauri::Webview, cwd: String, path: String, of
     file_preview::git_diff(cwd, path, offset).await
 }
 #[tauri::command]
-async fn read_preview_file(view: tauri::Webview, cwd: String, path: String) -> Result<String, String> {
+async fn read_preview_file(
+    view: tauri::Webview,
+    cwd: String,
+    path: String,
+    linked_artifact: Option<bool>,
+) -> Result<String, String> {
     if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
-    tauri::async_runtime::spawn_blocking(move || file_preview::text(&cwd, &path)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        if linked_artifact == Some(true) {
+            let file = file_access::linked_artifact_path(&cwd, &path)?;
+            return file_preview::text_file(&file);
+        }
+        file_preview::text(&cwd, &path)
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn read_preview_asset(view: tauri::Webview, cwd: String, path: String) -> Result<Value, String> {
@@ -3122,6 +3205,7 @@ pub fn run() {
             open_project,
             discover_agent_models,
             agent_quota,
+            provider_account_options,
             provider_account_login,
             deveco_auth::deveco_agreement,
             deveco_auth::deveco_login,
@@ -3247,6 +3331,8 @@ pub fn run() {
             git_changes,
             git_change_baseline,
             git_diff,
+            marketplace::model_recommendations,
+            marketplace::report_sponsor_click,
             marketplace::marketplace_catalog,
             marketplace::marketplace_install,
             plugin_surface::plugin_surface_open,
@@ -3277,8 +3363,10 @@ pub fn run() {
             remote_availability::remote_availability_update,
             remote::access::remote_access_status,
             remote::access::remote_access_open,
+            remote::access::remote_access_open_for_pairing,
             remote::access::remote_access_end,
             remote::screen::remote_screen_check,
+            remote::screen::remote_set_screen_permission,
             remote::remote_credentials,
             remote::remote_conversation_share,
             remote::remote_pair,
@@ -3724,22 +3812,24 @@ mod agent_discovery_tests {
     #[test]
     fn login_errors_are_distinguished_from_network_errors_and_unsupported_queries() {
         assert_eq!(
-            auth_readiness(false, "Not logged in", "agent login").0,
+            auth_readiness(false, "Not logged in", "").0,
             "login_required"
         );
         assert_eq!(
-            auth_readiness(true, r#"{"loggedIn":false}"#, "claude auth login").0,
+            auth_readiness(true, r#"{"loggedIn":false}"#, "说明").0,
             "login_required"
         );
         assert_eq!(
-            auth_readiness(false, "network timeout", "agent login").0,
+            auth_readiness(false, "network timeout", "").0,
             "unknown"
         );
         assert_eq!(
-            auth_readiness(false, "unknown command status", "agent login").0,
+            auth_readiness(false, "unknown command status", "").0,
             "unknown"
         );
-        let ready = auth_readiness(true, "Logged in as private@example.test", "agent login");
+        assert_eq!(auth_readiness(true, "", "").0, "unknown");
+        assert_eq!(auth_readiness(true, "Logged out", "").0, "login_required");
+        let ready = auth_readiness(true, "Logged in as private@example.test", "");
         assert_eq!(ready.0, "ready");
         assert!(!ready.1.contains("private@example"));
     }

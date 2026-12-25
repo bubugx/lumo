@@ -645,7 +645,9 @@ impl InnerWebView {
     unsafe {
       let settings = webview.Settings()?;
       settings.SetIsStatusBarEnabled(false)?;
-      settings.SetAreDefaultContextMenusEnabled(pl_attrs.default_context_menus)?;
+      settings.SetAreDefaultContextMenusEnabled(
+        pl_attrs.default_context_menus && !attributes.lumo_context_menu(),
+      )?;
       settings.SetIsZoomControlEnabled(attributes.zoom_hotkeys_enabled)?;
       settings.SetAreDevToolsEnabled(attributes.devtools)?;
       settings.SetIsScriptEnabled(!attributes.javascript_disabled)?;

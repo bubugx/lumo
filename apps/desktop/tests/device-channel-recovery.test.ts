@@ -249,12 +249,22 @@ test("granting or removing screen control leaves conversation state and pending 
     expect(h.channel.state.snapshot.capabilities).toContain("remote_screen_v1");
     expect(h.channel.state.connectionEpoch).toBe(epoch);
 
+    h.packet(socket, {
+      type: "snapshot",
+      result: {
+        ...snapshot,
+        capabilities: ["remote_screen_v1", "pairing-delegation", "assisted_screen_permission_v1"],
+      },
+    });
     const input = h.channel.request("remote_screen_input", { id: "viewer" });
     const inputRejected = expect(input).rejects.toThrow("权限已变化");
+    const delegation = h.channel.request("pairing_assisted_screen_set", { enabled: true });
+    const delegationRejected = expect(delegation).rejects.toThrow("权限已变化");
     consent("collaboration");
-    await inputRejected;
+    await Promise.all([inputRejected, delegationRejected]);
     expect(h.channel.state.snapshot.workspaces).toEqual(snapshot.workspaces);
     expect(h.channel.state.snapshot.capabilities).not.toContain("remote_screen_v1");
+    expect(h.channel.state.snapshot.capabilities).not.toContain("pairing-delegation");
     expect(h.channel.state.connectionEpoch).toBe(epoch);
     h.packet(socket, { type: "response", id, result: { sessionId: "legacy" } });
     await expect(read).resolves.toEqual({ sessionId: "legacy" });

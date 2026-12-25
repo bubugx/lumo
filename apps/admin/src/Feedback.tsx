@@ -1,3 +1,4 @@
+import { Select } from "@lumo/ui/select";
 import { Empty, ErrorState } from "@lumo/ui";
 import { Button as UiButton, Textarea as UiTextarea, MessageFeedback } from "@lumo/ui";
 import React, { useEffect, useState } from "react";
@@ -5,6 +6,7 @@ import { Download, MessageSquare, RefreshCw, Trash2 } from "lucide-react";
 import { Modal } from "@lumo/web-shared";
 import { API } from "@lumo/web-shared";
 import { LoadingState, TableLoadingRows } from "./LoadingState";
+import { AdminPagination, DEFAULT_PAGE_SIZE } from "./AdminPagination";
 const states = { open: "待处理", investigating: "排查中", resolved: "已解决" };
 const time = (value) => new Date(value).toLocaleString("zh-CN");
 function Screenshot({ issue, image }) {
@@ -54,8 +56,8 @@ function Screenshot({ issue, image }) {
 }
 export function Feedback({ request }) {
   const [filter, setFilter] = useState("all"),
-    [offset, setOffset] = useState(0),
-    [data, setData] = useState({ issues: [], total: 0 });
+    [{ page, pageSize }, setCursor] = useState({ page: 1, pageSize: DEFAULT_PAGE_SIZE }),
+    [data, setData] = useState({ issues: [], total: 0, page: 1, pageSize: DEFAULT_PAGE_SIZE });
   const [selected, setSelected] = useState(""),
     [detail, setDetail] = useState(null),
     [status, setStatus] = useState("open"),
@@ -71,9 +73,12 @@ export function Feedback({ request }) {
     let live = true;
     setLoading(true);
     setError("");
-    request(`/v1/admin/feedback?status=${filter}&offset=${offset}`)
+    request(`/v1/admin/feedback?status=${filter}&page=${page}&pageSize=${pageSize}`)
       .then((d) => {
-        if (live) setData(d);
+        if (live) {
+          setData(d);
+          if (page !== d.page) setCursor({ page: d.page, pageSize });
+        }
       })
       .catch((e) => {
         if (live) setError(e.message);
@@ -84,7 +89,7 @@ export function Feedback({ request }) {
     return () => {
       live = false;
     };
-  }, [filter, offset, revision]);
+  }, [filter, page, pageSize, revision]);
   useEffect(() => {
     setDetail(null);
     setError("");
@@ -163,7 +168,7 @@ export function Feedback({ request }) {
               aria-pressed={filter === key}
               onClick={() => {
                 setFilter(key);
-                setOffset(0);
+                setCursor({ page: 1, pageSize });
                 setSelected("");
               }}
             >
@@ -228,25 +233,14 @@ export function Feedback({ request }) {
           </ErrorState>
         )}
         {!loading && !error && !data.total && <Empty title="暂无反馈" size="compact" />}
-        <div className="feedback-pages">
-          <UiButton
-            className="button"
-            disabled={offset === 0 || loading}
-            onClick={() => setOffset(Math.max(0, offset - 25))}
-          >
-            上一页
-          </UiButton>
-          <span>
-            {Math.floor(offset / 25) + 1} / {Math.max(1, Math.ceil(data.total / 25))}
-          </span>
-          <UiButton
-            className="button"
-            disabled={offset + 25 >= data.total || loading}
-            onClick={() => setOffset(offset + 25)}
-          >
-            下一页
-          </UiButton>
-        </div>
+        <AdminPagination
+          total={data.total}
+          page={data.page}
+          pageSize={data.pageSize}
+          onChange={(nextPage, nextSize) => setCursor({ page: nextPage, pageSize: nextSize })}
+          disabled={loading}
+          label="问题反馈分页"
+        />
         <p className="muted">反馈和附件保留 90 天，仅管理员可查看。</p>
       </section>
       {selected && (
@@ -302,18 +296,13 @@ export function Feedback({ request }) {
                 </details>
                 <label className="field">
                   处理状态
-                  <select
-                    aria-label="处理状态"
+                  <Select
+                    label="处理状态"
                     value={status}
                     disabled={busy}
-                    onChange={(e) => setStatus(e.target.value)}
-                  >
-                    {Object.entries(states).map(([key, label]) => (
-                      <option value={key} key={key}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={setStatus}
+                    options={Object.entries(states).map(([value, label]) => ({ value, label }))}
+                  />
                 </label>
                 <label className="field">
                   排查记录

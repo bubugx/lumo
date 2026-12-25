@@ -7,7 +7,12 @@ import { chromium, webkit } from "playwright";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import WebSocket from "ws";
-import { pairingLink, encryptPacket, decryptPacket } from "@lumo/protocol";
+import {
+  pairingLink,
+  encryptPacket,
+  decryptPacket,
+  assistedScreenPermissionCapability,
+} from "@lumo/protocol";
 import { positionedScrollCapability } from "@lumo/protocol/remote-types";
 
 async function serve(directory) {
@@ -90,6 +95,14 @@ async function screenHost(config, images, collaboration = false, name = "测试�
   let screenError;
   let refreshedAfterProtection = false;
   let scope = collaboration ? "collaboration" : "screen";
+  const assisted = {
+    channel: "assisted:41fb9734-478b-4006-ac64-7070d2e843a7",
+    name: "协助配对电脑 B",
+    fingerprint: "QA-FINGERPRINT",
+    revokePending: false,
+    desktopAuthorized: false,
+  };
+  const screenPermissionChanges = [];
   const snapshot = {
     sessions: collaboration ? [chat] : [],
     workspaces: [],
@@ -103,6 +116,16 @@ async function screenHost(config, images, collaboration = false, name = "测试�
   async function respond({ method, args }) {
     if (method === "snapshot") return snapshot;
     if (method === "desktop_ping") return { ok: true };
+    if (collaboration && method === "pairing_invitation_status")
+      return { state: "none", requests: [] };
+    if (collaboration && method === "pairing_assisted_list") return [assisted];
+    if (collaboration && method === "pairing_assisted_screen_set") {
+      assert.equal(args.channel, assisted.channel);
+      assert.equal(typeof args.enabled, "boolean");
+      assisted.desktopAuthorized = args.enabled;
+      screenPermissionChanges.push(args.enabled);
+      return [assisted];
+    }
     if (!method.startsWith("remote_")) return null;
     calls.push({ method, args });
     if (method === "remote_screen_open") {
@@ -215,6 +238,7 @@ async function screenHost(config, images, collaboration = false, name = "测试�
     link: pairingLink(server, room, mobileToken, key),
     calls,
     actions,
+    screenPermissionChanges,
     setScreenError(error) {
       refreshedAfterProtection = !error && screenError === secureInputMessage;
       screenError = error;
@@ -235,6 +259,19 @@ async function screenHost(config, images, collaboration = false, name = "测试�
     },
     corrupt() {
       corruptFrame = true;
+    },
+    setPhoneScreen(enabled) {
+      scope = enabled ? "collaboration_screen" : "collaboration";
+      snapshot.capabilities = enabled
+        ? [
+            "remote_screen_v1",
+            positionedScrollCapability,
+            "pairing-delegation",
+            assistedScreenPermissionCapability,
+          ]
+        : [];
+      send({ type: "consent", allowed: true, scope });
+      send({ type: "snapshot", result: snapshot });
     },
     setCollaboration(enabled) {
       scope = enabled ? "collaboration_screen" : "screen";
@@ -264,6 +301,35 @@ async function screenHost(config, images, collaboration = false, name = "测试�
   };
 }
 
+async function verifyAssistedScreenSwitch(page, collaboration, capture) {
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await page.getByRole("tab", { name: "设备", exact: true }).click();
+  assert.equal(await button("让另一台电脑连接这台电脑").count(), 0);
+  collaboration.setPhoneScreen(true);
+  await button("让另一台电脑连接这台电脑").click();
+  const toggle = page.getByRole("switch", { name: "允许「协助配对电脑 B」控屏" });
+  await toggle.waitFor();
+  await until(async () => !(await toggle.isChecked()), "assisted screen should default to off");
+  await toggle.click();
+  await button("允许控屏").waitFor();
+  assert.deepEqual(collaboration.screenPermissionChanges, []);
+  await capture("assisted-screen-confirm");
+  await button("允许控屏").click();
+  await until(() => toggle.isChecked(), "the confirmed permission was not reflected");
+  await capture("assisted-screen-on");
+  await toggle.click();
+  await until(
+    async () => !(await toggle.isChecked()),
+    "turning off screen access did not update the switch",
+  );
+  assert.deepEqual(collaboration.screenPermissionChanges, [true, false]);
+  await capture("assisted-screen-off");
+  collaboration.setPhoneScreen(false);
+  await button("让另一台电脑连接这台电脑").waitFor({ state: "detached" });
+  await page.getByRole("tab", { name: "会话", exact: true }).click();
+  await page.getByRole("heading", { name: chat.name, exact: true }).waitFor();
+}
+
 async function desktopScroller(browser) {
   const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
   await page.setContent(`
@@ -291,6 +357,61 @@ async function desktopScroller(browser) {
     },
   };
 }
+async function verifyPhonePinch(page, picture, actions, capture) {
+  const before = await picture.boundingBox();
+  const x = before.x + before.width / 2;
+  const y = before.y + before.height / 2;
+  const count = actions.length;
+  // Touchscreen dispatch exercises the browser's real pointer capture and
+  // touch-action handling. Leave one finger moving after the first lifts.
+  const session = await page.context().newCDPSession(page);
+  const touch = (type, ...touchPoints) =>
+    session.send("Input.dispatchTouchEvent", { type, touchPoints });
+  const a = { id: 1, x: x - 40, y };
+  const b = { id: 2, x: x + 40, y };
+  try {
+    await page.touchscreen.tap(x, y);
+    await touch("touchStart", a);
+    await touch("touchStart", a, b);
+    await touch("touchMove", { ...a, x: x - 80 }, { ...b, x: x + 80 });
+    await until(
+      async () => (await picture.boundingBox()).width > before.width * 1.95,
+      "a two-finger spread did not zoom the remote desktop",
+    );
+    await touch("touchMove", { ...a, x: x - 114 }, { ...b, x: x + 46 });
+    await until(
+      async () => (await picture.boundingBox()).x < x - before.width - 25,
+      "two fingers did not pan the enlarged desktop",
+    );
+    await capture("pinch");
+    await touch("touchEnd", { ...a, x: x - 114 });
+    await touch("touchMove", { ...a, x: x - 114, y: y + 55 });
+    await touch("touchEnd");
+    await wait(400);
+    assert.equal(actions.length, count, "a pinch sent remote mouse or scroll input");
+    assert.equal(await page.evaluate(() => window.visualViewport.scale), 1);
+    // The next single tap must target the pixels under the finger at the new scale.
+    const enlarged = await picture.boundingBox();
+    await page.touchscreen.tap(x, y);
+    await until(() => actions.length === count + 1, "a fresh tap after a pinch was lost");
+    const click = actions.at(-1);
+    assert.equal(click.kind, "click");
+    assert(Math.abs(click.x - (x - enlarged.x) / enlarged.width) < 0.01);
+    assert(Math.abs(click.y - (y - enlarged.y) / enlarged.height) < 0.01);
+    await touch("touchStart", { ...a, x: x - 90 }, { ...b, x: x + 90 });
+    await touch("touchMove", a, b);
+    await touch("touchEnd");
+    await until(
+      async () => Math.abs((await picture.boundingBox()).width - before.width) < 1,
+      "pinching in did not restore the fitted frame",
+    );
+    await wait(380);
+    assert.equal(actions.length, count + 1, "pinch-in produced remote input");
+  } finally {
+    await session.detach();
+  }
+}
+
 async function verifyScreen(page, host, phone, capture) {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const choice = button("控制桌面：测试电脑");
@@ -412,6 +533,20 @@ async function verifyScreen(page, host, phone, capture) {
     assert(Math.max(...radii) - Math.min(...radii) < 2, "tools share a circular radius");
     assert(offsets.some(({ x }) => x < -40) && offsets.some(({ x }) => x > 40));
     assert(offsets.some(({ y }) => y < -40) && offsets.some(({ y }) => y > 40));
+    const inner = await page.getByTestId("remote-wheel-center").boundingBox();
+    assert(
+      inner &&
+        Math.abs(inner.x + inner.width / 2 - center.x - center.width / 2) < 1 &&
+        Math.abs(inner.y + inner.height / 2 - center.y - center.height / 2) < 1,
+      "the wheel center must be concentric with the close button",
+    );
+    await until(
+      () =>
+        button("键盘").evaluate(
+          (element) => +getComputedStyle(element.parentElement.parentElement).opacity > 0.99,
+        ),
+      "tool wheel did not finish expanding",
+    );
     await capture("wheel");
     await page.emulateMedia({ reducedMotion: "reduce" });
     await button("收起远程工具").click();
@@ -440,7 +575,13 @@ async function verifyScreen(page, host, phone, capture) {
   const x = box.x + box.width * 0.34;
   const y = box.y + box.height * 0.61;
   const field = page.getByLabel("发送到电脑的文字", { exact: true });
-  const ready = () => until(() => field.isEditable(), "input receipt not applied");
+  const ready = () =>
+    until(
+      async () =>
+        (await field.isEditable()) &&
+        (!phone || !(await page.getByText("操作中…", { exact: true }).count())),
+      "input receipt not applied",
+    );
   const observe = async (kind) =>
     until(() => actions.some((action) => action.kind === kind), "missing " + kind);
   host.slowFrame(phone ? 4900 : 8300);
@@ -487,7 +628,74 @@ async function verifyScreen(page, host, phone, capture) {
     await observe("scroll");
     await openTool("键盘");
     await ready();
+    assert(
+      await field.evaluate((element) => element === document.activeElement),
+      "opening the keyboard should focus the editor",
+    );
+    assert.equal(await field.getAttribute("enterkeyhint"), "send");
+    assert.equal(await button("发送文字").count(), 0);
+    await button("关闭键盘").waitFor();
+    assert(
+      await field.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return style.outlineStyle === "none" && style.boxShadow === "none";
+      }),
+      "the focused input should have no browser outline or shadow",
+    );
+    const firstKey = await button("回车").boundingBox();
+    const lastKey = await button("撤销").boundingBox();
+    assert(
+      Math.abs(firstKey.y - lastKey.y) < 1 && lastKey.x > 375,
+      "shortcuts must stay on a single horizontal strip",
+    );
+    await capture("keyboard");
+    // Emulate a short visual viewport without changing the layout viewport.
+    await page.evaluate(() => {
+      const viewport = window.visualViewport;
+      Object.defineProperty(viewport, "height", { configurable: true, value: 335 });
+      Object.defineProperty(viewport, "offsetTop", { configurable: true, value: 14 });
+      viewport.dispatchEvent(new Event("resize"));
+    });
+    await until(async () => {
+      const desktop = await picture.boundingBox();
+      const editor = await field.boundingBox();
+      const key = await button("回车").boundingBox();
+      return (
+        desktop &&
+        desktop.height > 60 &&
+        desktop.y >= 14 &&
+        desktop.y + desktop.height <= editor.y &&
+        editor.y + editor.height < key.y &&
+        key.y + key.height <= 349
+      );
+    }, "keyboard obscured the frame or shortcut strip");
+    await wait(220);
+    const resized = await picture.boundingBox();
+    assert(
+      resized.width > resized.height && resized.width < box.width,
+      "the portrait keyboard rotated or clipped the screen",
+    );
+    await field.fill("Lumo 桌面测试 42");
+    await capture("keyboard-resized", { x: 0, y: 14, width: 375, height: 335 });
+    await field.fill("");
+    await button("撤销").scrollIntoViewIfNeeded();
+    await until(
+      async () => (await button("撤销").boundingBox()).x < 340,
+      "shortcuts did not scroll",
+    );
+    await button("回车").scrollIntoViewIfNeeded();
+    await page.evaluate(() => {
+      const viewport = window.visualViewport;
+      delete viewport.height;
+      delete viewport.offsetTop;
+      viewport.dispatchEvent(new Event("resize"));
+    });
+    await until(async () => (await field.boundingBox()).y > 500, "viewport did not recover");
     await button("回车").click();
+    assert(
+      await field.evaluate((element) => element === document.activeElement),
+      "the shortcut stole input focus",
+    );
   } else {
     await page.mouse.click(x, y);
     await observe("click");
@@ -526,9 +734,21 @@ async function verifyScreen(page, host, phone, capture) {
   assert(Math.abs((drag.toY - drag.y) * box.height - 25) < 2);
   await observe("key");
   await ready();
+  if (phone) await field.press("Enter"); // An empty draft sends nothing.
   await field.fill("Lumo 桌面测试 42");
-  await button("发送文字").click();
+  if (phone) {
+    await field.dispatchEvent("keydown", { key: "Enter", isComposing: true, bubbles: true });
+    assert.equal(await field.inputValue(), "Lumo 桌面测试 42", "IME confirmation sent the draft");
+    await field.press("Enter");
+  } else await button("发送文字").click();
   await observe("text");
+  if (phone) {
+    await until(async () => (await field.inputValue()) === "", "sending did not clear the draft");
+    assert(
+      await field.evaluate((element) => element === document.activeElement),
+      "sending should keep the editor focused",
+    );
+  }
   assert.deepEqual(
     actions
       .filter((item) => ["key", "text", "scroll"].includes(item.kind))
@@ -704,6 +924,9 @@ async function verifyScreen(page, host, phone, capture) {
     );
   }
 
+  if (phone && page.context().browser()?.browserType().name() === "chromium")
+    await verifyPhonePinch(page, picture, actions, capture);
+
   const monitor = button("切换显示器");
   await monitor.click();
   const external = page.getByRole(phone ? "button" : "menuitem", { name: "显示器 2", exact: true });
@@ -813,9 +1036,7 @@ async function verifyScreen(page, host, phone, capture) {
   await closed(beforeReconnect + 1);
   if (phone) {
     await conversation.waitFor();
-    await openDesktopChoices();
-    await page.getByText(/请连接一台已与此手机确认桌面配对/).waitFor();
-    await button("打开连接管理").click();
+    await tab("设备").click();
     await deviceMenu.click();
     await button("管理设备").waitFor();
     assert.equal(await deviceEntry.count(), 0);
@@ -840,7 +1061,6 @@ async function verifyScreen(page, host, phone, capture) {
     assert(Math.abs(bottom.x + bottom.width / 2 - (area.x + area.width / 2)) < 2);
     await capture("remote-access-unavailable");
     await tab("设备").click();
-    await page.getByText(/确认桌面配对/).waitFor();
   } else {
     await deviceMenu.click();
     await page.getByRole("menuitem", { name: "重命名", exact: true }).waitFor();
@@ -1010,10 +1230,11 @@ export async function verifyRemoteWindowWeb({
         page.setDefaultTimeout(10000);
         const errors = [];
         page.on("pageerror", (error) => errors.push(String(error)));
-        const capture = async (name) => {
+        const capture = async (name, clip) => {
           await page.evaluate(() => document.fonts.ready);
           await page.screenshot({
             path: join(output, kind + "-" + name + ".png"),
+            clip,
             animations: "disabled",
           });
         };
@@ -1093,6 +1314,7 @@ export async function verifyRemoteWindowWeb({
             console.log("PASS secure-input isolation", JSON.stringify(checks.at(-1)));
             continue;
           }
+          if (phone) await verifyAssistedScreenSwitch(page, collaboration, capture);
           const result = await verifyScreen(page, host, phone, capture);
           if (!phone) {
             host.setCollaboration(true);

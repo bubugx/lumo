@@ -1,12 +1,15 @@
-import React, { useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  Animated,
   KeyboardAvoidingView,
   Modal,
+  PanResponder,
   Platform,
   ScrollView,
   StyleSheet,
   Text,
   View,
+  type ViewStyle,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -27,6 +30,7 @@ export type LumoMessagePanel = "discussion" | "execution";
 export function LumoPanel({
   panel,
   onPanel,
+  reduceMotion,
   state,
   work,
   error,
@@ -40,6 +44,7 @@ export function LumoPanel({
 }: {
   panel?: "work" | "settings" | LumoMessagePanel;
   onPanel: (value?: "work" | "settings") => void;
+  reduceMotion: boolean;
   state: ConnectionState;
   work: LumoWork[];
   error: string;
@@ -53,6 +58,65 @@ export function LumoPanel({
 }) {
   const inset = useSafeAreaInsets();
   const [filter, setFilter] = useState<"all" | "active">("all");
+  const translateY = useRef(new Animated.Value(0)).current;
+  const sheetHeight = useRef(0);
+  const closing = useRef(false);
+  const direction = useRef<"pending" | "down" | "ignored">("ignored");
+  const gestureOptions = useRef({ onPanel, reduceMotion });
+  gestureOptions.current = { onPanel, reduceMotion };
+
+  useLayoutEffect(() => {
+    closing.current = false;
+    translateY.setValue(0);
+    return () => {
+      direction.current = "ignored";
+      translateY.stopAnimation();
+    };
+  }, [panel, messageKey, translateY]);
+
+  const drag = useMemo(() => {
+    const settle = (dismiss: boolean, distance = 0) => {
+      closing.current = dismiss;
+      Animated.timing(translateY, {
+        toValue: dismiss ? Math.max(sheetHeight.current, distance) : 0,
+        duration: gestureOptions.current.reduceMotion ? 0 : dismiss ? 180 : 160,
+        useNativeDriver: Platform.OS !== "web",
+      }).start(({ finished }) => {
+        if (finished && dismiss) gestureOptions.current.onPanel();
+      });
+    };
+    const cancel = () => {
+      if (direction.current === "down") settle(false);
+      direction.current = "ignored";
+    };
+    return PanResponder.create({
+      onStartShouldSetPanResponder: (event) =>
+        !closing.current && event.nativeEvent.touches.length === 1,
+      onPanResponderGrant: () => {
+        direction.current = "pending";
+        translateY.setValue(0);
+      },
+      onPanResponderStart: (_, gesture) => {
+        if (gesture.numberActiveTouches > 1) cancel();
+      },
+      onPanResponderMove: (_, { dx, dy, numberActiveTouches }) => {
+        if (numberActiveTouches !== 1) {
+          cancel();
+          return;
+        }
+        if (direction.current === "pending" && Math.max(Math.abs(dx), Math.abs(dy)) >= 8) {
+          direction.current = dy > Math.abs(dx) ? "down" : "ignored";
+        }
+        if (direction.current === "down") translateY.setValue(Math.max(0, dy));
+      },
+      onPanResponderRelease: (_, { dy }) => {
+        if (direction.current === "down") settle(dy >= 96, dy);
+        direction.current = "ignored";
+      },
+      onPanResponderTerminate: cancel,
+    });
+  }, [translateY]);
+
   const connected = state.status === "connected" && state.authorization !== "revoked";
   const active = work.filter(lumoWorkActive);
   const shown = filter === "active" ? active : work;
@@ -84,16 +148,25 @@ export function LumoPanel({
           onPress={() => onPanel()}
           style={StyleSheet.absoluteFill}
         />
-        <View
+        <Animated.View
           accessibilityViewIsModal
           testID={showingMessages ? "mobile-lumo-message-panel" : undefined}
+          onLayout={(event) => {
+            sheetHeight.current = event.nativeEvent.layout.height;
+          }}
           style={[
             s.sheet,
             showingMessages && s.messageSheet,
-            { paddingBottom: Math.max(inset.bottom, 16), paddingTop: 8, marginTop: inset.top + 12 },
+            {
+              paddingBottom: Math.max(inset.bottom, 16),
+              marginTop: inset.top + 12,
+              transform: [{ translateY }],
+            },
           ]}
         >
-          <View style={s.handle} />
+          <View testID="mobile-lumo-sheet-handle" style={s.handleArea} {...drag.panHandlers}>
+            <View pointerEvents="none" style={s.handle} />
+          </View>
           <View style={s.header}>
             {onBackToDiscussion && (
               <Pressable
@@ -281,14 +354,19 @@ export function LumoPanel({
               </>
             )}
           </ScrollView>
-        </View>
+        </Animated.View>
       </KeyboardAvoidingView>
     </Modal>
   );
 }
 
 const s = StyleSheet.create({
-  overlay: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(32,29,38,0.28)" },
+  overlay: {
+    flex: 1,
+    justifyContent: "flex-end",
+    overflow: "hidden",
+    backgroundColor: "rgba(32,29,38,0.28)",
+  },
   sheet: {
     width: "100%",
     maxWidth: 720,
@@ -300,13 +378,18 @@ const s = StyleSheet.create({
     borderTopRightRadius: 20,
   },
   messageSheet: { height: "90%" },
+  handleArea: {
+    flexShrink: 0,
+    height: 28,
+    paddingTop: 8,
+    alignItems: "center",
+    ...(Platform.OS === "web" ? ({ touchAction: "none" } as ViewStyle) : {}),
+  },
   handle: {
     width: 32,
     height: 4,
     borderRadius: 2,
     backgroundColor: colors.border,
-    alignSelf: "center",
-    marginBottom: 3,
   },
   header: { paddingHorizontal: 18, flexDirection: "row", alignItems: "center", gap: 2 },
   title: { flex: 1, color: colors.text, fontSize: 18, fontWeight: "600" },

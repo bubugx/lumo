@@ -3,13 +3,15 @@ import { Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Check, Download, ExternalLink, Loader2, Search, Trash2, X } from "lucide-react";
+import { Check, Download, ExternalLink, Loader2, MoreHorizontal, Search, X } from "lucide-react";
 
 import { call, errorText, uid } from "../lib/bridge";
 import { useHub } from "../lib/store";
-import { Select } from "./Select";
+import { Menu, Select } from "./Select";
 import { InstallationProgress } from "./InstallationProgress";
 import { DevecoSetup } from "./DevecoSetup";
+import { ProviderAccounts } from "./ProviderAccounts";
+import type { Agent } from "../lib/types";
 import {
   preferredInstallMethod,
   supportsInstallMethod as supports,
@@ -54,25 +56,24 @@ type Plan = {
   blockers: string[];
   notice: string;
 };
-const systems = [
-  { value: "macos", label: "macOS" },
-  { value: "windows", label: "Windows" },
-  { value: "linux", label: "Linux" },
-];
 const actions: Record<string, string> = { install: "安装", update: "更新", remove: "卸载" };
 
 /** Shared lifecycle UI; only catalog IDs, platform selections and reviewed
  * digests cross IPC. CLI host permissions remain separate from plugin grants. */
 export function CliManager({ onClose }: { onClose: () => void }) {
   const detections = useHub((s) => s.detections);
-  const deveco = useHub((s) => s.agents.find((agent) => agent.id === "deveco"));
-  const [setup, setSetup] = useState(false);
+  const agents = useHub((s) => s.agents);
+  const [setup, setSetup] = useState<{ agent: Agent; launchLogin: boolean }>();
   const [catalog, setCatalog] = useState<Catalog>();
   const [installed, setInstalled] = useState<Installed[]>([]);
   const [discovered, setDiscovered] = useState<Discovered[]>([]);
   const [view, setView] = useState<"available" | "installed">("available");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState("");
+  const installedAgent = agents.find((agent) => agent.id === selected);
+  const launchLogin =
+    selected !== "deveco" &&
+    detections.some((item) => item.id === selected && item.readiness === "login_required");
   const system = catalog?.system || "";
   const architecture = catalog?.architecture || "";
   const [method, setMethod] = useState("");
@@ -179,6 +180,7 @@ export function CliManager({ onClose }: { onClose: () => void }) {
       request.current++;
       setSelected("");
       setPlan(undefined);
+      setBusy((current) => (current === "plan" ? "" : current));
     }
   }, [selected, taskAgent, hostSelected, view, installed, discovered]);
   const methods = agent?.methods.filter((m) => supports(m, system, architecture)) || [];
@@ -210,7 +212,7 @@ export function CliManager({ onClose }: { onClose: () => void }) {
     try {
       const value = await call<Plan>("cli_install_plan", {
         agentId: selected,
-        methodId: method,
+        methodId: record?.methodId ?? method,
         action,
         system,
         architecture,
@@ -290,46 +292,39 @@ export function CliManager({ onClose }: { onClose: () => void }) {
           )}
           {catalog && (
             <>
-              <div className="cli-platforms" role="status">
-                当前电脑：{systems.find((s) => s.value === catalog.system)?.label || catalog.system}{" "}
-                ·{" "}
-                {catalog.architecture === "aarch64"
-                  ? "ARM 64"
-                  : catalog.architecture === "x86_64"
-                    ? "x64"
-                    : catalog.architecture}
+              <div className="cli-inventory-toolbar">
+                <div className="cli-inventory-tabs" role="group" aria-label="安装列表筛选">
+                  {(
+                    [
+                      ["available", "可安装"],
+                      ["installed", "已安装"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <UiButton
+                      key={value}
+                      className={view === value ? "active" : ""}
+                      aria-pressed={view === value}
+                      disabled={running || (value === "installed" && !hostSelected)}
+                      onClick={() => {
+                        invalidate();
+                        setView(value);
+                        setSelected("");
+                      }}
+                    >
+                      {label}
+                    </UiButton>
+                  ))}
+                </div>
+                <label className="management-search">
+                  <Search size={15} />
+                  <UiInput
+                    aria-label="搜索 Agent 安装列表"
+                    placeholder="搜索 Agent"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                </label>
               </div>
-              <div className="cli-inventory-tabs" role="group" aria-label="安装列表筛选">
-                {(
-                  [
-                    ["available", "可安装"],
-                    ["installed", "已安装"],
-                  ] as const
-                ).map(([value, label]) => (
-                  <UiButton
-                    key={value}
-                    className={view === value ? "active" : ""}
-                    aria-pressed={view === value}
-                    disabled={running || (value === "installed" && !hostSelected)}
-                    onClick={() => {
-                      invalidate();
-                      setView(value);
-                      setSelected("");
-                    }}
-                  >
-                    {label}
-                  </UiButton>
-                ))}
-              </div>
-              <label className="management-search">
-                <Search size={15} />
-                <UiInput
-                  aria-label="搜索 Agent 安装列表"
-                  placeholder="搜索 Agent"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                />
-              </label>
               <div className="cli-manager-body">
                 <div className="cli-installer-list" aria-label="官方 Agent 列表">
                   {shown.map((a) => {
@@ -393,18 +388,61 @@ export function CliManager({ onClose }: { onClose: () => void }) {
                       </div>
                       {record && (
                         <p className="cli-install-current">
-                          {record.managed ? "Lumo 隔离安装" : "官方工具管理"} · {record.version}
+                          {record.managed
+                            ? "Lumo 隔离安装"
+                            : agent.methods.find((item) => item.id === record.methodId)?.label ||
+                              "官方工具管理"}{" "}
+                          · {record.version}
                         </p>
                       )}
-                      {view === "installed" && selected === deveco?.id && present.has(selected) && (
+                      {view === "installed" && (
                         <div className="cli-install-actions">
-                          <UiButton
-                            className="secondary"
-                            disabled={!!busy}
-                            onClick={() => setSetup(true)}
-                          >
-                            使用设置
-                          </UiButton>
+                          {installedAgent && present.has(selected) && (
+                            <UiButton
+                              className="secondary"
+                              disabled={!!busy}
+                              onClick={() => setSetup({ agent: installedAgent, launchLogin })}
+                            >
+                              {selected === "deveco"
+                                ? "使用设置"
+                                : launchLogin
+                                  ? "登录账号"
+                                  : "登录与认证"}
+                            </UiButton>
+                          )}
+                          {record && (
+                            <UiButton
+                              loading={busy === "plan"}
+                              className="secondary"
+                              disabled={!!busy || !methods.some((m) => m.id === record.methodId)}
+                              onClick={() => void inspect("update")}
+                            >
+                              <Download size={14} />
+                              检查更新计划
+                            </UiButton>
+                          )}
+                          {removable && (
+                            <Menu
+                              label="更多操作"
+                              trigger={
+                                <UiButton
+                                  className="secondary icon-button cli-more-button"
+                                  disabled={!!busy}
+                                  aria-label="更多操作"
+                                  title="更多操作"
+                                >
+                                  <MoreHorizontal size={15} />
+                                </UiButton>
+                              }
+                              items={[
+                                {
+                                  label: "卸载",
+                                  danger: true,
+                                  onSelect: () => void inspect("remove"),
+                                },
+                              ]}
+                            />
+                          )}
                         </div>
                       )}
                       {view === "installed" && !record ? (
@@ -417,40 +455,30 @@ export function CliManager({ onClose }: { onClose: () => void }) {
                         </>
                       ) : (
                         <>
-                          <div className="cli-method-action">
-                            <Select
-                              value={method}
-                              label="官方安装方式"
-                              disabled={!!busy}
-                              options={methods.map((m) => ({ value: m.id, label: m.label }))}
-                              onValueChange={(v) => {
-                                invalidate();
-                                setMethod(v);
-                              }}
-                            />
-                            <UiButton
-                              loading={busy === "plan"}
-                              className="secondary"
-                              disabled={!!busy || !method}
-                              onClick={() => void inspect(record ? "update" : "install")}
-                            >
-                              <Download size={14} />
-                              {record ? "检查更新计划" : "检查安装计划"}
-                            </UiButton>
-                          </div>
-                          {!methods.length && <p>此系统和架构暂没有已适配的官方安装方式。</p>}
-                          {removable && (
-                            <div className="cli-install-actions">
-                              <UiButton
-                                className="secondary"
+                          {!record && (
+                            <div className="cli-method-action">
+                              <Select
+                                value={method}
+                                label="官方安装方式"
                                 disabled={!!busy}
-                                onClick={() => void inspect("remove")}
+                                options={methods.map((m) => ({ value: m.id, label: m.label }))}
+                                onValueChange={(v) => {
+                                  invalidate();
+                                  setMethod(v);
+                                }}
+                              />
+                              <UiButton
+                                loading={busy === "plan"}
+                                className="secondary"
+                                disabled={!!busy || !method}
+                                onClick={() => void inspect("install")}
                               >
-                                <Trash2 size={14} />
-                                卸载
+                                <Download size={14} />
+                                检查安装计划
                               </UiButton>
                             </div>
                           )}
+                          {!methods.length && <p>此系统和架构暂没有已适配的官方安装方式。</p>}
                           {record && !record.managed && (
                             <p className="cli-install-current">
                               {record.homebrew?.owned
@@ -578,7 +606,17 @@ export function CliManager({ onClose }: { onClose: () => void }) {
               刷新安装状态
             </RefreshButton>
           </footer>
-          {setup && deveco && <DevecoSetup agent={deveco} onClose={() => setSetup(false)} />}
+          {setup &&
+            (setup.agent.id === "deveco" ? (
+              <DevecoSetup agent={setup.agent} onClose={() => setSetup(undefined)} />
+            ) : (
+              <ProviderAccounts
+                agent={setup.agent}
+                allowAccountSwitch
+                launchLogin={setup.launchLogin}
+                onClose={() => setSetup(undefined)}
+              />
+            ))}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

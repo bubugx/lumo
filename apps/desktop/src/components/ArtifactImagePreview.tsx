@@ -10,11 +10,21 @@ import { ImagePreviewDialog, type ImagePreviewItem } from "./ImagePreviewDialog"
 import { ImageCopyMenu } from "./ImageCopyMenu";
 import { ToolIconButton } from "./Tooltip";
 
-function GalleryImage({ cwd, path, revision }: { cwd: string; path: string; revision: number }) {
+function GalleryImage({
+  cwd,
+  path,
+  revision,
+  artifactMessageId,
+}: {
+  cwd: string;
+  path: string;
+  revision: number;
+  artifactMessageId: string;
+}) {
   const source = useConversationSource();
   const readAsset = useCallback(
-    () => source!.call<{ data: string }>("read_preview_asset", { cwd, path }),
-    [source?.call, cwd, path],
+    () => source!.call<{ data: string }>("read_preview_asset", { cwd, path, artifactMessageId }),
+    [source?.call, cwd, path, artifactMessageId],
   );
   const { url, error } = useArtifactMedia({
     cwd,
@@ -72,7 +82,12 @@ export function ArtifactImagePreview({
       children: current ? (
         <img crossOrigin="anonymous" src={url} alt={name} draggable={false} />
       ) : (
-        <GalleryImage cwd={cwd} path={file.path} revision={revision} />
+        <GalleryImage
+          cwd={cwd}
+          path={file.path}
+          revision={revision}
+          artifactMessageId={file.messageId}
+        />
       ),
     });
   }

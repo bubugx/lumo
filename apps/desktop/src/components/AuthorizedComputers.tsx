@@ -75,7 +75,6 @@ export function AuthorizedComputers() {
           刷新
         </Button>
       </div>
-      <p className="device-muted">这些电脑通过手机核对后获得独立连接，可以分别解除。</p>
       {items.map((item) => (
         <article key={item.channel} className="authorized-computer-row">
           <Monitor size={17} aria-hidden="true" />

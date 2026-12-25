@@ -2,6 +2,7 @@ import { Button as UiButton } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import { Terminal as XTerminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { listen } from "@tauri-apps/api/event";
 import { call, desktop, errorText } from "../lib/bridge";
@@ -28,7 +29,7 @@ export function TerminalPane({
   sessionId?: string;
   closeOnUnmount?: boolean;
   onTitle?: (title: string) => void;
-  onExit?: () => void;
+  onExit?: (success?: boolean) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const terminal = useRef<XTerminal | null>(null);
@@ -106,6 +107,13 @@ export function TerminalPane({
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    if (sessionId?.startsWith("account:")) {
+      term.loadAddon(
+        new WebLinksAddon((_event, url) => {
+          void call("browser_external", { url }).catch((cause) => notify(errorText(cause)));
+        }),
+      );
+    }
     term.open(ref.current);
     terminal.current = term;
     const title = term.onTitleChange((value) => titleChanged.current?.(value.slice(0, 120)));
@@ -131,10 +139,10 @@ export function TerminalPane({
     let cursor = 0;
     const queue: { offset: number; bytes: number[] }[] = [];
     let reportedExit = false;
-    const reportExit = () => {
+    const reportExit = (success?: boolean) => {
       if (reportedExit) return;
       reportedExit = true;
-      exitedCallback.current?.();
+      exitedCallback.current?.(success);
     };
     const write = (data: { offset: number; bytes: number[] }) => {
       if (!opened) {
@@ -156,15 +164,18 @@ export function TerminalPane({
           if (alive && e.payload.id === id) write(e.payload);
         },
       );
-      offState = await listen<{ id: string; running?: boolean }>("terminal-state", (e) => {
-        if (alive && e.payload.id === id && e.payload.running === false) {
-          opened = false;
-          setExited(true);
-          term.options.disableStdin = true;
-          term.options.cursorBlink = false;
-          reportExit();
-        }
-      });
+      offState = await listen<{ id: string; running?: boolean; exitSuccess?: boolean }>(
+        "terminal-state",
+        (e) => {
+          if (alive && e.payload.id === id && e.payload.running === false) {
+            opened = false;
+            setExited(true);
+            term.options.disableStdin = true;
+            term.options.cursorBlink = false;
+            reportExit(e.payload.exitSuccess);
+          }
+        },
+      );
       if (!alive) {
         unlisten?.();
         offState?.();
@@ -176,6 +187,7 @@ export function TerminalPane({
           start: number;
           end: number;
           running: boolean;
+          exitSuccess?: boolean;
         }>("terminal_open", { cwd, id, sessionId });
         opening.current = pending;
         const snapshot = await pending;
@@ -189,8 +201,9 @@ export function TerminalPane({
           term.options.disableStdin = true;
           term.options.cursorBlink = false;
           setExited(true);
-          reportExit();
-          term.writeln("\r\n此终端进程已退出，请新建交互终端后输入。");
+          reportExit(snapshot.exitSuccess);
+          if (!sessionId?.startsWith("account:"))
+            term.writeln("\r\n此终端进程已退出，请新建交互终端后输入。");
         }
         fit.fit();
         await call("terminal_resize", { id, rows: term.rows, cols: term.cols });
@@ -238,7 +251,7 @@ export function TerminalPane({
           }
         >
           <div ref={ref} className="xterm-host" />
-          {exited && (
+          {exited && !sessionId?.startsWith("account:") && (
             <div className="terminal-exited">
               <span>进程已退出，执行输出已保留</span>
               <UiButton

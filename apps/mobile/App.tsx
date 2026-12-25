@@ -31,6 +31,7 @@ import { SessionList, SessionFilters, filterSessions, type SessionFilter } from 
 import { Glass, GlassMaterial, Action, Pressable } from "./MobileControls";
 import { ApprovalRemote } from "./ApprovalRemote";
 import { TaskQueue } from "./TaskQueue";
+import { useTaskIndicators } from "./TaskIndicator";
 import { readTaskCenterTarget, TaskCenter, type TaskCenterTarget } from "./TaskCenter";
 import { useLumo } from "./use-lumo";
 import { LumoPanel, type LumoMessagePanel } from "./LumoPanel";
@@ -686,6 +687,7 @@ function Mobile() {
     historyAttempts.current = 0;
   }
   const deviceId = state.activeDeviceId;
+  const indicators = useTaskIndicators(deviceId);
   const connected = state.status === "connected";
   const supportsBackground = !remoteApprovalOnly && !!state.availability?.nativeTasks;
   const { catalog: backgroundCatalog, error: backgroundCatalogError } = useBackgroundCatalog(
@@ -1155,17 +1157,20 @@ function Mobile() {
       connected &&
       !utilityPage &&
       current &&
-      ((current.messages.length < 25 && (current.messageTotal || 0) > current.messages.length) ||
+      (((current.messages.length < 25 || (current.kind === "lumo" && !history.length)) &&
+        hasEarlierMessages) ||
         historyWanted.current === navigationScope)
     )
       loadHistory("auto");
   }, [
     current?.id,
+    current?.kind,
     current?.messages.length,
     current?.messageTotal,
     current?.detailVersion,
     current?.historyVersion,
     current?.messageView,
+    history.length,
     connected,
     state.connectionEpoch,
     state.activeDeviceId,
@@ -1621,6 +1626,7 @@ function Mobile() {
   };
   const open = (session: MobileSession) => {
     if (busy) return;
+    indicators.markViewed(indicators.session(session));
     if (tab === "search") setPickerState(null);
     clearFiles();
     navigate(session.kind === "lumo" ? "lumo" : "new", session.id);
@@ -1912,6 +1918,7 @@ function Mobile() {
         if (!owns()) return;
         if (session.messageView === "preview" || (session.messageTotal && !session.messages.length))
           throw Error("电脑未返回完整的会话内容。");
+        indicators.markViewed(indicators.session(session));
         closeLumoPanels();
         clearFiles();
         setDraft("");
@@ -2082,9 +2089,7 @@ function Mobile() {
   };
   const desktopTarget = remoteDesktop ? connection.snapshotFor(remoteDesktop) : undefined;
   const desktopChoices =
-    picker === "remoteDesktop"
-      ? (state.devices?.filter(({ id }) => canControlDesktop(connection.snapshotFor(id))) ?? [])
-      : [];
+    state.devices?.filter(({ id }) => canControlDesktop(connection.snapshotFor(id))) ?? [];
   const connectionsContent = (
     <DevicePage
       state={state}
@@ -2362,6 +2367,7 @@ function Mobile() {
         ) : contentTab === "tasks" ? (
           <TaskCenter
             key={deviceId}
+            indicators={indicators}
             deviceId={deviceId || ""}
             snapshot={state.snapshot}
             connected={connected}
@@ -3496,6 +3502,7 @@ function Mobile() {
       <LumoPanel
         key={deviceId}
         panel={messageTool?.kind ?? lumoPanel}
+        reduceMotion={reduceMotion}
         onPanel={(panel) => {
           setLumoMessageTool(undefined);
           setLumoPanel(panel);
@@ -3705,6 +3712,7 @@ function Mobile() {
                     </Pressable>
                     <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1 }}>
                       <SessionList
+                        indicators={indicators}
                         sessions={filterSessions(displaySessions, filter)}
                         workspaces={state.snapshot.workspaces}
                         selected={sessionId}
@@ -3985,7 +3993,7 @@ function Mobile() {
                               {connected ? "已连接" : "未连接"}
                             </Text>
                           </Pressable>
-                          {!!state.devices?.length && (
+                          {!!desktopChoices.length && (
                             <Pressable
                               accessibilityRole="button"
                               accessibilityLabel="控制电脑桌面"
@@ -4753,6 +4761,7 @@ function Mobile() {
               )}
               {searchMounted.current && (
                 <MobileSearch
+                  indicators={indicators}
                   active={tab === "search"}
                   covered={picker === "manage"}
                   presented={searchPresented}

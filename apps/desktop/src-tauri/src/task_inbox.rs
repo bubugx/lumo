@@ -200,7 +200,11 @@ pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
       .and_then(|_| timeline::schema(store))
       .and_then(|_| automation::schema(store))
       .and_then(|_| defaults::schema(store))
-      .and_then(|_| concierge::runtime::schema(&store.connection()?))
+      .and_then(|_| {
+          let db = store.connection()?;
+          concierge::runtime::schema(&db)?;
+          concierge::runtime::migrate_child_runs(&db)
+      })
 }
 fn validate(draft: &Draft) -> Result<(), String> {
     workspace::validate_path(&draft.workspace_path)?;
@@ -877,7 +881,7 @@ pub async fn task_inbox_start(
     revision: u64,
     draft: Draft,
 ) -> Result<Item, String> {
-    automation::start_item(&app, id, revision, draft, false).await
+    automation::start_item(&app, id, revision, draft, dispatch::StartMode::Manual).await
 }
 
 #[tauri::command]

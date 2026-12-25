@@ -241,6 +241,7 @@ impl InnerWebView {
     is_child: bool,
   ) -> Result<Self> {
     let mtm = MainThreadMarker::new().ok_or(Error::NotMainThread)?;
+    let lumo_context_menu = attributes.lumo_context_menu();
 
     let webview_id = attributes
       .id
@@ -653,6 +654,7 @@ impl InnerWebView {
         mtm,
         attributes.new_window_req_handler,
         attributes.permission_handler,
+        lumo_context_menu,
       );
       let proto_ui_delegate = ProtocolObject::from_ref(&*ui_delegate);
       webview.setUIDelegate(Some(proto_ui_delegate));

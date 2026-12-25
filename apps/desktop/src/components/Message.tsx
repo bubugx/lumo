@@ -761,7 +761,13 @@ export const MessageView = memo(function MessageView({
         )}
         <TextReferences references={references} />
         {editingText !== null ? (
-          <div className="message-inline-editor" onContextMenu={(event) => event.stopPropagation()}>
+          <div
+            className="message-inline-editor"
+            onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+          >
             <ComposerSurface>
               <RichEditor
                 autoFocus

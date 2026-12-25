@@ -5,6 +5,16 @@ export interface MessageArtifact {
   name: string;
   extension: string;
 }
+export function sameArtifactPath(a: string, b: string, cwd: string) {
+  const normalize = (path: string) => {
+    const normalized = path.replaceAll("\\", "/").replace(/^\.\//, "");
+    const base = cwd.replaceAll("\\", "/").replace(/\/+$/, "");
+    const absolute = /^(?:[a-z]:)?\//i.test(normalized) ? normalized : `${base}/${normalized}`;
+    return /^[a-z]:\//i.test(absolute) ? absolute.toLowerCase() : absolute;
+  };
+  return normalize(a) === normalize(b);
+}
+
 const deliverable =
   /\.(md|mdx|markdown|pdf|pptx?|docx?|xlsx?|csv|ods|odt|odp|html?|svg|png|jpe?g|webp|gif|avif|fig|sketch|design|mp4|webm|mov|mp3|wav|m4a|zip)$/i;
 export function artifactFiles(paths: Iterable<string>): MessageArtifact[] {
@@ -30,28 +40,42 @@ export function artifactFiles(paths: Iterable<string>): MessageArtifact[] {
 }
 
 const cache = new WeakMap<Message, MessageArtifact[]>();
-/** A workspace change observed during a run does not establish delivery by that run. */
-export function messageArtifacts(message: Message): MessageArtifact[] {
+export function artifactPath(href: string): string | null {
+  if (!href || /^(https?:|mailto:|#|javascript:|data:)/i.test(href)) return null;
+  try {
+    let path = href;
+    if (/^file:/i.test(href)) {
+      const url = new URL(href);
+      if (url.hostname) return null;
+      path = url.pathname.replace(/^\/(?=[a-z]:\/)/i, "");
+    }
+    if (/^[a-z]+:/i.test(path) && !/^[a-z]:[\\/]/i.test(path)) return null;
+    return decodeURIComponent(path).replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, "");
+  } catch {
+    return null;
+  }
+}
+
+export function messageFileLinks(message: Message): string[] {
   if (message.role !== "assistant") return [];
-  const cached = cache.get(message);
-  if (cached) return cached;
   const paths: string[] = [];
   for (const block of message.blocks) {
     if (block.type !== "text") continue;
     for (const link of block.text.matchAll(
       /(?<!!)\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)/g,
     )) {
-      const href = (link[1] || link[2]).trim();
-      if (/^(https?:|data:|javascript:|mailto:|#)/i.test(href)) continue;
-      try {
-        const path = decodeURIComponent(href.startsWith("file:") ? new URL(href).pathname : href);
-        paths.push(path.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, ""));
-      } catch {
-        // Malformed links have no local artifact path.
-      }
+      const path = artifactPath((link[1] || link[2]).trim());
+      if (path) paths.push(path);
     }
   }
-  const result = artifactFiles(paths);
+  return paths;
+}
+
+/** A workspace change observed during a run does not establish delivery by that run. */
+export function messageArtifacts(message: Message): MessageArtifact[] {
+  const cached = cache.get(message);
+  if (cached) return cached;
+  const result = artifactFiles(messageFileLinks(message));
   cache.set(message, result);
   return result;
 }

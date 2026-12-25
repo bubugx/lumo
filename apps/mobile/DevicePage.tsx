@@ -5,7 +5,6 @@ import { DeviceList } from "./DeviceList";
 import { PairingDelegation } from "./PairingDelegation";
 import { deviceLayout as d } from "./device-layout";
 import type { ConnectionState, SavedDevice } from "./connection-types";
-import { canControlDesktop } from "./device-connections";
 interface Props {
   state: ConnectionState;
   connected: boolean;
@@ -80,9 +79,6 @@ export function DevicePage({
         onSelect={onSelect}
         onMore={onMore}
       />
-      {connected && !canControlDesktop(state) && (
-        <Text style={d.caption}>请在这台电脑的「移动端连接」确认桌面配对。</Text>
-      )}
       {!restricted && <PairingDelegation key={state.activeDeviceId} state={state} />}
       {state.error && (
         <Text style={d.error} accessibilityRole="alert">

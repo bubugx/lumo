@@ -155,6 +155,7 @@ if(command==='resume')await mobileRemote.restoreRemote();
 if(command==='unpair')await desktopRemote.remoteClose();
 if(command==='authorize-desktops')await Promise.all([mobileRemote.authorizeDesktop(),desktopRemote.authorizeDesktop()]);
 if(command==='authorize-phone-desktop')await mobileRemote.authorizeDesktop();
+if(command==='disable-phone-desktop')await mobileRemote.setDesktopPermission(false);
 if(command==='end'&&access)await endRemoteAccess(access.id);if(command==='open'&&!access)await startRemoteAccess();const raw=await call('device_controller_storage',{key:'assisted-registry',action:'read'});const channels=raw?JSON.parse(raw):[];const credentials=[];for(const channel of channels){const value=await call('remote_credentials',{channel,clear:false});credentials.push({channel,trusted:value?.trusted,delegated:value?.delegated,peerName:value?.peerName,peerFingerprint:value?.peerFingerprint,room:value?.room})}await post('status',{screenCheck:globalThis.screenCheck,sharing:mobileRemote.useRemote.getState().sharing,desktopSharing:desktopRemote.useRemote.getState().sharing,phoneRoom:mobileRemote.useRemote.getState().config?.room,desktopRoom:desktopRemote.useRemote.getState().config?.room,phoneApproved:mobileRemote.useRemote.getState().approved,accessId:useRemoteAccess.getState().access?.id,channels,credentials})}finally{polling=false}},150)}catch(error){await post('ready',{passed:false,error:String(error)})}})();`;
 const clients = [];
 verification: try {
@@ -327,10 +328,23 @@ verification: try {
     () =>
       phone.state.status === "connected" &&
       originalDesktop.state.status === "connected" &&
-      phone.state.snapshot?.capabilities?.includes("pairing-delegation"),
-    "existing phone and desktop consent and mobile feature snapshot",
+      phone.state.snapshot?.capabilities?.includes("device_tasks"),
+    "phone and desktop are connected with collaboration permission",
   );
-  assert(phone.state.snapshot.capabilities.includes("pairing-delegation"));
+  assert(!phone.state.snapshot.capabilities.includes("pairing-delegation"));
+  for (const method of [
+    "pairing_invitation_create",
+    "pairing_assisted_list",
+    "pairing_assisted_screen_set",
+  ])
+    await assert.rejects(phone.request(method, { enabled: true }), /允许当前手机控屏/);
+  await assert.rejects(phone.request("remote_screen_open"), /未授权/);
+  assert((await phone.request("snapshot")).capabilities.includes("device_tasks"));
+  accessCommand = "authorize-phone-desktop";
+  await until(
+    () => phone.state.snapshot.capabilities?.includes("pairing-delegation"),
+    "only a phone with host-approved screen permission can delegate",
+  );
   await assert.rejects(
     originalDesktop.request("pairing_invitation_create", { ttlSeconds: 300 }),
     /手机/,
@@ -398,6 +412,7 @@ verification: try {
   assert.notEqual(parsePairingLink(finalLink).room, phoneConfig.room);
   await registry.request("desktop_ping");
   await assert.rejects(registry.request("pairing_invitation_create", {}), /手机/);
+  await assert.rejects(registry.request("pairing_assisted_list", {}), /手机/);
   const consumed = await phone.request("pairing_invitation_status", {});
   assert.equal(consumed.state, "consumed");
   await assert.rejects(
@@ -420,10 +435,65 @@ verification: try {
   assert.equal(result.phoneRoom, phoneConfig.room);
   assert.equal(result.desktopRoom, desktopConfig.room);
   assert(result.phoneApproved && result.credentials[0].trusted && result.credentials[0].delegated);
-  const revoked = await phone.request("pairing_invitation_create", { ttlSeconds: 15 });
-  await phone.request("pairing_invitation_revoke", { invitationId: revoked.id });
-  assert.equal((await phone.request("pairing_invitation_status", {})).state, "revoked");
+  const assisted = result.channels[0];
+  const permission = (enabled) =>
+    phone.request("pairing_assisted_screen_set", { channel: assisted, enabled });
+  const assistedList = () => phone.request("pairing_assisted_list");
+  const canScreen = () => registry.state.snapshot.capabilities?.includes("remote_screen_v1");
+  const assistedEpoch = registry.state.connectionEpoch;
+  const phoneEpoch = phone.state.connectionEpoch;
+  const originalEpoch = originalDesktop.state.connectionEpoch;
+  const entries = await assistedList();
+  assert(Number.isSafeInteger(entries[0]?.approvedAt));
+  assert.deepEqual(entries, [
+    {
+      channel: assisted,
+      name: request.deviceName,
+      fingerprint: request.fingerprint,
+      approvedAt: entries[0].approvedAt,
+      revokePending: false,
+      desktopAuthorized: false,
+    },
+  ]);
+  await assert.rejects(registry.request("remote_screen_input", { id: "absent" }), /未授权/);
+  const collaborationSnapshot = await registry.request("snapshot");
+  assert(collaborationSnapshot.capabilities.includes("device_tasks"));
+  assert.equal((await permission(true))[0].desktopAuthorized, true);
+  await until(canScreen, "the assisted computer sees its new screen permission");
+  await assert.rejects(registry.request("remote_screen_input", { id: "absent" }), /已关闭/);
+  const [off, read] = await Promise.all([permission(false), registry.request("snapshot")]);
+  assert.equal(off[0].desktopAuthorized, false);
+  assert(read.capabilities.includes("device_tasks"));
+  await until(() => !canScreen(), "the assisted computer loses only its screen permission");
+  await assert.rejects(registry.request("remote_screen_frame", { id: "absent" }), /未授权/);
+  assert.equal(registry.state.connectionEpoch, assistedEpoch);
+  assert.equal(phone.state.connectionEpoch, phoneEpoch);
+  assert.equal(originalDesktop.state.connectionEpoch, originalEpoch);
   assert.deepEqual(await registry.request("desktop_ping"), { ok: true });
+  assert.deepEqual(await phone.request("desktop_ping"), { ok: true });
+  console.log("PASS phone toggles assisted screen permission without restarting device channels");
+  const revoked = await phone.request("pairing_invitation_create", { ttlSeconds: 15 });
+  accessCommand = "disable-phone-desktop";
+  await until(
+    () => !phone.state.snapshot.capabilities?.includes("remote_screen_v1"),
+    "the host removes phone screen access",
+  );
+  for (const method of [
+    "pairing_invitation_status",
+    "pairing_invitation_revoke",
+    "pairing_request_respond",
+  ])
+    await assert.rejects(phone.request(method, { invitationId: revoked.id }), /允许当前手机控屏/);
+  await assert.rejects(permission(true), /允许当前手机控屏/);
+  assert((await phone.request("snapshot")).capabilities.includes("device_tasks"));
+  assert.equal(phone.state.connectionEpoch, phoneEpoch);
+  assert.deepEqual(await registry.request("desktop_ping"), { ok: true });
+  accessCommand = "authorize-phone-desktop";
+  await until(
+    () => phone.state.snapshot.capabilities?.includes("pairing-delegation"),
+    "phone permission restored",
+  );
+  assert.equal((await phone.request("pairing_invitation_status", {})).state, "none");
   const firstAccess = result.accessId;
   assert(firstAccess);
   phone.disconnect();
@@ -448,9 +518,13 @@ verification: try {
     "enabled access survives a host restart",
   );
   assert.equal(result.credentials[0].trusted, true);
+  assert.equal((await assistedList())[0].desktopAuthorized, false);
+  await assert.rejects(registry.request("remote_screen_input", { id: "absent" }), /未授权/);
+  assert((await registry.request("snapshot")).capabilities.includes("device_tasks"));
+  assert.equal((await permission(true))[0].desktopAuthorized, true);
+  await until(canScreen, "re-enabling uses the saved pairing");
   assert.deepEqual(await phone.request("desktop_ping"), { ok: true });
 
-  await assert.rejects(phone.request("remote_screen_open"), /未授权/);
   accessCommand = "authorize-desktops";
   const screensReady = () =>
     [phone, originalDesktop].every(
@@ -459,6 +533,15 @@ verification: try {
         client.state.snapshot.capabilities?.includes("remote_screen_v1"),
     );
   await until(screensReady, "desktop control available on both devices");
+  for (const method of [
+    "pairing_invitation_create",
+    "pairing_assisted_list",
+    "pairing_assisted_screen_set",
+  ])
+    await assert.rejects(
+      originalDesktop.request(method, { channel: assisted, enabled: true }),
+      /只有手机/,
+    );
   const screenEpoch = phone.state.connectionEpoch;
   accessCommand = "end";
   await until(
@@ -471,8 +554,8 @@ verification: try {
   assert.deepEqual(phone.state.snapshot.sessions, []);
   accessCommand = "check";
   await until(() => !!result?.screenCheck, "read-only native desktop permission check");
-  const permission = result.screenCheck;
-  assert.match(permission, /ready|隐私与安全性|已锁定|安全输入|暂不支持/);
+  const screenReadiness = result.screenCheck;
+  assert.match(screenReadiness, /ready|隐私与安全性|已锁定|安全输入|暂不支持/);
   // Never request a real frame on the developer's desktop.
   await assert.rejects(phone.request("remote_screen_input", { id: "closed" }), /已关闭/);
   await assert.rejects(phone.request("remote_window_open"), /桌面/);
@@ -549,7 +632,7 @@ verification: try {
     enabledSurvivesRestart: true,
     disabledSurvivesRestart: true,
     screen: {
-      permission,
+      permission: screenReadiness,
       persisted: true,
       idleUntilOpened: true,
       collaborationToggleKeepsDesktopControl: true,
@@ -568,6 +651,10 @@ verification: try {
     finalPairingStoredOnlyAfterApproval: true,
     legacyPhoneAndDesktopUnaffected: true,
     computerCannotDelegate: true,
+    phoneWithoutScreenCannotDelegate: true,
+    revokingPhoneScreenKeepsCollaboration: true,
+    phoneManagesAssistedScreenPermission: true,
+    disablingScreenPreservesCollaboration: true,
     singleUse: true,
     revokeInvitationKeepsApprovedComputer: true,
     persistentNativeRegistry,

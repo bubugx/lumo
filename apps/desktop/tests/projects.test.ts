@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { projectRoots, projectResourcePaths } from "@lumo/protocol/projects";
-import { saveProject } from "../src/lib/project-persistence";
+import { renameProject, saveProject } from "../src/lib/project-persistence";
 import { useHub } from "../src/lib/store";
 import { useProjectEditor, closeProjectEditor } from "../src/lib/project-editor";
 import { projectBrowseDirectories } from "../src/lib/projects";
@@ -87,6 +87,19 @@ test("editing a legacy project retains its content location when all mounts are 
   expect(projectResourcePaths(saved)).not.toContain("/legacy");
   const renamed = await saveProject({ id: saved.id, expectedRevision: 1, name: "研究", roots: [] });
   expect(renamed.legacyPath).toBe("/legacy");
+});
+
+test("renaming a legacy project preserves its directories and session identity", async () => {
+  const legacy = { id: "legacy", name: "旧项目", path: "/legacy", filePath: "/legacy/app.ts" };
+  useHub.setState({ workspaces: [legacy] });
+  const session = useHub.getState().newSession("single", legacy.id)!;
+  const renamed = await renameProject(legacy.id, "  新项目名称  ", 0);
+  expect(renamed).toEqual({ ...legacy, name: "新项目名称", revision: 1 });
+  expect(useHub.getState().workspaces).toEqual([renamed]);
+  expect(useHub.getState().sessions.find((entry) => entry.id === session.id)?.workspaceId).toBe(
+    legacy.id,
+  );
+  await expect(renameProject(legacy.id, "旧编辑", 0)).rejects.toThrow("已更新");
 });
 
 test("cancelled project creation leaves no project and does not change the active conversation", async () => {

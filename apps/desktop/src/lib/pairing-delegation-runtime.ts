@@ -3,6 +3,7 @@ import { createRemote, mobileRemote } from "./remote";
 import { serviceAddress } from "./service";
 import { call } from "./bridge";
 import { useRemoteAccess } from "./remote-access";
+import { allowsDesktopControl, remoteScope } from "@lumo/protocol/remote-types";
 
 const hosts = new Map<string, ReturnType<typeof createRemote>>();
 async function loadHost(channel: string) {
@@ -24,15 +25,20 @@ void call<{ name: string }>("desktop_device_info")
 export const pairingDelegation = new PairingDelegationHost({
   server: () => mobileRemote.useRemote.getState().config?.server || serviceAddress(),
   targetDeviceName: () => deviceName,
-  authorizerId: () => mobileRemote.useRemote.getState().config?.room || "",
+  authorizerId: () => {
+    const { config } = mobileRemote.useRemote.getState();
+    return config?.trusted &&
+      !config.revokePending &&
+      allowsDesktopControl(remoteScope(config.scope))
+      ? config.room
+      : "";
+  },
   registerHost: async (channel, config) => {
     const host = await loadHost(channel);
     await host.remoteStart(config);
   },
-  authorizeDesktop: async (channel, config) => {
-    const host = await loadHost(channel);
-    if (!host.useRemote.getState().config) await host.remoteStart(config);
-    await host.authorizeDesktop();
+  publishDesktopPermission: async (channel, room, scope) => {
+    await hosts.get(channel)?.publishPairingScope(room, scope);
   },
   stopHost: async (channel) => {
     hosts.get(channel)?.dispose();
@@ -42,6 +48,17 @@ export const pairingDelegation = new PairingDelegationHost({
 
 useRemoteAccess.subscribe(({ access }, previous) => {
   if (previous.access && (!access?.accepting || access.id !== previous.access.id))
+    pairingDelegation.suspend();
+});
+mobileRemote.useRemote.subscribe(({ config }, { config: previous }) => {
+  if (
+    previous?.trusted &&
+    allowsDesktopControl(remoteScope(previous.scope)) &&
+    (!config?.trusted ||
+      config.revokePending ||
+      config.room !== previous.room ||
+      !allowsDesktopControl(remoteScope(config.scope)))
+  )
     pairingDelegation.suspend();
 });
 

@@ -243,7 +243,7 @@ if (taskStatesOnly)
 if (lumoOnly)
   globalThis.__mobileSmoke.taskModels = createMobileLumoFixture({ useHub, useTaskInbox });
 if (messageStatusOnly)
-  globalThis.__mobileSmoke.messageStatus = createMobileMessageStatusFixture(useHub);
+  globalThis.__mobileSmoke.messageStatus = createMobileMessageStatusFixture(useHub, useTaskInbox);
 if (imagePipelineOnly) createMobileImageFixture(useHub);
 if (sessionPinsOnly) globalThis.__mobileSmoke.sessionPins = createMobileSessionPinFixture(useHub);
 if (
@@ -2324,7 +2324,7 @@ verification: try {
     row.evaluate(
       (node) => document.getElementById(node.getAttribute("aria-describedby"))?.textContent,
     );
-  assert.equal(await describe(demoRow), "角色协作，已置顶");
+  assert.equal(await describe(demoRow), "角色协作，已置顶，执行成功");
   assert.equal(
     await describe(drawer.getByRole("button", { name: "打开会话：审阅项目变更", exact: true })),
     "普通会话，执行中",
