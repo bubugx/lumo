@@ -19,15 +19,13 @@ export const shortcutLabels: Record<ShortcutId, string> = {
   settings: "打开设置",
   sidebar: "展开或收起会话列表",
   tools: "展开或收起工具面板",
+  close: "关闭当前工具、会话或窗口",
 };
 
 export const globalVoiceBinding = `${primary}+Shift+Space`;
 const reserved = Object.fromEntries([
   ...["A", "C", "V", "X", "Z", "Shift+Z", "S"].map((key) => [`${primary}+${key}`, "编辑操作"]),
-  ...[
-    [`${primary}+W`, "关闭窗口"],
-    [globalVoiceBinding, "全局语音快捷键"],
-  ],
+  [globalVoiceBinding, "全局语音快捷键"],
   ...(macShortcuts
     ? [
         ["Cmd+Q", "退出 Lumo"],

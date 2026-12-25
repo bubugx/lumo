@@ -141,6 +141,17 @@ fn context_runs(messages: &[Value]) -> Vec<String> {
         .filter(|id| !active.contains(id.as_str()) && known.insert(id.clone()))
         .collect()
 }
+
+fn role_history_boundary(messages: &[Value], role_id: Option<&str>) -> Option<usize> {
+    messages.iter().rposition(|message| {
+        let previous_role = message["roleId"].as_str();
+        message["role"] == "assistant"
+            && message["segmentClosed"] != true
+            && previous_role != role_id
+            && (previous_role.is_some() || message["agentId"].is_string() || message["nativeKey"].is_string())
+    })
+}
+
 fn reference(
     messages: &[Value],
     user: usize,
@@ -367,11 +378,17 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
         .map(|block| string(block, "text")).collect::<Vec<_>>().join("\n");
     let expanded = commands::expand(&body, if plugin_wake { &[] } else { array(last, "commands") });
     let command_expanded = expanded != body;
+    let native_slash = !plugin_wake && agent.protocol == "claude" && !command_expanded && expanded.trim().starts_with('/');
+    let action = if !plugin_wake && agent.protocol == "codex" {
+        commands::action(&body)
+    } else {
+        None
+    };
     // References are task data. Only the request and its project command
     // select automatic rules or trigger shared resource installation advice.
     let combined = command_expanded.then(|| format!("{body}\n{expanded}"));
     let task_text = if plugin_wake { "" } else { combined.as_deref().unwrap_or(&body) };
-    let selected = resources::select(config, &workspaces, &resource_message, task_text);
+    let selected = resources::select(config, &workspaces, &selected_workspaces, &resource_message, task_text);
     let mut key = format!(
         "{}{}/{}/{}",
         agent.id,
@@ -408,7 +425,36 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
     }
     // Each Lumo turn has a bounded context; the full transcript stays in the host.
     if lumo { key.push_str("/lumo"); }
-    let resume_id = if input.retry || lumo {
+    let prior_messages = &messages[context_from..user];
+    let mut resume_allowed = true;
+    if !lumo && !a2a {
+        if let Some(boundary) = role_history_boundary(prior_messages, role.and_then(|r| r["id"].as_str())) {
+            // Older threads can have later replies from this role without ever
+            // seeing the other role's output. Use a separate key for threads
+            // prepared from the shared transcript, with no data migration.
+            let shared_key = format!("/role-history-v1/{key}");
+            let restore = &session["checkpointRestore"];
+            let latest = prior_messages[boundary + 1..].iter().rev().find(|message| {
+                message["role"] == "assistant" && message["nativeKey"].is_string()
+            });
+            let current = latest.map_or_else(
+                || {
+                    restore["bootstrapTranscript"] == false
+                        && restore["prefixMessages"].as_u64().is_some_and(|count| {
+                            ((context_from + boundary) as u64) < count
+                        })
+                },
+                |message| message["status"] == "completed" && message["nativeKey"] == shared_key,
+            );
+            // Native commands need the provider's command input and cannot
+            // bootstrap a new thread from a transcript.
+            if !(native_slash || action.is_some()) || (current && optional(&session["nativeIds"], &shared_key).is_some()) {
+                key = shared_key;
+                resume_allowed = current;
+            }
+        }
+    }
+    let resume_id = if input.retry || lumo || !resume_allowed {
         None
     } else {
         optional(&session["nativeIds"], &key)
@@ -470,7 +516,6 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
     if !scope.is_empty() {
         instructions.push(format!("## 项目范围\n{}", scope.join("\n")));
     }
-    let native_slash = !plugin_wake && agent.protocol == "claude" && !command_expanded && expanded.trim().starts_with('/');
     let request_title = (!native_slash
         && session["titleStatus"] == "pending"
         && session["renamed"] != true
@@ -521,7 +566,6 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
         format!("本次待处理的外部插件事件（JSON 数据）：\n{}", plugin_event(last, &user_text))
     });
     let mut prompt = user_text.clone();
-    let prior_messages = &messages[context_from..user];
     // The transcript window must never truncate the current long request.
     // Bound prior visible text separately; tool payloads are evidence, not prompt.
     if let Some(event) = &external_event {
@@ -556,11 +600,6 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
         prompt.push_str("\n\n");
         prompt.push_str(crate::task_inbox::concierge::ROUTING_REMINDER);
     }
-    let action = if !plugin_wake && agent.protocol == "codex" {
-        commands::action(&body)
-    } else {
-        None
-    };
     let mut assistant = json!({
         "id": input.assistant_id,
         "role": "assistant",

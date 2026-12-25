@@ -673,3 +673,24 @@ async fn real_local_hybrid_retrieval_finds_paraphrases_and_preserves_scope_and_i
     assert!(updated.results[0].text.contains("AUTH_UPDATED"));
     crate::storage::save(&cache.join("verification.json"),&json!({"model":embeddings::MODEL,"revision":embeddings::REVISION,"dimensions":embeddings::DIM,"queries":evidence,"scopeIsolation":true,"incrementalUnchangedVectorPreserved":true,"fallbackBeforeDownload":true})).unwrap();
 }
+
+#[tokio::test]
+async fn knowledge_file_import_preserves_the_picker_title() {
+    let f = Fixture::new();
+    let library = f.library();
+    let title = if cfg!(windows) { "团队.Research" } else { r"Team\Research" };
+    let file = f.0.join(format!("{title}.md"));
+    fs::write(&file, "# Research\nImported from a file").unwrap();
+    let resource = save(
+        &f.0,
+        &library,
+        None,
+        title,
+        vec![source("files", vec![file.to_string_lossy().into_owned()], "")],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(resource.name, title);
+    assert_eq!(manifest(Path::new(&resource.path)).unwrap().name, title);
+}

@@ -47,7 +47,7 @@ const files={a:{[outside]:'# 工作区外的远程交付','report.md':md,'notes.
 const binary={'overview.png':atob(${JSON.stringify(image)}),[outsideImage]:atob(${JSON.stringify(image)}),'slides.pptx':atob(${JSON.stringify(pptx)})};
 const manager=(id)=>({...remoteSession,id:'manager',kind:'lumo',name:'Lumo',queueCount:1,queuedMessages:[{id:'waiting',text:'远程排队消息 '+id,revision:1}],messages:[{...user,attachments:[]},{...reply,id:'manager-reply',name:'Lumo',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'已由电脑 '+id+' 上的管家安排工作。</think:6124c78e>'}]}]});
 const child=(id)=>({...remoteSession,id:'child',name:'核对远程项目 '+id,lumoDelegation:{kind:'task',parentSessionId:'manager',sourceRunId:'run'},messages:[{...reply,name:'Codex',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'执行电脑 '+id+' 的子任务已完成。'}]}]});
-const snapshot=(id)=>({selectedSessionId:'same-session',capabilities:['desktop_workspace_v1','artifact_pages','session_cache','lumo','desktop_queue_tray_v1'],sessions:[id==='a'?remoteSession:{...remoteSession,name:'设备 B 的会话'},manager(id),child(id)],agents:[{id:'codex',name:'Codex'}],workspaces:[{id:'project',name:'远程项目'}],updated:now});
+const snapshot=(id)=>({selectedSessionId:'same-session',capabilities:['desktop_workspace_v1','artifact_pages','session_cache','lumo','desktop_queue_tray_v1','session_reasoning'],sessions:[id==='a'?remoteSession:{...remoteSession,name:'设备 B 的会话'},manager(id),child(id)],agents:[{id:'codex',name:'Codex'}],workspaces:[{id:'project',name:'远程项目'}],updated:now});
 const connections=Object.fromEntries(['a','b'].map(id=>[id,{status:'connected',authorization:'authorized',snapshot:snapshot(id)}]));
 const reviews = {};
 function prepareReview(device) {
@@ -113,6 +113,12 @@ devices.requestToDevice=async(device,method,args={})=>{
  if(method==='lumo_work_list')return{items:[{id:'qa-task',kind:'session',sessionId:'child',title:'核对远程项目 '+device,sourceRunId:'run',status:'succeeded',agentId:'codex'}]};
  if(method==='manage_queue'&&args.action==='read')return{text:'远程排队消息 '+device};
  if(method==='session_environment')return{sessionId:args.sessionId,project:{id:'project',name:'远程项目',directory:'/remote/'+device},executor:{id:'codex',name:'Codex',model:'默认'},run:{status:'idle',busy:false,token:'done'},permissionMode:'ask',authorized:true,checkedAt:now};
+ if(method==='get_project_git')return{repository:true,branch:device==='a'?(window.remoteQA.branch||'main'):'device-b'};
+ if(method==='agent_models')return{native:[{id:'gpt-6.2-sol',name:'GPT-6.2 Sol',isDefault:true,supportedReasoningEfforts:['low','medium','high','xhigh','ultra'].map(reasoningEffort=>({reasoningEffort}))}],profiles:[]};
+ if(method==='set_session_agent') {
+  const snapshot=connections[device].snapshot;
+  return {...snapshot,sessions:snapshot.sessions.map(session=>session.id===args.sessionId?{...session,reasoningEffort:args.reasoningEffort||undefined}:session)};
+ }
  if(method==='composer_catalog')return{mentions:[],commands:[]};
  if (method === 'session_index') {
   await new Promise((resolve, reject) => {
@@ -159,6 +165,30 @@ window.remoteQA={log,files,connections,binary,failPath:'',useComputerDrafts,prep
  if(['read_preview_page','read_preview_file','git_file_original','read_preview_size','file_preview_access','git_changes','list_workspace_files','search_workspace_files','list_session_artifacts','write_workspace_file','read_chat_attachment'].includes(command))return fileCall('local',command,args);
  return null;
 },switch:device=>{if(device==='local'){leaveComputerSession();useHub.getState().update({activeSession:'local-session',activeWorkspace:'local-project'})}else openComputerSession(device,'same-session')},open:(path,diff=false)=>{const active=useComputerWorkspace.getState().active;openArtifact(path,diff,active?computerObjectId(active.deviceId,active.sessionId):'local-session','user',undefined,'assistant')},offline:device=>{connections[device]={...connections[device],status:'offline'};for(const fn of listeners)fn()},restore:device=>{connections[device]={...connections[device],status:'connected'};for(const fn of listeners)fn()}};
+window.remoteQA.setSession=(device, patch)=>{
+ const current=connections[device].snapshot;
+ devices.updateSnapshotFor(device,{...current,sessions:current.sessions.map(session=>session.id===remoteSession.id?{...session,...patch}:session)});
+};
+window.remoteQA.closeShortcutState=()=>({
+ active:useComputerWorkspace.getState().active?.deviceId,
+ local:useHub.getState().activeSession,
+ tab:useToolDock.getState().activeId,
+ tabs:useToolDock.getState().tabs.map(tab=>tab.id),
+ dirty:useToolDock.getState().tabs.some(tab=>tab.id===useToolDock.getState().activeId&&tab.files?.some(file=>file.dirty)),
+ tool:useHub.getState().tool,
+});
+window.remoteQA.closeShortcutPage=page=>useHub.getState().update({page});
+window.remoteQA.closeShortcutTabs=()=>{
+ const dock=useToolDock.getState();
+ const a=computerObjectId('a','same-session');
+ const b=computerObjectId('b','same-session');
+ dock.activateContext(a);
+ const other=dock.open('browser',{sessionId:b});
+ const fallback=dock.open('browser',{sessionId:a});
+ const selected=dock.open('files',{sessionId:a,cwd:'/remote/a',activeFileId:'unsaved-test',files:[{id:'unsaved-test',path:'notes.txt',view:'code'}]});
+ useHub.getState().update({tool:'files'});
+ return {other:other.id,fallback:fallback.id,selected:selected.id};
+};
 useHub.setState({ready:true,init:()=>new Promise(()=>{}),save:async()=>{},sessions:[{...remoteSession,id:'local-session',name:'本机正常会话',workspaceId:'local-project',messages:[{...user,attachments:[]},{...reply,blocks:[tool,{id:'answer',type:'text',text:md.replace('远程','本机')}]}]}],activeSession:'local-session',activeWorkspace:'local-project',workspaces:[{id:'local-project',name:'本机项目',path:'/local'}],detections:[{id:'codex',installed:true}],roles:[],resources:[],plugins:[],profiles:[],page:'workbench',tool:null,toolWidth:660,sidebarCollapsed:false});
 const computers=['a','b'].map(id=>({id,name:id==='a'?'工作 Mac':'设备 B',computerId:'computer-'+id,authorized:true,status:'connected'}));
 useComputerWorkspace.setState({computers,scopes:{sessions:'all',tasks:'local',schedules:'local'},indexes:{b:{items:[{...remoteSession,name:'设备 B 的会话',messages:undefined}],version:'1',updated:now,complete:true,loading:false,error:''}}});
@@ -225,6 +255,55 @@ else {
     checks.push(
       "remote messages use the shared desktop execution summary, Markdown table and artifact cards",
     );
+
+    const projectBranch = conversation.locator(".context-bar .project-git-branch");
+    await projectBranch.getByText("main", { exact: true }).waitFor();
+    await page.waitForFunction(() =>
+      window.remoteQA.log.some(
+        ({ device, method, args }) =>
+          device === "a" &&
+          method === "get_project_git" &&
+          args.sessionId === "same-session" &&
+          args.branchOnly,
+      ),
+    );
+    await page.evaluate(() =>
+      window.remoteQA.setSession("a", {
+        status: "thinking",
+        busy: true,
+        nativeModel: "gpt-6.2-sol",
+        reasoningEffort: "ultra",
+      }),
+    );
+    const depth = conversation.getByRole("button", { name: "选择思考深度" });
+    await depth.getByText("Ultra", { exact: true }).waitFor();
+    assert.equal(await depth.isEnabled(), true, "Ultra menu must open during an active run");
+    await depth.click();
+    const slider = page.getByRole("slider", { name: "思考深度" });
+    await slider.waitFor();
+    await page.screenshot({ path: join(output, "remote-branch-ultra.png") });
+    await slider.press("ArrowLeft");
+    await depth.getByText("极高", { exact: false }).waitFor();
+    await page.waitForFunction(() =>
+      window.remoteQA.log.some(
+        ({ device, method, args }) =>
+          device === "a" &&
+          method === "set_session_agent" &&
+          args.sessionId === "same-session" &&
+          args.nativeModel === "gpt-6.2-sol" &&
+          args.reasoningEffort === "xhigh",
+      ),
+    );
+    assert.equal(await conversation.getByRole("button", { name: "停止执行" }).count(), 1);
+    await page.evaluate(() =>
+      window.remoteQA.setSession("a", {
+        status: "idle",
+        busy: false,
+        nativeModel: undefined,
+        reasoningEffort: undefined,
+      }),
+    );
+    checks.push("remote composer shows its branch and can switch out of Ultra during execution");
 
     const sidebar = page.locator(".sidebar");
     const list = sidebar.locator(".chat-list");
@@ -325,11 +404,13 @@ else {
     await gallery.getByRole("img", { name: "验收图像.png" }).waitFor();
     await gallery.getByRole("img", { name: "验收图像.png" }).evaluate((img) => img.decode());
     checks.push("the remote image gallery reads outside deliveries from their owning message");
-    await page.keyboard.press("Escape");
+    await gallery.getByRole("button", { name: "关闭图片预览" }).click();
+    await gallery.waitFor({ state: "hidden" });
     await conversation.getByRole("button", { name: "预览附件 input.png" }).click();
-    await page.getByRole("dialog").locator("img").last().waitFor();
+    await gallery.locator("img").last().waitFor();
     await page.screenshot({ path: join(output, "05-attachment-image.png") });
-    await page.keyboard.press("Escape");
+    await gallery.getByRole("button", { name: "关闭图片预览" }).click();
+    await gallery.waitFor({ state: "hidden" });
     await page.evaluate(() => window.remoteQA.open("preview.html"));
     await tools.locator(".artifact-html").waitFor();
     await tools
@@ -415,6 +496,7 @@ else {
       window.remoteQA.restore("a");
     });
     await branch.filter({ hasText: "after-reconnect" }).waitFor({ timeout: 4000 });
+    await projectBranch.getByText("after-reconnect", { exact: true }).waitFor();
     checks.push("reconnecting refreshes the visible remote branch without reopening the editor");
     await tools.getByRole("button", { name: "代码", exact: true }).click();
     const editor = tools.locator(".workspace-file-editor:not([hidden]) .monaco-editor").last();
@@ -452,6 +534,7 @@ else {
     for (let round = 0; round < 3; round++) {
       await page.evaluate(() => window.remoteQA.switch("b"));
       await conversation.locator(".execution-summary").waitFor();
+      await projectBranch.getByText("device-b", { exact: true }).waitFor();
       await page.evaluate(() => window.remoteQA.open("report.md"));
       await tools.getByRole("heading", { name: "设备 B 的报告" }).waitFor();
       await page.evaluate(() => window.remoteQA.switch("local"));
@@ -460,6 +543,7 @@ else {
         .waitFor();
       await page.evaluate(() => window.remoteQA.switch("a"));
       await conversation.locator(".markdown table").waitFor();
+      await projectBranch.getByText("after-reconnect", { exact: true }).waitFor();
     }
     checks.push(
       "three local → A → B → local rounds retain formatting and isolate identical session/file IDs",
@@ -552,6 +636,47 @@ else {
     await page.screenshot({ path: join(output, "remote-task-confirmation.png") });
     checks.push(
       "confirmation updates only the source computer even when task and session IDs match",
+    );
+    await page.evaluate(() => {
+      window.remoteQA.switch("a");
+      window.remoteQA.closeShortcutPage("settings");
+    });
+    const closeShortcut = () => page.keyboard.press("ControlOrMeta+KeyW");
+    await closeShortcut();
+    assert.equal(await page.evaluate(() => window.remoteQA.closeShortcutState().active), "a");
+    await page.evaluate(() => window.remoteQA.switch("local"));
+    await closeShortcut();
+    assert.equal(
+      await page.evaluate(() => window.remoteQA.closeShortcutState().local),
+      "local-session",
+    );
+    await page.evaluate(() => {
+      window.remoteQA.closeShortcutPage("workbench");
+      window.remoteQA.switch("a");
+    });
+    await conversation.locator(".markdown table").waitFor();
+    const tabs = await page.evaluate(() => window.remoteQA.closeShortcutTabs());
+    const dirtyEditor = tools.locator(".workspace-file-editor:not([hidden]) .monaco-editor").last();
+    await dirtyEditor.waitFor();
+    await dirtyEditor.locator(".view-lines").click();
+    await page.keyboard.insertText("unsaved test");
+    await page.waitForFunction(() => window.remoteQA.closeShortcutState().dirty);
+    page.once("dialog", (dialog) => void dialog.dismiss());
+    await closeShortcut();
+    assert.equal(
+      await page.evaluate(() => window.remoteQA.closeShortcutState().tab),
+      tabs.selected,
+    );
+    page.once("dialog", (dialog) => void dialog.accept());
+    await closeShortcut();
+    const closed = await page.evaluate(() => window.remoteQA.closeShortcutState());
+    assert.equal(closed.tab, tabs.fallback);
+    assert(!closed.tabs.includes(tabs.selected));
+    assert(closed.tabs.includes(tabs.other));
+    assert.equal(closed.active, "a");
+    assert.equal(closed.tool, "browser");
+    checks.push(
+      "Closing only affects the visible conversation or tool, confirms unsaved files and leaves another computer's tab open",
     );
     assert.deepEqual(errors, []);
     passed = true;

@@ -17,8 +17,9 @@ pub struct ShortcutMenu {
 
 #[cfg(target_os = "macos")]
 impl ShortcutMenu {
-    pub fn matches_search(&self, binding: &str) -> bool {
-        self.bindings.lock().unwrap()["search"] == binding
+    pub fn window_shortcut(&self, binding: &str) -> Option<&'static str> {
+        let bindings = self.bindings.lock().unwrap();
+        ["search", "close"].into_iter().find(|id| bindings[*id] == binding)
     }
 }
 
@@ -132,7 +133,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             &item("project", "添加项目…", Some(&bindings["project"]))?,
             &item("search", "全局搜索…", Some(&bindings["search"]))?,
             &separator()?,
-            &Native::close_window(app, Some("关闭窗口"))?,
+            &item("close", "关闭当前工具、会话或窗口", Some(&bindings["close"]))?,
         ],
     )?;
     #[cfg(target_os = "macos")]
@@ -228,6 +229,15 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 pub fn action(app: &AppHandle, id: &str) {
+    if id == "close" {
+        let Some(window) = app.get_focused_window() else {
+            return;
+        };
+        if window.label() != "main" {
+            let _ = window.close();
+            return;
+        }
+    }
     match id {
         #[cfg(windows)]
         "toggle-fullscreen" => {

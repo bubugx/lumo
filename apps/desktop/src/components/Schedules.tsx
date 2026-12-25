@@ -1,3 +1,4 @@
+import { workspaceResourceFilter } from "../lib/resource-scope";
 import { Empty } from "@lumo/ui";
 import { Button as UiButton, Checkbox, Input as UiInput, MessageFeedback } from "@lumo/ui";
 import { useState, useEffect, useId, lazy, Suspense } from "react";
@@ -1269,11 +1270,7 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
   }, [agent?.id, project?.id, computerId]);
   const resources = computerId
     ? []
-    : s.resources.filter(
-        (r) =>
-          (project && r.path.startsWith(project.path + "/")) ||
-          (s.libraryRoot && r.path.startsWith(s.libraryRoot + "/")),
-      );
+    : s.resources.filter(workspaceResourceFilter(s.workspaces, s.libraryRoot, value.workspaceId));
   return (
     <Modal
       title={task.name ? "编辑定时任务" : "新建定时任务"}

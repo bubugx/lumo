@@ -1,5 +1,6 @@
 packages:
   - "apps/*"
+  - "examples/pixel-office"
   - "packages/*"
   - "plugins/*"
   - "plugins/agentplay/viewer"

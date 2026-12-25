@@ -5,7 +5,7 @@ import { Download, FileText, Plus, Search } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { call, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
-import { resourceScope, type ResourceScope } from "../lib/resource-scope";
+import { createResourceScopeLookup, type ResourceScope } from "../lib/resource-scope";
 import type { Resource } from "../lib/types";
 import type { SettingsTarget } from "../lib/settings-navigation";
 import { ManagementSearch, matchesSearch } from "./ManagementSearch";
@@ -44,16 +44,15 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
   const [scanning, setScanning] = useState(false);
   const handledTarget = useRef<SettingsTarget | undefined>(undefined);
   const tabsId = useId();
-  const rules = useMemo(
-    () =>
-      s.resources
-        .filter((resource) => resource.kind === "rule")
-        .map((resource) => ({
-          resource,
-          scope: resourceScope(resource, s.libraryRoot, s.workspaces),
-        })),
-    [s.resources, s.libraryRoot, s.workspaces],
-  );
+  const rules = useMemo(() => {
+    const resourceScope = createResourceScopeLookup(s.libraryRoot, s.workspaces);
+    return s.resources
+      .filter((resource) => resource.kind === "rule")
+      .map((resource) => ({
+        resource,
+        scope: resourceScope(resource),
+      }));
+  }, [s.resources, s.libraryRoot, s.workspaces]);
   const unassigned = rules.some(({ scope }) => scope.kind === "unassigned");
   const project = s.workspaces.find((workspace) => workspace.id === projectId);
   const selectedProject =

@@ -330,6 +330,47 @@ afterEach(() => {
   bridge.native = false;
   bridge.call.mockReset();
 });
+
+it("shares the same visible history when renderer preparation changes from a role to the default Agent", async () => {
+  const input = seeds()[0].input as any;
+  input.session.nativeIds = { "codex//": "stale-default" };
+  input.session.messages.unshift(
+    message("role-user", "user", "核对需求进度", { mentionIds: ["reviewer"] }),
+    message("role-result", "assistant", "需求 A-7319 已同步为待开发", {
+      name: "需求专家",
+      roleId: "reviewer",
+      nativeKey: "codex//reviewer",
+      status: "completed",
+      runId: "reviewer-run",
+    }),
+  );
+  input.session.messages.at(-1).blocks[0].text = "刚才那条是什么状态？";
+  const switched = await legacy(input);
+  expect(switched.request.resumeId).toBeNull();
+  expect(switched.request.prompt).toContain("需求专家: 需求 A-7319 已同步为待开发");
+  expect(switched.assistant.roleId).toBeUndefined();
+  expect(switched.assistant.nativeKey).toBe("/role-history-v1/codex//");
+
+  input.session.messages.splice(
+    2,
+    0,
+    message("default-result", "assistant", "已核对", {
+      nativeKey: switched.assistant.nativeKey,
+      status: "completed",
+    }),
+  );
+  input.session.nativeIds[switched.assistant.nativeKey] = "refreshed-default";
+  const resumed = await legacy(input);
+  expect(resumed.request.resumeId).toBe("refreshed-default");
+  expect(resumed.request.prompt).toBe("刚才那条是什么状态？");
+
+  input.session.execution = { kind: "goal", status: "complete" };
+  input.session.messages.splice(2, 1);
+  const afterGoal = await legacy(input);
+  expect(afterGoal.request.resumeId).toBeNull();
+  expect(afterGoal.request.prompt).toContain("需求 A-7319 已同步为待开发");
+});
+
 describe("versioned native / renderer single-turn preparation parity", () => {
   it("isolates managed project resources from other projects below the same global data root", async () => {
     const input = seeds()[0].input as any;

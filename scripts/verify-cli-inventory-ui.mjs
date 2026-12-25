@@ -7,10 +7,13 @@ import assert from "node:assert/strict";
 const catalog = JSON.parse(
   await readFile("apps/desktop/src-tauri/resources/cli-installers.json", "utf8"),
 );
-const output = resolve("work/deploy/cli-inventory-ui");
+const output = resolve(process.env.LUMO_QA_CLI_BUILD || "work/deploy/cli-inventory-ui");
+const resultDirectory = resolve(process.env.LUMO_QA_CLI_RESULTS || "work/agent-install-research");
 const source = `import React from'react';import{createRoot}from'react-dom/client';import{CliManager}from'./components/CliManager';import{useHub}from'./lib/store';import'./styles.less';import'./theme.less';
 let inventory={installations:[{agentId:'codex',methodId:'managed-npm',managed:true,version:'0.167.0'}],discovered:[{agentId:'codex',path:'/tmp/managed/codex'},{agentId:'claude',path:'/tmp/external/claude'},{agentId:'cursor',path:'/tmp/custom/agent'}]};let plans=[];let opened=[];let authLaunches=[];const tasks=new Map();let detections=0;
 const windowsQa=new URLSearchParams(location.search).get('platform')==='windows';if(windowsQa)inventory.installations.push({agentId:'claude',methodId:'winget',managed:false,version:'2.1.317',winget:{owned:true}});
+const initialAgent=new URLSearchParams(location.search).get('initialAgent')??undefined;
+if(new URLSearchParams(location.search).has('standaloneZcode'))inventory.discovered.push({agentId:'zcode',path:'/tmp/standalone/zcode'});
 useHub.setState({detections:[{id:'cursor',installed:true,readiness:'login_required',version:'2026.11'}],detect:async()=>{detections++}});
 window.__inventoryInvoke=async(command,args)=>{if(command==='browser_external'){opened.push(args.url);return;}if(command==='provider_account_options'){return{hint:'登录由 Lumo 调用本机 CLI 发起。',interactive:false,canLogout:true};}if(command==='provider_account_login'){authLaunches.push(args.agent.id);return {id:'login-fixture',cwd:'/tmp',sessionId:'account:default:'+args.agent.id};}if(command==='terminal_close')return;if(command==='cli_install_catalog')return{catalog:${JSON.stringify(catalog)},system:windowsQa?'windows':'macos',architecture:'aarch64'};if(command==='cli_install_inventory')return structuredClone(inventory);if(command==='installation_tasks')return[];if(command==='cli_install_plan'){plans.push(args);return{...args,digest:'fixture',packages:{'@google/gemini-cli':'1.2.3'},dependencies:{node:'/tmp/fixture/node'},blockers:[],notice:'独立目录验收夹具',managed:true};}if(command==='cli_install_execute'){if(args.action==='remove'){inventory.installations=inventory.installations.filter(c=>c.agentId!==args.agentId);inventory.discovered=inventory.discovered.filter(c=>c.agentId!==args.agentId);}else{inventory.installations=[...inventory.installations.filter(c=>c.agentId!==args.agentId),{agentId:args.agentId,methodId:args.methodId,managed:true,version:'1.2.3'}];inventory.discovered.push({agentId:args.agentId,path:'/tmp/managed/'+args.agentId});}const task={id:args.taskId,phase:'succeeded',detail:'安装完成',logs:'',cancelRequested:false};tasks.set(args.taskId,task);return task;}if(command==='installation_task')return tasks.get(args.taskId)||null;throw Error('Unexpected '+command)};
 window.inventoryQa={addExternal:()=>inventory.discovered.push({agentId:'opencode',path:'/tmp/external/opencode'}),addBrew:owned=>{inventory.installations=[...inventory.installations.filter(r=>r.agentId!=='gemini'),{agentId:'gemini',methodId:'homebrew',managed:false,version:'1.2.3',homebrew:{owned}}];inventory.discovered=[...inventory.discovered.filter(r=>r.agentId!=='gemini'),{agentId:'gemini',path:'/tmp/homebrew/bin/gemini'}]},opened:()=>opened,authLaunches:()=>authLaunches,plans:()=>plans,detections:()=>detections};
@@ -60,7 +63,7 @@ if(new URLSearchParams(location.search).has('activeInstall')){
     }
   };
 }
-createRoot(document.getElementById('root')).render(<CliManager onClose={()=>{}}/>);`;
+createRoot(document.getElementById('root')).render(<CliManager initialAgent={initialAgent} onClose={()=>{}}/>);`;
 await build({
   root: resolve("apps/desktop"),
   configFile: resolve("apps/desktop/vite.config.ts"),
@@ -479,6 +482,28 @@ try {
   await setup.getByRole("button", { name: "关闭弹窗" }).click();
   await setup.waitFor({ state: "hidden" });
   await page.getByRole("dialog", { name: "Agent 安装管理" }).waitFor();
+  const base = "http://127.0.0.1:" + server.address().port;
+  const searchInput = page.getByRole("textbox", { name: "搜索 Agent 安装列表" });
+  await page.goto(base + "/?initialAgent=zcode");
+  await page.getByRole("heading", { name: "ZCode", exact: true }).waitFor();
+  assert.equal(await searchInput.inputValue(), "ZCode");
+  assert.equal(await row("ZCode").getAttribute("aria-pressed"), "true");
+  assert.equal(
+    await page.getByRole("button", { name: "可安装", exact: true }).getAttribute("aria-pressed"),
+    "true",
+  );
+  await page.getByRole("button", { name: "检查安装计划", exact: true }).click();
+  assert.equal(
+    (await page.evaluate(() => window.inventoryQa.plans())).at(-1)?.methodId,
+    "official-source",
+  );
+  await page.goto(base + "/?initialAgent=zcode&standaloneZcode");
+  await page.getByRole("heading", { name: "ZCode", exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "已安装", exact: true }).getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.equal(await more.count(), 0, "a standalone installation is not owned by Lumo");
   assert.deepEqual(errors, []);
   const report = {
     passed: true,
@@ -509,11 +534,13 @@ try {
     rejectedAdmissionRetry: true,
     liveLogFollowing: true,
     devecoSetupAfterInstall: true,
+    zcodeLinkSelectsStandalonePlan: true,
+    zcodeLinkRespectsExistingStandalone: true,
     checkedAt: new Date().toISOString(),
   };
-  await mkdir("work/agent-install-research", { recursive: true });
+  await mkdir(resultDirectory, { recursive: true });
   await writeFile(
-    "work/agent-install-research/cli-inventory-ui-result.json",
+    join(resultDirectory, "cli-inventory-ui-result.json"),
     JSON.stringify(report, null, 2),
   );
   console.log("PASS", report);

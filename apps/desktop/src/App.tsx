@@ -83,7 +83,7 @@ import ConversationShare from "./components/ConversationShare";
 import { SessionTaskDialog } from "./components/ConversationTask";
 import { SessionList } from "./components/SessionList";
 import { Menu } from "./components/Select";
-import { ToolPanel } from "./components/Tools";
+import { closeActiveTool, ToolPanel } from "./components/Tools";
 import { UsageViewer } from "./components/UsageViewer";
 import { desktop, errorText } from "./lib/bridge";
 import { openWorkspaceBrowser, useTaskBrowser } from "./lib/browser-navigation";
@@ -202,7 +202,8 @@ function RemoteDesktopMenu({
 
 export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const computerTaskPage = useComputerTaskPage();
-  const inboxCount = computerTaskPage.page.items.filter(taskInboxNeedsAttention).length;
+  const taskItems = computerTaskPage.page.items;
+  const inboxCount = useMemo(() => taskItems.filter(taskInboxNeedsAttention).length, [taskItems]);
   useEffect(
     () =>
       useHub.subscribe((state, previous) => {
@@ -453,6 +454,29 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             pluginSurface: "",
           });
           break;
+        case "close": {
+          const inConversation = hub.page === "workbench";
+          const remote = inConversation ? useComputerWorkspace.getState().active : undefined;
+          const taskBrowser = useTaskBrowser.getState().sessionId;
+          if (hub.tool && (inConversation || (hub.page === "inbox" && taskBrowser !== undefined))) {
+            const session = remote
+              ? computerObjectId(
+                  remote.deviceId,
+                  remote.sessionId || `new:${remote.workspaceId || ""}`,
+                )
+              : hub.activeSession;
+            closeActiveTool(hub.page === "inbox" ? (taskBrowser ?? session) : session);
+          } else if (remote) {
+            leaveComputerSession();
+          } else if (inConversation && hub.activeSession) {
+            hub.update({ activeSession: "", activeWorkspace: "" });
+          } else if (desktop) {
+            void import("@tauri-apps/api/window")
+              .then(({ getCurrentWindow }) => getCurrentWindow().close())
+              .catch((error) => hub.notify(errorText(error)));
+          }
+          break;
+        }
       }
     },
     [openSearch],

@@ -37,6 +37,20 @@ it("completed history uses its exact text and shares its bounded parse cache wit
   expect(cache.read("three")).toBeDefined();
 });
 
+it("keeps Windows separators before dot folders in local file link labels", () => {
+  const path = "C:\\Users\\Alice\\.lumo\\projects\\报告.txt";
+  const target = path.replaceAll("\\", "/");
+  const html = renderToStaticMarkup(
+    renderParsedMarkdown(parseMarkdown("[" + path + "](" + target + ")"), false),
+  );
+  expect(html).toContain(path);
+  expect(html).toContain('data-message-file="' + target + '"');
+  const custom = renderToStaticMarkup(
+    renderParsedMarkdown(parseMarkdown("[report\\.txt](C:/report.txt)"), false),
+  );
+  expect(custom).toContain(">report.txt</a>");
+});
+
 it("keeps GFM, code, safe URLs and literal raw HTML when parsing outside React", () => {
   const tree = parseMarkdown(
     '**重点**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n- [x] 完成\n\n```ts\nconst x = "<script>";\n```\n\n[安全](https://example.com) [危险](javascript:alert) ![危险图](javascript:alert)\n\n<script>alert(1)</script>',

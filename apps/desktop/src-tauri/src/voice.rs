@@ -294,6 +294,7 @@ pub fn voice_overlay(app: AppHandle, view: Webview, visible: bool) -> Result<(),
             "voice",
             tauri::WebviewUrl::App("index.html?voice=1".into()),
         )
+        .scroll_bar_style(crate::webview_scroll_bar_style())
         .title("Lumo 语音输入")
         .inner_size(420., 220.)
         .decorations(false)

@@ -115,6 +115,8 @@ export type TaskInboxAction = {
     | "clarify"
     | "ready"
     | "record-review"
+    | "mark-review"
+    | "mark-done"
     | "accept"
     | "rework"
     | "stop"
@@ -349,13 +351,16 @@ export function taskInboxCanMove(item: TaskInboxItem, target: TaskInboxStage): b
   if (current === "ready")
     return (
       (target === "clarify" && item.state === "pending") ||
-      (target === "running" && !taskInboxMissing(item))
+      (target === "running" && !taskInboxMissing(item)) ||
+      target === "review" ||
+      target === "done"
     );
   if (current === "running") return !item.recordedStage && target === "ready";
   if (current === "review")
     return (
       target === "done" ||
       (target === "running" &&
+        !item.recordedStage &&
         !!item.sessionId &&
         !!item.runId &&
         item.executionLinked !== false &&

@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Button } from "@lumo/ui";
-import { resourceScope, type ResourceScope } from "../lib/resource-scope";
+import { createResourceScopeLookup, type ResourceScope } from "../lib/resource-scope";
 import { projectResourcePaths } from "../lib/projects";
 import { useHub } from "../lib/store";
 import type { Resource } from "../lib/types";
@@ -29,15 +29,19 @@ export function useResourceScope(kind: Resource["kind"]) {
   const [view, setView] = useState<"global" | "project">("global");
   const [projectId, setProjectId] = useState(hub.activeWorkspace);
   const [scanning, setScanning] = useState(false);
+  const resourceScope = useMemo(
+    () => createResourceScopeLookup(hub.libraryRoot, hub.workspaces),
+    [hub.libraryRoot, hub.workspaces],
+  );
   const entries = useMemo(
     () =>
       hub.resources
         .filter((resource) => resource.kind === kind)
         .map((resource) => ({
           resource,
-          scope: resourceScope(resource, hub.libraryRoot, hub.workspaces),
+          scope: resourceScope(resource),
         })),
-    [hub.resources, hub.libraryRoot, hub.workspaces, kind],
+    [hub.resources, resourceScope, kind],
   );
   const unassigned = entries.some(({ scope }) => scope.kind === "unassigned");
   const selectedProject =
@@ -87,6 +91,7 @@ export function useResourceScope(kind: Resource["kind"]) {
     scanning,
     canCreate: view === "global" || !!workspace,
     entries,
+    resourceScope,
     visible: entries.filter(({ scope }) =>
       view === "global"
         ? scope.kind === "global"
@@ -95,7 +100,7 @@ export function useResourceScope(kind: Resource["kind"]) {
           : scope.kind === "project" && scope.workspace?.id === selectedProject,
     ),
     selectResource(resource: Resource) {
-      const scope = resourceScope(resource, hub.libraryRoot, hub.workspaces);
+      const scope = resourceScope(resource);
       setView(scope.kind === "global" ? "global" : "project");
       if (scope.kind !== "global") setProjectId(scope.workspace?.id ?? unassignedProject);
       return scope;
