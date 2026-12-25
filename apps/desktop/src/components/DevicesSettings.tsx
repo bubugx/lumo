@@ -245,9 +245,9 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
         const permission = screen
           ? "桌面控制"
           : restricted
-            ? "等待确认桌面配对"
+            ? "远程访问已关闭"
             : capabilities?.includes("device_tasks")
-              ? "仅 Lumo 设备协作"
+              ? "会话与协作"
               : undefined;
         return (
           <article key={device.id} className={collaboration ? "device-card" : "device-list-row"}>
@@ -397,9 +397,6 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
       >
         {tab === "mobile" ? (
           <>
-            <p className="device-page-description">
-              用手机扫码配对。授权后，可在手机上控制这台电脑的桌面。
-            </p>
             <RemoteAccessSettings />
             <RemoteSettings key="mobile" kind="mobile" />
             <RemoteConnectionOptions showMobileDownload />

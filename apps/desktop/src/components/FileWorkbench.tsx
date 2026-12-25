@@ -1297,7 +1297,7 @@ export function FileWorkbench({
                                 title={file.path}
                                 aria-pressed={
                                   sameArtifactPath(selected, file.path, cwd) &&
-                                  tab.artifactMessageId === file.messageId
+                                  active?.artifactMessageId === file.messageId
                                 }
                                 onClick={() => {
                                   useToolDock.getState().openFile({
@@ -1435,6 +1435,7 @@ function FileEditor({
   const source = useConversationSource();
   const invoke = source?.call || call;
   const selected = file.path;
+  const artifactMessageId = source ? file.artifactMessageId : undefined;
   const permission = useHub(
     (s) => s.sessions.find((item) => item.id === sessionId)?.permissionMode,
   );
@@ -1485,12 +1486,16 @@ function FileEditor({
 
   async function readText(path: string) {
     const [working, base] = await Promise.allSettled([
-      invoke<string>("read_preview_file", { cwd, path }),
+      invoke<string>("read_preview_file", { cwd, path, artifactMessageId }),
       invoke<string | null>("git_file_original", { cwd, path }),
     ]);
     if (working.status === "rejected") {
       if (base.status !== "fulfilled" || base.value == null) throw working.reason;
-      const exists = await invoke<number>("read_preview_size", { cwd, path }).then(
+      const exists = await invoke<number>("read_preview_size", {
+        cwd,
+        path,
+        artifactMessageId,
+      }).then(
         () => true,
         () => false,
       );
@@ -1507,6 +1512,7 @@ function FileEditor({
     const page = await invoke<{ bytes: number; revision?: string }>("read_preview_page", {
       cwd,
       path: selected,
+      artifactMessageId,
       offset: 0,
       maxBytes: 1,
       workspaceOnly: false,
@@ -1567,7 +1573,7 @@ function FileEditor({
       try {
         if (isText) {
           const [size, snapshot] = await Promise.all([
-            invoke<number>("read_preview_size", { cwd, path }).catch(() => 0),
+            invoke<number>("read_preview_size", { cwd, path, artifactMessageId }).catch(() => 0),
             diffRunId && sessionId
               ? invoke<CheckpointFilePreview>("task_checkpoint_file", {
                   sessionId,
@@ -1603,7 +1609,7 @@ function FileEditor({
     return () => {
       revision.current++;
     };
-  }, [cwd, selected, file.diffRunId, sessionId, kind, text]);
+  }, [cwd, selected, file.diffRunId, sessionId, kind, text, artifactMessageId]);
   useEffect(() => {
     if (!visible) {
       lastAutoRefresh.current = -1;
@@ -1766,13 +1772,19 @@ function FileEditor({
           <ErrorState error={diffError} title="无法读取文件差异" />
         ) : paged && !showingCheckpoint && !tableView ? (
           <FileReferenceMenu target={fileReference} key={selected}>
-            <PagedFilePreview cwd={cwd} path={selected} key={previewVersion} />
+            <PagedFilePreview
+              cwd={cwd}
+              path={selected}
+              artifactMessageId={artifactMessageId}
+              key={previewVersion}
+            />
           </FileReferenceMenu>
         ) : view === "preview" ? (
           <FileReferenceMenu target={fileReference} key={selected}>
             <ArtifactPreview
               cwd={cwd}
               path={selected}
+              artifactMessageId={artifactMessageId}
               content={content}
               spreadsheetText={tableView && !paged && !error ? content : undefined}
               revision={previewVersion}

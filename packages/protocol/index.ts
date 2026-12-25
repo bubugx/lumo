@@ -8,12 +8,15 @@ export {
   delegationIdentity,
   delegationFingerprint,
   delegationSecret,
+  assistedScreenPermissionCapability,
+  pairingDelegationCapability,
 } from "./pairing-delegation.ts";
 export type {
   PairingInvitationTransport,
   PairingInvitation,
   PairingInvitationStatus,
   PairingJoinRequest,
+  AssistedComputer,
 } from "./pairing-delegation.ts";
 export interface Packet {
   v: number;

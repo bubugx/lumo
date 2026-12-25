@@ -58,7 +58,7 @@ export function refreshAccountQuota({ agentId, instanceId }: QuotaAccount) {
   return request;
 }
 
-export function clearAccountQuota(agentId: string, instanceId: string) {
+export function clearAccountQuota(agentId: string, instanceId?: string) {
   const key = accountKey(agentId, instanceId);
   requests.delete(key);
   const { [key]: clearedRead, ...reads } = useQuotaReads.getState();

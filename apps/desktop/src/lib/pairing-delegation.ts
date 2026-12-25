@@ -11,6 +11,7 @@ import {
   type PairingInvitationStatus,
   type PairingJoinRequest,
   type Packet,
+  type AssistedComputer,
 } from "@lumo/protocol";
 import { allowsDesktopControl, remoteScope, type RemoteScope } from "@lumo/protocol/remote-types";
 import { call } from "./bridge";
@@ -54,11 +55,10 @@ export type PairingDelegationOptions = {
   targetDeviceName: () => string;
   authorizerId: () => string;
   registerHost: (channel: string, config: DelegatedRemoteConfig) => Promise<void>;
-  authorizeDesktop?: (channel: string, config: DelegatedRemoteConfig) => Promise<void>;
+  publishDesktopPermission?: (channel: string, room: string, scope: RemoteScope) => Promise<void>;
   stopHost?: (channel: string) => Promise<void>;
 };
-const scopeDescription =
-  "允许此电脑访问本机项目与会话、提交协作任务；敏感操作仍遵循目标电脑审批。不会获得手机的授权管理权限。";
+const scopeDescription = "访问会话、项目与任务。";
 const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
 const validChannel = (value: unknown): value is string =>
   typeof value === "string" && /^assisted:[a-f0-9-]{36}$/i.test(value);
@@ -151,16 +151,23 @@ export class PairingDelegationHost {
   }
   async authorizedConnections() {
     await this.init();
+    return this.enqueue(() => this.readAuthorizedConnections());
+  }
+  private async readChannels(): Promise<string[]> {
     const channels: unknown = JSON.parse((await deviceRead("assisted-registry")) || "[]");
-    if (!Array.isArray(channels) || !channels.every(validChannel))
+    if (!Array.isArray(channels) || channels.length > 32 || !channels.every(validChannel))
       throw Error("获准电脑连接索引无效");
+    return channels;
+  }
+  private async readAuthorizedConnections(): Promise<AssistedComputer[]> {
+    const channels = await this.readChannels();
     const entries = await Promise.all(
       channels.map(async (channel) => {
         const config = await call<DelegatedRemoteConfig | null>("remote_credentials", {
           channel,
           clear: false,
         });
-        if (!config?.delegated) return null;
+        if (!config?.delegated || (!config.trusted && !config.revokePending)) return null;
         return {
           channel,
           name: config.peerName,
@@ -175,21 +182,37 @@ export class PairingDelegationHost {
   }
   async authorizeDesktop(channel: string) {
     await this.init();
-    return this.enqueue(async () => {
-      const config = validChannel(channel)
-        ? await call<DelegatedRemoteConfig | null>("remote_credentials", { channel, clear: false })
-        : null;
-      if (!config?.delegated || !config.trusted || config.revokePending)
-        throw Error("此电脑的配对已失效，请刷新设备列表");
-      await this.options.authorizeDesktop?.(channel, config);
+    return this.enqueue(() => this.setDesktopPermission(channel, true));
+  }
+  private async setDesktopPermission(
+    channel: string,
+    enabled: boolean,
+    authorizer?: { accessId: string; phoneRoom: string; assert: () => void },
+  ) {
+    if (!(await this.readChannels()).includes(channel))
+      throw Error("此电脑不在已授权连接中，请刷新");
+    const config = await call<DelegatedRemoteConfig | null>("remote_credentials", {
+      channel,
+      clear: false,
     });
+    if (!config?.delegated || !config.trusted || config.revokePending)
+      throw Error("此电脑的配对已失效，请刷新设备列表");
+    authorizer?.assert();
+    const scope = await call<RemoteScope>("remote_set_screen_permission", {
+      channel,
+      room: config.room,
+      enabled,
+      accessId: authorizer?.accessId,
+      phoneRoom: authorizer?.phoneRoom,
+    });
+    await this.options.publishDesktopPermission?.(channel, config.room, scope);
+    return this.readAuthorizedConnections();
   }
   async revokeAuthorizedConnection(channel: string, revokedRoom?: string) {
     await this.init();
     return this.enqueue(async () => {
-      const channels: unknown = JSON.parse((await deviceRead("assisted-registry")) || "[]");
-      if (!Array.isArray(channels) || !channels.every(validChannel) || !channels.includes(channel))
-        throw Error("此电脑不在已授权连接中，请刷新");
+      const channels = await this.readChannels();
+      if (!channels.includes(channel)) throw Error("此电脑不在已授权连接中，请刷新");
       const config = await call<DelegatedRemoteConfig | null>("remote_credentials", {
         channel,
         clear: false,
@@ -223,11 +246,18 @@ export class PairingDelegationHost {
       return { revoked: true };
     });
   }
-  async dispatch(method: string, args: Record<string, unknown> = {}) {
+  async dispatch(method: string, args: Record<string, unknown> = {}, assertPhone?: () => void) {
     const accessId = requireRemoteAccess();
+    const owner = this.options.authorizerId();
+    const assertAuthorizer = () => {
+      requireRemoteAccess(accessId);
+      if (!owner || owner !== this.options.authorizerId())
+        throw Error("手机授权连接已变化，请重新核对");
+      assertPhone?.();
+    };
     const operation = this.authorizerQueue
       .catch(() => {})
-      .then(() => this.dispatchAuthorized(method, args, accessId));
+      .then(() => this.dispatchAuthorized(method, args, accessId, owner, assertAuthorizer));
     this.authorizerQueue = operation.catch(() => {});
     return operation;
   }
@@ -235,12 +265,24 @@ export class PairingDelegationHost {
     method: string,
     args: Record<string, unknown>,
     accessId: string,
+    phoneRoom: string,
+    assertAuthorizer: () => void,
   ) {
     await this.init();
     return this.enqueue(async () => {
-      requireRemoteAccess(accessId);
-      if (!this.options.authorizerId()) throw Error("请先通过已授权手机连接电脑");
-      if (method === "pairing_invitation_create") return this.create(args, accessId);
+      assertAuthorizer();
+      if (method === "pairing_assisted_list") return this.readAuthorizedConnections();
+      if (method === "pairing_assisted_screen_set") {
+        if (!validChannel(args.channel) || typeof args.enabled !== "boolean")
+          throw Error("控屏设置无效，请重新选择电脑");
+        return this.setDesktopPermission(args.channel, args.enabled, {
+          accessId,
+          phoneRoom,
+          assert: assertAuthorizer,
+        });
+      }
+      if (method === "pairing_invitation_create")
+        return this.create(args, accessId, assertAuthorizer);
       const current = this.current;
       if (!current) {
         if (method === "pairing_invitation_status")
@@ -262,7 +304,8 @@ export class PairingDelegationHost {
         await this.close(current, "revoked");
         return this.status(current);
       }
-      if (method === "pairing_request_respond") return this.respond(current, args);
+      if (method === "pairing_request_respond")
+        return this.respond(current, args, assertAuthorizer);
       throw Error("不支持的协助配对操作");
     });
   }
@@ -275,7 +318,11 @@ export class PairingDelegationHost {
       requests: current.requests.map(({ publicKey: _, ...request }) => request),
     };
   }
-  private async create(args: Record<string, unknown>, accessId: string) {
+  private async create(
+    args: Record<string, unknown>,
+    accessId: string,
+    assertAuthorizer: () => void,
+  ) {
     const ttl = args.ttlSeconds ?? 300;
     if (!Number.isInteger(ttl) || Number(ttl) < 15 || Number(ttl) > 600)
       throw Error("邀请有效期需为15至600秒");
@@ -347,7 +394,7 @@ export class PairingDelegationHost {
       }),
     );
     try {
-      requireRemoteAccess(accessId);
+      assertAuthorizer();
       this.current = current;
       current.timer = setTimeout(
         () => {
@@ -439,7 +486,11 @@ export class PairingDelegationHost {
       scopeDescription,
     });
   }
-  private async respond(current: InvitationState, args: Record<string, unknown>) {
+  private async respond(
+    current: InvitationState,
+    args: Record<string, unknown>,
+    assertAuthorizer: () => void,
+  ) {
     if (current.state !== "active" || Date.now() >= current.invitation.expiresAt)
       throw Error("邀请已使用或过期，请重新核对");
     const request = current.requests.find((item) => item.id === args.requestId);
@@ -481,6 +532,7 @@ export class PairingDelegationHost {
       approvedAt: Date.now(),
     };
     try {
+      assertAuthorizer();
       if (
         !currentRemoteAccess(current.accessId) ||
         current.owner !== this.options.authorizerId() ||
@@ -513,6 +565,7 @@ export class PairingDelegationHost {
         },
         random,
       );
+      assertAuthorizer();
       current.grants.set(request.id, sealed);
       // A lost delivery can retry the same sealed grant with the same key.
       // It must not revoke an already saved identity or grant a second peer.

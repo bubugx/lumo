@@ -1,7 +1,7 @@
 //! One viewer per unlocked desktop. A pairing never stores frames or input.
 use super::{
     access::{desktop_unlocked, Access},
-    transport::Config,
+    transport::{self, Config},
     AppHandle, Emitter,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -12,6 +12,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use tauri::Manager;
 use uuid::Uuid;
 
 #[cfg(target_os = "macos")]
@@ -59,6 +60,7 @@ fn selected_display<'a>(displays: &'a [Display], id: Option<&str>) -> &'a Displa
         .unwrap_or(&displays[0])
 }
 const CLOSED: &str = "远程桌面已关闭，请重新连接";
+pub(super) const UNAUTHORIZED: &str = "本机未授权远程桌面";
 const CHANGED: &str = "桌面画面已变化，请核对后重试";
 const RETRY_FRAME: &str = "桌面画面暂时无法更新";
 const SECURE_INPUT: &str = "Mac 正在接收安全输入，远程桌面已暂停";
@@ -216,6 +218,22 @@ fn pause_sharing(app: &AppHandle, slot: &mut Option<View>) {
 }
 
 impl Control {
+    fn set_permission<T>(
+        &self,
+        channel: &str,
+        enabled: bool,
+        persist: impl FnOnce() -> Result<T, String>,
+    ) -> Result<(T, Option<String>), String> {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let result = persist()?;
+        let stopped = if enabled {
+            None
+        } else {
+            slot.take_if(|view| view.channel == channel)
+                .map(|view| view.connection)
+        };
+        Ok((result, stopped))
+    }
     pub(super) fn clear(&self, channel: Option<&str>) {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if channel.is_none_or(|name| guard.as_ref().is_some_and(|v| name == v.channel)) {
@@ -324,6 +342,86 @@ pub async fn remote_screen_check(window: super::Webview) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+pub async fn remote_set_screen_permission(
+    window: super::Webview,
+    app: AppHandle,
+    relay: super::State<'_, super::Relay>,
+    channel: String,
+    room: String,
+    enabled: bool,
+    access_id: Option<String>,
+    phone_room: Option<String>,
+) -> Result<&'static str, String> {
+    super::access::ensure_main(&window)?;
+    let channel = super::remote_channel(Some(channel))?;
+    let assisted = channel.starts_with("assisted:");
+    if access_id.is_some() != phone_room.is_some() || (phone_room.is_some() && !assisted) {
+        return Err("手机只能管理协助配对的电脑".into());
+    }
+    let (control, authorizer) = {
+        let state = relay.0.lock().await;
+        let authorizer = access_id
+            .as_deref()
+            .map(|id| state.require_access(id))
+            .transpose()?;
+        (state.desktop.screen.clone(), authorizer)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let (scope, stopped) = control.set_permission(&channel, enabled, || {
+            if let Some(authorizer) = authorizer {
+                authorizer.ensure_active()?;
+                let phone = transport::saved(&app, "mobile")?;
+                if phone["room"].as_str() != phone_room.as_deref()
+                    || phone["trusted"] != true
+                    || phone["revokePending"] == true
+                    || !transport::screen_allowed(&phone)
+                {
+                    return Err("请先在电脑上允许当前手机控屏".into());
+                }
+            }
+            let mut config = transport::saved(&app, &channel)?;
+            let eligible_scope = match config.get("scope") {
+                None => true,
+                Some(value) => matches!(
+                    value.as_str(),
+                    Some("collaboration" | "collaboration_screen" | "screen" | "approval")
+                ),
+            };
+            if config["room"] != room
+                || config["trusted"] != true
+                || (assisted && config["delegated"] != true)
+                || config["revokePending"] == true
+                || !eligible_scope
+            {
+                return Err("此电脑的配对已失效，请刷新设备列表".into());
+            }
+            let scope = if enabled {
+                "collaboration_screen"
+            } else {
+                "collaboration"
+            };
+            if config["scope"] != scope {
+                config["scope"] = json!(scope);
+                let hub = app.state::<crate::Hub>();
+                let root = hub.file.parent().ok_or("应用目录不可用")?;
+                crate::credentials::write(
+                    root,
+                    &super::credential_key(&channel),
+                    Some(&config.to_string()),
+                )?;
+            }
+            Ok(scope)
+        })?;
+        if let Some(connection) = stopped {
+            status(&app, &connection, false);
+        }
+        Ok(scope)
+    })
+    .await
+    .map_err(|_| "桌面权限更新中断")?
+}
+
 pub(super) async fn dispatch(
     app: AppHandle,
     c: Config,
@@ -352,6 +450,9 @@ fn handle(
         let mut guard = lock();
         if !live() {
             return Err(CLOSED.into());
+        }
+        if !transport::screen_authorized(app, c) {
+            return Err(UNAUTHORIZED.into());
         }
         if method == "remote_screen_open" {
             let viewer = args["viewer"]
@@ -621,6 +722,40 @@ mod tests {
             last_input: None,
             protection_epoch: 0,
         }
+    }
+
+    #[test]
+    fn screen_permission_changes_release_only_the_selected_computers_view() {
+        let control = Control::default();
+        *control.0.lock().unwrap() = Some(View {
+            channel: "assisted:b".into(),
+            capturing: true,
+            ..active_view()
+        });
+        assert_eq!(
+            control
+                .set_permission("assisted:c", false, || Ok(()))
+                .unwrap(),
+            ((), None)
+        );
+        assert!(control.0.lock().unwrap().is_some());
+        assert!(control
+            .set_permission("assisted:b", false, || Err::<(), _>("write failed".into()))
+            .is_err());
+        assert!(control.0.lock().unwrap().is_some());
+        assert_eq!(
+            control
+                .set_permission("assisted:b", false, || Ok(()))
+                .unwrap(),
+            ((), Some("a".into()))
+        );
+        control
+            .set_permission("assisted:b", true, || Ok(()))
+            .unwrap();
+        assert!(
+            control.0.lock().unwrap().is_none(),
+            "old requests cannot reuse the view"
+        );
     }
 
     #[test]

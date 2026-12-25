@@ -242,7 +242,7 @@ async fn authenticate_acp(p: &Process, init: &Value) -> Result<(), String> {
         .as_array()
         .is_some_and(|methods| methods.iter().any(|method| method["id"] == "cursor_login"))
     {
-        p.rpc("authenticate", json!({"methodId":"cursor_login"})).await.map_err(|_| "Cursor 认证未完成，请先在终端运行 cursor-agent login，再重新检测；若已登录，请检查网络连接。".to_string())?;
+        p.rpc("authenticate", json!({"methodId":"cursor_login"})).await.map_err(|_| "Cursor 认证未完成，请先在「设置 → Agents → Cursor → 账号」中登录，再重新检测；若已登录，请检查网络连接。".to_string())?;
     }
     Ok(())
 }

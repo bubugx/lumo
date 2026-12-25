@@ -71,14 +71,17 @@ export function useBackgroundTasks(deviceId: string | undefined, enabled: boolea
 }
 
 export function backgroundSession(task: NativeRemoteTask): MobileSession {
+  const result = task.result?.status || task.status;
   const status =
     task.status === "approval"
       ? "approval"
       : ["running", "queued"].includes(task.status)
         ? "thinking"
-        : task.result && ["completed", "succeeded"].includes(task.result.status)
+        : ["completed", "succeeded"].includes(result)
           ? "completed"
-          : "error";
+          : ["failed", "error"].includes(result)
+            ? "error"
+            : result;
   return {
     id: task.sessionId,
     name: task.text.trim().slice(0, 60) || "后台任务",
@@ -87,6 +90,15 @@ export function backgroundSession(task: NativeRemoteTask): MobileSession {
     created: task.createdAt,
     agentId: "",
     workspaceId: "",
-    messages: [{ id: task.id, role: "user", name: "你", text: task.text, time: task.createdAt }],
+    messages: [
+      {
+        id: task.id,
+        runId: task.runId,
+        role: "user",
+        name: "你",
+        text: task.text,
+        time: task.createdAt,
+      },
+    ],
   };
 }

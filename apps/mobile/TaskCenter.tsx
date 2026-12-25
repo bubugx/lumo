@@ -33,6 +33,7 @@ import { Pressable } from "./MobileControls";
 import { colors, navigationColors as nav } from "./mobile-theme";
 import Ionicons from "./MobileIcon";
 import { TaskInboxGuide } from "./TaskInboxGuide";
+import { TaskIndicator, type TaskIndicators } from "./TaskIndicator";
 import { TaskModelSettings } from "./TaskModelSettings";
 import { taskAgentPatch, taskModelUnavailable } from "./task-model-settings";
 import {
@@ -195,6 +196,7 @@ export async function readTaskCenterTarget(
 
 export function TaskCenter({
   snapshot,
+  indicators,
   connected,
   authorized = true,
   deviceId,
@@ -203,6 +205,7 @@ export function TaskCenter({
   onTargetOpened,
 }: {
   snapshot: Snapshot;
+  indicators: TaskIndicators;
   connected: boolean;
   authorized?: boolean;
   deviceId: string;
@@ -370,6 +373,7 @@ export function TaskCenter({
   });
   const showTarget = (entry: TaskCenterTarget) => {
     const task = entry.kind === "task" ? entry.item : undefined;
+    if (task) indicators.markViewed(indicators.task(task));
     const plan = entry.kind === "schedule" ? entry.item : undefined;
     setSection(entry.kind === "task" ? "inbox" : "schedules");
     setItem(task);
@@ -1309,29 +1313,38 @@ export function TaskCenter({
                 {filtered.slice(0, visibleCount).map((entry) => {
                   const missing = taskInboxMissing(entry);
                   const modelError = taskModelUnavailable(entry, snapshot.agents);
+                  const indicator = indicators.task(entry);
+                  const status = taskArchived(entry) ? "已归档" : taskInboxStatus(entry);
                   return (
                     <View style={s.row} key={entry.id} testID={`task-item-${entry.id}`}>
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={`查看任务：${entry.title}`}
+                        accessibilityHint={status}
                         disabled={disabled}
                         onPress={() => void openTask(entry)}
                       >
                         <View style={s.rowHeading}>
                           <Text style={s.rowTitle}>{entry.title}</Text>
-                          <Text
-                            style={[
-                              s.status,
-                              entry.state === "pending" &&
-                                !entry.recordedStage &&
-                                !!(missing || modelError) && {
-                                  color: colors.warning,
-                                  backgroundColor: colors.canvas,
-                                },
-                            ]}
-                          >
-                            {taskArchived(entry) ? "已归档" : taskInboxStatus(entry)}
-                          </Text>
+                          {indicator ? (
+                            !indicators.isViewed(indicator) && (
+                              <TaskIndicator kind={indicator.kind} />
+                            )
+                          ) : (
+                            <Text
+                              style={[
+                                s.status,
+                                entry.state === "pending" &&
+                                  !entry.recordedStage &&
+                                  !!(missing || modelError) && {
+                                    color: colors.warning,
+                                    backgroundColor: colors.canvas,
+                                  },
+                              ]}
+                            >
+                              {status}
+                            </Text>
+                          )}
                         </View>
                         <Text numberOfLines={1} style={s.rowDescription}>
                           {(entry.state === "pending" &&
@@ -1425,7 +1438,10 @@ export function TaskCenter({
                                       : "查看会话"
                                 }
                                 disabled={disabled}
-                                onPress={() => onOpenSession(entry.sessionId!)}
+                                onPress={() => {
+                                  indicators.markViewed(indicator);
+                                  onOpenSession(entry.sessionId!);
+                                }}
                               />
                             )}
                             {taskInboxStage(entry) === "review" && (

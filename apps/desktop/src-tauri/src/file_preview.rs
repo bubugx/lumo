@@ -9,7 +9,11 @@ const PREVIEW_LIMIT_ERROR: &str = "文件超过 50 MiB，请使用系统应用�
 
 pub fn text(cwd: &str, path: &str) -> Result<String, String> {
     let path = crate::file_access::preview_path(cwd, path)?;
-    let bytes = preview_bytes(&path)?;
+    text_file(&path)
+}
+
+pub(crate) fn text_file(path: &std::path::Path) -> Result<String, String> {
+    let bytes = preview_bytes(path)?;
     String::from_utf8(bytes).map_err(|_| "文件不是有效的 UTF-8 文本".into())
 }
 
@@ -191,7 +195,7 @@ fn validate_office(input: impl std::io::Read + std::io::Seek) -> Result<(), Stri
 fn encoded_asset(bytes: Vec<u8>) -> Result<Value, String> {
     Ok(json!({"data":base64::engine::general_purpose::STANDARD.encode(&bytes),"bytes":bytes.len()}))
 }
-fn asset_file(file: &std::path::Path) -> Result<Value, String> {
+pub(crate) fn asset_file(file: &std::path::Path) -> Result<Value, String> {
     let bytes = preview_bytes(file)?;
     if office_file(file) { validate_office(std::io::Cursor::new(&bytes))?; }
     encoded_asset(bytes)

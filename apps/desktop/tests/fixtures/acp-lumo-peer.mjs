@@ -510,7 +510,7 @@ async function run(params) {
       await tool("tools_load", { module: "concierge", tools: ["lumo_progress"] });
       const update = {
         requestId: "closure-briefing",
-        text: "我开始核对验收要求，有进展会在这里告诉你。",
+        text: "我会核对交付文件和验收范围。",
       };
       const posted = await call("lumo_progress", update);
       assert.equal((await call("lumo_progress", update)).messageId, posted.messageId);
@@ -543,8 +543,10 @@ async function run(params) {
       const review = await read("lumo_task", { id: items[0].id });
       assert.equal(review.status, "succeeded");
       assert.equal(review.stage, "review");
-      const state = await read("lumo_state");
-      await call("lumo_goal", { action: "complete", revision: state.revision });
+      if (!review.result.includes("已就绪")) {
+        const state = await read("lumo_state");
+        await call("lumo_goal", { action: "complete", revision: state.revision });
+      }
       output = "交付已准备好，可以在当前对话审核。";
     } else if (prompt.includes("LARGE_CATALOG_LUMO")) {
       const projectMention = prompt.includes("LARGE_CATALOG_LUMO_PROJECT");

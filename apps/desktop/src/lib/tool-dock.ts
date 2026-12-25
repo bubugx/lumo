@@ -16,6 +16,7 @@ export type ToolKind =
 export interface FileTab {
   id: string;
   path: string;
+  artifactMessageId?: string;
   diff?: boolean;
   diffRunId?: string;
   dirty?: boolean;
@@ -83,7 +84,7 @@ export const useToolDock = create<{
   select: (id: string) => void;
   openSource: (source: Pick<ToolTab, "cwd" | "sessionId" | "attachmentId">) => ToolTab;
   openFile: (
-    file: Omit<FileTab, "id" | "dirty"> & Pick<ToolTab, "cwd" | "sessionId" | "artifactMessageId">,
+    file: Omit<FileTab, "id" | "dirty"> & Pick<ToolTab, "cwd" | "sessionId">,
     foreground?: boolean,
   ) => void;
   selectFile: (viewerId: string, fileId: string) => void;
@@ -199,9 +200,9 @@ export const useToolDock = create<{
       const existing = files.find((file) => file.path === path && file.diffRunId === diffRunId);
       const file = existing
         ? foreground
-          ? { ...existing, diff, reveal, view }
+          ? { ...existing, diff, reveal, view, artifactMessageId }
           : existing
-        : { id: crypto.randomUUID(), path, diff, diffRunId, reveal, view };
+        : { id: crypto.randomUUID(), path, diff, diffRunId, reveal, view, artifactMessageId };
       const next: ToolTab = {
         ...viewer,
         id: viewer?.id ?? crypto.randomUUID(),

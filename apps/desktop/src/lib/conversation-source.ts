@@ -24,7 +24,11 @@ export interface ConversationSource {
   artifacts: ReadonlyMap<string, MessageArtifact[]>;
   messageText: ConversationTextReader;
   call: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
-  readPreview: (path: string, transfer: PreviewTransfer) => Promise<Uint8Array>;
+  readPreview: (
+    path: string,
+    transfer: PreviewTransfer,
+    artifactMessageId?: string,
+  ) => Promise<Uint8Array>;
   readBlock: (messageId: string, block: ToolBlock) => Promise<ToolBlock>;
   readUserMessage: (messageId: string) => Promise<string>;
   readChanges: (

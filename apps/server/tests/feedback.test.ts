@@ -101,6 +101,12 @@ test("feedback workflow: anonymous submit, privileged inspection, update, retry,
     assert.equal(list.total, 1);
     assert.equal("logs" in list.issues[0], false);
     assert.equal("images" in list.issues[0], false);
+    const page = await app.inject({
+      url: "/v1/admin/feedback?status=all&page=3&pageSize=10",
+      headers: auth(cookie),
+    });
+    assert.equal(page.statusCode, 200, page.body);
+    assert.deepEqual(page.json(), { ...list, page: 1, pageSize: 10 });
     const detail = (
       await app.inject({
         url: `/v1/admin/feedback/${b.id}`,

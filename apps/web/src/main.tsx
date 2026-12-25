@@ -12,7 +12,7 @@ import {
   useLocation,
 } from "react-router-dom";
 import { pluginSource } from "./plugin-source.ts";
-import { publicMarketplace, publicPlatformFeatures } from "./site-settings";
+import { publicMarketplace, publicPlatformFeatures, publicSponsorLink } from "./site-settings";
 import { ArrowUpRight, Download, Menu, X, Wand2 } from "lucide-react";
 import { api } from "@lumo/web-shared";
 import "@lumo/web-shared/style.less";
@@ -22,6 +22,7 @@ const PublisherConsole = publicPlatformFeatures ? lazy(() => import("./Publisher
 const DownloadPage = lazy(() => import("./DownloadPage"));
 const Home = lazy(() => import("./Home"));
 const Docs = lazy(() => import("./DocsPage"));
+const Sponsors = lazy(() => import("./SponsorsPage"));
 const teamManagementPlugins = new Set(["lumo.team-console", "lumo.requirements"]);
 type MarketPlugin = React.ComponentProps<typeof CatalogPluginIcon>["plugin"] & {
   author: string;
@@ -48,6 +49,7 @@ function Header() {
         <NavLink to="/docs/guide">使用指南</NavLink>
         {publicPlatformFeatures && <NavLink to="/docs/plugins">开发文档</NavLink>}
         <NavLink to="/connect">移动连接</NavLink>
+        {publicSponsorLink && <NavLink to="/sponsors">赞助</NavLink>}
         {publicPlatformFeatures && (
           <NavLink to="/console">
             开发者控制台 <ArrowUpRight size={12} />
@@ -206,6 +208,7 @@ function App() {
           <Route path="/" element={<Home />} />
           <Route path="/connect" element={<DownloadPage key="mobile" mobileOnly />} />
           <Route path="/download" element={<DownloadPage key="all" />} />
+          <Route path="/sponsors" element={<Sponsors />} />
           <Route
             path="/plugins"
             element={publicMarketplace ? <Market /> : <Navigate to="/" replace />}

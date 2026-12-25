@@ -10,6 +10,7 @@ import { Download, Plus, RefreshCw, Upload, Check } from "lucide-react";
 import { Modal } from "@lumo/web-shared";
 import "./client-releases.less";
 import { LoadingState } from "./LoadingState";
+import { AdminPagination, useListPagination } from "./AdminPagination";
 const platforms = [
   ["darwin-aarch64", "macOS · Apple 芯片"],
   ["darwin-x86_64", "macOS · Intel"],
@@ -33,6 +34,7 @@ export function ClientReleases({ request }) {
     { target: "darwin-aarch64", url: "", signature: "" },
   ]);
   const [formError, setFormError] = useState("");
+  const { items, pagination } = useListPagination(releases);
   async function load() {
     setLoading(true);
     setError("");
@@ -90,7 +92,7 @@ export function ClientReleases({ request }) {
         !error && <Empty title="尚未发布客户端更新" description="新建版本并登记签名更新包。" />
       ) : (
         <div className="client-release-list">
-          {releases.map((release) => (
+          {items.map((release) => (
             <article className="card" key={release.id}>
               <header>
                 <div>
@@ -125,6 +127,7 @@ export function ClientReleases({ request }) {
           ))}
         </div>
       )}
+      <AdminPagination {...pagination} disabled={loading || busy} label="客户端版本分页" />
       {creating && (
         <Modal
           title="新增客户端版本"

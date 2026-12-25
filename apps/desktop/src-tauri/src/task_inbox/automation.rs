@@ -548,13 +548,14 @@ pub(super) fn start_preflight_on(
     Ok::<_, String>(None)
 }
 
-pub async fn start_item(
+pub(super) async fn start_item(
     app: &AppHandle,
     id: String,
     revision: u64,
     draft: Draft,
-    automatic: bool,
+    mode: dispatch::StartMode,
 ) -> Result<Item, String> {
+    let automatic = mode == dispatch::StartMode::Automatic;
     let runtime = app.state::<Arc<Runtime>>();
     let hub = app.state::<crate::Hub>();
     let store = hub.host.clone();
@@ -593,9 +594,16 @@ pub async fn start_item(
         snapshot_rules(&store, &mut item, &effective_draft)?;
         write_on(&tx, &item)?;
         tx.commit().map_err(error)?;
-        dispatch::start_with_defaults(&store, &file, &task_id, revision, draft, &defaults, |session| {
-            crate::managed_directory(&hub, "chats", session)
-        }, automatic)
+        dispatch::start_with_defaults(
+            &store,
+            &file,
+            &task_id,
+            revision,
+            draft,
+            &defaults,
+            |session| crate::managed_directory(&hub, "chats", session),
+            mode,
+        )
     })
     .await
     .map_err(error)??;
@@ -1356,7 +1364,7 @@ async fn reconcile(app: &AppHandle) -> Result<(), String> {
                 item.id.clone(),
                 item.revision,
                 item.draft.clone(),
-                true,
+                dispatch::StartMode::Automatic,
             )
             .await
             {

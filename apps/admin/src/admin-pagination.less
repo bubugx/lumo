@@ -1,0 +1,101 @@
+.admin-pagination {
+  container-type: inline-size;
+  --pagination-control-size: 24px;
+  --pagination-active: #0958d9;
+  --pagination-active-border: #1677ff;
+  --pagination-item-background: #ededed;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding-block: 13px 2px;
+  font-size: 13px;
+}
+.admin-pagination-total {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.admin-pagination-controls,
+.admin-pagination-pages {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 1px;
+}
+.admin-pagination-controls {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  flex: none;
+  margin-inline-start: auto;
+  gap: 4px;
+  scrollbar-width: none;
+}
+.admin-pagination-controls::-webkit-scrollbar {
+  display: none;
+}
+.admin-pagination-pages {
+  flex: none;
+}
+.admin-pagination-pages button {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  inline-size: var(--pagination-control-size);
+  block-size: var(--pagination-control-size);
+  min-block-size: var(--pagination-control-size);
+  flex: none;
+  padding: 0;
+  color: var(--text);
+  background: var(--pagination-item-background);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  transition:
+    color var(--motion-fast),
+    background-color var(--motion-fast),
+    border-color var(--motion-fast);
+}
+.admin-pagination-pages button[aria-current="page"] {
+  color: var(--pagination-active);
+  border-color: var(--pagination-active-border);
+  font-weight: 600;
+}
+.admin-pagination-pages button:not(:disabled):hover {
+  color: var(--pagination-active);
+  background: var(--surface);
+}
+.admin-pagination-pages .pagination-jump {
+  background: transparent;
+  color: var(--muted);
+}
+.admin-pagination-size {
+  display: flex;
+  flex: none;
+  align-items: center;
+  position: relative;
+}
+.admin-pagination-size select {
+  appearance: none;
+  width: 84px;
+  block-size: var(--pagination-control-size);
+  min-block-size: var(--pagination-control-size);
+  border-radius: 6px;
+  padding: 3px 27px 3px 8px;
+  cursor: pointer;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.admin-pagination-size svg {
+  position: absolute;
+  inset-inline-end: 7px;
+  color: var(--muted);
+  pointer-events: none;
+}
+@container (max-width: 540px) {
+  .admin-pagination-controls {
+    margin-inline-start: 0;
+  }
+}

@@ -1,180 +1,239 @@
 <div align="center">
 
-<a href="https://lumo.org.cn">
-  <img src="apps/desktop/src-tauri/icons/128x128@2x.png" width="112" height="112" alt="Lumo" />
-</a>
+<h1 align="center">
+  <a href="https://lumo.org.cn">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-20261216/lumo-lockup-dark.png" />
+      <img src="docs/assets/readme-20261216/lumo-lockup-light.png" alt="Lumo" width="420" />
+    </picture>
+  </a>
+</h1>
 
-# Lumo
+[![Release](https://img.shields.io/github/v/release/bubugx/lumo?label=release&color=296aaf)](https://github.com/bubugx/lumo/releases)
+[![License](https://img.shields.io/badge/license-Apache--2.0-33765a)](LICENSE)
+[![Desktop](https://img.shields.io/badge/desktop-macOS%20%C2%B7%20Windows-444)](https://lumo.org.cn/download)
+[![GitHub stars](https://img.shields.io/github/stars/bubugx/lumo?style=flat)](https://github.com/bubugx/lumo/stargazers)
 
-### 把想法，交给你和你的 AI 团队。
+### A local-first workspace for coding agents
 
-本地优先的 AI 工作台。连接自己的 Agent、模型与项目资料，让需求、设计、开发、验证和交付围绕同一项工作展开；也能从另一台电脑或手机继续跟进。
+Give an agent a project, follow the work from your phone, and review the files it produces.
+Use your own CLI accounts, models, and tools.
 
-**本地 CLI 与 A2A · Lumo 管家 · 项目与任务 · 角色协作 · 多电脑与移动端**
-
-[English](README.en.md) · [官网下载](https://lumo.org.cn/download) · [GitHub Releases](https://github.com/bubugx/lumo/releases) · [使用指南](docs/user-guide.md) · [插件市场](https://lumo.org.cn/plugins) · [参与共建](#参与共建)
+[简体中文](README.zh-CN.md) · [Download](https://lumo.org.cn/download) ·
+[GitHub Releases](https://github.com/bubugx/lumo/releases) ·
+[Website](https://lumo.org.cn) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
-<br />
+![Lumo native desktop: project conversations and a deliverable preview](docs/assets/readme-20261216/workbench.png)
 
-[![Lumo 当前桌面工作台：项目会话、任务沟通与交付文件预览](docs/assets/readme-20261216/workbench.png)](docs/assets/readme-20261216/workbench.png)
+Example workspace in the native desktop app.
 
-<p align="center"><sub>原生桌面工作台示例。会话、执行过程与交付文件在同一处查看。</sub></p>
+## ✨ Key features
 
-## Lumo 的设计重点
+| | What you can do |
+| --- | --- |
+| 💻 **Use your own agents** | Connect local CLIs, remote A2A agents, or compatible model endpoints. Pick the agent, account, and model for each conversation. |
+| 📋 **Track work through delivery** | Turn conversations into tasks, attach project files and briefs, and review files and changes in the workbench. |
+| 🤝 **Collaborate across roles** | Assign implementation and review to different roles, set dependencies, and inspect the handoffs and deliverables. |
+| 📱 **Continue from another device** | Follow work, answer questions, and handle approvals from a paired phone or computer. |
+| 🧩 **Extend and automate** | Reuse MCP servers, skills, rules, and knowledge. Install plugins and schedule recurring work. |
+| 🔓 **Free and open source** | Lumo's own code uses the [Apache-2.0 license](LICENSE). Use the desktop workspace without a Lumo account or [self-host the platform services](docs/self-hosting.md). |
 
-如果你正在比较 Orca、T3 Code 与 Lumo，可以从下面几个取舍理解这个项目。Lumo 希望把一项工作的上下文、分工、执行和交付持续组织起来，让你随时知道进展、依据和下一步。
+## 🧭 Workspace capability comparison
 
-- **从任务开始，按需关联项目。** 一句话、一份文件或一个项目，都可以成为工作的起点。会话可以跟进为任务，消息里的独立事项可以另建待办，需求文档、设计稿和其他资料可以关联到任务中。
-- **保留自己的 Agent，也保留已有积累。** 沿用 CLI 账号和模型配置，为会话与角色选择不同组合；导入已有历史、MCP、Skills 和规则，在已有上下文上继续工作。
-- **把分工、交接和复核做成工作过程。** 协调者按需要选择角色、安排依赖与文件范围，成员围绕具体任务执行。交接能追溯来源，成果进入复核，发现问题后继续返工。
-- **工作环境有明确归属。** 执行、项目文件和计划留在所属电脑。其他电脑和手机可以跟进原会话、处理任务与审批；连接、查看和实际执行使用各自的授权边界。
+Each workspace has a different product focus. The Orca and T3 Code columns below are based on their official READMEs and documentation, while the Lumo column describes the current release. Features may change as the projects evolve. On mobile, swipe horizontally to view the full table.
 
-这些选择服务于一个目标：**你可以从单个 Agent 开始，随着工作变复杂，再逐步加入角色、专业工具和其他设备。**
+| Capability | Lumo | [Orca](https://github.com/stablyai/orca) | [T3 Code](https://github.com/pingdotgg/t3code) |
+| --- | --- | --- | --- |
+| **Task management and delivery** | Turn conversations into tasks with boards, dependencies, business queues, execution records, approvals, and delivery review | The official README lists GitHub, Linear, and Jira task entry points. Orca Bots can handle a task and return a tested PR, with diff review and Git actions | Each thread can use its own worktree. Review the diff, then commit, push, and open a pull request |
+| **Personal concierge and automation entry points** | Lumo concierge dispatches project work with `@lumo`, tracks tasks, continues existing work, and surfaces pending actions | Orca Bots can start work from Slack, Linear, or GitHub, with schedules and webhook triggers | The public product description centers on coding-agent threads. Automation is documented through workflows, schedules, webhooks, and MCP rather than a separate personal-concierge entry point |
+| **Workflows, triggers, and external Agents** | Combine plugins, MCP, Skills, rules, and scheduled work around a project and its task history | Orca CLI, Skills, scheduled automations, and webhook triggers extend bot and worktree workflows | Workflows (Labs) chain durable TypeScript scripts, Agent and code steps, schedules, webhooks, issue/PR triggers, and human approvals. ACP Registry and MCP connect external Agents |
+| **Remote execution and approvals** | Continue conversations, answer questions, review approvals, and control an authorized desktop from a paired phone or computer | Run through a Remote Orca Server, SSH host, or cloud VM, then continue from the mobile app | Use desktop, web, and phone clients, with remote connections over a local network, Tailscale, or T3 Connect |
+| **Multiple Agents and orchestration** | Connect local CLIs and remote A2A Agents, then coordinate roles, dependencies, handoffs, and independent review | A coordinator Agent can split a task, start Worker Agents in separate workspaces, and bring the results back | Manage multiple Agents in one place, change models during a thread, hand work from Claude to Codex, and connect ACP Agents |
+| **Models, accounts, and subscriptions** | Choose the Agent, account, model, and reasoning depth per conversation or role, with compatible model endpoints | Bring your own CLI Agents and subscriptions, with usage tracking and account switching | Use Agents already signed in on your machine. T3 Code does not resell tokens and supports Claude Code, Codex, OpenCode, and other listed Agents |
+| **Plugins and workspace extensions** | Combine the [plugin marketplace](https://lumo.org.cn/plugins) with MCP, Skills, rules, and knowledge. Current spaces include Design, code hosting, Knowledge, Workflow and Deploy, Team Console, and Execution Analytics | Community plugins can add themes, editors, languages, and panels | The official README explicitly describes ACP Agent and MCP external-Agent connections, but does not present a plugin marketplace as a core entry point |
+| **Local, multi-device, and code workspaces** | Keep projects and execution environments on the local machine, follow work from a paired phone or computer, and self-host platform services | Run locally, on remote hosts, or in cloud environments, with mobile support and parallel Worktrees | Run Agents on the user's machines across desktop, web, and phone clients, with separate Worktrees |
 
-## 快速开始
+Sources: [Orca README](https://github.com/stablyai/orca#features) · [Orca docs](https://orca.dev/docs) · [T3 Code README](https://github.com/pingdotgg/t3code#what-you-get) · [T3 Code docs](https://github.com/pingdotgg/t3code/tree/main/docs)
 
-### 1. 安装并连接 Agent
+## 🚀 Get started
 
-前往 [官网下载页](https://lumo.org.cn/download)，选择 **macOS Apple Silicon / Intel** 或 **Windows x64**。移动端提供 Android 预览版，以及支持添加到主屏幕的 [iPhone / iPad 移动网页版](https://lumo.org.cn/mobile/)。发布状态与安装步骤以下载页为准；macOS 如遇系统拦截，可按说明在「系统设置 → 隐私与安全性」确认打开。
+1. [Download Lumo](https://lumo.org.cn/download) for macOS Apple Silicon / Intel
+   or Windows x64. Android is available as a preview; iPhone and iPad can use
+   the [mobile web app](https://lumo.org.cn/mobile/). Follow the download page
+   for current platform availability and installation instructions.
+2. Open **Settings → Agents → 本地 Agent** to detect a CLI or use the
+   installation manager, then sign in. Built-in integrations include Codex,
+   Claude Code, Gemini CLI, OpenCode, Cursor, Kimi, Qwen Code, Kiro CLI, and Pi.
+   Switch to **A2A Agent** to import an Agent Card or enter a remote endpoint.
+3. Create a conversation and choose an agent, model, and permission mode.
+   To group work by project, use **添加项目** in the sidebar. Choose one or
+   more directories, drop local files or folders into the project form,
+   or enter a name for a project that uses Lumo-managed storage.
+4. Inspect execution, questions, approvals, and deliverables in the workbench.
+   Open **Lumo 管家** (Lumo concierge) in the sidebar or select `@lumo` from
+   the mention menu in a single-agent chat to assign project work and track
+   the resulting tasks. Name an existing task to continue it with new instructions.
+   [Illustrated user guide](docs/user-guide.md)
 
-在「设置 → Agents → 本地 Agent」重新检测已有 CLI，或打开「安装管理」按提示安装和登录。内置接入包括 **Codex、Claude Code、Gemini CLI、OpenCode、Cursor、Kimi、Qwen Code、Kiro CLI、Pi** 等。需要调用远端 Agent 时，切换到「A2A Agent」，导入 Agent Card 或填入服务地址。[连接与配置说明](docs/user-guide.md#安装与连接-agent)
-
-### 2. 发起一项工作
-
-新建会话，选择 Agent、模型与权限。已有代码或资料时，从侧栏「添加项目」选择目录，或拖入本机文件和文件夹。一个项目可以关联多个目录，也可以只填名称，用于组织会话与任务。
-
-> 阅读这个项目，梳理主要用户流程，给出按优先级排序的改进建议和验收条件。先分析，等我确认后再修改文件。
-
-没有项目也可以整理材料、撰写文档或制作演示文稿。文件保存在项目或当前会话的工作目录。
-
-### 3. 检查并继续
-
-在会话中处理提问和审批，并在右侧检查文件、变更及工具结果。需要代为安排工作时，打开侧栏「Lumo 管家」，或在普通单人会话中输入 `@lumo` 并从候选项选中。管家把项目实现安排到独立任务，并在「已安排的工作」里显示进度和待处理事项。后续可以点名原任务继续补充要求。[图文使用指南](docs/user-guide.md#使用-lumo-管家)
+> Review this project's main user flows. Suggest improvements in priority
+> order and define acceptance criteria. Complete the analysis first and wait
+> for my confirmation before editing files.
 
 <details>
-<summary>从源码运行</summary>
+<summary>Run from source</summary>
 
-准备 Node.js 22.13+、pnpm 10.33.0、Rust 稳定版及对应平台的 Tauri 2 开发依赖。在仓库根目录安装依赖并准备本地配置。
+Install Node.js 22.13+, pnpm 10.33.0, stable Rust, and the Tauri 2 dependencies
+for your platform. From the repository root, install dependencies and create
+the local configuration on first setup.
 
 ```sh
 pnpm install --frozen-lockfile
-cp .env.example .env # 仅首次配置
+cp .env.example .env # First setup only
 ```
 
-分别在两个终端从仓库根目录启动 API 和原生桌面。用 PowerShell 时，可用 `Copy-Item .env.example .env` 完成首次配置。
+In PowerShell, use `Copy-Item .env.example .env` for the first setup. Start
+the API and native desktop app in separate terminals at the repository root.
 
 ```sh
 pnpm run dev:server
 pnpm run desktop
 ```
 
-仅预览前端使用 `pnpm run dev`；本机 Agent、终端和文件能力需要在桌面应用中验证。[本机开发](docs/local-development.md)
+`pnpm run dev` previews the frontend. Native agents, terminals, and file
+operations need the desktop application. [Local development](docs/local-development.md)
 
-官网安装包已配置官方服务。需要自己的 API、设备中继、插件目录与更新服务时，可按 [私有部署指南](docs/self-hosting.md) 部署并构建客户端。
+Official installers use Lumo's public services. You can host the API, device
+relay, plugin catalog, and update services yourself and build the corresponding
+clients. [Self-hosting](docs/self-hosting.md)
 
 </details>
 
-## 把已有工作接进来，持续跟进到交付
+## 🗂️ Continue existing work
 
-| 能力 | 你可以怎么用 |
-| --- | --- |
-| **历史会话导入** | 从「从 Agent 导入 → 历史会话」扫描本机记录，预览并选择会话、关联项目，再基于已有历史继续。原记录保留，重复导入去重，更新导入为新副本。 |
-| **远端 A2A 与工具配置** | 在普通单人会话里用 `@` 选择已配置的 A2A Agent。也可让支持 Lumo 工具的 Agent 在授权下查询、新增或更新 A2A 连接，以及配置静态 MCP。 |
-| **会话与任务相连** | 将原会话跟进为任务，或从一条消息整理独立事项；核对草稿后创建，在看板中推进状态、补充资料和审核交付，保留来源入口。 |
-| **跨 Agent 交接** | 为下一步选择合适的 Agent、模型或角色，结合已有对话和相关材料继续。原生续聊与上下文恢复方式取决于对应 CLI 的支持。 |
-| **带来源的会话记忆** | 积累用户偏好、项目约定和已完成工作的摘要，回看原话与来源；支持确认、固定、停用和删除，按项目隔离并按需召回。 |
-| **检查点与安全回退** | 在支持的普通任务中，预检文件和 Agent 上下文后恢复到检查点，保留救援快照；不支持或状态冲突时会说明原因。文件与上下文联合恢复目前支持 macOS / Linux。 |
-| **可复用的工作方式** | 用 `/goal` 持续推进目标、用 `/loop` 重复检查；将多步流程整理为工作流，通过 Agent 或画布编辑，再从会话中运行。 |
+- **Import agent history.** Preview supported local records, select
+  conversations, associate a project, and continue from the imported context.
+  Original records remain intact; updated imports create separate copies.
+- **Connect conversations and tasks.** Keep the source conversation, related
+  resources, execution, and delivery review together on the task board.
+- **Connect remote agents and tools.** Use `@` in a single-agent conversation
+  to select an A2A agent. With permission, agents that support Lumo tools
+  can list, add, or update A2A connections and configure static MCP servers.
+- **Hand off between agents and roles.** Choose the agent, model, or role for
+  the next step. Native continuation and context restoration depend on the CLI.
+- **Keep memory with sources.** Review preferences, project conventions, and
+  summaries alongside their evidence. Confirm, pin, disable, or delete entries.
+- **Restore supported checkpoints.** Preflight files and agent context and
+  retain a rescue snapshot. Combined file/context recovery currently supports
+  macOS and Linux and is limited to supported execution modes.
+- **Reuse a workflow.** Continue a goal with `/goal`, repeat checks with
+  `/loop`, or edit reusable workflows with an agent or the workflow canvas.
 
-历史导入的可读范围取决于来源格式与协议；导入记录不会重新执行旧工具，也不等于恢复原来的运行进程。记忆默认使用本机索引；选择远程模型分析或外部工具时，按相应服务的规则使用上下文。
+History import does not replay old tools or restore the original running process.
 
-## 角色协作，按成果交接
+## 🤝 Roles, handoffs, and review
 
-在角色模式下描述目标，协调者会从角色目录中按需选择成员；也可以直接 `@角色` 指派工作。角色可选择各自的 Agent 与模型；Codex 和 Claude Code 还支持独立账号实例。
+Describe a goal in role mode or address a role with `@`. Roles can use different
+agents, models, and account instances. The coordinator arranges dependencies;
+work without file conflicts can run in parallel. Handoffs retain their sources,
+and delivery review can lead to another round of fixes.
 
-有前置依赖的任务等待交付，没有文件冲突的工作可以并行。成员拥有独立上下文，通过共享交接取得相关结果，保留任务、来源和产物记录。交付前安排独立复核；发现问题后返工，失败或额度不足时保留已有成果，等待明确恢复。
-
-在「团队执行台」查看角色流水、依赖、等待原因、共享交接和实际成果。[角色目录](docs/role-catalog.md)
-
-> 例如：产品角色明确需求和验收条件，设计角色给出可编辑方案，工程角色实现，测试与审阅角色检查结果，最后整理文件、验证记录和待确认事项。
+The team console shows role execution, dependencies, waiting reasons, handoffs,
+and artifacts.
+[Role catalog](docs/role-catalog.md)
 
 <details>
-<summary>查看团队执行与共享交接界面</summary>
+<summary>View the team console and shared handoffs</summary>
 
-![Lumo 团队执行台：角色任务、共享交接与成果来源](docs/assets/readme-20261216/collaboration.png)
-
-截图来自原生客户端的协作验收，展示已保存的执行与交接记录。
+![Native Lumo team console showing saved collaboration and handoff records](docs/assets/readme-20261216/collaboration.png)
 
 </details>
 
-## 多台电脑与手机，跟进原来的工作
+## 📱 Computers and mobile access
 
-在目标电脑的「设置 → 设备与协作」生成手机二维码或电脑配对串，用手机扫码或在另一台电脑粘贴配对串。设备通道使用端到端加密。请先在目标电脑核实请求来自自己的可信设备，再点「允许配对与桌面控制」。授权会保留，重连无需再次确认。
+On the host, generate a QR code or pairing code in **设置 → 设备与协作**
+(Settings → Devices and collaboration). Scan the QR code with your phone or
+paste the pairing code on another computer. Device connections use end-to-end
+encryption. Select **允许配对与桌面控制** (Allow pairing and desktop control) only for a device
+you trust. It can reconnect without asking again.
 
-要**远程控制桌面**，在手机「设备」或另一台电脑的「已添加电脑」中打开目标设备的「更多 → 控制电脑桌面」。此时才开始共享画面，默认显示主屏幕。控制端可以切换显示器、查看所选屏幕的完整画面、切换应用、点击、拖动和输入文字。被控 Mac 或 Windows 电脑需保持在线、已解锁并运行 Lumo。此前只授权协作的设备需在目标电脑单独确认桌面配对。
+**Remote desktop** starts when you select **更多 → 控制电脑桌面** under **设备** on
+your phone or **已添加电脑** on another computer. The primary display opens first.
+You can switch displays, see the entire selected screen, switch apps, click,
+drag, and type. Keep the Mac or Windows
+host online and unlocked with Lumo running. Collaboration-only pairings need explicit
+desktop access on the host.
 
-「**允许 Lumo 远程连接**」默认关闭，关闭时已授权的远程桌面仍可使用。在目标电脑开启后，可从手机「管家」交办工作，或在另一台电脑继续原会话、发送附件、处理审批、管理任务与计划。还可向多台电脑派发任务并汇总结果。项目、执行器和工具留在各自电脑，项目文件不会自动跨设备同步。[设备连接指南](docs/user-guide.md#设备连接与多电脑协作) · [移动端指南](docs/mobile.md#配对)
+**允许 Lumo 远程连接** (Allow remote Lumo connections) is off by default.
+Turning it off leaves authorized desktop control available. Turn it on at
+the host to use the **管家** tab on mobile to assign work, or continue a
+conversation, send attachments, handle approvals, and manage tasks and
+schedules from another computer. You can also distribute tasks across
+computers and collect the results. Projects, tools, and execution stay on
+each computer. Project files do not sync automatically.
+[Device guide](docs/user-guide.md#设备连接与多电脑协作) · [Mobile guide](docs/mobile.md#配对)
 
-## 插件，把专业工具带进同一项工作
+<p align="center">
+  <img src="docs/assets/user-guide/mobile-lumo.webp" alt="Lumo concierge follows tasks on a paired phone" width="224" />
+</p>
 
-从 [插件市场](https://lumo.org.cn/plugins) 按需安装。专业资料既能在界面中编辑，也能通过授权工具供 Agent 使用。
+## 🧩 Plugins and recurring work
 
-| 工作环境 | 主要能力 |
-| --- | --- |
-| **需求空间 · Design** | 编写需求与段落讨论，关联开发和验收；创建、导入、编辑与导出设计稿，管理图层和设计系统。 |
-| **代码托管** | 查看 Git 状态、提交图和差异，管理分支与请求，连接 GitHub、GitLab、Gitee 及兼容自建服务。 |
-| **知识空间** | 导入文档、目录和公开网页，检索资料、追溯来源，整理可交给 Agent 的笔记。 |
-| **工作流 · 部署空间** | 编排可重复运行的步骤；在授权范围内管理服务器、环境、部署记录和服务状态。 |
-| **团队执行台 · 执行分析** | 查看分工与交接、分析 Agent 执行过程。 |
+The [plugin catalog](https://lumo.org.cn/plugins) includes requirements, Design,
+Git hosting, knowledge, deployment, workflows, the team console, and execution analysis. Built-in tools generate and preview Word,
+PowerPoint, and Excel files. MCP servers, skills, rules, and knowledge resources
+can be shared globally or attached to a project.
 
-工作台内置 Word、PowerPoint、Excel 生成与预览，以及 PDF、Markdown、图片等文件查看能力。
+Install plugins in **工具配置 → 插件** (Tool settings → Plugins) and review their
+permissions before enabling them. Plugins run in isolated native WebView
+sandboxes to limit the impact of a plugin failure. Enabled logic-only plugins
+start in the background after the desktop app loads. Plugin-provided Agent tools
+start on demand. Background instances run while Lumo is open and stop when you
+quit. Enabled plugins that declare the notification permission can send local
+system notifications under their own name. Open **开发文档** (Developer docs) on the
+same page for details.
+[Plugin development](docs/plugin-api.md)
 
-还可以用 **MCP** 接工具、用 **Skills** 保存方法、用**规则**记录约定、用**知识库**提供资料。资源可全局共享或跟随项目，已有 Agent 的部分配置可直接导入。
+Schedule recurring work on the desktop and deliver summaries to configured
+channels including system notifications, WeChat ClawBot / iLink, Feishu / Lark, WeCom, DingTalk, Slack, Telegram, QQ bots / OneBot, ntfy, and custom webhooks.
+Supported chat channels can also submit and follow tasks after you configure
+the agent, project, and authorized senders. The desktop must be running;
+execution and notification outcomes are tracked separately.
+Use queues to organize tasks on the board and set when manual confirmation
+is required. A delivered task stays in review until you accept it.
+[Notifications](docs/notifications.md) · [Task inbox](docs/task-inbox.md)
 
-在桌面「工具配置 → 插件」安装插件，检查权限后启用。桌面插件使用独立原生 WebView 与沙箱，降低单个插件异常对其他工作的影响。启用的纯逻辑插件会在工作台首屏显示后启动后台实例，插件提供的自定义 Agent 工具在收到调用时按需启动。后台实例随 Lumo 运行，退出客户端时结束。启用并声明通知权限的插件可发送带插件名称的本机系统通知。在同一页面打开「开发文档」可查看开发和调用方式。[插件开发指南](docs/plugin-api.md)
+## 🏠 Local first
 
-## 定时交付，也能从聊天工具派发任务
+Conversations, roles, indexes, and configuration are stored locally. Files stay
+in project or session directories. In **Settings → 存储空间**, inspect
+local disk usage, find the associated conversations and tasks, and clean up
+expired logs and rebuildable caches. Core desktop use, mobile connections, and
+the public plugin catalog require no Lumo account. Agent authentication and
+model costs follow your provider. External services receive the context you
+send to them. Scheduled tasks send result summaries and file names to the
+notification channels you select. Channel credentials are stored separately on
+your computer. [Data storage](docs/data-storage.md)
 
-为例行工作设置执行环境、权限和计划，在执行记录中查看每一轮答复、文件、状态与审批。任务看板可通过业务队列组织工作，按队列设置人工确认，并在验收后将交付标为完成。
+## 📚 Documentation and license
 
-- **接收结果**：系统通知、微信 ClawBot / iLink、飞书 / Lark、企业微信、钉钉、Slack、Telegram、QQ 官方机器人 / OneBot、ntfy 和自定义 Webhook。
-- **从聊天派发**：为支持的渠道开启“聊天任务控制”，绑定 Agent、工作区与授权用户后，可发文字创建任务，用 `/status`、`/result`、`/stop` 查询或控制执行，用 `/reply 任务ID 内容` 补充要求。
-- **先核对再执行**：外部请求可先进入任务收件箱；在桌面或手机任务中心补充信息、确认执行和审核交付。
+[User guide](docs/user-guide.md) · [Local development](docs/local-development.md) ·
+[Self-hosting](docs/self-hosting.md) · [Architecture](docs/platform-architecture.md)
 
-从「设置 → 消息通知」添加渠道并测试，再为定时任务选择接收渠道。执行和推送分别记录，通知失败保留回执。计划由运行中的桌面调度，退出或休眠期间不会在云端执行。[通知与聊天接入](docs/notifications.md) · [任务收件箱](docs/task-inbox.md)
+Lumo's own code is licensed under [Apache-2.0](LICENSE). Bundled third-party
+components and separately licensed plugins retain their own terms.
+[Third-party notices](docs/third-party/)
 
-## 本地优先，保留选择与边界
+## ❤️ Sponsors
 
-会话、角色、知识索引和配置保存在本机，产物保存在项目或会话目录。「设置 → 存储空间」可以按类型查看本机占用、定位相关会话或任务，并清理过期日志和可重建缓存。日常使用桌面、移动连接和公开插件目录无需注册 Lumo 账号。
+[![Lumo Sponsors · Yuzu · Meet our sponsors](docs/assets/readme-20261216/sponsors-en.png)](https://lumo.org.cn/sponsors)
 
-Agent 账号与模型费用遵循所选供应商。调用模型或外部工具时，相应上下文会发送到你配置的服务。定时任务将结果摘要和文件名发送到所选通知渠道，渠道凭据独立保存在本机。会话审批、插件权限和设备确认共同约束操作范围，实际执行能力以对应 Agent 的支持为准。
+## 🙌 Contributing
 
-[数据存储](docs/data-storage.md) · [知识库检索](docs/knowledge-retrieval.md) · [平台架构](docs/platform-architecture.md)
+Share a use case, report an installation issue, improve documentation, create
+a plugin, or contribute code and tests. Start a GitHub issue to discuss an idea,
+or follow the [contribution guide](CONTRIBUTING.md) to submit a pull request.
+The desktop feedback form also accepts diagnostic logs and screenshots.
 
-## 文档与开发
-
-[使用指南](docs/user-guide.md) · [角色目录](docs/role-catalog.md) · [本机开发](docs/local-development.md) · [项目迁移](docs/project-transfer.md) · [私有部署](docs/self-hosting.md) · [发布与管理](docs/publisher-and-admin.md) · [服务器维护](docs/server-operations.md)
-
-<details>
-<summary>致谢与设计参考</summary>
-
-感谢 Agent、MCP、Skills 与开源工具生态。Lumo 的 Agent 接入、模型配置和工作台交互曾参考以下项目的设计，桌面采用独立的 Tauri / Rust 实现与原创伙伴形象：
-
-- [stablyai/orca](https://github.com/stablyai/orca)：参考提交 `8cc687818e59e455d355281c9c1acbf05e9c3de8`。
-- [farion1231/cc-switch](https://github.com/farion1231/cc-switch)：参考提交 `ddcb111765be66ed9e7e43e240497fd2c9576688`。
-
-角色来源与第三方声明见 [角色目录](docs/role-catalog.md)。
-
-</details>
-
-## 许可证
-
-Lumo 自有代码采用 [Apache-2.0](LICENSE)。随仓库分发的第三方组件与独立许可插件遵循各自的许可证和版权声明。[第三方许可文件](docs/third-party/)
-
-## 参与共建
-
-欢迎带着自己的工作场景参与：反馈安装与使用问题、改进文档、开发插件，或提交代码与测试。可以先通过 GitHub Issues 交流想法，再按 [贡献指南](CONTRIBUTING.md) 提交 PR；客户端中的「问题反馈」也支持附上诊断日志与截图。[反馈指南](docs/feedback.md)
-
-**联系作者：微信 `bangtz`，添加时请留言 `lumo`。** 欢迎交流使用体验、插件想法与共建合作。
+**Contact the author on WeChat: `bangtz`. Include `lumo` in your friend request.**

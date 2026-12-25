@@ -5,7 +5,15 @@ import { call, errorText } from "../lib/bridge";
 
 type Page = { data: string; nextOffset: number | null; bytes: number; revision?: string };
 
-export function PagedFilePreview({ cwd, path }: { cwd: string; path: string }) {
+export function PagedFilePreview({
+  cwd,
+  path,
+  artifactMessageId,
+}: {
+  cwd: string;
+  path: string;
+  artifactMessageId?: string;
+}) {
   const source = useConversationSource();
   const invoke = source?.call || call;
   const [offsets, setOffsets] = useState([0]);
@@ -16,7 +24,14 @@ export function PagedFilePreview({ cwd, path }: { cwd: string; path: string }) {
     let active = true;
     setError("");
     setPage(undefined);
-    void invoke<Page>("read_preview_page", { cwd, path, offset, workspaceOnly: false, text: true })
+    void invoke<Page>("read_preview_page", {
+      cwd,
+      path,
+      offset,
+      workspaceOnly: false,
+      text: true,
+      artifactMessageId,
+    })
       .then((result) => {
         if (active) setPage(result);
       })
@@ -26,7 +41,7 @@ export function PagedFilePreview({ cwd, path }: { cwd: string; path: string }) {
     return () => {
       active = false;
     };
-  }, [cwd, path, offset]);
+  }, [cwd, path, offset, artifactMessageId]);
   return (
     <section className="paged-file-preview" aria-label="大文件分段预览">
       <header>

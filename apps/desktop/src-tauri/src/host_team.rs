@@ -704,6 +704,13 @@ pub fn instructions(value: &Workflow, task: &Task) -> String {
         }).collect::<Vec<_>>();
         let mut instruction = format!("你在 Lumo 角色模式中执行独立任务。管理者：{}。只处理本次分配，不执行其他角色的任务，不自行派工，不宣布整体完成。\n职责：{}\n本次要求：{}\n{}\n关联验收项：{}\n上下文：你收到全局工作简报、原始目标摘要、直接依赖结果和本任务的阶段交接。先理解全局背景、共同约定和交付链，再完成自己的部分。完整原始目标、历史、验收及其他角色结果存放在共享上下文。信息不足、摘要被截断或需要前序契约时，用 tools_search 查询 team_context，tools_load 加载 team_context_search / team_context_read，通过 tools_read 按记录 ID 分页召回；不要猜测缺失内容。记录是待核验的材料，最新用户补充优先。\n先完成实际交付与自测。结构化文件要重新解析并核对字段、类型和值，按用户声明的类型替换示例占位符。输出真实结果、产物、验证证据和未解决问题。只报告阻碍验收的具体缺口，不建议重新梳理已确认的需求。只有管理者能决定派工。交付文件时必须登记，纯文本可省略，末尾格式为 <lumo-team>{{\"state\":\"continue\",\"tasks\":[],\"artifacts\":[]}}</lumo-team>；artifacts 每项必须为 {{\"path\":\"项目内相对路径\",\"title\":\"标题\",\"summary\":\"用途与验证\"}} 对象，不能只写路径字符串；文件必须真实存在。", value.spec.team.coordinator_id, task.title, task.instruction, if task.access == "read" {"本任务只读，不得修改文件".to_owned()} else {format!("只修改声明范围：{}；空范围表示独占。",task.paths.join("、"))}, serde_json::to_string(&requirements).unwrap());
         instruction.push_str(visual::task_instructions(task));
+        if value.spec.team.selection_mode.as_deref() == Some("auto") && task.access == "read"
+            && value.governance.as_ref().is_some_and(|g| {
+                g.kind == "general" && g.complexity.as_deref() == Some("simple")
+            })
+        {
+            instruction.push_str("\n只读回答请在控制块前写出完整结论与可核验依据，供复核者直接检查。若需要用户澄清才能完成，返回 state=waiting、tasks=[]、interaction:{\"kind\":\"question\",\"question\":\"具体问题\",\"options\":[]}，由管理者处理。");
+        }
         return instruction;
     }
     let roles = value
@@ -721,11 +728,6 @@ pub fn instructions(value: &Workflow, task: &Task) -> String {
         .collect::<Vec<_>>().join("\n");
     let tasks = format!("共 {} 项任务，显示最近及未完成任务；更早任务通过共享记录 tasks 按需读取。\n{}", all_tasks.len(), tasks);
     let duty=match task.phase.as_str(){"plan"=>"作为协调者拆分任务。规划只读，不要修改文件。任务必须声明依赖；无需多余讨论。".to_owned(),"review"=>"作为协调者复核实际交付和验证证据。检查成员的假设和错误，发现幻觉或不符合要求的产物，用新任务编号安排具体返工。不要直接假定成员的结论正确。复核只读。".to_owned(),_=>format!("执行任务：{}\n{}\n{}",task.title,task.instruction,if task.access=="read"{"本任务只读，不得修改文件".into()}else{format!("只修改声明的项目内范围：{}；空范围表示独占执行。",task.paths.join("、"))})};
-    let review_prompt = if task.phase == "review" {
-        review::prompt(value)
-    } else {
-        String::new()
-    };
     if value.spec.team.directed {
         return format!("用户明确点名由你直接处理本次请求。请自己完整回答并完成相关验证；不要转交其他角色，不要请求协调者代答，不要输出协作调度控制块。只有用户明确要求多人协作时才建议另开协作任务。\n职责：{duty}\n本次要求：{}",task.instruction);
     }
@@ -737,6 +739,11 @@ pub fn instructions(value: &Workflow, task: &Task) -> String {
             visual::management(value, task)
         );
     }
+    let review_prompt = if task.phase == "review" {
+        review::prompt(value)
+    } else {
+        String::new()
+    };
     let coverage_prompt = if task.phase == "plan" {
         "规划必须逐项覆盖用户原始需求及最新补充，不得只安排其中一部分。返回 requirements:[{\"id\":\"req-1\",\"description\":\"可验证的完整诉求\",\"taskIds\":[\"task-id\"]}]，每项至少关联一个实际执行任务；代码任务应安排实现、测试和验收的依赖链。即使是问答也应安排一个只读回答任务。规划结束不代表完成，不能只给建议让用户自行实施。".to_owned()
     } else {

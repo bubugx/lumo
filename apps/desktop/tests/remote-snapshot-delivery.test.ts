@@ -4,7 +4,7 @@ import { decryptPacket, encryptPacket, encode64 } from "@lumo/protocol";
 const boundary = vi.hoisted(() => ({
   call: vi.fn(),
   diagnostic: vi.fn(),
-  listener: undefined as any,
+  listeners: new Map<string, (event: any) => Promise<void>>(),
   changed: undefined as any,
 }));
 vi.mock("../src/lib/diagnostics", () => ({ diagnostic: boundary.diagnostic }));
@@ -15,8 +15,8 @@ vi.mock("../src/lib/bridge", () => ({
   uid: () => crypto.randomUUID(),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (_name, listener) => {
-    boundary.listener = listener;
+  listen: vi.fn(async (name, listener) => {
+    boundary.listeners.set(name, listener);
     return () => {};
   }),
 }));
@@ -34,7 +34,7 @@ vi.mock("../src/lib/store", () => ({
 import { createRemote } from "../src/lib/remote";
 import { useRemoteAccess } from "../src/lib/remote-access";
 
-test("saving a desktop control pairing does not reconnect a departed peer or send unrelated workspace changes", async () => {
+test("saving a pairing does not reconnect a departed peer or send workspace changes without access", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("window", new EventTarget());
   const server = "http://127.0.0.1:4545";
@@ -42,15 +42,19 @@ test("saving a desktop control pairing does not reconnect a departed peer or sen
   useRemoteAccess.setState({ access: null });
   const remote = createRemote("mobile");
   const saved = Promise.withResolvers<void>();
+  const saving = Promise.withResolvers<void>();
   boundary.call.mockReset().mockImplementation(async (name) => {
-    if (name === "remote_credentials") await saved.promise;
+    if (name === "remote_credentials") {
+      saving.resolve();
+      await saved.promise;
+    }
   });
   try {
     await remote.initRemote();
     const key = remote.newRemoteKey();
     const room = "pending";
     const hello = () =>
-      boundary.listener({
+      boundary.listeners.get("remote-relay")!({
         payload: {
           type: "packet",
           payload: encryptPacket(key, room, { type: "hello" }, (n) =>
@@ -62,14 +66,15 @@ test("saving a desktop control pairing does not reconnect a departed peer or sen
       server,
       room,
       key,
-      scope: "screen",
+      scope: "collaboration",
       expires: Date.now() + 60000,
       desktopToken: "d",
       mobileToken: "m",
     });
     await hello();
     const approval = remote.approveRemote(true);
-    await boundary.listener({ payload: { type: "peer_disconnected" } });
+    await saving.promise;
+    await boundary.listeners.get("remote-relay")!({ payload: { type: "peer_disconnected" } });
     saved.resolve();
     await approval;
     expect(remote.useRemote.getState()).toMatchObject({
@@ -109,7 +114,7 @@ test("the production host negotiates snapshot receipts and fences them across pe
     trusted: true,
   };
   const receive = (value: object) =>
-    boundary.listener({
+    boundary.listeners.get("remote-relay")!({
       payload: {
         type: "packet",
         payload: encryptPacket(config.key, config.room, value as any, (n) =>
@@ -136,13 +141,17 @@ test("the production host negotiates snapshot receipts and fences them across pe
     expect(snapshots()).toHaveLength(1);
     expect(snapshots()[0].receiptId).toBe("1");
     boundary.diagnostic.mockClear();
-    await boundary.listener({ payload: { type: "ready", receivedAt: Date.now() - 1200 } });
+    await boundary.listeners.get("remote-relay")!({
+      payload: { type: "ready", receivedAt: Date.now() - 1200 },
+    });
     expect(boundary.diagnostic).toHaveBeenCalledExactlyOnceWith(
       "native_ok",
       "remote_event_delivery",
       1200,
     );
-    await boundary.listener({ payload: { type: "ready", receivedAt: Date.now() } });
+    await boundary.listeners.get("remote-relay")!({
+      payload: { type: "ready", receivedAt: Date.now() },
+    });
     expect(boundary.diagnostic).toHaveBeenCalledTimes(1);
     await receive({
       type: "request",
@@ -165,7 +174,7 @@ test("the production host negotiates snapshot receipts and fences them across pe
     await receive({ type: "snapshot_ack", id: "1" });
     await vi.advanceTimersByTimeAsync(750);
     expect(snapshots()).toHaveLength(2);
-    await boundary.listener({ payload: { type: "peer_disconnected" } });
+    await boundary.listeners.get("remote-relay")!({ payload: { type: "peer_disconnected" } });
     await receive({ type: "hello", capabilities: ["snapshot_ack"] });
     await vi.advanceTimersByTimeAsync(750);
     expect(snapshots()).toHaveLength(3);

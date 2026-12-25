@@ -10,6 +10,10 @@ import "./motion.less";
 import { initDiagnostics } from "./lib/diagnostics";
 import { initializeTheme } from "./lib/theme";
 import { prepareOnboarding } from "./lib/onboarding";
+
+// In the browser preview, let application menus handle the event before cancelling the default.
+window.addEventListener("contextmenu", (event) => event.preventDefault());
+
 const view = new URLSearchParams(location.search);
 if (view.has("voice")) document.documentElement.classList.add("voice-root");
 if (view.has("pet")) {

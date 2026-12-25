@@ -22,6 +22,8 @@ import {
   parsePairingInvitation,
   delegationIdentity,
   delegationSecret,
+  pairingDelegationCapability,
+  assistedScreenPermissionCapability,
 } from "./pairing-delegation.ts";
 import { pairingLink } from "./index.ts";
 export const emptySnapshot: Snapshot = {
@@ -533,6 +535,7 @@ export class DeviceChannel {
               new RemoteConnectionError("authorization", "远程权限已变化，请重新读取。"),
               keepsScreen,
               keepsCollaboration,
+              keepsScreen && keepsCollaboration,
             );
           }
           const reset =
@@ -563,7 +566,10 @@ export class DeviceChannel {
                         ...(previous.capabilities ?? []).filter(
                           (capability) =>
                             capability !== "remote_screen_v1" &&
-                            capability !== positionedScrollCapability,
+                            capability !== positionedScrollCapability &&
+                            (allowsDesktopControl(scope) ||
+                              (capability !== pairingDelegationCapability &&
+                                capability !== assistedScreenPermissionCapability)),
                         ),
                         ...(allowsDesktopControl(scope) ? ["remote_screen_v1"] : []),
                       ],
@@ -698,12 +704,15 @@ export class DeviceChannel {
     error: RemoteConnectionError,
     keepDesktop = false,
     keepCollaboration = false,
+    keepPairingManagement = false,
   ) {
     for (const [id, request] of this.pending) {
       if (
-        request.method.startsWith("remote_screen_")
-          ? keepDesktop
-          : keepCollaboration || (keepDesktop && request.method === "desktop_ping")
+        request.method.startsWith("pairing_")
+          ? keepPairingManagement
+          : request.method.startsWith("remote_screen_")
+            ? keepDesktop
+            : keepCollaboration || (keepDesktop && request.method === "desktop_ping")
       )
         continue;
       clearTimeout(request.timer);

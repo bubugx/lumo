@@ -25,6 +25,33 @@ export const usageMetricsEnabled = () => {
 let reporter: UsageReporter | undefined;
 let usageGeneration = 0;
 let pluginSync = Promise.resolve();
+
+function installationId() {
+  const existing = localStorage.getItem("lumo.installation");
+  if (existing) return existing;
+  const id = uid();
+  localStorage.setItem("lumo.installation", id);
+  return id;
+}
+
+export async function reportSponsorClick(
+  entryId: number | undefined,
+  action: "setup" | "website" | "docs",
+) {
+  if (!desktop || !entryId || !usageMetricsEnabled()) return;
+  try {
+    await call("report_sponsor_click", {
+      server: serviceAddress(),
+      entryId,
+      action,
+      visitorId: installationId(),
+      eventId: uid(),
+    });
+  } catch {
+    // Reporting is best effort so it cannot interfere with the sponsor action.
+  }
+}
+
 function syncPluginUsage(enabled = reporter?.enabled || false) {
   const generation = usageGeneration;
   pluginSync = pluginSync
@@ -50,14 +77,9 @@ export function initUsageMetrics() {
   } catch {}
   reporter = new UsageReporter(
     async (metrics, batchId) => {
-      let installationId = localStorage.getItem("lumo.installation");
-      if (!installationId) {
-        installationId = uid();
-        localStorage.setItem("lumo.installation", installationId);
-      }
       await call("report_metrics", {
         server: serviceAddress(),
-        installationId,
+        installationId: installationId(),
         batchId,
         platform: /Mac/.test(navigator.platform)
           ? "macos"

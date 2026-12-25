@@ -3,6 +3,7 @@ dist/
 target/
 vendor/
 work/
+/.lumo/sessions/
 .tools/
 .expo/
 .cache/

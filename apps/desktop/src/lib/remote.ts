@@ -3,6 +3,7 @@ import { resourceInScope } from "./mention-suggestions";
 import { computerSessionIndex, computerExecutionToken } from "./computer-session-index";
 import { approvalDetails, lumoApproval } from "@lumo/protocol/approval-details";
 import { isLumoReceiptMessage } from "@lumo/protocol/message-text";
+import { taskInboxStage } from "@lumo/protocol/task-inbox";
 import { messageTextRevision } from "./message-text";
 import { createShareUpload, shareUploadCapability } from "@lumo/protocol/conversation-share";
 import {
@@ -23,6 +24,8 @@ import {
   encryptPacket,
   decryptPacket,
   encode64,
+  assistedScreenPermissionCapability,
+  pairingDelegationCapability,
   type Packet,
   type RemoteMessage,
 } from "@lumo/protocol";
@@ -51,6 +54,7 @@ import {
   currentRemoteAccess,
   initRemoteAccess,
   openRemoteAccess,
+  openRemoteAccessForPairing,
   useRemoteAccess,
 } from "./remote-access";
 import { RemoteUploads } from "./remoteUploads";
@@ -232,12 +236,15 @@ export function createRemote(channel: string) {
   }
 
   let credentialsQueue: Promise<unknown> = Promise.resolve();
-  function credentials(value: RemoteConfig | null, clear: boolean) {
-    const pending = credentialsQueue.then(() =>
-      call<RemoteConfig | null>("remote_credentials", { value, clear, channel }),
-    );
+  function withCredentials<T>(action: () => Promise<T>) {
+    const pending = credentialsQueue.then(action);
     credentialsQueue = pending.catch(() => {});
     return pending;
+  }
+  function credentials(value: RemoteConfig | null, clear: boolean) {
+    return withCredentials(() =>
+      call<RemoteConfig | null>("remote_credentials", { value, clear, channel }),
+    );
   }
   async function rememberRemote(config: RemoteConfig) {
     await credentials({ ...config, expires: 0 }, false);
@@ -385,17 +392,29 @@ export function createRemote(channel: string) {
     clearConnection();
     await call("remote_disconnect", { channel });
   }
-  async function authorizeDesktop() {
+  async function setDesktopPermission(enabled: boolean) {
     const config = useRemote.getState().config;
     if (!config?.trusted || config.revokePending) throw Error("请先确认设备配对");
-    if (allowsDesktopControl(pairedScope())) return;
-    const updated = { ...config, scope: "collaboration_screen" } as const;
-    await rememberRemote(updated);
-    if (useRemote.getState().config !== config) return;
-    useRemote.setState({ config: updated });
+    if (allowsDesktopControl(pairedScope()) === enabled) return;
+    await withCredentials(async () => {
+      const scope = await call<RemoteScope>("remote_set_screen_permission", {
+        channel,
+        room: config.room,
+        enabled,
+      });
+      await publishPairingScope(config.room, scope);
+    });
+  }
+  async function publishPairingScope(room: string, scope: RemoteScope) {
+    const { config, approved } = useRemote.getState();
+    if (config?.room !== room || !config.trusted || config.revokePending) return;
+    useRemote.setState({ config: { ...config, scope } });
     snapshotCache = undefined;
-    if (useRemote.getState().approved) {
+    if (!approved) return;
+    broadcast.cancel({ keepNegotiation: true });
+    try {
       await send(consent(true));
+    } finally {
       broadcast.schedule();
     }
   }
@@ -490,6 +509,18 @@ export function createRemote(channel: string) {
     )
       return snapshotCache.value;
     const index = computerSessionIndex(hub.sessions, 0, 1);
+    const reviewSessions = new Set(
+      inboxPage.items
+        .filter(
+          (item) =>
+            item.sessionId &&
+            item.state === "started" &&
+            !item.management?.archivedAt &&
+            item.executionLinked !== false &&
+            taskInboxStage(item) === "review",
+        )
+        .map((item) => item.sessionId),
+    );
     const detailed = (id: string) => id === selectedSession || id === sideSession;
     const sessions = hub.sessions
       .filter(
@@ -510,6 +541,11 @@ export function createRemote(channel: string) {
         id: session.id,
         kind: session.kind,
         inboxId: session.inboxId,
+        needsReview: reviewSessions.has(session.id) || undefined,
+        resultRunId:
+          session.status === "completed" || session.status === "error"
+            ? session.messages.at(-1)?.runId || session.messages.at(-1)?.id
+            : undefined,
         lumoDelegation: session.lumoDelegation,
         detailVersion: remoteSessionVersion(session, hub.roles, hub.workspaces),
         messageView: detailed(session.id) || history ? "full" : "preview",
@@ -869,7 +905,9 @@ export function createRemote(channel: string) {
           "task_global_automation_v1",
           "task_timeline_v1",
           "task_timeline_rich_v1",
-          ...(channel === "mobile" ? ["pairing-delegation"] : []),
+          ...(channel === "mobile" && allowsDesktopControl(pairedScope())
+            ? [pairingDelegationCapability, assistedScreenPermissionCapability]
+            : []),
         ],
         updated: Date.now(),
       },
@@ -906,7 +944,14 @@ export function createRemote(channel: string) {
     if (allow && config) {
       if (config.expires > 0 && config.expires <= Date.now() && !config.trusted)
         throw Error("配对邀请已过期，请重新生成连接码");
-      const trusted = { ...config, trusted: true, expires: 0 };
+      const trusted: RemoteConfig = {
+        ...config,
+        trusted: true,
+        expires: 0,
+        ...(!config.trusted ? { scope: "collaboration" } : {}),
+      };
+      if (!config.trusted) await openRemoteAccessForPairing();
+      if (current !== connectionId || stopped || epoch !== peerEpoch) return;
       await rememberRemote(trusted);
       if (current !== connectionId || stopped) return;
       clearTimeout(pairingTimer);
@@ -1330,10 +1375,26 @@ export function createRemote(channel: string) {
       return dispatchConversationShare(request.method, args, sessions, agents);
     }
     if (request.method?.startsWith("pairing_")) {
-      if (channel !== "mobile" || !useRemote.getState().config?.trusted)
-        throw Error("只有已授权的手机可以协助其他电脑配对");
+      const config = useRemote.getState().config;
+      if (channel !== "mobile") throw Error("只有手机可以协助其他电脑配对");
+      const epoch = peerEpoch;
+      const assertPhone = () => {
+        const current = useRemote.getState();
+        if (
+          !config?.trusted ||
+          current.config?.room !== config.room ||
+          !current.approved ||
+          !current.config.trusted ||
+          current.config.revokePending ||
+          epoch !== peerEpoch
+        )
+          throw Error("手机授权连接已变化，请重新核对");
+        if (!allowsDesktopControl(remoteScope(current.config.scope)))
+          throw Error("请先在电脑上允许当前手机控屏");
+      };
+      assertPhone();
       const { pairingDelegation } = await import("./pairing-delegation-runtime");
-      return pairingDelegation.dispatch(request.method, args);
+      return pairingDelegation.dispatch(request.method, args, assertPhone);
     }
     if (request.method === "desktop_ping") return { ok: true };
     if (request.method?.startsWith("lumo_")) {
@@ -2715,7 +2776,9 @@ export function createRemote(channel: string) {
     remoteStart,
     remoteClose,
     remoteSuspend,
-    authorizeDesktop,
+    authorizeDesktop: () => setDesktopPermission(true),
+    setDesktopPermission,
+    publishPairingScope,
     approveRemote,
     dispatchRemote,
     dispose,

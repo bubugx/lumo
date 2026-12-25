@@ -288,6 +288,9 @@ impl InnerWebView {
     }
 
     let webview = Self::create_webview(web_context, &attributes, &pl_attrs);
+    if attributes.lumo_context_menu() {
+      webview.connect_context_menu(|_, _, _, _| true);
+    }
 
     // Transparent
     if attributes.transparent {

@@ -6,4 +6,6 @@ Upstream: Tauri Wry 0.57.1, under the included MIT / Apache-2.0 licenses.
 
 `build.rs` declares the upstream `macos_12_unavailable` cfg for Cargo's cfg checking.
 
-Remove the local Cargo patch when an upstream release includes equivalent handling and has passed Lumo's HTTP/Blob download and view-close regression checks. The vendored sources otherwise retain upstream behavior.
+The `main`, `pet`, and `voice` webviews use Lumo's context menus. External browser and plugin views retain the platform menus.
+
+Remove the local Cargo patch when an upstream release includes equivalent handling and has passed Lumo's HTTP/Blob download, view-close, and context-menu regression checks.

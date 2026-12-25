@@ -14,6 +14,7 @@ export default tseslint.config(
       "**/assets/**",
       "**/gen/**",
       "work/**",
+      ".lumo/sessions/**",
       ".tools/**",
       "**/.expo/**",
       "**/.cache/**",

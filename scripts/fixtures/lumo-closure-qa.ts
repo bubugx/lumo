@@ -41,7 +41,7 @@ async function verifyClosure({ state, until, check }) {
   };
 
   await state().send("CLOSURE_LUMO_TASK：创建可审核任务，在管家内回答、授权并查看交付。");
-  const briefing = "我开始核对验收要求";
+  const briefing = "我会核对交付文件和验收范围";
   const questionNotice = "有个问题需要你回答";
   const approvalNotice = "在等你授权";
   await until(() => parentReply(briefing)?.lumoProgress, "管家通过公共工具主动发送消息");
@@ -60,7 +60,7 @@ async function verifyClosure({ state, until, check }) {
   const savedParent = (await call("load_state")).sessions.find(
     (session) => session.id === parent.id,
   );
-  for (const text of [briefing, questionNotice, approvalNotice, "已交付，等你验收"]) {
+  for (const text of [briefing, questionNotice, approvalNotice]) {
     const matching = savedParent.messages.filter(
       (message) =>
         message.lumoProgress && message.blocks.some((block) => block.text?.includes(text)),
@@ -70,10 +70,8 @@ async function verifyClosure({ state, until, check }) {
   check(first.stage === "review", "执行成功后的任务应等待用户验收");
   const receipt = parentReply("交付已准备好");
   check(receipt.lumoWorkIds?.includes(first.id), "自动续接回复没有关联原任务");
-  await until(
-    () => document.querySelector(`#message-${receipt.id} .lumo-work-row`),
-    "自动续接回复中的结构化任务回执",
-  );
+  await until(card("查看执行结果", "待审核"), "原派发任务卡更新为待审核");
+  check(!document.querySelector(`#message-${receipt.id} .lumo-work-row`), "汇总下出现重复任务卡");
   check(
     parentSession().messages.some((message) => message.id.startsWith("lumo-result-")),
     "未触发宿主回执",
@@ -144,6 +142,12 @@ async function verifyClosure({ state, until, check }) {
   await confirm();
   await until(card("查看任务详情", "已完成"), "重复验收后原任务卡片更新");
   const final = await task();
+  const routineNotices = parentSession().messages.filter(
+    (message) =>
+      message.id.startsWith("lumo-progress-") &&
+      message.blocks.some((block) => /已经开工|已交付，等你验收|已经完成。/.test(block.text)),
+  );
+  check(!routineNotices.length, "普通任务状态产生了独立通知");
   check(
     final.stage === "done" && final.id === first.id && final.sessionId === first.sessionId,
     "最终保存的任务或会话不一致",
@@ -151,6 +155,7 @@ async function verifyClosure({ state, until, check }) {
   return {
     taskId: final.id,
     sessionId: final.sessionId,
+    manualReworkRunId: revised.runId,
     inConversation: true,
     questionAnswered: true,
     proactiveMessagesPersisted: true,

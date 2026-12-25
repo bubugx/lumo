@@ -848,6 +848,13 @@ struct WebViewAttributes<'a> {
   pub general_autofill_enabled: bool,
 }
 
+impl WebViewAttributes<'_> {
+  // Only Lumo's own app views provide replacement context menus.
+  fn lumo_context_menu(&self) -> bool {
+    matches!(self.id, Some("main" | "pet" | "voice"))
+  }
+}
+
 impl Default for WebViewAttributes<'_> {
   fn default() -> Self {
     Self {
@@ -2626,6 +2633,23 @@ pub struct InitializationScript {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn native_context_menu_remains_available_to_external_webviews() {
+    let mut attributes = WebViewAttributes::default();
+    assert!(!attributes.lumo_context_menu());
+    for (id, app_menu) in [
+      ("main", true),
+      ("pet", true),
+      ("voice", true),
+      ("workspace-browser", false),
+      ("browser-tab", false),
+      ("plugin-panel", false),
+    ] {
+      attributes.id = Some(id);
+      assert_eq!(attributes.lumo_context_menu(), app_menu, "{id}");
+    }
+  }
 
   #[test]
   #[cfg_attr(miri, ignore)]

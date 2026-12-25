@@ -32,6 +32,7 @@ import {
   lumoDiscussions,
   lumoMessageTime,
   lumoWorkByMessage,
+  isRoutineLumoProgress,
 } from "../lib/lumo-discussion";
 import { useLumoWork } from "../lib/lumo-work";
 import { useHub } from "../lib/store";
@@ -67,7 +68,9 @@ function useLumoMessageRelations(session?: Session, remote = false) {
 }
 
 function conversationRows(history: Message[], lumo: boolean, remote: boolean) {
-  const visibleHistory = visibleConversationMessages(history);
+  const visibleHistory = visibleConversationMessages(history).filter(
+    (message) => !lumo || !isRoutineLumoProgress(message),
+  );
   const earlier = lumo ? earlierLumoReplies(visibleHistory) : undefined;
   const visible = earlier
     ? visibleHistory
