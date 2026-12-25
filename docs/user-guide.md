@@ -16,7 +16,11 @@ Lumo 把 Agent、会话、项目、文件和执行工具放在一个工作台。
 
 ## 安装与连接 Agent
 
-从下载页获取对应系统和架构的安装包。打开客户端后，进入「设置 → Agents → 本地 Agent」。已经装过 CLI 时点击「重新检测」。需要安装时打开「安装管理」，选择 Agent 和可用安装方式，核对安装计划后执行。同一入口可以查看安装输出、取消、更新和移除。[官网下载](https://lumo.org.cn/download)
+从[官网下载页](https://lumo.org.cn/download)选择对应系统和架构的安装包。
+
+在 Windows 设置中查看「系统类型」。如果显示基于 x64 的处理器，请下载文件名包含 `windows-x64` 的 `.exe` 文件，双击运行安装向导。安装完成后，从开始菜单打开 Lumo。如果已有窗口最小化到任务栏，点击任务栏中的 Lumo 图标即可返回原会话。
+
+打开客户端后，进入「设置 → Agents → 本地 Agent」。已经装过 CLI 时点击「重新检测」。需要安装时打开「安装管理」，选择 Agent 和可用安装方式，核对安装计划后执行。同一入口可以查看安装输出、取消、更新和移除。
 
 [![设置中的本地 Agent 列表，以及右上角的重新检测和安装管理按钮](assets/user-guide/local-agents.webp)](assets/user-guide/local-agents.webp)
 
