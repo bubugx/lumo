@@ -13,8 +13,18 @@ lumo_load_environment() {
   for key in LUMO_PUBLIC_ORIGIN LUMO_TLS_IP LUMO_TLS_DOMAIN LUMO_DEPLOY_ADMIN; do
     if printenv "$key" >/dev/null; then overrides+=("$key=${!key}"); fi
   done
+  # Existing private copies may still have Windows line endings. Normalize
+  # before Bash parses blank lines and assignments, without rewriting secrets.
+  local normalized
+  if LC_ALL=C grep -q $'\r$' "$file"; then
+    normalized=$(sed $'s/\r$//' "$file") || return 1
+  fi
   set -a
-  source "$file"
+  if [[ ${normalized+x} ]]; then
+    source <(printf '%s\n' "$normalized")
+  else
+    source "$file"
+  fi
   set +a
   if (( ${#overrides[@]} )); then
     for assignment in "${overrides[@]}"; do export "$assignment"; done

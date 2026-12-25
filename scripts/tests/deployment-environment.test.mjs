@@ -147,5 +147,19 @@ test("Bash loads the same private configuration and renders the template without
       await readFile(target, "utf8"),
       original.replace("__LUMO_SERVER_NAME__", "override.example.com"),
     );
+    for (const source of ["\r\nLUMO_TLS_IP=203.0.113.10\r\n", "LUMO_TLS_IP=203.0.113.10\r\n"]) {
+      await writeFile(config, source);
+      render(environment);
+      assert.equal(
+        await readFile(target, "utf8"),
+        original.replace("__LUMO_SERVER_NAME__", "203.0.113.10"),
+      );
+      render({ ...environment, LUMO_TLS_IP: "203.0.113.20" });
+      assert.equal(
+        await readFile(target, "utf8"),
+        original.replace("__LUMO_SERVER_NAME__", "203.0.113.20"),
+      );
+      assert.equal(await readFile(config, "utf8"), source);
+    }
     assert.equal(await readFile(template, "utf8"), original);
   }));
