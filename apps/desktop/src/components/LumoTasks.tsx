@@ -28,16 +28,16 @@ import "./LumoTasks.less";
 
 export function LumoTasks({
   sessionId,
-  runId,
-  workIds,
+  messageWork,
+  relatedWork,
   variant = "compact",
 }: {
   sessionId: string;
-  runId?: string;
-  workIds?: string[];
+  messageWork?: LumoWork[];
+  relatedWork?: boolean;
   variant?: "compact" | "panel" | "message";
 }) {
-  const work = useLumoWork(sessionId);
+  const work = useLumoWork(messageWork ? "" : sessionId);
   const remote = computerReference(sessionId);
   const snapshot = useComputerConnection(remote?.deviceId || "")?.snapshot;
   const localAgents = useHub((s) => (remote ? undefined : s.agents));
@@ -46,9 +46,8 @@ export function LumoTasks({
   const roles = remote ? snapshot?.roles : localRoles;
   return (
     <LumoWorkList
-      work={work}
-      runId={runId}
-      workIds={workIds}
+      work={messageWork ?? work}
+      relatedWork={relatedWork}
       variant={variant}
       agentName={(id) => agents?.find((agent) => agent.id === id)?.name}
       roleName={(id) => roles?.find((role) => role.id === id)?.name}
@@ -62,8 +61,7 @@ export function LumoTasks({
 
 export function LumoWorkList({
   work,
-  runId,
-  workIds,
+  relatedWork,
   variant = "compact",
   agentName,
   roleName,
@@ -71,20 +69,14 @@ export function LumoWorkList({
   onSettings,
 }: {
   work: LumoWork[];
-  runId?: string;
-  workIds?: string[];
+  relatedWork?: boolean;
   variant?: "compact" | "panel" | "message";
   agentName: (id: string) => string | undefined;
   roleName: (id?: string) => string | undefined;
   onOpen: (item: LumoWork) => void;
   onSettings?: () => void;
 }) {
-  const receipt = !!workIds?.length;
-  const scoped =
-    runId || receipt
-      ? work.filter((item) => (runId && item.sourceRunId === runId) || workIds?.includes(item.id))
-      : work;
-  const shown = visibleLumoWork(scoped, variant);
+  const shown = visibleLumoWork(work, variant);
   if (!shown.length && variant !== "panel") return null;
   const states = shown.map(lumoWorkState);
   const running = states.filter((state) =>
@@ -159,8 +151,8 @@ export function LumoWorkList({
   );
   if (variant === "message")
     return (
-      <section className="lumo-message-work" aria-label={receipt ? "关联工作进度" : "本轮派发"}>
-        <small>{receipt ? "关联工作进度" : `已安排 ${shown.length} 项工作`}</small>
+      <section className="lumo-message-work" aria-label={relatedWork ? "关联工作进度" : "本轮派发"}>
+        <small>{relatedWork ? "关联工作进度" : `已安排 ${shown.length} 项工作`}</small>
         {rows}
       </section>
     );

@@ -25,10 +25,13 @@ export function AuthorizedComputers() {
     pending.current = true;
     try {
       if (
-        !(await confirmAction(`允许「${name}」查看主屏幕并使用鼠标和键盘操作各应用？`, {
-          title: "确认桌面配对",
-          confirmText: "允许控制桌面",
-        }))
+        !(await confirmAction(
+          `允许「${name}」查看本机各显示器的完整画面，并使用鼠标和键盘操作各应用？`,
+          {
+            title: "确认桌面配对",
+            confirmText: "允许控制桌面",
+          },
+        ))
       )
         return;
       setBusy(channel);

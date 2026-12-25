@@ -11,15 +11,17 @@ type Entry = [
   characters: number,
 ];
 type Estimate = { lengths: readonly number[]; characters: number };
+export type SnapshotPage = { bytes: Uint8Array; length: number; count: number };
 const pending = new WeakMap<
-  Pick<Message, "blocks">,
-  { identity: Blocks; read: () => Blocks; estimate: Estimate }
+  object,
+  { identity: Blocks; bytes: Uint8Array; pages: Page[]; estimate: Estimate }
 >();
 export function coldEstimate(message: Pick<Message, "blocks">) {
   return pending.get(message)?.estimate;
 }
 export function readSearchBlocks(message: Message): Blocks {
-  return pending.get(message)?.read() ?? message.blocks;
+  const history = pending.get(message);
+  return history ? readBlocks(history.bytes, history.pages) : message.blocks;
 }
 
 // The same array identity survives the first access. Never expose a placeholder
@@ -28,23 +30,37 @@ export function pendingBlocks(message: Message) {
   return pending.get(message)?.identity;
 }
 
+export function pendingBlockPages(
+  message: object,
+): { bytes: Uint8Array; pages: Page[] } | undefined {
+  return pending.get(message);
+}
+
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+export function decodeSnapshotPage({ bytes, length, count }: SnapshotPage): Blocks {
+  const raw = decompress(bytes);
+  if (raw.length !== length) throw Error("会话历史页长度不一致");
+  const blocks = JSON.parse(decoder.decode(raw));
+  if (!Array.isArray(blocks) || blocks.length !== count) throw Error("会话历史内容不完整");
+  return blocks;
+}
+
+function readBlocks(bytes: Uint8Array, pages: Page[]): Blocks {
+  const blocks: Blocks = [];
+  let offset = 0;
+  for (const [size, length, count] of pages) {
+    blocks.push(
+      ...decodeSnapshotPage({ bytes: bytes.subarray(offset, offset + size), length, count }),
+    );
+    offset += size;
+  }
+  return blocks;
+}
+
 function attach(message: Message, bytes: Uint8Array, pages: Page[], estimate: Estimate) {
   const identity: Blocks = [];
-  const read = () => {
-    const decoded: Blocks = [];
-    let offset = 0;
-    const decoder = new TextDecoder("utf-8", { fatal: true });
-    for (const [size, length, count] of pages) {
-      const raw = decompress(bytes.subarray(offset, offset + size));
-      if (raw.length !== length) throw Error("会话历史页长度不一致");
-      const blocks = JSON.parse(decoder.decode(raw));
-      if (!Array.isArray(blocks) || blocks.length !== count) throw Error("会话历史内容不完整");
-      decoded.push(...blocks);
-      offset += size;
-    }
-    return decoded;
-  };
-  pending.set(message, { identity, read, estimate });
+  pending.set(message, { identity, bytes, pages, estimate });
   const install = (blocks: Blocks) => {
     Object.defineProperty(message, "blocks", {
       enumerable: true,
@@ -59,7 +75,7 @@ function attach(message: Message, bytes: Uint8Array, pages: Page[], estimate: Es
     enumerable: true,
     configurable: true,
     get() {
-      const decoded = read();
+      const decoded = readBlocks(bytes, pages);
       for (const block of decoded) identity.push(block);
       return install(identity);
     },

@@ -5,11 +5,10 @@ use super::{
     AppHandle, Emitter,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
-    hash::{DefaultHasher, Hasher},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -26,19 +25,39 @@ mod platform {
     pub(super) fn ready() -> Result<(), String> {
         Err("这台电脑暂不支持远程桌面".into())
     }
-    pub(super) fn dimensions() -> Result<(u32, u32), String> {
+    pub(super) fn displays() -> Result<Vec<super::Display>, String> {
         Err("无法读取屏幕".into())
     }
-    pub(super) fn capture(_: (u32, u32)) -> Result<Vec<u8>, String> {
+    pub(super) fn capture(_: &super::Display, _: (u32, u32)) -> Result<Vec<u8>, String> {
         Err("无法读取屏幕".into())
     }
-    pub(super) fn input(_: super::Input, _: (u32, u32)) -> Result<(), String> {
+    pub(super) fn input(_: super::Input, _: &super::Display) -> Result<(), String> {
         ready()
     }
 }
 
 const IDLE: Duration = Duration::from_secs(15);
 const RECENT_REVISION: Duration = Duration::from_secs(1);
+const MIN_CAPTURE_INTERVAL: Duration = Duration::from_millis(85);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct Display {
+    id: String,
+    #[serde(skip)]
+    origin: (i32, i32),
+    #[serde(skip)]
+    size: (u32, u32),
+    primary: bool,
+}
+
+fn selected_display<'a>(displays: &'a [Display], id: Option<&str>) -> &'a Display {
+    // The list starts with the primary display. If the selected display
+    // was unplugged, return to the primary display.
+    displays
+        .iter()
+        .find(|display| Some(display.id.as_str()) == id)
+        .unwrap_or(&displays[0])
+}
 const CLOSED: &str = "远程桌面已关闭，请重新连接";
 const CHANGED: &str = "桌面画面已变化，请核对后重试";
 const RETRY_FRAME: &str = "桌面画面暂时无法更新";
@@ -142,8 +161,11 @@ struct View {
     channel: String,
     last: Instant,
     capturing: bool,
-    size: (u32, u32),
-    hash: Option<u64>,
+    capture_started: Instant,
+    displays: Vec<Display>,
+    display: Display,
+    frame_width: u32,
+    pixels: Option<Arc<Vec<u8>>>,
     revision: String,
     previous: VecDeque<(String, Instant)>,
     last_input: Option<Instant>,
@@ -157,10 +179,10 @@ impl View {
             && args["id"] == self.id
             && self.last.elapsed() < IDLE
     }
-    fn accepts(&self, rev: &Value, size: (u32, u32)) -> bool {
+    fn accepts(&self, rev: &Value, display: &Display) -> bool {
         // A new frame can be in flight while the user clicks the preceding one.
-        self.size == size
-            && self.hash.is_some()
+        self.display == *display
+            && self.pixels.is_some()
             && self.last.elapsed() < Duration::from_secs(4)
             && (rev == &self.revision
                 || self
@@ -184,7 +206,7 @@ fn pause_for_secure_input(slot: &mut Option<View>) -> Option<&str> {
     let view = slot.as_mut()?;
     view.protection_epoch = view.protection_epoch.wrapping_add(1);
     view.previous.clear();
-    view.hash.take().map(|_| view.connection.as_str())
+    view.pixels.take().map(|_| view.connection.as_str())
 }
 
 fn pause_sharing(app: &AppHandle, slot: &mut Option<View>) {
@@ -231,54 +253,66 @@ impl Control {
     }
 }
 
-fn scaled((width, height): (u32, u32)) -> (u32, u32) {
-    let scale = (1440.0 / width as f64).min(1000.0 / height as f64).min(1.);
+fn scaled((width, height): (u32, u32), max_width: u32) -> (u32, u32) {
+    let scale = (max_width as f64 / width as f64)
+        .min(1000.0 / height as f64)
+        .min(1.);
     let round = |n| ((n as f64 * scale).round() as u32).max(1);
     (round(width), round(height))
 }
 
-fn jpeg(rgb: &[u8], (w, h): (u32, u32)) -> Result<String, String> {
+fn jpeg(rgb: &[u8], (w, h): (u32, u32), compact: bool) -> Result<String, String> {
     let mut bytes = Vec::new();
-    for quality in [72, 46, 24, 10] {
+    let (qualities, target_bytes) = if compact {
+        ([65, 45, 24, 10], 110_000)
+    } else {
+        ([72, 50, 28, 10], 180_000)
+    };
+    for quality in qualities {
         bytes.clear();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
             .encode(rgb, w, h, image::ExtendedColorType::Rgb8)
             .map_err(|_| "桌面画面编码失败")?;
-        if bytes.len() <= 240_000 {
+        if bytes.len() <= target_bytes || (quality == 10 && bytes.len() <= 240_000) {
             return Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)));
         }
     }
     Err("桌面画面过大，请重试".into())
 }
 
-fn ready() -> Result<(u32, u32), String> {
+fn ready() -> Result<Vec<Display>, String> {
     if !desktop_unlocked() {
         return Err("电脑已锁定或不在当前登录桌面".into());
     }
     platform::ready()?;
-    let size = platform::dimensions()?;
-    if size.0 == 0 || size.1 == 0 {
-        return Err("主屏幕不可用".into());
+    let mut displays = platform::displays()?;
+    displays.retain(|display| display.size.0 > 0 && display.size.1 > 0);
+    displays.sort_by(|a, b| (!a.primary, &a.id).cmp(&(!b.primary, &b.id)));
+    if displays.is_empty() {
+        return Err("没有可用的显示器".into());
     }
-    Ok(size)
+    displays.truncate(16);
+    Ok(displays)
 }
+
+type Capture = Option<(Arc<Vec<u8>>, String)>;
 
 fn checked_capture(
     method: &str,
-    same_size: Result<bool, String>,
+    same_display: Result<bool, String>,
     interrupted: bool,
-    capture: Result<(u64, Option<String>), String>,
-) -> Result<(u64, Option<String>), String> {
+    capture: Result<Capture, String>,
+) -> Result<Capture, String> {
     // A locked desktop ends the viewer even if secure input interrupted this frame.
-    let same_size = same_size?;
+    let same_display = same_display?;
     if interrupted {
         return Err(SECURE_INPUT.into());
     }
     match capture {
         Err(error) if error == SECURE_INPUT => Err(error),
-        Ok(frame) if same_size => Ok(frame),
+        Ok(frame) if same_display => Ok(frame),
         _ if method == "remote_screen_frame" => Err(RETRY_FRAME.into()),
-        _ if !same_size => Err(CHANGED.into()),
+        _ if !same_display => Err(CHANGED.into()),
         result => result,
     }
 }
@@ -314,7 +348,7 @@ fn handle(
 ) -> Result<Value, String> {
     let live = || access.active() && peer.has_changed().is_ok();
     let lock = || access.screen.0.lock().unwrap_or_else(|e| e.into_inner());
-    let (id, old_hash, size, protection_epoch) = {
+    let (id, display, displays, frame_width, protection_epoch, old_pixels) = {
         let mut guard = lock();
         if !live() {
             return Err(CLOSED.into());
@@ -323,11 +357,13 @@ fn handle(
             let viewer = args["viewer"]
                 .as_str()
                 .filter(|value| !value.is_empty() && value.len() <= 80);
-            let size = ready().inspect_err(|err| {
+            let displays = ready().inspect_err(|err| {
                 if err == SECURE_INPUT {
                     pause_sharing(app, &mut guard);
                 }
             })?;
+            let display = selected_display(&displays, args["displayId"].as_str()).clone();
+            let frame_width = args["maxWidth"].as_u64().unwrap_or(1440).clamp(640, 1440) as u32;
             if let Some(current) = guard.as_mut().filter(|view| view.last.elapsed() < IDLE) {
                 if current.connection != c.connection_id
                     || current.channel != c.channel
@@ -340,7 +376,16 @@ fn handle(
                     return Err(RETRY_FRAME.into());
                 }
                 current.capturing = true;
-                (current.id.clone(), None, size, current.protection_epoch)
+                current.capture_started = Instant::now();
+                current.frame_width = frame_width;
+                (
+                    current.id.clone(),
+                    display,
+                    displays,
+                    frame_width,
+                    current.protection_epoch,
+                    None,
+                )
             } else {
                 if let Some(other) = guard.as_ref() {
                     status(app, &other.connection, false);
@@ -351,17 +396,20 @@ fn handle(
                     viewer: viewer.map(str::to_owned),
                     connection: c.connection_id.clone(),
                     channel: c.channel.clone(),
-                    size,
+                    display: display.clone(),
+                    displays: Vec::new(),
+                    frame_width,
                     capturing: true,
+                    capture_started: Instant::now(),
                     last: Instant::now(),
                     revision: String::new(),
                     previous: VecDeque::new(),
-                    hash: None,
+                    pixels: None,
                     last_input: None,
                     protection_epoch: 0,
                 });
                 access.screen.expire(app.clone(), id.clone());
-                (id, None, size, 0)
+                (id, display, displays, frame_width, 0, None)
             }
         } else {
             let view = guard
@@ -373,8 +421,8 @@ fn handle(
                 status(app, &c.connection_id, false);
                 return Ok(json!({"ok":true}));
             }
-            let size = match ready() {
-                Ok(size) => size,
+            let displays = match ready() {
+                Ok(displays) => displays,
                 Err(err) if err == SECURE_INPUT => {
                     pause_sharing(app, &mut guard);
                     return Err(err);
@@ -387,7 +435,8 @@ fn handle(
             };
             if method == "remote_screen_input" {
                 let action = Input::parse(&args["action"])?;
-                if !view.accepts(&args["revision"], size) {
+                let display = selected_display(&displays, Some(&view.display.id));
+                if !view.accepts(&args["revision"], display) {
                     return Err(CHANGED.into());
                 }
                 if view
@@ -400,7 +449,7 @@ fn handle(
                     return Err(CLOSED.into());
                 }
                 view.last_input = (!matches!(action, Input::Move { .. })).then(Instant::now);
-                if let Err(err) = platform::input(action, size) {
+                if let Err(err) = platform::input(action, display) {
                     if err == SECURE_INPUT {
                         pause_sharing(app, &mut guard);
                     }
@@ -412,44 +461,48 @@ fn handle(
                 return Err("不支持的桌面请求".into());
             }
             if view.capturing {
-                // A capture still in progress cannot certify the freshness of the last frame.
                 return Err(RETRY_FRAME.into());
             }
-            if view.last.elapsed() < Duration::from_millis(180)
-                && view.hash.is_some()
-                && size == view.size
-                && args["revision"] == view.revision
+            let display = selected_display(
+                &displays,
+                args["displayId"].as_str().or(Some(&view.display.id)),
+            )
+            .clone();
+            let same = display == view.display
+                && displays == view.displays
+                && args["revision"] == view.revision;
+            if same
+                && view.pixels.is_some()
+                && view.capture_started.elapsed() < MIN_CAPTURE_INTERVAL
             {
                 return Ok(Value::Null);
             }
             view.capturing = true;
-            let same = size == view.size && args["revision"] == view.revision;
+            view.capture_started = Instant::now();
             (
                 view.id.clone(),
-                view.hash.filter(|_| same),
-                size,
+                display,
+                displays,
+                view.frame_width,
                 view.protection_epoch,
+                view.pixels.as_ref().filter(|_| same).cloned(),
             )
         }
     };
     // Capture and encode outside the lock so a local stop never waits for JPEG compression.
-    let target = scaled(size);
+    let target = scaled(display.size, frame_width);
     let capture = (|| {
-        let pixels = platform::capture(target)?;
-        let mut hasher = DefaultHasher::new();
-        hasher.write(&pixels);
-        let hash = hasher.finish();
-        let image = if Some(hash) == old_hash {
-            None
-        } else {
-            Some(jpeg(&pixels, target)?)
-        };
-        Ok((hash, image))
+        let pixels = platform::capture(&display, target)?;
+        if old_pixels.as_deref() == Some(&pixels) {
+            return Ok(None);
+        }
+        let image = jpeg(&pixels, target, frame_width <= 1080)?;
+        Ok(Some((Arc::new(pixels), image)))
     })();
-    let same_size = if !live() {
+    let same_display = if !live() {
         Err(CLOSED.to_string())
     } else {
-        ready().map(|current| current == size)
+        ready().map(|current| current.contains(&display))
     };
     let mut guard = lock();
     let view = guard
@@ -458,7 +511,7 @@ fn handle(
         .ok_or(CLOSED)?;
     view.capturing = false;
     let interrupted = view.protection_epoch != protection_epoch;
-    let (hash, image) = match checked_capture(method, same_size, interrupted, capture) {
+    let captured = match checked_capture(method, same_display, interrupted, capture) {
         Ok(result) => result,
         Err(err) if err == SECURE_INPUT => {
             pause_sharing(app, &mut guard);
@@ -472,13 +525,13 @@ fn handle(
         }
     };
     view.last = Instant::now();
-    let Some(image) = image else {
+    let Some((pixels, image)) = captured else {
         return Ok(Value::Null);
     };
     let previous = std::mem::replace(&mut view.revision, Uuid::new_v4().to_string());
-    if view.size != size {
+    if view.display != display {
         view.previous.clear();
-    } else if view.hash.is_some() {
+    } else if view.pixels.is_some() {
         view.previous
             .retain(|(_, at)| at.elapsed() < RECENT_REVISION);
         if view.previous.len() == 8 {
@@ -486,11 +539,15 @@ fn handle(
         }
         view.previous.push_back((previous, Instant::now()));
     }
-    if view.hash.replace(hash).is_none() {
+    if view.pixels.replace(pixels).is_none() {
         status(app, &c.connection_id, true);
     }
-    view.size = size;
-    Ok(json!({"id":id,"width":target.0,"height":target.1,"revision":view.revision,"image":image}))
+    view.display = display;
+    view.displays = displays;
+    Ok(json!({
+        "id":id, "width":target.0, "height":target.1, "revision":view.revision, "image":image,
+        "displayId":view.display.id, "displays":view.displays
+    }))
 }
 
 #[cfg(test)]
@@ -525,11 +582,11 @@ mod tests {
 
     #[test]
     fn dimensions_and_jpeg_stay_within_the_viewer_limits() {
-        assert_eq!(scaled((3840, 2160)), (1440, 810));
-        assert_eq!(scaled((1080, 1920)), (563, 1000));
-        assert_eq!(scaled((800, 600)), (800, 600));
+        assert_eq!(scaled((3840, 2160), 1440), (1440, 810));
+        assert_eq!(scaled((1080, 1920), 1440), (563, 1000));
+        assert_eq!(scaled((800, 600), 1440), (800, 600));
         let rgb = vec![48; 160 * 90 * 3];
-        let data = jpeg(&rgb, (160, 90)).unwrap();
+        let data = jpeg(&rgb, (160, 90), true).unwrap();
         let decoded = STANDARD
             .decode(data.strip_prefix("data:image/jpeg;base64,").unwrap())
             .unwrap();
@@ -544,15 +601,23 @@ mod tests {
             channel: "mobile".into(),
             id: "viewer".into(),
             viewer: Some("request".into()),
-            size: (1920, 1080),
+            display: Display {
+                id: "main".into(),
+                origin: (0, 0),
+                size: (1920, 1080),
+                primary: true,
+            },
+            displays: Vec::new(),
+            frame_width: 1440,
             revision: "now".into(),
             previous: VecDeque::from([
                 ("earlier".into(), Instant::now()),
                 ("last".into(), Instant::now()),
             ]),
-            hash: Some(99),
+            pixels: Some(Arc::new(vec![0])),
             last: Instant::now(),
             capturing: false,
+            capture_started: Instant::now(),
             last_input: None,
             protection_epoch: 0,
         }
@@ -567,18 +632,18 @@ mod tests {
             );
         }
         assert_eq!(
-            checked_capture("remote_screen_frame", Ok(false), false, Ok((99, None))).unwrap_err(),
+            checked_capture("remote_screen_frame", Ok(false), false, Ok(None)).unwrap_err(),
             RETRY_FRAME
         );
         assert_eq!(
-            checked_capture("remote_screen_open", Ok(false), false, Ok((99, None))).unwrap_err(),
+            checked_capture("remote_screen_open", Ok(false), false, Ok(None)).unwrap_err(),
             CHANGED
         );
     }
 
     #[test]
     fn a_locked_desktop_ends_even_an_interrupted_capture() {
-        let interrupted = |size| checked_capture("remote_screen_frame", size, true, Ok((99, None)));
+        let interrupted = |size| checked_capture("remote_screen_frame", size, true, Ok(None));
         let locked = "电脑已锁定或不在当前登录桌面";
         assert_eq!(interrupted(Err(locked.into())), Err(locked.into()));
         assert_eq!(interrupted(Ok(true)), Err(SECURE_INPUT.into()));
@@ -591,17 +656,17 @@ mod tests {
         assert_eq!(pause_for_secure_input(&mut slot), None);
         let view = slot.as_mut().unwrap();
         assert_eq!(view.protection_epoch, 2);
-        assert!(!view.accepts(&json!("now"), view.size));
-        assert!(!view.accepts(&json!("earlier"), view.size));
+        assert!(!view.accepts(&json!("now"), &view.display));
+        assert!(!view.accepts(&json!("earlier"), &view.display));
         view.revision = "resumed".into();
-        view.hash = Some(99);
-        assert!(view.accepts(&json!("resumed"), view.size));
-        assert!(!view.accepts(&json!("earlier"), view.size));
+        view.pixels = Some(Arc::new(vec![0]));
+        assert!(view.accepts(&json!("resumed"), &view.display));
+        assert!(!view.accepts(&json!("earlier"), &view.display));
 
         let mut opening = Some(View {
             revision: String::new(),
             previous: VecDeque::new(),
-            hash: None,
+            pixels: None,
             capturing: true,
             ..active_view()
         });
@@ -622,7 +687,7 @@ mod tests {
             key: None,
         };
         let mut view = active_view();
-        let size = view.size;
+        let display = view.display.clone();
         let args = json!({"id":"viewer"});
         assert!(view.matches(&c, &args));
         assert!(!view.matches(
@@ -633,15 +698,29 @@ mod tests {
             &args
         ));
         assert!(!view.matches(&c, &json!({"id":"old"})));
-        assert!(view.accepts(&json!("now"), size));
-        assert!(view.accepts(&json!("last"), size));
-        assert!(view.accepts(&json!("earlier"), size));
-        assert!(!view.accepts(&json!("other"), size));
-        assert!(!view.accepts(&json!("now"), (800, 600)));
+        assert!(view.accepts(&json!("now"), &display));
+        assert!(view.accepts(&json!("last"), &display));
+        assert!(view.accepts(&json!("earlier"), &display));
+        assert!(!view.accepts(&json!("other"), &display));
+        let secondary = Display {
+            id: "external".into(),
+            origin: (-1920, 0),
+            primary: false,
+            ..display.clone()
+        };
+        assert!(!view.accepts(&json!("now"), &secondary));
+        assert_eq!(
+            selected_display(&[display.clone(), secondary.clone()], Some("external")),
+            &secondary
+        );
+        assert_eq!(
+            selected_display(&[display.clone()], Some("external")),
+            &display
+        );
         view.previous[1].1 = Instant::now() - Duration::from_secs(2);
-        assert!(!view.accepts(&json!("last"), size));
+        assert!(!view.accepts(&json!("last"), &display));
         view.last = Instant::now() - IDLE;
         assert!(!view.matches(&c, &args));
-        assert!(!view.accepts(&json!("now"), size));
+        assert!(!view.accepts(&json!("now"), &display));
     }
 }

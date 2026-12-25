@@ -21,7 +21,8 @@ page.on("console", (message) => {
   if (message.type() === "error" && !message.location().url.endsWith("/favicon.ico"))
     errors.push(message.text());
 });
-const capture = (name) => page.screenshot({ path: join(output, name + ".png") });
+const capture = (name) =>
+  page.screenshot({ path: join(output, name + ".png"), animations: "disabled" });
 const open = async (name) => {
   await page.getByRole("button", { name: "更多任务操作", exact: true }).click();
   await page.getByRole("menuitem", { name, exact: true }).click();
@@ -94,16 +95,39 @@ try {
   await page.getByRole("button", { name: "暂停自动调度", exact: true }).click();
   await readyBadge.waitFor({ state: "detached" });
   await capture("queues-board-light");
-  await page.locator(".inbox-sidebar-new").click();
   const create = page.getByRole("dialog", { name: "新建任务", exact: true });
-  assert(
-    (
-      await create.getByRole("combobox", { name: "新任务所属队列", exact: true }).textContent()
-    ).includes("版本发布"),
-  );
-  await create.getByRole("button", { name: "取消", exact: true }).click();
+  const createReadyTask = async (title, group) => {
+    await page.locator(".inbox-sidebar-new").click();
+    await create.getByRole("textbox", { name: "任务名称", exact: true }).fill(title);
+    await create.getByRole("textbox", { name: "任务说明", exact: true }).fill("核对任务分组");
+    assert.equal(await create.getByRole("combobox", { name: /队列/ }).count(), 0);
+    const submit = create.getByRole("button", { name: "创建任务", exact: true });
+    await create.locator("button:not(:disabled)").and(submit).waitFor();
+    if (group) {
+      await create.getByText(`将归入「${group}」`, { exact: true }).waitFor();
+      await capture("queues-create-in-group");
+    } else {
+      assert.equal(await create.getByText(/将归入|默认队列/).count(), 0);
+    }
+    await submit.click();
+    await create.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "关闭任务详情", exact: true }).click();
+    return page.evaluate(
+      (name) => window.taskManagementQA.items().find((item) => item.title === name),
+      title,
+    );
+  };
+  const grouped = await createReadyTask("从队列新建的任务", "版本发布");
+  assert.equal(grouped.automation?.columnId, release.id);
+  await page
+    .getByRole("navigation", { name: "任务视图" })
+    .getByRole("button", { name: /全部任务/ })
+    .click();
+  const ungrouped = await createReadyTask("从全部任务新建", "");
+  assert.equal(ungrouped.automation?.columnId, undefined);
+  await page.getByRole("button", { name: "查看队列：版本发布", exact: true }).click();
   checks.push(
-    "Assigning and filtering groups preserves all five stages; only ready tasks show the global badge when enabled; new tasks inherit the selected queue",
+    "Grouping preserves the five stages and global scheduling remains independent; creating from a queue inherits it and creating from All Tasks needs no group",
   );
 
   const detail = page.getByRole("region", { name: "任务详情", exact: true });
@@ -122,17 +146,20 @@ try {
     assert.equal(await settings.count(), 1);
     assert.equal(await settings.getAttribute("open"), null);
     assert.equal(await roleSelect.isVisible(), false);
-    assert.equal(await queueSelect.isVisible(), false);
+    assert.equal(await queueSelect.count(), 0);
   };
   const checkExpandedSettings = async () => {
     await roleSelect.waitFor();
-    await queueSelect.waitFor();
-    const fields = settings.locator(".inbox-task-setting-fields > .inbox-field");
-    const [role, queue] = await Promise.all([
-      fields.first().boundingBox(),
-      fields.last().boundingBox(),
-    ]);
-    assert(queue.y - role.y - role.height >= 15.5, "Role and queue fields have space between them");
+    assert.equal(await queueSelect.count(), 0);
+  };
+  const detailQueueAction = async (name, screenshot) => {
+    await detail.getByRole("button", { name: "任务更多操作", exact: true }).click();
+    const action = page.getByRole("menuitem", { name, exact: true });
+    if (screenshot) {
+      await action.waitFor();
+      await capture(screenshot);
+    }
+    await action.click();
   };
 
   await page.getByRole("button", { name: "查看任务：核对任务状态与操作", exact: true }).click();
@@ -150,9 +177,9 @@ try {
   await page.locator('[data-task-id="clarify-task"]').waitFor({ state: "hidden" });
   const afterOtherTitle = await detail.getByRole("textbox", { name: "任务名称" }).inputValue();
   const afterOtherMove = await instruction.inputValue();
-  await queueSelect.click();
-  await page.getByRole("option", { name: "内容制作", exact: true }).click();
+  await detailQueueAction("移入内容制作", "queues-detail-menu");
   await page.locator('[data-task-id="delete-task"]').waitFor({ state: "hidden" });
+  assert.match(await detail.locator(".inbox-detail-topline").innerText(), /内容制作/);
   assert.deepEqual(
     [afterOtherTitle, afterOtherMove, await instruction.inputValue()],
     ["核对任务状态与操作", draft, draft],
@@ -188,17 +215,20 @@ try {
   await checkCollapsedSettings();
   await settingsSummary.press("Space");
   await checkExpandedSettings();
-  await queueSelect.click();
-  await page.getByRole("option", { name: "内容制作", exact: true }).click();
+  await detailQueueAction("移出队列");
   await page.locator('[data-task-id="review-task"]').waitFor({ state: "hidden" });
   const moved = (await page.evaluate(() => window.taskManagementQA.items())).find(
     (item) => item.id === "review-task",
   );
   assert.equal(moved.stage, "review");
-  assert.equal(moved.automation.columnId, content.id);
+  assert.equal(moved.automation.columnId, undefined);
+  assert.doesNotMatch(
+    await detail.locator(".inbox-detail-topline").innerText(),
+    /版本发布|默认队列/,
+  );
   await page.getByRole("button", { name: "关闭任务详情", exact: true }).click();
   checks.push(
-    "One task settings panel starts collapsed, opens and closes both fields with the keyboard, and preserves the task stage when moving queues",
+    "Task settings keep role controls and keyboard disclosure; removing a group from the task menu preserves its stage",
   );
 
   for (const scenario of [

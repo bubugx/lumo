@@ -77,6 +77,7 @@ import { PluginPermissions } from "./PluginPermissions";
 import { permissionNames } from "../lib/plugin-permissions";
 import { Marketplace } from "./Marketplace";
 import { CliManager } from "./CliManager";
+import { DevecoSetup } from "./DevecoSetup";
 import { ProviderAccounts, ProviderInstancePicker } from "./ProviderAccounts";
 import { supportsInstances } from "../lib/provider-instances";
 import { PluginGuide } from "./PluginGuide";
@@ -199,12 +200,16 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
           ) : tab === "archive" ? (
             <ArchivedSessions />
           ) : tab === "shares" ? (
-            <section>
-              <Heading title="分享管理" />
-              <Suspense fallback={<p role="status">正在加载分享…</p>}>
-                <ConversationShareManager />
-              </Suspense>
-            </section>
+            <Suspense
+              fallback={
+                <section>
+                  <Heading title="分享管理" />
+                  <p role="status">正在加载分享…</p>
+                </section>
+              }
+            >
+              <ConversationShareManager />
+            </Suspense>
           ) : tab === "remote" ? (
             <DevicesSettings target={target?.tab === "remote" ? target.itemId : undefined} />
           ) : tab === "lumo" ? (
@@ -434,6 +439,7 @@ function Agents() {
 
 function LocalAgents() {
   const [accounts, setAccounts] = useState<Agent | null>(null);
+  const [devecoSetup, setDevecoSetup] = useState<Agent>();
   const [query, setQuery] = useState("");
   const s = useHub(),
     [editing, setEditing] = useState<Agent | null>(null);
@@ -460,7 +466,7 @@ function LocalAgents() {
                           {
                             ready: "已就绪",
                             login_required: a.protocol === "claude" ? "原生账号未登录" : "需要登录",
-                            unknown: "状态待确认",
+                            unknown: a.id === "deveco" ? "已安装" : "状态待确认",
                             unavailable: "需要修复",
                           }[d?.readiness || "unknown"]
                         }
@@ -481,6 +487,11 @@ function LocalAgents() {
                 {supportsInstances(a) && (
                   <UiButton className="secondary" onClick={() => setAccounts(a)}>
                     账号
+                  </UiButton>
+                )}
+                {a.id === "deveco" && (
+                  <UiButton className="secondary" onClick={() => setDevecoSetup(a)}>
+                    使用设置
                   </UiButton>
                 )}
                 <UiButton className="secondary" onClick={() => setEditing(a)}>
@@ -530,6 +541,7 @@ function LocalAgents() {
         </p>
       </details>
       {editing && <AgentForm agent={editing} onClose={() => setEditing(null)} />}
+      {devecoSetup && <DevecoSetup agent={devecoSetup} onClose={() => setDevecoSetup(undefined)} />}
       {accounts && (
         <ProviderAccounts agent={accounts} allowAccountSwitch onClose={() => setAccounts(null)} />
       )}
@@ -1251,6 +1263,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
   const [form, setForm] = useState(role);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const agent = s.agents.find((agent) => agent.id === form.agentId);
   async function persistRole(nextRole: Role) {
     if (busy) return;
     setBusy(true);
@@ -1278,7 +1291,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
             s.notify("请填写角色身份与工作方式");
             return;
           }
-          if (form.profileId && s.agents.find((a) => a.id === form.agentId)?.protocol === "acp") {
+          if (form.profileId && agent?.protocol === "acp") {
             s.notify("当前 Agent 不支持自定义模型接口，请选择 Agent 原生配置或切换 Agent。");
             return;
           }
@@ -1304,6 +1317,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
           <label>
             使用 Agent
             <SelectField
+              aria-label="使用 Agent"
               value={form.agentId}
               onChange={(e) =>
                 setForm({
@@ -1325,26 +1339,28 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
                 ))}
             </SelectField>
           </label>
+          {agent && (supportsInstances(agent) || form.providerInstanceId) && (
+            <label>
+              账号
+              <ProviderInstancePicker
+                agent={agent}
+                value={form.providerInstanceId}
+                disabled={false}
+                onChange={(providerInstanceId) =>
+                  setForm({
+                    ...form,
+                    providerInstanceId,
+                    nativeModel: undefined,
+                    reasoningEffort: undefined,
+                  })
+                }
+              />
+            </label>
+          )}
         </div>
-        <ProviderInstancePicker
-          agent={s.agents.find((agent) => agent.id === form.agentId)}
-          value={form.providerInstanceId}
-          disabled={false}
-          onChange={(providerInstanceId) =>
-            setForm({
-              ...form,
-              providerInstanceId,
-              nativeModel: undefined,
-              reasoningEffort: undefined,
-            })
-          }
-        />
         <ModelPicker
           variant="form"
-          agent={(() => {
-            const agent = s.agents.find((a) => a.id === form.agentId);
-            return agent ? { ...agent, instanceId: form.providerInstanceId } : undefined;
-          })()}
+          agent={agent ? { ...agent, instanceId: form.providerInstanceId } : undefined}
           session={form}
           disabled={false}
           patch={(data) =>
@@ -1356,7 +1372,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
             }))
           }
         />
-        {s.agents.find((a) => a.id === form.agentId)?.protocol === "acp" && (
+        {agent?.protocol === "acp" && (
           <p className="form-hint">ACP 仅支持账号内模型；自定义接口请使用 Codex 或 Claude Code。</p>
         )}
         <label>

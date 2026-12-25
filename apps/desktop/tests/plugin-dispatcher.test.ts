@@ -85,6 +85,25 @@ describe("plugin application service", () => {
     f.state().plugins[0].manifest.permissions = [];
     await expect(f.dispatcher.invoke("storage.set", { key: "one", value: 1 })).rejects.toThrow();
   });
+  test("refreshes the owning session's file changes after a worktree mutation", async () => {
+    const f = fixture(false, undefined, "lumo.git-workspace");
+    await f.dispatcher.invoke("git.write", { operation: "discard" });
+    expect(f.dependencies.emit).toHaveBeenCalledExactlyOnceWith("lumo:files-changed", {
+      sessionId: "session",
+    });
+    vi.mocked(f.dependencies.emit).mockClear();
+    await f.dispatcher.invoke("git.write", { operation: "branchCreate" });
+    expect(f.dependencies.emit).toHaveBeenCalledExactlyOnceWith("lumo:project-git-change", {
+      sessionId: "session",
+      worktreeChanged: false,
+    });
+    vi.mocked(f.dependencies.emit).mockClear();
+    await f.dispatcher.invoke("git.write", { operation: "switch" });
+    expect(f.dependencies.emit).toHaveBeenCalledExactlyOnceWith("lumo:project-git-change", {
+      sessionId: "session",
+      worktreeChanged: true,
+    });
+  });
   test("gateway discovery and calls use authenticated plugin and bound session identities", async () => {
     const f = fixture();
     f.state().plugins[0].manifest.permissions.push("tools.call");

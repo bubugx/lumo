@@ -8,6 +8,7 @@ import {
   earlierLumoReplies,
   lumoDiscussions,
   lumoMessageTime,
+  lumoWorkByMessage,
 } from "@lumo/protocol/lumo-discussion";
 import type { MobileSession } from "./connection-types";
 
@@ -29,6 +30,7 @@ export function mobileLumoConversation(sessionId: string, history: Message[], wo
     earlier,
     runs,
     related: lumoDiscussions(sessionId, history, work),
+    messageWork: lumoWorkByMessage(history, work, earlier),
   };
 }
 

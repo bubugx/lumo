@@ -358,7 +358,15 @@ export function TaskInboxFields({
             </div>
           </div>
         )}
-        {!item && <TaskRoleFields draft={draft} disabled={disabled} onChange={onChange} />}
+        {!item && (
+          <TaskRoleFields
+            draft={draft}
+            deviceId={computerId}
+            defaults={taskDefaults}
+            disabled={disabled}
+            onChange={onChange}
+          />
+        )}
       </details>
     </div>
   );

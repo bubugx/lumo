@@ -9,8 +9,13 @@ import { retireOfficePlugin } from "../src/retired-plugins.ts";
 
 test("existing office releases are withdrawn from catalog, details and updates without losing history", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "lumo-retired-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
   const path = join(dir, "catalog.sqlite");
+  let app: Awaited<ReturnType<typeof createApp>> | undefined = undefined;
+  t.after(async () => {
+    // Windows cannot unlink the catalog while the server still holds it open.
+    await app?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
   const db = database(path);
   db.prepare(
     "INSERT INTO users(id,email,name,password,created) VALUES('owner','owner','Owner','unused',0)",
@@ -35,8 +40,7 @@ test("existing office releases are withdrawn from catalog, details and updates w
     }
   }
   db.close();
-  const app = await createApp({ database: path });
-  t.after(() => app.close());
+  app = await createApp({ database: path });
   assert.deepEqual(
     (await app.inject("/v1/plugins")).json().plugins.map((p) => p.id),
     ["lumo.team-console"],

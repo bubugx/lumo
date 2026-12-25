@@ -13,9 +13,17 @@ fn page_link(value: &mut Value, path: &str) {
     }
 }
 
+fn record_url(path: &str, id: Option<&str>) -> Option<String> {
+    let id = id.filter(|id| !id.is_empty() && !id.chars().any(char::is_control))?;
+    Some(format!(
+        "lumo://open/{path}/{}",
+        utf8_percent_encode(id, ID)
+    ))
+}
+
 fn record_link(value: &mut Value, path: &str, id: Option<String>) {
-    if let Some(id) = id.filter(|id| !id.is_empty() && !id.chars().any(char::is_control)) {
-        page_link(value, &format!("{path}/{}", utf8_percent_encode(&id, ID)));
+    if let (Some(object), Some(url)) = (value.as_object_mut(), record_url(path, id.as_deref())) {
+        object.insert("openUrl".into(), json!(url));
     }
 }
 
@@ -32,11 +40,17 @@ fn record_list(value: &mut Value, collection: &str, path: &str, field: &str) {
     }
 }
 
-fn work_link(work: &mut Value) {
+pub(super) fn work_url(work: &Value) -> Option<String> {
     match work["kind"].as_str() {
-        Some("session") => field_link(work, "session", "sessionId"),
-        Some("task") if work["status"] != "deleted" => field_link(work, "task", "id"),
-        _ => {}
+        Some("session") => record_url("session", work["sessionId"].as_str()),
+        Some("task") if work["status"] != "deleted" => record_url("task", work["id"].as_str()),
+        _ => None,
+    }
+}
+
+fn work_link(work: &mut Value) {
+    if let Some(url) = work_url(work) {
+        work["openUrl"] = json!(url);
     }
 }
 

@@ -1,5 +1,7 @@
 export type ReasoningEffort = { reasoningEffort: string; label?: string; description?: string };
 
+export const usesCursorModelVariants = (agentId?: string) => agentId === "cursor";
+
 export const isReasoningEffort = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u.test(value);
 

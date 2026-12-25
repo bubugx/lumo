@@ -81,6 +81,7 @@ import {
   TaskInboxBoard,
   inboxStages,
   inboxStageName,
+  taskQueueMenuItems,
   type InboxBoardStage,
   type TaskBoardMove,
 } from "./TaskInboxBoard";
@@ -118,7 +119,6 @@ function taskDetailTab(item: TaskInboxItem, currentSessionId?: string): DetailTa
 type Preferences = {
   hidden: InboxBoardStage[];
   order: InboxBoardStage[];
-  compact: boolean;
   sidebar: boolean;
   sidebarWidth: number;
   detailWidth: number;
@@ -132,7 +132,6 @@ function preferences(): Preferences {
       hidden: Array.isArray(saved.hidden)
         ? saved.hidden.filter((id: InboxBoardStage) => inboxStages.some((stage) => stage.id === id))
         : [],
-      compact: !!saved.compact,
       sidebar: saved.sidebar !== false,
       sidebarWidth: Number.isFinite(saved.sidebarWidth)
         ? Math.max(180, Math.min(420, saved.sidebarWidth))
@@ -145,7 +144,6 @@ function preferences(): Preferences {
     return {
       order: taskBoardStageOrder(undefined),
       hidden: [],
-      compact: false,
       sidebar: true,
       sidebarWidth: 220,
       detailWidth: 760,
@@ -221,7 +219,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     [checked, setChecked] = useState<string[]>([]);
   const [prefs, setPrefs] = useState<Preferences>(preferences);
   const [filtersOpen, setFiltersOpen] = useState(false),
-    [displayOpen, setDisplayOpen] = useState(false),
     [activityOpen, setActivityOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [busy, setBusy] = useState("");
@@ -229,6 +226,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const [automationSettings, setAutomationSettings] = useState<TaskAutomationSettings>();
   const [taskDefaults, setTaskDefaults] = useState<TaskDefaultsSettings>();
   const [queue, setQueue] = useState("");
+  const queues = automationSettings?.columns;
+  const selectedQueue = queues?.find((column) => column.id === queue);
   const queueList = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!queue || !prefs.sidebar) return;
@@ -440,7 +439,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     } finally {
       pending.current = false;
       setBusy("");
-      await load(false);
+      // Creation already applied its receipt. A failed list refresh still holds the pre-create page.
+      if (name !== "create") await load(false);
     }
   };
   const replace = (updated: TaskInboxItem) => {
@@ -469,8 +469,12 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         ? computerObjectId(creationComputer.current, taskDefaults.agentId)
         : taskDefaults.agentId;
     }
-    if (queue)
-      next.automation = { ...defaultTaskAutomation(), ...next.automation, columnId: queue };
+    if (selectedQueue)
+      next.automation = {
+        ...defaultTaskAutomation(taskDefaults, creationComputer.current),
+        ...next.automation,
+        columnId: selectedQueue.id,
+      };
     setDraft(next);
     setCreateStage(stage);
     setEvidence("");
@@ -706,17 +710,23 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       }
       if (["review", "done"].includes(createStage) && !evidence.trim())
         throw new Error("请填写交付依据");
-      const created = await computerTaskClient(creationComputer.current).create(
-        draft,
-        createStage,
-        creationKey.current,
-        evidence,
-      );
+      const client = computerTaskClient(creationComputer.current);
+      // A rejected start leaves a saved task. Retries must edit it, not resubmit the creation key.
+      const created =
+        createStage === "running"
+          ? await client.submit(draft, false, creationKey.current)
+          : await client.create(draft, createStage, creationKey.current, evidence);
+      const saved = inboxDraft(created);
       replace(created);
       setCreating(false);
       setItem(created);
-      setDraft(inboxDraft(created));
+      setDraft(saved);
       setTab(taskDetailTab(created));
+      if (createStage === "running" && created.state !== "started") {
+        const started = await client.start(created, saved);
+        replace(started);
+        setTab(taskDetailTab(started));
+      }
       message("任务已创建。", "success");
     });
   const projects = [
@@ -757,31 +767,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const editable =
     !!item && item.state === "pending" && !item.recordedStage && !item.management?.archivedAt;
   const canLinkSession = editable && !item.sessionId && !item.runId;
-  const taskQueueId = item?.automation?.columnId || "";
-  const taskQueues = automationSettings?.columns;
+  const creationQueue = queues?.find((column) => column.id === draft.automation?.columnId);
+  const taskQueues = remoteComputer === workflowOwner ? queues : undefined;
+  const taskQueueId = item?.automation?.columnId;
   const taskQueue = taskQueues?.find((column) => column.id === taskQueueId);
-  const queueSetting =
-    item &&
-    remoteComputer === workflowOwner &&
-    taskQueues &&
-    (taskQueueId || taskQueues.length > 0) ? (
-      <div className="inbox-field">
-        <span>任务队列</span>
-        <Select
-          label="任务队列"
-          disabled={!!busy}
-          value={taskQueueId}
-          onValueChange={(value) => manage(item, "queue", value)}
-          options={[
-            { value: "", label: "默认队列" },
-            ...(taskQueueId && !taskQueue
-              ? [{ value: taskQueueId, label: "队列已不可用，请重新选择", disabled: true }]
-              : []),
-            ...taskQueues.map((column) => ({ value: column.id, label: column.name })),
-          ]}
-        />
-      </div>
-    ) : null;
   const taskSettings = item && !item.management?.archivedAt && (
     <TaskSettingSection key={`settings:${item.id}`} label="任务配置">
       <TaskRoleFields
@@ -801,7 +790,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 })
         }
       />
-      {queueSetting}
     </TaskSettingSection>
   );
   const itemStage = item && taskInboxStage(item);
@@ -866,6 +854,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
           <span>
             {taskInboxWorkspaceIds(item).map(projectName).join("、") || projectName("")} ·{" "}
             {panel ? taskInboxStatus(item) : inboxStageName(item)}
+            {taskQueue && <> · {taskQueue.name}</>}
           </span>
           <div>
             {panel ? (
@@ -888,6 +877,14 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             <Menu
               label="任务更多操作"
               items={[
+                ...(taskQueues && !item.management?.archivedAt && !isComputerSessionExecution(item)
+                  ? taskQueueMenuItems(
+                      taskQueues,
+                      taskQueueId,
+                      (columnId) => manage(item, "queue", columnId || ""),
+                      !!busy,
+                    )
+                  : []),
                 ...(item.management?.workspaceCleanupRequested
                   ? [
                       {
@@ -1432,11 +1429,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             )}
             <ComputerScopePicker section="tasks" />
             {project && <span className="inbox-header-scope">{projectName(project)}</span>}
-            {queue && (
-              <span className="inbox-header-scope">
-                {automationSettings?.columns.find((column) => column.id === queue)?.name}
-              </span>
-            )}
+            {selectedQueue && <span className="inbox-header-scope">{selectedQueue.name}</span>}
             <span className="inbox-header-spacer" />
             <TaskAutomationToolbar
               deviceId={
@@ -1448,6 +1441,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               onQueueCreated={(id) => {
                 updatePrefs({ sidebar: true });
                 chooseView("all", "", id);
+              }}
+              onToggleBatch={() => {
+                setSelecting((active) => !active);
+                setChecked([]);
               }}
             />
             <Popover
@@ -1594,8 +1591,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             <Popover
               label="显示设置"
               className="inbox-display-menu"
-              open={displayOpen}
-              onOpenChange={setDisplayOpen}
               side="bottom"
               align="end"
               trigger={
@@ -1623,23 +1618,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     {stage.label}
                   </label>
                 ))}
-                <label>
-                  <Checkbox
-                    checked={prefs.compact}
-                    onChange={(event) => updatePrefs({ compact: event.target.checked })}
-                  />
-                  紧凑间距
-                </label>
-                <Button
-                  className="secondary"
-                  onClick={() => {
-                    setSelecting(!selecting);
-                    setChecked([]);
-                    setDisplayOpen(false);
-                  }}
-                >
-                  批量管理
-                </Button>
               </div>
             </Popover>
             <RefreshButton title="刷新任务列表" disabled={!!busy} onRefresh={load} />
@@ -1730,7 +1708,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 onReorder={(stage, target) =>
                   updatePrefs({ order: moveTaskBoardStage(prefs.order, stage, target) })
                 }
-                compact={prefs.compact}
                 filtered={!!query || !!source || !!project || !!queue}
                 onResetFilters={() => {
                   setQuery("");
@@ -1798,29 +1775,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   options={inboxStages.map((stage) => ({ value: stage.id, label: stage.label }))}
                 />
               </div>
-              {!!automationSettings?.columns.length && (
-                <div className="inbox-field">
-                  <span>任务队列</span>
-                  <Select
-                    label="新任务所属队列"
-                    value={draft.automation?.columnId || ""}
-                    disabled={!!busy}
-                    onValueChange={(columnId) =>
-                      change("automation", {
-                        ...defaultTaskAutomation(),
-                        ...draft.automation,
-                        columnId: columnId || undefined,
-                      })
-                    }
-                    options={[
-                      { value: "", label: "默认队列" },
-                      ...automationSettings.columns.map((column) => ({
-                        value: column.id,
-                        label: column.name,
-                      })),
-                    ]}
-                  />
-                </div>
+              {creationQueue && (
+                <p className="inbox-create-queue">
+                  <ListTodo size={14} aria-hidden="true" />
+                  将归入「{creationQueue.name}」
+                </p>
               )}
               <TaskInboxFields
                 key={creationKey.current}

@@ -112,6 +112,9 @@ export function ProjectGitBranch({
       rememberProjectBranch(scope, result);
       setInfo(result);
       setOpen(false);
+      window.dispatchEvent(
+        new CustomEvent("lumo:files-changed", { detail: { cwd: projectPath, sessionId } }),
+      );
     } catch (err) {
       setError(errorText(err));
     } finally {

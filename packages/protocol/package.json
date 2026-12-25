@@ -25,6 +25,7 @@
     "./approval-details": "./approval-details.ts",
     "./activity": "./activity.ts",
     "./remote-types": "./remote-types.ts",
+    "./remote-model-catalog": "./remote-model-catalog.ts",
     "./attachment-upload": "./attachment-upload.ts",
     "./device-channel": "./device-channel.ts",
     "./coordination": "./coordination.ts",

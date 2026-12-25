@@ -52,6 +52,42 @@ export function earlierLumoReplies(messages: readonly DiscussionMessage[]) {
   return earlier;
 }
 
+export function lumoWorkByMessage(
+  messages: readonly DiscussionMessage[],
+  work: readonly LumoWork[],
+  earlier?: ReadonlyMap<string, string>,
+) {
+  const byMessage = new Map<string, LumoWork[]>();
+  if (!work.length) return byMessage;
+  const dispatches = new Map<string, string>();
+  const references = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    const reply = earlier?.get(message.id) ?? message.id;
+    if (message.runId && !dispatches.has(message.runId)) dispatches.set(message.runId, reply);
+    for (const id of message.lumoWorkIds ?? []) if (!references.has(id)) references.set(id, reply);
+  }
+  // Older or partially loaded histories can lack the dispatch reply.
+  for (const item of new Map(work.map((item) => [item.id, item])).values()) {
+    const dispatch = item.sourceRunId ? dispatches.get(item.sourceRunId) : undefined;
+    const reply = dispatch ?? references.get(item.id);
+    if (!reply) continue;
+    const items = byMessage.get(reply);
+    if (items) items.push(item);
+    else byMessage.set(reply, [item]);
+  }
+  return byMessage;
+}
+
+const legacyWorkNoticeSuffixes = [
+  "打开下方工作可以查看问题并继续。",
+  "可以打开下方工作，核对请求后决定是否允许。",
+  "请打开下方工作查看。",
+  "请在下方任务里补充。",
+  "结果就在下方任务里。",
+  "可以打开下方工作查看详情。",
+];
+
 export function lumoSummary(
   message: DiscussionMessage,
   segments?: readonly DiscussionMessage[],
@@ -88,7 +124,14 @@ export function lumoSummary(
       answers.set(index, block.text);
     }
   }
-  return visibleAssistantText([...answers.values()].join("\n\n"), streaming).trim();
+  const summary = visibleAssistantText([...answers.values()].join("\n\n"), streaming).trim();
+  if (message.lumoProgress && message.id.startsWith("lumo-progress-")) {
+    const suffix = legacyWorkNoticeSuffixes.find((text) => summary.endsWith(text));
+    if (suffix) return summary.slice(0, -suffix.length);
+    if (summary.endsWith("已经完成，结果可以在下方打开。"))
+      return summary.replace(/已经完成，结果可以在下方打开。$/, "已经完成。");
+  }
+  return summary;
 }
 
 export function lumoDiscussions<T extends DiscussionMessage>(

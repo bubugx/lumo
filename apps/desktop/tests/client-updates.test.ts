@@ -64,11 +64,20 @@ describe("client update workflow", () => {
     vi.mocked(call).mockImplementationOnce(async () => {
       useClientUpdates.getState().close();
       expect(useClientUpdates.getState().opened).toBe(true);
-      throw new Error("active task");
+      throw new Error("installation failed");
     });
     await useClientUpdates.getState().install();
     expect(useClientUpdates.getState().status.phase).toBe("ready");
-    expect(useClientUpdates.getState().status.error).toContain("active task");
+    expect(useClientUpdates.getState().status.error).toContain("installation failed");
+  });
+  it("returns the local sessions that started before the native installation check", async () => {
+    useClientUpdates.setState({ status: { ...available, phase: "ready" }, opened: true });
+    const deferred = { activeSessionIds: ["local-session"] };
+    vi.mocked(call).mockResolvedValueOnce(deferred);
+    await expect(useClientUpdates.getState().install()).resolves.toEqual(deferred);
+    expect(call).toHaveBeenCalledExactlyOnceWith("client_update_install");
+    expect(useClientUpdates.getState().status).toMatchObject({ phase: "ready", version: "0.1.1" });
+    expect(useClientUpdates.getState().status.error).toBeUndefined();
   });
   it("keeps the verified download available when macOS blocks this install location", async () => {
     const ready = { ...available, phase: "ready" as const, downloaded: 100, total: 100 };

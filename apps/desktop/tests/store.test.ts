@@ -265,7 +265,8 @@ describe("Agent execution lifecycle", () => {
       const launch = mock.call.mock.calls.findIndex(([command]) => command === "run_agent");
       expect(baseline).toBeGreaterThanOrEqual(0);
       expect(launch).toBeGreaterThan(baseline);
-      expect(mock.call).toHaveBeenCalledWith("git_changes", { cwd: "/fixture" });
+      expect(mock.call.mock.calls[launch]?.[1]).toMatchObject({ watchGit: true });
+      expect(mock.call).toHaveBeenCalledWith("git_changes", { cwd: "/fixture", fresh: true });
     },
   );
   it("does not launch the Lumo manager when its durable snapshot fails", async () => {

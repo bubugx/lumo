@@ -1259,9 +1259,6 @@
   .inbox-board-scroll.is-dragging .inbox-task-open {
     cursor: grabbing;
   }
-  .inbox-board.compact ~ .inbox-task-drag-preview .inbox-task-open {
-    padding-block: 7px;
-  }
   .inbox-task-card > .lumo-checkbox {
     flex-shrink: 0;
     margin: 12px 0 0 9px;
@@ -1423,15 +1420,6 @@
   .inbox-drop-end {
     flex-shrink: 0;
   }
-  .inbox-board.compact .inbox-task-open {
-    padding-block: 7px;
-  }
-  .inbox-board.compact .inbox-task-card {
-    min-height: 70px;
-  }
-  .inbox-board.compact .inbox-column-items {
-    gap: 5px;
-  }
   .inbox-batch-bar {
     display: flex;
     align-items: center;
@@ -1514,6 +1502,13 @@
     display: flex;
     align-items: center;
     gap: 4px;
+    flex-shrink: 0;
+  }
+  .inbox-detail-topline > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .inbox-detail-topline .icon-button {
     width: 25px;
@@ -2086,7 +2081,8 @@
     align-items: start;
     gap: 16px;
 
-    > .model-picker--form {
+    > .model-picker--form,
+    > .task-defaults-role-fields {
       display: grid;
       grid-column: 1 / -1;
       grid-template-columns: inherit;
@@ -2170,6 +2166,18 @@
 }
 .modal.task-inbox-create-modal .modal-body > .inbox-field {
   margin: 0;
+}
+.inbox-create-queue {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+
+  > svg {
+    flex-shrink: 0;
+  }
 }
 .modal.task-inbox-create-modal .inbox-instruction {
   min-height: 150px;

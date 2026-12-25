@@ -77,7 +77,7 @@ export async function desktopReleaseVersion(root = repositoryRoot, { write = fal
     if (error.code !== "ENOENT" || !write) throw error;
   }
   if (write) {
-    // Release Please owns the changelog; the application consumes this JSON.
+    // The changelog is the source for the application update notes.
     let changelog;
     try {
       changelog = await read("docs/releases/CHANGELOG.md");

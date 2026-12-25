@@ -660,6 +660,9 @@ async fn execute(root: &Path, path: &str, plan: &Plan, context: &Context) -> Res
                 .await
                 .map_err(|e| e.to_string())?;
                 if m.kind == Kind::NodePackage {
+                    context
+                        .step(Phase::Executing, "正在核对官方 npm 包版本…")
+                        .await?;
                     // Refresh the reviewed direct-package metadata separately.
                     // Applying prefer-online to installation itself bypasses
                     // pacote's integrity-addressed tarball cache, forcing large
@@ -672,6 +675,9 @@ async fn execute(root: &Path, path: &str, plan: &Plan, context: &Context) -> Res
                                 &format!("{name}@{version}"),
                                 "version",
                                 "--prefer-online",
+                                "--fetch-timeout=20000",
+                                "--fetch-retries=1",
+                                "--fetch-retry-mintimeout=1000",
                                 "--no-update-notifier",
                                 "--registry=https://registry.npmjs.org",
                             ]),
@@ -679,18 +685,24 @@ async fn execute(root: &Path, path: &str, plan: &Plan, context: &Context) -> Res
                             path,
                             context,
                         )
-                        .await?;
+                        .await
+                        .map_err(|e| format!("核对官方 npm 包 {name}@{version} 失败：{e}"))?;
                     }
+                    context
+                        .step(
+                            Phase::Executing,
+                            "正在下载并安装 npm 依赖。大文件传输期间日志可能暂时没有更新。",
+                        )
+                        .await?;
                 }
                 let mut args = if m.kind == Kind::NodePackage {
                     arguments(&[
                         "install",
                         "--no-audit",
                         "--no-fund",
-                        // Use normal freshness checks for dependencies while
-                        // retaining integrity-addressed archive reuse. These
-                        // flags apply to this isolated invocation only.
-                        "--prefer-offline=false",
+                        // Direct versions were just refreshed. Reuse cached
+                        // transitive metadata and tarballs when available.
+                        "--prefer-offline",
                         "--prefer-online=false",
                         "--no-update-notifier",
                         "--loglevel=http",

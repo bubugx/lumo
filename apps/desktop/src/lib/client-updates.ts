@@ -31,7 +31,7 @@ type Updates = {
   open: () => void;
   check: (manual?: boolean) => Promise<void>;
   download: () => Promise<void>;
-  install: () => Promise<void>;
+  install: () => Promise<{ activeSessionIds: string[] } | undefined>;
   discard: () => Promise<void>;
 };
 export const useClientUpdates = create<Updates>((set, get) => ({
@@ -92,7 +92,9 @@ export const useClientUpdates = create<Updates>((set, get) => ({
     if (status.phase !== "ready" || status.installBlocked) return;
     set({ status: { ...status, phase: "installing", error: undefined } });
     try {
-      await call("client_update_install");
+      const deferred = await call<{ activeSessionIds: string[] }>("client_update_install");
+      if (deferred) set({ status: { ...status, error: undefined } });
+      return deferred;
     } catch (error) {
       set({
         status: { ...get().status, phase: "ready", error: errorText(error) },

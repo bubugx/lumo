@@ -760,7 +760,7 @@ async function remove() {
     "executor actually streaming before bulk deletion",
   );
   await refreshTaskInbox();
-  await click("显示设置");
+  await click("更多任务操作");
   await click("批量管理");
   const select = async (entry: TaskInboxItem) => {
     const input = await until(
