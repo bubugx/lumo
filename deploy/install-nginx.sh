@@ -25,6 +25,7 @@ name = os.environ.get('LUMO_TLS_IP') or urlsplit(os.environ.get('LUMO_PUBLIC_ORI
 if not name or not re.fullmatch(r'[A-Za-z0-9.-]+', name):
     raise SystemExit('Set LUMO_TLS_IP or LUMO_PUBLIC_ORIGIN in the deployment environment')
 target = Path(sys.argv[2])
+# Binary I/O avoids newline conversion by both the reader and the Windows writer.
 body = Path(sys.argv[1]).read_bytes().replace(b'__LUMO_SERVER_NAME__', name.encode('ascii'))
 fd, staged = tempfile.mkstemp(dir=target.parent, prefix='.lumo-nginx-')
 try:

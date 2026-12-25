@@ -162,4 +162,21 @@ test("Bash loads the same private configuration and renders the template without
       assert.equal(await readFile(config, "utf8"), source);
     }
     assert.equal(await readFile(template, "utf8"), original);
+
+    // Preserve the original line endings and the absence of a final newline.
+    await writeFile(config, "LUMO_TLS_IP=203.0.113.20\n");
+    for (const [eol, end] of [
+      ["\n", "\n"],
+      ["\r\n", "\r\n"],
+      ["\r\n", ""],
+    ]) {
+      const input = Buffer.from("# 站点" + eol + "server_name __LUMO_SERVER_NAME__;" + end);
+      await writeFile(template, input);
+      render(environment);
+      assert.deepEqual(
+        await readFile(target),
+        Buffer.from("# 站点" + eol + "server_name 203.0.113.20;" + end),
+      );
+      assert.deepEqual(await readFile(template), input);
+    }
   }));
