@@ -4,6 +4,7 @@ import type { Agent, Detection } from "./types";
 export function agentDetectionKey(agent: Agent) {
   return JSON.stringify([
     agent.id,
+    agent.instanceId || "",
     agent.command,
     agent.args,
     agent.protocol,

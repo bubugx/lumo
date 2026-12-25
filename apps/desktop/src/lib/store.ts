@@ -81,6 +81,8 @@ const agentDetector = createAgentDetector({
   publish: (detections) => useHub.setState({ detections }),
   setDetecting: (detecting) => useHub.setState({ detecting }),
 });
+/** Setup needs the actual failure, while background detection retains its notifications. */
+export const refreshAgentDetections = () => agentDetector.refresh();
 let applyingReplayableOutput = false;
 const replayableOutputKinds = new Set([
   // These receipts are already committed in the host outbox, even when the

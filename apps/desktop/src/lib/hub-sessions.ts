@@ -1,10 +1,11 @@
 import { sessionProjectDirectories } from "./projects";
 import type { Hub } from "./hub-types";
 import type { Session } from "./types";
-import { agentSelection } from "./agent-selection";
+import { agentSelection, lastAgentSelection } from "./agent-selection";
 import { lumoSelection } from "./lumo-settings";
 import { uid } from "./bridge";
 import { forkSessionSnapshot, sessionBusy } from "./sessions";
+import { defaultLaunchSelection, inspectLaunchSelection, canStartLaunch } from "./launch-selection";
 
 type SessionActions = Pick<
   Hub,
@@ -24,13 +25,30 @@ export function sessionActions(
     newSession(mode = "single", workspaceId = "", options = {}) {
       const s = get();
       if (options.id && s.sessions.some((session) => session.id === options.id)) return null;
+      if (options.selection) {
+        const status = inspectLaunchSelection(s, options.selection);
+        if (!canStartLaunch(status)) throw Error(status.reason);
+      }
+      const recommended =
+        options.selection ||
+        (mode === "single" && !options.kind
+          ? defaultLaunchSelection(
+              s,
+              Object.fromEntries(s.agents.map((agent) => [agent.id, agentSelection(agent.id)])),
+              lastAgentSelection(),
+            )
+          : undefined);
       const agentId =
-        s.detections.find(
-          (d) =>
-            d.installed &&
-            (options.kind !== "lumo" || s.agents.find((a) => a.id === d.id)?.protocol !== "a2a"),
-        )?.id || "codex";
-      const remembered = agentSelection(agentId);
+        recommended?.agentId ||
+        (mode === "single" && !options.kind
+          ? ""
+          : s.detections.find(
+              (d) =>
+                d.installed &&
+                (options.kind !== "lumo" ||
+                  s.agents.find((a) => a.id === d.id)?.protocol !== "a2a"),
+            )?.id || "codex");
+      const remembered = recommended || agentSelection(agentId);
       const project = s.workspaces.find((entry) => entry.id === workspaceId);
       const session: Session = {
         id: options.id || uid(),

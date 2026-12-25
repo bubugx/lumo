@@ -63,18 +63,19 @@ Sources: [Orca README](https://github.com/stablyai/orca#features) · [Orca docs]
    or Windows x64. Android is available as a preview; iPhone and iPad can use
    the [mobile web app](https://lumo.org.cn/mobile/). Follow the download page
    for current platform availability and installation instructions.
-2. Open **Settings → Agents → 本地 Agent** to detect a CLI or use the
-   installation manager, then sign in. Built-in integrations include Codex,
-   Claude Code, Gemini CLI, OpenCode, Cursor, Kimi, Qwen Code, Kiro CLI, and Pi.
-   Switch to **A2A Agent** to import an Agent Card or enter a remote endpoint.
-3. Create a conversation and choose an agent, model, and permission mode.
-   To group work by project, use **添加项目** in the sidebar. Choose one or
-   more directories, drop local files or folders into the project form,
-   or enter a name for a project that uses Lumo-managed storage.
-4. Inspect execution, questions, approvals, and deliverables in the workbench.
-   Open **Lumo 管家** (Lumo concierge) in the sidebar or select `@lumo` from
-   the mention menu in a single-agent chat to assign project work and track
-   the resulting tasks. Name an existing task to continue it with new instructions.
+2. On first launch, detect and choose your Agent, account, and model. Open the
+   installation manager if needed, or connect a compatible executor with your API
+   key. Use **从其他 Agent 导入** to preview and migrate MCP servers, Skills,
+   rules, and conversation history. You can skip setup and return through
+   **Settings → 通用 → 开始设置**.
+3. Start your own task, or click **体验示例** to create a Markdown checklist in a
+   separate single-agent conversation with approval required. The sample uses
+   your selected model's quota only after you click; reloading never resends it.
+   Use **添加项目** in the sidebar to group work by one or more local directories.
+4. Review execution, questions, approvals, and files in the workbench. Click
+   **打开成果** to preview the sample's verified file. The optional feature tour
+   remains available at **Settings → 通用 → 了解功能**. Open **Lumo 管家** or select
+   `@lumo` in a single-agent chat to assign project work and follow its progress.
    [Illustrated user guide](docs/user-guide.md)
 
 > Review this project's main user flows. Suggest improvements in priority

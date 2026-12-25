@@ -5,9 +5,60 @@ import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { build, preview } from "vite";
 
+// Production App and connection forms. Only native IPC is controlled here;
+// actual CLI execution and file delivery are checked by the native acceptance.
 const output = resolve(process.env.LUMO_ONBOARDING_QA_OUTPUT || "work/qa/onboarding");
-const frontend = await mkdtemp(join(tmpdir(), "lumo-onboarding-"));
 await mkdir(output, { recursive: true });
+const frontend = await mkdtemp(join(tmpdir(), "lumo-onboarding-web-"));
+const bridgeSource = `
+export const desktop=false,uid=()=>crypto.randomUUID(),errorText=e=>e.message||String(e);
+export const chooseDirectory=async()=>null,chooseFile=async()=>null,formatTime=value=>String(value);
+export const qa={calls:[],resources:[],probes:[],sends:[]};
+const importItems=[
+ {id:'qa-mcp',name:'示例 MCP',kind:'mcp',source:'/qa/source/mcp.json',description:'受控导入示例',enabled:true,alreadyImported:false},
+ {id:'qa-skill',name:'示例 Skill',kind:'skill',source:'/qa/source/skills/example',description:'受控 Skill 包示例',enabled:true,alreadyImported:false}
+];
+const scenario=new URLSearchParams(location.search).get('scenario')||'connected';
+export async function call(command,args={}) {
+ qa.calls.push(command);
+ if(command==='load_state')return JSON.parse(localStorage.getItem('lumo-preview')||'null');
+ if(command==='save_state'){localStorage.setItem('lumo-preview',JSON.stringify(args.snapshot));return;}
+ if(command==='detect_agents'){
+  if(scenario==='failure')throw Error('连接检测暂时失败，请重试');
+  qa.probes.push(args.agents.map(a=>({id:a.id,instanceId:a.instanceId})));
+  return args.agents.map(a=>({id:a.id,installed:scenario!=='cold',readiness:scenario.startsWith('accounts')?(!a.instanceId||(a.instanceId==='personal')===(scenario==='accounts-reversed')?'ready':'login_required'):scenario==='login'?'login_required':scenario==='unknown'?'unknown':a.id==='claude'?'ready':'login_required'}));
+ }
+ if(command==='library_directory')return '/qa/lumo';
+ if(command==='scan_resources')return qa.resources;
+ if(command==='preview_agent_import')return {directory:'/qa/source/'+args.agent.id,items:importItems.map(item=>({...item,alreadyImported:qa.resources.some(resource=>resource.id===item.id)})),warnings:[]};
+ if(command==='import_agent_resources'){
+  const imported=importItems.filter(item=>args.ids.includes(item.id)&&!qa.resources.some(resource=>resource.id===item.id)).map(item=>({id:item.id,name:item.name,kind:item.kind,path:'/qa/lumo/'+item.id,content:'{}',enabled:true}));
+  qa.resources.push(...imported);return {imported,skipped:args.ids.length-imported.length,errors:[]};
+ }
+ if(command==='preview_agent_history')return {items:[],warnings:[]};
+ if(command==='save_model_key')return;
+ if(command==='load_model_key')return 'qa-test-only';
+ if(command==='discover_agent_models')return [];
+ if(command==='cli_install_inventory')return {installations:[],discovered:[]};
+ if(command==='installation_tasks')return [];
+ if(command==='cli_install_catalog')return {system:'macos',architecture:'aarch64',catalog:{checkedAt:'2026-12-24',agents:[{id:'claude',name:'Claude Code',documentation:'https://code.claude.com/docs',methods:[{id:'official',kind:'vendor',label:'官方安装方式',systems:['macos'],architectures:['aarch64']}]}]}};
+ throw Error('浏览器验收没有执行原生操作：'+command);
+}
+`;
+const entry = `
+import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';
+import{useHub}from'./lib/store';import{prepareOnboarding,useOnboarding}from'./lib/onboarding';import{rememberAgentSelection}from'./lib/agent-selection';import{qa,call}from'./lib/bridge';
+import'./styles.less';import'./theme.less';import'./onboarding.less';import'./quick-starts.less';import'@lumo/ui/style.less';
+const agents=[{id:'codex',name:'Codex',command:'codex',args:[],env:{},protocol:'codex',color:'#587963',description:'QA'},{id:'claude',name:'Claude Code',command:'claude',args:[],env:{},protocol:'claude',color:'#c67b57',description:'QA'}];
+const scenario=new URLSearchParams(location.search).get('scenario')||'connected';
+const accounts=scenario.startsWith('accounts')?['work','personal'].map(id=>({id,agentId:'codex',name:id==='work'?'工作账号':'个人账号',createdAt:1})):[];
+const saved=await call('load_state');
+useHub.setState({...saved,ready:true,init:async()=>{},agents:saved?.agents||agents,detections:[],profiles:saved?.profiles||[],providerInstances:saved?.providerInstances||accounts,resources:saved?.resources||[],roles:[],plugins:[],workspaces:[],sessions:saved?.sessions||[],activeSession:saved?.activeSession||'',activeWorkspace:'',petEnabled:false,activityFloatEnabled:false,page:'workbench'});
+window.__onboardingQA={qa,state:()=>useHub.getState(),onboarding:useOnboarding,remember:rememberAgentSelection};
+useHub.setState({send:async(text,_files,options)=>{const session=useHub.getState().sessions.find(s=>s.id===options?.sessionId||s.id===useHub.getState().activeSession);qa.sends.push({text,agentId:session?.agentId,profileId:session?.profileId,providerInstanceId:session?.providerInstanceId});options?.onAccepted?.();}});
+const initialOnboarding=await prepareOnboarding();
+createRoot(document.getElementById('root')).render(<App initialOnboarding={initialOnboarding}/>);
+`;
 await build({
   root: resolve("apps/desktop"),
   configFile: resolve("apps/desktop/vite.config.ts"),
@@ -15,14 +66,24 @@ await build({
   build: { outDir: frontend, emptyOutDir: true, reportCompressedSize: false },
   plugins: [
     {
-      name: "onboarding-browser-preview",
+      name: "onboarding-acceptance",
       enforce: "pre",
+      resolveId(source, importer) {
+        if (source === "\0onboarding-qa-bridge") return source;
+        if (/(?:^|\/)bridge$/.test(source) && importer?.includes("/apps/desktop/src/"))
+          return /\/components\/Agent(?:History)?Import\.tsx$/.test(importer)
+            ? "\0onboarding-qa-import-bridge"
+            : "\0onboarding-qa-bridge";
+      },
+      load(id) {
+        if (id === "\0onboarding-qa-bridge") return bridgeSource;
+        // Import panels exercise their production preview/confirm behavior with
+        // controlled IPC, while App itself retains the browser lifecycle.
+        if (id === "\0onboarding-qa-import-bridge")
+          return `export {call,chooseDirectory,errorText} from ${JSON.stringify("\0onboarding-qa-bridge")};export const desktop=true;`;
+      },
       transform(code, id) {
-        if (id === resolve("apps/desktop/src/lib/bridge.ts"))
-          return code.replace(
-            "export const desktop = isLumoDesktop();",
-            "export const desktop = false;",
-          );
+        if (id === resolve("apps/desktop/src/main.tsx")) return entry;
       },
     },
   ],
@@ -35,129 +96,435 @@ const server = await preview({
 });
 const origin = server.resolvedUrls.local[0];
 console.log("ONBOARDING_QA_URL " + origin);
-const browser = await chromium.launch({ channel: "chrome", headless: true });
-const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-const page = await context.newPage();
-page.setDefaultTimeout(12000);
-await page.addInitScript(() => localStorage.setItem("lumo.telemetry", "false"));
-const errors = [],
-  checks = [],
-  layouts = [];
-page.on("pageerror", (error) => errors.push(error.message));
-const guide = page.getByRole("dialog");
-const dots = () => guide.getByRole("group", { name: "引导步骤" }).getByRole("button");
-const button = (name) => guide.getByRole("button", { name, exact: true });
-const steps = ["welcome", "workbench", "team", "automation", "devices", "import"];
+const browser = await chromium.launch({
+  channel: "chrome",
+  headless: true,
+  args: ["--enable-unsafe-swiftshader"],
+});
+const checks = [],
+  screenshots = [],
+  errors = [];
+async function open(scenario = "connected") {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addInitScript(() => localStorage.setItem("lumo.telemetry", "false"));
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.goto(origin + "?scenario=" + scenario);
+  await page.locator(".setup-guide").waitFor();
+  await page.getByRole("button", { name: "暂时跳过", exact: true }).waitFor();
+  await page.waitForFunction(() => !document.querySelector(".setup-header button")?.disabled);
+  return { context, page };
+}
+// The controlled browser bridge is not native. Apply only the production Mac
+// layout class here; the actual traffic-light placement is checked in WebKit.
+async function checkMacHeader(page, rootSelector, brandSelector) {
+  await page.locator(rootSelector).evaluate((element) => element.classList.add("native-mac"));
+  await page.evaluate(() => document.fonts.ready);
+  const brand = await page.locator(brandSelector).boundingBox();
+  const inset = await page.evaluate(() =>
+    parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue("--mac-window-controls-inset"),
+    ),
+  );
+  assert(brand && brand.x >= inset, "Brand overlaps the native window-control area");
+}
+async function headerGeometry(page) {
+  await page.evaluate(() => document.fonts.ready);
+  return page.locator(".onboarding-header").evaluate((header) => {
+    const brand = header.querySelector(".onboarding-brand").getBoundingClientRect();
+    const skip = header.querySelector("button").getBoundingClientRect();
+    return {
+      brandLeft: brand.left,
+      brandCenterY: brand.top + brand.height / 2,
+      skipRight: skip.right,
+      skipCenterY: skip.top + skip.height / 2,
+    };
+  });
+}
+function assertHeaderAlignment(setup, tour) {
+  for (const key of Object.keys(setup))
+    assert(Math.abs(setup[key] - tour[key]) < 1, `Setup and feature tour headers differ at ${key}`);
+}
 let passed = false;
 try {
-  await page.goto(origin);
-  await page.locator(".onboarding.step-welcome").waitFor();
-  assert.equal(await dots().count(), 6);
-  assert(await guide.evaluate((element) => element.contains(document.activeElement)));
-  for (const [index, step] of steps.entries()) {
-    await page.locator(".onboarding.step-" + step).waitFor();
-    assert.equal(await dots().nth(index).getAttribute("aria-current"), "step");
-    assert.equal(await button("开始使用 Lumo").count(), index === 5 ? 1 : 0);
-    if (index < 5) await button(index === 0 ? "认识 Lumo" : "继续").click();
+  let { context, page } = await open();
+  await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
+  const detected = page.getByRole("group", { name: "已检测到的 Agent", exact: true });
+  assert.equal(await detected.getByRole("button").count(), 2);
+  await detected.getByRole("button", { name: /^Codex/ }).click();
+  await page.getByRole("button", { name: "连接账号", exact: true }).waitFor();
+  assert.equal(
+    await detected.getByRole("button", { name: /^Codex/ }).getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.match(
+    await page.getByRole("combobox", { name: "选择接入的 Agent", exact: true }).innerText(),
+    /Codex/,
+  );
+  await detected.getByRole("button", { name: /^Claude Code/ }).focus();
+  await page.keyboard.press("Space");
+  await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
+  assert.equal(
+    await detected.getByRole("button", { name: /^Claude Code/ }).getAttribute("aria-pressed"),
+    "true",
+  );
+  checks.push(
+    "All detected Agents are visible; pointer and keyboard selection update the active connection",
+  );
+  assert.equal(
+    await page.evaluate(() =>
+      document.querySelector("[role=dialog]").contains(document.activeElement),
+    ),
+    true,
+  );
+  assert.equal(
+    await page.evaluate(() => window.__onboardingQA.qa.calls.includes("probe_model")),
+    false,
+  );
+  checks.push("Connected configuration selected; no paid model probe on opening setup");
+  await page.screenshot({ path: join(output, "connected-light.png") });
+  screenshots.push("connected-light.png");
+  await checkMacHeader(page, ".setup-guide", ".setup-header > span");
+  await page.screenshot({ path: join(output, "mac-connected-light.png") });
+  screenshots.push("mac-connected-light.png");
+  const detectionsBeforeMigration = await page.evaluate(
+    () => window.__onboardingQA.qa.calls.filter((command) => command === "detect_agents").length,
+  );
+  await page.getByRole("button", { name: "从其他 Agent 导入", exact: true }).click();
+  const migration = page.getByRole("dialog", { name: "从其他 Agent 导入", exact: true });
+  await migration.waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 1);
+  assert.match(
+    await migration.getByRole("combobox", { name: "导入来源 Agent", exact: true }).innerText(),
+    /Claude Code/,
+  );
+  await migration.getByRole("tab", { name: /MCP 工具/ }).waitFor();
+  assert.equal(
+    await page.evaluate(() => window.__onboardingQA.qa.calls.includes("import_agent_resources")),
+    false,
+  );
+  await page.screenshot({ path: join(output, "import-preview.png") });
+  screenshots.push("import-preview.png");
+  await migration.getByRole("button", { name: "导入 2 项", exact: true }).click();
+  await migration.getByText("已导入 2 项配置", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.__onboardingQA.state().resources.length), 2);
+  await migration.getByRole("button", { name: "历史会话", exact: true }).click();
+  await migration.getByText("未发现历史会话，可手动选择历史目录。", { exact: true }).waitFor();
+  await migration.getByRole("button", { name: "返回连接设置", exact: true }).click();
+  await page.locator(".setup-guide").waitFor();
+  await page.waitForFunction(() => !document.querySelector(".setup-header button")?.disabled);
+  assert.equal(
+    await page.evaluate(
+      () => window.__onboardingQA.qa.calls.filter((command) => command === "detect_agents").length,
+    ),
+    detectionsBeforeMigration,
+    "Returning from migration must preserve the current Agent detections",
+  );
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.getByRole("button", { name: "从其他 Agent 导入", exact: true }).click();
+    await migration.getByRole("tab", { name: /MCP 工具/ }).waitFor();
+    await migration.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+    await page.locator(".setup-guide").waitFor();
+    await page.waitForFunction(() => !document.querySelector(".setup-header button")?.disabled);
   }
-  checks.push("First launch walks through all six steps; completion appears only on the last step");
-
-  await button("上一步").click();
-  await page.locator(".onboarding.step-devices").waitFor();
-  await button("继续").click();
-  await button("历史会话").click();
-  await button("资源配置").click();
-  await guide.getByRole("combobox", { name: "导入来源 Agent", exact: true }).waitFor();
-  checks.push("Back navigation and both existing import tabs remain available on step six");
-
-  await button("开始使用 Lumo").click();
-  await page.locator(".onboarding").waitFor({ state: "detached" });
+  assert.equal(
+    await page.evaluate(
+      () => window.__onboardingQA.qa.calls.filter((command) => command === "detect_agents").length,
+    ),
+    detectionsBeforeMigration,
+    "Repeatedly opening and closing migration must not start detection again",
+  );
+  await page.getByRole("button", { name: "重新检测连接", exact: true }).click();
+  await page.waitForFunction(() => !document.querySelector(".setup-header button")?.disabled);
+  assert.equal(
+    await page.evaluate(
+      () => window.__onboardingQA.qa.calls.filter((command) => command === "detect_agents").length,
+    ),
+    detectionsBeforeMigration + 1,
+    "An explicit refresh must still probe the current Agent environment",
+  );
+  checks.push(
+    "Repeated migration visits preserve detection results; an explicit refresh still detects Agents",
+  );
+  assert.match(
+    await page.getByRole("combobox", { name: "选择接入的 Agent", exact: true }).innerText(),
+    /Claude Code/,
+  );
+  assert.equal(
+    await page.evaluate(
+      () =>
+        window.__onboardingQA.qa.calls.filter((command) => command === "import_agent_resources")
+          .length,
+    ),
+    1,
+  );
+  checks.push(
+    "Startup migration previews and imports selected resources only after confirmation, exposes history, and returns with the connection preserved",
+  );
+  await checkMacHeader(page, ".setup-guide", ".setup-header > span");
+  const setupHeader = await headerGeometry(page);
+  await page.getByRole("button", { name: "了解 Lumo 的功能", exact: true }).click();
+  await page.locator(".onboarding.step-welcome").waitFor();
+  assert.equal(await page.getByRole("group", { name: "引导步骤" }).getByRole("button").count(), 6);
+  await checkMacHeader(page, ".onboarding", ".onboarding-brand");
+  assertHeaderAlignment(setupHeader, await headerGeometry(page));
+  await page.setViewportSize({ width: 1050, height: 550 });
+  await checkMacHeader(page, ".onboarding", ".onboarding-brand");
+  const shortTourHeader = await headerGeometry(page);
+  await page.screenshot({ path: join(output, "mac-tour-short.png") });
+  screenshots.push("mac-tour-short.png");
+  await page.getByRole("button", { name: "跳过引导", exact: true }).click();
+  await page.locator(".setup-guide").waitFor();
+  await checkMacHeader(page, ".setup-guide", ".setup-header > span");
+  assertHeaderAlignment(await headerGeometry(page), shortTourHeader);
+  await page.screenshot({ path: join(output, "mac-setup-short.png") });
+  screenshots.push("mac-setup-short.png");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "进入工作台", exact: true }).click();
+  await page.getByRole("region", { name: "开始第一项工作", exact: true }).waitFor();
+  assert.equal(
+    await page.evaluate(() => window.__onboardingQA.state().sessions[0].agentId),
+    "claude",
+  );
+  assert.equal(
+    await page.evaluate(() => window.__onboardingQA.state().sessions[0].messages.length),
+    0,
+  );
   await page.reload();
-  await page.getByRole("button", { name: "设置", exact: true }).waitFor();
-  assert.equal(await page.locator(".onboarding").count(), 0);
-  await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("button", { name: "查看引导", exact: true }).click();
-  await page.locator(".onboarding.step-welcome").waitFor();
+  await page.getByRole("region", { name: "开始第一项工作", exact: true }).waitFor();
+  assert.equal(await page.locator(".setup-guide").count(), 0);
+  await page.getByRole("button", { name: "开始自己的任务", exact: true }).click();
+  await page
+    .getByRole("region", { name: "开始第一项工作", exact: true })
+    .waitFor({ state: "detached" });
   checks.push(
-    "Finishing keeps the first-launch marker; General settings reopens the updated guide",
+    "Optional six-page tour returns to setup; selection enters workbench; reload resumes without replay; own task dismisses sample",
   );
-
-  for (const [index, text] of [
-    [0, "添加项目"],
-    [0, "@lumo"],
-    [1, "Design"],
-    [1, "Word、PPT、Excel"],
-    [2, "任务看板"],
-    [2, "已安排的工作"],
-    [3, "退出或休眠后不会继续执行"],
-    [4, "文件不会自动同步"],
-    [4, "手机扫码连接"],
-    [5, "A2A Agent"],
-    [5, "历史会话"],
-  ]) {
-    await dots().nth(index).click();
-    assert((await page.locator(".onboarding-content").innerText()).includes(text));
+  checks.push(
+    "Setup and optional tour headers align and reserve the macOS window-control area, including short windows",
+  );
+  await context.close();
+  ({ context, page } = await open("cold"));
+  assert.equal(await page.getByRole("group", { name: "已检测到的 Agent", exact: true }).count(), 0);
+  const detectionsBeforeInstall = await page.evaluate(
+    () => window.__onboardingQA.qa.calls.filter((command) => command === "detect_agents").length,
+  );
+  await page.getByRole("button", { name: "安装并连接", exact: true }).click();
+  await page.getByRole("dialog").filter({ hasText: "Agent 安装管理" }).waitFor();
+  await page.getByRole("button", { name: "关闭安装管理", exact: true }).click();
+  await page.locator(".setup-guide").waitFor();
+  await page.waitForFunction(() => !document.querySelector(".setup-header button")?.disabled);
+  assert.equal(
+    await page.evaluate(
+      () => window.__onboardingQA.qa.calls.filter((command) => command === "detect_agents").length,
+    ),
+    detectionsBeforeInstall + 1,
+    "Returning from installation must still update Agent detections",
+  );
+  await page.getByRole("button", { name: "我已有 API Key", exact: true }).click();
+  await page.getByRole("dialog").filter({ hasText: "添加模型配置" }).waitFor();
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await page.locator(".setup-guide").waitFor();
+  await page.getByRole("button", { name: "暂时跳过", exact: true }).click();
+  await page.locator(".setup-guide").waitFor({ state: "detached" });
+  checks.push(
+    "Empty environment opens the real installer and API form, returns to setup, and can skip without a model call",
+  );
+  await context.close();
+  ({ context, page } = await open("login"));
+  await page.getByRole("button", { name: "连接账号", exact: true }).click();
+  await page.getByRole("dialog").filter({ hasText: "账号管理" }).waitFor();
+  await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+  await page.locator(".setup-guide").waitFor();
+  await page.getByRole("button", { name: "我已有 API Key", exact: true }).click();
+  await page.getByLabel("配置名称", { exact: true }).fill("QA 模型");
+  await page.getByLabel("Base URL", { exact: true }).fill("https://models.example.test/v1");
+  await page.getByLabel("模型 ID", { exact: true }).fill("qa-model");
+  await page.getByLabel("API Key", { exact: true }).fill("qa-test-only");
+  await page.getByRole("button", { name: "保存配置", exact: true }).click();
+  await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
+  await page
+    .getByRole("group", { name: "已检测到的 Agent", exact: true })
+    .getByRole("button", { name: /^Claude Code/ })
+    .click();
+  await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
+  assert.match(
+    await page.getByRole("combobox", { name: "选择已有模型配置", exact: true }).innerText(),
+    /QA 模型/,
+  );
+  assert.equal(
+    await page.evaluate(() => window.__onboardingQA.qa.calls.includes("probe_model")),
+    false,
+  );
+  await page.screenshot({ path: join(output, "api-connected.png") });
+  screenshots.push("api-connected.png");
+  checks.push(
+    "Native login is optional for a compatible saved API model; save does not run a probe",
+  );
+  await context.close();
+  for (const reversed of [false, true]) {
+    ({ context, page } = await open(reversed ? "accounts-reversed" : "accounts"));
+    await page
+      .getByRole("group", { name: "已检测到的 Agent", exact: true })
+      .getByRole("button", { name: /^Codex/ })
+      .click();
+    const picker = page.getByRole("combobox", { name: "本次使用的账号", exact: true });
+    const choose = async (label) => {
+      await picker.click();
+      await page.getByRole("option", { name: label, exact: true }).click();
+    };
+    const refresh = async () => {
+      await page.getByRole("button", { name: "重新检测连接", exact: true }).click();
+      await page.waitForFunction(() => !document.querySelector(".setup-header button")?.disabled);
+    };
+    const reason = page.locator(".setup-connection > [role=status]");
+    await choose("工作账号");
+    await refresh();
+    assert.match(await reason.innerText(), reversed ? /请先连接/ : /已检测到连接配置/);
+    await choose("个人账号");
+    assert.match(await reason.innerText(), /请检查所选账号/);
+    await refresh();
+    assert.match(await reason.innerText(), reversed ? /已检测到连接配置/ : /请先连接/);
+    await choose("工作账号");
+    assert.match(await reason.innerText(), reversed ? /请先连接/ : /已检测到连接配置/);
+    await choose("默认账号");
+    assert.match(await reason.innerText(), /已检测到连接配置/);
+    await page.screenshot({
+      path: join(output, reversed ? "accounts-reversed.png" : "accounts.png"),
+    });
+    await context.close();
   }
   checks.push(
-    "Project setup, concierge dispatch, A2A, import, and device/schedule conditions are explained",
+    "Work/personal/default account detections are isolated and restored in both login-state directions",
   );
-
-  await page.emulateMedia({ reducedMotion: "reduce" });
+  ({ context, page } = await open("login"));
+  await page.getByRole("button", { name: "暂时跳过", exact: true }).click();
+  await page.locator(".setup-guide").waitFor({ state: "detached" });
+  await page.evaluate(() => {
+    window.__onboardingQA.remember({
+      agentId: "codex",
+      profileId: "",
+      nativeModel: "chosen-model",
+    });
+    window.__onboardingQA.state().update({
+      profiles: [
+        {
+          id: "company",
+          name: "公司网关",
+          protocol: "auto",
+          baseUrl: "https://example.test/v1",
+          model: "company-model",
+          hasKey: true,
+        },
+      ],
+    });
+  });
+  await page.getByRole("status").filter({ hasText: "请先连接所选 Agent 的账号" }).waitFor();
+  await page.getByRole("textbox").fill("保留当前原生账号执行任务");
+  await page.getByRole("button", { name: "发送任务", exact: true }).click();
+  await page.waitForFunction(() => window.__onboardingQA.qa.sends.length === 1);
+  assert.deepEqual(
+    await page.evaluate(() => {
+      const { agentId, profileId } = window.__onboardingQA.qa.sends[0];
+      return { agentId, profileId };
+    }),
+    { agentId: "codex", profileId: "" },
+  );
+  checks.push(
+    "Ordinary workbench send retains the displayed native choice and login hint despite an available company API profile",
+  );
+  await page.evaluate(() => {
+    const hub = window.__onboardingQA.state();
+    const sample = {
+      id: "failed-sample",
+      name: "Failed sample",
+      mode: "single",
+      agentId: "codex",
+      profileId: "",
+      workspaceId: "",
+      nativeIds: {},
+      created: 1,
+      status: "completed",
+      messages: [
+        {
+          id: "original",
+          role: "assistant",
+          status: "error",
+          runId: "original-run",
+          time: 2,
+          blocks: [],
+        },
+        {
+          id: "later",
+          role: "assistant",
+          status: "completed",
+          runId: "later-run",
+          time: 3,
+          blocks: [],
+        },
+      ],
+    };
+    window.__onboardingQA.onboarding.setState({
+      loaded: true,
+      progress: {
+        version: 1,
+        step: "task",
+        startedAt: 1,
+        sampleSessionId: sample.id,
+        sampleRunId: "original-run",
+        selection: { agentId: "codex", profileId: "" },
+      },
+      error: "",
+    });
+    hub.update({ sessions: [sample], activeSession: sample.id });
+  });
+  await page.getByRole("button", { name: "重新体验", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "重新检查产物", exact: true }).count(), 0);
+  await page.screenshot({ path: join(output, "failed-original-later-success.png") });
+  checks.push(
+    "Failed original sample remains retryable after a later successful run in the same session",
+  );
+  await context.close();
+  ({ context, page } = await open("unknown"));
+  await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
   for (const [theme, width, height] of [
-    ["light", 1440, 900],
-    ["dark", 1050, 700],
-    ["light", 650, 800],
-    ["light", 900, 550],
+    ["light", 320, 700],
+    ["dark", 768, 700],
+    ["light", 1024, 550],
+    ["dark", 1440, 900],
   ]) {
     await page.setViewportSize({ width, height });
-    await page.emulateMedia({ colorScheme: theme });
-    for (const [index, step] of steps.entries()) {
-      await dots().nth(index).click();
-      await page.evaluate(
-        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-      );
-      const layout = await page.locator(".onboarding").evaluate((element) => {
-        const footer = element.querySelector(".onboarding-footer").getBoundingClientRect();
-        const content = element.querySelector(".onboarding-content");
-        return {
-          viewport: innerWidth,
-          scroll: document.documentElement.scrollWidth,
-          contentWidth: content.clientWidth,
-          contentScroll: content.scrollWidth,
-          footerTop: footer.top,
-          footerBottom: footer.bottom,
-          animations: element.getAnimations({ subtree: true }).length,
-        };
-      });
-      assert(layout.scroll <= width + 1, JSON.stringify({ step, theme, layout }));
-      assert(
-        layout.contentScroll <= layout.contentWidth + 1,
-        JSON.stringify({ step, theme, layout }),
-      );
-      assert(layout.footerTop >= 0 && layout.footerBottom <= height + 1);
-      assert.equal(layout.animations, 0);
-      await page.screenshot({ path: join(output, `${theme}-${width}-${step}.png`) });
-      layouts.push({ step, theme, width, height, ...layout });
-    }
+    await page.emulateMedia({ reducedMotion: "reduce", colorScheme: theme });
+    await page.evaluate((theme) => (document.documentElement.dataset.theme = theme), theme);
+    await page.evaluate(() => document.fonts.ready);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await page.locator(".setup-primary").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(output, theme + "-" + width + ".png") });
+    screenshots.push(theme + "-" + width + ".png");
   }
   checks.push(
-    "All six steps fit light, dark, narrow, and short windows; system reduced motion works",
+    "Unknown auth remains explicitly testable; light/dark, 320/768/1024/1440 widths and reduced motion fit",
   );
-
-  await page.keyboard.press("Escape");
-  await page.locator(".onboarding").waitFor({ state: "detached" });
-  await page.getByRole("button", { name: "查看引导", exact: true }).click();
-  await button("跳过引导").click();
-  await page.locator(".onboarding").waitFor({ state: "detached" });
+  await context.close();
+  ({ context, page } = await open("failure"));
+  await page.getByRole("alert").filter({ hasText: "连接检测暂时失败" }).waitFor();
+  await page.getByRole("button", { name: "暂时跳过", exact: true }).click();
+  await page.locator(".setup-guide").waitFor({ state: "detached" });
+  checks.push("Detection errors remain visible and skip still exits");
+  await context.close();
   assert.deepEqual(errors, []);
-  checks.push("Escape and Skip close the guide without page errors");
   passed = true;
 } finally {
-  if (!passed) await page.screenshot({ path: join(output, "failure.png") }).catch(() => {});
-  const report = { passed, checks, layouts, errors, frontend, nativeBridge: false };
-  await writeFile(join(output, "verification.json"), JSON.stringify(report, null, 2));
-  console.log(JSON.stringify({ passed, checks, layouts: layouts.length, errors }, null, 2));
-  await context.close();
+  await writeFile(
+    join(output, "verification.json"),
+    JSON.stringify({ passed, nativeBridge: false, checks, screenshots, errors, frontend }, null, 2),
+  );
+  console.log(JSON.stringify({ passed, checks, screenshots, errors }, null, 2));
   await browser.close();
-  await new Promise((resolve) => server.httpServer.close(resolve));
+  if (process.env.LUMO_QA_KEEP_OPEN === "1" && passed) {
+    console.log("VISUAL_READY " + origin);
+    await new Promise((done) => process.once("SIGINT", done));
+  }
+  await new Promise((done) => server.httpServer.close(done));
 }

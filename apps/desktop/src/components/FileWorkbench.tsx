@@ -1460,6 +1460,20 @@ function FileEditor({
   const lastAutoRefresh = useRef(-1);
   const assetStamp = useRef("");
   const kind = previewKind(selected);
+  useEffect(() => {
+    if (
+      !source &&
+      active &&
+      visible &&
+      !loading &&
+      !error &&
+      kind === "markdown" &&
+      view === "preview"
+    )
+      window.dispatchEvent(
+        new CustomEvent("lumo:file-preview-ready", { detail: { sessionId, path: selected, cwd } }),
+      );
+  }, [source, active, visible, loading, error, kind, view, sessionId, selected, cwd]);
   const delimited = isDelimitedSpreadsheet(kind);
   const text = delimited || ["code", "markdown", "html"].includes(kind);
   const tableView = delimited && view === "preview";

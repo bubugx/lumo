@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createAgentDetector, currentAgentDetections } from "../src/lib/agent-detection";
+import {
+  agentDetectionKey,
+  createAgentDetector,
+  currentAgentDetections,
+} from "../src/lib/agent-detection";
 import type { Agent, Detection } from "../src/lib/types";
 
 const codex: Agent = {
@@ -38,6 +42,17 @@ function fixture() {
 }
 
 describe("CLI discovery", () => {
+  it("isolates the default, work and personal account detection identities", () => {
+    const accounts = [
+      codex,
+      { ...codex, instanceId: "work" },
+      { ...codex, instanceId: "personal" },
+    ];
+    expect(new Set(accounts.map(agentDetectionKey)).size).toBe(3);
+    expect(
+      currentAgentDetections([accounts[1]], [accounts[2]], [{ id: "codex", installed: true }]),
+    ).toEqual([]);
+  });
   it("shares a pending refresh and keeps detecting true until the result is published", async () => {
     const f = fixture();
     const pending = deferred<Detection[]>();

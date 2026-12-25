@@ -40,7 +40,7 @@
   letter-spacing: -0.5px;
 }
 .onboarding-brand svg {
-  color: var(--welcome-violet);
+  color: var(--welcome-violet, var(--lumo-brand));
 }
 .onboarding-header .text-button {
   font-size: 12px;
@@ -994,6 +994,9 @@
 /* A full-window introduction with the same surfaces and controls as the workbench. */
 .onboarding-header {
   padding-top: max(24px, env(safe-area-inset-top));
+}
+:is(.onboarding, .setup-guide).native-mac .onboarding-header {
+  padding-inline-start: max(clamp(32px, 4vw, 72px), calc(var(--mac-window-controls-inset) + 16px));
 }
 .onboarding-description {
   color: var(--text-secondary);
