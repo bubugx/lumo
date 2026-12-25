@@ -1,14 +1,12 @@
 name: Client release
 
 on:
-  workflow_run:
-    workflows: [Verify]
-    types: [completed]
-    branches: [main]
+  push:
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       ref:
-        description: Verified main commit or release tag (empty uses this workflow commit)
+        description: Release tag for recovery, or a verified main commit for check builds
         type: string
         default: ""
       mode:
@@ -26,7 +24,7 @@ on:
         type: string
         default: ""
       artifact_run_id:
-        description: Reuse four successful platform builds from a completed main run
+        description: Reuse four successful platform builds from a completed release run
         type: string
         default: ""
 
@@ -36,12 +34,7 @@ permissions:
 
 jobs:
   plan:
-    if: >-
-      (github.event_name == 'workflow_run' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.full_name == github.repository) ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -49,6 +42,7 @@ jobs:
       tooling_sha: ${{ steps.plan.outputs.tooling_sha }}
       version: ${{ steps.plan.outputs.version }}
       tag: ${{ steps.plan.outputs.tag }}
+      release_branch: ${{ steps.plan.outputs.release_branch }}
       mode: ${{ steps.plan.outputs.mode }}
       source: ${{ steps.plan.outputs.source }}
       artifact_run_id: ${{ steps.plan.outputs.artifact_run_id }}
@@ -66,6 +60,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_REF: ${{ github.ref }}
         run: node --experimental-strip-types scripts/plan-client-release.mjs
       - name: Check publishing configuration before starting builders
         if: steps.plan.outputs.build == 'true' && steps.plan.outputs.mode != 'check'
@@ -134,6 +129,7 @@ jobs:
       sha: ${{ needs.plan.outputs.sha }}
       tooling_sha: ${{ needs.plan.outputs.tooling_sha }}
       tag: ${{ needs.plan.outputs.tag }}
+      release_branch: ${{ needs.plan.outputs.release_branch }}
       mode: ${{ needs.plan.outputs.mode }}
       source: ${{ needs.plan.outputs.source }}
       build: ${{ needs.plan.outputs.build == 'true' }}
@@ -141,3 +137,28 @@ jobs:
       artifact_ref: ${{ inputs.artifact_ref || '' }}
       artifact_run_id: ${{ needs.plan.outputs.artifact_run_id }}
     secrets: inherit
+
+  merge:
+    needs: [plan, clients]
+    if: needs.plan.outputs.sync == 'true' && needs.plan.outputs.release_branch != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tooling_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Merge the published release through a protected pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BRANCH: ${{ needs.plan.outputs.release_branch }}
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+        run: node scripts/merge-client-release.mjs

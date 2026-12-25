@@ -304,6 +304,34 @@ test("scroll coalesces at most one pending batch and replaces it on reversal", a
   ]);
 });
 
+test("a slow input receipt preserves fresh scroll distance without replaying expired motion", async () => {
+  const pending = Promise.withResolvers<void>();
+  request.mockResolvedValueOnce(frame).mockReturnValueOnce(pending.promise);
+  await render(true);
+  await act(async () => {
+    await viewer.input(scroll);
+    await viewer.input(scroll);
+    await vi.advanceTimersByTimeAsync(650);
+    pending.resolve();
+    await vi.advanceTimersByTimeAsync(32);
+  });
+  expect(sentInputs()).toEqual([scroll, scroll]);
+
+  const delayed = Promise.withResolvers<void>();
+  request.mockImplementation((method) =>
+    method === "remote_screen_input" ? delayed.promise : Promise.resolve(null),
+  );
+  await act(async () => {
+    await viewer.input(scroll);
+    await vi.advanceTimersByTimeAsync(32);
+    await viewer.input(scroll);
+    await vi.advanceTimersByTimeAsync(850);
+    delayed.resolve();
+    await vi.advanceTimersByTimeAsync(32);
+  });
+  expect(sentInputs()).toEqual([scroll, scroll, scroll]);
+});
+
 test("an older computer still receives a targeted move followed by a legacy scroll", async () => {
   request.mockResolvedValueOnce(frame);
   await render(true, true, false);
@@ -674,4 +702,115 @@ test("secure input triggered by scrolling stays hidden through a transient frame
   expect(viewer.frame?.revision).toBe("resumed");
   expect(viewer.secureInput).toBe(false);
   expect(sentInputs()).toEqual([scroll]);
+});
+
+const displays = [
+  { id: "main", primary: true },
+  { id: "external", primary: false },
+];
+const mainFrame = { ...frame, displayId: "main", displays };
+
+test.each(["switch", "unplug"])(
+  "a late scroll receipt cannot swallow new gestures after a display %s",
+  async (change) => {
+    const oldScroll = Promise.withResolvers<void>();
+    const newScroll = Promise.withResolvers<void>();
+    const reverse = { ...scroll, delta: 3 };
+    request
+      .mockResolvedValueOnce({ ...mainFrame, displayId: "external" })
+      .mockReturnValueOnce(oldScroll.promise)
+      .mockResolvedValueOnce({
+        ...mainFrame,
+        revision: "new-main",
+        displays: change === "unplug" ? [displays[0]] : displays,
+      })
+      .mockReturnValueOnce(newScroll.promise);
+    await render(true);
+    await act(async () => {
+      await viewer.input(scroll);
+      await viewer.input(scroll);
+      if (change === "switch") viewer.selectDisplay("main");
+      await vi.advanceTimersByTimeAsync(25);
+    });
+    expect(viewer.frame?.displayId).toBe("main");
+    await act(async () => {
+      await viewer.input(reverse);
+      await viewer.input(reverse);
+      oldScroll.resolve();
+      newScroll.resolve();
+      await vi.advanceTimersByTimeAsync(32);
+    });
+    expect(sentInputs()).toEqual([scroll, reverse, reverse]);
+    expect(request).toHaveBeenLastCalledWith("remote_screen_input", {
+      id: frame.id,
+      revision: "new-main",
+      action: reverse,
+    });
+  },
+);
+
+test("a display switch waits for the in-flight frame and fences the old input", async () => {
+  const inFlight = Promise.withResolvers<typeof mainFrame>();
+  const switching = Promise.withResolvers<typeof mainFrame>();
+  request
+    .mockResolvedValueOnce(mainFrame)
+    .mockReturnValueOnce(inFlight.promise)
+    .mockReturnValueOnce(switching.promise);
+  await render(true);
+  await act(async () => vi.advanceTimersByTimeAsync(100));
+  const oldInput = viewer.input;
+  await act(async () => viewer.selectDisplay("external"));
+  expect(viewer.stale).toBe(true);
+  expect(await oldInput(action)).toBe(false);
+  expect(request).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    inFlight.resolve({ ...mainFrame, revision: "old-display-update" });
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(request).toHaveBeenLastCalledWith("remote_screen_frame", {
+    id: frame.id,
+    revision: frame.revision,
+    displayId: "external",
+  });
+  expect(viewer.frame).toEqual(mainFrame);
+  await act(async () =>
+    switching.resolve({ ...mainFrame, displayId: "external", revision: "external-first" }),
+  );
+  expect(viewer.stale).toBe(false);
+  expect(await oldInput(action)).toBe(false);
+  await act(async () => expect(await viewer.input(action)).toBe(true));
+  expect(request).toHaveBeenLastCalledWith("remote_screen_input", {
+    id: frame.id,
+    revision: "external-first",
+    action,
+  });
+});
+
+test("capture plus transport time is counted toward the active frame interval", async () => {
+  request.mockImplementation(
+    (method) =>
+      new Promise((resolve) =>
+        setTimeout(
+          () => resolve({ ...mainFrame, revision: String(request.mock.calls.length) }),
+          method === "remote_screen_open" ? 0 : 65,
+        ),
+      ),
+  );
+  await render(true);
+  await act(async () => vi.advanceTimersByTimeAsync(495));
+  expect(request.mock.calls.filter(([method]) => method === "remote_screen_frame")).toHaveLength(4);
+  expect(viewer.stale).toBe(false);
+});
+
+test("opening retries transient capture errors without dropping the paired channel", async () => {
+  request.mockImplementation(() => Promise.reject(Error("桌面画面暂时无法更新")));
+  await render(true);
+  await act(async () => vi.advanceTimersByTimeAsync(2500));
+  expect(request.mock.calls.length).toBeGreaterThan(3);
+  expect(viewer.error).toBeUndefined();
+  request.mockResolvedValueOnce(mainFrame);
+  await act(async () => vi.advanceTimersByTimeAsync(2000));
+  expect(viewer.frame).toEqual(mainFrame);
+  const viewerIds = request.mock.calls.flatMap(([, args]) => (args.viewer ? [args.viewer] : []));
+  expect(new Set(viewerIds).size).toBe(1);
 });

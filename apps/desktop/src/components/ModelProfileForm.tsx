@@ -5,14 +5,17 @@ import { useHub } from "../lib/store";
 import { call, errorText } from "../lib/bridge";
 import type { Profile } from "../lib/types";
 import { Modal } from "./Modal";
-import { SelectField } from "./Select";
+import { Select, SelectField } from "./Select";
+import { modelInterfaces, modelProtocols, type ModelEndpoints } from "./ModelRecommendations";
 
 export function ModelProfileForm({
   profile,
+  endpoints,
   onClose,
   onSaved,
 }: {
   profile: Profile;
+  endpoints?: ModelEndpoints;
   onClose: () => void;
   onSaved?: (profileId: string) => void;
 }) {
@@ -41,7 +44,10 @@ export function ModelProfileForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   return (
-    <Modal title={profile.name ? "编辑模型配置" : "添加模型配置"} onClose={onClose}>
+    <Modal
+      title={s.profiles.some((item) => item.id === profile.id) ? "编辑模型配置" : "添加模型配置"}
+      onClose={onClose}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -79,27 +85,44 @@ export function ModelProfileForm({
             onChange={(e) => setForm({ ...form, name: e.target.value })}
           />
         </label>
-        <details className="model-advanced">
-          <summary>高级设置</summary>
+        {endpoints ? (
           <label>
             供应商接口
-            <SelectField
+            <Select
+              label="供应商接口"
               value={form.protocol}
-              onChange={(e) =>
-                setForm({
-                  ...form,
-                  protocol: e.target.value as Profile["protocol"],
-                })
-              }
-            >
-              <option value="auto">自动识别（推荐）</option>
-              <option value="responses">OpenAI Responses</option>
-              <option value="anthropic">Anthropic Messages</option>
-              <option value="openai">OpenAI Chat Completions</option>
-            </SelectField>
+              options={modelProtocols
+                .filter((protocol) => endpoints[protocol])
+                .map((value) => ({ value, label: modelInterfaces[value] }))}
+              onValueChange={(value) => {
+                const protocol = value as Profile["protocol"];
+                setForm({ ...form, protocol, baseUrl: endpoints[protocol] ?? "" });
+              }}
+            />
           </label>
-          <p className="form-hint">自动识别失败时再手动选择。</p>
-        </details>
+        ) : (
+          <details className="model-advanced">
+            <summary>高级设置</summary>
+            <label>
+              供应商接口
+              <SelectField
+                value={form.protocol}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    protocol: e.target.value as Profile["protocol"],
+                  })
+                }
+              >
+                <option value="auto">自动识别（推荐）</option>
+                <option value="responses">OpenAI Responses</option>
+                <option value="anthropic">Anthropic Messages</option>
+                <option value="openai">OpenAI Chat Completions</option>
+              </SelectField>
+            </label>
+            <p className="form-hint">自动识别失败时再手动选择。</p>
+          </details>
+        )}
         <label>
           Base URL
           <UiInput
@@ -146,6 +169,7 @@ export function ModelProfileForm({
         <p className="form-hint">
           <ShieldCheck size={13} />
           API Key 保存在本机，仅当前用户可读写。
+          {endpoints && "调用模型时，密钥将发送至上方地址。"}
         </p>
         {error && <MessageFeedback>{error}</MessageFeedback>}
         <div className="modal-actions">

@@ -79,4 +79,24 @@ describe("provider account identity", () => {
     });
     expect(next.nativeModel).toBeUndefined();
   });
+  it("invalidates default native threads after reauthentication while preserving named accounts and custom models", () => {
+    const session = {
+      agentId: "codex",
+      profileId: "",
+      nativeModel: "old-model",
+      nativeIds: {
+        "codex//": "default",
+        "codex/custom/": "custom-model",
+        [accountKey("codex", first.id) + "//"]: "work",
+        "claude//": "other-agent",
+      },
+    } as any;
+    const [next] = invalidateInstanceSessions([session], "codex");
+    expect(next.nativeModel).toBeUndefined();
+    expect(next.nativeIds).toEqual({
+      "codex/custom/": "custom-model",
+      [accountKey("codex", first.id) + "//"]: "work",
+      "claude//": "other-agent",
+    });
+  });
 });

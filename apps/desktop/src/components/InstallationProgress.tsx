@@ -1,5 +1,5 @@
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Loader2, XCircle } from "lucide-react";
 import { call, errorText } from "../lib/bridge";
 
@@ -13,9 +13,19 @@ type Phase =
   | "failed"
   | "cancelled"
   | "interrupted";
-type Task = { id: string; phase: Phase; detail: string; cancelRequested: boolean; logs: string };
+type Task = {
+  id: string;
+  phase: Phase;
+  detail: string;
+  cancelRequested: boolean;
+  logs: string;
+  createdAt: number;
+  updatedAt: number;
+};
 const terminal = (phase: Phase) =>
   ["succeeded", "failed", "cancelled", "interrupted"].includes(phase);
+const duration = (seconds: number) =>
+  seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
 const labels: Record<Phase, string> = {
   queued: "等待安装",
   downloading: "正在下载",
@@ -40,10 +50,21 @@ export function InstallationProgress({
   onComplete?: () => void;
 }) {
   const [task, setTask] = useState<Task>();
+  const [observedAt, setObservedAt] = useState(0);
   const [error, setError] = useState("");
   const [cancelling, setCancelling] = useState(false);
+  const logView = useRef<HTMLPreElement>(null);
+  const followLog = useRef(true);
   const completed = useRef(onComplete);
   completed.current = onComplete;
+  useLayoutEffect(() => {
+    followLog.current = true;
+  }, [taskId]);
+  const scrollToLatest = () => {
+    const view = logView.current;
+    if (view && followLog.current) view.scrollTop = view.scrollHeight;
+  };
+  useLayoutEffect(scrollToLatest, [taskId, task?.logs]);
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -57,6 +78,7 @@ export function InstallationProgress({
         if (!live) return;
         if (next) {
           setTask(next);
+          if (inline) setObservedAt(Date.now());
           done = terminal(next.phase);
           if (done) completed.current?.();
         }
@@ -71,7 +93,7 @@ export function InstallationProgress({
       live = false;
       clearTimeout(timer);
     };
-  }, [taskId]);
+  }, [taskId, inline]);
   const cancel = async () => {
     setCancelling(true);
     setError("");
@@ -83,6 +105,24 @@ export function InstallationProgress({
     }
   };
   const done = task && terminal(task.phase);
+  const elapsed = task?.createdAt ? Math.floor(Math.max(0, observedAt - task.createdAt) / 1000) : 0;
+  const quiet =
+    task?.logs && task.updatedAt ? Math.floor(Math.max(0, observedAt - task.updatedAt) / 1000) : 0;
+  const log = task?.logs && (
+    <pre
+      ref={logView}
+      aria-label="安装日志"
+      tabIndex={0}
+      onScroll={(event) => {
+        const view = event.currentTarget;
+        if (view.clientHeight > 0) {
+          followLog.current = view.scrollHeight - view.clientHeight - view.scrollTop <= 2;
+        }
+      }}
+    >
+      {task.logs}
+    </pre>
+  );
   return (
     <section
       className={`installation-progress${inline ? " installation-progress-inline" : ""}`}
@@ -118,20 +158,24 @@ export function InstallationProgress({
           </UiButton>
         )}
       </div>
-      {task?.detail && (!inline || task.phase === "failed" || task.phase === "interrupted") && (
-        <p title={task.detail}>{task.detail}</p>
+      {task?.detail &&
+        (!inline || !done || task.phase === "failed" || task.phase === "interrupted") && (
+          <p title={task.detail}>{task.detail}</p>
+        )}
+      {inline && !done && elapsed > 0 && (
+        <p>
+          已用时 {duration(elapsed)}
+          {quiet >= 15 && ` · ${duration(quiet)}未收到新日志`}
+        </p>
       )}
-      {task?.logs &&
-        (inline ? (
-          <pre aria-label="安装日志" tabIndex={0}>
-            {task.logs}
-          </pre>
-        ) : (
-          <details>
-            <summary>安装日志</summary>
-            <pre>{task.logs}</pre>
-          </details>
-        ))}
+      {inline
+        ? log
+        : log && (
+            <details onToggle={scrollToLatest}>
+              <summary>安装日志</summary>
+              {log}
+            </details>
+          )}
       {error && <MessageFeedback>{error}</MessageFeedback>}
     </section>
   );

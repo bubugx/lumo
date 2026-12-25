@@ -6,7 +6,7 @@ import type { Message } from "./types";
 export function historyWindowStart(
   messages: readonly Pick<Message, "blocks">[],
   end = messages.length,
-  budget = { messages: 16, characters: 192 * 1024 },
+  budget = { messages: 16, characters: 96 * 1024 },
 ): number {
   let first = end,
     characters = 0;

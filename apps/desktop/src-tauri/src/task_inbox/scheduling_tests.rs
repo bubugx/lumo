@@ -25,7 +25,7 @@ fn dispatch_uses_the_defaults_from_role_selection() {
             std::fs::create_dir_all(&path).unwrap();
             Ok(path.to_string_lossy().into())
         },
-        false,
+        dispatch::StartMode::Manual,
     )
     .unwrap();
     let snapshot = crate::host_snapshot::load(&file, &store).unwrap();

@@ -5,11 +5,12 @@ import { mkdir, mkdtemp, writeFile, readFile, rm, copyFile } from "node:fs/promi
 import { tmpdir, homedir } from "node:os";
 import { resolve, join } from "node:path";
 import assert from "node:assert/strict";
-const output = resolve("work/deploy/host-team-native");
+const output = resolve(process.env.LUMO_QA_BUILD_DIR || "work/deploy/host-team-native");
 const reportPath = resolve(
   process.env.LUMO_QA_REPORT || "work/agent-install-research/host-team-native-result.json",
 );
-await rm(join(homedir(), ".lumo/instances/studio.lumo.qa.host-team"), {
+const qaInstance = join(homedir(), ".lumo/instances/studio.lumo.qa.host-team");
+await rm(qaInstance, {
   recursive: true,
   force: true,
 });
@@ -78,16 +79,21 @@ const create=id=>{const s={id,name:'团队 '+id,workspaceId:'project',agentId:'c
  useHub.setState({detect:async()=>useHub.setState({detections:[{id:'codex',installed:true}],detecting:false}),scan:async()=>{}});
  if(localStorage.getItem('team-project')!==${JSON.stringify(project)}){
   localStorage.setItem('team-project',${JSON.stringify(project)});localStorage.removeItem('team-stage');
-  useHub.setState({agents:[${JSON.stringify(agent)}],detections:[{id:'codex',installed:true}],resources:[],roles:Array.from({length:52},(_,i)=>i).map(i=>({id:'role'+i,name:i?'成员'+i:'产品负责人',identity:'原生团队验收成员',agentId:'codex',profileId:'',color:'gray'})),profiles:[],plugins:[],workspaces:[{id:'project',name:'隔离团队项目',path:${JSON.stringify(project)}}],sessions:[],activeWorkspace:'project',petEnabled:false,activityFloatEnabled:false,sidebarCollapsed:true,tool:null,hostEventCursor:0});create('normal');await state().save();
+  // Fix the test capacity so expected overlap does not depend on system memory pressure.
+  useHub.setState({agents:[${JSON.stringify(agent)}],detections:[{id:'codex',installed:true}],resources:[],roles:Array.from({length:52},(_,i)=>i).map(i=>({id:'role'+i,name:i?'成员'+i:'产品负责人',identity:'原生团队验收成员',agentId:'codex',profileId:'',color:'gray'})),profiles:[],plugins:[],workspaces:[{id:'project',name:'隔离团队项目',path:${JSON.stringify(project)}}],sessions:[],activeWorkspace:'project',petEnabled:false,activityFloatEnabled:false,sidebarCollapsed:true,tool:null,hostEventCursor:0,teamConcurrency:{mode:'custom',limit:3}});create('normal');await state().save();
  }
  createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
  await until(()=>state().ready&&state().detections.some(d=>d.id==='codex'&&d.installed),'实际应用初始化');
  if(localStorage.getItem('team-stage')==='crash'){
-  await until(()=>chat('crash')?.teamRun?.status==='paused','宿主重启后的暂停投影');await wait(350);
+  await until(()=>['crash','crashwrite'].every(id=>chat(id)?.teamRun?.status==='paused'),'宿主重启后的暂停投影');await wait(350);
   check(!chat('crash').teamRun.tasks.some(t=>t.status==='running'),'崩溃后未清除运行意图');
+  await state().controlTeam('crashwrite','resume');
+  await until(()=>chat('crashwrite')?.teamRun?.status==='error','中断写入缺少快照时拒绝重跑');
+  const interrupted=chat('crashwrite').teamRun.collaboration?.attempts||[];
+  check(interrupted.length===1&&interrupted[0].resultStatus==='interrupted','中断写入创建了新的执行');
   await state().controlTeam('crash','resume');await until(()=>chat('crash').teamRun?.status==='complete','显式恢复完成中断成员');
   localStorage.removeItem('team-stage');
-  await post('/result',{passed:true,engine:${JSON.stringify(`actual ${process.platform} ${process.arch} WebKit App/store/native CLI`)},nativeStore:true,webviewReload:true,parallelDisjointWriters:true,dagDependencies:true,independentReview:true,managerIntegration:true,finalDelivery:true,quotaFailureCancelsPeers:true,explicitResume:true,guidanceSupersedesOldPlan:true,liveFileProjection:true,hostGoal:true,hostLoop:true,hostCrashRecovery:true,noAutomaticRerun:true,legacyTeamMigration:true,guidanceDuringPreparation:true,concurrentMemberStatus:true,abandonedDraftSuperseded:true,noBuiltInGraph:true,hostAuthoredHandoffs:true,snapshotReviewReceipt:true,directMentionIsolation:true,steeredMentionIsolation:true,requirementsCoverage:true,automaticPlanRepair:true,missingCheckRepair:true,automaticCorrection:true,boundedRework:true});return;
+  await post('/result',{passed:true,interruptedDirectory:interrupted[0].workingDirectory,engine:${JSON.stringify(`actual ${process.platform} ${process.arch} WebKit App/store/native CLI`)},nativeStore:true,webviewReload:true,parallelDisjointWriters:true,dagDependencies:true,independentReview:true,managerIntegration:true,finalDelivery:true,quotaFailureCancelsPeers:true,explicitResume:true,guidanceSupersedesOldPlan:true,liveFileProjection:true,hostGoal:true,hostLoop:true,hostCrashRecovery:true,noAutomaticRerun:true,legacyTeamMigration:true,guidanceDuringPreparation:true,concurrentMemberStatus:true,abandonedDraftSuperseded:true,noBuiltInGraph:true,hostAuthoredHandoffs:true,snapshotReviewReceipt:true,directMentionIsolation:true,steeredMentionIsolation:true,requirementsCoverage:true,automaticPlanRepair:true,missingCheckRepair:true,automaticCorrection:true,boundedRework:true});return;
  }
  if(!localStorage.getItem('team-stage')){
   state().update({sessions:state().sessions.map(s=>s.id==='normal'?{...s,messages:[{id:'history-contract',role:'user',name:'你',time:1,blocks:[{id:'h',type:'text',text:'RECALL_ONLY_CONTRACT: final output must preserve UTF-8 中文契约'}]}]}:s)});
@@ -107,7 +113,17 @@ const create=id=>{const s={id,name:'团队 '+id,workspaceId:'project',agentId:'c
  check(chat('normal').teamRun.review?.verdict==='pass','完成未携带快照复核回执');
  const realTasks=chat('normal').teamRun.tasks,work=realTasks.find(t=>t.id==='a'),review=realTasks.filter(t=>t.phase==='review').at(-1);
  check(work?.handoffFrom?.some(id=>realTasks.some(t=>t.id===id&&t.phase==='plan')),'缺少宿主派发来源');
+ check(review?.roleId==='role3','宿主未派发给指定的独立复核角色');
  check(review?.handoffFrom?.includes('a')&&review?.handoffFrom?.includes('b'),'缺少实际工作提交复核关系');
+ for(const id of ['standardtext','simpletext']){
+  create(id);await state().send('CASE:'+id+' 读取 notes.md 并回答第一行是什么。');
+  await until(()=>chat(id).teamRun?.status==='complete','只读回答完成：'+id);
+  const {tasks,review}=chat(id).teamRun;
+  check(review?.verdict==='pass'&&review.evidence.some(e=>e.includes('# baseline')),'只读回答缺少核验证据');
+  check(tasks.find(t=>t.phase==='work')?.roleId==='role0'&&tasks.find(t=>t.phase==='review')?.roleId==='role3','只读回答未由执行者和不同复核者完成');
+  check(chat(id).messages.some(m=>m.teamTaskId===tasks.find(t=>t.phase==='deliver')?.id&&text(m).includes('# baseline')),'用户收不到最终文本交付');
+  await until(()=>document.body.innerText.includes('已核对 notes.md，第 1 行为 # baseline。'),'真实界面显示文本交付');
+ }
  create('direct');await state().send('@成员1 CASE:direct TEAM_TASK_DIRECT',[],{mentionIds:['role1']});await until(()=>chat('direct').teamRun?.status==='complete','点名直接回答');
  check(chat('direct').messages.filter(m=>m.role==='assistant').every(m=>m.roleId==='role1'),'点名后其他角色参与');check(chat('direct').teamRun.tasks.length===1,'点名成员擅自派发其他角色');
  create('pointed');await state().send('CASE:pointed');await until(()=>chat('pointed').teamRun?.tasks.some(t=>t.id==='hold'&&t.status==='running'),'运行中点名前置');
@@ -149,7 +165,9 @@ const create=id=>{const s={id,name:'团队 '+id,workspaceId:'project',agentId:'c
  state().update({sessions:state().sessions.map(s=>s.id==='legacy'?{...s,status:'cancelled',messages:[{id:'legacy-user',role:'user',name:'你',time:1,blocks:[{id:'b',type:'text',text:'CASE:legacy'}]}],teamRun:{id:'legacy-team',userMessageId:'legacy-user',coordinatorId:'role0',status:'paused',tasks:[{id:'prior',title:'之前的任务',instruction:'TEAM_TASK_OBSOLETE',roleId:'role1',phase:'work',status:'completed',access:'read',paths:[],dependsOn:[]},{id:'remaining',title:'迁移后接续',instruction:'TEAM_TASK_GUIDED',roleId:'role2',phase:'work',status:'pending',access:'read',paths:[],dependsOn:['prior']}]}}:s)});
  await state().controlTeam('legacy','resume');await until(()=>chat('legacy').teamRun?.status==='complete','旧版团队明确恢复迁移');check(chat('legacy').teamRun.hostManaged,'旧版团队未迁入宿主');
  check(chat('legacy').teamRun.tasks.find(t=>t.id==='prior')?.status==='completed','旧版已完成任务丢失');
- create('crash');await state().send('CASE:crash',[],{mentionIds:['role1']});
+ create('crashwrite');await state().send('CASE:crashwrite',[],{mentionIds:['role2']});
+ await until(()=>chat('crashwrite').messages.some(m=>text(m).includes('TEAM_BEGIN_crashwrite_CRASH')),'强制退出前真实在途写任务');
+ create('crash');await state().send('CASE:crash');
  await until(()=>chat('crash').messages.some(m=>text(m).includes('TEAM_BEGIN_crash_CRASH')),'强制退出前真实在途任务');
  await state().save();localStorage.setItem('team-stage','crash');await post('/restart',{});
 }catch(error){await post('/result',{passed:false,error:String(error),stack:String(error.stack||''),body:document.body.innerText.slice(-3500),sessions:state().sessions.map(s=>({id:s.id,status:s.status,teamRun:s.teamRun,execution:s.execution}))});}})();`;
@@ -258,6 +276,13 @@ try {
   };
   await writeFile(reportPath, JSON.stringify(evidence, null, 2));
   assert.equal(report.passed, true, JSON.stringify(report));
+  assert(resolve(report.interruptedDirectory).startsWith(resolve(qaInstance) + "/"));
+  assert.equal(
+    await readFile(join(report.interruptedDirectory, "interrupted.md"), "utf8"),
+    "Preserve uncommitted work.\n",
+  );
+  evidence.interruptedWriterPreserved = true;
+  delete evidence.interruptedDirectory;
   assert(
     records.some((r) => r.kind === "context-recall" && r.verified),
     "未通过真实 MCP 按需读取共享上下文",
@@ -288,10 +313,20 @@ try {
       }
     return sequence;
   };
-  assert(turns.some((t) => t.caseName === "normal" && t.task === "coordinate"));
   assert(turns.some((t) => t.caseName === "normal" && t.task === "deliver"));
-  const reviewTurn = turns.find((t) => t.caseName === "normal" && t.task === "review");
-  assert(reviewTurn.prompt.includes("独立复核者：role3"));
+  const allTurns = (name) => turns.filter((t) => t.caseName === name).map((t) => t.task);
+  assert.deepEqual(allTurns("standardtext"), [
+    "plan",
+    "INSPECT",
+    "coordinate",
+    "review",
+    "deliver",
+  ]);
+  assert.deepEqual(allTurns("simpletext"), ["plan", "INSPECT", "review", "deliver"]);
+  evidence.readOnlyAnswerTurns = {
+    standard: allTurns("standardtext"),
+    simple: allTurns("simpletext"),
+  };
   assert.deepEqual(byCase("direct"), ["DIRECT"]);
   assert.deepEqual(byCase("pointed"), ["plan", "HOLD", "DIRECT"]);
   assert.deepEqual(byCase("partial"), ["plan", "plan", "A", "B", "C", "review", "review"]);
@@ -314,7 +349,8 @@ try {
   assert(!byCase("preparing").includes("OBSOLETE"));
   assert(byCase("preparing").filter((t) => t === "plan").length <= 2);
   assert.deepEqual(byCase("legacy"), ["GUIDED", "review"]);
-  assert.deepEqual(byCase("crash"), ["CRASH", "CRASH"]);
+  assert.deepEqual(byCase("crash"), ["plan", "CRASH", "CRASH", "review"]);
+  assert.deepEqual(byCase("crashwrite"), ["CRASH"]);
   assert.equal(restarts, 1);
   const normal = records.filter((t) => t.caseName === "normal");
   assert(

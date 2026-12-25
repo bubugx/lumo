@@ -19,6 +19,8 @@ await build({
     contents: `
 import React,{useState} from 'react';import{createRoot}from'react-dom/client';
 import{ModelPicker}from'./apps/desktop/src/components/ModelPicker';import './apps/desktop/src/styles.less';import './apps/desktop/src/theme.less';
+import{invalidateModelCatalogs}from'./apps/desktop/src/lib/agent-models';
+window.__invalidateModelCatalogs=invalidateModelCatalogs;
 const params=new URLSearchParams(location.search);
 const codexEfforts=['low','medium','high','xhigh','max','ultra'];
 window.__models=[
@@ -35,7 +37,13 @@ if(params.get('agent')==='claude'&&!params.has('custom'))window.__models=[
 if(params.get('agent')==='acp')window.__models=[
   {id:'fixture',name:'ACP 模型',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'extra.high',label:'Extra High'}]},
 ];
-function App(){const[session,setSession]=useState(params.has('custom')?{profileId:'deepseek'}:params.has('legacy')?{reasoningEffort:params.has('astra')?'persistent':'max'}:{});window.__session=session;const protocol=params.get('agent')||'codex';return <div style={{padding:80,display:'flex',gap:40}}><ModelPicker agent={{id:protocol,name:protocol,protocol}} variant={params.has('form')?'form':'compact'} session={session} disabled={false} patch={data=>setSession(s=>({...s,...data}))}/></div>};createRoot(document.getElementById('root')).render(<App/>);
+if(params.get('agent')==='cursor')window.__models=[
+  {id:'grok-4.7-low',name:'Grok 4.7 Low',supportedReasoningEfforts:[{reasoningEffort:'low'}]},
+  {id:'grok-4.7-xhigh',name:'Grok 4.7 Extra High'},
+];
+window.__modelRequests=0;
+window.__readModels=async()=>{window.__modelRequests++;if(params.has('fail'))throw Error('fixture discovery failed');if(params.has('hold'))return new Promise(resolve=>{window.__finishModelRequest=resolve});return window.__models};
+function App(){const[session,setSession]=useState(params.has('custom')?{profileId:'deepseek'}:params.has('legacy')?{reasoningEffort:params.has('astra')?'persistent':'max'}:{});window.__session=session;const id=params.get('agent')||'codex';const fixture=['astra','empty','cache-test',...(id==='claude'?['custom']:[])].filter(flag=>params.has(flag)).join(',');const source=params.has('remote')?{agentId:id,catalog:{models:window.__models,profiles:[],allowReasoning:true,loading:false,error:'',refresh:()=>{}}}:{agent:{id,name:id,protocol:id==='cursor'?'acp':id,env:{FIXTURE:fixture}}};return <div style={{padding:80,display:'flex',gap:40}}><ModelPicker {...source} variant={params.has('form')?'form':'compact'} session={session} disabled={false} patch={data=>setSession(s=>({...s,...data}))}/></div>};createRoot(document.getElementById('root')).render(<App/>);
 `,
   },
   alias: {
@@ -52,14 +60,17 @@ function App(){const[session,setSession]=useState(params.has('custom')?{profileI
       setup(b) {
         const mocks = {
           store: "export const useHub=()=>window.__state;",
-          bridge: "export const desktop=true;export const errorText=e=>String(e);",
-          "agent-models":
-            'export const modelCacheKey=()=>"qa";export const cachedModels=()=>window.__models;export const restoreModels=async()=>window.__models;export const discoverModels=async()=>window.__models;',
+          bridge:
+            "export const desktop=true;export const errorText=e=>String(e);export const call=()=>window.__readModels();",
         };
-        b.onResolve({ filter: /\/lib\/(store|bridge|agent-models)$/ }, (args) => ({
+        b.onResolve({ filter: /\/lib\/(store|bridge)$/ }, (args) => ({
           path: args.path.split("/").pop(),
           namespace: "qa",
         }));
+        b.onResolve({ filter: /^\.\/bridge$/ }, (args) => {
+          if (args.importer.endsWith("/lib/agent-models.ts"))
+            return { path: "bridge", namespace: "qa" };
+        });
         b.onLoad({ filter: /.*/, namespace: "qa" }, (args) => ({
           contents: mocks[args.path],
           loader: "js",
@@ -213,6 +224,25 @@ try {
   await page.getByRole("button", { name: "Extra High", exact: true }).click();
   assert.equal(await page.evaluate(() => window.__session.reasoningEffort), "extra.high");
 
+  for (const mode of ["", "&form&remote"]) {
+    await page.goto("http://127.0.0.1:" + server.address().port + "/?agent=cursor&legacy" + mode);
+    const modelTrigger = page.getByRole("button", { name: "选择模型", exact: true });
+    const effortControls = page.getByLabel("选择思考深度", { exact: true });
+    await modelTrigger.click();
+    await page.getByRole("option", { name: "Grok 4.7 Low", exact: true }).click();
+    assert.equal(await effortControls.count(), 0);
+    await modelTrigger.click();
+    await page.getByRole("option", { name: "Grok 4.7 Extra High", exact: true }).click();
+    assert.equal(await modelTrigger.innerText(), "Grok 4.7 Extra High");
+    assert.deepEqual(await page.evaluate(() => window.__session), {
+      profileId: "",
+      nativeModel: "grok-4.7-xhigh",
+      nativeIds: {},
+      reasoningEffort: undefined,
+    });
+    assert.equal(await effortControls.count(), 0);
+  }
+
   await page.goto("http://127.0.0.1:" + server.address().port + "/?astra");
   await ultraTrigger.click();
   await slider.waitFor();
@@ -244,9 +274,64 @@ try {
   await page.getByRole("option", { name: "Ultra", exact: true }).click();
   await effortSelect.click();
   assert.equal(await page.getByRole("option", { name: /持续执行|自定义/ }).count(), 0);
+
+  const cacheUrl = "http://127.0.0.1:" + server.address().port + "/?agent=cursor&cache-test";
+  const modelTrigger = page.getByRole("button", { name: "选择模型", exact: true });
+  const savedOption = page.getByRole("option", { name: "Grok 4.7 Low", exact: true });
+  const updatedOption = page.getByRole("option", { name: "Grok 4.7 Updated", exact: true });
+  const refresh = page.getByRole("button", { name: "重新读取模型列表" });
+  await page.goto(cacheUrl);
+  await modelTrigger.click();
+  await savedOption.waitFor();
+  await page.waitForFunction(() =>
+    localStorage.getItem("lumo.agent-model-catalogs.v1")?.includes("grok-4.7-low"),
+  );
+  await page.goto(cacheUrl + "&hold");
+  await page.waitForFunction(() => !!window.__finishModelRequest);
+  await modelTrigger.click();
+  await savedOption.waitFor();
+  assert.equal(await refresh.isEnabled(), true);
+  assert.equal(await page.getByLabel("正在读取模型").count(), 0);
+  await page.evaluate(() =>
+    window.__finishModelRequest([{ id: "grok-4.7-updated", name: "Grok 4.7 Updated" }]),
+  );
+  await updatedOption.waitFor();
+  await savedOption.waitFor({ state: "detached" });
+  await page.waitForFunction(() =>
+    localStorage.getItem("lumo.agent-model-catalogs.v1")?.includes("grok-4.7-updated"),
+  );
+  await page.goto(cacheUrl + "&fail");
+  await page.waitForFunction(() => window.__modelRequests === 1);
+  await modelTrigger.click();
+  await updatedOption.waitFor();
+  const refreshError = page.getByText("fixture discovery failed", { exact: false });
+  assert.equal(await refreshError.count(), 0);
+  await refresh.click();
+  await refreshError.waitFor();
+  assert.equal(await updatedOption.isVisible(), true);
+  await updatedOption.click();
+  assert.equal(await modelTrigger.innerText(), "Grok 4.7 Updated");
+  console.log("PASS 重启后先显示缓存，后台成功时替换列表，失败时仍可选择缓存模型");
+
+  await page.goto("http://127.0.0.1:" + server.address().port + "/?agent=claude&form");
+  await modelTrigger.click();
+  const previousAccount = page.getByRole("option", { name: "Claude Sonnet", exact: true });
+  await previousAccount.waitFor();
+  await page.keyboard.press("Escape");
+  await previousAccount.waitFor({ state: "detached" });
+  await page.evaluate(() => {
+    window.__models = [{ id: "other-account", name: "新账号模型" }];
+    window.__invalidateModelCatalogs();
+  });
+  await modelTrigger.click();
+  await page.getByRole("option", { name: "新账号模型", exact: true }).waitFor();
+  assert.equal(await previousAccount.count(), 0);
+  assert.equal(await page.evaluate(() => window.__modelRequests), 2);
+  console.log("PASS 检查账号后重新打开模型列表，自动读取当前账号的模型");
+
   assert.deepEqual(errors, []);
   console.log(
-    "PASS Codex、Claude 和 ACP 思考深度、键盘与拖动调节、默认重置、表单选择、空模型列表、不支持的模型隐藏设置",
+    "PASS Cursor 直接选择模型版本，Codex、Claude 和其他 ACP Agent 的思考深度、键盘与拖动调节、默认重置和表单选择",
   );
 } finally {
   await browser.close();

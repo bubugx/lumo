@@ -9,6 +9,8 @@
 
 首图使用独立应用标识 `studio.lumo.qa.readme-1797376628680`。会话内容和文件均为截图准备的演示资料，未调用模型执行任务，不包含个人历史、配对信息或密钥。通过原生界面打开文件预览并收起文件列表后截取，未修改生产组件。
 
+`lumo-lockup-light.png` 与 `lumo-lockup-dark.png` 使用仓库的 Lumo 桌面图标和横排标题，分别适配 GitHub 的浅色与深色主题。`sponsors-en.png` 与 `sponsors-zh-CN.png` 是链接到官网赞助页的中英文图片，使用 [Yuzu 官网标志](https://yuzuapi.com/assets/logo.svg)。
+
 本地准备与捕获记录位于 `work/readme-refresh-20261216/`，包含 `prepare-native.mjs`、`prepare-native.log`、`capture-source.json` 与 `validation.json`；该目录不随仓库提交。
 
 SHA-256：

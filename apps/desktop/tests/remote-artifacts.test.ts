@@ -1,7 +1,7 @@
 import { beforeEach, expect, test, vi } from "vitest";
 const mock = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("../src/lib/bridge", () => ({ call: mock.call }));
-import { RemoteArtifacts } from "../src/lib/remote-artifacts";
+import { RemoteArtifacts, sessionArtifactPath } from "../src/lib/remote-artifacts";
 import type { Session } from "../src/lib/types";
 const session = {
   id: "s",
@@ -59,4 +59,73 @@ test("failed native reads are retryable rather than poisoning the cache", async 
     "file unavailable",
   );
   expect((await artifacts.page(session, "/workspace", "m", "report.csv", 0)).data).toBe("eA==");
+});
+
+test("opens outside deliveries using the path recorded in the assistant message", async () => {
+  const artifacts = new RemoteArtifacts();
+  const cwd = "/workspace";
+  const delivered = "../exports/report.csv";
+  const requested = "/workspace/../exports/report.csv";
+  const owner = {
+    ...session,
+    messages: [
+      { ...session.messages[0], blocks: [{ type: "text", text: `[交付](${delivered})` }] },
+    ],
+  } as Session;
+  const page = { data: "a,b", bytes: 3, nextOffset: null };
+  mock.call.mockRejectedValueOnce("路径超出了已选择的工作区").mockResolvedValueOnce(page);
+
+  await expect(artifacts.page(owner, cwd, "m", requested, 0, "text")).resolves.toEqual(page);
+  expect(mock.call).toHaveBeenNthCalledWith(1, "read_preview_page", {
+    cwd,
+    path: requested,
+    workspaceOnly: true,
+    offset: 0,
+    text: true,
+  });
+  expect(mock.call).toHaveBeenNthCalledWith(2, "read_preview_page", {
+    cwd,
+    path: delivered,
+    workspaceOnly: false,
+    linkedArtifact: true,
+    offset: 0,
+    text: true,
+  });
+});
+
+test("matches delivered Windows file URLs against drive-absolute preview paths", async () => {
+  const owner = {
+    ...session,
+    messages: [
+      {
+        ...session.messages[0],
+        blocks: [{ type: "text", text: "[交付](file:///C:/exports/Final%20Report.pdf)" }],
+      },
+    ],
+  } as Session;
+
+  await expect(
+    sessionArtifactPath(owner, "C:/workspace", "m", "c:\\exports\\Final Report.pdf"),
+  ).resolves.toBe("C:/exports/Final Report.pdf");
+});
+
+test("retries an archived delivery link after a transient transcript read failure", async () => {
+  const owner = {
+    ...session,
+    messages: [
+      {
+        ...session.messages[0],
+        blocks: [{ type: "text", text: "(truncated)", textSource: "archived-text" }],
+      },
+    ],
+  } as Session;
+  mock.call
+    .mockRejectedValueOnce(Error("transcript temporarily unavailable"))
+    .mockResolvedValueOnce("[交付](/exports/report.pdf)");
+
+  const locate = () => sessionArtifactPath(owner, "/workspace", "m", "/exports/report.pdf");
+  await expect(locate()).resolves.toBeUndefined();
+  await expect(locate()).resolves.toBe("/exports/report.pdf");
+  await expect(locate()).resolves.toBe("/exports/report.pdf");
+  expect(mock.call).toHaveBeenCalledTimes(2);
 });

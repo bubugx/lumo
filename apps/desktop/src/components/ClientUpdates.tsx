@@ -1,12 +1,23 @@
-import { MessageFeedback } from "@lumo/ui";
-import { Button as UiButton } from "@lumo/ui";
-import { useState } from "react";
-import { Download, RefreshCw, RotateCw, CheckCircle2, Loader2 } from "lucide-react";
+import { Button as UiButton, MessageFeedback } from "@lumo/ui";
+import { listen } from "@tauri-apps/api/event";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  ChevronDown,
+  Download,
+  Loader2,
+  RefreshCw,
+  RotateCw,
+} from "lucide-react";
 import { Modal } from "./Modal";
-import { desktop, errorText } from "../lib/bridge";
+import { RefreshButton } from "./RefreshButton";
+import { call, desktop, errorText } from "../lib/bridge";
 import { useClientUpdates, updateBusy } from "../lib/client-updates";
+import { setComputerScope, useComputerWorkspace } from "../lib/computer-workspace";
+import { openSearchTarget } from "../lib/search-navigation";
 import { useHub } from "../lib/store";
-import { sessionBusy } from "../lib/sessions";
 import "../client-updates.less";
 
 const labels = {
@@ -79,11 +90,53 @@ export function ClientUpdateSettings() {
   );
 }
 export function ClientUpdateDialog() {
-  const { status, opened, close, check, download, install, discard } = useClientUpdates();
-  const busyTasks = useHub((s) => s.sessions.filter(sessionBusy).length);
+  const opened = useClientUpdates((state) => state.opened);
+  return opened ? <OpenClientUpdateDialog /> : null;
+}
+
+function OpenClientUpdateDialog() {
+  const { status, close, check, download, install, discard } = useClientUpdates();
   const [saving, setSaving] = useState(false),
     [saveError, setSaveError] = useState("");
-  if (!opened) return null;
+  const [taskCheck, setTaskCheck] = useState<{
+    checking: boolean;
+    sessionIds?: string[];
+    error?: string;
+  }>({ checking: true });
+  const checkRequest = useRef(0);
+  const ready = status.phase === "ready";
+  const refreshTasks = useCallback(async () => {
+    const request = ++checkRequest.current;
+    setTaskCheck((previous) => ({ ...previous, checking: true, error: undefined }));
+    try {
+      const sessionIds = await call<string[]>("client_update_active_sessions");
+      if (request === checkRequest.current) setTaskCheck({ checking: false, sessionIds });
+    } catch (error) {
+      if (request === checkRequest.current)
+        setTaskCheck({ checking: false, error: errorText(error) });
+    }
+  }, []);
+  useEffect(() => {
+    if (!ready) return;
+    let disposed = false;
+    const refresh = () => {
+      if (!disposed) void refreshTasks();
+    };
+    const subscription = listen("client-update-runs-changed", refresh, { target: "main" }).catch(
+      () => undefined,
+    );
+    void subscription.then(refresh);
+    return () => {
+      disposed = true;
+      checkRequest.current++;
+      void subscription.then((unlisten) => unlisten?.());
+    };
+  }, [ready, refreshTasks]);
+  const { sessionIds } = taskCheck;
+  const sessions = useHub(
+    useShallow((state) => sessionIds?.map((id) => state.sessions.find((s) => s.id === id)) ?? []),
+  );
+  const workspaces = useHub((state) => state.workspaces);
   const busy = updateBusy(status.phase);
   const progress = status.total
     ? Math.min(100, Math.round((status.downloaded / status.total) * 100))
@@ -91,7 +144,12 @@ export function ClientUpdateDialog() {
   const downloading = ["downloading", "verifying"].includes(status.phase);
   const installBlocked = status.phase === "ready" && status.installBlocked;
   return (
-    <Modal title={status.version ? `Lumo v${status.version}` : "检查应用更新"} onClose={close}>
+    <Modal
+      title={status.version ? `Lumo v${status.version}` : "检查应用更新"}
+      onClose={() => {
+        if (!saving) close();
+      }}
+    >
       <div className="client-update-dialog">
         <div className="client-update-summary">
           {busy ? (
@@ -133,14 +191,75 @@ export function ClientUpdateDialog() {
         {!installBlocked && (status.error || saveError) && (
           <MessageFeedback>{saveError || status.error}</MessageFeedback>
         )}
-        {status.phase === "ready" && (
-          <p className="client-update-hint" role={installBlocked ? "status" : undefined}>
-            {installBlocked
-              ? installBlocked.message
-              : busyTasks
-                ? `还有 ${busyTasks} 个任务进行中，请等任务结束后安装。`
-                : "安装将保存会话并关闭应用及终端，然后自动重启。"}
-          </p>
+        {ready && (
+          <section className="client-update-tasks" aria-labelledby="client-update-tasks-title">
+            <div className="client-update-tasks-heading">
+              <h3 id="client-update-tasks-title">本机任务</h3>
+              <RefreshButton
+                className="secondary"
+                loading={taskCheck.checking}
+                disabled={saving}
+                onRefresh={refreshTasks}
+              >
+                刷新检测
+              </RefreshButton>
+            </div>
+            {sessionIds?.length ? (
+              <details className="client-update-task-details">
+                <summary>
+                  <span role="status">
+                    本机有 {sessionIds.length} 个会话正在执行任务，请结束后再安装。
+                  </span>
+                  <ChevronDown size={15} aria-hidden="true" />
+                </summary>
+                <ul className="client-update-task-list">
+                  {sessionIds.map((id, index) => {
+                    const session = sessions[index];
+                    const name = session?.name || `会话 ${id}`;
+                    const workspace = workspaces.find((item) => item.id === session?.workspaceId);
+                    return (
+                      <li key={id}>
+                        <div className="client-update-task-label">
+                          <strong title={name}>{name}</strong>
+                          {workspace && <span title={workspace.name}>{workspace.name}</span>}
+                        </div>
+                        <UiButton
+                          className="secondary"
+                          aria-label={`打开会话 ${name}`}
+                          disabled={saving || !session}
+                          onClick={() => {
+                            const scope = useComputerWorkspace.getState().scopes.sessions;
+                            if (scope !== "local" && scope !== "all")
+                              setComputerScope("sessions", "local", { keepSession: true });
+                            openSearchTarget({ kind: "session", id });
+                            close();
+                          }}
+                        >
+                          {session ? "打开会话" : "等待会话同步"}
+                          {session && <ArrowUpRight size={14} />}
+                        </UiButton>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </details>
+            ) : (
+              <p className="client-update-hint" role="status">
+                {taskCheck.error
+                  ? `本机任务检测失败，请刷新重试。${taskCheck.error}`
+                  : sessionIds
+                    ? "本机没有正在执行的任务。"
+                    : "正在检测本机任务…"}
+              </p>
+            )}
+            {installBlocked ? (
+              <p className="client-update-hint" role="status">
+                {installBlocked.message}
+              </p>
+            ) : sessionIds?.length === 0 ? (
+              <p className="client-update-hint">安装将保存会话并关闭应用及终端，然后自动重启。</p>
+            ) : null}
+          </section>
         )}
         <div className="client-update-actions">
           {status.phase === "ready" && (
@@ -158,16 +277,24 @@ export function ClientUpdateDialog() {
           {status.phase === "ready" ? (
             <UiButton
               className="primary"
-              disabled={Boolean(busyTasks) || saving || !!installBlocked}
+              disabled={
+                !sessionIds ||
+                !!sessionIds.length ||
+                taskCheck.checking ||
+                saving ||
+                !!installBlocked
+              }
               loading={saving}
               onClick={async () => {
                 setSaving(true);
                 setSaveError("");
                 try {
-                  if (useHub.getState().sessions.some(sessionBusy))
-                    throw new Error("仍有任务进行中，请完成后再更新。");
                   await useHub.getState().save();
-                  await install();
+                  const deferred = await install();
+                  if (deferred) {
+                    setTaskCheck({ checking: false, sessionIds: deferred.activeSessionIds });
+                    void refreshTasks();
+                  }
                 } catch (error) {
                   setSaveError(errorText(error));
                 } finally {

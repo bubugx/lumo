@@ -68,6 +68,54 @@ pub fn preview_path(cwd: &str, path: &str) -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Resolve a file named by a delivery without granting a redirected target.
+pub(crate) fn linked_artifact_path(cwd: &str, path: &str) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let path = Path::new(path);
+    #[cfg(target_os = "macos")]
+    let system_path = [("/var", "/private/var"), ("/tmp", "/private/tmp")]
+        .into_iter()
+        .find_map(|(alias, real)| path.strip_prefix(alias).ok().map(|tail| Path::new(real).join(tail)));
+    #[cfg(target_os = "macos")]
+    let path = system_path.as_deref().unwrap_or(path);
+    let mut file = if path.is_absolute() {
+        PathBuf::new()
+    } else {
+        dunce::canonicalize(cwd).map_err(|error| error.to_string())?
+    };
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => file.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !file.pop() {
+                    return Err("产物路径无效".into());
+                }
+            }
+            Component::Normal(name) => {
+                file.push(name);
+                let metadata =
+                    std::fs::symlink_metadata(&file).map_err(|error| error.to_string())?;
+                if metadata.is_symlink() {
+                    return Err("产物路径不能经由符号链接读取".into());
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if metadata.file_attributes() & 0x400 != 0 {
+                        return Err("产物路径不能经由重解析点读取".into());
+                    }
+                }
+            }
+        }
+    }
+    let metadata = std::fs::symlink_metadata(&file).map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("请选择文件".into());
+    }
+    Ok(file)
+}
+
 pub fn operation_path(
     cwd: &str,
     path: &str,

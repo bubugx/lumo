@@ -1,4 +1,5 @@
 import { ModelProfileForm } from "./ModelProfileForm";
+import { ModelRecommendations, modelProtocols, type ModelEndpoints } from "./ModelRecommendations";
 import { A2aAgents } from "./A2aAgents";
 import { LumoSettingsPanel } from "./LumoSettings";
 import { saveRole } from "../lib/role-persistence";
@@ -76,6 +77,7 @@ import { PluginPermissions } from "./PluginPermissions";
 import { permissionNames } from "../lib/plugin-permissions";
 import { Marketplace } from "./Marketplace";
 import { CliManager } from "./CliManager";
+import { DevecoSetup } from "./DevecoSetup";
 import { ProviderAccounts, ProviderInstancePicker } from "./ProviderAccounts";
 import { supportsInstances } from "../lib/provider-instances";
 import { PluginGuide } from "./PluginGuide";
@@ -198,12 +200,16 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
           ) : tab === "archive" ? (
             <ArchivedSessions />
           ) : tab === "shares" ? (
-            <section>
-              <Heading title="分享管理" />
-              <Suspense fallback={<p role="status">正在加载分享…</p>}>
-                <ConversationShareManager />
-              </Suspense>
-            </section>
+            <Suspense
+              fallback={
+                <section>
+                  <Heading title="分享管理" />
+                  <p role="status">正在加载分享…</p>
+                </section>
+              }
+            >
+              <ConversationShareManager />
+            </Suspense>
           ) : tab === "remote" ? (
             <DevicesSettings target={target?.tab === "remote" ? target.itemId : undefined} />
           ) : tab === "lumo" ? (
@@ -350,7 +356,7 @@ function General() {
 }
 function Agents() {
   const [tab, setTab] = useState<"local" | "a2a">("local");
-  const [installing, setInstalling] = useState(false);
+  const [installing, setInstalling] = useState<string>();
   const [editingA2a, setEditingA2a] = useState<Agent>();
   const hasA2aAgents = useHub((s) => s.agents.some((agent) => agent.protocol === "a2a"));
   const detecting = useHub((s) => s.detecting);
@@ -402,7 +408,7 @@ function Agents() {
             </UiButton>
           )}
           {isLocal ? (
-            <UiButton className="primary" onClick={() => setInstalling(true)}>
+            <UiButton className="primary" onClick={() => setInstalling("")}>
               <Download size={14} />
               安装管理
             </UiButton>
@@ -430,18 +436,27 @@ function Agents() {
         </div>
       </div>
       <div id="agents-tab-panel" role="tabpanel" aria-labelledby={`agents-tab-${tab}`}>
-        {isLocal ? <LocalAgents /> : <A2aAgents editing={editingA2a} onEdit={setEditingA2a} />}
+        {isLocal ? (
+          <LocalAgents onInstall={setInstalling} />
+        ) : (
+          <A2aAgents editing={editingA2a} onEdit={setEditingA2a} />
+        )}
       </div>
-      {installing && <CliManager onClose={() => setInstalling(false)} />}
+      {installing !== undefined && (
+        <CliManager initialAgent={installing} onClose={() => setInstalling(undefined)} />
+      )}
     </>
   );
 }
 
-function LocalAgents() {
+function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
   const [accounts, setAccounts] = useState<Agent | null>(null);
   const [query, setQuery] = useState("");
   const s = useHub(),
     [editing, setEditing] = useState<Agent | null>(null);
+  const missingDesktop = s.detections.find(
+    (d) => d.id === "zcode" && d.desktopBundle && !d.installed && matchesSearch(query, "ZCode"),
+  );
   const installed = s.agents.filter(
     (a) => a.protocol !== "a2a" && s.detections.some((d) => d.id === a.id && d.installed),
   );
@@ -449,6 +464,17 @@ function LocalAgents() {
     <>
       <ManagementSearch value={query} onChange={setQuery} label="搜索 Agent" />
       <div className="settings-list">
+        {missingDesktop && (
+          <article className="setting-row">
+            <div>
+              <strong>ZCode</strong>
+              <p>{missingDesktop.detail}</p>
+            </div>
+            <UiButton className="secondary" onClick={() => onInstall("zcode")}>
+              安装独立 CLI
+            </UiButton>
+          </article>
+        )}
         {installed
           .filter((a) => matchesSearch(query, a.name, a.command, a.description))
           .map((a) => {
@@ -464,8 +490,8 @@ function LocalAgents() {
                         {
                           {
                             ready: "已就绪",
-                            login_required: a.protocol === "claude" ? "原生账号未登录" : "需要登录",
-                            unknown: "状态待确认",
+                            login_required: "CLI 账号未登录",
+                            unknown: a.id === "deveco" ? "已安装" : "状态待确认",
                             unavailable: "需要修复",
                           }[d?.readiness || "unknown"]
                         }
@@ -478,23 +504,27 @@ function LocalAgents() {
                   {d?.readiness !== "ready" && (
                     <p className={`agent-readiness ${d?.readiness || "unknown"}`}>
                       {d?.readiness === "login_required" && a.protocol === "claude"
-                        ? "可选择已配置 API Key 的自定义模型直接运行；使用 Claude 原生模型时，请先运行 claude auth login。"
+                        ? "可选择已配置 API Key 的自定义模型直接运行。使用 Claude 原生模型时，请从「账号」登录。"
                         : d?.detail || "已检测到 CLI，首次任务时验证可用性。"}
                     </p>
                   )}
                 </div>
-                {supportsInstances(a) && (
-                  <UiButton className="secondary" onClick={() => setAccounts(a)}>
-                    账号
+                {d?.desktopBundle && a.id === "zcode" && (
+                  <UiButton className="secondary" onClick={() => onInstall(a.id)}>
+                    安装独立 CLI
                   </UiButton>
                 )}
+                <UiButton className="secondary" onClick={() => setAccounts(a)}>
+                  {a.id === "deveco" ? "使用设置" : "账号"}
+                </UiButton>
                 <UiButton className="secondary" onClick={() => setEditing(a)}>
                   配置
                 </UiButton>
               </article>
             );
           })}
-        {!installed.filter((a) => matchesSearch(query, a.name, a.command, a.description)).length &&
+        {!missingDesktop &&
+          !installed.filter((a) => matchesSearch(query, a.name, a.command, a.description)).length &&
           (s.detecting ? (
             <div className="empty-state" role="status">
               正在检测…
@@ -535,38 +565,45 @@ function LocalAgents() {
         </p>
       </details>
       {editing && <AgentForm agent={editing} onClose={() => setEditing(null)} />}
-      {accounts && (
-        <ProviderAccounts agent={accounts} allowAccountSwitch onClose={() => setAccounts(null)} />
-      )}
+      {accounts &&
+        (accounts.id === "deveco" ? (
+          <DevecoSetup agent={accounts} onClose={() => setAccounts(null)} />
+        ) : (
+          <ProviderAccounts agent={accounts} allowAccountSwitch onClose={() => setAccounts(null)} />
+        ))}
     </>
   );
 }
+
 function Models() {
   const [query, setQuery] = useState("");
   const s = useHub(),
-    [editing, setEditing] = useState<Profile | null>(null),
+    [editing, setEditing] = useState<{ profile: Profile; endpoints?: ModelEndpoints } | null>(null),
     [testing, setTesting] = useState(""),
     [results, setResults] = useState<Record<string, string>>({});
+  function addModel(name = "", endpoints?: ModelEndpoints) {
+    const protocol = modelProtocols.find((key) => endpoints?.[key]);
+    setEditing({
+      endpoints: protocol ? endpoints : undefined,
+      profile: {
+        id: uid(),
+        name,
+        protocol: protocol ?? "auto",
+        baseUrl: protocol ? (endpoints?.[protocol] ?? "") : name ? "" : "https://api.openai.com/v1",
+        model: "",
+        hasKey: false,
+      },
+    });
+  }
   return (
     <>
       <Heading title="模型">
-        <UiButton
-          className="primary"
-          onClick={() =>
-            setEditing({
-              id: uid(),
-              name: "",
-              protocol: "auto",
-              baseUrl: "https://api.openai.com/v1",
-              model: "",
-              hasKey: false,
-            })
-          }
-        >
+        <UiButton className="primary" onClick={() => addModel()}>
           <Plus size={15} />
           添加模型
         </UiButton>
       </Heading>
+      {!query && <ModelRecommendations configure={addModel} />}
       <ManagementSearch value={query} onChange={setQuery} label="搜索模型" />
       {matchesSearch(query, "Agent 原生配置 默认 CLI 登录 模型") && (
         <article className="setting-row">
@@ -610,7 +647,7 @@ function Models() {
             <UiButton
               className="icon-button"
               title={`编辑模型 ${p.name}`}
-              onClick={() => setEditing(p)}
+              onClick={() => setEditing({ profile: p })}
             >
               <Settings2 size={16} />
             </UiButton>
@@ -623,7 +660,7 @@ function Models() {
           支持的模型能力切换。
         </p>
       </details>
-      {editing && <ModelProfileForm profile={editing} onClose={() => setEditing(null)} />}
+      {editing && <ModelProfileForm {...editing} onClose={() => setEditing(null)} />}
     </>
   );
 }
@@ -1093,6 +1130,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
   const [form, setForm] = useState(role);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const agent = s.agents.find((agent) => agent.id === form.agentId);
   async function persistRole(nextRole: Role) {
     if (busy) return;
     setBusy(true);
@@ -1120,7 +1158,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
             s.notify("请填写角色身份与工作方式");
             return;
           }
-          if (form.profileId && s.agents.find((a) => a.id === form.agentId)?.protocol === "acp") {
+          if (form.profileId && agent?.protocol === "acp") {
             s.notify("当前 Agent 不支持自定义模型接口，请选择 Agent 原生配置或切换 Agent。");
             return;
           }
@@ -1146,6 +1184,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
           <label>
             使用 Agent
             <SelectField
+              aria-label="使用 Agent"
               value={form.agentId}
               onChange={(e) =>
                 setForm({
@@ -1167,26 +1206,28 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
                 ))}
             </SelectField>
           </label>
+          {agent && (supportsInstances(agent) || form.providerInstanceId) && (
+            <label>
+              账号
+              <ProviderInstancePicker
+                agent={agent}
+                value={form.providerInstanceId}
+                disabled={false}
+                onChange={(providerInstanceId) =>
+                  setForm({
+                    ...form,
+                    providerInstanceId,
+                    nativeModel: undefined,
+                    reasoningEffort: undefined,
+                  })
+                }
+              />
+            </label>
+          )}
         </div>
-        <ProviderInstancePicker
-          agent={s.agents.find((agent) => agent.id === form.agentId)}
-          value={form.providerInstanceId}
-          disabled={false}
-          onChange={(providerInstanceId) =>
-            setForm({
-              ...form,
-              providerInstanceId,
-              nativeModel: undefined,
-              reasoningEffort: undefined,
-            })
-          }
-        />
         <ModelPicker
           variant="form"
-          agent={(() => {
-            const agent = s.agents.find((a) => a.id === form.agentId);
-            return agent ? { ...agent, instanceId: form.providerInstanceId } : undefined;
-          })()}
+          agent={agent ? { ...agent, instanceId: form.providerInstanceId } : undefined}
           session={form}
           disabled={false}
           patch={(data) =>
@@ -1198,7 +1239,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
             }))
           }
         />
-        {s.agents.find((a) => a.id === form.agentId)?.protocol === "acp" && (
+        {agent?.protocol === "acp" && (
           <p className="form-hint">ACP 仅支持账号内模型；自定义接口请使用 Codex 或 Claude Code。</p>
         )}
         <label>

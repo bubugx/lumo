@@ -32,6 +32,18 @@ export interface PairingInvitationStatus {
   requests: Omit<PairingJoinRequest, "publicKey">[];
 }
 
+export const assistedScreenPermissionCapability = "assisted_screen_permission_v1";
+export const pairingDelegationCapability = "pairing-delegation";
+
+export interface AssistedComputer {
+  channel: string;
+  name: string;
+  fingerprint: string;
+  approvedAt?: number;
+  revokePending: boolean;
+  desktopAuthorized: boolean;
+}
+
 export function invitationLink(invitation: PairingInvitationTransport): string {
   return `lumo://invite?${new URLSearchParams({
     server: normalizeServer(invitation.server),

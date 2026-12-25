@@ -200,7 +200,11 @@ pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
       .and_then(|_| timeline::schema(store))
       .and_then(|_| automation::schema(store))
       .and_then(|_| defaults::schema(store))
-      .and_then(|_| concierge::runtime::schema(&store.connection()?))
+      .and_then(|_| {
+          let db = store.connection()?;
+          concierge::runtime::schema(&db)?;
+          concierge::runtime::migrate_child_runs(&db)
+      })
 }
 fn validate(draft: &Draft) -> Result<(), String> {
     workspace::validate_path(&draft.workspace_path)?;
@@ -304,14 +308,14 @@ pub(crate) fn submit(
     proposal: Proposal,
     source: Source,
 ) -> Result<Item, String> {
-    submit_with_stage(store, proposal, source, None)
+    submit_with_stage(store, proposal, source, None, None)
 }
 pub(crate) fn submit_on(
     tx: &rusqlite::Transaction<'_>,
     proposal: Proposal,
     source: Source,
 ) -> Result<Item, String> {
-    submit_initial_on(tx, proposal, source, None)
+    submit_initial_with_permission_replay(tx, proposal, source, None, None, false)
 }
 
 pub(crate) fn submit_with_stage(
@@ -319,10 +323,13 @@ pub(crate) fn submit_with_stage(
     proposal: Proposal,
     source: Source,
     stage: Option<InitialStage>,
+    previous_permission: Option<&str>,
 ) -> Result<Item, String> {
     let db = store.connection()?;
     let tx = write_transaction(&db)?;
-    let item = submit_initial_on(&tx, proposal, source, stage)?;
+    let item = submit_initial_with_permission_replay(
+        &tx, proposal, source, stage, previous_permission, true,
+    )?;
     tx.commit().map_err(error)?;
     Ok(item)
 }
@@ -332,6 +339,17 @@ pub(crate) fn submit_initial_on(
     proposal: Proposal,
     source: Source,
     stage: Option<InitialStage>,
+) -> Result<Item, String> {
+    submit_initial_with_permission_replay(tx, proposal, source, stage, None, true)
+}
+
+fn submit_initial_with_permission_replay(
+    tx: &Transaction<'_>,
+    proposal: Proposal,
+    source: Source,
+    stage: Option<InitialStage>,
+    previous_permission: Option<&str>,
+    inherit_role_defaults: bool,
 ) -> Result<Item, String> {
     validate(&proposal.draft)?;
     if proposal
@@ -371,7 +389,15 @@ pub(crate) fn submit_initial_on(
         identity["stage"] = json!(stage);
     }
     let hash = host_store::fingerprint(&identity);
-    board::reject_deleted(tx, &source.id, &proposal.idempotency_key, &hash)?;
+    let previous_hash = previous_permission
+        .filter(|_| proposal.draft.permission_mode == "default")
+        .map(|permission| {
+            // Earlier generators embedded a concrete permission in the request.
+            identity["proposal"]["draft"]["permissionMode"] = json!(permission);
+            host_store::fingerprint(&identity)
+        });
+    let matches_request = |stamp: &str| stamp == hash || previous_hash.as_deref() == Some(stamp);
+    board::reject_deleted(tx, &source.id, &proposal.idempotency_key, &matches_request)?;
     let previous: Option<(String, String)> = tx
         .query_row(
             "SELECT id,fingerprint FROM task_inbox WHERE source_id=?1 AND idempotency_key=?2",
@@ -381,17 +407,22 @@ pub(crate) fn submit_initial_on(
         .optional()
         .map_err(error)?;
     if let Some((id, stamp)) = previous {
-        if stamp != hash {
+        if !matches_request(&stamp) {
             return Err("相同请求标识已用于不同内容".into());
         }
         return get_on(&tx, &id);
     }
     automation::validate_policy_references(tx, "", proposal.draft.automation.as_ref())?;
+    let original = proposal.draft.clone();
+    let mut draft = proposal.draft;
+    if inherit_role_defaults && matches!(stage, None | Some(InitialStage::Clarify | InitialStage::Ready)) {
+        defaults::apply_role_on(tx, &mut draft)?;
+    }
     let now = host_store::now();
     let mut item = Item {
         management: Default::default(),
-        original: Some(proposal.draft.clone()),
-        draft: proposal.draft,
+        original: Some(original),
+        draft,
         id: uuid::Uuid::new_v4().to_string(),
         revision: 1,
         state: "pending".into(),
@@ -612,7 +643,7 @@ pub(crate) fn changed(app: &AppHandle) {
 pub(crate) fn tools() -> Vec<Value> {
     vec![json!({
         "name": "task_inbox_propose",
-        "description": "在任务收件箱创建任务。省略 stage 时按提案信息进入待澄清或待执行。running、review 和 done 登记外部进度或结果，需要 evidence。定时执行会话只能提交待澄清或待执行提案。重试复用 requestId 和原参数。",
+        "description": "在任务收件箱创建任务。执行时跟随执行电脑的全局任务权限。省略 stage 时按提案信息进入待澄清或待执行。running、review 和 done 登记外部进度或结果，需要 evidence。定时执行会话只能提交待澄清或待执行提案。重试复用 requestId 和原参数。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -682,7 +713,7 @@ pub(crate) async fn propose_from_context(
             profile_id: session["profileId"].as_str().unwrap_or("").into(),
             native_model: None,
             reasoning_effort: None,
-            permission_mode: "ask".into(),
+            permission_mode: "default".into(),
             parameters: serde_json::from_value(
                 args.get("parameters").cloned().unwrap_or(json!({})),
             )
@@ -728,7 +759,7 @@ pub(crate) async fn propose_from_context(
             session_id: Some(source_session),
             evidence: args["evidence"].as_str().map(String::from),
         };
-        submit_with_stage(&hub.host, proposal, source, stage)
+        submit_with_stage(&hub.host, proposal, source, stage, Some("ask"))
     })
     .await
     .map_err(error)??;
@@ -820,7 +851,7 @@ pub(crate) async fn task_inbox_plugin_propose(
             session_id: None,
             evidence,
         };
-        submit_with_stage(&hub.host, proposal, source, stage)
+        submit_with_stage(&hub.host, proposal, source, stage, None)
     })
     .await
     .map_err(error)??;
@@ -850,7 +881,7 @@ pub async fn task_inbox_start(
     revision: u64,
     draft: Draft,
 ) -> Result<Item, String> {
-    automation::start_item(&app, id, revision, draft, false).await
+    automation::start_item(&app, id, revision, draft, dispatch::StartMode::Manual).await
 }
 
 #[tauri::command]

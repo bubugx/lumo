@@ -2,6 +2,8 @@ import { HistoryCache } from "./message-history";
 import {
   allowsCollaboration,
   allowsDesktopControl,
+  combinedRemoteScopeCapability,
+  positionedScrollCapability,
   remoteScope,
   type Snapshot,
   type ConnectionState,
@@ -20,6 +22,8 @@ import {
   parsePairingInvitation,
   delegationIdentity,
   delegationSecret,
+  pairingDelegationCapability,
+  assistedScreenPermissionCapability,
 } from "./pairing-delegation.ts";
 import { pairingLink } from "./index.ts";
 export const emptySnapshot: Snapshot = {
@@ -524,14 +528,20 @@ export class DeviceChannel {
           const collaboration = allowsCollaboration(scope);
           const changed = this.scope !== scope;
           const keepsScreen = allowsDesktopControl(this.scope) && allowsDesktopControl(scope);
+          const keepsCollaboration = allowsCollaboration(this.scope) && collaboration;
           this.scope = scope;
           if (changed) {
             this.rejectPending(
               new RemoteConnectionError("authorization", "远程权限已变化，请重新读取。"),
               keepsScreen,
+              keepsCollaboration,
+              keepsScreen && keepsCollaboration,
             );
           }
-          const reset = changed || (!collaboration && this.state.snapshot === emptySnapshot);
+          const reset =
+            (changed && !keepsCollaboration) ||
+            (!collaboration && this.state.snapshot === emptySnapshot);
+          const previous = this.state.snapshot;
           this.update({
             authorization: message.allowed ? "authorized" : "revoked",
             ...(!message.allowed || reset
@@ -548,8 +558,27 @@ export class DeviceChannel {
                       : emptySnapshot,
                   availability: undefined,
                 }
+              : changed
+                ? {
+                    snapshot: {
+                      ...previous,
+                      capabilities: [
+                        ...(previous.capabilities ?? []).filter(
+                          (capability) =>
+                            capability !== "remote_screen_v1" &&
+                            capability !== positionedScrollCapability &&
+                            (allowsDesktopControl(scope) ||
+                              (capability !== pairingDelegationCapability &&
+                                capability !== assistedScreenPermissionCapability)),
+                        ),
+                        ...(allowsDesktopControl(scope) ? ["remote_screen_v1"] : []),
+                      ],
+                    },
+                  }
+                : {}),
+            ...(changed && !keepsScreen && !keepsCollaboration
+              ? { connectionEpoch: this.nextEpoch() }
               : {}),
-            ...(changed && !keepsScreen ? { connectionEpoch: this.nextEpoch() } : {}),
             status: message.allowed ? "connected" : "offline",
             error: message.allowed ? "" : "桌面拒绝了这次连接",
           });
@@ -659,7 +688,11 @@ export class DeviceChannel {
   private hello(socket: DeviceSocket) {
     if (this.socket !== socket) return;
     try {
-      this.send({ type: "hello", name: this.runtime.name, capabilities: ["snapshot_ack"] });
+      this.send({
+        type: "hello",
+        name: this.runtime.name,
+        capabilities: ["snapshot_ack", combinedRemoteScopeCapability],
+      });
     } catch {
       this.recover(socket);
     }
@@ -667,11 +700,19 @@ export class DeviceChannel {
   private nextEpoch() {
     return (this.state.connectionEpoch || 0) + 1;
   }
-  private rejectPending(error: RemoteConnectionError, keepDesktop = false) {
+  private rejectPending(
+    error: RemoteConnectionError,
+    keepDesktop = false,
+    keepCollaboration = false,
+    keepPairingManagement = false,
+  ) {
     for (const [id, request] of this.pending) {
       if (
-        keepDesktop &&
-        (request.method.startsWith("remote_screen_") || request.method === "desktop_ping")
+        request.method.startsWith("pairing_")
+          ? keepPairingManagement
+          : request.method.startsWith("remote_screen_")
+            ? keepDesktop
+            : keepCollaboration || (keepDesktop && request.method === "desktop_ping")
       )
         continue;
       clearTimeout(request.timer);

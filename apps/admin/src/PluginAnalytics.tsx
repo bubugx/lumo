@@ -1,3 +1,4 @@
+import { Select } from "@lumo/ui/select";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Empty, Input, MessageFeedback } from "@lumo/ui";
 import type { EChartsCoreOption } from "echarts/core";
@@ -9,6 +10,7 @@ import {
   type DistributionView,
 } from "./AnalyticsDistribution";
 import { LoadingState } from "./LoadingState";
+import { AdminPagination, useListPagination } from "./AdminPagination";
 
 const labels = {
   opens: "打开次数",
@@ -75,6 +77,11 @@ export function PluginAnalytics({ request, days, platform, revision }) {
     color: distributionColors[colorIds.indexOf(row.id) % distributionColors.length],
   }));
   const distributionTotal = distributionData.reduce((total, row) => total + row.value, 0);
+  const dailyPages = useListPagination<any>(data?.daily || [], identity);
+  const pluginPages = useListPagination<any>(
+    shown,
+    JSON.stringify([identity, distributionMetric, query.trim().toLowerCase()]),
+  );
   const option = useMemo<EChartsCoreOption>(
     () => ({
       color: ["#7769b2"],
@@ -134,18 +141,15 @@ export function PluginAnalytics({ request, days, platform, revision }) {
       <div className="plugin-analytics-controls">
         <label>
           <span>分析插件</span>
-          <select
-            aria-label="分析插件"
+          <Select
+            label="分析插件"
             value={pluginId}
-            onChange={(event) => setPluginId(event.target.value)}
-          >
-            <option value="">全部插件</option>
-            {catalog.map((row) => (
-              <option key={row.id} value={row.id}>
-                {row.name}
-              </option>
-            ))}
-          </select>
+            onValueChange={setPluginId}
+            options={[
+              { value: "", label: "全部插件" },
+              ...catalog.map((row) => ({ value: row.id, label: row.name })),
+            ]}
+          />
         </label>
         <Input
           type="search"
@@ -225,7 +229,7 @@ export function PluginAnalytics({ request, days, platform, revision }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.daily.map((row) => (
+                    {dailyPages.items.map((row) => (
                       <tr key={row.day}>
                         <td>{row.day}</td>
                         <td>{count(row.opens)}</td>
@@ -238,6 +242,7 @@ export function PluginAnalytics({ request, days, platform, revision }) {
                   </tbody>
                 </table>
               </div>
+              <AdminPagination {...dailyPages.pagination} label="插件每日数值分页" />
             </details>
             <header className="analytics-heading plugin-distribution-heading">
               <h3>插件使用分布</h3>
@@ -281,7 +286,7 @@ export function PluginAnalytics({ request, days, platform, revision }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {shown.map((row) => (
+                    {pluginPages.items.map((row) => (
                       <tr key={row.id} data-selected={row.id === pluginId}>
                         <td>
                           <Button
@@ -348,6 +353,9 @@ export function PluginAnalytics({ request, days, platform, revision }) {
                     : "可切换分布指标或表格查看详情；支持插件明细统计的客户端上报后将显示占比。"
                 }
               />
+            )}
+            {view === "table" && (
+              <AdminPagination {...pluginPages.pagination} label="插件使用明细分页" />
             )}
             <p className="chart-note">
               打开次数与工具调用分别统计；后台预加载不计为打开。活跃设备为去重估计，各插件活跃设备数不能直接相加；关闭匿名统计的设备不计入。工具调用按

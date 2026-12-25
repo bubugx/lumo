@@ -64,9 +64,6 @@ fn single_available_role_can_execute_and_self_check_without_claiming_independenc
     let worker = launch(&f);
     assert_eq!(worker.attempt.task_id, "solo");
     finish_json(&f, &worker, json!({"state":"continue","tasks":[]}));
-    let coordinate = launch(&f);
-    assert!(coordinate.request.prompt.contains("你的阶段：coordinate"));
-    finish_json(&f, &coordinate, json!({"state":"continue","tasks":[]}));
     let review = launch(&f);
     assert!(review.request.prompt.contains("属于自查"));
     assert!(review.request.prompt.contains("不具备独立复核"));
@@ -214,6 +211,108 @@ fn work(id: &str, role: &str, stage: &str, deps: &[&str]) -> Task {
     t.stage = stage.into();
     t
 }
+
+fn plan_simple_read(f: &Fixture, role: &str) -> Launch {
+    let planning = launch(f);
+    finish_json(
+        f,
+        &planning,
+        json!({"state":"continue","tasks":[work("inspect", role, "analysis", &[])],
+            "requirements":[{"id":"inspect","description":"核对项目说明并给出结论","taskIds":["inspect"]}],
+            "workflow":{"kind":"general","complexity":"simple","brief":"阅读说明、核对细节并回答。","managerId":"role0","reviewerId":"role3","reason":"一次只读检查，由质量角色核验"}}),
+    );
+    let worker = launch(f);
+    assert_eq!(worker.attempt.task_id, "inspect");
+    worker
+}
+
+#[test]
+fn simple_read_only_answer_goes_straight_to_independent_review_and_delivery() {
+    let f = configured_fixture(true, false);
+    let worker = plan_simple_read(&f, "role0");
+    finish_json(&f, &worker, json!({"state":"continue","tasks":[]}));
+
+    let reviewer = launch(&f);
+    assert!(reviewer.request.prompt.contains("你的阶段：review"));
+    assert!(reviewer.request.prompt.contains("inspect · role0 · 已完成"));
+    assert!(reviewer.request.prompt.contains("实际结果"));
+    assert_eq!(reviewer.request.prompt.matches("当前验收清单：").count(), 1);
+    assert!(!reviewer.request.prompt.contains("当前验收：["));
+    let value = get(&f.store, "team").unwrap();
+    let task = value.spec.team.tasks.last().unwrap();
+    assert_eq!(task.role_id, "role3");
+    assert!(task.handoff_from.iter().any(|id| id == "inspect"));
+    assert_eq!(value.spec.team.status, "active");
+
+    let receipt = json!({"snapshot":review::snapshot(&value),"verdict":"pass",
+        "evidence":["读取项目说明并核对结论"],"checks":[
+            {"requirementId":"inspect","passed":true,"evidence":"读取项目说明并核对结论"}]});
+    finish_json(&f, &reviewer, json!({"state":"complete","tasks":[],"review":receipt}));
+    let delivery = launch(&f);
+    assert!(delivery.request.prompt.contains("你的阶段：deliver"));
+    assert!(delivery.request.prompt.contains("读取项目说明并核对结论"));
+    finish_json(&f, &delivery, json!({"state":"complete","tasks":[]}));
+    let value = get(&f.store, "team").unwrap();
+    assert_eq!(value.spec.team.status, "complete");
+    assert_eq!(
+        value.spec.team.tasks.iter().map(|t| t.phase.as_str()).collect::<Vec<_>>(),
+        ["plan", "work", "review", "deliver"]
+    );
+}
+
+#[test]
+fn simple_read_with_a_member_question_still_goes_to_the_manager() {
+    let f = configured_fixture(true, false);
+    let worker = plan_simple_read(&f, "role1");
+    finish_json(&f, &worker, json!({"state":"waiting","tasks":[],
+        "interaction":{"kind":"question","question":"应该以哪个版本的说明为准？"}}));
+    let manager = launch(&f);
+    assert!(manager.request.prompt.contains("你的阶段：coordinate"));
+    assert!(manager.request.prompt.contains("应该以哪个版本的说明为准？"));
+    assert!(get(&f.store, "team").unwrap().last_review.is_none());
+}
+
+#[test]
+fn simple_read_reported_as_waiting_keeps_coordination_without_a_question_envelope() {
+    let f = configured_fixture(true, false);
+    let worker = plan_simple_read(&f, "role1");
+    finish_json(
+        &f,
+        &worker,
+        json!({"state":"waiting","tasks":[],"reason":"还需确定资料版本"}),
+    );
+    let manager = launch(&f);
+    assert!(manager.request.prompt.contains("你的阶段：coordinate"));
+    assert!(manager.request.prompt.contains("还需确定资料版本"));
+}
+
+#[test]
+fn simple_read_with_only_a_control_block_keeps_coordination() {
+    let f = configured_fixture(true, false);
+    let worker = plan_simple_read(&f, "role1");
+    finish(
+        &f.store,
+        "team",
+        &worker.attempt.run_id,
+        TurnResult {
+            status: "succeeded".into(),
+            text: "<lumo-team>{\"state\":\"continue\",\"tasks\":[]}</lumo-team>".into(),
+            thread: None,
+            goal: None,
+        },
+    )
+    .unwrap();
+    assert!(launch(&f).request.prompt.contains("你的阶段：coordinate"));
+}
+
+#[test]
+fn simple_read_assigned_to_the_reviewer_keeps_coordination() {
+    let f = configured_fixture(true, false);
+    let worker = plan_simple_read(&f, "role3");
+    finish_json(&f, &worker, json!({"state":"continue","tasks":[]}));
+    assert!(launch(&f).request.prompt.contains("你的阶段：coordinate"));
+}
+
 #[test]
 fn manager_coordinates_during_member_work_and_preserves_late_proposals() {
     let f = fixture();

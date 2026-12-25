@@ -179,7 +179,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   if (panel === "import")
     return <SetupImport agentId={choice.agentId} onClose={closePanel} onOpenSession={onClose} />;
   if (panel === "install")
-    return <CliManager initialAgentId={choice.agentId} onClose={closeConnectionPanel} />;
+    return <CliManager initialAgent={choice.agentId} onClose={closeConnectionPanel} />;
   if (panel === "account" && agent)
     return (
       <ProviderAccounts

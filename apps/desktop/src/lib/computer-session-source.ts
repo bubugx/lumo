@@ -259,7 +259,7 @@ export function useComputerSessionSource(
       deviceId,
       call: <T>(command: string, args?: Record<string, unknown>) =>
         readComputerFile<T>(deviceId, sessionId, command, args),
-      readPreview: (path, transfer) =>
+      readPreview: (path, transfer, artifactMessageId) =>
         readRemotePreview(
           (offset, maxBytes) =>
             readComputerFile(deviceId, sessionId, "read_preview_page", {
@@ -267,6 +267,7 @@ export function useComputerSessionSource(
               offset,
               maxBytes,
               text: false,
+              artifactMessageId,
             }),
           transfer,
         ),

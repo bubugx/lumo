@@ -16,6 +16,7 @@ let turn = 0,
   timer,
   caseName,
   task,
+  executionRoot = process.cwd(),
   toolServer;
 async function verifyRecall() {
   if (!toolServer) throw Error("Missing host tool gateway");
@@ -80,7 +81,7 @@ async function verifyRecall() {
   }
 }
 const directive = (tasks = [], state = "continue") =>
-  `<lumo-team>${JSON.stringify({ state, tasks, workflow: { kind: caseName === "visual" ? "development" : "general", complexity: "standard", brief: "按用户原始目标完成交付，尊重文件边界和依赖，所有结论以真实验证为准。", managerId: "role0", reviewerId: "role3", reason: "产品统筹，另一个成员独立核验" }, requirements: tasks.map((task) => ({ id: "req-" + task.id, description: task.instruction, taskIds: [task.id] })) })}</lumo-team>`;
+  `<lumo-team>${JSON.stringify({ state, tasks, workflow: { kind: caseName === "visual" ? "development" : "general", complexity: caseName === "simpletext" ? "simple" : "standard", brief: "按用户原始目标完成交付，尊重文件边界和依赖，所有结论以真实验证为准。", managerId: "role0", reviewerId: "role3", reason: "产品统筹，另一个成员独立核验" }, requirements: tasks.map((task) => ({ id: "req-" + task.id, description: task.instruction, taskIds: [task.id] })) })}</lumo-team>`;
 const work = (id, role, access, paths, dependsOn, instruction) => ({
   id,
   roleId: role,
@@ -107,6 +108,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "thread/start":
     case "thread/resume":
       toolServer = value.params.config?.mcp_servers?.lumo_tools;
+      executionRoot = value.params.cwd || process.cwd();
       reply({ thread: { id: "team-thread-" + process.pid } });
       break;
     case "turn/start": {
@@ -140,6 +142,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       let text = "",
         delay = 80,
         status = "completed";
+      const textAcceptance = ["simpletext", "standardtext"].includes(caseName);
+      const baselineAnswer = () =>
+        `已核对 notes.md，第 1 行为 ${readFileSync(join(executionRoot, "notes.md"), "utf8").trim()}。`;
       if (process.env.LUMO_QA_ROLE_CONTEXT === "1" && caseName === "normal" && task === "C")
         await verifyRecall();
       if (caseName === "visual" && task === "plan") {
@@ -207,6 +212,12 @@ for await (const line of createInterface({ input: process.stdin })) {
           });
         if (caseName === "partial" && first) {
           text = directive([], "complete");
+        } else if (textAcceptance) {
+          text = directive([work("inspect", "role0", "read", [], [], "TEAM_TASK_INSPECT")]);
+        } else if (caseName === "crash") {
+          text = directive([
+            work("read-after-restart", "role1", "read", [], [], "TEAM_TASK_CRASH"),
+          ]);
         } else if (caseName === "goal" || caseName === "loop") {
           text = directive([work("check", "role1", "read", [], [], "TEAM_TASK_CHECK")]);
         } else if (caseName === "guide" || caseName === "preparing" || caseName === "pointed") {
@@ -227,10 +238,12 @@ for await (const line of createInterface({ input: process.stdin })) {
           ]);
         }
       } else if (task === "coordinate") {
-        const proposals = JSON.parse(prompt.match(/成员建议\/待返工：([^\n]+)/)?.[1] || "[]");
+        const proposals = JSON.parse(prompt.match(/待处理建议：([^\n]+)/)?.[1] || "[]");
         text = directive(proposals.flatMap((p) => p.suggestedTasks || []));
       } else if (task === "deliver") {
-        text = directive([], "complete");
+        text = textAcceptance
+          ? `${baselineAnswer()}\n${directive([], "complete")}`
+          : directive([], "complete");
       } else if (task === "review") {
         const snapshot = prompt.match(/当前复核快照：([a-f0-9]+)/)?.[1];
         const count = readFileSync(process.env.LUMO_QA_TEAM_LOG, "utf8")
@@ -241,10 +254,31 @@ for await (const line of createInterface({ input: process.stdin })) {
             (e) => e.kind === "turn" && e.caseName === caseName && e.task === "review",
           ).length;
         const correction = (caseName === "correction" && count === 1) || caseName === "bounded";
+        // Alternate failed checks to exercise the overall limit, separately
+        // from the host's earlier stop for repeatedly failing the same checks.
+        const repairId = caseName === "bounded" && count % 2 === 0 ? "b" : "a";
+        const repairPath = repairId + ".md";
         const tasks = correction
-          ? [work("fix-" + count, "role1", "write", ["a.md"], [], "TEAM_TASK_FIX")]
+          ? [
+              work(
+                "fix-" + count,
+                repairId === "a" ? "role1" : "role2",
+                "write",
+                [repairPath],
+                [],
+                "TEAM_TASK_FIX " + repairPath,
+              ),
+            ]
           : [];
         const requirements = JSON.parse(prompt.match(/当前验收清单：([^\n]+)/)?.[1] || "[]");
+        if (textAcceptance && !prompt.includes(baselineAnswer()))
+          throw Error("Review did not receive the checked text result");
+        if (
+          caseName === "correction" &&
+          count > 1 &&
+          !readFileSync(join(executionRoot, "a.md"), "utf8").includes("correction fix")
+        )
+          throw Error("Re-review did not receive the repaired file");
         if (caseName === "partial" && count === 1) requirements.pop();
         text =
           "<lumo-team>" +
@@ -256,34 +290,41 @@ for await (const line of createInterface({ input: process.stdin })) {
               verdict: correction ? "changes_requested" : "pass",
               evidence: [
                 correction
-                  ? "已检查 a.md，发现交付与验收要求不符，需要修正"
-                  : "已读取项目实际文件并核对依赖执行结果",
+                  ? `已检查 ${repairPath}，发现交付与验收要求不符，需要修正`
+                  : textAcceptance
+                    ? baselineAnswer()
+                    : "已读取项目实际文件并核对依赖执行结果",
               ],
               checks: requirements.map((r) => ({
                 requirementId: r.id,
-                passed: !correction,
+                passed: !correction || r.id !== "req-" + repairId,
                 evidence: "已逐项核对实际文件和结果",
               })),
             },
           }) +
           "</lumo-team>";
+      } else if (textAcceptance && task === "INSPECT") {
+        text = baselineAnswer();
+      } else if (task === "FIX") {
+        const path = assigned.match(/TEAM_TASK_FIX ([ab]\.md)/)?.[1];
+        if (!path) throw Error("Repair is missing its declared file");
+        appendFileSync(join(executionRoot, path), `${caseName} fix\n`);
+        text = `已修正 ${path}。\n${directive([])}`;
       } else if (task === "HOLD") {
         delay = 2200;
         text = directive([work("old-directive", "role2", "read", [], [], "TEAM_TASK_OBSOLETE")]);
       } else if (task === "DIRECT") {
         text = directive([work("uninvited", "role3", "read", [], [], "TEAM_TASK_UNINVITED")]);
       } else if (task === "CRASH" && first) {
+        if (caseName === "crashwrite")
+          writeFileSync(join(executionRoot, "interrupted.md"), "Preserve uncommitted work.\n");
         break;
       } else {
         text = directive([], "complete");
         if (task === "A" || task === "B") {
           const name = task === "A" ? "a.md" : "b.md";
           setTimeout(
-            () =>
-              writeFileSync(
-                join(process.env.LUMO_QA_TEAM_PROJECT, name),
-                `# ${caseName} ${task}\n`,
-              ),
+            () => writeFileSync(join(executionRoot, name), `# ${caseName} ${task}\n`),
             150,
           );
           delay = task === "A" ? 1700 : 2500;
@@ -298,8 +339,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         }
         if (
           task === "C" &&
-          (!existsSync(join(process.env.LUMO_QA_TEAM_PROJECT, "a.md")) ||
-            !existsSync(join(process.env.LUMO_QA_TEAM_PROJECT, "b.md")))
+          (!existsSync(join(executionRoot, "a.md")) || !existsSync(join(executionRoot, "b.md")))
         )
           status = "failed";
       }
@@ -332,7 +372,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (task === "HOLD") {
         clearTimeout(timer);
         writeFileSync(
-          join(process.env.LUMO_QA_TEAM_PROJECT, "partial-handoff.md"),
+          join(executionRoot, "partial-handoff.md"),
           "Saved partial output; verification still pending.",
         );
         notify("item/agentMessage/delta", {

@@ -695,3 +695,185 @@ test("telemetry batches are idempotent across lost acknowledgments and retain on
     await app.close();
   }
 });
+
+test("recommendations are scoped, ordered, admin-only to edit and paginated in audit", async () => {
+  const app = await createApp({ database: ":memory:", admin });
+  try {
+    const headers = auth(await login(app));
+    const url = "/v1/admin/recommendations";
+    const save = (payload) => app.inject({ url, method: "POST", headers, payload });
+    const models = async () =>
+      (await app.inject("/v1/recommendations?placement=model")).json().items;
+    assert.equal(
+      (await app.inject({ url, headers: auth((await signup(app)).cookie) })).statusCode,
+      403,
+    );
+    const initial = (await app.inject({ url, headers })).json();
+    assert.deepEqual(initial.items, []);
+    const seedPayload = {
+      placement: "model",
+      title: "Yuzu",
+      description: "Model partner",
+      url: "https://yuzuapi.com/auth.html?ref=ZNETVQRNBSQ3",
+      position: 10,
+      enabled: true,
+    };
+    const seed = (await save(seedPayload)).json().items[0];
+    const item = {
+      placement: "model",
+      title: "Example",
+      url: "https://example.org",
+      description: "",
+      position: 0,
+      enabled: true,
+    };
+    assert.equal((await save({ ...item, url: "javascript:alert(1)" })).statusCode, 400);
+    const created = await save(item);
+    assert.equal(created.statusCode, 200, created.body);
+    const id = created.json().items[0].id;
+    assert.deepEqual(
+      (await models()).map((row) => row.title),
+      ["Example", "Yuzu"],
+    );
+    await save({ ...item, id, placement: "skill" });
+    await save({ ...seed, enabled: false });
+    assert.deepEqual(await models(), []);
+    await save({ id, remove: true });
+    assert.deepEqual((await app.inject("/v1/recommendations?placement=skill")).json().items, []);
+    const page = (await app.inject({ url: "/v1/admin/audit?page=2&pageSize=2", headers })).json();
+    assert.equal(page.total, 5);
+    assert.equal(page.entries[1].action, "recommendation_created");
+  } finally {
+    await app.close();
+  }
+});
+
+test("model cards persist their setup and limit, and move only within their category", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "lumo-recommendations-"));
+  const path = join(temp, "db.sqlite");
+  let app = await createApp({ database: path, admin });
+  const pathAdmin = "/v1/admin/recommendations";
+  const modelCatalog = async () => (await app.inject("/v1/recommendations?placement=model")).json();
+  try {
+    const headers = auth(await login(app));
+    const post = (suffix, payload, authHeaders = headers) =>
+      app.inject({ url: pathAdmin + suffix, method: "POST", headers: authHeaders, payload });
+    const original = await modelCatalog();
+    assert.equal(original.visibleLimit, 2);
+    assert.deepEqual(original.items, []);
+    const yuzu = (
+      await post("", {
+        placement: "model",
+        title: "Yuzu",
+        description: "Model partner",
+        url: "https://yuzuapi.com/auth.html?ref=ZNETVQRNBSQ3",
+        position: 10,
+        enabled: true,
+        modelSetup: {
+          endpoints: {
+            responses: "https://api.yuzuapi.com/v1",
+            anthropic: "https://api.yuzuapi.com",
+          },
+          docsUrl: "https://yuzuapi.com/docs.html",
+        },
+      })
+    )
+      .json()
+      .items.find((row) => row.title === "Yuzu");
+    assert.equal(yuzu.modelSetup.endpoints.responses, "https://api.yuzuapi.com/v1");
+    assert.equal(yuzu.modelSetup.endpoints.anthropic, "https://api.yuzuapi.com/");
+    const item = {
+      placement: "model",
+      title: "Example",
+      description: "Model card",
+      url: "https://example.org/join",
+      position: 10,
+      enabled: true,
+      logoUrl: "https://example.org/logo.svg",
+      modelSetup: { endpoints: { responses: "https://api.example.org/v1" } },
+    };
+    assert.equal(
+      (await post("", { ...item, modelSetup: { endpoints: { responses: "http://example.org" } } }))
+        .statusCode,
+      400,
+    );
+    assert.equal(
+      (await post("", { ...item, logoUrl: "http://example.org/logo.svg" })).statusCode,
+      400,
+    );
+    const saved = await post("", item);
+    assert.equal(saved.statusCode, 200, saved.body);
+    const example = saved.json().items.find((row) => row.title === item.title);
+    assert.equal(example.logoUrl, item.logoUrl);
+    assert.equal(
+      (await modelCatalog()).items.find((row) => row.title === item.title).logoUrl,
+      item.logoUrl,
+    );
+    const agent = (await post("", { ...item, title: "Other", placement: "agent" }))
+      .json()
+      .items.find((row) => row.placement === "agent");
+    assert.equal(agent.modelSetup, null);
+    const publisher = auth((await signup(app)).cookie);
+    const move = { id: example.id, neighborId: yuzu.id, direction: "up" };
+    assert.equal((await post("/order", move, publisher)).statusCode, 403);
+    assert.equal((await post("/order", { ...move, neighborId: agent.id })).statusCode, 409);
+    assert.equal((await post("/order", move)).statusCode, 200);
+    assert.equal((await post("/order", move)).statusCode, 409);
+    assert.deepEqual(
+      (await modelCatalog()).items.map((row) => row.id),
+      [example.id, yuzu.id],
+    );
+    const extra = (await post("", { ...item, title: "Third", position: 3, enabled: false }))
+      .json()
+      .items.find((row) => row.title === "Third");
+    const drag = {
+      id: example.id,
+      targetId: extra.id,
+      expectedOrder: [example.id, yuzu.id, extra.id],
+    };
+    assert.equal((await post("/order", { ...drag, targetId: agent.id })).statusCode, 409);
+    const reordered = await post("/order", drag);
+    assert.equal(reordered.statusCode, 200, reordered.body);
+    assert.deepEqual(
+      reordered
+        .json()
+        .items.filter((row) => row.placement === "model")
+        .map((row) => row.id),
+      [yuzu.id, extra.id, example.id],
+    );
+    assert.equal((await post("/order", drag)).statusCode, 409);
+    assert.deepEqual(
+      (await modelCatalog()).items.map((row) => row.id),
+      [yuzu.id, example.id],
+    );
+    assert.equal((await post("/visibility", { visibleLimit: -1 })).statusCode, 400);
+    assert.equal(
+      (await post("/visibility", { placement: "all", visibleLimit: 3 })).statusCode,
+      400,
+    );
+    assert.equal((await post("/visibility", { visibleLimit: 0 })).statusCode, 200);
+    assert.equal((await modelCatalog()).visibleLimit, 0);
+    assert.equal((await post("/visibility", { visibleLimit: 1 })).statusCode, 200);
+    const agentLimit = await post("/visibility", { placement: "agent", visibleLimit: 4 });
+    assert.deepEqual(agentLimit.json().visibleLimits, { model: 1, agent: 4, skill: 2 });
+    const skillLimit = await post("/visibility", { placement: "skill", visibleLimit: 0 });
+    assert.deepEqual(skillLimit.json().visibleLimits, { model: 1, agent: 4, skill: 0 });
+    assert.equal((await post("/state", { id: yuzu.id, enabled: false })).statusCode, 200);
+    const edited = await post("", { ...item, id: yuzu.id, enabled: undefined, title: "Yuzu 更新" });
+    assert.equal(edited.statusCode, 200, edited.body);
+    assert.equal(edited.json().items.find((row) => row.id === yuzu.id).enabled, 0);
+    await app.close();
+    app = await createApp({ database: path, admin });
+    const catalog = await modelCatalog();
+    assert.equal(catalog.visibleLimit, 1);
+    assert.equal(catalog.items.length, 1);
+    assert.equal(catalog.items[0].modelSetup.endpoints.responses, "https://api.example.org/v1");
+    assert.equal(catalog.items[0].url, item.url);
+    assert.equal(catalog.items[0].logoUrl, item.logoUrl);
+    assert.equal((await app.inject("/v1/recommendations?placement=agent")).json().visibleLimit, 4);
+    assert.equal((await app.inject("/v1/recommendations?placement=skill")).json().visibleLimit, 0);
+  } finally {
+    await app.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});

@@ -7,55 +7,25 @@ impl ProviderAdapter for Acp {
             let cursor = crate::cursor_models::is_cursor(&p.request.agent);
             let init = p.initialize_acp().await?;
             let params = json!({"cwd":p.request.cwd,"mcpServers":[]});
-            let (session, list) = if cursor {
-                // Model discovery can run at startup. Do not retry a session
-                // with authenticate here: Cursor can open browser sign-in.
-                let (session, list) = tokio::join!(
-                    timeout(
-                        Duration::from_secs(8),
-                        p.rpc("session/new", params)
-                    ),
-                    p.rpc_wait("cursor/list_available_models", json!({}), Some(8))
-                );
-                (
-                    session.unwrap_or_else(|_| Err("Cursor 模型会话创建超时".into())),
-                    list.ok(),
-                )
-            } else {
-                (acp_session(&p, &init, "session/new", params).await, None)
-            };
-            let initial = session.as_ref().unwrap_or(&Value::Null);
+            if cursor {
+                // Fallback for CLI versions without a working models command.
+                // Discovery must never open Cursor's browser sign-in.
+                let initial = p.rpc_wait("session/new", params, Some(8)).await?;
+                return Ok(acp_models::catalog(&p.request.agent.id, &initial, &initial));
+            }
+            let initial = acp_session(&p, &init, "session/new", params).await?;
             let mut selected = initial.clone();
-            let model = p.request.native_model.as_deref().map(|model| {
-                if cursor && model == "auto" {
-                    "default"
-                } else {
-                    model
-                }
-            });
-            if let (Some(model), Some(session)) = (model, initial["sessionId"].as_str()) {
-                if Some(model) != acp_models::current_model(initial) {
+            if let (Some(model), Some(session)) =
+                (p.request.native_model.as_deref(), initial["sessionId"].as_str())
+            {
+                if Some(model) != acp_models::current_model(&initial) {
                     // The model switch can replace the reasoning menu. Probe it without a prompt.
-                    let probe = acp_models::set_model(&p, session, &mut selected, model);
-                    let result = if cursor {
-                        timeout(Duration::from_secs(4), probe)
-                            .await
-                            .unwrap_or_else(|_| Err("Cursor 模型选项读取超时".into()))
-                    } else {
-                        probe.await
-                    };
-                    if result.is_err() {
+                    if acp_models::set_model(&p, session, &mut selected, model).await.is_err() {
                         selected = initial.clone();
                     }
                 }
             }
-            if let Some(list) = list {
-                let models = acp_models::cursor_catalog(&list, initial, &selected);
-                if !models.is_empty() {
-                    return Ok(models);
-                }
-            }
-            session.map(|initial| acp_models::catalog(&p.request.agent.id, &initial, &selected))
+            Ok(acp_models::catalog(&p.request.agent.id, &initial, &selected))
         })
     }
 
@@ -116,7 +86,7 @@ impl ProviderAdapter for Acp {
                     })
                 })
             {
-                return Err("DevEco Code 没有可用模型。请在终端运行 deveco auth login 登录华为账号，或在 DevEco Code 中配置其他模型后重试。".into());
+                return Err("DevEco Code 没有可用模型。请在「设置 → Agents → DevEco Code → 使用设置」中登录华为账号，或在 DevEco Code 中配置其他模型后重试。".into());
             }
             if let (Some(expected), Some(actual)) =
                 (r.resume_id.as_deref(), result["sessionId"].as_str())
@@ -272,7 +242,7 @@ async fn authenticate_acp(p: &Process, init: &Value) -> Result<(), String> {
         .as_array()
         .is_some_and(|methods| methods.iter().any(|method| method["id"] == "cursor_login"))
     {
-        p.rpc("authenticate", json!({"methodId":"cursor_login"})).await.map_err(|_| "Cursor 认证未完成，请先在终端运行 cursor-agent login，再重新检测；若已登录，请检查网络连接。".to_string())?;
+        p.rpc("authenticate", json!({"methodId":"cursor_login"})).await.map_err(|_| "Cursor 认证未完成，请先在「设置 → Agents → Cursor → 账号」中登录，再重新检测；若已登录，请检查网络连接。".to_string())?;
     }
     Ok(())
 }

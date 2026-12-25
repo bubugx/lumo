@@ -134,6 +134,7 @@ await build({
         await new Promise(resolve=>setTimeout(resolve,250));
         if(globalThis.__mobileSmoke.failModels)throw Error('fixture model discovery unavailable');
         if(args.agent.protocol==='claude')return [{id:'sonnet',name:'Claude Sonnet',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'max'}]}];
+        if(args.agent.id==='cursor')return [{id:'grok-4.7-low',name:'Grok 4.7 Low'},{id:'grok-4.7-xhigh-fast',name:'Grok 4.7 Extra High Fast'}];
         return args.agent.instanceId ? [{id:'account-model',name:'账号专属模型',isDefault:true}]
           : [{id:'qa-model',name:'QA Model',isDefault:true,defaultReasoningEffort:'medium',supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'medium'},{reasoningEffort:'high'},{reasoningEffort:'xhigh'}]}];
       }if(command==='host_team_control'){
@@ -242,7 +243,7 @@ if (taskStatesOnly)
 if (lumoOnly)
   globalThis.__mobileSmoke.taskModels = createMobileLumoFixture({ useHub, useTaskInbox });
 if (messageStatusOnly)
-  globalThis.__mobileSmoke.messageStatus = createMobileMessageStatusFixture(useHub);
+  globalThis.__mobileSmoke.messageStatus = createMobileMessageStatusFixture(useHub, useTaskInbox);
 if (imagePipelineOnly) createMobileImageFixture(useHub);
 if (sessionPinsOnly) globalThis.__mobileSmoke.sessionPins = createMobileSessionPinFixture(useHub);
 if (
@@ -307,7 +308,11 @@ let browser, socket, pairing;
 verification: try {
   if (process.argv.includes("--models-only"))
     useHub.setState({
-      detections: [...useHub.getState().detections, { id: "claude", installed: true }],
+      detections: [
+        ...useHub.getState().detections,
+        { id: "claude", installed: true },
+        { id: "cursor", installed: true },
+      ],
       workspaces: [
         { id: "mobile-project-a", name: "移动测试项目 A", path: "/qa/mobile-a" },
         { id: "mobile-project-b", name: "移动测试项目 B", path: "/qa/mobile-b" },
@@ -418,8 +423,11 @@ verification: try {
         const sessionSwitch = globalThis.__mobileSmoke.sessionSwitch;
         if (sessionSwitch)
           sessionSwitch.requests.push({ method: request.method, args: request.args });
-        if (request.method === "agent_models")
+        if (request.method === "agent_models") {
           globalThis.__mobileSmoke.modelRequests.push(request.args);
+          if (globalThis.__mobileSmoke.modelRequestGate)
+            await globalThis.__mobileSmoke.modelRequestGate;
+        }
         try {
           if (
             sessionSwitch &&
@@ -2316,7 +2324,7 @@ verification: try {
     row.evaluate(
       (node) => document.getElementById(node.getAttribute("aria-describedby"))?.textContent,
     );
-  assert.equal(await describe(demoRow), "角色协作，已置顶");
+  assert.equal(await describe(demoRow), "角色协作，已置顶，执行成功");
   assert.equal(
     await describe(drawer.getByRole("button", { name: "打开会话：审阅项目变更", exact: true })),
     "普通会话，执行中",

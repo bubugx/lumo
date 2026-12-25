@@ -80,6 +80,18 @@ test("remote dispatch rejects arbitrary native commands, forged attachments/runs
   expect(mock.call).not.toHaveBeenCalled();
 });
 
+test.each(["fresh", "cachedOnly"])(
+  "a remote Git refresh preserves %s in the owning worktree",
+  async (mode) => {
+    const workspace = new RemoteDesktopWorkspace();
+    await workspace.dispatch(hub, session, "git_changes", { cwd: "/unrelated", [mode]: true });
+    expect(mock.call).toHaveBeenCalledExactlyOnceWith("git_changes", {
+      cwd: "/remote/project",
+      [mode]: true,
+    });
+  },
+);
+
 test("original-file reads perform the native workspace boundary check before accessing Git", async () => {
   const workspace = new RemoteDesktopWorkspace();
   mock.call.mockRejectedValueOnce(Error("outside workspace"));

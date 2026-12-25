@@ -2057,13 +2057,14 @@ async fn provider_reasoning_discovery_and_execution_use_the_selected_model() {
         ("fixture", "acp", "reasoning-runtime", "fixture-second", Some("extra.high"), None),
         ("fixture", "acp", "reasoning-reset", "fixture-second", None, Some("acp1")),
         ("cursor", "acp", "reasoning-cursor-runtime", "fixture-second", Some("extra.high"), None),
+        ("cursor", "acp", "reasoning-cursor-variant-resume", "", None, Some("acp1")),
         ("claude", "claude", "reasoning-runtime", "fixture-second", Some("high"), None),
         ("antigravity", "acp", "reasoning-antigravity", "family", Some("high"), None),
         ("opencode", "acp", "reasoning-opencode", "vendor/deep", Some("high"), None),
     ] {
         let request = serde_json::from_value(json!({
             "runId":format!("{protocol}-{mode}"),"sessionId":"reasoning","cwd":root,
-            "agent":agent(id,protocol,mode),"prompt":"fixture","nativeModel":model,
+            "agent":agent(id,protocol,mode),"prompt":"fixture","nativeModel":(!model.is_empty()).then_some(model),
             "reasoningEffort":effort,"resumeId":resume
         })).unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
@@ -2077,10 +2078,13 @@ async fn provider_reasoning_discovery_and_execution_use_the_selected_model() {
 }
 
 #[tokio::test]
-async fn cursor_discovery_reads_the_selected_model_with_or_without_the_extended_catalog() {
+async fn cursor_discovery_lists_cli_variants_without_probing_reasoning() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let fixture = root.join("tests/fixtures/agent.py");
-    for mode in ["reasoning-cursor", "reasoning-cursor-no-catalog"] {
+    for (mode, expected) in [
+        ("reasoning-cursor-catalog", ["auto", "fixture-second-low", "fixture-second-high"]),
+        ("reasoning-cursor-fallback", ["fixture-model", "fixture-second", "fixture-plain"]),
+    ] {
         let models = discover_models(
             serde_json::from_value(json!({
                 "id":"cursor", "name":"Cursor", "protocol":"acp", "command":"python3",
@@ -2092,15 +2096,8 @@ async fn cursor_discovery_reads_the_selected_model_with_or_without_the_extended_
             Some("fixture-second".into()),
         ).await.unwrap();
         assert_eq!(models[0]["isDefault"], true);
-        assert_eq!(models[0]["defaultReasoningEffort"], "low");
-        assert_eq!(models[1]["defaultReasoningEffort"], "off");
-        assert_eq!(models[1]["supportedReasoningEfforts"][1]["reasoningEffort"], "extra.high");
-        assert_eq!(models[2]["id"], "fixture-plain");
-        assert_eq!(models[2]["supportedReasoningEfforts"], json!([]));
-        if mode == "reasoning-cursor" {
-            assert_eq!(models[3]["id"], "fixture-catalog-only");
-            assert_eq!(models[3]["supportedReasoningEfforts"][1]["reasoningEffort"], "high");
-        }
+        assert_eq!(models.iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+        assert!(models.iter().all(|model| model["supportedReasoningEfforts"] == json!([])));
     }
 }
 
@@ -2672,4 +2669,52 @@ async fn upstream_502_watchdog_reports_the_cause_and_never_replays_the_failed_tu
     let launches=std::fs::read_to_string(log).unwrap().lines().filter(|line|serde_json::from_str::<Value>(line).unwrap()["kind"]=="turn").count();
     assert_eq!(launches,1,"watchdog replayed the turn");
     let _=std::fs::remove_dir_all(root);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stopping_windows_cli_releases_the_session_held_by_its_worker() {
+    for (protocol, extension) in [("codex", "cmd"), ("acp", "BAT")] {
+        check_windows_worker_exit(protocol, extension).await;
+    }
+}
+
+#[cfg(windows)]
+async fn check_windows_worker_exit(protocol: &str, extension: &str) {
+    // Model a batch launcher and a long-lived worker. No CLI account is needed.
+    let root = std::env::temp_dir().join(format!("Lumo 会话 {}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let launcher = root.join(format!("launch.{extension}"));
+    std::fs::write(&launcher, "@echo off\r\nnode worker.cjs\r\n").unwrap();
+    std::fs::write(
+        root.join("worker.cjs"),
+        r#"const server = require('net').createServer();
+server.listen(0, '127.0.0.1', () => {
+  require('fs').writeFileSync('port', String(server.address().port));
+});
+setTimeout(() => process.exit(0), 20000);"#,
+    ).unwrap();
+    let request: RunRequest = serde_json::from_value(json!({
+        "runId": "windows-stop", "sessionId": "windows-stop", "cwd": root,
+        "prompt": "not dispatched",
+        "agent": {"id":protocol, "name":"Fixture", "protocol":protocol, "command":launcher, "args":[], "env":{}}
+    })).unwrap();
+    let process = launch_with_sink(
+        request, None, std::env::var("PATH").unwrap_or_default(), Arc::new(|_| {}),
+    ).await.unwrap();
+    let port = timeout(Duration::from_secs(8), async {
+        loop {
+            if let Some(port) = std::fs::read_to_string(root.join("port")).ok()
+                .and_then(|s| s.parse::<u16>().ok()) {
+                break port;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    }).await.expect("worker never started");
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    assert!(std::net::TcpListener::bind(addr).is_err());
+    process.stop_and_wait().await.unwrap();
+    let released = std::net::TcpListener::bind(addr);
+    let _ = std::fs::remove_dir_all(root);
+    released.expect("stopped launcher left a live worker holding the session");
 }

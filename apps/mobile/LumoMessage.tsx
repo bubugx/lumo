@@ -42,7 +42,7 @@ export function LumoMessage({
   sessionId: string;
   segments?: Message[];
   relatedCount?: number;
-  work: LumoWork[];
+  work?: LumoWork[];
   catalog: Pick<Snapshot, "agents" | "roles">;
   reducedMotion: boolean;
   onRelated?: () => void;
@@ -61,11 +61,6 @@ export function LumoMessage({
   const summary =
     !user && !pluginPush && (settled || pending) ? lumoSummary(message, segments, pending) : "";
   const loading = !user && pending && !summary;
-  const items = user
-    ? []
-    : work.filter(
-        (item) => (runId && item.sourceRunId === runId) || lumoWorkIds?.includes(item.id),
-      );
   const showExecution =
     !user &&
     !!(runId || message.blocks?.some((block) => block.type !== "text")) &&
@@ -190,12 +185,12 @@ export function LumoMessage({
           )}
         </View>
       )}
-      {!!items.length && (
+      {!!work?.length && (
         <View style={s.work}>
           <Text style={s.time}>
-            {lumoWorkIds?.length ? "关联工作进度" : `已安排 ${items.length} 项工作`}
+            {lumoWorkIds?.length ? "关联工作进度" : `已安排 ${work.length} 项工作`}
           </Text>
-          {items.map((item) => {
+          {work.map((item) => {
             const state = lumoWorkState(item);
             const label = lumoWorkStatus(state);
             const deleted = state === "deleted";

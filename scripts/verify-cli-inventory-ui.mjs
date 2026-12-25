@@ -9,13 +9,57 @@ const catalog = JSON.parse(
 );
 const output = resolve("work/deploy/cli-inventory-ui");
 const source = `import React from'react';import{createRoot}from'react-dom/client';import{CliManager}from'./components/CliManager';import{useHub}from'./lib/store';import'./styles.less';import'./theme.less';
-let inventory={installations:[{agentId:'codex',methodId:'managed-npm',managed:true,version:'0.167.0'}],discovered:[{agentId:'codex',path:'/tmp/managed/codex'},{agentId:'claude',path:'/tmp/external/claude'},{agentId:'cursor',path:'/tmp/custom/agent'}]};let plans=[];let opened=[];const tasks=new Map();let detections=0;
+let inventory={installations:[{agentId:'codex',methodId:'managed-npm',managed:true,version:'0.167.0'}],discovered:[{agentId:'codex',path:'/tmp/managed/codex'},{agentId:'claude',path:'/tmp/external/claude'},{agentId:'cursor',path:'/tmp/custom/agent'}]};let plans=[];let opened=[];let authLaunches=[];const tasks=new Map();let detections=0;
 const windowsQa=new URLSearchParams(location.search).get('platform')==='windows';if(windowsQa)inventory.installations.push({agentId:'claude',methodId:'winget',managed:false,version:'2.1.317',winget:{owned:true}});
 useHub.setState({detections:[{id:'cursor',installed:true,readiness:'login_required',version:'2026.11'}],detect:async()=>{detections++}});
-window.__inventoryInvoke=async(command,args)=>{if(command==='browser_external'){opened.push(args.url);return;}if(command==='cli_install_catalog')return{catalog:${JSON.stringify(catalog)},system:windowsQa?'windows':'macos',architecture:'aarch64'};if(command==='cli_install_inventory')return structuredClone(inventory);if(command==='installation_tasks')return[];if(command==='cli_install_plan'){plans.push(args);return{...args,digest:'fixture',packages:{'@google/gemini-cli':'1.2.3'},dependencies:{node:'/tmp/fixture/node'},blockers:[],notice:'独立目录验收夹具',managed:true};}if(command==='cli_install_execute'){if(args.action==='remove'){inventory.installations=inventory.installations.filter(c=>c.agentId!==args.agentId);inventory.discovered=inventory.discovered.filter(c=>c.agentId!==args.agentId);}else{inventory.installations=[...inventory.installations.filter(c=>c.agentId!==args.agentId),{agentId:args.agentId,methodId:args.methodId,managed:true,version:'1.2.3'}];inventory.discovered.push({agentId:args.agentId,path:'/tmp/managed/'+args.agentId});}const task={id:args.taskId,phase:'succeeded',detail:'安装完成',logs:'',cancelRequested:false};tasks.set(args.taskId,task);return task;}if(command==='installation_task')return tasks.get(args.taskId)||null;throw Error('Unexpected '+command)};
-window.inventoryQa={addExternal:()=>inventory.discovered.push({agentId:'opencode',path:'/tmp/external/opencode'}),addBrew:owned=>{inventory.installations=[...inventory.installations.filter(r=>r.agentId!=='gemini'),{agentId:'gemini',methodId:'homebrew',managed:false,version:'1.2.3',homebrew:{owned}}];inventory.discovered=[...inventory.discovered.filter(r=>r.agentId!=='gemini'),{agentId:'gemini',path:'/tmp/homebrew/bin/gemini'}]},opened:()=>opened,plans:()=>plans,detections:()=>detections};
+window.__inventoryInvoke=async(command,args)=>{if(command==='browser_external'){opened.push(args.url);return;}if(command==='provider_account_options'){return{hint:'登录由 Lumo 调用本机 CLI 发起。',interactive:false,canLogout:true};}if(command==='provider_account_login'){authLaunches.push(args.agent.id);return {id:'login-fixture',cwd:'/tmp',sessionId:'account:default:'+args.agent.id};}if(command==='terminal_close')return;if(command==='cli_install_catalog')return{catalog:${JSON.stringify(catalog)},system:windowsQa?'windows':'macos',architecture:'aarch64'};if(command==='cli_install_inventory')return structuredClone(inventory);if(command==='installation_tasks')return[];if(command==='cli_install_plan'){plans.push(args);return{...args,digest:'fixture',packages:{'@google/gemini-cli':'1.2.3'},dependencies:{node:'/tmp/fixture/node'},blockers:[],notice:'独立目录验收夹具',managed:true};}if(command==='cli_install_execute'){if(args.action==='remove'){inventory.installations=inventory.installations.filter(c=>c.agentId!==args.agentId);inventory.discovered=inventory.discovered.filter(c=>c.agentId!==args.agentId);}else{inventory.installations=[...inventory.installations.filter(c=>c.agentId!==args.agentId),{agentId:args.agentId,methodId:args.methodId,managed:true,version:'1.2.3'}];inventory.discovered.push({agentId:args.agentId,path:'/tmp/managed/'+args.agentId});}const task={id:args.taskId,phase:'succeeded',detail:'安装完成',logs:'',cancelRequested:false};tasks.set(args.taskId,task);return task;}if(command==='installation_task')return tasks.get(args.taskId)||null;throw Error('Unexpected '+command)};
+window.inventoryQa={addExternal:()=>inventory.discovered.push({agentId:'opencode',path:'/tmp/external/opencode'}),addBrew:owned=>{inventory.installations=[...inventory.installations.filter(r=>r.agentId!=='gemini'),{agentId:'gemini',methodId:'homebrew',managed:false,version:'1.2.3',homebrew:{owned}}];inventory.discovered=[...inventory.discovered.filter(r=>r.agentId!=='gemini'),{agentId:'gemini',path:'/tmp/homebrew/bin/gemini'}]},opened:()=>opened,authLaunches:()=>authLaunches,plans:()=>plans,detections:()=>detections};
 window.inventoryQa.addWinget=owned=>{inventory.installations=[...inventory.installations.filter(r=>r.agentId!=='claude'),{agentId:'claude',methodId:'winget',managed:false,version:'2.1.317',winget:{owned}}];inventory.discovered=[...inventory.discovered.filter(r=>r.agentId!=='claude'),{agentId:'claude',path:'C:/WinGet/Links/claude.exe'}]};
 let rejectExecution=false;const originalInvoke=window.__inventoryInvoke;window.__inventoryInvoke=(command,args)=>{if(command==='cli_install_execute'&&rejectExecution)throw Error('此 Agent 正在查询模型、额度或登录账号，请等待结束或关闭登录终端后重试。');return originalInvoke(command,args)};window.inventoryQa.rejectExecution=value=>rejectExecution=value;
+window.inventoryQa.clearDetections=()=>useHub.setState({detections:[]});
+const inventoryInvoke=window.__inventoryInvoke;
+window.__inventoryInvoke=(command,args)=>{
+  if(command==='detect_agents')return args.agents.map(agent=>({id:agent.id,installed:true,readiness:'login_required',detail:'尚未登录'}));
+  return inventoryInvoke(command,args);
+};
+window.inventoryQa.pauseRefreshAndPlan=()=>{
+  const invoke=window.__inventoryInvoke;
+  const pending=new Set(['cli_install_inventory','cli_install_plan']);
+  window.__inventoryInvoke=(command,args)=>{
+    if(pending.delete(command)){
+      if(!pending.size)window.__inventoryInvoke=invoke;
+      return new Promise(resolve=>{window.inventoryQa[command]=()=>{
+        delete window.inventoryQa[command];
+        resolve(invoke(command,args));
+      }});
+    }
+    return invoke(command,args);
+  };
+};
+if(new URLSearchParams(location.search).has('activeInstall')){
+  const active={id:'live-install',target:{kind:'cli',id:'deveco'},phase:'executing',detail:'正在下载并安装 npm 依赖',logs:Array.from({length:90},(_,index)=>'下载记录 '+index).join('\\n'),cancelRequested:false,createdAt:Date.now()-45000,updatedAt:Date.now()-20000};
+  const invoke=window.__inventoryInvoke;
+  const agreement={termsUrl:'https://legal.cloud.huawei.com/terms',privacyUrl:'https://legal.cloud.huawei.com/privacy',version:'1'};
+  const auth=[];
+  let finishLogin;
+  window.__inventoryInvoke=(command,args)=>{
+    if(command==='deveco_agreement'){auth.push({command,...args});return agreement;}
+    if(command==='deveco_login'){auth.push({command,...args});return new Promise((resolve,reject)=>{finishLogin=(error)=>error?reject(Error(error)):resolve()});}
+    if(command==='installation_tasks')return [structuredClone(active)];
+    if(command==='installation_task'&&args.taskId===active.id)return structuredClone(active);
+    return invoke(command,args);
+  };
+  window.inventoryQa.auth=()=>auth;
+  window.inventoryQa.finishLogin=(error)=>finishLogin(error);
+  window.inventoryQa.appendLog=(text,done=false)=>{
+    active.logs+='\\n'+text;active.updatedAt=Date.now();
+    if(done){
+      active.phase='succeeded';active.detail='安装完成';
+      inventory.installations.push({agentId:'deveco',methodId:'managed-npm',managed:true,version:'0.3.1-stable'});
+      inventory.discovered.push({agentId:'deveco',path:'/tmp/managed/deveco'});
+    }
+  };
+}
 createRoot(document.getElementById('root')).render(<CliManager onClose={()=>{}}/>);`;
 await build({
   root: resolve("apps/desktop"),
@@ -63,14 +107,28 @@ const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 const list = page.locator(".cli-installer-list");
 const row = (name) => list.getByRole("button", { name: new RegExp("^" + name + "(?: |$)") });
-const shots = resolve("work/deploy/screenshots");
+const shots = resolve(process.env.LUMO_QA_CLI_SCREENSHOTS || "work/deploy/screenshots");
+const more = page.getByRole("button", { name: "更多操作", exact: true });
+const remove = page.getByRole("menuitem", { name: "卸载", exact: true });
+async function openRemoveMenu() {
+  await more.click();
+  await remove.waitFor();
+}
+async function requestRemove() {
+  await openRemoveMenu();
+  await remove.click();
+  await page.getByRole("button", { name: "确认卸载", exact: true }).waitFor();
+}
 await mkdir(shots, { recursive: true });
 try {
   await page.goto("http://127.0.0.1:" + server.address().port);
   await page.getByRole("button", { name: "已安装", exact: true }).waitFor();
-  for (const name of ["Codex", "Claude Code", "Cursor"])
-    assert.equal(await row(name).count(), 0, "installed shown in available: " + name);
-  assert.equal(await list.locator("button").count(), 13);
+  const installedIds = new Set(["codex", "claude", "cursor"]);
+  assert.deepEqual(
+    await list.locator("button > span").allTextContents(),
+    catalog.agents.filter(({ id }) => !installedIds.has(id)).map(({ name }) => name),
+    "available agents must match the catalog excluding installed agents",
+  );
   assert.equal(
     await page.evaluate(() => window.inventoryQa.detections()),
     0,
@@ -80,7 +138,13 @@ try {
   assert.equal(await page.getByRole("combobox", { name: "安装架构", exact: true }).count(), 0);
   const tabs = await page.locator(".cli-inventory-tabs").boundingBox(),
     search = await page.locator(".management-search").boundingBox();
-  assert(search.y - tabs.y - tabs.height >= 15, "search must have space below tabs");
+  assert.equal(await page.locator(".cli-platforms").count(), 0);
+  assert(
+    Math.abs(tabs.y + tabs.height / 2 - search.y - search.height / 2) < 2,
+    "search and filters must share a row",
+  );
+  const header = await page.locator(".cli-manager > header").boundingBox();
+  assert(tabs.y - header.y - header.height <= 12, "header gap is too large");
   await row("OpenCode").click();
   await page.getByRole("button", { name: "官方文档", exact: true }).click();
   assert.equal(
@@ -141,14 +205,96 @@ try {
   await page.setViewportSize({ width: 1100, height: 850 });
   await page.evaluate(() => delete document.documentElement.dataset.theme);
   await page.getByRole("button", { name: "已安装", exact: true }).click();
-  assert.equal(await list.locator("button").count(), 3);
+  await row("Cursor").click();
+  const account = page.getByRole("dialog", { name: "Cursor 账号管理" });
+  await page.getByRole("button", { name: "登录账号", exact: true }).click();
+  await account.getByText("正在等待授权", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.inventoryQa.authLaunches()), ["cursor"]);
+  await account.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+  await account.waitFor({ state: "hidden" });
+
+  await page.evaluate(() => window.inventoryQa.clearDetections());
+  await page.getByRole("button", { name: "登录与认证", exact: true }).click();
+  const loginButton = account.getByRole("button", { name: "登录账号", exact: true });
+  const logoutButton = account.getByRole("button", { name: "退出登录", exact: true });
+  const checkButton = account.getByRole("button", { name: "检查登录", exact: true });
+  const authSection = account.getByRole("region", { name: "CLI 认证" });
+  const authShots = process.env.LUMO_QA_AUTH_SCREENSHOTS;
+  await checkButton.waitFor();
+  assert.equal(await authSection.count(), 0, "opening the account dialog showed authentication");
+  for (const width of [375, 1100]) {
+    await page.setViewportSize({ width, height: 850 });
+    const [title, close, login, logout, refresh] = await Promise.all([
+      account.getByRole("heading").boundingBox(),
+      account.getByRole("button", { name: "关闭弹窗", exact: true }).boundingBox(),
+      loginButton.boundingBox(),
+      logoutButton.boundingBox(),
+      checkButton.boundingBox(),
+    ]);
+    const middle = ({ y, height }) => y + height / 2;
+    assert(Math.abs(login.x - title.x) < 1, "dialog content is inset relative to the title");
+    assert(Math.abs(refresh.x + refresh.width - close.x - close.width) < 1);
+    assert(Math.abs(middle(login) - middle(refresh)) < 1, "refresh is on a separate line");
+    assert(Math.abs(middle(logout) - middle(refresh)) < 1, "logout is on a separate line");
+  }
+  if (authShots) {
+    await mkdir(authShots, { recursive: true });
+    await account.screenshot({ path: join(authShots, "cursor-account-idle.png") });
+  }
+  await checkButton.click();
+  await account.getByText("尚未登录", { exact: true }).waitFor();
+  assert.equal(await authSection.count(), 0, "checking login started authentication");
+  assert.deepEqual(await page.evaluate(() => window.inventoryQa.authLaunches()), ["cursor"]);
+  await loginButton.click();
+  await authSection.getByText("正在等待授权", { exact: true }).waitFor();
+  assert.equal(await account.locator(".xterm").count(), 0, "auth details opened by default");
+  if (authShots) {
+    await account.screenshot({ path: join(authShots, "cursor-account-authorizing.png") });
+  }
+  await account.getByText("认证详情", { exact: true }).click();
+  await account.locator(".provider-login-terminal").waitFor();
+  await account.getByText("认证详情", { exact: true }).click();
+  await account.locator(".provider-login-terminal").waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => window.inventoryQa.authLaunches()), [
+    "cursor",
+    "cursor",
+  ]);
+  await account.getByRole("button", { name: "取消认证", exact: true }).click();
+  await authSection.waitFor({ state: "detached" });
+  await account.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+
+  assert.deepEqual(
+    await list.locator("button > span").allTextContents(),
+    catalog.agents.filter(({ id }) => installedIds.has(id)).map(({ name }) => name),
+  );
   await row("Claude Code").click();
   await page.getByText("/tmp/external/claude", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "检查安装计划", exact: true }).count(), 0);
-  assert.equal(await page.getByRole("button", { name: "卸载", exact: true }).count(), 0);
+  assert.equal(await more.count(), 0);
   await row("Codex").click();
   await page.getByRole("button", { name: "检查更新计划", exact: true }).waitFor();
-  await page.getByRole("button", { name: "卸载", exact: true }).waitFor();
+  await more.waitFor();
+  assert.equal(await remove.count(), 0, "uninstall must stay in the menu");
+  assert.equal(await page.getByRole("combobox", { name: "官方安装方式" }).count(), 0);
+  for (const width of [1100, 640, 520, 375]) {
+    await page.setViewportSize({ width, height: 850 });
+    const [auth, update, overflow] = await Promise.all([
+      page.getByRole("button", { name: "登录与认证", exact: true }).boundingBox(),
+      page.getByRole("button", { name: "检查更新计划", exact: true }).boundingBox(),
+      more.boundingBox(),
+    ]);
+    assert(
+      Math.abs(auth.y - update.y) < 2 && Math.abs(update.y - overflow.y) < 2,
+      "installed actions must share a row at " + width,
+    );
+    assert(await page.locator(".cli-manager").evaluate((el) => el.scrollWidth <= el.clientWidth));
+  }
+  await page.setViewportSize({ width: 1100, height: 850 });
+  await page.screenshot({ path: join(shots, "cli-inventory-installed-compact.png") });
+  await openRemoveMenu();
+  await page.screenshot({ path: join(shots, "cli-inventory-installed-more.png") });
+  await page.keyboard.press("Escape");
+  await remove.waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "可安装", exact: true }).click();
   await row("Gemini CLI").click();
   await page.getByRole("button", { name: "检查安装计划", exact: true }).click();
@@ -162,7 +308,7 @@ try {
   assert.equal(await row("Gemini CLI").count(), 0, "new installation not removed");
   await page.getByRole("button", { name: "已安装", exact: true }).click();
   await row("Gemini CLI").click();
-  await page.getByRole("button", { name: "卸载", exact: true }).click();
+  await requestRemove();
   await page.getByRole("button", { name: "确认卸载", exact: true }).click();
   await page
     .locator(".cli-install-review .installation-progress")
@@ -174,9 +320,20 @@ try {
   await page.getByRole("button", { name: "可安装", exact: true }).click();
   await row("Gemini CLI").waitFor();
   await row("OpenCode").waitFor();
+  await row("OpenCode").click();
+  await page.evaluate(() => window.inventoryQa.pauseRefreshAndPlan());
   await page.evaluate(() => window.inventoryQa.addExternal());
-  await page.getByRole("button", { name: "刷新安装状态", exact: true }).click();
+  const refreshInventory = page.getByRole("button", { name: "刷新安装状态", exact: true });
+  await refreshInventory.click();
+  await page.getByRole("button", { name: "检查安装计划", exact: true }).click();
+  await page.waitForFunction(
+    () => window.inventoryQa.cli_install_inventory && window.inventoryQa.cli_install_plan,
+  );
+  await page.evaluate(() => window.inventoryQa.cli_install_inventory());
   await row("OpenCode").waitFor({ state: "hidden" });
+  await page.evaluate(() => window.inventoryQa.cli_install_plan());
+  await refreshInventory.and(page.locator(":enabled")).waitFor({ timeout: 3000 });
+  assert.equal(await page.getByRole("button", { name: "确认安装", exact: true }).count(), 0);
   await page.getByRole("textbox", { name: "搜索 Agent 安装列表", exact: true }).fill("Codex");
   await page.getByText("没有匹配的 Agent", { exact: true }).waitFor();
   await page.getByRole("button", { name: "已安装", exact: true }).click();
@@ -191,13 +348,13 @@ try {
   await page.evaluate(() => window.inventoryQa.addBrew(true));
   await page.getByRole("button", { name: "刷新安装状态", exact: true }).click();
   await row("Gemini CLI").click();
-  await page.getByRole("button", { name: "卸载", exact: true }).waitFor();
+  await more.waitFor();
   await page
     .getByText("此包由 Lumo 通过 Homebrew 新安装，可在此更新或卸载；不自动移除依赖。", {
       exact: true,
     })
     .waitFor();
-  await page.getByRole("button", { name: "卸载", exact: true }).click();
+  await requestRemove();
   await page.getByRole("button", { name: "确认卸载", exact: true }).click();
   await page
     .locator(".cli-install-review .installation-progress")
@@ -209,11 +366,7 @@ try {
   await page.evaluate(() => window.inventoryQa.addBrew(false));
   await page.getByRole("button", { name: "刷新安装状态", exact: true }).click();
   await row("Gemini CLI").click();
-  assert.equal(
-    await page.getByRole("button", { name: "卸载", exact: true }).count(),
-    0,
-    "pre-existing Homebrew package was adopted",
-  );
+  assert.equal(await more.count(), 0, "pre-existing Homebrew package was adopted");
   await page.getByRole("button", { name: "检查更新计划", exact: true }).waitFor();
   await page.evaluate(() => window.inventoryQa.rejectExecution(true));
   await page.getByRole("button", { name: "检查更新计划", exact: true }).click();
@@ -241,9 +394,9 @@ try {
       exact: true,
     })
     .waitFor();
-  await page.getByRole("button", { name: "卸载", exact: true }).waitFor();
+  await more.waitFor();
   await page.screenshot({ path: join(shots, "cli-winget-owned.png") });
-  await page.getByRole("button", { name: "卸载", exact: true }).click();
+  await requestRemove();
   assert.equal((await page.evaluate(() => window.inventoryQa.plans())).at(-1).methodId, "winget");
   await page.getByRole("button", { name: "确认卸载", exact: true }).click();
   await page
@@ -256,18 +409,84 @@ try {
   await page.evaluate(() => window.inventoryQa.addWinget(false));
   await page.getByRole("button", { name: "刷新安装状态", exact: true }).click();
   await row("Claude Code").click();
-  assert.equal(
-    await page.getByRole("button", { name: "卸载", exact: true }).count(),
-    0,
-    "pre-existing WinGet package was adopted",
-  );
+  assert.equal(await more.count(), 0, "pre-existing WinGet package was adopted");
   await page.getByRole("button", { name: "检查更新计划", exact: true }).waitFor();
+  await page.goto("http://127.0.0.1:" + server.address().port + "/?activeInstall");
+  const log = page.locator('pre[aria-label="安装日志"]');
+  const atBottom = (element) =>
+    element.scrollHeight > element.clientHeight &&
+    element.scrollHeight - element.clientHeight - element.scrollTop <= 2;
+  await log.waitFor();
+  await page.getByText("正在下载并安装 npm 依赖", { exact: true }).waitFor();
+  await page.getByText(/已用时 .*未收到新日志/).waitFor();
+  assert(await log.evaluate(atBottom), "opening an active task did not show its latest output");
+  await page.evaluate(() => window.inventoryQa.appendLog("下载新一批"));
+  await log.filter({ hasText: "下载新一批" }).waitFor();
+  assert(await log.evaluate(atBottom), "new output scrolled out of view");
+  await log.hover();
+  await page.mouse.wheel(0, -4000);
+  await page.waitForFunction(
+    () => document.querySelector('pre[aria-label="安装日志"]').scrollTop === 0,
+  );
+  await page.evaluate(() => window.inventoryQa.appendLog("查阅历史时继续下载"));
+  await log.filter({ hasText: "查阅历史时继续下载" }).waitFor();
+  assert.equal(
+    await log.evaluate((element) => element.scrollTop),
+    0,
+    "reading history was interrupted",
+  );
+  await page.mouse.wheel(0, 4000);
+  await page.waitForFunction(() => {
+    const view = document.querySelector('pre[aria-label="安装日志"]');
+    return view.scrollHeight - view.clientHeight - view.scrollTop <= 2;
+  });
+  await page.evaluate(() => window.inventoryQa.appendLog("完成入口验证", true));
+  await page.getByRole("status").filter({ hasText: "安装完成" }).waitFor();
+  assert(await log.evaluate(atBottom), "final output did not follow after returning to the bottom");
+  await page.getByRole("button", { name: "使用设置", exact: true }).click();
+  const setup = page.getByRole("dialog", { name: "DevEco Code 使用设置" });
+  await setup.getByRole("button", { name: "用户协议", exact: true }).click();
+  await setup.getByRole("button", { name: "隐私声明", exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window.inventoryQa.opened()), [
+    "https://legal.cloud.huawei.com/terms",
+    "https://legal.cloud.huawei.com/privacy",
+  ]);
+  const auth = () => page.evaluate(() => window.inventoryQa.auth());
+  assert.deepEqual(
+    (await auth()).map(({ command, reviewed }) => [command, reviewed]),
+    [["deveco_agreement", undefined]],
+  );
+  await setup.getByRole("button", { name: "同意协议", exact: true }).click();
+  await setup.getByRole("status").filter({ hasText: "已同意产品协议" }).waitFor();
+  assert.deepEqual((await auth()).at(-1).reviewed, {
+    termsUrl: "https://legal.cloud.huawei.com/terms",
+    privacyUrl: "https://legal.cloud.huawei.com/privacy",
+    version: "1",
+  });
+  const login = setup.getByRole("button", { name: "登录华为账号", exact: true });
+  await login.click();
+  await setup.getByRole("status").filter({ hasText: "请在浏览器完成授权" }).waitFor();
+  assert.equal(await login.isEnabled(), false);
+  await page.evaluate(() => window.inventoryQa.finishLogin("测试登录失败"));
+  await setup.getByText("测试登录失败", { exact: true }).waitFor();
+  await login.click();
+  await setup.getByRole("status").filter({ hasText: "请在浏览器完成授权" }).waitFor();
+  await page.evaluate(() => window.inventoryQa.finishLogin());
+  await setup.getByRole("status").filter({ hasText: "华为账号登录成功" }).waitFor();
+  const entry = (await auth()).at(-1);
+  assert.equal(entry.command, "deveco_login");
+  assert.equal(entry.agent.command, "deveco", "the native host must resolve managed CLI paths");
+  await setup.getByRole("button", { name: "关闭弹窗" }).click();
+  await setup.waitFor({ state: "hidden" });
+  await page.getByRole("dialog", { name: "Agent 安装管理" }).waitFor();
   assert.deepEqual(errors, []);
   const report = {
     passed: true,
     engine: "Chrome production CliManager with inventory IPC fixture",
     readOnlyHostPlatform: true,
-    filterSearchSpacing: true,
+    compactFilterSearch: true,
+    installedActionsAligned: true,
+    uninstallInMore: true,
     documentationUsesNativeOpener: true,
     headerDocumentationAligned: true,
     methodActionSuffix: true,
@@ -275,9 +494,12 @@ try {
     installedManagement: true,
     externalNotAdopted: true,
     authNotProbedOnOpen: true,
+    accountActionsAligned: true,
+    accountAuthRequiresLoginAction: true,
     installMovesOut: true,
     uninstallReturnsToAvailable: true,
     refreshSeesTerminalInstall: true,
+    refreshDuringPlanReleasesControls: true,
     searchAndNarrowDark: true,
     homebrewOwnedRemoval: true,
     homebrewExistingProtected: true,
@@ -285,8 +507,11 @@ try {
     wingetExistingProtected: true,
     rejectedAdmissionStopsSpinner: true,
     rejectedAdmissionRetry: true,
+    liveLogFollowing: true,
+    devecoSetupAfterInstall: true,
     checkedAt: new Date().toISOString(),
   };
+  await mkdir("work/agent-install-research", { recursive: true });
   await writeFile(
     "work/agent-install-research/cli-inventory-ui-result.json",
     JSON.stringify(report, null, 2),

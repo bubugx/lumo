@@ -21,7 +21,7 @@ export function roleReadiness(role: Role, detections: Detection[]) {
   if (role.archivedAt) return "已归档";
   const detection = detections.find((item) => item.id === role.agentId);
   if (!detection?.installed) return "Agent 待配置";
-  if (detection.readiness === "login_required") return "Agent 待登录";
+  if (detection.readiness === "login_required" && !role.profileId) return "CLI 账号未登录";
   if (detection.readiness === "unavailable") return "Agent 不可用";
   if (role.automaticPaused) return "自动调用已暂停 · 可 @ 指派";
   return detection.readiness === "unknown" ? "Agent 状态待核对" : "本机 Agent 已配置";

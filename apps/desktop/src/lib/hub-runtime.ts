@@ -24,6 +24,7 @@ import { ruleApplies } from "./rules";
 import { recordUsage, type AgentQuota } from "./agent-usage";
 import { accountKey, instanceAgent } from "./provider-instances";
 import { turnReference } from "./turn-reference";
+import { coldEstimate } from "./snapshot-pages";
 import type { Hub } from "./hub-types";
 import { expandCommand } from "./commands";
 import { mergeToolActivity } from "./activity";
@@ -940,15 +941,15 @@ export function createHubRuntime(get: () => Hub) {
         retry: Boolean(retryId),
         queued: Boolean(queuedUser),
       };
-      // Serialize a large conversation off the UI thread. Preparation uses
-      // the live message boundary and never waits for a whole-workspace save.
+      // The worker can serialize unopened pages without expanding them in the renderer.
       let historySize = 0;
-      for (const message of session.messages) {
+      const prepareOffThread = session.messages.some((message) => {
+        if (coldEstimate(message)) return true;
         for (const block of message.blocks) historySize += block.text.length;
-        if (historySize > 2 * 1024 * 1024) break;
-      }
+        return historySize > 2 * 1024 * 1024;
+      });
       const plan = await call<import("@lumo/protocol/native-wire").SingleTurnPlan>(
-        historySize > 2 * 1024 * 1024 ? "host_prepare_single_fast" : "host_prepare_single",
+        prepareOffThread ? "host_prepare_single_fast" : "host_prepare_single",
         { input },
       );
       const preparedRole = (plan.assistant as Message).roleId
@@ -1368,7 +1369,7 @@ export function createHubRuntime(get: () => Hub) {
     const preparationStarted = performance.now();
     try {
       [files] = await Promise.all([filesJob, get().save()]);
-      unwatch = files?.watch(reportFiles);
+      unwatch = await files?.watch(reportFiles);
       diagnostic("native_ok", "agent_prepare", performance.now() - preparationStarted);
       if (cancellations.has(sessionId)) {
         handleEvent({ sessionId, runId, kind: "done", data: { status: "cancelled" } });
@@ -1397,7 +1398,7 @@ export function createHubRuntime(get: () => Hub) {
             ...t,
             execution: t.execution && { ...t.execution, hostManaged: true },
           }));
-      } else await call("run_agent", { request });
+      } else await call("run_agent", { request, ...(unwatch ? { watchGit: true } : {}) });
       // A stop may arrive while the native command is still registering the
       // child. Recheck once registration has completed so it cannot be lost.
       if (cancellations.has(sessionId)) await call("stop_agent", { runId });
@@ -1440,8 +1441,10 @@ export function createHubRuntime(get: () => Hub) {
     if (files && (status === "completed" || status === "error" || status === "cancelled")) {
       const changed = await files.finish();
       if (changed) reportFiles(changed);
-      if (changed?.length && typeof window !== "undefined")
-        window.dispatchEvent(new CustomEvent("lumo:files-changed", { detail: { sessionId, cwd } }));
+      if (changed && typeof window !== "undefined")
+        window.dispatchEvent(
+          new CustomEvent("lumo:files-changed", { detail: { sessionId, cwd, gitReady: true } }),
+        );
     }
     return status;
   }

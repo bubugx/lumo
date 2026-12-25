@@ -2,11 +2,13 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useLayoutEffect,
   useState,
   type ComponentProps,
   type PointerEvent,
 } from "react";
 import {
+  Dimensions,
   Image,
   Animated,
   KeyboardAvoidingView,
@@ -29,10 +31,11 @@ import {
   type RemoteScreenInput,
   type RemoteWindowFrame,
 } from "@lumo/protocol/remote-types";
-import { useRemoteWindow } from "@lumo/ui/remote-window";
+import { displayName, screenWheelDelta, useRemoteWindow } from "@lumo/ui/remote-window";
 import { connection } from "./connection";
 import { canControlDesktop } from "./device-connections";
 import Ionicons from "./MobileIcon";
+import { useLayoutViewportHeight, useVisualViewport } from "./layout-viewport";
 
 const tone = {
   stage: "#19191d",
@@ -61,6 +64,7 @@ function ScreenButton({
   onPress,
   disabled,
   expanded,
+  selected,
   style,
   iconOnly,
 }: {
@@ -69,6 +73,7 @@ function ScreenButton({
   onPress: () => void;
   disabled?: boolean;
   expanded?: boolean;
+  selected?: boolean;
   style?: ViewStyle;
   iconOnly?: boolean;
 }) {
@@ -76,7 +81,7 @@ function ScreenButton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ disabled, expanded }}
+      accessibilityState={{ disabled, expanded, selected }}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
@@ -208,10 +213,17 @@ function RemoteToolWheel({
             );
           })}
           <View
+            testID="remote-wheel-center"
             pointerEvents="none"
             style={[
               styles.wheelCenter,
-              { width: innerRadius * 2, height: innerRadius * 2, borderRadius: innerRadius },
+              {
+                left: center - innerRadius,
+                top: center - innerRadius,
+                width: innerRadius * 2,
+                height: innerRadius * 2,
+                borderRadius: innerRadius,
+              },
             ]}
           />
         </Animated.View>
@@ -258,14 +270,12 @@ export function RemoteWindow({
     },
     [deviceId, epoch],
   );
-  const { frame, error, stale, busy, secureInput, input, onFrameError } = useRemoteWindow(
-    `${deviceId}:${retry}`,
-    request,
-    {
+  const { frame, error, stale, busy, secureInput, input, onFrameError, selectDisplay } =
+    useRemoteWindow(`${deviceId}:${retry}`, request, {
       online,
       positionedScroll,
-    },
-  );
+      maxWidth: 960,
+    });
   const [buffer, setBuffer] = useState<Buffer>({ front: 0 });
   useEffect(() => {
     if (secureInput) {
@@ -280,24 +290,46 @@ export function RemoteWindow({
       setBuffer((previous) => ({ ...previous, loading: frame }));
   }, [frame, error, online, secureInput, buffer.visible, buffer.loading, buffer.skipped]);
   const [layout, setLayout] = useState({ width: 0, height: 0 });
+  const [keyboard, setKeyboard] = useState(false);
   const [forcedLandscape, setForcedLandscape] = useState<boolean>();
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { width, height } = layout.width ? layout : window;
-  const physicalLandscape = width > height;
+  const visualViewport = useVisualViewport();
+  // A short keyboard viewport can be wider than it is tall even in portrait.
+  const layoutHeight = useLayoutViewportHeight(window.height);
+  const physicalLandscape =
+    Platform.OS === "web"
+      ? width > layoutHeight
+      : width > Math.max(height, Dimensions.get("screen").height);
   const landscape = forcedLandscape ?? physicalLandscape;
   const rotated = landscape !== physicalLandscape;
   const [stage, setStage] = useState({ width: 0, height: 0 });
   const [expanded, setExpanded] = useState(false);
-  const [keyboard, setKeyboard] = useState(false);
+  const [displayMenu, setDisplayMenu] = useState(false);
   const [text, setText] = useState("");
+  const editor = useRef<TextInput>(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
   const [mode, setMode] = useState<Mode>();
   const visible = secureInput ? undefined : buffer.visible;
-  const live = online && !stale && !!visible && !!frame && visible.id === frame.id;
+  const live =
+    online &&
+    !stale &&
+    !!visible &&
+    !!frame &&
+    visible.id === frame.id &&
+    visible.displayId === frame.displayId;
+  const displays = frame?.displays ?? [];
+  useEffect(() => {
+    if (displays.length < 2) setDisplayMenu(false);
+  }, [displays.length]);
+  const viewport = useRef<View>(null);
+  const wheelHandler = useRef<(event: WheelEvent) => void>(undefined);
+  const wheelMotion = useRef({ delta: 0, at: 0 });
   const ratio = visible ? visible.width / visible.height : 16 / 9;
-  const imageWidth = Math.max(1, Math.min(stage.width, stage.height * ratio)) * zoom;
+  const fitWidth = Math.max(1, Math.min(stage.width, stage.height * ratio));
+  const imageWidth = fitWidth * zoom;
   const imageHeight = imageWidth / ratio;
   const panX = Math.max(0, (imageWidth - stage.width) / 2);
   const panY = Math.max(0, (imageHeight - stage.height) / 2);
@@ -314,7 +346,6 @@ export function RemoteWindow({
     frame: RemoteWindowFrame;
     pan: Point;
     double: boolean;
-    pointer?: number;
     scrollY?: number;
     didScroll?: boolean;
   }>(undefined);
@@ -323,19 +354,12 @@ export function RemoteWindow({
     if (tap.current) clearTimeout(tap.current.timer);
     tap.current = undefined;
   };
-  useEffect(
-    () => () => {
-      gesture.current = undefined;
-      cancelTap();
-    },
-    [deviceId, epoch, live, rotated, mode],
-  );
-  const begin = (start: Point, pointer?: number) => {
-    if ((!live && mode !== "pan") || !visible || !toDesktop(start) || (busy && mode !== "pan"))
-      return;
+
+  const begin = (start: Point) => {
+    if ((!live && mode !== "pan") || !visible || !toDesktop(start) || busy || displayMenu) return;
     const double = !!tap.current && distance(tap.current.point, start) < 26;
     if (double) cancelTap();
-    gesture.current = { start, time: Date.now(), frame: visible, pan, double, pointer };
+    gesture.current = { start, time: Date.now(), frame: visible, pan, double };
   };
   const move = (point: Point) => {
     const active = gesture.current;
@@ -352,13 +376,13 @@ export function RemoteWindow({
     if (!from) return;
     if (active.scrollY === undefined) {
       const delta = point.y - active.start.y;
-      if (Math.abs(delta) <= 12 || Math.abs(delta) < Math.abs(point.x - active.start.x)) return;
+      if (Math.abs(delta) < 8 || Math.abs(delta) < Math.abs(point.x - active.start.x)) return;
       cancelTap();
       active.scrollY = active.start.y;
     }
-    const steps = Math.trunc((point.y - active.scrollY) / 34);
+    const steps = Math.trunc((point.y - active.scrollY) / 32);
     if (!steps) return;
-    active.scrollY += steps * 34;
+    active.scrollY += steps * 32;
     active.didScroll = true;
     void input({ kind: "scroll", delta: clamp(steps, 10), ...from }, visible);
   };
@@ -366,12 +390,20 @@ export function RemoteWindow({
     const active = gesture.current;
     if (active && !mode && live) move(point);
     gesture.current = undefined;
-    if (!active || !live || mode === "pan") return;
+    if (active && mode === "pan") {
+      setMode(undefined);
+      return;
+    }
+    if (!active || !live) return;
     const from = toDesktop(active.start);
     const current = toDesktop(point);
     const moved = distance(active.start, point) > 12;
     if (mode === "drag" && from && current && moved) {
       void input({ kind: "drag", ...from, toX: current.x, toY: current.y }, active.frame);
+      setMode(undefined);
+      return;
+    }
+    if (mode === "drag") {
       setMode(undefined);
       return;
     }
@@ -400,53 +432,146 @@ export function RemoteWindow({
       point,
       timer: setTimeout(() => {
         tap.current = undefined;
-        void input({ kind: "click", ...current }, visible);
+        void input({ kind: "click", ...current }, active.frame);
       }, 320),
     };
   };
 
-  const webPoint = (event: PointerEvent<HTMLElement>): Point => {
-    const box = event.currentTarget.getBoundingClientRect();
+  const webPoint = (event: { clientX: number; clientY: number }, target: HTMLElement): Point => {
+    const box = target.getBoundingClientRect();
     return rotated
       ? { x: event.clientY - box.top, y: box.right - event.clientX }
       : { x: event.clientX - box.left, y: event.clientY - box.top };
   };
-  const nativePoint = (event: GestureResponderEvent): Point => ({
-    x: event.nativeEvent.locationX,
-    y: event.nativeEvent.locationY,
+  const nativePoint = (touch: { locationX: number; locationY: number }): Point => ({
+    x: touch.locationX,
+    y: touch.locationY,
   });
+  const pointers = useRef(new Map<number, Point>());
+  const pinch = useRef<{ span: number; zoom: number; anchor: Point }>(undefined);
+  const cancelGesture = () => {
+    gesture.current = undefined;
+    cancelTap();
+  };
+  const resetTouches = () => {
+    pointers.current.clear();
+    pinch.current = undefined;
+    cancelGesture();
+  };
+  useLayoutEffect(
+    () => resetTouches,
+    [deviceId, epoch, stage.width, stage.height, live, visible?.displayId, rotated, keyboard, mode],
+  );
+  // Once the second finger lands, this entire contact sequence is local.
+  // Lifting either finger must not turn the other into a new mouse gesture.
+  const pinchView = (a: Point, b: Point) => {
+    cancelGesture();
+    if (!visible || displayMenu) return;
+    const span = distance(a, b);
+    const x = (a.x + b.x - stage.width) / 2;
+    const y = (a.y + b.y - stage.height) / 2;
+    if (!pinch.current) {
+      pinch.current = {
+        span: Math.max(8, span),
+        zoom,
+        anchor: {
+          x: (x - clamp(pan.x, panX)) / zoom,
+          y: (y - clamp(pan.y, panY)) / zoom,
+        },
+      };
+      return;
+    }
+    const start = pinch.current;
+    const scale = Math.max(1, Math.min(4, (start.zoom * span) / start.span));
+    const nextWidth = fitWidth * scale;
+    setZoom(scale);
+    setPan({
+      x: clamp(x - start.anchor.x * scale, Math.max(0, (nextWidth - stage.width) / 2)),
+      y: clamp(y - start.anchor.y * scale, Math.max(0, (nextWidth / ratio - stage.height) / 2)),
+    });
+  };
+  const trackMultiple = (points: Point[]) => {
+    if (points.length === 2) pinchView(points[0], points[1]);
+    else if (points.length > 2) {
+      cancelGesture();
+      pinch.current = undefined;
+    }
+  };
+  useLayoutEffect(() => {
+    wheelHandler.current = (event) => {
+      const delta = screenWheelDelta(event, wheelMotion.current);
+      if (!delta || !live || busy || displayMenu || pinch.current) return;
+      const from = toDesktop(webPoint(event, event.currentTarget as HTMLElement));
+      if (from) void input({ kind: "scroll", delta, ...from }, visible);
+    };
+  });
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    const node = viewport.current as unknown as HTMLElement;
+    const wheel = (event: WheelEvent) => wheelHandler.current?.(event);
+    const preventPinch = (event: Event) => event.preventDefault();
+    node.addEventListener("wheel", wheel, { passive: false });
+    node.addEventListener("gesturestart", preventPinch, { passive: false });
+    node.addEventListener("gesturechange", preventPinch, { passive: false });
+    return () => {
+      node.removeEventListener("wheel", wheel);
+      node.removeEventListener("gesturestart", preventPinch);
+      node.removeEventListener("gesturechange", preventPinch);
+    };
+  }, []);
+  const releasePointer = (event: PointerEvent<HTMLElement>, cancelled: boolean) => {
+    if (!pointers.current.delete(event.pointerId)) return;
+    if (cancelled) cancelGesture();
+    if (pointers.current.size) {
+      pinch.current = undefined;
+      return;
+    }
+    if (!cancelled && gesture.current) end(webPoint(event, event.currentTarget));
+    pinch.current = undefined;
+  };
   const gestures =
     Platform.OS === "web"
       ? ({
           onPointerDown: (event: PointerEvent<HTMLElement>) => {
-            if (!event.isPrimary || event.button !== 0) return;
-            begin(webPoint(event), event.pointerId);
-            if (gesture.current) event.currentTarget.setPointerCapture?.(event.pointerId);
+            if (event.button !== 0 || !visible) return;
+            const point = webPoint(event, event.currentTarget);
+            event.preventDefault();
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+            pointers.current.set(event.pointerId, point);
+            if (pointers.current.size === 1 && event.isPrimary) begin(point);
+            else trackMultiple([...pointers.current.values()]);
           },
           onPointerMove: (event: PointerEvent<HTMLElement>) => {
-            if (gesture.current?.pointer === event.pointerId) move(webPoint(event));
+            if (!pointers.current.has(event.pointerId)) return;
+            const point = webPoint(event, event.currentTarget);
+            pointers.current.set(event.pointerId, point);
+            if (pointers.current.size === 1) move(point);
+            else trackMultiple([...pointers.current.values()]);
           },
-          onPointerUp: (event: PointerEvent<HTMLElement>) => {
-            if (gesture.current?.pointer === event.pointerId) end(webPoint(event));
-          },
-          onPointerCancel: () => {
-            gesture.current = undefined;
-            cancelTap();
-          },
+          onPointerUp: (event: PointerEvent<HTMLElement>) => releasePointer(event, false),
+          onPointerCancel: (event: PointerEvent<HTMLElement>) => releasePointer(event, true),
+          onLostPointerCapture: (event: PointerEvent<HTMLElement>) => releasePointer(event, true),
           onContextMenu: (event: { preventDefault: () => void }) => event.preventDefault(),
         } as unknown as ComponentProps<typeof View>)
       : {
           onStartShouldSetResponder: () => live || mode === "pan",
-          onResponderGrant: (event: GestureResponderEvent) => begin(nativePoint(event)),
+          onResponderGrant: (event: GestureResponderEvent) => {
+            if (event.nativeEvent.touches.length === 1) begin(nativePoint(event.nativeEvent));
+          },
+          onResponderStart: (event: GestureResponderEvent) => {
+            if (event.nativeEvent.touches.length > 1)
+              trackMultiple(event.nativeEvent.touches.map(nativePoint));
+          },
           onResponderMove: (event: GestureResponderEvent) => {
-            if (event.nativeEvent.touches.length > 1) gesture.current = undefined;
-            move(nativePoint(event));
+            const { touches } = event.nativeEvent;
+            if (touches.length === 1) move(nativePoint(touches[0]));
+            else trackMultiple(touches.map(nativePoint));
           },
-          onResponderRelease: (event: GestureResponderEvent) => end(nativePoint(event)),
-          onResponderTerminate: () => {
-            gesture.current = undefined;
-            cancelTap();
+          onResponderEnd: () => {
+            pinch.current = undefined;
           },
+          onResponderRelease: (event: GestureResponderEvent) => end(nativePoint(event.nativeEvent)),
+          onResponderTerminate: resetTouches,
         };
   const status = !online
     ? "连接恢复中"
@@ -466,7 +591,9 @@ export function RemoteWindow({
                   ? "轻点移动指针"
                   : mode === "pan"
                     ? "滑动平移画面"
-                    : "轻点单击 · 上下滑动滚动";
+                    : zoom > 1
+                      ? "双指平移 · 捏合缩小"
+                      : "轻点单击 · 上下滑动滚动";
   const deviceName =
     connection.state.devices?.find((item) => item.id === deviceId)?.name || "远程电脑";
   const tools: RemoteTool[] = [
@@ -494,7 +621,7 @@ export function RemoteWindow({
       icon: "keypad-outline",
       action: () => {
         setMode(undefined);
-        setKeyboard(!keyboard);
+        setKeyboard(true);
       },
     },
   ];
@@ -506,7 +633,9 @@ export function RemoteWindow({
     });
   const wheelSize = Math.min(224, Math.max(166, Math.min(width, height) - 80));
   const sendText = async () => {
-    if (text && (await input({ kind: "text", text }, visible))) setText("");
+    if (!text || !live || busy) return;
+    if (await input({ kind: "text", text }, visible))
+      setText((draft) => (draft === text ? "" : draft));
   };
   const frameLayers = ([0, 1] as const).map((slot) => {
     const showing = slot === buffer.front;
@@ -551,168 +680,260 @@ export function RemoteWindow({
   return (
     <KeyboardAvoidingView
       accessibilityViewIsModal
-      behavior={Platform.OS === "ios" ? "height" : undefined}
-      onLayout={(event) => setLayout(event.nativeEvent.layout)}
-      style={styles.root}
+      behavior={Platform.OS === "web" ? undefined : "padding"}
+      style={[
+        styles.root,
+        visualViewport &&
+          keyboard &&
+          !reduceMotion &&
+          ({
+            transitionProperty: "height, top",
+            transitionDuration: "160ms",
+            transitionTimingFunction: "ease-out",
+          } as ViewStyle),
+        visualViewport && {
+          position: "absolute",
+          top: visualViewport.top,
+          width: "100%",
+          height: visualViewport.height,
+          flex: 0,
+        },
+      ]}
     >
-      <View
-        style={[
-          styles.surface,
-          rotated && {
-            width: height,
-            height: width,
-            left: (width - height) / 2,
-            top: (height - width) / 2,
-            transform: [{ rotate: "90deg" }],
-          },
-          {
-            paddingTop: rotated ? insets.right : insets.top,
-            paddingBottom: rotated ? insets.left : insets.bottom,
-            paddingLeft: rotated ? insets.top : insets.left,
-            paddingRight: rotated ? insets.bottom : insets.right,
-          },
-        ]}
-      >
-        <View style={styles.header}>
-          <View style={[styles.dot, live && { backgroundColor: tone.connected }]} />
-          <View style={styles.device}>
-            <Text numberOfLines={1} style={styles.deviceName}>
-              {deviceName}
-            </Text>
-            <Text numberOfLines={1} accessibilityLiveRegion="polite" style={styles.status}>
-              {status}
-            </Text>
-          </View>
-          <ScreenButton
-            label={landscape ? "竖屏" : "横屏"}
-            icon={landscape ? "phone-portrait-outline" : "phone-landscape-outline"}
-            iconOnly
-            onPress={() => {
-              setForcedLandscape(!landscape);
-              setPan({ x: 0, y: 0 });
-            }}
-          />
-          <ScreenButton label="退出全屏" icon="close" iconOnly onPress={onClose} />
-        </View>
+      <View style={styles.screenArea} onLayout={(event) => setLayout(event.nativeEvent.layout)}>
         <View
-          {...gestures}
-          testID="remote-desktop-surface"
-          onLayout={(event) => setStage(event.nativeEvent.layout)}
           style={[
-            styles.viewport,
-            landscape &&
-              !keyboard && [styles.landscapeViewport, { marginRight: wheelSize / 2 + 30 }],
-            Platform.OS === "web" && ({ touchAction: "none" } as ViewStyle),
+            styles.surface,
+            rotated && {
+              width: height,
+              height: width,
+              left: (width - height) / 2,
+              top: (height - width) / 2,
+              transform: [{ rotate: "90deg" }],
+            },
+            {
+              paddingTop: rotated ? insets.right : insets.top,
+              paddingBottom: keyboard ? 0 : rotated ? insets.left : insets.bottom,
+              paddingLeft: rotated ? insets.top : insets.left,
+              paddingRight: rotated ? insets.bottom : insets.right,
+            },
           ]}
         >
-          <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-            {!secureInput && frameLayers}
-          </View>
-          {!visible && (
-            <View style={styles.empty}>
-              <Text style={styles.feedback} accessibilityRole={error ? "alert" : undefined}>
-                {secureInput
-                  ? "被控 Mac 结束安全输入后，桌面会自动恢复。"
-                  : error || (online ? "正在连接电脑桌面…" : "正在重新连接电脑…")}
+          <View style={styles.header}>
+            <View style={[styles.dot, live && { backgroundColor: tone.connected }]} />
+            <View style={styles.device}>
+              <Text numberOfLines={1} style={styles.deviceName}>
+                {deviceName}
               </Text>
-              {online && error && !frame && (
-                <ScreenButton label="重新打开画面" onPress={() => setRetry(retry + 1)} />
-              )}
+              <Text numberOfLines={1} accessibilityLiveRegion="polite" style={styles.status}>
+                {status}
+              </Text>
             </View>
-          )}
-        </View>
-        {error && visible && !stale && (
-          <Text style={styles.feedback} accessibilityRole="alert">
-            {error}
-          </Text>
-        )}
-        {keyboard ? (
-          <View
-            style={[
-              styles.keyboard,
-              landscape && { maxHeight: Math.max(100, (rotated ? width : height) * 0.46) },
-            ]}
-          >
-            <View style={styles.inputRow}>
-              <TextInput
-                value={text}
-                onChangeText={setText}
-                maxLength={256}
-                editable={live && !busy}
-                accessibilityLabel="发送到电脑的文字"
-                placeholder="发送到电脑的文字"
-                placeholderTextColor={tone.muted}
-                style={styles.input}
-                autoComplete="off"
-                autoCorrect={false}
-                onSubmitEditing={() => void sendText()}
-              />
+            {displays.length > 1 && (
               <ScreenButton
-                label="发送文字"
-                icon="send-outline"
+                label="切换显示器"
+                icon="desktop-outline"
                 iconOnly
-                disabled={!text || !live || busy}
-                onPress={() => void sendText()}
-              />
-              <ScreenButton
-                label="关闭键盘"
-                icon="close"
-                iconOnly
-                onPress={() => setKeyboard(false)}
-              />
-            </View>
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.keys}>
-              {Object.entries(screenKeys).map(([key, label]) => (
-                <ScreenButton
-                  key={key}
-                  label={label}
-                  disabled={!live || busy}
-                  onPress={() =>
-                    void input({ kind: "key", key: key as keyof typeof screenKeys }, visible)
-                  }
-                />
-              ))}
-            </ScrollView>
-          </View>
-        ) : (
-          <>
-            {!landscape && <View style={styles.footer} />}
-            <View
-              pointerEvents="box-none"
-              style={[
-                styles.wheelDock,
-                landscape
-                  ? {
-                      top: "50%",
-                      marginTop: -wheelSize / 2,
-                      right: 10 + (rotated ? insets.bottom : insets.right),
-                    }
-                  : { alignSelf: "center", bottom: 10 + (rotated ? insets.left : insets.bottom) },
-              ]}
-            >
-              <RemoteToolWheel
-                tools={tools}
-                size={wheelSize}
-                reduceMotion={reduceMotion}
-                expanded={expanded}
-                disabled={!live}
-                rotated={rotated}
-                onToggle={() => setExpanded(!expanded)}
-                onSelect={(tool) => {
-                  tool.action();
+                disabled={!live || busy}
+                expanded={displayMenu}
+                onPress={() => {
+                  cancelGesture();
                   setExpanded(false);
+                  setDisplayMenu(!displayMenu);
                 }}
               />
+            )}
+            <ScreenButton
+              label={landscape ? "竖屏" : "横屏"}
+              icon={landscape ? "phone-portrait-outline" : "phone-landscape-outline"}
+              iconOnly
+              onPress={() => {
+                setForcedLandscape(!landscape);
+                setPan({ x: 0, y: 0 });
+                setMode(undefined);
+                setDisplayMenu(false);
+              }}
+            />
+            <ScreenButton label="退出全屏" icon="close" iconOnly onPress={onClose} />
+          </View>
+          <View
+            {...gestures}
+            ref={viewport}
+            testID="remote-desktop-surface"
+            onLayout={(event) => setStage(event.nativeEvent.layout)}
+            style={[
+              styles.viewport,
+              landscape &&
+                !keyboard && [styles.landscapeViewport, { marginRight: wheelSize / 2 + 30 }],
+              Platform.OS === "web" && ({ touchAction: "none" } as ViewStyle),
+            ]}
+          >
+            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+              {!secureInput && frameLayers}
             </View>
-          </>
-        )}
+            {!visible && (
+              <View style={styles.empty}>
+                <Text style={styles.feedback} accessibilityRole={error ? "alert" : undefined}>
+                  {secureInput
+                    ? "被控 Mac 结束安全输入后，桌面会自动恢复。"
+                    : error || (online ? "正在连接电脑桌面…" : "正在重新连接电脑…")}
+                </Text>
+                {online && error && !frame && (
+                  <ScreenButton label="重新打开画面" onPress={() => setRetry(retry + 1)} />
+                )}
+              </View>
+            )}
+          </View>
+          {displayMenu && (
+            <View style={styles.displayPicker}>
+              <Pressable
+                accessible={false}
+                tabIndex={-1}
+                style={[
+                  StyleSheet.absoluteFill,
+                  { top: 50 + (rotated ? insets.right : insets.top) },
+                ]}
+                onPress={() => setDisplayMenu(false)}
+              />
+              <ScrollView
+                keyboardShouldPersistTaps="handled"
+                style={[styles.displayPanel, { top: 50 + (rotated ? insets.right : insets.top) }]}
+              >
+                {displays.map(({ id, primary }, index) => (
+                  <ScreenButton
+                    key={id}
+                    label={displayName(index, primary)}
+                    icon={id === frame?.displayId ? "checkmark" : "desktop-outline"}
+                    selected={id === frame?.displayId}
+                    onPress={() => {
+                      setDisplayMenu(false);
+                      if (id === frame?.displayId) return;
+                      setMode(undefined);
+                      setPan({ x: 0, y: 0 });
+                      setZoom(1);
+                      selectDisplay(id);
+                    }}
+                    style={styles.displayOption}
+                  />
+                ))}
+              </ScrollView>
+            </View>
+          )}
+          {error && visible && !stale && (
+            <Text style={styles.feedback} accessibilityRole="alert">
+              {error}
+            </Text>
+          )}
+          {!keyboard && (
+            <>
+              {!landscape && <View style={styles.footer} />}
+              <View
+                pointerEvents="box-none"
+                style={[
+                  styles.wheelDock,
+                  landscape
+                    ? {
+                        top: "50%",
+                        marginTop: -wheelSize / 2,
+                        right: 10 + (rotated ? insets.bottom : insets.right),
+                      }
+                    : { alignSelf: "center", bottom: 10 + (rotated ? insets.left : insets.bottom) },
+                ]}
+              >
+                <RemoteToolWheel
+                  tools={tools}
+                  size={wheelSize}
+                  reduceMotion={reduceMotion}
+                  expanded={expanded}
+                  disabled={!live}
+                  rotated={rotated}
+                  onToggle={() => setExpanded(!expanded)}
+                  onSelect={(tool) => {
+                    tool.action();
+                    setExpanded(false);
+                  }}
+                />
+              </View>
+            </>
+          )}
+        </View>
       </View>
+      {keyboard && (
+        <View
+          style={[
+            styles.keyboard,
+            {
+              paddingBottom: 6 + insets.bottom,
+              paddingLeft: 10 + insets.left,
+              paddingRight: 10 + insets.right,
+            },
+          ]}
+        >
+          <View style={styles.inputRow}>
+            <TextInput
+              ref={editor}
+              value={text}
+              onChangeText={setText}
+              maxLength={256}
+              autoFocus
+              returnKeyType="send"
+              enablesReturnKeyAutomatically
+              submitBehavior="submit"
+              blurOnSubmit={Platform.OS === "web" ? false : undefined}
+              underlineColorAndroid="transparent"
+              editable={live}
+              accessibilityLabel="发送到电脑的文字"
+              placeholder="发送到电脑的文字"
+              placeholderTextColor={tone.muted}
+              style={[
+                styles.input,
+                Platform.OS === "web" &&
+                  ({
+                    outlineStyle: "none",
+                    outlineWidth: 0,
+                    boxShadow: "none",
+                  } as unknown as ViewStyle),
+              ]}
+              autoComplete="off"
+              autoCorrect={false}
+              onSubmitEditing={() => void sendText()}
+            />
+            <ScreenButton
+              label="关闭键盘"
+              icon="close"
+              iconOnly
+              onPress={() => setKeyboard(false)}
+            />
+          </View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="always"
+            style={styles.keyStrip}
+            contentContainerStyle={styles.keys}
+          >
+            {Object.entries(screenKeys).map(([key, label]) => (
+              <ScreenButton
+                key={key}
+                label={label}
+                style={styles.shortcut}
+                disabled={!live || busy}
+                onPress={() => {
+                  editor.current?.focus();
+                  void input({ kind: "key", key: key as keyof typeof screenKeys }, visible);
+                }}
+              />
+            ))}
+          </ScrollView>
+        </View>
+      )}
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: tone.stage, overflow: "hidden" },
+  screenArea: { flex: 1, minHeight: 0, overflow: "hidden" },
   surface: { position: "absolute", width: "100%", height: "100%", backgroundColor: tone.stage },
   header: {
     flexDirection: "row",
@@ -735,6 +956,19 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  displayPicker: { ...StyleSheet.absoluteFillObject, zIndex: 2 },
+  displayPanel: {
+    position: "absolute",
+    right: 12,
+    width: 168,
+    maxHeight: "65%",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: tone.border,
+    backgroundColor: tone.panel,
+    padding: 4,
+  },
+  displayOption: { justifyContent: "flex-start" },
   label: { color: tone.text, fontSize: 14 },
   pressed: { backgroundColor: tone.border },
   disabled: { opacity: 0.45 },
@@ -776,17 +1010,20 @@ const styles = StyleSheet.create({
     borderRadius: 9,
   },
   wheelLabel: { color: tone.text, fontSize: 11 },
-  keyboard: { backgroundColor: tone.panel, maxHeight: 208, paddingHorizontal: 8, paddingBottom: 6 },
+  keyboard: { backgroundColor: tone.panel, paddingTop: 10, gap: 6 },
   inputRow: { flexDirection: "row", alignItems: "center", gap: 4 },
   input: {
     flex: 1,
     minWidth: 0,
-    minHeight: 40,
-    paddingHorizontal: 10,
+    height: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 8,
     backgroundColor: tone.stage,
     color: tone.text,
     fontSize: 16,
   },
-  keys: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
+  keyStrip: { flexGrow: 0, flexShrink: 0 },
+  keys: { alignItems: "center", gap: 4 },
+  shortcut: { minHeight: 40, flexShrink: 0 },
 });

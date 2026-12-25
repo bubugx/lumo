@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { Workspace } from "./types";
 
-type EditorOptions = { suggestedName?: string; requireDirectory?: boolean };
+type EditorOptions = { suggestedName?: string; requireDirectory?: boolean; renameOnly?: boolean };
 type Request = EditorOptions & {
   id?: string;
   kind?: "file" | "directory";

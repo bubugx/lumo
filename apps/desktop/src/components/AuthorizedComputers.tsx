@@ -25,10 +25,13 @@ export function AuthorizedComputers() {
     pending.current = true;
     try {
       if (
-        !(await confirmAction(`允许「${name}」查看主屏幕并使用鼠标和键盘操作各应用？`, {
-          title: "确认桌面配对",
-          confirmText: "允许控制桌面",
-        }))
+        !(await confirmAction(
+          `允许「${name}」查看本机各显示器的完整画面，并使用鼠标和键盘操作各应用？`,
+          {
+            title: "确认桌面配对",
+            confirmText: "允许控制桌面",
+          },
+        ))
       )
         return;
       setBusy(channel);
@@ -72,7 +75,6 @@ export function AuthorizedComputers() {
           刷新
         </Button>
       </div>
-      <p className="device-muted">这些电脑通过手机核对后获得独立连接，可以分别解除。</p>
       {items.map((item) => (
         <article key={item.channel} className="authorized-computer-row">
           <Monitor size={17} aria-hidden="true" />

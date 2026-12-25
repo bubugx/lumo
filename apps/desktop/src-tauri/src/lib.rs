@@ -26,6 +26,7 @@ mod deployment;
 mod device_controller;
 mod device_tools;
 mod diagnostics;
+mod deveco_auth;
 mod embeddings;
 mod engine;
 mod execution_snapshot;
@@ -36,6 +37,8 @@ mod editor_extensions;
 mod figma;
 mod figma_cache;
 mod file_preview;
+mod git_change_cache;
+mod git_change_watch;
 mod clipboard;
 mod clipboard_staging;
 mod host_authority;
@@ -114,6 +117,8 @@ mod terminal;
 mod terminal_tools;
 mod types;
 mod user_home;
+#[cfg(windows)]
+mod zcode_desktop;
 use serde_json::{json, Value};
 use std::{collections::HashMap, io::Write, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -134,6 +139,7 @@ struct Hub {
     save_preparation: Mutex<()>,
     lifecycle: Mutex<()>,
     quota_reads: provider_accounts::QuotaReads,
+    deveco_auth: Arc<Mutex<()>>,
     checkpoint_ops: Mutex<()>,
     path: String,
 }
@@ -315,6 +321,15 @@ fn local_agent_path(base: &str) -> Vec<PathBuf> {
     }
     paths
 }
+#[cfg(windows)]
+const WINDOWS_PATH_QUERY: &str = concat!(
+    // Windows PowerShell otherwise encodes piped output with the legacy
+    // console code page, losing characters before Rust can decode the path.
+    "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); ",
+    "[Environment]::GetEnvironmentVariable('Path','User'); ",
+    "[Environment]::GetEnvironmentVariable('Path','Machine')",
+);
+
 async fn refreshed_agent_path(base: &str) -> String {
     let paths = local_agent_path(base);
     #[cfg(windows)]
@@ -326,7 +341,7 @@ async fn refreshed_agent_path(base: &str) -> String {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "[Environment]::GetEnvironmentVariable('Path','User'); [Environment]::GetEnvironmentVariable('Path','Machine')",
+            WINDOWS_PATH_QUERY,
         ]);
         let result = cli_process::output(&mut registry_path, std::time::Duration::from_secs(5)).await;
         if let Ok(output) = result {
@@ -368,6 +383,22 @@ async fn refreshed_agent_path(base: &str) -> String {
         .to_string_lossy()
         .into_owned()
 }
+async fn prepare_agent_launch(agent: &mut Agent, base: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    if zcode_desktop::default_agent(agent) {
+        let search = refreshed_agent_path(base).await;
+        if let Some(command) = resolve_command(&agent.command, &search) {
+            agent.command = command;
+        } else {
+            zcode_desktop::prepare(agent)?;
+        }
+        return Ok(search);
+    }
+    let (command, search) = agent_launch_path(&agent.command, base).await?;
+    agent.command = command;
+    Ok(search)
+}
+
 // Normal turns already know the CLI. Resolve locally first; only an explicit
 // re-detection or a missing executable needs a Windows registry PATH refresh.
 // Keep the full search path for child tools (including Node/npm wrappers).
@@ -574,6 +605,10 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
                 return a2a::detection(root.parent().expect("Agent state root"), &a).await;
             }
             let Some(command) = resolve_command(&a.command, &path) else {
+                #[cfg(windows)]
+                if zcode_desktop::default_agent(&a) {
+                    return zcode_desktop::detect().await;
+                }
                 return json!({"id":a.id,"installed":false});
             };
             let prepared = match agent_storage::prepare_agent(&root,&a) {
@@ -605,15 +640,8 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
                 Err(error) => return json!({"id":a.id,"installed":true,"path":command,"readiness":"unknown","detail":format!("已找到 CLI，但版本检查未完成：{error}。请检查运行环境或重新检测。")}),
             };
             let ver: String = String::from_utf8_lossy(&output.stdout).trim().chars().take(160).collect();
-            let check: Option<(&[&str], &str)> = match a.id.as_str() {
-                "codex" => Some((&["login", "status"], "codex login")),
-                "claude" => Some((&["auth", "status", "--json"], "claude auth login")),
-                "antigravity" => Some((&["login", "--status"], "agy login")),
-                "cursor" => Some((&["status"], "cursor-agent login")),
-                "kiro" => Some((&["whoami"], "kiro-cli login")),
-                _ => None,
-            };
-            let (readiness, detail) = if let Some((args, login)) = check {
+            let auth = provider_accounts::Auth::for_agent(&a);
+            let (readiness, detail) = if let Some(args) = auth.and_then(|auth| auth.status) {
                 let mut check=Command::new(&command);
                 check.args(args).env("PATH", &path).envs(&a.env).kill_on_drop(true);
                 agent_storage::configure(&mut check,&prepared,&a);
@@ -621,12 +649,18 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
                     check.env("NO_OPEN_BROWSER", "1");
                 }
                 match cli_process::output(&mut check, std::time::Duration::from_secs(8)).await {
-                    Ok(output) => auth_readiness(output.status.success(), &format!("{} {}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr)), login),
-                    _ => ("unknown".to_string(), format!("登录状态检查超时或不可用。可先在终端运行 {login}，再重新检测。")),
+                    Ok(output) => {
+                        let stdout = String::from_utf8_lossy(&output.stdout);
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        auth_readiness(output.status.success(), &stdout, &stderr)
+                    }
+                    _ => ("unknown".to_string(), "登录状态检查超时或不可用，可在「账号」中重新检查。".into()),
                 }
             } else if a.id == "deveco" {
-                ("unknown".to_string(), "首次使用请运行 deveco auth consent 查看产品协议。使用华为内置模型需运行 deveco auth login。".to_string())
-            } else { ("unknown".to_string(), "已检测到安装；此 CLI 未提供已适配的登录状态查询。若首次任务提示认证，请按 CLI 提示完成登录或配置模型凭据。".to_string()) };
+                ("unknown".to_string(), "在「使用设置」中查看产品协议，或登录华为账号使用内置模型。".to_string())
+            } else if auth.is_some() {
+                ("unknown".into(), "登录或模型凭据可在「账号」中配置，模型访问权限将在执行任务时验证。".into())
+            } else { ("unknown".into(), "已检测到安装，当前 CLI 没有已适配的登录状态查询。".into()) };
             json!({"id":a.id,"installed":true,"path":command,"version":ver,"readiness":readiness,"detail":detail})
         });
     }
@@ -636,9 +670,9 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
     }
     Ok(result)
 }
-fn auth_readiness(success: bool, output: &str, login: &str) -> (String, String) {
-    let lower = output.to_lowercase();
-    let json_logged_out = serde_json::from_str::<Value>(output.trim())
+fn auth_readiness(success: bool, stdout: &str, stderr: &str) -> (String, String) {
+    let lower = format!("{stdout} {stderr}").to_lowercase();
+    let json_logged_out = serde_json::from_str::<Value>(stdout.trim())
         .ok()
         .and_then(|v| v.get("loggedIn").and_then(Value::as_bool))
         == Some(false);
@@ -650,6 +684,7 @@ fn auth_readiness(success: bool, output: &str, login: &str) -> (String, String) 
             "login required",
             "authentication required",
             "no active account",
+            "logged out",
             "please log in",
             "please login",
         ]
@@ -658,7 +693,7 @@ fn auth_readiness(success: bool, output: &str, login: &str) -> (String, String) 
     {
         return (
             "login_required".into(),
-            format!("尚未登录。请在终端运行 {login} 完成登录，然后重新检测。"),
+            "尚未登录，可在「账号」中发起登录。".into(),
         );
     }
     if lower.contains("unknown command")
@@ -667,10 +702,10 @@ fn auth_readiness(success: bool, output: &str, login: &str) -> (String, String) 
     {
         return (
             "unknown".into(),
-            "当前 CLI 版本不支持登录状态查询，可先升级 CLI 或在终端确认登录。".into(),
+            "当前 CLI 版本不支持登录状态查询，可在「账号」中发起登录。".into(),
         );
     }
-    if success {
+    if success && !lower.trim().is_empty() {
         (
             "ready".into(),
             "已安装，登录状态检查通过。模型访问权限将在执行任务时验证。".into(),
@@ -678,11 +713,16 @@ fn auth_readiness(success: bool, output: &str, login: &str) -> (String, String) 
     } else {
         (
             "unknown".into(),
-            format!("已安装，但暂时无法确认登录状态。可在终端运行 {login} 检查账号或网络连接。"),
+            "已安装，暂时无法确认登录状态，可在「账号」中重新检查。".into(),
         )
     }
 }
 fn resolve_command(command: &str, path: &str) -> Option<String> {
+    // Do not count a GUI executable as a CLI in detection or installation inventory.
+    #[cfg(windows)]
+    if command == "zcode" {
+        return zcode_desktop::standalone(path);
+    }
     let p = std::path::Path::new(command);
     if p.is_absolute() {
         return executable_candidate(p);
@@ -748,6 +788,31 @@ fn executable_candidate(candidate: &std::path::Path) -> Option<String> {
 mod windows_command_resolution_tests {
     use super::*;
     #[tokio::test]
+    async fn windows_agent_path_query_preserves_unicode_when_redirected() {
+        // Use a process-only fixture so the test never writes the user's PATH.
+        let root = std::env::temp_dir().join(format!("lumo-路径 é {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let cli = root.join("unicode-agent.exe");
+        std::fs::write(&cli, b"fixture").unwrap();
+        let mut command = Command::new("powershell.exe");
+        let query = format!(
+            "[Console]::OutputEncoding=[Text.Encoding]::ASCII; {WINDOWS_PATH_QUERY}; $env:LUMO_TEST_BIN"
+        );
+        command.args(["-NoProfile", "-NonInteractive", "-Command", &query])
+            .env("LUMO_TEST_BIN", &root);
+        let output = cli_process::output(&mut command, std::time::Duration::from_secs(10))
+            .await.unwrap();
+        let found = std::str::from_utf8(&output.stdout).ok()
+            .and_then(|text| text.lines().last())
+            .and_then(|line| resolve_command("unicode-agent", line))
+            .and_then(|file| std::fs::canonicalize(file).ok());
+        let expected = std::fs::canonicalize(&cli).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(output.status.success());
+        assert_eq!(found, Some(expected));
+    }
+
+    #[tokio::test]
     async fn npm_style_windows_shims_precede_unix_siblings_and_execute_from_space_paths() {
         let root =
             std::env::temp_dir().join(format!("lumo command & shim {}", uuid::Uuid::new_v4()));
@@ -793,8 +858,7 @@ async fn discover_agent_models(
     }
     let usage = state.installations.use_cli(&agent.id)?;
     let path = cli_install::managed_path(state.file.parent().ok_or("应用目录不存在")?, &state.path);
-    let (command, search) = agent_launch_path(&agent.command, &path).await?;
-    agent.command = command;
+    let search = prepare_agent_launch(&mut agent, &path).await?;
     let fallback_cwd = state
         .file
         .parent()
@@ -827,7 +891,9 @@ async fn agent_quota(state: State<'_, Hub>, mut agent: Agent) -> Result<Value, S
     agent_storage::validate_instance(&agent)?;
     let _reading = {
         let _lifecycle = state.lifecycle.lock().await;
-        if provider_accounts::login_in_progress(&state.terminals, agent.instance_id.as_deref())? {
+        if agent.instance_id.is_some()
+            && provider_accounts::login_in_progress(&state.terminals, &agent)?
+        {
             return Err("此账号正在登录，请在登录完成后刷新额度。".into());
         }
         state.quota_reads.begin(agent.instance_id.as_deref())?
@@ -853,22 +919,33 @@ async fn agent_quota(state: State<'_, Hub>, mut agent: Agent) -> Result<Value, S
         .await
 }
 #[tauri::command]
+fn provider_account_options(agent: Agent) -> Option<Value> {
+    provider_accounts::Auth::for_agent(&agent).map(|auth| auth.options())
+}
+#[tauri::command]
 async fn provider_account_login(
     app: AppHandle,
     state: State<'_, Hub>,
-    mut agent: Agent,
+    agent: Agent,
+    sign_out: Option<bool>,
 ) -> Result<Value, String> {
     agent_storage::validate_instance(&agent)?;
     let usage = state.installations.use_cli(&agent.id)?;
     let root = state.file.parent().ok_or("应用目录不存在")?;
     let path = cli_install::managed_path(root, &state.path);
     let (command, search) = agent_launch_path(&agent.command, &path).await?;
-    agent.command = command.clone();
+    // The Pi adapter has no interactive mode. Use its companion from the
+    // same installation first, including managed Node launchers.
+    let command = if agent.id == "pi" {
+        let sibling = std::path::Path::new(&command).with_file_name("pi");
+        executable_candidate(&sibling)
+            .or_else(|| resolve_command("pi", &search))
+            .ok_or("未找到 Pi 的交互式程序，请在安装管理中重新安装 Pi。")?
+    } else {
+        command
+    };
     let id = uuid::Uuid::new_v4().to_string();
-    let session = format!(
-        "account:{}",
-        agent.instance_id.as_deref().ok_or("请选择账号实例")?
-    );
+    let session = provider_accounts::login_session(&agent);
     let _lifecycle = state.lifecycle.lock().await;
     state.installations.assert_cli_available(&agent.id)?;
     let _login = state.quota_reads.begin(agent.instance_id.as_deref())?;
@@ -877,17 +954,23 @@ async fn provider_account_login(
         .lock()
         .await
         .values()
-        .any(|run| run.request.agent.instance_id == agent.instance_id && !*run.done.borrow())
+        .any(|run| {
+            run.request.agent.id == agent.id
+                && run.request.agent.instance_id == agent.instance_id
+                && (agent.instance_id.is_some() || run.request.profile.is_none())
+                && !*run.done.borrow()
+        })
     {
         return Err("该账号仍有任务执行中，请先停止任务再重新登录。".into());
     }
-    if provider_accounts::login_in_progress(&state.terminals, agent.instance_id.as_deref())? {
-        return Err("此账号的登录窗口仍在运行，请先完成或关闭登录终端。".into());
+    if provider_accounts::login_in_progress(&state.terminals, &agent)? {
+        return Err("此账号的认证仍在运行，请先完成或取消认证。".into());
     }
-    let (cwd, launch) = provider_accounts::login_plan(&root.join("agent-state"), &agent, command)?;
+    let signing_out = sign_out.unwrap_or(false);
+    let (cwd, launch) = provider_accounts::login_plan(&root.join("agent-state"), &agent, command, signing_out)?;
     let options = terminal::Options {
         session_id: session.clone(),
-        title: Some(format!("{} 账号登录", agent.name)),
+        title: Some(format!("{} {}", agent.name, if signing_out { "退出登录" } else { "账号登录" })),
         command: None,
         run_id: None,
         launch: Some(launch),
@@ -916,6 +999,7 @@ async fn run_agent(
     app: AppHandle,
     state: State<'_, Hub>,
     mut request: RunRequest,
+    watch_git: Option<bool>,
 ) -> Result<(), String> {
     let automation = app.state::<Arc<task_inbox::automation::Runtime>>();
     let _admission = automation.gate.lock().await;
@@ -961,7 +1045,7 @@ async fn run_agent(
         .await
         .map_err(|e| e.to_string())??;
     let id = request.run_id.clone();
-    let result = launch_agent(app.clone(), &state, request).await;
+    let result = launch_agent(app.clone(), &state, request, watch_git.unwrap_or(false)).await;
     if result.is_err() {
         let store = state.host.clone();
         // Receipts intentionally omit raw startup errors, which can include
@@ -980,7 +1064,12 @@ async fn run_agent(
     }
     result
 }
-async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> Result<(), String> {
+async fn launch_agent(
+    app: AppHandle,
+    state: &Hub,
+    mut request: RunRequest,
+    watch_git: bool,
+) -> Result<(), String> {
     if state.runs.lock().await.contains_key(&request.run_id) {
         return Err("任务 ID 已存在".into());
     }
@@ -1037,8 +1126,7 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
     let (search, key) = if a2a {
         (path, a2a::stored_credentials(root, &request.agent)?)
     } else {
-        let (command, search) = agent_launch_path(&request.agent.command, &path).await?;
-        request.agent.command = command;
+        let search = prepare_agent_launch(&mut request.agent, &path).await?;
         let key = request.profile.as_ref().map(|p| storage::get_key(root, &p.id))
             .transpose().map_err(|_| "无法读取模型密钥，请在模型设置中重新保存 API Key")?;
         (search, key)
@@ -1144,9 +1232,10 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
     })
     .await
     .map_err(|e| e.to_string())??;
-    if provider_accounts::login_in_progress(&state.terminals, request.agent.instance_id.as_deref())?
+    if request.agent.instance_id.is_some()
+        && provider_accounts::login_in_progress(&state.terminals, &request.agent)?
     {
-        return Err("账号正在登录，请先完成或关闭登录终端再执行任务。".into());
+        return Err("独立账号正在登录，请先完成或取消认证。".into());
     }
     if app
         .state::<client_updates::Updates>()
@@ -1196,6 +1285,11 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
     }
     host_authority::check_app(app.clone(), request.clone(), false).await?;
     let git_capture = plugin_git::history::start(&state.file, &request).await;
+    let git_watch = if watch_git {
+        git_change_watch::Watch::new(request.cwd.clone()).await
+    } else {
+        None
+    };
     let p = engine::launch(
         app.clone(),
         request,
@@ -1213,7 +1307,26 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
         .set(std::sync::Arc::new(host_authority::Gate(app.clone())));
     let id = p.request.run_id.clone();
     state.runs.lock().await.insert(id.clone(), p.clone());
+    client_updates::runs_changed(&app);
     engine::report_skipped_mcp(&p, skipped_mcp);
+    if let Some(mut watch) = git_watch {
+        let app = app.clone();
+        let cwd = p.request.cwd.clone();
+        let mut done = p.done.subscribe();
+        tauri::async_runtime::spawn(async move {
+            while !*done.borrow() {
+                tokio::select! {
+                    _ = done.changed() => break,
+                    _ = watch.wait_due() => {
+                        let Some(changed) = watch.take_due() else { continue };
+                        if git_changes_since(cwd.clone(), changed).await.is_ok() && !*done.borrow() {
+                            let _ = app.emit_to("main", "git-changes-observed", json!({"cwd":cwd}));
+                        }
+                    }
+                }
+            }
+        });
+    }
     tauri::async_runtime::spawn(async move {
         let mut done = p.done.subscribe();
         if let Err(e) = engine::execute(p.clone()).await {
@@ -1223,6 +1336,7 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
             let _ = done.changed().await;
         }
         app.state::<Hub>().runs.lock().await.remove(&id);
+        client_updates::runs_changed(&app);
         let memory_root = app
             .state::<Hub>()
             .file
@@ -2115,8 +2229,22 @@ async fn message_file_directory(
     .map_err(|error| error.to_string())?
 }
 #[tauri::command]
-async fn read_workspace_asset(cwd: String, path: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || file_preview::asset(&cwd, &path))
+async fn read_workspace_asset(
+    view: tauri::Webview,
+    cwd: String,
+    path: String,
+    linked_artifact: Option<bool>,
+) -> Result<Value, String> {
+    if linked_artifact == Some(true) && view.label() != "main" {
+        return Err("只有客户端可以查看产物".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if linked_artifact == Some(true) {
+            let file = file_access::linked_artifact_path(&cwd, &path)?;
+            return file_preview::asset_file(&file);
+        }
+        file_preview::asset(&cwd, &path)
+    })
         .await
         .map_err(|e| e.to_string())?
 }
@@ -2127,7 +2255,18 @@ async fn git_file_original(view: tauri::Webview, cwd: String, path: String, work
     file_preview::original(cwd, path).await
 }
 #[tauri::command]
-async fn list_session_artifacts(state: State<'_, Hub>, cwd: String, session_id: String, run_id: Option<String>, paths: Vec<String>) -> Result<Vec<Value>, String> {
+async fn list_session_artifacts(
+    view: tauri::Webview,
+    state: State<'_, Hub>,
+    cwd: String,
+    session_id: String,
+    run_id: Option<String>,
+    paths: Vec<String>,
+    linked_paths: Option<Vec<String>>,
+) -> Result<Vec<Value>, String> {
+    if linked_paths.is_some() && view.label() != "main" {
+        return Err("只有客户端可以查看产物".into());
+    }
     let file = state.file.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut files = data_paths::list_artifacts(&cwd, &session_id, run_id.as_deref(), &paths)?;
@@ -2138,6 +2277,18 @@ async fn list_session_artifacts(state: State<'_, Hub>, cwd: String, session_id: 
                     if !files.iter().any(|file|file["path"] == entry["path"]) { files.push(entry); }
                 }
             }
+        }
+        for path in linked_paths.into_iter().flatten().take(200) {
+            if files.iter().any(|entry| entry["path"] == path)
+                || storage::within(&cwd, &path).is_ok()
+            {
+                continue;
+            }
+            let Ok(file) = file_access::linked_artifact_path(&cwd, &path) else { continue; };
+            let Ok(metadata) = file.metadata() else { continue; };
+            let modified = metadata.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|time| time.as_millis() as u64);
+            files.push(json!({"path":path,"size":metadata.len(),"modified":modified}));
         }
         Ok(files)
     }).await.map_err(|e| e.to_string())?
@@ -2153,10 +2304,25 @@ async fn read_preview_size(view: tauri::Webview, cwd: String, path: String) -> R
         .await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn read_preview_page(view: tauri::Webview, cwd: String, path: String, offset: u64, workspace_only: bool, text: bool, max_bytes: Option<u64>) -> Result<Value, String> {
+async fn read_preview_page(
+    view: tauri::Webview,
+    cwd: String,
+    path: String,
+    offset: u64,
+    workspace_only: bool,
+    text: bool,
+    max_bytes: Option<u64>,
+    linked_artifact: Option<bool>,
+) -> Result<Value, String> {
     if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
     tauri::async_runtime::spawn_blocking(move || {
-        let file = if workspace_only { storage::within(&cwd, &path)? } else { file_access::preview_path(&cwd, &path)? };
+        let file = if workspace_only {
+            storage::within(&cwd, &path)?
+        } else if linked_artifact == Some(true) {
+            file_access::linked_artifact_path(&cwd, &path)?
+        } else {
+            file_access::preview_path(&cwd, &path)?
+        };
         match (text, max_bytes) {
             (false, Some(max_bytes)) => file_preview::binary_page(&file, offset, max_bytes),
             _ => file_preview::file_page(&file, offset, text),
@@ -2169,9 +2335,20 @@ async fn read_workspace_diff(view: tauri::Webview, cwd: String, path: String, of
     file_preview::git_diff(cwd, path, offset).await
 }
 #[tauri::command]
-async fn read_preview_file(view: tauri::Webview, cwd: String, path: String) -> Result<String, String> {
+async fn read_preview_file(
+    view: tauri::Webview,
+    cwd: String,
+    path: String,
+    linked_artifact: Option<bool>,
+) -> Result<String, String> {
     if view.label() != "main" { return Err("只有客户端可以查看本地文件".into()); }
-    tauri::async_runtime::spawn_blocking(move || file_preview::text(&cwd, &path)).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        if linked_artifact == Some(true) {
+            let file = file_access::linked_artifact_path(&cwd, &path)?;
+            return file_preview::text_file(&file);
+        }
+        file_preview::text(&cwd, &path)
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn read_preview_asset(view: tauri::Webview, cwd: String, path: String) -> Result<Value, String> {
@@ -2267,15 +2444,32 @@ async fn read_chat_attachment(
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn git_changes(cwd: String) -> Result<Value, String> {
-    git_snapshot(cwd, true).await
+async fn git_changes(cwd: String, fresh: Option<bool>, cached_only: Option<bool>) -> Result<Value, String> {
+    if cached_only == Some(true) {
+        return git_change_cache::cached(cwd).await;
+    }
+    let since = fresh.unwrap_or(false).then(std::time::Instant::now);
+    git_change_cache::read(cwd, true, since).await
 }
 #[tauri::command]
 async fn git_change_baseline(cwd: String) -> Result<Value, String> {
-    git_snapshot(cwd, false).await
+    git_change_cache::read(cwd, false, Some(std::time::Instant::now())).await
 }
-async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
-    let status = background_command("git")
+pub(crate) async fn git_changes_since(
+    cwd: String,
+    since: std::time::Instant,
+) -> Result<Value, String> {
+    git_change_cache::read(cwd, true, Some(since)).await
+}
+fn read_git_snapshot(cwd: &str, details: bool) -> Result<Value, String> {
+    let git = || {
+        let mut command = std::process::Command::new("git");
+        #[cfg(windows)]
+        cli_process::hide_console_std(&mut command);
+        command.current_dir(cwd);
+        command
+    };
+    let status = git()
         // A read-only changes view must not race checkpoint capture for the index.
         .env("GIT_OPTIONAL_LOCKS", "0")
         .args([
@@ -2286,16 +2480,14 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
             "--",
             ".",
         ])
-        .current_dir(&cwd)
         .output()
-        .await
         .map_err(|e| e.to_string())?;
     if !status.status.success() {
         let error = String::from_utf8_lossy(&status.stderr);
         if error.contains("not a git repository") {
             // A workspace can be a container for several independent projects.
             // Aggregate their real Git records instead of showing an empty board.
-            let mut queue = vec![(PathBuf::from(&cwd), 0)];
+            let mut queue = vec![(PathBuf::from(cwd), 0)];
             let mut files = vec![];
             while let Some((directory, depth)) = queue.pop() {
                 if let Ok(entries) = std::fs::read_dir(&directory) {
@@ -2319,12 +2511,9 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
                         }
                         let child = entry.path();
                         if child.join(".git").exists() {
-                            if let Ok(result) =
-                                Box::pin(git_snapshot(child.to_string_lossy().into(), details))
-                                    .await
-                            {
+                            if let Ok(result) = read_git_snapshot(&child.to_string_lossy(), details) {
                                 let prefix = child
-                                    .strip_prefix(&cwd)
+                                    .strip_prefix(cwd)
                                     .unwrap_or(&child)
                                     .to_string_lossy()
                                     .replace('\\', "/");
@@ -2349,16 +2538,19 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
         return Err(format!("无法读取 Git 变更：{}", error.trim()));
     }
     let branch = if details {
-        background_command("git")
+        git()
             .args(["branch", "--show-current"])
-            .current_dir(&cwd)
             .output()
-            .await
             .map_err(|e| e.to_string())?
             .stdout
     } else {
         vec![]
     };
+    let branch = String::from_utf8_lossy(&branch);
+    let branch = branch.trim();
+    if status.stdout.is_empty() {
+        return Ok(json!({"repository":true,"branch":branch,"files":[]}));
+    }
     let mut entries = String::from_utf8_lossy(&status.stdout)
         .split('\0')
         .filter(|s| !s.is_empty())
@@ -2366,22 +2558,18 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
         .collect::<Vec<_>>()
         .into_iter();
     let mut files = vec![];
-    let prefix_output = background_command("git")
+    let prefix_output = git()
         .args(["rev-parse", "--show-prefix"])
-        .current_dir(&cwd)
         .output()
-        .await
         .map_err(|e| e.to_string())?;
     let prefix = String::from_utf8_lossy(&prefix_output.stdout)
         .trim()
         .to_string();
     let stats = if details {
-        background_command("git")
+        git()
             .args(["-c", "diff.autoRefreshIndex=false"])
             .args(["diff", "--numstat", "-z", "HEAD", "--", "."])
-            .current_dir(&cwd)
             .output()
-            .await
             .ok()
     } else {
         None
@@ -2389,19 +2577,22 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
     let stats = stats
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         .unwrap_or_default();
-    let numstats: HashMap<String, (Option<usize>, Option<usize>)> = stats
-        .split('\0')
-        .filter_map(|line| {
-            let mut columns = line.splitn(3, '\t');
-            Some((
-                columns.nth(2)?.to_string(),
-                (
-                    line.split('\t').next()?.parse().ok(),
-                    line.split('\t').nth(1)?.parse().ok(),
-                ),
-            ))
-        })
-        .collect();
+    let mut numstats: HashMap<&str, (Option<usize>, Option<usize>)> = HashMap::new();
+    let mut records = stats.split_terminator('\0');
+    while let Some(record) = records.next() {
+        let mut columns = record.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(mut path)) =
+            (columns.next(), columns.next(), columns.next())
+        else {
+            continue;
+        };
+        // With -z, renames and copies have an empty path followed by old and new names.
+        if path.is_empty() {
+            let Some(destination) = records.nth(1) else { break };
+            path = destination;
+        }
+        numstats.insert(path, (added.parse().ok(), removed.parse().ok()));
+    }
     while let Some(entry) = entries.next() {
         if entry.len() < 4 {
             continue;
@@ -2410,11 +2601,9 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
         let repo_path = &entry[3..];
         let path = repo_path.strip_prefix(&prefix).unwrap_or(repo_path);
         if !path.starts_with("../") {
-            let file = std::path::Path::new(&cwd).join(path);
+            let file = std::path::Path::new(cwd).join(path);
             if file.is_dir() && file.join(".git").exists() {
-                if let Ok(nested) =
-                    Box::pin(git_snapshot(file.to_string_lossy().into(), details)).await
-                {
+                if let Ok(nested) = read_git_snapshot(&file.to_string_lossy(), details) {
                     for mut change in nested["files"].as_array().cloned().unwrap_or_default() {
                         change["path"] = json!(format!(
                             "{}/{}",
@@ -2439,38 +2628,26 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
                 }
                 continue;
             }
-            let bytes = storage::within(&cwd, path).ok().and_then(|p| {
-                std::fs::metadata(&p)
-                    .ok()
-                    .filter(|m| m.len() <= 8 * 1024 * 1024)
-                    .and_then(|_| std::fs::read(p).ok())
-            });
-            use sha2::{Digest, Sha256};
-            let fingerprint = bytes
-                .as_ref()
-                .map(|b| format!("{:x}", Sha256::digest(b)))
-                .unwrap_or_else(|| {
-                    format!(
-                        "{:?}",
-                        std::fs::metadata(&file)
-                            .ok()
-                            .map(|m| (m.len(), m.modified().ok()))
-                    )
-                });
             let (mut added, mut removed) = numstats.get(repo_path).copied().unwrap_or_default();
             if code == "??" {
+                let bytes = storage::within(cwd, path).ok().and_then(|p| {
+                    std::fs::metadata(&p)
+                        .ok()
+                        .filter(|m| m.len() <= 8 * 1024 * 1024)
+                        .and_then(|_| std::fs::read(p).ok())
+                });
                 if let Some(text) = bytes.as_ref().and_then(|b| std::str::from_utf8(b).ok()) {
                     added = Some(text.lines().count());
                     removed = Some(0);
                 }
             }
-            files.push(json!({"status":code.trim(),"path":path,"fingerprint":fingerprint,"stamp":stamp,"additions":added,"deletions":removed}));
+            files.push(json!({"status":code.trim(),"path":path,"stamp":stamp,"additions":added,"deletions":removed}));
         }
         if code.contains('R') || code.contains('C') {
             entries.next();
         }
     }
-    Ok(json!({"repository":true,"branch":String::from_utf8_lossy(&branch).trim(),"files":files}))
+    Ok(json!({"repository":true,"branch":branch,"files":files}))
 }
 #[tauri::command]
 async fn git_diff(cwd: String, path: String) -> Result<String, String> {
@@ -2890,6 +3067,7 @@ pub fn run() {
                 save_preparation: Mutex::new(()),
                 lifecycle: Mutex::new(()),
                 quota_reads: provider_accounts::QuotaReads::default(),
+                deveco_auth: Arc::new(Mutex::new(())),
                 checkpoint_ops: Mutex::new(()),
                 path,
             });
@@ -3025,6 +3203,7 @@ pub fn run() {
             control_mcp::control_mcp_decide,
             control_mcp::control_mcp_revoke,
             client_updates::client_update_status,
+            client_updates::client_update_active_sessions,
             client_updates::client_update_check,
             client_updates::client_update_download,
             client_updates::client_update_install,
@@ -3095,7 +3274,10 @@ pub fn run() {
             open_project,
             discover_agent_models,
             agent_quota,
+            provider_account_options,
             provider_account_login,
+            deveco_auth::deveco_agreement,
+            deveco_auth::deveco_login,
             run_agent,
             host_command_receipt,
             host_schedule_seal_unaccepted,
@@ -3218,6 +3400,8 @@ pub fn run() {
             git_changes,
             git_change_baseline,
             git_diff,
+            marketplace::model_recommendations,
+            marketplace::report_sponsor_click,
             marketplace::marketplace_catalog,
             marketplace::marketplace_install,
             plugin_surface::plugin_surface_open,
@@ -3248,8 +3432,10 @@ pub fn run() {
             remote_availability::remote_availability_update,
             remote::access::remote_access_status,
             remote::access::remote_access_open,
+            remote::access::remote_access_open_for_pairing,
             remote::access::remote_access_end,
             remote::screen::remote_screen_check,
+            remote::screen::remote_set_screen_permission,
             remote::remote_credentials,
             remote::remote_conversation_share,
             remote::remote_pair,
@@ -3420,29 +3606,37 @@ mod git_tests {
         for directory in [&managed, &external] {
             std::fs::write(directory.join(filename), b"fixture").unwrap();
         }
-        let search = std::env::join_paths([&managed, &external]).unwrap();
-        assert_eq!(
-            resolve_command("codex", &search.to_string_lossy()),
-            Some(managed.join(filename).to_string_lossy().into_owned())
-        );
+        // Windows may return codex.EXE from PATHEXT for a codex.exe file.
+        // Check the selected file, including directory precedence, in both orders.
+        for (first, second) in [(&managed, &external), (&external, &managed)] {
+            let search = std::env::join_paths([first, second]).unwrap();
+            let found = resolve_command("codex", &search.to_string_lossy()).unwrap();
+            assert_eq!(
+                std::fs::canonicalize(found).unwrap(),
+                std::fs::canonicalize(first.join(filename)).unwrap()
+            );
+        }
         let explicit = external.join(filename).to_string_lossy().into_owned();
         assert_eq!(resolve_command(&explicit, &empty), Some(explicit));
         std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
-    async fn nested_project_changes_have_fingerprints_counts_and_correct_originals() {
+    async fn nested_project_changes_have_stamps_counts_and_correct_originals() {
         let root = std::env::temp_dir().join(format!("lumo-nested-{}", uuid::Uuid::new_v4()));
         let repo = root.join("project");
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::write(repo.join("src/a.txt"), "one\n").unwrap();
+        std::fs::write(repo.join("old.txt"), "first\nsecond\nthird\nfourth\n").unwrap();
         let unchanged = repo.join("src/unchanged.txt");
         std::fs::write(&unchanged, "unchanged\n").unwrap();
         for args in [
             vec!["init"],
             vec!["config", "user.name", "Fixture"],
             vec!["config", "user.email", "fixture@example.test"],
+            vec!["config", "diff.renames", "true"],
             vec!["add", "."],
             vec!["commit", "-m", "initial"],
+            vec!["mv", "old.txt", "new name.txt"],
         ] {
             assert!(Command::new("git")
                 .args(args)
@@ -3454,6 +3648,7 @@ mod git_tests {
                 .success());
         }
         std::fs::write(repo.join("src/a.txt"), "two\nthree\n").unwrap();
+        std::fs::write(repo.join("new name.txt"), "first\nsecond\nthird\nfourth\nlast\n").unwrap();
         std::fs::create_dir_all(repo.join("new-folder")).unwrap();
         std::fs::write(repo.join("new-folder/new.txt"), "new\n").unwrap();
         std::fs::File::options()
@@ -3466,7 +3661,9 @@ mod git_tests {
             .unwrap();
         let index = repo.join(".git/index");
         let index_before = std::fs::read(&index).unwrap();
-        let changes = git_changes(root.to_string_lossy().into()).await.unwrap();
+        let changes = git_changes(root.to_string_lossy().into(), None, None)
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&index).unwrap(), index_before);
         let files = changes["files"].as_array().unwrap();
         let changed = files
@@ -3475,7 +3672,11 @@ mod git_tests {
             .unwrap();
         assert_eq!(changed["additions"], 2);
         assert_eq!(changed["deletions"], 1);
-        assert!(changed["fingerprint"].as_str().unwrap().len() > 20);
+        assert!(changed["stamp"].as_str().is_some_and(|stamp| stamp != "None"));
+        assert!(changed.get("fingerprint").is_none());
+        let renamed = files.iter().find(|f| f["path"] == "project/new name.txt").unwrap();
+        assert_eq!(renamed["additions"], 1);
+        assert_eq!(renamed["deletions"], 0);
         assert!(files
             .iter()
             .any(|f| f["path"] == "project/new-folder/new.txt" && f["additions"] == 1));
@@ -3487,7 +3688,7 @@ mod git_tests {
         for file in light {
             let full = files.iter().find(|f| f["path"] == file["path"]).unwrap();
             assert_eq!(file["stamp"], full["stamp"]);
-            assert!(file.get("fingerprint").is_none());
+            assert!(file.get("additions").is_none());
         }
         assert_eq!(
             baseline,
@@ -3495,7 +3696,7 @@ mod git_tests {
                 .await
                 .unwrap()
         );
-        let sub = git_changes(repo.join("src").to_string_lossy().into())
+        let sub = git_changes(repo.join("src").to_string_lossy().into(), None, None)
             .await
             .unwrap();
         assert_eq!(sub["files"][0]["path"], "a.txt");
@@ -3685,22 +3886,24 @@ mod agent_discovery_tests {
     #[test]
     fn login_errors_are_distinguished_from_network_errors_and_unsupported_queries() {
         assert_eq!(
-            auth_readiness(false, "Not logged in", "agent login").0,
+            auth_readiness(false, "Not logged in", "").0,
             "login_required"
         );
         assert_eq!(
-            auth_readiness(true, r#"{"loggedIn":false}"#, "claude auth login").0,
+            auth_readiness(true, r#"{"loggedIn":false}"#, "说明").0,
             "login_required"
         );
         assert_eq!(
-            auth_readiness(false, "network timeout", "agent login").0,
+            auth_readiness(false, "network timeout", "").0,
             "unknown"
         );
         assert_eq!(
-            auth_readiness(false, "unknown command status", "agent login").0,
+            auth_readiness(false, "unknown command status", "").0,
             "unknown"
         );
-        let ready = auth_readiness(true, "Logged in as private@example.test", "agent login");
+        assert_eq!(auth_readiness(true, "", "").0, "unknown");
+        assert_eq!(auth_readiness(true, "Logged out", "").0, "login_required");
+        let ready = auth_readiness(true, "Logged in as private@example.test", "");
         assert_eq!(ready.0, "ready");
         assert!(!ready.1.contains("private@example"));
     }

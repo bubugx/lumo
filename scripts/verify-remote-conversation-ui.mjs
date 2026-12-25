@@ -31,18 +31,20 @@ import{useToolDock}from'./lib/tool-dock';import{openArtifact}from'./lib/file-pre
 import{useComputerDrafts}from'./lib/computer-conversation';
 import'./styles.less';import'./theme.less';import'./motion.less';import'@lumo/ui/style.less';
 const now=Date.now(),listeners=new Set(),log=[];
+const outside='/remote-delivery/验收报告.md';
+const outsideImage='/remote-delivery/验收图像.png';
 const md='# 远程会话验收报告\\n\\n这里使用桌面端相同的 **Markdown**、执行摘要和右侧文件查看器。\\n\\n| 验收项 | 状态 |\\n| --- | --- |\\n| 消息展示 | 通过 |\\n| 右侧预览 | 通过 |\\n\\n[图像](overview.png) · [演示文稿](slides.pptx)';
 const tool={id:'command',type:'tool',title:'运行命令',status:'completed',text:JSON.stringify({type:'commandExecution',command:'pnpm test',aggregated_output:'All remote conversation checks passed',exit_code:0})};
 const user={id:'user',role:'user',name:'你',time:now-30000,blocks:[{id:'request',type:'text',text:'请检查远程会话的桌面展示和产物预览。'}],attachments:[{id:'image-source',name:'input.png',size:10240,mime:'image/png'}]};
-const reply={id:'assistant',role:'assistant',name:'Codex',agentId:'codex',time:now-28000,finishedAt:now-20000,status:'completed',runId:'run',blocks:[tool,{...tool,id:'read',title:'读取文件',text:JSON.stringify({type:'mcpToolCall',server:'files',tool:'read',arguments:{path:'report.md'},result:'报告内容已核对'})},{id:'answer',type:'text',text:md}],fileChanges:[{path:'notes.txt',status:'M',additions:2,deletions:1}],artifacts:[{path:'report.md',name:'report.md',extension:'MD'},{path:'overview.png',name:'overview.png',extension:'PNG'},{path:'slides.pptx',name:'slides.pptx',extension:'PPTX'},{path:'preview.html',name:'preview.html',extension:'HTML'}]};
+const reply={id:'assistant',role:'assistant',name:'Codex',agentId:'codex',time:now-28000,finishedAt:now-20000,status:'completed',runId:'run',blocks:[tool,{...tool,id:'read',title:'读取文件',text:JSON.stringify({type:'mcpToolCall',server:'files',tool:'read',arguments:{path:'report.md'},result:'报告内容已核对'})},{id:'answer',type:'text',text:md}],fileChanges:[{path:'notes.txt',status:'M',additions:2,deletions:1}],artifacts:[{path:outside,name:'验收报告.md',extension:'MD'},{path:'report.md',name:'report.md',extension:'MD'},{path:'overview.png',name:'overview.png',extension:'PNG'},{path:outsideImage,name:'验收图像.png',extension:'PNG'},{path:'slides.pptx',name:'slides.pptx',extension:'PPTX'},{path:'preview.html',name:'preview.html',extension:'HTML'}]};
 const remoteSession={id:'same-session',name:'远程桌面会话',status:'idle',mode:'single',agentId:'codex',workspaceId:'project',profileId:'',roleIds:[],nativeIds:{},created:now-60000,messageView:'full',messageTotal:2,messages:[{...user,text:user.blocks[0].text},{...reply,text:md}],permissionMode:'ask'};
 const history = Array.from({ length: 45 }, (_, index) => ({
   ...remoteSession, id: 'history-' + index, name: '远程历史 ' + index,
   created: remoteSession.created - index - 1, messages: undefined,
 }));
 let indexRevision = 0;
-const files={a:{'report.md':md,'notes.txt':'device a current\\nsecond line','preview.html':'<style>body{font:22px system-ui;background:#e5eee7;padding:30px;color:#254d39}h1{font-size:32px}</style><h1>远程 HTML 预览正常</h1><p>样式与脚本随产物取回，在右侧查看器显示。</p><script>document.body.dataset.ready="yes"</script>'},b:{'report.md':'# 设备 B 的报告\\n\\n设备 B 独立文件内容。','notes.txt':'device b current','preview.html':'<h1>设备 B HTML</h1>'},local:{'report.md':'# 本机会话报告\\n\\n本机 Markdown 首次显示正常。','notes.txt':'local content'}};
-const binary={'overview.png':atob(${JSON.stringify(image)}),'slides.pptx':atob(${JSON.stringify(pptx)})};
+const files={a:{[outside]:'# 工作区外的远程交付','report.md':md,'notes.txt':'device a current\\nsecond line','preview.html':'<style>body{font:22px system-ui;background:#e5eee7;padding:30px;color:#254d39}h1{font-size:32px}</style><h1>远程 HTML 预览正常</h1><p>样式与脚本随产物取回，在右侧查看器显示。</p><script>document.body.dataset.ready="yes"</script>'},b:{'report.md':'# 设备 B 的报告\\n\\n设备 B 独立文件内容。','notes.txt':'device b current','preview.html':'<h1>设备 B HTML</h1>'},local:{'report.md':'# 本机会话报告\\n\\n本机 Markdown 首次显示正常。','notes.txt':'local content'}};
+const binary={'overview.png':atob(${JSON.stringify(image)}),[outsideImage]:atob(${JSON.stringify(image)}),'slides.pptx':atob(${JSON.stringify(pptx)})};
 const manager=(id)=>({...remoteSession,id:'manager',kind:'lumo',name:'Lumo',queueCount:1,queuedMessages:[{id:'waiting',text:'远程排队消息 '+id,revision:1}],messages:[{...user,attachments:[]},{...reply,id:'manager-reply',name:'Lumo',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'已由电脑 '+id+' 上的管家安排工作。</think:6124c78e>'}]}]});
 const child=(id)=>({...remoteSession,id:'child',name:'核对远程项目 '+id,lumoDelegation:{kind:'task',parentSessionId:'manager',sourceRunId:'run'},messages:[{...reply,name:'Codex',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'执行电脑 '+id+' 的子任务已完成。'}]}]});
 const snapshot=(id)=>({selectedSessionId:'same-session',capabilities:['desktop_workspace_v1','artifact_pages','session_cache','lumo','desktop_queue_tray_v1'],sessions:[id==='a'?remoteSession:{...remoteSession,name:'设备 B 的会话'},manager(id),child(id)],agents:[{id:'codex',name:'Codex'}],workspaces:[{id:'project',name:'远程项目'}],updated:now});
@@ -73,7 +75,7 @@ const page=(data,offset=0,asText=true)=>{const end=Math.min(data.length,offset+3
 async function fileCall(device,command,args={}){
  const path=args.path?.replace(/^\\/remote\\/[ab]\\//,'');log.push({device,command,args});
  if(command==='directory')return '/remote/'+device;
- if(command==='git_changes')return{files:[{path:'notes.txt',status:'M'}],branch:'main'};
+ if(command==='git_changes')return{files:[{path:'notes.txt',status:'M'}],branch:window.remoteQA.branch||'main'};
  if(command==='list_workspace_files')return Object.keys(files[device]).map(path=>({path,name:path,directory:false}));
  if(command==='search_workspace_files')return Object.keys(files[device]).filter(path=>path.includes(args.query)).map(path=>({path,name:path,directory:false}));
  if(command==='list_session_artifacts')return reply.artifacts.map(file=>({path:file.path,modified:now}));
@@ -81,6 +83,7 @@ async function fileCall(device,command,args={}){
  if(command==='write_workspace_file'){files[device][path]=args.content;return{ok:true}}
  if(command==='read_preview_size')return(files[device][path]||binary[path]||'').length;
  if(command==='read_preview_page'){
+  if((path===outside||path===outsideImage)&&args.artifactMessageId!=='assistant')throw Error('路径超出了已选择的工作区');
   if(window.remoteQA.failPath===path)throw Error('远程文件读取失败，请重试');
   if(args.text){
    if(files[device][path]===undefined)throw Error('文件不存在');
@@ -215,7 +218,7 @@ else {
     const conversation = page.locator(".computer-remote-conversation");
     await conversation.locator(".execution-summary").waitFor();
     assert.equal(await conversation.locator(".tool-call").count(), 0);
-    assert.equal(await conversation.locator(".message-artifact-icon").count(), 4);
+    assert.equal(await conversation.locator(".message-artifact-icon").count(), 5);
     await conversation.locator(".process-toggle").click();
     await conversation.getByLabel("执行过程").waitFor();
     await page.screenshot({ path: join(output, "02-remote-desktop.png") });
@@ -297,6 +300,14 @@ else {
     assert.equal(await page.locator(".task-inbox-artifact-modal").count(), 0);
     await page.screenshot({ path: join(output, "03-right-preview.png") });
     checks.push("remote artifact menu opens the owning computer's file and omits local actions");
+    await conversation.locator(".message-artifact-card").filter({ hasText: "验收报告.md" }).click();
+    await tools.getByRole("heading", { name: "工作区外的远程交付", exact: true }).waitFor();
+    await page.screenshot({ path: join(output, "remote-artifact-outside-workspace.png") });
+    checks.push(
+      "the file viewer sends the owning message ID when opening a delivery outside the workspace",
+    );
+    await conversation.locator(".message-artifact-card").filter({ hasText: "report.md" }).click();
+    await tools.getByRole("heading", { name: "远程会话验收报告", exact: true }).waitFor();
     await tools.getByRole("button", { name: "代码", exact: true }).click();
     await tools.locator(".monaco-editor").first().waitFor();
     await tools.getByRole("button", { name: "预览", exact: true }).click();
@@ -308,6 +319,13 @@ else {
     );
     await page.screenshot({ path: join(output, "04-image-preview.png") });
     checks.push("code/preview tabs and Markdown file links share the same remote file owner");
+    await tools.getByRole("button", { name: "全屏查看图片", exact: true }).click();
+    const gallery = page.getByRole("dialog");
+    await gallery.getByRole("button", { name: "上一张图片" }).click();
+    await gallery.getByRole("img", { name: "验收图像.png" }).waitFor();
+    await gallery.getByRole("img", { name: "验收图像.png" }).evaluate((img) => img.decode());
+    checks.push("the remote image gallery reads outside deliveries from their owning message");
+    await page.keyboard.press("Escape");
     await conversation.getByRole("button", { name: "预览附件 input.png" }).click();
     await page.getByRole("dialog").locator("img").last().waitFor();
     await page.screenshot({ path: join(output, "05-attachment-image.png") });
@@ -385,6 +403,19 @@ else {
     await tools.locator(".monaco-diff-editor .line-delete").first().waitFor();
     await page.screenshot({ path: join(output, "08-diff.png") });
     checks.push("remote changes use the desktop side-by-side diff editor");
+    const branch = tools.locator(".workspace-branch:visible").first();
+    await branch.filter({ hasText: "main" }).waitFor();
+    await page.evaluate(() => window.remoteQA.offline("a"));
+    await conversation
+      .getByText(/暂时无法连接/)
+      .first()
+      .waitFor();
+    await page.evaluate(() => {
+      window.remoteQA.branch = "after-reconnect";
+      window.remoteQA.restore("a");
+    });
+    await branch.filter({ hasText: "after-reconnect" }).waitFor({ timeout: 4000 });
+    checks.push("reconnecting refreshes the visible remote branch without reopening the editor");
     await tools.getByRole("button", { name: "代码", exact: true }).click();
     const editor = tools.locator(".workspace-file-editor:not([hidden]) .monaco-editor").last();
     await editor.click();

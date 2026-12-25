@@ -52,7 +52,7 @@ describe("task executor options", () => {
     );
     expect(options[0]).toMatchObject({ description: "未配置启动命令", disabled: true });
     expect(options[1]).toMatchObject({ description: "当前不可用", disabled: true });
-    expect(options[2]).toMatchObject({ description: "需要登录", disabled: false });
+    expect(options[2]).toMatchObject({ description: "CLI 账号未登录", disabled: false });
   });
 });
 

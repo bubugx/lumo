@@ -95,7 +95,10 @@ export async function call(command,args={}){
   if(command==='detect_agents')return args.agents.map(agent=>({...agent,installed:true}));
   if(command==='scan_resources')return [];
   if(command==='file_preview_access')return {editable:true};
-  if(command==='list_workspace_files')return Object.keys(qa.files).map(path=>({path,name:path,directory:false}));
+  if(command==='list_workspace_files'){
+    if(args.path==='fixtures')return [{name:'case.ts',path:'fixtures/case.ts',directory:false}];
+    return [...Object.keys(qa.files).map(path=>({path,name:path,directory:false})),{name:'fixtures',path:'fixtures',directory:true}];
+  }
   if(command==='search_workspace_files')return Object.keys(qa.files).filter(path=>path.includes(args.query)).map(path=>({path,name:path,directory:false}));
   if(command==='read_preview_size'){if(!(args.path in qa.files))throw Error('File removed');return qa.files[args.path].length;}
   if(command==='read_preview_page'){if(typeof args.workspaceOnly!=='boolean')throw Error('missing required key workspaceOnly');return {revision:String(qa.versions[args.path]||0),bytes:qa.files[args.path]?.length||0};}
@@ -154,6 +157,7 @@ const checks = [],
   errors = [],
   editorCancellations = [];
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+await page.clock.install();
 page.setDefaultTimeout(12000);
 page.on("pageerror", (error) => {
   // Monaco 0.55 rejects its word-highlight timer when an editor is disposed.
@@ -219,6 +223,8 @@ const change = (path, value, event = true, detail = { cwd: "/qa/b" }) =>
     },
     { path, value, event, detail },
   );
+const gitCalls = () =>
+  page.evaluate(() => window.__qa.fixture.calls.filter((call) => call.command === "git_changes"));
 
 try {
   await page.addInitScript(() => {
@@ -335,15 +341,54 @@ try {
     "A matching file event updates the open Monaco editor and Git list without remounting the editor or showing a loading screen.",
   );
 
+  const beforeFolder = (await gitCalls()).length;
+  await viewer.getByRole("button", { name: "fixtures", exact: true }).click();
+  await viewer.getByRole("button", { name: "case.ts", exact: true }).waitFor();
+  assert.equal((await gitCalls()).length, beforeFolder);
+  checks.push("Expanding a directory reads its contents without scanning Git.");
+
+  await viewer.getByRole("tab", { name: /^变更 / }).click();
+  await page.waitForFunction(
+    (count) =>
+      window.__qa.fixture.calls.filter((call) => call.command === "git_changes").length > count,
+    beforeFolder,
+  );
   await status("s-b", true);
+  const beforePolling = (await gitCalls()).length;
   await change("example.ts", "export const answer = 'POLL_UPDATE';\n", false);
   await codeContains("POLL_UPDATE");
+  assert.equal((await gitCalls()).length, beforePolling);
   await change("example.ts", "export const answer = 'FINAL_UPDATE';\n", false);
   await status("s-b", false);
   await codeContains("FINAL_UPDATE");
+  assert.equal((await gitCalls()).length, beforePolling);
   checks.push(
-    "Active project polling catches changes without an event; completion synchronizes the final content immediately.",
+    "Active project polling and completion refresh open file content without scanning Git while Changes is visible.",
   );
+  const idleReads = await page.evaluate(
+    () =>
+      window.__qa.fixture.calls.filter((call) => call.command === "list_workspace_files").length,
+  );
+  await page.clock.fastForward(31_000);
+  await page.waitForFunction(
+    (count) =>
+      window.__qa.fixture.calls.filter((call) => call.command === "list_workspace_files").length >
+      count,
+    idleReads,
+  );
+  assert.equal((await gitCalls()).length, beforePolling);
+  checks.push("An idle Changes tab reads no Git status after 31 seconds.");
+  await change("refocused.ts", "export const refocused = true;\n", false);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await viewer.locator('.workspace-file-row[title="refocused.ts"]').waitFor();
+  const afterFocus = await gitCalls();
+  assert.equal(afterFocus.length, beforePolling + 1);
+  assert.equal(afterFocus.at(-1).fresh, true);
+  checks.push("Focus and visibility changes recover an external edit with a single Git scan.");
+  await viewer.getByRole("tab", { name: "文件", exact: true }).click();
 
   const lines = editor.locator(".view-line");
   await lines.first().click();
@@ -505,18 +550,56 @@ try {
   await filesTab.click();
   checks.push("Search results and Git changes reuse the same file-type icons.");
 
-  const before = await page.evaluate(
-    () => window.__qa.fixture.calls.filter((call) => call.command === "git_changes").length,
-  );
+  const before = (await gitCalls()).length;
   await change("example.ts", "export const unrelated = true;\n", true, { cwd: "/another-project" });
   await page.waitForTimeout(300);
-  assert.equal(
-    await page.evaluate(
-      () => window.__qa.fixture.calls.filter((call) => call.command === "git_changes").length,
-    ),
-    before,
-  );
+  assert.equal((await gitCalls()).length, before);
   checks.push("Events for another project do not refresh this viewer.");
+
+  await change("external.ts", "export const external = true;\n", false);
+  await viewer.getByRole("tab", { name: /^变更 / }).click();
+  await viewer.locator('.workspace-file-row[title="external.ts"]').waitFor();
+  assert.equal((await gitCalls()).at(-1).fresh, true);
+  checks.push("Opening Changes picks up an external write without a task event.");
+  await filesTab.click();
+
+  const beforeBranch = (await gitCalls()).length;
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new CustomEvent("lumo:project-git-change", {
+        detail: { sessionId: "s-b", worktreeChanged: false },
+      }),
+    ),
+  );
+  await page.waitForTimeout(100);
+  assert.equal((await gitCalls()).length, beforeBranch);
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new CustomEvent("lumo:project-git-change", {
+        detail: { sessionId: "s-b", worktreeChanged: true },
+      }),
+    ),
+  );
+  await page.waitForFunction(
+    (count) =>
+      window.__qa.fixture.calls.filter((call) => call.command === "git_changes").length > count,
+    beforeBranch,
+  );
+  const branchScans = await gitCalls();
+  assert.equal(branchScans.length, beforeBranch + 1);
+  assert.equal(branchScans.at(-1).fresh, true);
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new CustomEvent("lumo:files-changed", { detail: { cwd: "/qa/b", gitReady: true } }),
+    ),
+  );
+  await page.waitForFunction(
+    (count) =>
+      window.__qa.fixture.calls.filter((call) => call.command === "git_changes").length > count,
+    beforeBranch + 1,
+  );
+  assert.equal((await gitCalls()).at(-1).cachedOnly, true);
+  checks.push("Branch checkout refreshes Git once; task completion reuses the captured scan.");
 
   for (const theme of ["light", "dark"]) {
     await page.evaluate((value) => {

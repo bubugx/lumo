@@ -658,9 +658,7 @@ export function taskAutomationChecks(qa: QA) {
         );
         await qa.click("新建任务", document.querySelector(".inbox-sidebar-scroll")!);
         check(
-          document
-            .querySelector('[aria-label="新任务所属队列"]')
-            ?.textContent?.includes(release.name),
+          document.querySelector(".inbox-create-queue")?.textContent?.includes(release.name),
           "Tasks created in a queue must inherit it",
         );
         await qa.click("取消", document.querySelector('[role="dialog"]')!);
@@ -1525,13 +1523,8 @@ export function taskAutomationChecks(qa: QA) {
         () => !document.querySelector(".inbox-task-detail"),
         "closed task details before batch",
       );
-      const displayTrigger = document.querySelector<HTMLButtonElement>('[aria-label="显示设置"]')!;
-      displayTrigger.click();
-      const displayMenu = await qa.until(
-        () => document.querySelector(".inbox-display-popover"),
-        "display settings popover",
-      );
-      await qa.click("批量管理", displayMenu);
+      await qa.click("更多任务操作");
+      await qa.click("批量管理");
       for (const entry of [held, ready]) {
         const checkbox = await qa.until(
           () => document.querySelector<HTMLInputElement>(`[aria-label="选择任务：${entry.title}"]`),

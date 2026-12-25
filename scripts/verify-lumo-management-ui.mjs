@@ -682,6 +682,7 @@ try {
     const { useHub } = await import("/src/lib/store.ts");
     const { useTheme } = await import("/src/lib/theme.ts");
     const { useToolDock } = await import("/src/lib/tool-dock.ts");
+    const { taskInbox } = await import("/src/lib/task-inbox.ts");
     const { referenceBlock } = await import("/src/lib/text-references.ts");
     const hub = useHub.getState();
     const parent = hub.sessions.find((session) => session.kind === "lumo");
@@ -720,11 +721,16 @@ try {
         },
       ],
     });
-    const notice = row("qa-topic-progress", "assistant", "筛选功能的验证已经完成，可以查看结果。", {
-      lumoProgress: true,
-      lumoReplyTo: "qa-topic-request",
-      lumoWorkIds: ["qa-child-task"],
-    });
+    const notice = row(
+      "lumo-progress-qa-topic",
+      "assistant",
+      "「完善任务看板筛选」已交付，等你验收。 [查看结果](lumo://open/task/qa-child-task)",
+      {
+        lumoProgress: true,
+        lumoReplyTo: "qa-topic-request",
+        lumoWorkIds: ["qa-child-task"],
+      },
+    );
     const followup = row("qa-topic-followup", "user", "空列表的情况也测了吗？");
     followup.blocks.push(
       referenceBlock({
@@ -749,12 +755,19 @@ try {
         lumoReplyTo: "qa-other-request",
         lumoProgress: true,
       }),
-      row("qa-topic-started", "assistant", "筛选功能正在验收，我会跟进结果。", {
+      row("lumo-progress-qa-started", "assistant", "「完善任务看板筛选」已经开工，我会跟进结果。", {
         lumoProgress: true,
         lumoReplyTo: "qa-topic-request",
+        lumoWorkIds: ["qa-child-task"],
       }),
       dispatch,
       notice,
+      row("lumo-answer-qa-topic", "assistant", "", {
+        runId: "lumo-resume-qa-topic",
+        status: "thinking",
+        lumoReplyTo: "qa-topic-request",
+        lumoWorkIds: ["qa-child-task"],
+      }),
       followup,
       row("qa-topic-confirmed", "assistant", "空列表的回归也通过了。", {
         lumoReplyTo: followup.id,
@@ -765,6 +778,30 @@ try {
     });
     localStorage.removeItem("lumo.concierge.position.v1");
     for (const tab of useToolDock.getState().tabs) useToolDock.getState().close(tab.id);
+    const getTask = taskInbox.get;
+    taskInbox.get = async (id) =>
+      id === "qa-child-task"
+        ? {
+            id,
+            title: "完善任务看板筛选",
+            instruction: "核对筛选条件和空列表状态后交付验收。",
+            note: "",
+            workspaceId: "qa-project",
+            agentId: "codex",
+            profileId: "",
+            permissionMode: "default",
+            parameters: {},
+            revision: 1,
+            state: "started",
+            stage: "review",
+            executionStatus: "completed",
+            source: { kind: "agent", id: `lumo:${parent.id}`, name: "Lumo", eventId: dispatch.id },
+            projectRequired: false,
+            requiredParameters: [],
+            createdAt: start,
+            updatedAt: Date.now(),
+          }
+        : getTask(id);
     hub.update({
       notice: "",
       tool: null,
@@ -787,15 +824,26 @@ try {
   assert.equal(await conversation.locator('[data-message-id="qa-topic-earlier"]').count(), 0);
   assert.equal(await topicAnswer.locator(".execution-summary").count(), 0);
   assert.equal(await topicAnswer.getByRole("region", { name: "本轮派发" }).count(), 1);
-  const proactive = conversation.locator('[data-message-id="qa-topic-progress"]');
-  await proactive
-    .locator(".lumo-reply-bubble")
-    .getByText("筛选功能的验证已经完成，可以查看结果。")
+  const routineNotices = '[data-message-id^="lumo-progress-qa-"]';
+  assert.equal(await conversation.locator(routineNotices).count(), 0);
+  const resuming = conversation.locator('[data-message-id="lumo-answer-qa-topic"]');
+  await resuming.getByText("正在处理…", { exact: true }).waitFor();
+  const taskCard = (scope) =>
+    scope.getByRole("button", { name: "查看执行结果，完善任务看板筛选，待审核", exact: true });
+  assert.equal(await taskCard(conversation).count(), 1);
+  assert.equal(await taskCard(topicAnswer).count(), 1);
+  assert.equal(await resuming.locator(".lumo-message-work").count(), 0);
+  await page.setViewportSize({ width: 1100, height: 940 });
+  await topicAnswer.evaluate((row) => row.scrollIntoView({ block: "start" }));
+  await capture("lumo-task-card-during-resume");
+  await page.setViewportSize({ width: 1440, height: 940 });
+  await taskCard(topicAnswer).click();
+  const tools = page.getByRole("region", { name: "工具面板", exact: true });
+  await tools
+    .locator(".inbox-task-detail")
+    .getByText("完善任务看板筛选", { exact: true })
     .waitFor();
-  const timelineOrder = await conversation
-    .locator(".message-history > article.message")
-    .evaluateAll((rows) => rows.map((row) => row.dataset.messageId));
-  assert.ok(timelineOrder.indexOf("qa-topic-started") < timelineOrder.indexOf("qa-topic-answer"));
+  await tools.getByRole("button", { name: "关闭标签页：完善任务看板筛选", exact: true }).click();
   const checkConciergeLayout = async () => {
     const layout = await topicAnswer.evaluate((row) => {
       const heading = row.querySelector(".message-heading");
@@ -854,7 +902,6 @@ try {
     .locator(".assistant-message-actions")
     .getByRole("button", { name: "查看执行详情", exact: true })
     .click();
-  const tools = page.getByRole("region", { name: "工具面板", exact: true });
   const details = tools.getByRole("region", { name: "管家执行详情", exact: true });
   await details.getByText("先确认筛选项的验收范围。", { exact: true }).waitFor();
   await details.getByText("先检查测试目录和配置。", { exact: true }).waitFor();
@@ -870,9 +917,9 @@ try {
     "停靠工具后，管家浮标应位于消息正文的左侧",
   );
   await capture("lumo-execution-details");
-  const relatedButton = proactive
+  const relatedButton = topicAnswer
     .locator(".message-heading")
-    .getByRole("button", { name: "查看相关对话 · 6 条", exact: true });
+    .getByRole("button", { name: /查看相关对话/ });
   await relatedButton.press("Enter");
   const discussionTab = tools.getByRole("tab", { name: "相关对话", exact: true });
   const discussion = tools.getByRole("region", { name: "相关对话", exact: true });
@@ -885,7 +932,40 @@ try {
     await discussion.getByText("另一个项目的发布会在周五。", { exact: true }).count(),
     0,
   );
-  assert.equal(await discussion.locator("article.message").count(), 6);
+  assert.equal(await discussion.locator("article.message").count(), 5);
+  assert.equal(await discussion.locator(routineNotices).count(), 0);
+  assert.equal(await taskCard(discussion).count(), 1);
+  await page.evaluate(async () => {
+    const { useHub } = await import("/src/lib/store.ts");
+    const hub = useHub.getState();
+    hub.update({
+      sessions: hub.sessions.map((session) =>
+        session.id !== hub.activeSession
+          ? session
+          : {
+              ...session,
+              messages: session.messages.map((message) =>
+                message.id !== "lumo-answer-qa-topic"
+                  ? message
+                  : {
+                      ...message,
+                      status: "completed",
+                      blocks: [
+                        {
+                          id: "qa-resumed-text",
+                          type: "text",
+                          text: "我核对了筛选和空列表，两项验证都通过了。你可以[查看交付](lumo://open/task/qa-child-task)。",
+                        },
+                      ],
+                    },
+              ),
+            },
+      ),
+    });
+  });
+  await discussion.getByRole("link", { name: "查看交付", exact: true }).waitFor();
+  assert.equal(await taskCard(discussion).count(), 1);
+  assert.equal(await resuming.locator(".lumo-message-work").count(), 0);
   await capture("lumo-related-discussion");
 
   const discussionTabId = await discussionTab.getAttribute("id");
@@ -940,6 +1020,9 @@ try {
   );
   checks.push(
     "Related discussion opens from the message heading into one right-side tab per session, switches topics without mixing messages, and receives live updates. The entry and action row fit at 1050px.",
+  );
+  checks.push(
+    "Historical start and delivery notices are omitted from both views. Quoted follow-ups, the result summary and the single task card remain available.",
   );
   assert.deepEqual(errors, []);
   passed = true;

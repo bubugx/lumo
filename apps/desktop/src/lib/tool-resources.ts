@@ -16,6 +16,7 @@ export interface TerminalResource {
   title: string;
   sessionId: string;
   running: boolean;
+  exitSuccess?: boolean | null;
   startedAt: number;
   runId?: string;
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export function createMobileMessageStatusFixture(useHub) {
+export function createMobileMessageStatusFixture(useHub, useTaskInbox) {
   const failure =
     "模型服务连接失败，连续 2 分钟重连未恢复进展，本轮已停止。已保留文件和执行记录；请检查模型服务或切换可用配置后继续。不会自动重跑工具或写入。";
   const message = (id, text, role = "assistant", extra = {}) => ({
@@ -34,6 +34,18 @@ export function createMobileMessageStatusFixture(useHub) {
     sendError: failure,
   });
   const longName = "reference-".repeat(24) + "end";
+  const review = {
+    id: "ui-task",
+    sessionId: "ui-review",
+    state: "started",
+    stage: "review",
+    runId: "ui-review-run",
+    executionStatus: "completed",
+    executionLinked: true,
+  };
+  useTaskInbox.setState({
+    page: { items: [review], total: 1, counts: { started: 1, pending: 0, dismissed: 0 } },
+  });
   useHub.setState({
     scan: async () => {},
     libraryRoot: "/qa",
@@ -72,6 +84,9 @@ export function createMobileMessageStatusFixture(useHub) {
       ]),
       base("ui-running", "继续检查移动端布局", "thinking", [error]),
       base("ui-approval", "等待目录访问授权", "approval", [error]),
+      base("ui-review", "等待审核交付结果", "completed", [
+        message("ui-delivery", "请审核交付结果", "assistant", { runId: review.runId }),
+      ]),
       base("ui-completed", "已完成的样式调整", "completed", [
         error,
         message("ui-success", "调整已完成"),
@@ -123,7 +138,7 @@ export function createMobileMessageStatusFixture(useHub) {
       ),
     ],
   });
-  return { failure, message, longName };
+  return { failure, message, longName, review, useTaskInbox };
 }
 
 export async function verifyMobileMessageStatus({
@@ -142,13 +157,15 @@ export async function verifyMobileMessageStatus({
   };
   const button = (name) => page.getByRole("button", { name, exact: true });
   const drawer = page.getByRole("dialog", { name: "会话列表", exact: true });
+  const row = (name) => button(`打开会话：${name}`);
+  const indicator = (name, kind) => row(name).getByTestId(`task-indicator-${kind}`);
   const open = async (name) => {
     await button("切换会话").click();
-    await button(`打开会话：${name}`).click();
+    await row(name).click();
     await drawer.waitFor({ state: "hidden" });
   };
   const description = (name) =>
-    button(`打开会话：${name}`).evaluate(
+    row(name).evaluate(
       (node) => document.getElementById(node.getAttribute("aria-describedby"))?.textContent,
     );
   const shot = (name) => page.screenshot({ path: join(output, `${name}-${engine}.png`) });
@@ -189,6 +206,15 @@ export async function verifyMobileMessageStatus({
     assert.match(await description("继续检查移动端布局"), /执行中/);
     assert.match(await description("等待目录访问授权"), /待授权/);
     assert.doesNotMatch(await description("已完成的样式调整"), /执行异常/);
+    assert.match(await description("已完成的样式调整"), /执行成功/);
+    await indicator("继续检查移动端布局", "running")
+      .getByRole("progressbar", { includeHidden: true })
+      .waitFor();
+    await indicator("等待目录访问授权", "approval").waitFor();
+    await indicator("等待审核交付结果", "review").waitFor();
+    assert.match(await description("等待审核交付结果"), /待审核/);
+    await indicator("修复加载图标与拖动边线", "error").waitFor();
+    await indicator("已完成的样式调整", "completed").waitFor();
     await page.waitForFunction(
       () =>
         Math.abs(
@@ -197,7 +223,7 @@ export async function verifyMobileMessageStatus({
         ) < 0.5,
     );
     await shot("mobile-session-status");
-    pass("会话异常和发送失败显示红点；执行中、待授权及已恢复的会话状态准确");
+    pass("执行中显示加载动画，待授权显示黄点，成功显示绿点，执行异常和发送失败显示红点");
     await button("打开会话：修复加载图标与拖动边线").click();
     await drawer.waitFor({ state: "hidden" });
     const notice = page.getByRole("alert").filter({ hasText: "执行异常" });
@@ -213,10 +239,45 @@ export async function verifyMobileMessageStatus({
     pass("历史 Agent 与 Lumo 同文错误只保留一处提示，正文和执行过程保留", { fontSize: size });
     await button("执行过程，共 1 项").click();
     await button("执行过程，共 1 项").click();
+    await button("切换会话").click();
+    await row("修复加载图标与拖动边线").waitFor();
+    assert.equal(await indicator("修复加载图标与拖动边线", "error").count(), 0);
+    assert.equal(await indicator("消息发送失败", "error").count(), 1);
+    await button("搜索会话").click();
+    await page.getByRole("textbox", { name: "搜索会话", exact: true }).fill("已完成的样式调整");
+    await indicator("已完成的样式调整", "completed").tap();
+    await page.getByText("调整已完成", { exact: true }).waitFor();
+    await page.reload();
+    await button("切换会话").click();
+    await row("已完成的样式调整").waitFor();
+    assert.equal(await indicator("已完成的样式调整", "completed").count(), 0);
+    assert.equal(await indicator("修复加载图标与拖动边线", "error").count(), 0);
+    await indicator("等待目录访问授权", "approval").tap();
+    await drawer.waitFor({ state: "hidden" });
+    await button("切换会话").click();
+    await indicator("等待目录访问授权", "approval").waitFor();
+    await page.waitForFunction(
+      () =>
+        Math.abs(
+          document.querySelector('[role="dialog"][aria-label="会话列表"]').getBoundingClientRect()
+            .left,
+        ) < 0.5,
+    );
+    await shot("mobile-session-status-viewed");
+    const inbox = fixture.useTaskInbox.getState().page;
+    fixture.useTaskInbox.setState({
+      page: { ...inbox, items: [{ ...fixture.review, stage: "done" }] },
+    });
+    send({ type: "snapshot", result: await dispatch({ type: "request", method: "snapshot" }) });
+    await indicator("等待审核交付结果", "completed").waitFor();
+    pass("关联任务待审核时会话显示黄点，验收后同步转为绿点");
+    await row("修复加载图标与拖动边线").click();
+    await drawer.waitFor({ state: "hidden" });
+    pass("从列表和搜索打开会话后只清除本次红绿点，刷新重连后保持，待授权黄点保留");
     for (const [status, label] of [
       ["thinking", "执行中"],
       ["approval", "待授权"],
-      ["completed", ""],
+      ["completed", "执行成功"],
     ]) {
       await update(status, status === "completed");
       if (status === "completed")
@@ -227,9 +288,7 @@ export async function verifyMobileMessageStatus({
           const node = document.querySelector('[aria-label="打开会话：修复加载图标与拖动边线"]');
           const text =
             document.getElementById(node?.getAttribute("aria-describedby"))?.textContent || "";
-          return expected
-            ? text.includes(expected)
-            : !text.includes("执行异常") && !text.includes("执行中") && !text.includes("待授权");
+          return text.includes(expected);
         },
         { expected: label },
       );
@@ -237,7 +296,7 @@ export async function verifyMobileMessageStatus({
       await button("打开会话：修复加载图标与拖动边线").click();
       await drawer.waitFor({ state: "hidden" });
     }
-    pass("原异常会话恢复执行、等待授权和成功完成后，红点随真实状态消失");
+    pass("原异常会话恢复执行、等待授权和成功完成后，重新显示本轮绿点");
     await open("异常停止后保存记录");
     const pendingRecord = page.getByRole("status").filter({ hasText: "已停止，等待保存记录" });
     await pendingRecord.waitFor();

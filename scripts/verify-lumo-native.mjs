@@ -774,6 +774,16 @@ try {
           )
           .get(task.sessionId);
         assert.equal(turns.n, 4);
+        const manualRun = report.closure.manualReworkRunId;
+        assert.equal(
+          db.prepare("SELECT run_id FROM lumo_runs WHERE run_id=?").get(manualRun),
+          undefined,
+        );
+        const deliveries = db
+          .prepare("SELECT run_id,state FROM lumo_deliveries WHERE task_id=?")
+          .all(task.id);
+        assert.equal(deliveries.length, 3);
+        assert(deliveries.every((row) => row.run_id !== manualRun && row.state === "scheduled"));
         const goals = db
           .prepare(
             "SELECT state FROM lumo_goals WHERE session_id=? AND json_extract(document,'$.rootMessageId')=?",

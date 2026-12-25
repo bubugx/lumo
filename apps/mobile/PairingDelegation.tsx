@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AppState, Share, StyleSheet, Text, View } from "react-native";
+import { AppState, Share, StyleSheet, Switch, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
+import {
+  assistedScreenPermissionCapability,
+  pairingDelegationCapability,
+  type AssistedComputer,
+} from "@lumo/protocol";
+import { canControlDesktop } from "@lumo/protocol/remote-types";
 import type { ConnectionState } from "./connection-types";
 import { connection } from "./connection";
 import { Action, Pressable } from "./MobileControls";
@@ -38,7 +44,9 @@ const at = (time: number) => new Date(time).toLocaleTimeString("zh-CN", { hour12
  * grants no trust: a matching, current request still needs an explicit click. */
 export function PairingDelegation({ state }: { state: ConnectionState }) {
   const hostId = state.activeDeviceId || "";
-  const supported = state.snapshot.capabilities?.includes("pairing-delegation");
+  const supported =
+    canControlDesktop(state) && state.snapshot.capabilities?.includes(pairingDelegationCapability);
+  const canManageScreen = state.snapshot.capabilities?.includes(assistedScreenPermissionCapability);
   const connected = state.status === "connected";
   const [expanded, setExpanded] = useState(false);
   const [invitation, setInvitation] = useState<PairingInvitation>();
@@ -51,10 +59,12 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
   const [unverified, setUnverified] = useState(false);
   const [checked, setChecked] = useState(false);
   const [showLink, setShowLink] = useState(false);
+  const [computers, setComputers] = useState<AssistedComputer[]>();
+  const [screenConfirm, setScreenConfirm] = useState<string>();
   const pending = useRef(false);
   const generation = useRef(0);
   const alive = useRef(true);
-  const refreshRef = useRef<() => Promise<void>>(async () => {});
+  const refreshRef = useRef<(readPermissions?: boolean) => Promise<void>>(async () => {});
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -73,13 +83,18 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
     setChecked(false);
     setBusy("");
     setShowLink(false);
+    setComputers(undefined);
+    setScreenConfirm(undefined);
     pending.current = false;
   }, [hostId]);
   const assertHost = () => {
     if (connection.state.activeDeviceId !== hostId || connection.state.status !== "connected")
       throw Error("连接电脑已切换或离线，请重新核对请求。");
-    if (!connection.state.snapshot.capabilities?.includes("pairing-delegation"))
-      throw Error("当前电脑不支持远程授权连接，请更新电脑端。");
+    if (
+      !canControlDesktop(connection.state) ||
+      !connection.state.snapshot.capabilities?.includes(pairingDelegationCapability)
+    )
+      throw Error("请先在电脑上允许此手机控屏。");
   };
   const requestHost = async <T,>(
     method: string,
@@ -112,8 +127,13 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
       }
     }
   };
-  const refresh = async () => {
+  const readComputers = async () => {
+    if (canManageScreen)
+      setComputers(await requestHost<AssistedComputer[]>("pairing_assisted_list"));
+  };
+  const refresh = async (readPermissions = false) => {
     await perform("refresh", async () => {
+      if (readPermissions || (canManageScreen && !computers)) await readComputers();
       const response = await requestHost<PairingStatusResponse>(
         "pairing_invitation_status",
         invitation ? { invitationId: invitation.id } : {},
@@ -142,19 +162,34 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
   refreshRef.current = refresh;
   useEffect(() => {
     if (!expanded || !connected || !supported) return;
-    void refreshRef.current();
+    void refreshRef.current(true);
     const timer = setInterval(() => {
       setNow(Date.now());
       if (AppState.currentState === "active") void refreshRef.current();
     }, 5000);
     const subscription = AppState.addEventListener("change", (next) => {
-      if (next === "active") void refreshRef.current();
+      if (next === "active") void refreshRef.current(true);
     });
     return () => {
       clearInterval(timer);
       subscription.remove();
     };
-  }, [expanded, invitation?.id, connected, supported]);
+  }, [expanded, invitation?.id, connected, supported, canManageScreen]);
+  const setDesktopControl = (item: AssistedComputer, enabled: boolean) =>
+    void perform("screen", async () => {
+      setScreenConfirm(undefined);
+      try {
+        setComputers(
+          await requestHost<AssistedComputer[]>("pairing_assisted_screen_set", {
+            channel: item.channel,
+            enabled,
+          }),
+        );
+      } catch (reason) {
+        await readComputers().catch(() => {});
+        throw reason;
+      }
+    });
   const create = () =>
     void perform("create", async () => {
       const value = validateInvitation(
@@ -215,36 +250,87 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
           `未能核实授权结果，请先刷新请求；不会自动重复批准。${reason instanceof Error ? reason.message : String(reason)}`,
         );
       }
+      if (approve) await readComputers();
     });
   const usable = invitation && invitationUsable(invitation, status, now);
   const requests = status?.requests || [];
-  if (!supported && !invitation) return null;
+  if (!supported) return null;
   return (
     <View style={[d.divider, s.root]} testID="pairing-delegation">
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="让另一台电脑连接这台电脑"
         accessibilityState={{ expanded }}
-        onPress={() => setExpanded(!expanded)}
+        onPress={() => {
+          setExpanded(!expanded);
+          setScreenConfirm(undefined);
+        }}
         style={s.heading}
       >
         <Ionicons name="link-outline" size={19} color={colors.accent} />
         <View style={{ flex: 1 }}>
           <Text style={d.label}>让另一台电脑连接</Text>
-          <Text style={d.caption}>从手机取得临时邀请，并确认新电脑的连接请求</Text>
         </View>
         <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={16} color={colors.muted} />
       </Pressable>
       {expanded && (
         <View style={s.content}>
-          <Text style={d.body}>
-            当前连接：{invitation?.targetDeviceName || state.snapshot.device?.name || "这台电脑"}
-            。新电脑需要单独批准，现有手机连接继续保留。
-          </Text>
-          {!connected && (
-            <Text style={d.error} accessibilityRole="alert">
-              执行电脑未连接，恢复连接后才能生成邀请或授权。
-            </Text>
+          {canManageScreen && computers !== undefined && (
+            <View style={s.authorized}>
+              <Text style={d.heading}>已配对电脑</Text>
+              {computers.map((item) => (
+                <View key={item.channel} style={s.request}>
+                  <View style={d.row}>
+                    <View style={s.computer}>
+                      <Text numberOfLines={1} style={d.label}>
+                        {item.name}
+                      </Text>
+                      <Text style={d.caption}>
+                        {item.revokePending
+                          ? "解除授权待确认"
+                          : item.desktopAuthorized
+                            ? "控屏已开启"
+                            : "控屏已关闭"}
+                      </Text>
+                    </View>
+                    <Switch
+                      accessibilityLabel={`允许「${item.name}」控屏`}
+                      value={item.desktopAuthorized && !item.revokePending}
+                      disabled={!connected || !!busy || item.revokePending}
+                      onValueChange={(enabled) =>
+                        enabled ? setScreenConfirm(item.channel) : setDesktopControl(item, false)
+                      }
+                    />
+                  </View>
+                  {screenConfirm === item.channel && (
+                    <View style={s.confirmation}>
+                      <Text style={d.body}>
+                        允许「{item.name}」查看当前电脑的各显示器，并使用鼠标和键盘操作？
+                      </Text>
+                      <View style={s.actions}>
+                        <Action
+                          title="取消"
+                          secondary
+                          onPress={() => setScreenConfirm(undefined)}
+                        />
+                        <Action
+                          title="允许控屏"
+                          disabled={!connected || !!busy || item.revokePending}
+                          onPress={() => setDesktopControl(item, true)}
+                        />
+                      </View>
+                    </View>
+                  )}
+                </View>
+              ))}
+              <Action
+                title="刷新已配对电脑"
+                secondary
+                compact
+                disabled={!connected || !!busy}
+                onPress={() => void perform("refresh", readComputers)}
+              />
+            </View>
           )}
           {!invitation ? (
             <>
@@ -271,7 +357,7 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
           ) : (
             <>
               <View style={s.invitation} testID="pairing-invitation">
-                <Text style={s.invitationTitle}>{usable ? "单次临时邀请" : "临时邀请已失效"}</Text>
+                <Text style={s.invitationTitle}>单次邀请</Text>
                 <Text style={d.caption}>
                   {status ? statusLabels[status.state] : "正在核对请求状态"} · 有效至{" "}
                   {at(invitation.expiresAt)}
@@ -306,7 +392,7 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                         disabled={!connected || Boolean(busy)}
                         onPress={() =>
                           void Clipboard.setStringAsync(invitation.link).then(
-                            () => setNotice("临时链接已复制，请在新电脑的设备与协作中粘贴。"),
+                            () => setNotice("已复制链接"),
                             (reason) => setError(String(reason)),
                           )
                         }
@@ -327,10 +413,7 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                   </>
                 )}
               </View>
-              <Text style={d.caption}>
-                把链接粘贴到身边电脑 B 的 Lumo「设备与协作」。B
-                发起请求后，在这里核对并批准；过期或使用后链接失效。
-              </Text>
+              {usable && <Text style={d.caption}>在新电脑的「添加电脑」中粘贴链接。</Text>}
               <View style={s.requestsHeading}>
                 <Text style={d.label}>
                   连接请求 {requests.filter((request) => request.state === "pending").length}
@@ -372,10 +455,7 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                       <>
                         {confirming === request.id ? (
                           <View style={s.confirmation}>
-                            <Text style={d.body}>
-                              确认允许「{request.deviceName}」按上方权限连接「
-                              {invitation.targetDeviceName}」？请核对 B 上的指纹。
-                            </Text>
+                            <Text style={d.body}>核对新电脑显示的指纹后批准。</Text>
                             <View style={s.actions}>
                               <Action
                                 title="取消"
@@ -465,6 +545,8 @@ const s = StyleSheet.create({
   root: { marginTop: 8, paddingTop: 12 },
   heading: { flexDirection: "row", alignItems: "center", gap: 9, minHeight: 48 },
   content: { gap: 12, paddingTop: 12 },
+  authorized: { gap: 8 },
+  computer: { flex: 1, minWidth: 0 },
   invitation: { backgroundColor: colors.canvas, borderRadius: 9, padding: 12, gap: 7 },
   invitationTitle: { fontSize: 14, lineHeight: 21, fontWeight: "600", color: colors.text },
   code: { fontSize: 15, lineHeight: 23, color: colors.text, paddingVertical: 5 },

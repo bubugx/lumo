@@ -11,10 +11,9 @@ import { styles } from "./mobile-styles";
 import {
   createModelCatalogCache,
   modelScopeKey,
-  reasoningEffortLabel,
-  selectedReasoningModel,
   type ModelScope,
-} from "./model-catalog";
+} from "@lumo/protocol/remote-model-catalog";
+import { reasoningEffortLabel, selectedReasoningModel } from "./model-catalog";
 
 const catalogs = createModelCatalogCache(
   ({ deviceId, ...args }, refresh) =>
@@ -25,56 +24,51 @@ const catalogs = createModelCatalogCache(
 export function useModelCatalog(
   scope: ModelScope | undefined,
   connected: boolean,
-  open: boolean,
   authorized: boolean,
   deviceId?: string,
 ) {
   const key = scope ? modelScopeKey(scope) : "";
-  const [state, setState] = useState<{ key: string; catalog?: RemoteModelOptions }>({ key: "" });
-  const [loading, setLoading] = useState(false),
-    [error, setError] = useState("");
+  const [state, setState] = useState<{
+    key: string;
+    catalog?: RemoteModelOptions;
+    loading?: boolean;
+    error?: string;
+  }>({ key: "" });
   const [retry, setRetry] = useState(0);
   const consumed = useRef(0);
   useEffect(() => {
     let active = true;
-    setError("");
-    setLoading(false);
     if (!scope || !authorized) {
       if (deviceId && !authorized) catalogs.invalidateDevice(deviceId);
       setState({ key });
       return;
     }
-    setState({ key, catalog: catalogs.peek(scope) });
     const force = retry !== consumed.current;
     consumed.current = retry;
     void catalogs
       .restore()
       .then(async () => {
         if (!active) return;
-        setState({ key, catalog: catalogs.peek(scope) });
-        if (!open || !connected) return;
-        setLoading(force || !catalogs.fresh(scope));
+        const cached = catalogs.peek(scope);
+        setState({ key, catalog: cached, loading: connected && (force || !cached) });
+        if (!connected) return;
         const catalog = await catalogs.load(scope, force);
-        if (active) {
-          setState({ key, catalog });
-          setError(catalog.error || "");
-        }
+        if (active) setState({ key, catalog, error: force || !cached ? catalog.error : undefined });
       })
       .catch((error: Error) => {
-        if (active) setError(error.message);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
+        if (!active) return;
+        const cached = catalogs.peek(scope);
+        setState({ key, catalog: cached, error: force || !cached ? error.message : undefined });
       });
     return () => {
       active = false;
     };
-  }, [key, connected, open, authorized, retry, deviceId]);
+  }, [key, connected, authorized, retry, deviceId]);
   return {
     catalog:
       authorized && scope ? (state.key === key ? state.catalog : catalogs.peek(scope)) : undefined,
-    loading,
-    error,
+    loading: authorized && state.key === key && !!state.loading,
+    error: authorized && state.key === key ? state.error || "" : "",
     refresh: () => setRetry((value) => value + 1),
   };
 }
@@ -134,13 +128,10 @@ export function ModelOptions({
         style={{
           flexDirection: "row",
           alignItems: "center",
-          justifyContent: "space-between",
+          justifyContent: "flex-end",
           minHeight: 44,
         }}
       >
-        <Text style={styles.smallMuted}>
-          {loading && catalog ? "正在更新模型列表…" : "模型与思考设置"}
-        </Text>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="刷新模型列表"

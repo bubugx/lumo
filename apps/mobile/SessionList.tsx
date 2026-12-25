@@ -4,8 +4,14 @@ import { projectGroups } from "@lumo/protocol/project-groups";
 import type { MobileSession, Snapshot } from "./connection-types";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { colors, navigationColors as nav } from "./mobile-theme";
+import { navigationColors as nav } from "./mobile-theme";
 import { styles } from "./mobile-styles";
+import {
+  TaskIndicator,
+  indicatorLabels,
+  sessionActive,
+  type TaskIndicators,
+} from "./TaskIndicator";
 export type SessionFilter = "all" | "active" | "archived";
 export function filterSessions(
   sessions: MobileSession[],
@@ -23,8 +29,7 @@ export function filterSessions(
       (filter === "archived"
         ? !!session.archivedAt
         : filter === "active"
-          ? !session.archivedAt &&
-            (!!session.busy || ["thinking", "approval"].includes(session.status))
+          ? !session.archivedAt && sessionActive(session)
           : includeArchived || !session.archivedAt) &&
       (session.name.toLocaleLowerCase().includes(search) ||
         (projectNames.get(session.workspaceId) ?? "未关联项目").includes(search)),
@@ -62,27 +67,9 @@ export function SessionFilters({
     </View>
   );
 }
-const sessionStatuses = {
-  approval: {
-    label: "待授权",
-    icon: "alert-circle-outline",
-    color: "#805612",
-    fill: "#fff2d9",
-    size: 13,
-  },
-  running: { label: "执行中", icon: "ellipse", color: colors.mint, fill: colors.mintSoft, size: 7 },
-  error: { label: "执行异常", icon: "ellipse", color: colors.danger, fill: "transparent", size: 7 },
-  archived: {
-    label: "已归档",
-    icon: "archive-outline",
-    color: nav.secondary,
-    fill: nav.grouped,
-    size: 12,
-  },
-} as const;
-
 export function SessionList({
   sessions,
+  indicators,
   workspaces,
   selected,
   connected,
@@ -93,6 +80,7 @@ export function SessionList({
   empty = "还没有会话",
 }: {
   sessions: MobileSession[];
+  indicators: TaskIndicators;
   workspaces: Snapshot["workspaces"];
   selected: string;
   connected: boolean;
@@ -109,7 +97,7 @@ export function SessionList({
   const { groups, unassigned } = projectGroups(
     workspaces,
     sessions.filter((session) => !session.pinnedAt),
-    (session) => !!session.busy || ["thinking", "approval"].includes(session.status),
+    sessionActive,
     (session) => session.messages.at(-1)?.time || session.created,
   );
   const all = [
@@ -172,26 +160,13 @@ export function SessionList({
             )}
           </View>
           {group.sessions.map((session, index) => {
-            const approval = session.status === "approval" || !!session.pendingApprovals?.length;
-            const running = !!session.busy || session.status === "thinking";
-            const failed =
-              session.status === "error" ||
-              session.teamRun?.status === "error" ||
-              session.messages.at(-1)?.status === "error";
-            const status = approval
-              ? sessionStatuses.approval
-              : running
-                ? sessionStatuses.running
-                : failed
-                  ? sessionStatuses.error
-                  : session.archivedAt
-                    ? sessionStatuses.archived
-                    : undefined;
+            const indicator = indicators.session(session);
+            const status = indicators.isViewed(indicator) ? undefined : indicator;
             const team = session.mode === "team";
             const description = [
               team ? "角色协作" : "普通会话",
               session.pinnedAt ? "已置顶" : "",
-              status?.label,
+              status ? indicatorLabels[status.kind] : session.archivedAt ? "已归档" : "",
             ]
               .filter(Boolean)
               .join("，");
@@ -233,12 +208,13 @@ export function SessionList({
                   {!!session.pinnedAt && (
                     <Ionicons aria-hidden name="pin" size={12} color={nav.accent} />
                   )}
-                  {status && (
+                  {status && <TaskIndicator kind={status.kind} />}
+                  {!!session.archivedAt && (
                     <View
                       aria-hidden
-                      style={[styles.sessionStatus, { backgroundColor: status.fill }]}
+                      style={[styles.sessionStatus, { backgroundColor: nav.grouped }]}
                     >
-                      <Ionicons name={status.icon} size={status.size} color={status.color} />
+                      <Ionicons name="archive-outline" size={12} color={nav.secondary} />
                     </View>
                   )}
                 </Pressable>

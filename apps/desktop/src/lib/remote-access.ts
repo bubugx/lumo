@@ -59,6 +59,13 @@ export async function openRemoteAccess() {
   return access;
 }
 
+export async function openRemoteAccessForPairing() {
+  await initRemoteAccess();
+  if (currentRemoteAccess()) return;
+  const access = await call<AccessInfo | null>("remote_access_open_for_pairing");
+  if (access) useRemoteAccess.setState({ access });
+}
+
 export async function endRemoteAccess(id: string) {
   await call("remote_access_end", { accessId: id });
   if (useRemoteAccess.getState().access?.id === id) useRemoteAccess.setState({ access: null });

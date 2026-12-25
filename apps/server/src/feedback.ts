@@ -142,6 +142,8 @@ export function registerFeedback(app, { db, user, mutation, audit }) {
           {
             status: { enum: ["all", ...statuses], default: "all" },
             offset: { type: "string", pattern: "^\\d{1,8}$", default: "0" },
+            page: { type: "string", pattern: "^[1-9]\\d{0,7}$" },
+            pageSize: { type: "string", pattern: "^(?:[1-9]\\d?|100)$", default: "25" },
           },
           [],
         ),
@@ -149,16 +151,25 @@ export function registerFeedback(app, { db, user, mutation, audit }) {
     },
     async (request) => {
       user(request, true);
-      const { status = "all", offset = "0" } = request.query;
+      const {
+        status = "all",
+        offset = "0",
+        page: requestedPage,
+        pageSize: requestedSize = "25",
+      } = request.query;
       const where = status === "all" ? "" : " WHERE status=?";
       const args = status === "all" ? [] : [status];
+      const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM feedback${where}`).get(...args).n);
+      const pageSize = Number(requestedSize);
+      const page = Math.min(Number(requestedPage), Math.ceil(total / pageSize) || 1);
       return {
         issues: db
           .prepare(
-            `SELECT id,substr(description,1,120) AS summary,version,platform,created,status,updated,bytes FROM feedback${where} ORDER BY created DESC,id LIMIT 25 OFFSET ?`,
+            `SELECT id,substr(description,1,120) AS summary,version,platform,created,status,updated,bytes FROM feedback${where} ORDER BY created DESC,id LIMIT ? OFFSET ?`,
           )
-          .all(...args, Number(offset)),
-        total: db.prepare(`SELECT COUNT(*) AS n FROM feedback${where}`).get(...args).n,
+          .all(...args, pageSize, requestedPage ? (page - 1) * pageSize : Number(offset)),
+        total,
+        ...(requestedPage && { page, pageSize }),
         retentionDays: 90,
       };
     },

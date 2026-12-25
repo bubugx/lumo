@@ -43,6 +43,8 @@ export type TaskDefaultsSettings = {
   profileId?: string;
   nativeModel?: string;
   reasoningEffort?: string;
+  roleMode?: TaskAutomation["roleMode"];
+  roleId?: string;
 };
 export type TaskWorkspace = {
   path: string;
