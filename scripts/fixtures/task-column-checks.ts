@@ -304,7 +304,6 @@ export function taskColumnChecks(qa: QA) {
       for (const input of document.querySelectorAll<HTMLInputElement>(
         '.inbox-display-popover input[type="checkbox"]',
       )) {
-        if (input.closest("label")?.textContent?.includes("紧凑")) continue;
         if (!input.checked) input.click();
       }
       await qa.click("显示设置");

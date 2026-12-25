@@ -27,18 +27,42 @@ import { MessageSelection } from "./MessageSelection";
 import { MessageContextMenu } from "./MessageContextMenu";
 import { TeamPreparation } from "./TeamProgress";
 import { visibleConversationMessages } from "@lumo/protocol/message-text";
-import { earlierLumoReplies, lumoDiscussions, lumoMessageTime } from "../lib/lumo-discussion";
+import {
+  earlierLumoReplies,
+  lumoDiscussions,
+  lumoMessageTime,
+  lumoWorkByMessage,
+} from "../lib/lumo-discussion";
 import { useLumoWork } from "../lib/lumo-work";
 import { useHub } from "../lib/store";
 
-function useRelatedDiscussions(session?: Session) {
-  const id = session?.kind === "lumo" ? session.id : "";
+function useLumoMessageRelations(session?: Session, remote = false) {
+  const id = session?.id || "";
+  const lumo = session?.kind === "lumo";
   const messages = session?.messages;
-  const work = useLumoWork(id);
-  return useMemo(
+  const candidates = useMemo(
     () =>
-      id && messages ? lumoDiscussions(computerReference(id)?.id || id, messages, work) : undefined,
-    [id, messages, work],
+      lumo || remote
+        ? messages
+        : messages?.filter(
+            (message) =>
+              message.role === "assistant" && (message.lumoContext || message.lumoWorkIds?.length),
+          ),
+    [lumo, remote, messages],
+  );
+  const work = useLumoWork(lumo || candidates?.length ? id : "");
+  return useMemo(
+    () => ({
+      related:
+        lumo && messages
+          ? lumoDiscussions(computerReference(id)?.id || id, messages, work)
+          : undefined,
+      messageWork:
+        candidates && work.length
+          ? lumoWorkByMessage(candidates, work, lumo ? earlierLumoReplies(candidates) : undefined)
+          : undefined,
+    }),
+    [id, lumo, messages, candidates, work],
   );
 }
 
@@ -88,7 +112,7 @@ export const MessageHistory = memo(function MessageHistory({
     source?.deviceId,
   );
   const remote = !!source;
-  const related = useRelatedDiscussions(session);
+  const { related, messageWork } = useLumoMessageRelations(session, remote);
   const { messages, assignments, earlier } = useMemo(
     () => conversationRows(session.messages, session.kind === "lumo", remote),
     [session.kind, session.messages, remote],
@@ -155,7 +179,7 @@ export const MessageHistory = memo(function MessageHistory({
     const bottom = bottomSpacer.current;
     const viewport = host.current?.closest<HTMLElement>(".conversation-scroll");
     if (!last || !top || !bottom || !viewport || !viewport.clientHeight || !viewport.clientWidth) {
-      if (geometryChanged) flushSync(refreshGeometry);
+      if (geometryChanged) refreshGeometry();
       return;
     }
     const viewportTop = viewport.getBoundingClientRect().top;
@@ -163,13 +187,20 @@ export const MessageHistory = memo(function MessageHistory({
     const after = bottom.getBoundingClientRect();
     const height = viewport.clientHeight;
     const atEnd = viewport.scrollHeight - viewport.scrollTop - height < 2;
+    const restoreFollowRange = atEnd && focused.end !== Infinity;
     const forward = end < last && after.top - viewportTop - height < 2300;
     const backward = first > 0 && viewportTop - before.bottom < 2300;
     const active = indexOf(document.activeElement);
     const retainedId =
       active !== undefined && (active < first || active >= end) ? messages[active].id : undefined;
-    if (!forward && !backward && end - first < 96 && range.retainedId === retainedId) {
-      if (geometryChanged) flushSync(refreshGeometry);
+    if (
+      !forward &&
+      !backward &&
+      !restoreFollowRange &&
+      end - first < 96 &&
+      range.retainedId === retainedId
+    ) {
+      if (geometryChanged) refreshGeometry();
       return;
     }
 
@@ -214,9 +245,10 @@ export const MessageHistory = memo(function MessageHistory({
     if (
       first === next.first &&
       end === Math.min(last, next.end) &&
-      range.retainedId === nextRetainedId
+      range.retainedId === nextRetainedId &&
+      !restoreFollowRange
     ) {
-      if (geometryChanged) flushSync(refreshGeometry);
+      if (geometryChanged) refreshGeometry();
       return;
     }
     preserveConversationScroll(
@@ -319,6 +351,7 @@ export const MessageHistory = memo(function MessageHistory({
         sessionId={session.id}
         assignmentReceipts={assignments.get(message.id)}
         relatedCount={related?.get(message.id)?.length}
+        messageWork={messageWork?.get(message.id)}
         shareControl={
           selectable && draft ? (
             <div className="share-message-control">
@@ -435,7 +468,7 @@ export function LumoDiscussionPanel({
   const source = useConversationSource();
   const local = useHub((state) => state.sessions.find((session) => session.id === sessionId));
   const session = source?.session || local;
-  const related = useRelatedDiscussions(session);
+  const { related, messageWork } = useLumoMessageRelations(session, !!source);
   const discussion = messageId ? related?.get(messageId) : undefined;
   const history = local?.messages;
   const assignments = useMemo(
@@ -475,6 +508,7 @@ export function LumoDiscussionPanel({
             display="discussion"
             beforeReply={beforeReply}
             assignmentReceipts={assignments?.get(message.id)}
+            messageWork={messageWork?.get(message.id)}
           />
         ))}
       </section>

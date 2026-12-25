@@ -10,7 +10,7 @@ use crate::{
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, OriginalUri, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -405,6 +405,7 @@ async fn connect(
     state: &Shared,
     from: Api,
     request: &Value,
+    source_headers: &HeaderMap,
 ) -> Result<Upstream, (StatusCode, String)> {
     let selected = *state.selected.lock().await;
     let (base_url, configured_api) = upstream_base(&state.profile.base_url);
@@ -424,17 +425,22 @@ async fn connect(
         options
     };
     let mut auth_failure = None;
+    let mut conversion_failure = None;
     for (i, api) in candidates.iter().copied().enumerate() {
         let (mut body, catalog) = if api == from {
             (request.clone(), vec![])
         } else {
-            let (chat, tools) = model_formats::normalize(request, from)
-                .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
-            (
-                model_formats::encode(&chat, api)
-                    .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?,
-                tools,
-            )
+            let converted = model_formats::normalize(request, from).and_then(|(chat, tools)| {
+                model_formats::encode(&chat, api).map(|body| (body, tools))
+            });
+            match converted {
+                Ok(converted) => converted,
+                Err(error) => {
+                    // Another route may accept the original request without conversion.
+                    conversion_failure.get_or_insert((StatusCode::UNPROCESSABLE_ENTITY, error));
+                    continue;
+                }
+            }
         };
         forward_cache_key(&state.profile.base_url, from, api, request, &mut body);
         body["model"] = json!(state.profile.model);
@@ -455,7 +461,17 @@ async fn connect(
                 .header("accept-encoding", "identity")
                 .json(&body);
             if api == Api::Messages {
-                req = req.header("anthropic-version", "2023-06-01");
+                let version = source_headers
+                    .get("anthropic-version")
+                    .filter(|_| from == Api::Messages)
+                    .cloned()
+                    .unwrap_or_else(|| HeaderValue::from_static("2023-06-01"));
+                req = req.header("anthropic-version", version);
+                if from == Api::Messages {
+                    for beta in source_headers.get_all("anthropic-beta") {
+                        req = req.header("anthropic-beta", beta);
+                    }
+                }
             }
             req = if route.bearer {
                 req.bearer_auth(&state.key)
@@ -561,15 +577,17 @@ async fn connect(
             continue;
         }
         return Err(if endpoint_rejected {
-            auth_failure.unwrap_or(failure)
+            auth_failure.or(conversion_failure).unwrap_or(failure)
         } else {
             failure
         });
     }
-    Err((
-        StatusCode::BAD_GATEWAY,
-        "未找到可用的模型接口，可在高级设置中指定供应商接口".into(),
-    ))
+    Err(auth_failure.or(conversion_failure).unwrap_or_else(|| {
+        (
+            StatusCode::BAD_GATEWAY,
+            "未找到可用的模型接口，可在高级设置中指定供应商接口".into(),
+        )
+    }))
 }
 
 fn headers_require_bearer(status: StatusCode, headers: &HeaderMap, details: &Value) -> bool {
@@ -656,7 +674,7 @@ async fn handle(
     let mut stop = state.stop.clone();
     let started = Instant::now();
     let upstream = tokio::select! {
-        result = connect(&state, from, &request) => match result {
+        result = connect(&state, from, &request, &headers) => match result {
             Ok(upstream) => upstream,
             Err((status, message)) => {
                 match status {
@@ -766,7 +784,7 @@ fn stream_body(
                         if data != "[DONE]" {
                             let value: Value =
                                 serde_json::from_str(&data).map_err(|_| "模型流包含无效 JSON")?;
-                            reply.accept(route.api, &value)?;
+                            reply.accept_passthrough(route.api, &value)?;
                         }
                         ended |= terminal_event(&data, route.api);
                     }
@@ -784,7 +802,7 @@ fn stream_body(
                     if data != "[DONE]" {
                         let value: Value =
                             serde_json::from_str(&data).map_err(|_| "模型流包含无效 JSON")?;
-                        reply.accept(route.api, &value)?;
+                        reply.accept_passthrough(route.api, &value)?;
                     }
                 }
                 if !reply.ended {
@@ -831,10 +849,11 @@ fn stream_body(
 struct SseFrames {
     pending: Vec<u8>,
     event: String,
+    seen_line: bool,
+    after_cr: bool,
 }
 impl SseFrames {
     fn line(event: &mut String, line: &str, frames: &mut Vec<String>) {
-        let line = line.trim_end_matches('\r');
         if line.is_empty() {
             if !event.is_empty() {
                 frames.push(std::mem::take(event));
@@ -852,9 +871,18 @@ impl SseFrames {
         let mut start = 0;
         let mut frames = vec![];
         for end in scanned..self.pending.len() {
-            if self.pending[end] == b'\n' {
-                let line = std::str::from_utf8(&self.pending[start..end])
+            let byte = self.pending[end];
+            let skip_lf = self.after_cr && byte == b'\n';
+            self.after_cr = byte == b'\r';
+            if skip_lf {
+                start = end + 1;
+            } else if matches!(byte, b'\r' | b'\n') {
+                let mut line = std::str::from_utf8(&self.pending[start..end])
                     .map_err(|_| "模型流不是有效 UTF-8")?;
+                if !self.seen_line {
+                    line = line.strip_prefix('\u{feff}').unwrap_or(line);
+                    self.seen_line = true;
+                }
                 Self::line(&mut self.event, line, &mut frames);
                 start = end + 1;
             }
@@ -863,16 +891,7 @@ impl SseFrames {
         Ok(frames)
     }
     fn finish(&mut self) -> Result<Vec<String>, String> {
-        let mut frames = vec![];
-        if !self.pending.is_empty() {
-            let line = std::str::from_utf8(&self.pending).map_err(|_| "模型流不是有效 UTF-8")?;
-            Self::line(&mut self.event, line, &mut frames);
-            self.pending.clear();
-        }
-        if !self.event.is_empty() {
-            frames.push(std::mem::take(&mut self.event));
-        }
-        Ok(frames)
+        self.push(b"\n\n")
     }
 }
 fn terminal_event(data: &str, api: Api) -> bool {

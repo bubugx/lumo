@@ -499,11 +499,28 @@ export class PluginDispatcher {
           args,
           sessionId,
         });
-        if (
-          method === "git.write" &&
-          ["switch", "branchCreate", "branchDelete"].includes(args.operation)
-        )
-          this.dependencies.emit("lumo:project-git-change", { sessionId });
+        if (method === "git.write") {
+          const { operation, checkout } = args;
+          if (["switch", "branchCreate", "branchDelete"].includes(operation))
+            this.dependencies.emit("lumo:project-git-change", {
+              sessionId,
+              worktreeChanged:
+                operation === "switch" || (operation === "branchCreate" && checkout === true),
+            });
+          else if (
+            [
+              "stage",
+              "unstage",
+              "commit",
+              "merge",
+              "stashSave",
+              "stashApply",
+              "pull",
+              "discard",
+            ].includes(operation)
+          )
+            this.dependencies.emit("lumo:files-changed", { sessionId });
+        }
       }
     } else if (method.startsWith("deploy.")) {
       const action = method.slice(7);

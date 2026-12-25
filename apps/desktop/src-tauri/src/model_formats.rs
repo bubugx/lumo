@@ -1,6 +1,7 @@
 //! Conversion between the three common model APIs. Native requests bypass this
 //! conversion so vendor-specific fields retain their original meaning.
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Api {
@@ -74,6 +75,10 @@ fn image_url(p: &Value, from: Api) -> Result<Value, String> {
     Ok(json!({"type":"image_url","image_url":{"url":url}}))
 }
 fn content(v: &Value, from: Api) -> Result<Value, String> {
+    convert_parts(v, from, None)
+}
+
+fn convert_parts(v: &Value, from: Api, tool_result: Option<&[Tool]>) -> Result<Value, String> {
     if v.is_string() {
         return Ok(v.clone());
     }
@@ -86,6 +91,18 @@ fn content(v: &Value, from: Api) -> Result<Value, String> {
             "image" | "input_image" | "image_url" => out.push(image_url(&p, from)?),
             "refusal" => out.push(json!({"type":"text","text":p["refusal"]})),
             "thinking" | "redacted_thinking" | "tool_use" | "tool_result" => {}
+            "tool_reference" if let Some(catalog) = tool_result => {
+                let name = p["tool_name"]
+                    .as_str()
+                    .filter(|name| !name.is_empty())
+                    .ok_or("工具引用缺少名称")?;
+                let mut matches = catalog.iter().filter(|tool| tool.original == name);
+                let reference = match (matches.next(), matches.next()) {
+                    (Some(tool), None) => format!("Discovered tool: {name} (available as {})", tool.name),
+                    _ => format!("Previously discovered tool: {name} (unavailable in this request)"),
+                };
+                out.push(json!({"type":"text","text":reference}));
+            }
             other => {
                 return Err(format!(
                     "当前模型的跨接口适配不支持内容类型 {other}，请使用支持该内容的原生接口"
@@ -130,25 +147,40 @@ fn tools(v: &Value, namespace: Option<&str>, out: &mut Vec<Tool>) -> Result<(), 
     Ok(())
 }
 fn rename(name: &str, namespace: Option<&str>, tools: &[Tool]) -> String {
-    tools
+    let exact = tools
         .iter()
-        .find(|t| {
-            t.original == name && (namespace.is_none() || t.namespace.as_deref() == namespace)
+        .find(|tool| tool.original == name && tool.namespace.as_deref() == namespace);
+    exact
+        .or_else(|| {
+            if namespace.is_none() {
+                tools.iter().find(|tool| tool.original == name)
+            } else {
+                None
+            }
         })
-        .map(|t| t.name.clone())
+        .map(|tool| tool.name.clone())
         .unwrap_or_else(|| name.into())
 }
 /// Canonical representation is Chat Completions messages and function tools.
 pub fn normalize(request: &Value, from: Api) -> Result<(Value, Vec<Tool>), String> {
     let mut catalog = vec![];
     tools(&request["tools"], None, &mut catalog)?;
+    // A returned original name must never resolve to a different tool's alias.
+    let original_names = catalog
+        .iter()
+        .filter(|tool| tool.original.starts_with("lumo_tool_"))
+        .map(|tool| tool.original.clone())
+        .collect::<HashSet<_>>();
+    let aliases = (0usize..)
+        .map(|index| format!("lumo_tool_{index}"))
+        .filter(|alias| !original_names.contains(alias));
     // Discovery order can vary across CLI launches. Assign aliases and emit
     // schemas in one stable order, while keeping the original lookup order for
     // unqualified historical names shared by more than one namespace.
     let mut ordered: Vec<_> = catalog.iter_mut().collect();
     ordered.sort_by(|a, b| (&a.namespace, &a.original).cmp(&(&b.namespace, &b.original)));
-    let definitions = ordered.into_iter().enumerate().map(|(index, tool)| {
-        tool.name = format!("lumo_tool_{index}");
+    let definitions = ordered.into_iter().zip(aliases).map(|(tool, alias)| {
+        tool.name = alias;
         let prefix = tool.namespace.as_ref().map(|n| format!("{n}.")).unwrap_or_default();
         json!({"type":"function","function":{
             "name":tool.name,
@@ -197,7 +229,15 @@ pub fn normalize(request: &Value, from: Api) -> Result<(Value, Vec<Tool>), Strin
                         match p["type"].as_str() {
                             Some("tool_result")=>{
                                 if !normal.is_empty() { messages.push(json!({"role":role,"content":content(&json!(std::mem::take(&mut normal)),from)?})) }
-                                messages.push(json!({"role":"tool","tool_call_id":p["tool_use_id"],"content":content(&p["content"],from)?}));
+                                let mut result = convert_parts(&p["content"], from, Some(&catalog))?;
+                                if p["is_error"] == true {
+                                    if let Some(parts) = result.as_array_mut() {
+                                        parts.insert(0, json!({"type":"text","text":"Tool execution failed."}));
+                                    } else if let Some(message) = result.as_str() {
+                                        result = json!(format!("Tool execution failed.\n{message}"));
+                                    }
+                                }
+                                messages.push(json!({"role":"tool","tool_call_id":p["tool_use_id"],"content":result}));
                             },
                             Some("tool_use")=>calls.push(json!({"id":p["id"],"type":"function","function":{"name":rename(p["name"].as_str().unwrap_or(""),None,&catalog),"arguments":p["input"].to_string()}})),
                             _=>normal.push(p),
@@ -255,10 +295,20 @@ pub fn normalize(request: &Value, from: Api) -> Result<(Value, Vec<Tool>), Strin
     {
         result["max_tokens"] = limit.clone()
     }
-    for k in ["temperature", "top_p", "parallel_tool_calls"] {
+    for k in ["temperature", "top_p"] {
         if let Some(v) = request.get(k) {
             result[k] = v.clone()
         }
+    }
+    let parallel = if from == Api::Messages {
+        request["tool_choice"]["disable_parallel_tool_use"]
+            .as_bool()
+            .map(|disabled| !disabled)
+    } else {
+        request["parallel_tool_calls"].as_bool()
+    };
+    if let Some(parallel) = parallel {
+        result["parallel_tool_calls"] = json!(parallel);
     }
     if let Some(choice) = request.get("tool_choice") {
         result["tool_choice"] = match choice {
@@ -316,9 +366,52 @@ fn convert_content(value: &Value, to: Api) -> Result<Value, String> {
     }
     Ok(json!(parts))
 }
+
+fn move_chat_tool_images(messages: &mut Vec<Value>) {
+    // Chat's tool role accepts text only. Send the pictures as a user message
+    // after all adjacent tool results so parallel tool calls remain paired.
+    let mut out = Vec::with_capacity(messages.len());
+    let mut images = Vec::new();
+    for mut message in std::mem::take(messages) {
+        if message["role"] == "tool" {
+            let id = message["tool_call_id"].clone();
+            if let Some(parts) = message["content"].as_array_mut() {
+                let start = images.len();
+                parts.retain_mut(|part| {
+                    if part["type"] == "image_url" {
+                        images.push(part.take());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if images.len() > start {
+                    let id = id.as_str().unwrap_or("");
+                    images.insert(start, json!({"type":"text","text":format!("Images from tool call {id}:")}));
+                    parts.push(json!({"type":"text","text":"Images follow after the tool results."}));
+                }
+            }
+        } else if !images.is_empty() {
+            let mut attachment = json!({"role":"user"});
+            attachment["content"] = Value::Array(std::mem::take(&mut images));
+            out.push(attachment);
+        }
+        out.push(message);
+    }
+    if !images.is_empty() {
+        let mut attachment = json!({"role":"user"});
+        attachment["content"] = Value::Array(images);
+        out.push(attachment);
+    }
+    *messages = out;
+}
+
 pub fn encode(chat: &Value, to: Api) -> Result<Value, String> {
     if to == Api::Chat {
         let mut v = chat.clone();
+        if let Some(messages) = v["messages"].as_array_mut() {
+            move_chat_tool_images(messages);
+        }
         v["stream_options"] = json!({"include_usage":true});
         return Ok(v);
     }
@@ -359,7 +452,7 @@ pub fn encode(chat: &Value, to: Api) -> Result<Value, String> {
                 messages.push(json!({"type":"function_call_output","call_id":m["tool_call_id"],"output":convert_content(&m["content"],to)?}));
                 continue;
             }
-            if !m["content"].is_null() {
+            if !m["content"].is_null() && !m["content"].as_array().is_some_and(Vec::is_empty) {
                 messages.push(json!({"role":role,"content":convert_content(&m["content"],to)?}))
             }
             for call in array(&m["tool_calls"]) {
@@ -396,6 +489,18 @@ pub fn encode(chat: &Value, to: Api) -> Result<Value, String> {
                 choice.clone()
             } else {
                 json!({"type":"function","name":choice["function"]["name"]})
+            }
+        }
+    }
+    if let Some(parallel) = chat["parallel_tool_calls"].as_bool() {
+        if to == Api::Responses {
+            out["parallel_tool_calls"] = json!(parallel);
+        } else if !parallel && out.get("tools").is_some() {
+            if out.get("tool_choice").is_none() {
+                out["tool_choice"] = json!({"type":"auto"});
+            }
+            if out["tool_choice"]["type"] != "none" {
+                out["tool_choice"]["disable_parallel_tool_use"] = json!(true);
             }
         }
     }

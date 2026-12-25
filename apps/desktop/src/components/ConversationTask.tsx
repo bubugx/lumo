@@ -217,7 +217,7 @@ export function SessionTaskDialog() {
                     profileId: session.profileId || "",
                     nativeModel: session.nativeModel,
                     reasoningEffort: session.reasoningEffort,
-                    permissionMode: session.permissionMode || "ask",
+                    permissionMode: job.linked ? session.permissionMode || "ask" : "default",
                   },
                   job.linked,
                   job.id,
@@ -371,7 +371,7 @@ export function SessionTaskDialog() {
             )}
             {!job.linked && (
               <p className="task-connection-hint">
-                创建后等待你开始执行，来源会话会保留在任务记录中。
+                执行时使用任务全局设置中的默认操作权限，来源会话会保留在任务记录中。
               </p>
             )}
             {(!session || session.archivedAt) && (

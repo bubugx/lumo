@@ -111,14 +111,14 @@ pub(super) fn from_session(
             session["name"].as_str().unwrap_or("会话")
         )
     };
+    let session_permission = session["permissionMode"].as_str().unwrap_or("ask");
     if linked
         && (proposal.draft.workspace_id != session["workspaceId"].as_str().unwrap_or("")
             || proposal.draft.agent_id != session["agentId"].as_str().unwrap_or("")
             || proposal.draft.profile_id != session["profileId"].as_str().unwrap_or("")
             || proposal.draft.native_model.as_deref() != session["nativeModel"].as_str()
             || proposal.draft.reasoning_effort.as_deref() != session["reasoningEffort"].as_str()
-            || proposal.draft.permission_mode
-                != session["permissionMode"].as_str().unwrap_or("ask"))
+            || proposal.draft.permission_mode != session_permission)
     {
         return Err("会话执行设置已改变，请重新打开创建任务窗口")?;
     }
@@ -146,7 +146,14 @@ pub(super) fn from_session(
         session_id: Some(session_id.into()),
         evidence: Some(evidence.chars().take(4000).collect()),
     };
-    let mut item = submit_on(&tx, proposal, source)?;
+    let mut item = submit_initial_with_permission_replay(
+        &tx,
+        proposal,
+        source,
+        None,
+        (!linked).then_some(session_permission),
+        !linked,
+    )?;
     if linked {
         item.state = "started".into();
         item.session_id = Some(session_id.into());

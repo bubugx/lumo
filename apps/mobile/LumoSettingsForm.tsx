@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import type { LumoSettings, LumoSettingsView } from "@lumo/protocol/lumo";
+import { usesCursorModelVariants } from "@lumo/protocol/reasoning-effort";
 import type { ConnectionState } from "./connection";
 import { connection } from "./connection";
 import { Pressable } from "./MobileControls";
@@ -57,6 +58,7 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
   }, [deviceId, state.connectionEpoch, connected, retry]);
   const disabled = !connected || loading || saving || !view;
   const agents = state.snapshot.agents.filter((agent) => view?.agentIds.includes(agent.id));
+  const cursorModelVariants = usesCursorModelVariants(form.agentId);
   const {
     catalog,
     loading: modelLoading,
@@ -70,13 +72,13 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
           providerInstanceId: form.providerInstanceId,
           workspaceId: "",
           reasoningModel:
+            !cursorModelVariants &&
             agents.find((agent) => agent.id === form.agentId)?.customModels === false
               ? form.nativeModel
               : undefined,
         }
       : undefined,
     connected,
-    true,
     state.authorization !== "revoked",
     deviceId,
   );
@@ -257,34 +259,35 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
                 onRefresh={refresh}
               />
             )}
-            {(!!model?.supportedReasoningEfforts?.length || !!form.reasoningEffort) && (
-              <>
-                {row(
-                  "effort",
-                  "管家思考深度",
-                  form.reasoningEffort
-                    ? reasoningEffortLabel(form.reasoningEffort, model?.supportedReasoningEfforts)
-                    : "自动",
-                )}
-                {choice === "effort" && (
-                  <ModelOptions
-                    kind="effort"
-                    catalog={catalog}
-                    value={selected}
-                    effort={form.reasoningEffort || ""}
-                    loading={modelLoading}
-                    error={modelError}
-                    disabled={disabled}
-                    onModel={() => {}}
-                    onEffort={(value) => {
-                      patch({ reasoningEffort: value || undefined });
-                      setChoice("");
-                    }}
-                    onRefresh={refresh}
-                  />
-                )}
-              </>
-            )}
+            {!cursorModelVariants &&
+              (!!model?.supportedReasoningEfforts?.length || !!form.reasoningEffort) && (
+                <>
+                  {row(
+                    "effort",
+                    "管家思考深度",
+                    form.reasoningEffort
+                      ? reasoningEffortLabel(form.reasoningEffort, model?.supportedReasoningEfforts)
+                      : "自动",
+                  )}
+                  {choice === "effort" && (
+                    <ModelOptions
+                      kind="effort"
+                      catalog={catalog}
+                      value={selected}
+                      effort={form.reasoningEffort || ""}
+                      loading={modelLoading}
+                      error={modelError}
+                      disabled={disabled}
+                      onModel={() => {}}
+                      onEffort={(value) => {
+                        patch({ reasoningEffort: value || undefined });
+                        setChoice("");
+                      }}
+                      onRefresh={refresh}
+                    />
+                  )}
+                </>
+              )}
             {row(
               "permission",
               "管家执行权限",

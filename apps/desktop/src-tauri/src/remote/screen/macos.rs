@@ -1,9 +1,9 @@
-use super::{Input, Key, SECURE_INPUT};
+use super::{Display, Input, Key, SECURE_INPUT};
 use core_graphics::{
     access::ScreenCaptureAccess,
     base::{kCGBitmapByteOrder32Big, kCGImageAlphaNoneSkipLast},
     color_space::CGColorSpace,
-    context::CGContext,
+    context::{CGContext, CGInterpolationQuality},
     display::CGDisplay,
     event::{
         CGEvent, CGEventFlags, CGEventTapLocation, CGEventType as Event, CGMouseButton as Button,
@@ -30,9 +30,21 @@ pub(super) fn ready() -> Result<(), String> {
     }
     check_secure_input()
 }
-pub(super) fn dimensions() -> Result<(u32, u32), String> {
-    let size = CGDisplay::main().bounds().size;
-    Ok((size.width as u32, size.height as u32))
+pub(super) fn displays() -> Result<Vec<Display>, String> {
+    let active = CGDisplay::active_displays().map_err(|_| "无法读取 macOS 显示器")?;
+    Ok(active
+        .into_iter()
+        .map(|id| {
+            let display = CGDisplay::new(id);
+            let bounds = display.bounds();
+            Display {
+                id: id.to_string(),
+                origin: (bounds.origin.x as i32, bounds.origin.y as i32),
+                size: (bounds.size.width as u32, bounds.size.height as u32),
+                primary: display.is_main(),
+            }
+        })
+        .collect())
 }
 
 fn source() -> Result<CGEventSource, String> {
@@ -40,10 +52,10 @@ fn source() -> Result<CGEventSource, String> {
         .map_err(|_| "无法访问指针或键盘".into())
 }
 
-pub(super) fn capture((width, height): (u32, u32)) -> Result<Vec<u8>, String> {
+pub(super) fn capture(display: &Display, (width, height): (u32, u32)) -> Result<Vec<u8>, String> {
     check_secure_input()?;
-    let display = CGDisplay::main();
-    let image = display.image().ok_or("macOS 未返回主屏幕图像")?;
+    let id = display.id.parse().map_err(|_| "显示器无效")?;
+    let image = CGDisplay::new(id).image().ok_or("macOS 未返回显示器图像")?;
     let mut bitmap = CGContext::create_bitmap_context(
         None,
         width as usize,
@@ -53,6 +65,7 @@ pub(super) fn capture((width, height): (u32, u32)) -> Result<Vec<u8>, String> {
         &CGColorSpace::create_device_rgb(),
         kCGBitmapByteOrder32Big | kCGImageAlphaNoneSkipLast,
     );
+    bitmap.set_interpolation_quality(CGInterpolationQuality::CGInterpolationQualityLow);
     bitmap.draw_image(
         CGRect::new(
             &CGPoint::new(0., 0.),
@@ -62,9 +75,10 @@ pub(super) fn capture((width, height): (u32, u32)) -> Result<Vec<u8>, String> {
     );
     if let Ok(event) = CGEvent::new(source()?) {
         let pointer = event.location();
-        let size = display.bounds().size;
-        let x = pointer.x * width as f64 / size.width;
-        let y = (1. - pointer.y / size.height) * height as f64;
+        let x = (pointer.x - f64::from(display.origin.0)) * f64::from(width)
+            / f64::from(display.size.0);
+        let y = (1. - (pointer.y - f64::from(display.origin.1)) / f64::from(display.size.1))
+            * f64::from(height);
         let ring = CGRect::new(&CGPoint::new(x - 5., y - 5.), &CGSize::new(10., 10.));
         bitmap.set_rgb_fill_color(0.1, 0.1, 0.1, 0.9);
         bitmap.fill_ellipse_in_rect(ring);
@@ -99,14 +113,14 @@ fn key_code(key: Key) -> (u16, bool) {
     }
 }
 
-fn point(x: f64, y: f64, size: (u32, u32)) -> CGPoint {
+fn point(x: f64, y: f64, display: &Display) -> CGPoint {
     CGPoint::new(
-        (x * (size.0 - 1) as f64).round(),
-        (y * (size.1 - 1) as f64).round(),
+        f64::from(display.origin.0) + (x * f64::from(display.size.0 - 1)).round(),
+        f64::from(display.origin.1) + (y * f64::from(display.size.1 - 1)).round(),
     )
 }
 
-fn events(action: Input, size: (u32, u32), src: CGEventSource) -> Result<Vec<CGEvent>, ()> {
+fn events(action: Input, display: &Display, src: CGEventSource) -> Result<Vec<CGEvent>, ()> {
     let mut batch = Vec::new();
     let mouse = |kind, button, pos, count| {
         let e = CGEvent::new_mouse_event(src.clone(), kind, pos, button)?;
@@ -128,7 +142,7 @@ fn events(action: Input, size: (u32, u32), src: CGEventSource) -> Result<Vec<CGE
         | Input::Right { x, y }
         | Input::Move { x, y }
         | Input::Drag { x, y, .. } => {
-            let start = point(x, y, size);
+            let start = point(x, y, display);
             batch.push(mouse(Event::MouseMoved, Button::Left, start, 0)?);
             match action {
                 Input::Move { .. } => {}
@@ -137,7 +151,7 @@ fn events(action: Input, size: (u32, u32), src: CGEventSource) -> Result<Vec<CGE
                     batch.push(mouse(Event::RightMouseUp, Button::Right, start, 1)?);
                 }
                 Input::Drag { to_x, to_y, .. } => {
-                    let end = point(to_x, to_y, size);
+                    let end = point(to_x, to_y, display);
                     batch.push(mouse(Event::LeftMouseDown, Button::Left, start, 1)?);
                     batch.push(mouse(Event::LeftMouseDragged, Button::Left, end, 1)?);
                     batch.push(mouse(Event::LeftMouseUp, Button::Left, end, 1)?);
@@ -155,9 +169,17 @@ fn events(action: Input, size: (u32, u32), src: CGEventSource) -> Result<Vec<CGE
             }
         }
         Input::Scroll { delta, x, y } => {
-            let scroll = CGEvent::new_scroll_event(src, ScrollEventUnit::LINE, 1, delta, 0, 0)?;
+            let scroll =
+                CGEvent::new_scroll_event(src.clone(), ScrollEventUnit::LINE, 1, delta, 0, 0)?;
+            scroll.set_flags(CGEventFlags::empty());
             if let (Some(x), Some(y)) = (x, y) {
-                scroll.set_location(point(x, y, size));
+                let target = point(x, y, display);
+                // Some applications route a wheel event using the actual cursor.
+                let cursor = CGEvent::new(src.clone())?.location();
+                if (cursor.x, cursor.y) != (target.x, target.y) {
+                    batch.push(mouse(Event::MouseMoved, Button::Left, target, 0)?);
+                }
+                scroll.set_location(target);
             }
             batch.push(scroll);
         }
@@ -187,8 +209,8 @@ fn events(action: Input, size: (u32, u32), src: CGEventSource) -> Result<Vec<CGE
     Ok(batch)
 }
 
-pub(super) fn input(action: Input, size: (u32, u32)) -> Result<(), String> {
-    let batch = events(action, size, source()?).map_err(|_| "无法创建桌面操作")?;
+pub(super) fn input(action: Input, display: &Display) -> Result<(), String> {
+    let batch = events(action, display, source()?).map_err(|_| "无法创建桌面操作")?;
     check_secure_input()?;
     for event in batch {
         event.post(CGEventTapLocation::HID);
@@ -199,8 +221,15 @@ pub(super) fn input(action: Input, size: (u32, u32)) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn scroll_targets_the_selected_point_and_keeps_both_directions() {
+    fn scroll_targets_the_selected_display_and_keeps_both_directions() {
+        let display = Display {
+            id: "secondary".into(),
+            origin: (-1001, -100),
+            size: (1001, 801),
+            primary: false,
+        };
         for delta in [-3, 4] {
             let batch = events(
                 Input::Scroll {
@@ -208,15 +237,16 @@ mod tests {
                     x: Some(0.25),
                     y: Some(0.75),
                 },
-                (1001, 801),
+                &display,
                 source().unwrap(),
             )
             .unwrap();
-            assert_eq!(batch.len(), 1);
-            let location = batch[0].location();
-            assert_eq!((location.x, location.y), (250., 600.));
+            let wheel = batch.last().unwrap();
+            let location = wheel.location();
+            assert_eq!((location.x, location.y), (-751., 500.));
+            assert_eq!(wheel.get_flags(), CGEventFlags::empty());
             assert_eq!(
-                batch[0].get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1),
+                wheel.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1),
                 i64::from(delta)
             );
         }
@@ -224,9 +254,14 @@ mod tests {
 
     #[test]
     fn main_display_points_use_logical_coordinates_and_stay_on_screen() {
-        let size = (1512, 982);
+        let display = Display {
+            id: "main".into(),
+            origin: (0, 0),
+            size: (1512, 982),
+            primary: true,
+        };
         for (fraction, expected) in [(0., (0., 0.)), (1., (1511., 981.)), (0.5, (756., 491.))] {
-            let p = point(fraction, fraction, size);
+            let p = point(fraction, fraction, &display);
             assert_eq!((p.x, p.y), expected);
         }
         assert_eq!(key_code(Key::SwitchApp), (KeyCode::TAB, true));

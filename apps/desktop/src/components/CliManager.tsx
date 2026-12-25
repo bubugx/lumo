@@ -9,6 +9,7 @@ import { call, errorText, uid } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import { Select } from "./Select";
 import { InstallationProgress } from "./InstallationProgress";
+import { DevecoSetup } from "./DevecoSetup";
 import {
   preferredInstallMethod,
   supportsInstallMethod as supports,
@@ -64,6 +65,8 @@ const actions: Record<string, string> = { install: "安装", update: "更新", r
  * digests cross IPC. CLI host permissions remain separate from plugin grants. */
 export function CliManager({ onClose }: { onClose: () => void }) {
   const detections = useHub((s) => s.detections);
+  const deveco = useHub((s) => s.agents.find((agent) => agent.id === "deveco"));
+  const [setup, setSetup] = useState(false);
   const [catalog, setCatalog] = useState<Catalog>();
   const [installed, setInstalled] = useState<Installed[]>([]);
   const [discovered, setDiscovered] = useState<Discovered[]>([]);
@@ -393,6 +396,17 @@ export function CliManager({ onClose }: { onClose: () => void }) {
                           {record.managed ? "Lumo 隔离安装" : "官方工具管理"} · {record.version}
                         </p>
                       )}
+                      {view === "installed" && selected === deveco?.id && present.has(selected) && (
+                        <div className="cli-install-actions">
+                          <UiButton
+                            className="secondary"
+                            disabled={!!busy}
+                            onClick={() => setSetup(true)}
+                          >
+                            使用设置
+                          </UiButton>
+                        </div>
+                      )}
                       {view === "installed" && !record ? (
                         <>
                           <p className="cli-install-current">已在本机安装 · 由原安装方式维护</p>
@@ -564,6 +578,7 @@ export function CliManager({ onClose }: { onClose: () => void }) {
               刷新安装状态
             </RefreshButton>
           </footer>
+          {setup && deveco && <DevecoSetup agent={deveco} onClose={() => setSetup(false)} />}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

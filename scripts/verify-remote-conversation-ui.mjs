@@ -73,7 +73,7 @@ const page=(data,offset=0,asText=true)=>{const end=Math.min(data.length,offset+3
 async function fileCall(device,command,args={}){
  const path=args.path?.replace(/^\\/remote\\/[ab]\\//,'');log.push({device,command,args});
  if(command==='directory')return '/remote/'+device;
- if(command==='git_changes')return{files:[{path:'notes.txt',status:'M'}],branch:'main'};
+ if(command==='git_changes')return{files:[{path:'notes.txt',status:'M'}],branch:window.remoteQA.branch||'main'};
  if(command==='list_workspace_files')return Object.keys(files[device]).map(path=>({path,name:path,directory:false}));
  if(command==='search_workspace_files')return Object.keys(files[device]).filter(path=>path.includes(args.query)).map(path=>({path,name:path,directory:false}));
  if(command==='list_session_artifacts')return reply.artifacts.map(file=>({path:file.path,modified:now}));
@@ -385,6 +385,19 @@ else {
     await tools.locator(".monaco-diff-editor .line-delete").first().waitFor();
     await page.screenshot({ path: join(output, "08-diff.png") });
     checks.push("remote changes use the desktop side-by-side diff editor");
+    const branch = tools.locator(".workspace-branch:visible").first();
+    await branch.filter({ hasText: "main" }).waitFor();
+    await page.evaluate(() => window.remoteQA.offline("a"));
+    await conversation
+      .getByText(/暂时无法连接/)
+      .first()
+      .waitFor();
+    await page.evaluate(() => {
+      window.remoteQA.branch = "after-reconnect";
+      window.remoteQA.restore("a");
+    });
+    await branch.filter({ hasText: "after-reconnect" }).waitFor({ timeout: 4000 });
+    checks.push("reconnecting refreshes the visible remote branch without reopening the editor");
     await tools.getByRole("button", { name: "代码", exact: true }).click();
     const editor = tools.locator(".workspace-file-editor:not([hidden]) .monaco-editor").last();
     await editor.click();

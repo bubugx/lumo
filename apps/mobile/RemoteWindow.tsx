@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useLayoutEffect,
   useState,
   type ComponentProps,
   type PointerEvent,
@@ -29,7 +30,7 @@ import {
   type RemoteScreenInput,
   type RemoteWindowFrame,
 } from "@lumo/protocol/remote-types";
-import { useRemoteWindow } from "@lumo/ui/remote-window";
+import { displayName, screenWheelDelta, useRemoteWindow } from "@lumo/ui/remote-window";
 import { connection } from "./connection";
 import { canControlDesktop } from "./device-connections";
 import Ionicons from "./MobileIcon";
@@ -61,6 +62,7 @@ function ScreenButton({
   onPress,
   disabled,
   expanded,
+  selected,
   style,
   iconOnly,
 }: {
@@ -69,6 +71,7 @@ function ScreenButton({
   onPress: () => void;
   disabled?: boolean;
   expanded?: boolean;
+  selected?: boolean;
   style?: ViewStyle;
   iconOnly?: boolean;
 }) {
@@ -76,7 +79,7 @@ function ScreenButton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ disabled, expanded }}
+      accessibilityState={{ disabled, expanded, selected }}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
@@ -258,14 +261,12 @@ export function RemoteWindow({
     },
     [deviceId, epoch],
   );
-  const { frame, error, stale, busy, secureInput, input, onFrameError } = useRemoteWindow(
-    `${deviceId}:${retry}`,
-    request,
-    {
+  const { frame, error, stale, busy, secureInput, input, onFrameError, selectDisplay } =
+    useRemoteWindow(`${deviceId}:${retry}`, request, {
       online,
       positionedScroll,
-    },
-  );
+      maxWidth: 960,
+    });
   const [buffer, setBuffer] = useState<Buffer>({ front: 0 });
   useEffect(() => {
     if (secureInput) {
@@ -289,13 +290,27 @@ export function RemoteWindow({
   const rotated = landscape !== physicalLandscape;
   const [stage, setStage] = useState({ width: 0, height: 0 });
   const [expanded, setExpanded] = useState(false);
+  const [displayMenu, setDisplayMenu] = useState(false);
   const [keyboard, setKeyboard] = useState(false);
   const [text, setText] = useState("");
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
   const [mode, setMode] = useState<Mode>();
   const visible = secureInput ? undefined : buffer.visible;
-  const live = online && !stale && !!visible && !!frame && visible.id === frame.id;
+  const live =
+    online &&
+    !stale &&
+    !!visible &&
+    !!frame &&
+    visible.id === frame.id &&
+    visible.displayId === frame.displayId;
+  const displays = frame?.displays ?? [];
+  useEffect(() => {
+    if (displays.length < 2) setDisplayMenu(false);
+  }, [displays.length]);
+  const viewport = useRef<View>(null);
+  const wheelHandler = useRef<(event: WheelEvent) => void>(undefined);
+  const wheelMotion = useRef({ delta: 0, at: 0 });
   const ratio = visible ? visible.width / visible.height : 16 / 9;
   const imageWidth = Math.max(1, Math.min(stage.width, stage.height * ratio)) * zoom;
   const imageHeight = imageWidth / ratio;
@@ -323,16 +338,15 @@ export function RemoteWindow({
     if (tap.current) clearTimeout(tap.current.timer);
     tap.current = undefined;
   };
-  useEffect(
+  useLayoutEffect(
     () => () => {
       gesture.current = undefined;
       cancelTap();
     },
-    [deviceId, epoch, live, rotated, mode],
+    [deviceId, epoch, live, rotated, mode, visible?.displayId],
   );
   const begin = (start: Point, pointer?: number) => {
-    if ((!live && mode !== "pan") || !visible || !toDesktop(start) || (busy && mode !== "pan"))
-      return;
+    if ((!live && mode !== "pan") || !visible || !toDesktop(start) || busy || displayMenu) return;
     const double = !!tap.current && distance(tap.current.point, start) < 26;
     if (double) cancelTap();
     gesture.current = { start, time: Date.now(), frame: visible, pan, double, pointer };
@@ -352,13 +366,13 @@ export function RemoteWindow({
     if (!from) return;
     if (active.scrollY === undefined) {
       const delta = point.y - active.start.y;
-      if (Math.abs(delta) <= 12 || Math.abs(delta) < Math.abs(point.x - active.start.x)) return;
+      if (Math.abs(delta) < 8 || Math.abs(delta) < Math.abs(point.x - active.start.x)) return;
       cancelTap();
       active.scrollY = active.start.y;
     }
-    const steps = Math.trunc((point.y - active.scrollY) / 34);
+    const steps = Math.trunc((point.y - active.scrollY) / 32);
     if (!steps) return;
-    active.scrollY += steps * 34;
+    active.scrollY += steps * 32;
     active.didScroll = true;
     void input({ kind: "scroll", delta: clamp(steps, 10), ...from }, visible);
   };
@@ -366,12 +380,20 @@ export function RemoteWindow({
     const active = gesture.current;
     if (active && !mode && live) move(point);
     gesture.current = undefined;
-    if (!active || !live || mode === "pan") return;
+    if (active && mode === "pan") {
+      setMode(undefined);
+      return;
+    }
+    if (!active || !live) return;
     const from = toDesktop(active.start);
     const current = toDesktop(point);
     const moved = distance(active.start, point) > 12;
     if (mode === "drag" && from && current && moved) {
       void input({ kind: "drag", ...from, toX: current.x, toY: current.y }, active.frame);
+      setMode(undefined);
+      return;
+    }
+    if (mode === "drag") {
       setMode(undefined);
       return;
     }
@@ -400,13 +422,13 @@ export function RemoteWindow({
       point,
       timer: setTimeout(() => {
         tap.current = undefined;
-        void input({ kind: "click", ...current }, visible);
+        void input({ kind: "click", ...current }, active.frame);
       }, 320),
     };
   };
 
-  const webPoint = (event: PointerEvent<HTMLElement>): Point => {
-    const box = event.currentTarget.getBoundingClientRect();
+  const webPoint = (event: { clientX: number; clientY: number }, target: HTMLElement): Point => {
+    const box = target.getBoundingClientRect();
     return rotated
       ? { x: event.clientY - box.top, y: box.right - event.clientX }
       : { x: event.clientX - box.left, y: event.clientY - box.top };
@@ -415,38 +437,72 @@ export function RemoteWindow({
     x: event.nativeEvent.locationX,
     y: event.nativeEvent.locationY,
   });
+  useLayoutEffect(() => {
+    wheelHandler.current = (event) => {
+      const delta = screenWheelDelta(event, wheelMotion.current);
+      if (!delta || !live || busy || displayMenu) return;
+      const from = toDesktop(webPoint(event, event.currentTarget as HTMLElement));
+      if (from) void input({ kind: "scroll", delta, ...from }, visible);
+    };
+  });
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    const node = viewport.current as unknown as HTMLElement;
+    const wheel = (event: WheelEvent) => wheelHandler.current?.(event);
+    const preventPinch = (event: Event) => event.preventDefault();
+    node.addEventListener("wheel", wheel, { passive: false });
+    node.addEventListener("gesturestart", preventPinch, { passive: false });
+    node.addEventListener("gesturechange", preventPinch, { passive: false });
+    return () => {
+      node.removeEventListener("wheel", wheel);
+      node.removeEventListener("gesturestart", preventPinch);
+      node.removeEventListener("gesturechange", preventPinch);
+    };
+  }, []);
+  const cancelGesture = () => {
+    gesture.current = undefined;
+    cancelTap();
+  };
   const gestures =
     Platform.OS === "web"
       ? ({
           onPointerDown: (event: PointerEvent<HTMLElement>) => {
-            if (!event.isPrimary || event.button !== 0) return;
-            begin(webPoint(event), event.pointerId);
-            if (gesture.current) event.currentTarget.setPointerCapture?.(event.pointerId);
+            if (!event.isPrimary) {
+              cancelGesture();
+              return;
+            }
+            if (event.button !== 0) return;
+            begin(webPoint(event, event.currentTarget), event.pointerId);
+            if (gesture.current) {
+              event.preventDefault();
+              event.currentTarget.setPointerCapture?.(event.pointerId);
+            }
           },
           onPointerMove: (event: PointerEvent<HTMLElement>) => {
-            if (gesture.current?.pointer === event.pointerId) move(webPoint(event));
+            if (gesture.current?.pointer === event.pointerId)
+              move(webPoint(event, event.currentTarget));
           },
           onPointerUp: (event: PointerEvent<HTMLElement>) => {
-            if (gesture.current?.pointer === event.pointerId) end(webPoint(event));
+            if (gesture.current?.pointer === event.pointerId)
+              end(webPoint(event, event.currentTarget));
           },
-          onPointerCancel: () => {
-            gesture.current = undefined;
-            cancelTap();
+          onPointerCancel: cancelGesture,
+          onLostPointerCapture: () => {
+            if (gesture.current) cancelGesture();
           },
           onContextMenu: (event: { preventDefault: () => void }) => event.preventDefault(),
         } as unknown as ComponentProps<typeof View>)
       : {
           onStartShouldSetResponder: () => live || mode === "pan",
-          onResponderGrant: (event: GestureResponderEvent) => begin(nativePoint(event)),
-          onResponderMove: (event: GestureResponderEvent) => {
-            if (event.nativeEvent.touches.length > 1) gesture.current = undefined;
-            move(nativePoint(event));
+          onResponderGrant: (event: GestureResponderEvent) => {
+            if (event.nativeEvent.touches.length === 1) begin(nativePoint(event));
           },
+          onResponderStart: (event: GestureResponderEvent) => {
+            if (event.nativeEvent.touches.length > 1) cancelGesture();
+          },
+          onResponderMove: (event: GestureResponderEvent) => move(nativePoint(event)),
           onResponderRelease: (event: GestureResponderEvent) => end(nativePoint(event)),
-          onResponderTerminate: () => {
-            gesture.current = undefined;
-            cancelTap();
-          },
+          onResponderTerminate: cancelGesture,
         };
   const status = !online
     ? "连接恢复中"
@@ -583,6 +639,20 @@ export function RemoteWindow({
               {status}
             </Text>
           </View>
+          {displays.length > 1 && (
+            <ScreenButton
+              label="切换显示器"
+              icon="desktop-outline"
+              iconOnly
+              disabled={!live || busy}
+              expanded={displayMenu}
+              onPress={() => {
+                cancelGesture();
+                setExpanded(false);
+                setDisplayMenu(!displayMenu);
+              }}
+            />
+          )}
           <ScreenButton
             label={landscape ? "竖屏" : "横屏"}
             icon={landscape ? "phone-portrait-outline" : "phone-landscape-outline"}
@@ -590,12 +660,15 @@ export function RemoteWindow({
             onPress={() => {
               setForcedLandscape(!landscape);
               setPan({ x: 0, y: 0 });
+              setMode(undefined);
+              setDisplayMenu(false);
             }}
           />
           <ScreenButton label="退出全屏" icon="close" iconOnly onPress={onClose} />
         </View>
         <View
           {...gestures}
+          ref={viewport}
           testID="remote-desktop-surface"
           onLayout={(event) => setStage(event.nativeEvent.layout)}
           style={[
@@ -621,6 +694,38 @@ export function RemoteWindow({
             </View>
           )}
         </View>
+        {displayMenu && (
+          <View style={styles.displayPicker}>
+            <Pressable
+              accessible={false}
+              tabIndex={-1}
+              style={[StyleSheet.absoluteFill, { top: 50 + (rotated ? insets.right : insets.top) }]}
+              onPress={() => setDisplayMenu(false)}
+            />
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              style={[styles.displayPanel, { top: 50 + (rotated ? insets.right : insets.top) }]}
+            >
+              {displays.map(({ id, primary }, index) => (
+                <ScreenButton
+                  key={id}
+                  label={displayName(index, primary)}
+                  icon={id === frame?.displayId ? "checkmark" : "desktop-outline"}
+                  selected={id === frame?.displayId}
+                  onPress={() => {
+                    setDisplayMenu(false);
+                    if (id === frame?.displayId) return;
+                    setMode(undefined);
+                    setPan({ x: 0, y: 0 });
+                    setZoom(1);
+                    selectDisplay(id);
+                  }}
+                  style={styles.displayOption}
+                />
+              ))}
+            </ScrollView>
+          </View>
+        )}
         {error && visible && !stale && (
           <Text style={styles.feedback} accessibilityRole="alert">
             {error}
@@ -735,6 +840,19 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  displayPicker: { ...StyleSheet.absoluteFillObject, zIndex: 2 },
+  displayPanel: {
+    position: "absolute",
+    right: 12,
+    width: 168,
+    maxHeight: "65%",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: tone.border,
+    backgroundColor: tone.panel,
+    padding: 4,
+  },
+  displayOption: { justifyContent: "flex-start" },
   label: { color: tone.text, fontSize: 14 },
   pressed: { backgroundColor: tone.border },
   disabled: { opacity: 0.45 },

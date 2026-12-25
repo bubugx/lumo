@@ -145,9 +145,10 @@ it("defers Markdown publication during conversation scrolling and publishes afte
   const { MarkdownCache: ScrollingCache } = await import("../src/lib/markdown-cache");
   const cache = new ScrollingCache(),
     notify = vi.fn();
+  handlers.wheel({ target: new ScrollTarget() });
+  expect(cache.parse("**完整正文**")).toBeUndefined();
   cache.subscribe("**完整正文**", notify);
   vi.advanceTimersByTime(0);
-  handlers.wheel({ target: new ScrollTarget() });
   workers[0].finish();
   expect(cache.read("**完整正文**")).toBeUndefined();
   expect(notify).not.toHaveBeenCalled();
@@ -156,8 +157,17 @@ it("defers Markdown publication during conversation scrolling and publishes afte
   vi.advanceTimersByTime(119);
   expect(notify).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);
-  expect(cache.read("**完整正文**")).toBeDefined();
+  expect(cache.readComplete("**完整正文**")?.text).toBe("**完整正文**");
   expect(notify).toHaveBeenCalledOnce();
+
+  handlers.wheel({ target: new ScrollTarget() });
+  expect(cache.parse("# 工作线程失败后的正文")).toBeUndefined();
+  cache.subscribe("# 工作线程失败后的正文", notify);
+  vi.advanceTimersByTime(0);
+  workers[0].onerror?.();
+  expect(cache.readComplete("# 工作线程失败后的正文")?.tree.children[0]).toMatchObject({
+    tagName: "h1",
+  });
 });
 it("coalesces obsolete streaming revisions and reuses cached parses across remounts", () => {
   vi.useFakeTimers();

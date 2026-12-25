@@ -43,8 +43,9 @@ export async function verifyConversationSwitchStability(page, output, phase) {
       tool: null,
     });
   });
+  const projectChats = page.getByRole("region", { name: "项目 A 的会话", exact: true });
   for (const i of [0, 1, 2]) {
-    await page.getByRole("button", { name: "稳定切换 " + i, exact: true }).click();
+    await projectChats.getByRole("button", { name: "稳定切换 " + i, exact: true }).click();
     await page.locator(`#message-stable-${i}-59 .message-artifact-card`).first().waitFor();
     await page.waitForTimeout(300);
   }
@@ -73,7 +74,7 @@ export async function verifyConversationSwitchStability(page, output, phase) {
         { capture: true, once: true },
       );
     }, i);
-    await page.getByRole("button", { name: "稳定切换 " + i, exact: true }).click();
+    await projectChats.getByRole("button", { name: "稳定切换 " + i, exact: true }).click();
     await page.waitForTimeout(500);
     const frames = await page.evaluate(() => window.__switchFrames);
     reports.push({ session: i, frames });

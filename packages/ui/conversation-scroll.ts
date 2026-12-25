@@ -69,13 +69,10 @@ export function createConversationScroll(
     const offset = part.getBoundingClientRect().top - top;
     if (offset <= 12) anchor = { element: part, id: part.id, offset, fallback: row };
   };
+  const findAnchor = (id: string) => content.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`);
   const anchorElement = (saved?: Anchor) => {
-    const element = saved?.element?.isConnected
-      ? saved.element
-      : saved?.id
-        ? content.ownerDocument.getElementById(saved.id)
-        : undefined;
-    return element && content.contains(element) ? element : undefined;
+    if (saved?.element && content.contains(saved.element)) return saved.element;
+    return saved?.id ? findAnchor(saved.id) : undefined;
   };
   const write = (next: number) => {
     viewport.scrollTop = Math.max(0, next);
@@ -183,7 +180,7 @@ export function createConversationScroll(
   resize.observe(content);
   const mutations = new MutationObserver(reconcile);
   mutations.observe(content, { childList: true, characterData: true, subtree: true });
-  viewport.addEventListener("scroll", scroll, { passive: true, capture: true });
+  viewport.addEventListener("scroll", scroll, { passive: true });
   viewport.addEventListener("wheel", wheel, { passive: true });
   viewport.addEventListener("touchstart", touchStart, { passive: true });
   viewport.addEventListener("touchmove", touchMove, { passive: true });
@@ -194,17 +191,12 @@ export function createConversationScroll(
       y = viewport.scrollTop;
       follow = next === "bottom";
       anchor =
-        next === "bottom"
-          ? undefined
-          : { ...next, element: document.getElementById(next.id) || undefined };
+        next === "bottom" ? undefined : { ...next, element: findAnchor(next.id) || undefined };
     },
   });
   if (!follow) {
-    const element = options.initial?.anchorId
-      ? document.getElementById(options.initial.anchorId)
-      : null;
-    if (element && content.contains(element))
-      anchor = { element, id: element.id, offset: options.initial?.anchorOffset || 0 };
+    const element = options.initial?.anchorId ? findAnchor(options.initial.anchorId) : null;
+    if (element) anchor = { element, id: element.id, offset: options.initial?.anchorOffset || 0 };
     else {
       write(y);
       remember();
@@ -238,7 +230,7 @@ export function createConversationScroll(
       controllers.delete(viewport);
       resize.disconnect();
       mutations.disconnect();
-      viewport.removeEventListener("scroll", scroll, true);
+      viewport.removeEventListener("scroll", scroll);
       viewport.removeEventListener("wheel", wheel);
       viewport.removeEventListener("touchstart", touchStart);
       viewport.removeEventListener("touchmove", touchMove);

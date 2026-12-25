@@ -61,6 +61,7 @@ import { ExecutionForm } from "./ExecutionBar";
 import { MessageHistory } from "./MessageHistory";
 import {
   ConversationComposerArea,
+  ConversationComposerFrame,
   ConversationModePicker,
   ConversationTimeline,
   ConversationWelcome,
@@ -129,6 +130,46 @@ function ConversationDraftEditor({
         }}
       />
     </>
+  );
+}
+
+function ConversationDraftAction({
+  draft,
+  hasOtherInput,
+  blocked,
+  submitting,
+  busy,
+  canSteer,
+  onStop,
+  onSubmit,
+}: {
+  draft: ReturnType<typeof useComposerDraft>;
+  hasOtherInput: boolean;
+  blocked: boolean;
+  submitting: boolean;
+  busy: boolean;
+  canSteer: boolean;
+  onStop: () => void;
+  onSubmit: () => void;
+}) {
+  const hasText = useSyncExternalStore(draft.subscribe, () => !!draft.getDraft().text.trim());
+  const canSubmit = (hasText || hasOtherInput) && !submitting && !blocked;
+  const showStop = busy && !canSubmit && !submitting;
+  const label = showStop
+    ? "停止任务"
+    : busy
+      ? canSteer
+        ? "发送补充要求"
+        : "加入等待队列"
+      : "发送任务";
+  return (
+    <ComposerSendButton
+      busy={showStop}
+      title={label}
+      aria-label={label}
+      disabled={!showStop && !canSubmit}
+      onClick={showStop ? onStop : onSubmit}
+    />
   );
 }
 
@@ -225,11 +266,9 @@ export const Conversation = memo(function Conversation({
     !!collaborationTarget ||
     (session?.mode === "team" &&
       (session.teamRun?.status === "active" ||
-        (session.teamRun?.hostManaged && session.teamRun.status === "waiting")));
+        (session.teamRun?.hostManaged === true && session.teamRun.status === "waiting")));
   const draftStore = useComposerDraft(workspaceId, session?.id);
-  const { getDraft, subscribe, updateDraft } = draftStore;
-  // The timeline and toolbar care about whether the draft can be sent.
-  const hasText = useSyncExternalStore(subscribe, () => !!getDraft().text.trim());
+  const { getDraft, updateDraft } = draftStore;
   const setText = useCallback(
     (value: SetStateAction<string>) => {
       updateDraft((draft) => ({
@@ -352,16 +391,6 @@ export const Conversation = memo(function Conversation({
       return next;
     });
   };
-  const hasInput = hasText || hasAttachments || references.length > 0;
-  const canSubmit = hasInput && !submitting && !importing && !pendingDesignReferences.length;
-  const showStop = busy && !canSubmit && !submitting;
-  const actionLabel = showStop
-    ? "停止任务"
-    : busy
-      ? canSteer
-        ? "发送补充要求"
-        : "加入等待队列"
-      : "发送任务";
   useEffect(() => {
     setEditing(null);
     setExecutionForm(null);
@@ -809,7 +838,6 @@ export const Conversation = memo(function Conversation({
         sessionId={session?.id}
         hasMessages={!!session?.messages.length}
         busy={busy}
-        fileDrop={fileDrop}
         sessionDropTarget={referenceFrom}
         wrapRef={composerRef}
       >
@@ -847,244 +875,255 @@ export const Conversation = memo(function Conversation({
             </UiButton>
           </div>
         )}
-        {session && workflowQuestion ? (
-          <WorkflowQuestion
-            key={workflowQuestion.id}
-            sessionId={session.id}
-            question={workflowQuestion}
-          />
-        ) : (
-          <>
-            {taskReview && (
-              <ConversationTaskReview item={taskReview} disabled={busy || submitting} />
-            )}
-            {(session?.kind !== "lumo" || project) && (
-              <div className="context-bar">
-                {session?.kind !== "lumo" && (
-                  <ConversationModePicker
-                    mode={session?.mode}
-                    disabled={busy}
-                    onChange={(mode) => {
-                      if (!session) {
-                        patch({ mode });
-                        return;
-                      }
-                      try {
-                        setSessionMode(session.id, mode);
-                      } catch (error) {
-                        s.notify(errorText(error));
-                      }
-                    }}
-                  />
-                )}
-
-                {session?.kind === "lumo" ? null : project ? (
-                  <ProjectOpenMenu
-                    project={session?.directory ? { ...project, path: session.directory } : project}
-                    onChange={() =>
-                      void s.addWorkspace(project.filePath ? "file" : "directory", true)
-                    }
-                    disabled={busy || embedded}
-                  />
-                ) : (
-                  <UiButton
-                    className="project-button"
-                    disabled={busy || embedded}
-                    onClick={() => void s.addWorkspace("file", true)}
-                  >
-                    选择或创建项目
-                  </UiButton>
-                )}
-                {project && projectRoots(project).length > 0 && (
-                  <ProjectGitBranch
-                    key={JSON.stringify([
-                      project.id,
-                      session?.directory || project.path,
-                      session?.id,
-                    ])}
-                    projectId={project.id}
-                    projectPath={session?.directory || project.path}
-                    sessionId={session?.id}
-                    busy={busy}
-                  />
-                )}
-                {project && (
-                  <ToolIconButton
-                    className="icon-button"
-                    disabled={busy || embedded}
-                    tooltip="移除项目关联"
-                    onClick={() => {
-                      patch({
-                        workspaceId: "",
-                        directory: undefined,
-                        nativeIds: {},
-                      });
-                      if (!embedded) s.update({ activeWorkspace: "" });
-                      void s.scan();
-                    }}
-                  >
-                    <X size={13} />
-                  </ToolIconButton>
-                )}
-              </div>
-            )}
-            <ComposerSurface>
-              <TextReferences
-                key={referenceSession}
-                references={references}
-                onRemove={(ids) => {
-                  removeReferences(referenceSession, ids);
-                  editorRef.current?.focus();
-                }}
-              />
-              <ComposerContexts
-                ids={session?.contextIds || []}
-                resources={s.resources}
-                onRemove={(id) =>
-                  patch({
-                    contextIds: session?.contextIds?.filter((item) => item !== id),
-                    nativeIds: {},
-                  })
-                }
-              />
-              <ComposerAttachments
-                attachments={attachments}
-                importing={importing}
-                sessionId={session?.id}
-                onRemove={(id) =>
-                  setAttachments((current) => current.filter((item) => item.id !== id))
-                }
-              />
-              <ConversationDraftEditor
-                key={`draft:${session?.id || "new"}`}
-                ref={editorRef}
-                draft={draftStore}
-                sessionId={session?.id}
-                pendingDesignReferences={pendingDesignReferences}
-                onRemoveDesignReference={(id) =>
-                  setMentionIds((ids) => ids.filter((value) => value !== id))
-                }
-                resources={[
-                  lumoMention,
-                  ...a2aSuggestions.map((item) =>
-                    session?.kind === "lumo" ? { ...item, description: "由 Lumo 管家派发" } : item,
-                  ),
-                  ...(desktop && session && workflowAssistantEnabled(s)
-                    ? [
-                        {
-                          id: WORKFLOW_CAPTURE,
-                          name: "需求整理",
-                          kind: "workflow",
-                          description: "把当前会话中已完成的任务整理成可复用的工作流",
-                        },
-                      ]
-                    : []),
-                  ...(workflowsEnabled
-                    ? workflows.map((workflow) => ({
-                        id: WORKFLOW_MENTION + workflow.id,
-                        name: workflow.name,
-                        kind: "workflow",
-                        description: workflow.description || "按已配置的步骤执行",
-                      }))
-                    : []),
-                  {
-                    id: "team:auto",
-                    name: "team",
-                    kind: "team",
-                    description: "启动团队协作，自动分配已有角色",
-                  },
-                  ...computers
-                    .filter((t) => !session?.deviceTask && t.online && t.supported)
-                    .map((t) => ({
-                      id: "device:" + t.deviceId,
-                      name: t.deviceName,
-                      kind: "device",
-                      description:
-                        "派发到电脑 · " +
-                        (t.state?.snapshot.workspaces.find((w) => w.id === t.workspaceId)?.name ||
-                          "请先配置执行项目"),
-                    })),
-                  ...resourceSuggestions,
-                ]}
-                mentionSources={mentionSources}
-                onAdd={(kind) => (kind === "file" ? void pickFiles() : setContextKind(kind))}
-                commands={[
-                  ...commands,
-                  ...(s.reportedCommands[agent?.id || ""] || []).filter(
-                    (c) => !commands.some((x) => x.name === c.name),
-                  ),
-                ]}
-                members={memberSuggestions}
-                onSubmit={submit}
-                onFiles={addAttachments}
-                placeholder={
-                  session?.kind === "lumo"
-                    ? "告诉 Lumo 你的目标…"
-                    : session?.mode === "team"
-                      ? canSteer
-                        ? "补充要求，团队会自动调整下一步…"
-                        : "描述任务，Agent 会自动分工协作…"
-                      : "随心输入，开始一个任务…"
-                }
-              />
-              <ConversationComposerToolbar
-                session={session}
-                agent={agent}
-                installed={installed}
-                permission={session?.permissionMode || s.defaultPermissionMode || "auto"}
-                onPermissionChange={(mode) => {
-                  void setSessionPermission(session?.id || "", mode).catch((e) =>
-                    s.notify(errorText(e)),
-                  );
-                }}
-                onPickFiles={() => void pickFiles()}
-                contextKind={contextKind}
-                onContextKindChange={setContextKind}
-                patch={patch}
-                onLeaveAgent={() => {
-                  if (session) rememberAgentSelection(session);
-                }}
-                device={session && <DevicePicker session={session} patch={patch} disabled={busy} />}
-                team={
-                  session?.mode === "team" ? (
-                    <RoleDirectory
-                      session={session}
-                      disabled={busy}
-                      onEdit={(r) =>
-                        setEditing(
-                          r || {
-                            id: uid(),
-                            name: "",
-                            agentId: agent?.id || "",
-                            profileId: "",
-                            identity: "",
-                            color: "#7b7b7b",
-                          },
-                        )
-                      }
-                    />
-                  ) : undefined
-                }
-              >
-                <VoiceButton
-                  target={{
-                    sessionId: session?.id,
-                    workspaceId,
-                    name: session?.name || "新会话",
-                  }}
-                  disabled={hidden || !!session?.archivedAt}
-                />
-                <ComposerSendButton
-                  busy={showStop}
-                  title={actionLabel}
-                  aria-label={actionLabel}
-                  disabled={!showStop && !canSubmit}
-                  onClick={showStop ? () => void s.stop(session?.id) : () => void submit()}
-                />
-              </ConversationComposerToolbar>
-            </ComposerSurface>
-          </>
+        {taskReview && !workflowQuestion && (
+          <ConversationTaskReview item={taskReview} disabled={busy || submitting} />
         )}
+        <ConversationComposerFrame fileDrop={fileDrop}>
+          {session && workflowQuestion ? (
+            <WorkflowQuestion
+              key={workflowQuestion.id}
+              sessionId={session.id}
+              question={workflowQuestion}
+            />
+          ) : (
+            <>
+              {(session?.kind !== "lumo" || project) && (
+                <div className="context-bar">
+                  {session?.kind !== "lumo" && (
+                    <ConversationModePicker
+                      mode={session?.mode}
+                      disabled={busy}
+                      onChange={(mode) => {
+                        if (!session) {
+                          patch({ mode });
+                          return;
+                        }
+                        try {
+                          setSessionMode(session.id, mode);
+                        } catch (error) {
+                          s.notify(errorText(error));
+                        }
+                      }}
+                    />
+                  )}
+
+                  {session?.kind === "lumo" ? null : project ? (
+                    <ProjectOpenMenu
+                      project={
+                        session?.directory ? { ...project, path: session.directory } : project
+                      }
+                      onChange={() =>
+                        void s.addWorkspace(project.filePath ? "file" : "directory", true)
+                      }
+                      disabled={busy || embedded}
+                    />
+                  ) : (
+                    <UiButton
+                      className="project-button"
+                      disabled={busy || embedded}
+                      onClick={() => void s.addWorkspace("file", true)}
+                    >
+                      选择或创建项目
+                    </UiButton>
+                  )}
+                  {project && projectRoots(project).length > 0 && (
+                    <ProjectGitBranch
+                      key={JSON.stringify([
+                        project.id,
+                        session?.directory || project.path,
+                        session?.id,
+                      ])}
+                      projectId={project.id}
+                      projectPath={session?.directory || project.path}
+                      sessionId={session?.id}
+                      busy={busy}
+                    />
+                  )}
+                  {project && (
+                    <ToolIconButton
+                      className="icon-button"
+                      disabled={busy || embedded}
+                      tooltip="移除项目关联"
+                      onClick={() => {
+                        patch({
+                          workspaceId: "",
+                          directory: undefined,
+                          nativeIds: {},
+                        });
+                        if (!embedded) s.update({ activeWorkspace: "" });
+                        void s.scan();
+                      }}
+                    >
+                      <X size={13} />
+                    </ToolIconButton>
+                  )}
+                </div>
+              )}
+              <ComposerSurface>
+                <TextReferences
+                  key={referenceSession}
+                  references={references}
+                  onRemove={(ids) => {
+                    removeReferences(referenceSession, ids);
+                    editorRef.current?.focus();
+                  }}
+                />
+                <ComposerContexts
+                  ids={session?.contextIds || []}
+                  resources={s.resources}
+                  onRemove={(id) =>
+                    patch({
+                      contextIds: session?.contextIds?.filter((item) => item !== id),
+                      nativeIds: {},
+                    })
+                  }
+                />
+                <ComposerAttachments
+                  attachments={attachments}
+                  importing={importing}
+                  sessionId={session?.id}
+                  onRemove={(id) =>
+                    setAttachments((current) => current.filter((item) => item.id !== id))
+                  }
+                />
+                <ConversationDraftEditor
+                  key={`draft:${session?.id || "new"}`}
+                  ref={editorRef}
+                  draft={draftStore}
+                  sessionId={session?.id}
+                  pendingDesignReferences={pendingDesignReferences}
+                  onRemoveDesignReference={(id) =>
+                    setMentionIds((ids) => ids.filter((value) => value !== id))
+                  }
+                  resources={[
+                    lumoMention,
+                    ...a2aSuggestions.map((item) =>
+                      session?.kind === "lumo"
+                        ? { ...item, description: "由 Lumo 管家派发" }
+                        : item,
+                    ),
+                    ...(desktop && session && workflowAssistantEnabled(s)
+                      ? [
+                          {
+                            id: WORKFLOW_CAPTURE,
+                            name: "需求整理",
+                            kind: "workflow",
+                            description: "把当前会话中已完成的任务整理成可复用的工作流",
+                          },
+                        ]
+                      : []),
+                    ...(workflowsEnabled
+                      ? workflows.map((workflow) => ({
+                          id: WORKFLOW_MENTION + workflow.id,
+                          name: workflow.name,
+                          kind: "workflow",
+                          description: workflow.description || "按已配置的步骤执行",
+                        }))
+                      : []),
+                    {
+                      id: "team:auto",
+                      name: "team",
+                      kind: "team",
+                      description: "启动团队协作，自动分配已有角色",
+                    },
+                    ...computers
+                      .filter((t) => !session?.deviceTask && t.online && t.supported)
+                      .map((t) => ({
+                        id: "device:" + t.deviceId,
+                        name: t.deviceName,
+                        kind: "device",
+                        description:
+                          "派发到电脑 · " +
+                          (t.state?.snapshot.workspaces.find((w) => w.id === t.workspaceId)?.name ||
+                            "请先配置执行项目"),
+                      })),
+                    ...resourceSuggestions,
+                  ]}
+                  mentionSources={mentionSources}
+                  onAdd={(kind) => (kind === "file" ? void pickFiles() : setContextKind(kind))}
+                  commands={[
+                    ...commands,
+                    ...(s.reportedCommands[agent?.id || ""] || []).filter(
+                      (c) => !commands.some((x) => x.name === c.name),
+                    ),
+                  ]}
+                  members={memberSuggestions}
+                  onSubmit={submit}
+                  onFiles={addAttachments}
+                  placeholder={
+                    session?.kind === "lumo"
+                      ? "告诉 Lumo 你的目标…"
+                      : session?.mode === "team"
+                        ? canSteer
+                          ? "补充要求，团队会自动调整下一步…"
+                          : "描述任务，Agent 会自动分工协作…"
+                        : "随心输入，开始一个任务…"
+                  }
+                />
+                <ConversationComposerToolbar
+                  session={session}
+                  agent={agent}
+                  installed={installed}
+                  permission={session?.permissionMode || s.defaultPermissionMode || "auto"}
+                  onPermissionChange={(mode) => {
+                    void setSessionPermission(session?.id || "", mode).catch((e) =>
+                      s.notify(errorText(e)),
+                    );
+                  }}
+                  onPickFiles={() => void pickFiles()}
+                  contextKind={contextKind}
+                  onContextKindChange={setContextKind}
+                  patch={patch}
+                  onLeaveAgent={() => {
+                    if (session) rememberAgentSelection(session);
+                  }}
+                  device={
+                    session && <DevicePicker session={session} patch={patch} disabled={busy} />
+                  }
+                  team={
+                    session?.mode === "team" ? (
+                      <RoleDirectory
+                        session={session}
+                        disabled={busy}
+                        onEdit={(r) =>
+                          setEditing(
+                            r || {
+                              id: uid(),
+                              name: "",
+                              agentId: agent?.id || "",
+                              profileId: "",
+                              identity: "",
+                              color: "#7b7b7b",
+                            },
+                          )
+                        }
+                      />
+                    ) : undefined
+                  }
+                >
+                  <VoiceButton
+                    target={{
+                      sessionId: session?.id,
+                      workspaceId,
+                      name: session?.name || "新会话",
+                    }}
+                    disabled={hidden || !!session?.archivedAt}
+                  />
+                  <ConversationDraftAction
+                    draft={draftStore}
+                    hasOtherInput={hasAttachments || references.length > 0}
+                    blocked={importing || pendingDesignReferences.length > 0}
+                    submitting={submitting}
+                    busy={busy}
+                    canSteer={canSteer}
+                    onStop={() => void s.stop(session?.id)}
+                    onSubmit={() => void submit()}
+                  />
+                </ConversationComposerToolbar>
+              </ComposerSurface>
+            </>
+          )}
+        </ConversationComposerFrame>
       </ConversationComposerArea>
       {executionForm && (
         <ExecutionForm

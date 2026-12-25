@@ -9,6 +9,7 @@ import {
   agentReasoningEfforts,
   isReasoningEffort,
   modelReasoningEfforts,
+  usesCursorModelVariants,
 } from "@lumo/protocol/reasoning-effort";
 import { readTranscriptBlock } from "./transcript-text";
 import { RemoteArtifacts } from "./remote-artifacts";
@@ -37,6 +38,7 @@ import { discoverModels } from "./agent-models";
 import {
   allowsCollaboration,
   allowsDesktopControl,
+  combinedRemoteScopeCapability,
   positionedScrollCapability,
   remoteScope,
   type RemoteAgentSelection,
@@ -165,11 +167,18 @@ export function createRemote(channel: string) {
     if (allowsDesktopControl(paired)) return connected ? "collaboration_screen" : "screen";
     return connected && allowsCollaboration(paired) ? "collaboration" : "approval";
   };
-  const consent = (allowed: boolean) => ({
-    type: "consent",
-    allowed,
-    ...(scope() === "collaboration" ? {} : { scope: scope() }),
-  });
+  let peerSupportsCombinedScope = false;
+  const consent = (allowed: boolean) => {
+    const granted = scope();
+    return {
+      type: "consent",
+      allowed,
+      ...(granted === "collaboration" ||
+      (granted === "collaboration_screen" && !peerSupportsCombinedScope)
+        ? {}
+        : { scope: granted }),
+    };
+  };
   const seen = new Set<string>();
   let selectedSession = "";
   let sideSession = "";
@@ -246,6 +255,7 @@ export function createRemote(channel: string) {
     clearTimeout(pairingTimer);
     reconnectTimer = undefined;
     connectionId = crypto.randomUUID();
+    peerSupportsCombinedScope = false;
     const current = connectionId;
     if (!config.trusted && config.expires > 0)
       pairingTimer = setTimeout(() => {
@@ -855,6 +865,7 @@ export function createRemote(channel: string) {
           "desktop_workspace_v1",
           "task_default_permission_v1",
           "task_defaults_v1",
+          "task_default_roles_v1",
           "task_global_automation_v1",
           "task_timeline_v1",
           "task_timeline_rich_v1",
@@ -996,7 +1007,9 @@ export function createRemote(channel: string) {
       !isReasoningEffort(reasoningEffort)
     )
       throw Error("思考深度无效，请重新选择");
-    if (reasoningEffort) {
+    // Cursor's ACP runtime validates legacy effort values against the session menu.
+    // The CLI model catalog now lists concrete variants without a separate effort menu.
+    if (reasoningEffort && !usesCursorModelVariants(agent.id)) {
       const session = hub.sessions.find((item) => item.id === args.sessionId);
       const cwd =
         session?.directory ||
@@ -2539,6 +2552,9 @@ export function createRemote(channel: string) {
         seen.add(message.payload.nonce);
         if (seen.size > 2000) seen.delete(seen.values().next().value!);
         if (request.type === "hello") {
+          peerSupportsCombinedScope =
+            Array.isArray(request.capabilities) &&
+            request.capabilities.includes(combinedRemoteScopeCapability);
           broadcast.negotiate(
             Array.isArray(request.capabilities) && request.capabilities.includes("snapshot_ack"),
           );

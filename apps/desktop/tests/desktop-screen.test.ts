@@ -7,7 +7,13 @@ import { DesktopScreen } from "../src/components/DesktopScreen";
 const input = vi.fn();
 const onFrameError = vi.fn();
 let image: HTMLImageElement;
-let render: (id: string, submit?: typeof input, width?: number, live?: boolean) => Promise<void>;
+let render: (
+  id: string,
+  submit?: typeof input,
+  width?: number,
+  live?: boolean,
+  loaded?: boolean,
+) => Promise<void>;
 const key = (key: string, options: KeyboardEventInit = {}) => {
   const event = new KeyboardEvent("keydown", { key, ...options, bubbles: true, cancelable: true });
   act(() => {
@@ -31,7 +37,7 @@ beforeEach(async () => {
   onFrameError.mockReset();
   const div = document.body.appendChild(document.createElement("div"));
   const root = createRoot(div);
-  render = async (id, submit = input, width = 960, live = true) => {
+  render = async (id, submit = input, width = 960, live = true, loaded = true) => {
     const frame = { id, revision: id, image: "test.jpeg", width, height: 540 };
     await act(async () =>
       root.render(
@@ -48,6 +54,7 @@ beforeEach(async () => {
     image = div.querySelector("img")!;
     image.setPointerCapture = vi.fn();
     image.getBoundingClientRect = () => new DOMRect(0, 0, width, 540);
+    if (loaded) act(() => image.dispatchEvent(new Event("load")));
   };
   await render("A");
   return async () => {
@@ -65,6 +72,19 @@ test("image errors are reported only after the current source finishes loading w
   Object.defineProperty(image, "complete", { value: true });
   image.dispatchEvent(new Event("error"));
   expect(onFrameError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "A" }));
+});
+
+test("a newly selected display accepts input only after its image loads", async () => {
+  await render("display-2", input, 960, true, false);
+  pointer("pointerdown");
+  pointer("pointerup");
+  await drain();
+  expect(input).not.toHaveBeenCalled();
+  act(() => image.dispatchEvent(new Event("load")));
+  pointer("pointerdown");
+  pointer("pointerup");
+  await drain();
+  expect(input).toHaveBeenCalledExactlyOnceWith({ kind: "click", x: 0.25, y: 0.5 });
 });
 
 test("only the focused image takes plain keys and Escape releases it", async () => {
