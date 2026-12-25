@@ -109,7 +109,8 @@ import { taskBoardStageOrder, moveTaskBoardStage } from "../lib/task-board-colum
 type View = "all" | "attention" | "running" | "review" | "done" | "archived";
 type DetailTab = "task" | "session" | "source" | "resources";
 function taskDetailTab(item: TaskInboxItem, currentSessionId?: string): DetailTab {
-  return item.executionLinked &&
+  return !item.recordedStage &&
+    item.executionLinked &&
     item.sessionId &&
     item.sessionId !== currentSessionId &&
     (item.executionWaiting || ["running", "review", "done"].includes(taskInboxStage(item)))
@@ -191,8 +192,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       computerReference(item?.id)?.deviceId || (!item ? creationComputer.current : undefined);
     return deviceId ? computerTaskDraft(deviceId, item) : localInboxDraft(item);
   };
-  const [items, setItems] = useState<TaskInboxItem[]>([]);
-  const [loaded, setLoaded] = useState(false),
+  const [items, setItems] = useState(() => version.items);
+  const [loaded, setLoaded] = useState(() => version.items.length > 0),
     [loadError, setLoadError] = useState("");
   const [item, setItem] = useState<TaskInboxItem>();
   const remoteComputer = computerReference(item?.id)?.deviceId;
@@ -445,14 +446,14 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   };
   const replace = (updated: TaskInboxItem) => {
     setItems((previous) => {
-      if (previous.some((entry) => entry.id === updated.id && entry.revision > updated.revision))
+      if (previous.some((entry) => entry.id === updated.id && entry.revision >= updated.revision))
         return previous;
       return [...previous.filter((entry) => entry.id !== updated.id), updated].sort(
         (a, b) => (a.order || 0) - (b.order || 0),
       );
     });
     setItem((previous) =>
-      previous?.id === updated.id && previous.revision <= updated.revision ? updated : previous,
+      previous?.id === updated.id && previous.revision < updated.revision ? updated : previous,
     );
   };
   const create = (stage: InboxBoardStage = "ready") => {
@@ -484,13 +485,6 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const remove = async (entries: TaskInboxItem[]) => {
     entries = entries.filter((entry) => !isComputerSessionExecution(entry));
     if (!entries.length || pending.current) return;
-    if (
-      !(await confirmAction(
-        `永久删除这 ${entries.length} 项任务？运行中的任务会先停止。删除后无法恢复，关联执行会话将同步归档。工作区先备份再清理；无法安全清理时保留任务并给出原因，正式成果继续保留。`,
-        { title: "永久删除任务", confirmText: "永久删除", danger: true },
-      ))
-    )
-      return;
     await perform("delete", async () => {
       const removed: string[] = [];
       const results: { title: string; result: string }[] = [];
@@ -1071,7 +1065,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 )}
               </>
             )}
-            {item.recordedStage && !item.executionLinked && (
+            {item.recordedStage && (
               <TaskInboxRecordedDelivery
                 key={item.id}
                 item={item}

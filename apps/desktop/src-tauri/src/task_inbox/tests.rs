@@ -1317,7 +1317,7 @@ fn reviewed_custom_path_is_the_actual_execution_directory_and_survives_delete_cl
     std::fs::write(path.join("keep.txt"), "unique user work").unwrap();
     complete_queue(&store, &started); started.stage = Some("done".into());
     assert!(workspace::release(&file, &mut started).unwrap_err().contains("用户管理"));
-    workspace::before_delete(&file, &mut started).unwrap();
+    workspace::before_delete(&file, &mut started, &[]).unwrap();
     assert_eq!(std::fs::read_to_string(path.join("keep.txt")).unwrap(), "unique user work");
     let saved = std::path::Path::new(&workspace.output_root).join("workspace").join(started.run_id.as_ref().unwrap()).join("keep.txt");
     assert_eq!(std::fs::read_to_string(saved).unwrap(), "unique user work");
@@ -1367,10 +1367,10 @@ fn selected_project_folders_execute_directly_and_keep_files_when_deleted() {
         assert_eq!(saved["sessions"][0]["directory"], work.path);
         std::fs::write(selected.join("output.txt"), "task result").unwrap();
         complete_queue(&store, &started);
-        workspace::before_delete(&file, &mut started).unwrap();
+        workspace::before_delete(&file, &mut started, &[]).unwrap();
         // A repeat checkpoint must remain bounded when the backup lives inside
         // the selected folder, and must never recursively copy itself.
-        workspace::before_delete(&file, &mut started).unwrap();
+        workspace::before_delete(&file, &mut started, &[]).unwrap();
         assert_eq!(std::fs::read_to_string(selected.join("output.txt")).unwrap(), "task result");
         if mode == "existing" {
             assert_eq!(std::fs::read_to_string(selected.join("original.txt")).unwrap(), "existing user content");
@@ -1381,6 +1381,112 @@ fn selected_project_folders_execute_directly_and_keep_files_when_deleted() {
         let relative_output = std::path::Path::new(&work.output_root).strip_prefix(&selected).unwrap();
         assert!(!backup.join(relative_output).exists());
     }
+}
+
+#[test]
+fn ready_tasks_can_be_manually_moved_to_review_or_done_without_a_run() {
+    let (_dir, store) = store();
+    let review = submit(&store, ready_proposal("manual-review"), source()).unwrap();
+    let done = submit(&store, ready_proposal("manual-done"), source()).unwrap();
+    let review = board::apply(&store, &action(&review, "mark-review", "mark-review")).unwrap();
+    assert_eq!(review.stage.as_deref(), Some("review"));
+    let done = board::apply(&store, &action(&done, "mark-done", "mark-done")).unwrap();
+    assert_eq!(done.stage.as_deref(), Some("done"));
+    for item in [&review, &done] {
+        assert_eq!(item.reviews.len(), 1);
+        assert_eq!(item.reviews[0].verdict, "record");
+        assert!(item.session_id.is_none() && item.run_id.is_none());
+        assert!(item.recorded_evidence.is_none());
+    }
+    assert!(board::apply(&store, &action(&done, "mark-again", "mark-review")).is_err());
+    let accepted = board::apply(&store, &action(&review, "accept-manual-review", "accept")).unwrap();
+    assert_eq!(accepted.stage.as_deref(), Some("done"));
+    let db = store.connection().unwrap();
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM host_queue", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn deleting_a_task_keeps_other_activity_in_its_project() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    let mut proposal = ready_proposal("delete-from-busy-project");
+    proposal.draft.workspace_id = "project".into();
+    let item = submit(&store, proposal, source()).unwrap();
+    let (mut started, _) = dispatch::start(&store, &file, &item.id, item.revision, item.draft, |_| unreachable!()).unwrap();
+    complete_queue(&store, &started);
+    store.claim("unrelated-run", "other-session", "agent.run", &json!({})).unwrap();
+    store.transition("unrelated-run", "running", &Value::Null).unwrap();
+    let path = dir.path().to_str().unwrap();
+    let lease = crate::checkpoints::activity::terminal(path, "other-session").unwrap().unwrap();
+    assert!(crate::checkpoints::activity::cleanup(path).is_err());
+
+    workspace::before_delete(&file, &mut started, &[]).unwrap();
+    board::apply(&store, &action(&started, "delete-busy-project", "delete")).unwrap();
+    assert!(get_on(&store.connection().unwrap(), &started.id).is_err());
+    assert_eq!(store.get("unrelated-run").unwrap().unwrap().status, "running");
+    assert_eq!(std::fs::read_to_string(dir.path().join("baseline.txt")).unwrap(), "original baseline");
+    lease.complete().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn deleting_a_project_task_leaves_already_persisted_artifacts_in_place() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    let mut proposal = ready_proposal("delete-with-large-artifact");
+    proposal.draft.workspace_id = "project".into();
+    let item = submit(&store, proposal, source()).unwrap();
+    let (mut started, _) = dispatch::start(
+        &store, &file, &item.id, item.revision, item.draft, |_| unreachable!(),
+    ).unwrap();
+    complete_queue(&store, &started);
+    let work = started.management.workspace.as_ref().unwrap();
+    assert_eq!(work.kind, "project");
+    let session = started.session_id.as_deref().unwrap();
+    let artifacts = crate::data_paths::artifacts(std::path::Path::new(&work.path), session).unwrap();
+    assert_eq!(artifacts, std::path::Path::new(&work.output_root));
+    let artifact = artifacts.join("retained.bin");
+    let bytes = 512 * 1024 * 1024 + 1;
+    std::fs::File::create(&artifact).unwrap().set_len(bytes).unwrap();
+
+    workspace::before_delete(&file, &mut started, &[]).unwrap();
+    board::apply(&store, &action(&started, "delete-with-large-artifact", "delete")).unwrap();
+    assert_eq!(artifact.metadata().unwrap().len(), bytes);
+}
+
+#[cfg(unix)]
+#[test]
+fn deleting_a_task_in_a_busy_non_git_directory_only_saves_session_artifacts() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    let custom = custom_directory();
+    let mut proposal = ready_proposal("delete-shared-directory");
+    proposal.draft.workspace_path = custom.path().to_string_lossy().into_owned();
+    let item = submit(&store, proposal, source()).unwrap();
+    let (mut started, _) = dispatch::start(
+        &store, &file, &item.id, item.revision, item.draft, |_| Ok("unused".into()),
+    ).unwrap();
+    complete_queue(&store, &started);
+    let work = started.management.workspace.as_ref().unwrap();
+    assert_eq!(work.kind, "directory");
+    let path = std::path::Path::new(&work.path);
+    assert!(crate::checkpoints::activity::cleanup(&work.path).unwrap().is_none());
+    let unrelated = path.join("other-session");
+    std::fs::create_dir(&unrelated).unwrap();
+    let bytes = 512 * 1024 * 1024 + 1;
+    std::fs::File::create(unrelated.join("active.bin")).unwrap().set_len(bytes).unwrap();
+    let artifacts = crate::data_paths::artifacts(path, started.session_id.as_deref().unwrap()).unwrap();
+    std::fs::write(artifacts.join("report.md"), "task delivery").unwrap();
+    let output = std::path::PathBuf::from(&work.output_root);
+
+    workspace::before_delete(&file, &mut started, std::slice::from_ref(&unrelated)).unwrap();
+    assert!(!output.join("workspace").exists());
+    let error = workspace::before_delete(&file, &mut started.clone(), &[]).unwrap_err();
+    assert!(error.contains("成果超过 512 MB"), "{error}");
+    board::apply(&store, &action(&started, "delete-shared-directory", "delete")).unwrap();
+    assert_eq!(std::fs::read_to_string(output.join("report.md")).unwrap(), "task delivery");
+    assert_eq!(unrelated.join("active.bin").metadata().unwrap().len(), bytes);
 }
 
 #[test]
@@ -1412,7 +1518,7 @@ fn multiple_projects_reach_native_scope_and_default_to_existing_directories() {
     let outside = custom_directory();
     assert!(crate::file_access::write_path(&saved, session["id"].as_str(), "", outside.path().join("new.txt").to_str().unwrap()).is_err());
     complete_queue(&store, &started);
-    workspace::before_delete(&file, &mut started).unwrap();
+    workspace::before_delete(&file, &mut started, &[]).unwrap();
     assert_eq!(std::fs::read_to_string(second.path().join("original.txt")).unwrap(), "second original");
     assert_eq!(std::fs::read_to_string(dir.path().join("baseline.txt")).unwrap(), "original baseline");
 }
@@ -1462,7 +1568,7 @@ fn custom_project_worktree_is_created_at_requested_empty_directory_and_never_rem
     item.management.workspace = Some(workspace.clone());
     item.session_id = Some("custom-project-session".into()); item.run_id = Some("custom-project-run".into()); item.stage = Some("done".into());
     std::fs::write(custom.path().join("baseline.txt"), "task output").unwrap();
-    workspace::before_delete(&file, &mut item).unwrap();
+    workspace::before_delete(&file, &mut item, &[]).unwrap();
     assert!(custom.path().is_dir());
     assert!(item.management.workspace.as_ref().unwrap().retained_commit.is_some());
     assert_eq!(std::fs::read_to_string(dir.path().join("baseline.txt")).unwrap(), "original baseline");
@@ -1507,7 +1613,7 @@ fn custom_directory_validation_and_missing_directory_recovery_preserve_user_owne
     std::fs::remove_dir(&workspace.path).unwrap();
     assert!(workspace::recover(&file, &item).unwrap_err().contains("不会自动重建"));
     assert!(workspace::prepare(&file, &item, "", "custom-missing-session").unwrap_err().contains("未创建替代"));
-    assert!(workspace::before_delete(&file, &mut item).unwrap_err().contains("恢复并保存"));
+    assert!(workspace::before_delete(&file, &mut item, &[]).unwrap_err().contains("恢复并保存"));
     assert!(!std::path::Path::new(&workspace.path).exists());
 }
 
@@ -1759,6 +1865,139 @@ fn deferred_approvals_preserve_the_first_decision_and_roll_back_stale_requests()
             .unwrap(),
         "interrupted"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_only_zcode_is_an_automatic_role_candidate() {
+    // The child gets isolated Windows installation roots without changing other tests' environment.
+    if std::env::var_os("LUMO_ZCODE_ROLE_TEST").is_none() {
+        let scratch = crate::data_paths::scratch(&format!("zcode-role-{}", uuid::Uuid::new_v4()))
+            .unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "task_inbox::tests::desktop_only_zcode_is_an_automatic_role_candidate",
+                "--nocapture",
+            ])
+            .env("LUMO_ZCODE_ROLE_TEST", "1")
+            .env("LOCALAPPDATA", scratch.path())
+            .env_remove("ProgramFiles")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+
+    let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+    let root = local.join("Programs/ZCode");
+    let path = std::env::join_paths([&root]).unwrap();
+    let path = path.to_str().unwrap();
+    let mut snapshot = json!({
+        "agents": [{
+            "id": "zcode", "name": "ZCode", "protocol": "zcode",
+            "command": "zcode", "args": ["app-server"]
+        }],
+        "roles": [{"id": "writer", "name": "文档专家", "agentId": "zcode", "identity": "写文档"}]
+    });
+    assert!(roles::automatic_candidates(&snapshot, path).is_empty());
+
+    std::fs::create_dir_all(root.join("resources/glm")).unwrap();
+    std::fs::create_dir_all(root.join("resources/config/provider")).unwrap();
+    for name in ["ZCode.exe", "resources/app.asar", "resources/glm/zcode.cjs"] {
+        std::fs::write(root.join(name), "").unwrap();
+    }
+    std::fs::write(
+        root.join("resources/glm/.node-bundle-meta.json"),
+        json!({"runtime": "electron-node", "entry": "zcode.cjs", "platform": "win32-x64"})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(roles::automatic_candidates(&snapshot, path).is_empty());
+
+    std::fs::write(root.join("resources/config/provider/zcode-builtin.json"), "{}").unwrap();
+    assert_eq!(
+        roles::automatic_candidates(&snapshot, path),
+        vec![json!({"id": "writer", "name": "文档专家", "responsibilities": "写文档"})]
+    );
+
+    snapshot["agents"][0]["args"] = json!(["app-server", "--custom"]);
+    assert!(roles::automatic_candidates(&snapshot, path).is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_desktop_zcode_can_be_selected_without_a_cli() {
+    use std::{os::unix::fs::PermissionsExt, path::PathBuf};
+
+    // Use a separate home so the check never launches the developer's ZCode.
+    const FIXTURE_HOME: &str = "LUMO_ZCODE_MACOS_TEST_HOME";
+    if std::env::var_os(FIXTURE_HOME).is_none() {
+        let scratch = crate::data_paths::scratch(&format!("zcode-role-{}", uuid::Uuid::new_v4()))
+            .unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "task_inbox::tests::macos_desktop_zcode_can_be_selected_without_a_cli",
+                "--nocapture",
+            ])
+            .env(FIXTURE_HOME, scratch.path())
+            .env("HOME", scratch.path())
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(scratch.path()).unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+
+    let home = PathBuf::from(std::env::var_os(FIXTURE_HOME).unwrap());
+    let root = home.join("Applications/ZCode.app/Contents");
+    let exe = root.join("MacOS/ZCode");
+    let resources = root.join("Resources");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(resources.join("glm")).unwrap();
+    std::fs::create_dir_all(resources.join("config/provider")).unwrap();
+    std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for name in ["app.asar", "glm/zcode.cjs", "config/provider/zcode-builtin.json"] {
+        std::fs::write(resources.join(name), "{}").unwrap();
+    }
+    std::fs::write(
+        resources.join("glm/.node-bundle-meta.json"),
+        json!({"runtime": "electron-node", "entry": "zcode.cjs", "platform": "darwin-arm64"})
+            .to_string(),
+    )
+    .unwrap();
+
+    let mut snapshot = json!({
+        "agents": [{
+            "id": "zcode", "name": "ZCode", "protocol": "zcode",
+            "command": "zcode", "args": ["app-server"]
+        }],
+        "roles": [{"id": "writer", "name": "文档专家", "agentId": "zcode", "identity": "写文档"}]
+    });
+    let path = home.to_str().unwrap();
+    assert!(crate::resolve_command("zcode", path).is_none());
+    let mut agent: crate::types::Agent =
+        serde_json::from_value(snapshot["agents"][0].clone()).unwrap();
+    crate::zcode_desktop::prepare(&mut agent).unwrap();
+    assert_eq!(PathBuf::from(agent.command), dunce::canonicalize(exe).unwrap());
+    assert_eq!(
+        roles::automatic_candidates(&snapshot, path),
+        vec![json!({"id": "writer", "name": "文档专家", "responsibilities": "写文档"})]
+    );
+    snapshot["agents"][0]["args"] = json!(["app-server", "--custom"]);
+    assert!(roles::automatic_candidates(&snapshot, path).is_empty());
 }
 
 #[test]

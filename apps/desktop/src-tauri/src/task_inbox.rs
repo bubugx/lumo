@@ -532,28 +532,30 @@ pub(crate) fn list(
         .map_err(error)?;
     let mut items = Vec::new();
     for id in ids {
-        let mut item = get_on(&db, &id)?;
-        item.original = None;
-        if item.draft.instruction.chars().count() > 500 {
-            item.draft.instruction = item.draft.instruction.chars().take(500).collect();
-            item.truncated = true;
-        }
-        item.source.evidence = item.source.evidence.map(|v| v.chars().take(500).collect());
-        item.draft.note.clear();
-        item.draft.attachments.clear();
-        for value in item.draft.parameters.values_mut() {
-            if value.chars().count() > 200 {
-                *value = value.trim().chars().take(200).collect();
-                item.truncated = true;
-            }
-        }
-        items.push(item);
+        items.push(summary(get_on(&db, &id)?));
     }
     Ok(Page {
         items,
         total,
         counts,
     })
+}
+fn summary(mut item: Item) -> Item {
+    item.original = None;
+    if item.draft.instruction.chars().count() > 500 {
+        item.draft.instruction = item.draft.instruction.chars().take(500).collect();
+        item.truncated = true;
+    }
+    item.source.evidence = item.source.evidence.map(|v| v.chars().take(500).collect());
+    item.draft.note.clear();
+    item.draft.attachments.clear();
+    for value in item.draft.parameters.values_mut() {
+        if value.chars().count() > 200 {
+            *value = value.trim().chars().take(200).collect();
+            item.truncated = true;
+        }
+    }
+    item
 }
 pub(crate) fn update(
     store: &HostStore,
@@ -790,9 +792,14 @@ pub async fn task_inbox_list(
     .map_err(error)?
 }
 #[tauri::command]
-pub async fn task_inbox_get(app: AppHandle, id: String) -> Result<Item, String> {
+pub async fn task_inbox_get(app: AppHandle, id: String, compact: Option<bool>) -> Result<Item, String> {
     let store = app.state::<crate::Hub>().host.clone();
-    tauri::async_runtime::spawn_blocking(move || get_on(&store.connection()?, &id))
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut connection = store.connection()?;
+        let db = connection.transaction().map_err(error)?;
+        let item = get_on(&db, &id)?;
+        Ok(if compact == Some(true) { summary(item) } else { item })
+    })
         .await
         .map_err(error)?
 }

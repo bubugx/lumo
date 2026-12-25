@@ -3,8 +3,8 @@
 <h1 align="center">
   <a href="https://lumo.org.cn">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-20261216/lumo-lockup-dark.png" />
-      <img src="docs/assets/readme-20261216/lumo-lockup-light.png" alt="Lumo" width="420" />
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/lumo-lockup-dark.png" />
+      <img src="https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/lumo-lockup-light.png" alt="Lumo" width="420" />
     </picture>
   </a>
 </h1>
@@ -25,7 +25,7 @@ Use your own CLI accounts, models, and tools.
 
 </div>
 
-![Lumo native desktop: project conversations and a deliverable preview](docs/assets/readme-20261216/workbench.png)
+![Lumo native desktop: project conversations and a deliverable preview](https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/workbench.png)
 
 Example workspace in the native desktop app.
 
@@ -147,7 +147,7 @@ and artifacts.
 <details>
 <summary>View the team console and shared handoffs</summary>
 
-![Native Lumo team console showing saved collaboration and handoff records](docs/assets/readme-20261216/collaboration.png)
+![Native Lumo team console showing saved collaboration and handoff records](https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/collaboration.png)
 
 </details>
 
@@ -176,7 +176,7 @@ each computer. Project files do not sync automatically.
 [Device guide](docs/user-guide.md#设备连接与多电脑协作) · [Mobile guide](docs/mobile.md#配对)
 
 <p align="center">
-  <img src="docs/assets/user-guide/mobile-lumo.webp" alt="Lumo concierge follows tasks on a paired phone" width="224" />
+  <img src="https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/user-guide/mobile-lumo.webp" alt="Lumo concierge follows tasks on a paired phone" width="224" />
 </p>
 
 ## 🧩 Plugins and recurring work
@@ -228,7 +228,7 @@ components and separately licensed plugins retain their own terms.
 
 ## ❤️ Sponsors
 
-[![Lumo Sponsors · Yuzu · Meet our sponsors](docs/assets/readme-20261216/sponsors-en.png)](https://lumo.org.cn/sponsors)
+[![Lumo Sponsors · Yuzu · Meet our sponsors](https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/sponsors-en.png)](https://lumo.org.cn/sponsors)
 
 ## 🙌 Contributing
 

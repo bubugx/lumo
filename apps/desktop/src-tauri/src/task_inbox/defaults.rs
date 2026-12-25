@@ -236,7 +236,8 @@ pub async fn task_defaults_save(app: AppHandle, settings: Settings) -> Result<Se
     })
         .await
         .map_err(error)??;
-    super::changed(&app);
+    let _ = app.emit("task-defaults-settings-changed", ());
+    super::scheduling_changed(&app);
     Ok(result)
 }
 
@@ -327,7 +328,8 @@ pub(crate) async fn dispatch(
     })
     .await
     .map_err(error)??;
-    super::changed(&context.app);
+    let _ = context.app.emit("task-defaults-settings-changed", ());
+    super::scheduling_changed(&context.app);
     Ok(result)
 }
 

@@ -104,17 +104,96 @@ fn applies(rule: &Rule, prompt: &str, explicit: bool) -> bool {
         .filter(|s| !s.is_empty())
         .any(|term| prompt.contains(&term.to_lowercase()))
 }
+
+// A scan, a saved task and a managed home may name the same directory via
+// different aliases (Windows 8.3, junctions or /var vs /private/var on macOS).
+// Compare both sides in the same namespace. Cache per turn, never across turns.
+#[derive(Default)]
+struct ScopePaths {
+    directories: std::collections::HashMap<std::path::PathBuf, Option<std::path::PathBuf>>,
+}
+
+impl ScopePaths {
+    fn resolve<'a>(&mut self, raw: &'a str) -> std::borrow::Cow<'a, str> {
+        let path = Path::new(raw);
+        if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
+            return std::borrow::Cow::Borrowed(raw);
+        }
+        // Do not probe UNC shares during preparation of a saved task.
+        #[cfg(windows)]
+        if !matches!(path.components().next(), Some(std::path::Component::Prefix(p))
+            if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+        {
+            return std::borrow::Cow::Borrowed(raw);
+        }
+        // Snapshot contents can outlive the file. Resolve the deepest existing
+        // prefix, retaining the rest of the path and its component boundaries.
+        for prefix in path.ancestors() {
+            let resolved = self.directories.entry(prefix.to_owned())
+                .or_insert_with(|| dunce::canonicalize(prefix).ok());
+            let Some(base) = resolved else { continue };
+            if base.as_path() == prefix {
+                break;
+            }
+            if let Ok(tail) = path.strip_prefix(prefix) {
+                if let Some(value) = base.join(tail).to_str() {
+                    return std::borrow::Cow::Owned(value.to_owned());
+                }
+            }
+            break;
+        }
+        std::borrow::Cow::Borrowed(raw)
+    }
+}
+
 fn descendant(path: &str, root: &str) -> bool {
     if root.is_empty() {
         return false;
     }
     let path = Path::new(path);
     let root = Path::new(root);
-    path != root
-        && path.starts_with(root)
-        && !path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return false;
+    }
+    #[cfg(windows)]
+    return windows_descendant(path, root);
+    #[cfg(not(windows))]
+    { path != root && path.starts_with(root) }
+}
+
+#[cfg(windows)]
+fn windows_descendant(path: &Path, root: &Path) -> bool {
+    use std::path::{Component, Prefix::*};
+    let mut parts = path.components();
+    let mut roots = root.components();
+    if let (Some(Component::Prefix(a)), Some(Component::Prefix(b))) = (parts.next(), roots.next()) {
+        match (a.kind(), b.kind()) {
+            (Disk(a) | VerbatimDisk(a), Disk(b) | VerbatimDisk(b)) if a.eq_ignore_ascii_case(&b) => {}
+            (UNC(a, s) | VerbatimUNC(a, s), UNC(b, t) | VerbatimUNC(b, t))
+                if a.eq_ignore_ascii_case(b) && s.eq_ignore_ascii_case(t) => {}
+            _ => return false,
+        }
+    } else {
+        return path != root && path.starts_with(root);
+    }
+    let mut case_differs = false;
+    for expected in roots {
+        let Some(actual) = parts.next() else { return false };
+        if actual != expected {
+            if !actual.as_os_str().eq_ignore_ascii_case(expected.as_os_str()) {
+                return false;
+            }
+            case_differs = true;
+        }
+    }
+    let remaining = parts.count();
+    if remaining == 0 || !case_differs {
+        return remaining != 0;
+    }
+    // A case-sensitive NTFS directory may contain both App and app. Only
+    // consult the filesystem for ambiguous spellings, not for every resource.
+    let Some(parent) = path.ancestors().nth(remaining) else { return false };
+    matches!((parent.canonicalize(), root.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 pub(super) fn encode_component(text: &str) -> String {
     let mut result = String::new();
@@ -136,6 +215,7 @@ pub(super) struct Selected {
 pub(super) fn select(
     config: &Value,
     workspaces: &[&Value],
+    selected_projects: &[&Value],
     last: &Value,
     prompt: &str,
 ) -> Selected {
@@ -148,14 +228,29 @@ pub(super) fn select(
             ids.insert(id);
         }
     }
+    let mut paths = ScopePaths::default();
+    let roots: Vec<_> = workspaces.iter().map(|w| paths.resolve(string(w, "path"))).collect();
+    let library = paths.resolve(string(config, "libraryRoot"));
+    let homes: Vec<_> = array(config, "workspaces").iter()
+        .map(|project| (project, paths.resolve(string(project, "homePath"))))
+        .filter(|(_, home)| !home.is_empty())
+        .collect();
+    let in_project = |path: &str| roots.iter().any(|root| descendant(path, root));
     let resources: Vec<_> = array(config, "resources")
         .iter()
         .filter(|r| {
             let explicit = ids.contains(string(r, "id"));
-            (r["enabled"] == true || explicit)
-                && (workspaces.iter().any(|w| descendant(string(r, "path"), string(w, "path")))
-                    || (!array(config, "workspaces").iter().any(|project| descendant(string(r, "path"), string(project, "homePath")))
-                        && descendant(string(r, "path"), string(config, "libraryRoot"))))
+            if r["enabled"] != true && !explicit {
+                return false;
+            }
+            let path = paths.resolve(string(r, "path"));
+            if let Some((owner, _)) = homes.iter()
+                .filter(|(_, home)| descendant(&path, home))
+                .max_by_key(|(_, home)| Path::new(home.as_ref()).components().count())
+            {
+                return selected_projects.iter().any(|p| p["id"] == owner["id"]);
+            }
+            in_project(&path) || descendant(&path, &library)
         })
         .collect();
     let mut knowledge_paths = Vec::new();
@@ -176,7 +271,7 @@ pub(super) fn select(
                 if !applies(&rule, prompt, explicit) {
                     continue;
                 }
-                let label = if workspaces.iter().any(|w| descendant(path, string(w, "path"))) {
+                let label = if in_project(&paths.resolve(path)) {
                     "项目规则"
                 } else {
                     "用户规则"
@@ -257,4 +352,16 @@ pub(super) fn select(
         knowledge_paths,
         mcp_servers,
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_resource_boundaries() {
+    assert!(descendant(r"\\?\UNC\server\share\team\SKILL.md", r"\\SERVER\share\team"));
+    assert!(descendant(r"\\server\share\team\a", r"\\?\UNC\server\share\team"));
+    assert!(descendant(r"\\?\D:\project\a", r"d:\project"));
+    assert!(!descendant(r"\\?\D:\project-old\a", r"D:\project"));
+    assert!(!descendant(r"\\?\D:\project\..\a", r"D:\project"));
+    assert!(!descendant(r"\\?\D:\project", r"D:\project"));
+    assert!(!descendant(r"\\?\UNC\server\other\team\a", r"\\server\share\team"));
 }

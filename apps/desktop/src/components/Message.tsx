@@ -61,6 +61,7 @@ import { MessageAttachment } from "./MessageAttachment";
 import { lazy, memo, Suspense, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useConversationSource, type ConversationTextBlock } from "../lib/conversation-source";
 import { computerObjectId } from "../lib/computer-identity";
+import { openWorkspaceBrowser } from "../lib/browser-navigation";
 import { useShallow } from "zustand/react/shallow";
 import { TaskCheckpoints } from "./TaskCheckpoints";
 import { openWorkflowArtifact } from "../lib/workflow-conversation";
@@ -657,8 +658,15 @@ export const MessageView = memo(function MessageView({
               <a
                 className="plugin-push-source"
                 href={pushSourceUrl}
-                target="_blank"
-                rel="noreferrer"
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  try {
+                    openWorkspaceBrowser(pushSourceUrl, undefined, ownerId || sessionId);
+                  } catch (error) {
+                    useHub.getState().notify(errorText(error));
+                  }
+                }}
               >
                 <span>{pluginPush.sourceRef.label}</span>
                 <ArrowUpRight size={11} aria-hidden="true" />
