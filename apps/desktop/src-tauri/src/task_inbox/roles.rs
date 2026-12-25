@@ -49,7 +49,7 @@ fn launchable_agent(agent: &Value, path: &str) -> bool {
     {
         return true;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if agent["id"] == "zcode" {
         return serde_json::from_value::<crate::types::Agent>(agent.clone())
             .ok()
