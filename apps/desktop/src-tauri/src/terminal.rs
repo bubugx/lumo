@@ -398,7 +398,22 @@ mod tests {
             )
             .unwrap();
         drop(pty.slave);
-        let status = child.wait().unwrap();
+        // An account command must be able to start before any terminal viewer
+        // attaches. Bound the wait even if ConPTY is waiting for a cursor reply.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                drop(pty.master);
+                let _ = std::fs::remove_dir_all(&directory);
+                panic!("account command stalled without a terminal viewer");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
         drop(pty.master);
         let mut output = String::new();
         reader.read_to_string(&mut output).unwrap();
@@ -411,18 +426,23 @@ mod tests {
     #[test]
     fn windows_terminal_child_keeps_the_selected_directory() {
         let directory =
-            std::env::temp_dir().join(format!("lumo-terminal-cwd-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("lumo 终端 cwd-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&directory).unwrap();
         let canonical = std::fs::canonicalize(&directory).unwrap();
+        // A redirected cmd may replace non-ASCII directory names with '?'.
+        // Read a unique marker by relative path instead of decoding "cd".
+        let marker = uuid::Uuid::new_v4().to_string();
+        let file = directory.join("cwd.txt");
+        std::fs::write(&file, &marker).unwrap();
         let output = std::process::Command::new("cmd.exe")
-            .args(["/D", "/C", "cd"])
+            .args(["/D", "/C", "type cwd.txt"])
             .current_dir(dunce::simplified(&canonical))
             .output()
             .unwrap();
         assert!(output.status.success());
         assert!(!String::from_utf8_lossy(&output.stderr).contains("UNC"));
-        let selected = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(std::fs::canonicalize(selected.trim()).unwrap(), canonical);
+        assert_eq!(output.stdout, marker.as_bytes());
+        std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(directory).unwrap();
     }
     #[test]
