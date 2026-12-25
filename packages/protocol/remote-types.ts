@@ -226,6 +226,7 @@ export type RemoteApproval = {
   };
 };
 export type RemoteScope = "approval" | "screen" | "collaboration" | "collaboration_screen";
+export const combinedRemoteScopeCapability = "collaboration_screen";
 
 export function remoteScope(value: unknown): RemoteScope {
   if (value === undefined) return "collaboration";
@@ -285,7 +286,10 @@ export type RemoteScreenInput =
   | { kind: "scroll"; delta: number; x?: number; y?: number }
   | { kind: "text"; text: string }
   | { kind: "key"; key: keyof typeof screenKeys };
+export type RemoteDisplay = { id: string; primary: boolean };
 export type RemoteWindowFrame = {
+  displayId?: string;
+  displays?: RemoteDisplay[];
   id: string;
   revision: string;
   image?: string;

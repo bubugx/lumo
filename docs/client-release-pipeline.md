@@ -2,50 +2,65 @@
 
 本流程管理桌面客户端版本、四个平台的构建产物、GitHub Release、官网下载清单与桌面签名更新。服务端部署、移动端版本号和 npm 插件发布继续使用各自的版本与入口。
 
-## 流程与职责
+## 分支与发布
 
-入口是 `.github/workflows/client-release.yml`：固定来源 SHA、校验版本及成功的主分支 Verify，判断本次是否需要构建或同步，并将决定写入 Actions Summary。普通功能提交没有改变桌面版本时，到这里结束。自动入口只接受主分支 Verify 完成；手动恢复从 `main` dispatch，并在 `ref` 中指定 SHA 或 tag。创建版本 tag 不再触发另一轮构建，避免发布凭据或人工恢复创建标签时重复编译。
+| 分支 | 用途 | 合入方式 |
+| --- | --- | --- |
+| `feature/<主题>` | 新功能 | PR 到 `main`，通过 `Verified` 后合入 |
+| `fix/<主题>` | 缺陷修复、兼容性改造 | PR 到 `main`，通过 `Verified` 后合入 |
+| `perf/<主题>` | 性能或构建效率优化 | PR 到 `main`，通过 `Verified` 后合入 |
+| `release/vX.Y.Z` | 确定版本、更新说明和构建来源 | 正式发布、官网同步和公网验收成功后，CI 创建并合并 PR |
 
-实际发布调用 `.github/workflows/client-release-build.yml`。只有需要构建或同步的运行进入发布并发组；检查构建使用独立的并发组。这样普通 Verify 完成事件不再排在一小时的构建后面，也不会占用正式发布的等待位置。正式发布仍串行执行，既有防版本回退检查继续生效。GitHub 的并发组不保证 FIFO，并且只保留一个等待运行；应在当前版本完成发布和官网同步后，再合并下一份版本 PR。
+日常 PR 采用 Conventional Commits，如 `feat:`、`fix:`、`perf:`。普通 PR 使用 squash 合并，发布 PR 使用 merge commit，让 tag 指向的源码提交进入 `main` 历史。版本在发布时确定。兼容修复及性能改进通常递增 patch，向后兼容的新功能递增 minor，破坏性变更递增 major。
 
 ```mermaid
 flowchart TD
-  A[主分支 Verify 成功 / 主分支手动运行] --> P[计划：固定 SHA、版本、验证记录]
-  P -->|版本未变化| N[记录无需发布，结束]
-  P -->|新构建| W[Linux：实际创建同源 tag 和私有草稿]
-  W -->|新构建| F[macOS 证书与更新密钥实际签名预检]
-  F --> B[四平台并行构建]
-  P -->|复用成功归档| R[检查运行身份、四平台成功记录和归档有效期]
-  R --> W
-  W -->|复用成功归档| V
-  B --> V[汇总：来源、大小、哈希、签名校验]
-  V --> G[草稿上传、核对附件、公开 Release]
-  P -->|已公开版本 / sync| S[官网同步]
-  G -->|publish| S
-  S --> E[公网下载、验签、更新接口验收]
+  A[功能、修复或优化 PR] --> M[Verified 通过后合入 main]
+  M --> B[从通过 Verify 的 main 创建 release/vX.Y.Z]
+  B --> C[版本元数据同步，分支 Verify 通过]
+  C --> T[推送指向该提交的 vX.Y.Z tag]
+  T --> D[固定源码、写入预检和签名预检]
+  D --> E[四平台构建、校验附件、公开 GitHub Release]
+  E --> F[官网同步和公网验收]
+  F --> G[CI 通过 PR 把发布提交合入 main]
 ```
-
-产品构建始终 checkout 计划中经过验证的 SHA。汇总与官网同步另外 checkout 计划中的 `tooling_sha`，并在该目录安装其冻结依赖。自动发布使用刚通过 Verify 的来源提交作为工具版本，避免主分支在验证结束前又有新提交时，依赖尚未验证的新工具而失败。手动恢复使用本次工作流提交中的工具，该提交也必须有成功的主分支 Verify。修复发布脚本后可以恢复旧版本，无须改变旧 tag 或重新编译客户端。汇总仍从产品源码目录读取移动版本，所有平台的 `release-source.json` 必须匹配原始产品 SHA。
 
 ## 正常发布
 
-1. 功能 PR 使用 Conventional Commits 的 squash 标题合并，例如 `fix: correct task recovery`、`feat: add task filters`。`fix` 默认递增 patch，`feat` 默认递增 minor，破坏性变更遵循 Release Please 的 SemVer 规则；普通文档和维护提交通常不单独触发版本递增。
-2. `Verify` 始终检查工作区。原生输入改变、路径未分类、比较失败、比较基线没有成功的主分支 Verify，或手动 / 合并队列执行时，在 macOS、Windows 检查 Rust 库并运行 preparation、任务持久化和 Git 操作测试。仅文档、界面或服务目录改变，且基线已有成功主分支验证时，允许跳过原生矩阵；Rust、锁文件、脚本、协议、编译内嵌资源及未知路径仍要求原生验证。`Verified` 同时检查分类结果、工作区结果以及原生矩阵的成功或符合条件的跳过，分类失败不放行。PR 更新会取消同一 PR 的旧验证。仓库分支规则应将 `Verified` 设为主分支必需检查。
-3. 主分支验证成功后，`Prepare release` 自动创建或更新一份草稿 Release PR。它更新 `apps/desktop/version.txt`、桌面 package、Tauri、Cargo、Cargo.lock、Release Please manifest，以及 `docs/releases/<version>.json` 更新说明。移动端和插件版本不随之修改。
-4. 核对版本与说明，将 Release PR 标为可评审并合并。机器人通过 `GITHUB_TOKEN` 写入分支后显式 dispatch `Verify`，保证验证属于该分支的实际 HEAD，不依赖机器人写入再次触发 push 事件。
-5. 合并后的 `Verify` 成功时，`Client release` 检测桌面版本是否相对第一父提交改变。普通主分支提交不会重发同一版本。目标 SHA 必须在当前 `main` 历史中，并有本仓库同一 SHA 的成功 `Verify` push 记录。
-6. 正式新构建先在 Linux 重新确认来源通过主分支 Verify，使用与最终发布相同的凭据实际创建固定来源 tag 和私有草稿。写入 403 会在分配 macOS runner、编译四平台之前停止。随后在 macOS 解码、导入既有 P12，核对固定证书指纹，并对小文件实际签名；更新私钥也对小文件签名，使用既有公钥验证内容和签名绑定的版本。失败时停止四平台编译。四个平台固定 checkout 产品 SHA 后构建，每个平台输出 `release-source.json`，记录 SHA、桌面和移动版本、平台、检查或正式构建类型、构建时的服务 origin。
-7. 汇总步骤要求所有平台齐全，逐一核对来源、版本、服务地址、文件大小、SHA-256，以及三种桌面更新的签名和签名绑定的版本。验证后生成 `release-provenance.json`，保存源提交和全部附件的哈希清单。
-8. 所有产物验证成功后才向预检创建的私有草稿上传安装包。上传后再次核对完整附件清单，再公开 Release。预检不上传占位安装包，也不公开草稿。相同来源和版本重试时复用 tag 和草稿；已经公开的附件保持不可变。
-9. 官网同步从已公开 Release 重新读取并核对元数据、附件哈希及源 tag，然后登记下载清单与签名更新。最后实际下载产物核对 SHA-256、验签，并检查官网清单、旧版本更新接口和当前版本的 204 响应。
+1. 将本版产品改动分别通过 PR 合入 `main`，确认当前 `main` 的 Verify 成功。在干净工作区同步分支，使用示例版本号创建发布分支。
+
+   ```sh
+   git fetch origin main
+   git switch -c release/v0.2.16 origin/main
+   ```
+
+2. 更新 `apps/desktop/version.txt`，在 `docs/releases/CHANGELOG.md` 添加对应版本标题与发布说明。运行版本同步，检查 Git 差异。移动端版本、服务端部署和插件发布使用各自入口。
+
+   ```sh
+   node scripts/desktop-release-version.mjs --write
+   pnpm exec prettier --write apps/desktop/package.json apps/desktop/src-tauri/tauri.conf.json .release-please-manifest.json
+   node scripts/desktop-release-version.mjs --check
+   ```
+
+3. 提交并推送发布分支。等待 GitHub Actions 的 `Verify` 对该分支当前提交成功，再创建并推送同版本 tag。推送 tag 即启动正式发布。一个版本完成回合后，再准备下一个版本。
+
+   ```sh
+   git push -u origin release/v0.2.16
+   # 等这次分支 push 的 GitHub Verify 通过后再执行下面两行。
+   git tag -a v0.2.16 -m "Lumo v0.2.16"
+   git push origin refs/tags/v0.2.16
+   ```
+
+4. `Client release` 检查 tag、远端发布分支、桌面版本和成功的 Verify 是否指向同一提交，并固定通过 Verify 的工具版本。它复用签名预检及四平台构建（macOS ARM64、macOS Intel、Windows x64、Android），生成 `release-provenance.json`，核对源码、版本、服务地址、SHA-256 和更新签名后公开 GitHub Release。
+5. 官网重新下载并核对公开附件，登记下载清单和更新信息，实际验签并检查更新接口。通过后 CI 创建发布 PR，使用 GitHub 的合并接口和必需检查把原始 tag 提交合入 `main`，再启动一次主分支 Verify。发布分支可在回合后清理。官网验收失败时，已公开的 Release 保留，自动回合等待官网重试成功。
 
 桌面 macOS ARM64、macOS Intel、Windows x64 的签名更新与 Android APK 同批分发。Android 保持现有独立移动版本和开发预览签名，不将其声明为正式应用商店签名包；Apple 持久应用身份签名与 Tauri 更新签名也继续分别校验。
 
 ## 一次性仓库配置
 
-在仓库 Settings → Actions → General 允许 GitHub Actions 创建 PR。默认发布使用工作流的 `GITHUB_TOKEN`。若实际 tag / Release 写入仍被 GitHub 拒绝，可配置专用于本仓库的 `LUMO_RELEASE_TOKEN`；预检、上传和同步使用同一凭据选择。它需要 Contents 写入、Actions 读取，以及完成 Release PR 标签登记所需的 Issues 写入、Pull requests 读取。具体缺失权限以 GitHub 响应为准，不能仅凭 YAML 或仓库默认权限推断。脚本不从本机登录自动复制 token，也不自动创建仓库 Secret。Release PR 保持草稿，用户审核并合并后进入正式发布。
+仓库 Settings → Branches 中，`main` 要求通过 PR 合入，必需检查为 GitHub Actions 的 `Verified`，管理员也受此规则限制。禁用强推和删除。为配合单维护者和 CI 回合，PR 无固定审批人数，且无需先更新到最新 `main`；GitHub 仍检查合并冲突。发布分支只承载版本相关文件。Settings → Rulesets 中，`v*` tag 禁止修改和删除。Settings → Actions → General 中，允许 GitHub Actions 创建 PR，并保留默认只读权限。发布工作流按 job 申请所需的写权限。仓库需允许 merge commit。
 
-将分支保护或 ruleset 的必需检查设为 `Verified`，并按团队规则要求 PR 与人工评审。工作流包含合并队列支持；是否启用队列由仓库设置决定。仓库设置不会因为修改 YAML 自动改变。
+默认使用 `GITHUB_TOKEN` 进行发布及回合。若 Release 写入被 GitHub 拒绝，可配置仓库专用的 `LUMO_RELEASE_TOKEN` 供发布和同步使用。它需要 Contents 写入及 Actions 读取，历史 Release Please 标签登记另用到 Issues 写入和 Pull requests 读取。
 
 配置以下 Actions Variables：
 
@@ -78,7 +93,7 @@ macOS 预检使用临时 keychain，并在成功或失败后清理。预检和�
 
 ## 手动检查和失败恢复
 
-在 Actions → Client release → Run workflow，工作流分支选择 `main`，`ref` 填已经通过主分支验证的完整 SHA 或 tag。留空时使用本次运行对应的主分支提交。
+在 Actions → Client release → Run workflow，工作流分支选择 `main`，正式发布恢复时在 `ref` 填原 tag。四平台检查构建可使用通过 Verify 的 `main` 提交，留空使用当前工作流提交。
 
 | mode | 行为 |
 | --- | --- |
@@ -87,11 +102,11 @@ macOS 预检使用临时 keychain，并在成功或失败后清理。预检和�
 | `publish` | 构建、校验、公开 Release 并同步官网；已有公开 Release 时直接进入同步，不重建附件 |
 | `sync` | 仅从既有公开 Release 重试官网同步与公网验证 |
 
-构建失败时可重跑失败 job；同一 workflow run 已成功的平台产物保留 14 天。预检创建的 tag 和私有草稿固定到原始已验证提交。修复构建环境或发布工具时可以继续重试同一版本；若必须改变产品源码，需要递增版本，不能移动既有 tag。上传失败时，已创建的同源 tag 与草稿继续使用；草稿中的不完整或不匹配附件可以替换。正式公开后，附件不允许删除、替换或改变源提交。
+构建失败时可重跑失败 job；同一 workflow run 已成功的平台产物保留 14 天。版号 tag 和预检创建的私有草稿固定到原始已验证提交。修复构建环境或发布工具时可以继续重试同一版本；若必须改变产品源码，需要递增版本，不能移动既有 tag。上传失败时，已创建的同源 tag 与草稿继续使用；草稿中的不完整或不匹配附件可以替换。正式公开后，附件不允许删除、替换或改变源提交。
 
 例如，只有 macOS Intel 构建失败时，在该运行选择 **Re-run failed jobs**。不要选择 Re-run all jobs，否则会主动重编译另外三个已经成功的平台。
 
-四个平台已构建成功、发布步骤失败时，可以在新的手动运行中选择 `source=build`，`ref` 保持原始源 SHA，`artifact_run_id` 填原 `Client release` 运行 ID，并使用 `mode=draft` 或 `publish`。工作流验证原运行属于本仓库主分支、其工作流提交通过 Verify、四个平台 build 均成功后，直接下载同一批产物，再完整核对来源、版本、哈希与签名。产物过期或任一平台未成功时，需要重新构建。
+四个平台已构建成功、发布步骤失败时，可以在新的手动运行中选择 `source=build`，`ref` 保持原始源 SHA，`artifact_run_id` 填原 `Client release` 运行 ID，并使用 `mode=draft` 或 `publish`。工作流验证原运行来自本仓库，且对应来源通过 Verify、四个平台 build 均成功后，直接下载同一批产物，再完整核对来源、版本、哈希与签名。产物过期或任一平台未成功时，需要重新构建。
 
 这一恢复入口使用当前已通过主分支 Verify 的工作流提交中的发布工具，客户端版本配置和产物仍固定在原源 SHA；因此发布脚本修复后可以恢复既有版本，无需重新编译。`mode=sync` 配合原运行 ID，也可以使用已验证的新工具修复既有版本的分发。GitHub 的按标签查询不返回草稿；发布器会另外分页查找草稿，同标签有多个草稿时稳定恢复最早的一个。
 
@@ -106,10 +121,10 @@ macOS 预检使用临时 keychain，并在成功或失败后清理。预检和�
 | 签名预检 | 恢复原 P12、对应密码或更新密钥后重跑失败 job | 预检成功后才开始 |
 | 某个平台构建 | 原运行 Re-run failed jobs | 只重跑失败平台 |
 | 汇总、GitHub API 或上传 | 原运行重跑失败 job；发布工具已修复时使用 `artifact_run_id` | 复用成功归档 |
-| 公开 Release 后官网同步 | `mode=sync`、`ref=v<version>` | 否；无需旧构建归档 |
+| 公开 Release 后官网同步或回合 PR | 重跑失败 job，或用 `mode=sync`、`ref=v<version>` | 否；无需旧构建归档 |
 | 归档已过期或缺失 | 从同一已验证源码重新构建 | 是；不能跳过来源和签名校验 |
 
-复用归档时，计划阶段要求旧运行为本仓库主分支的已完成 Client release，工作流来源提交通过 Verify，四个平台均有成功构建记录，并且四份 `client-<platform>` 归档未过期。支持改造前的直接构建 job 和改造后的可复用工作流 job。下载后仍重新核对产品来源、版本、哈希和签名。同步一个已经公开的版本时，不要求保留这些构建归档。
+复用归档时，计划阶段要求旧运行为本仓库已经完成的 Client release，并且 tag 或主分支来源通过 Verify，四个平台均有成功构建记录，并且四份 `client-<platform>` 归档未过期。支持改造前的直接构建 job 和改造后的可复用工作流 job。下载后仍重新核对产品来源、版本、哈希和签名。同步一个已经公开的版本时，不要求保留这些构建归档。
 
 GitHub 读取请求遇到网络错误、429、部分 5xx 或明确限流的 403 时，最多尝试三次，单次重试等待不超过 5 秒。普通权限 403、404、较长限流直接失败，错误保留 HTTP 状态、GitHub request ID、结构化错误消息和要求的权限；凭据与控制字符会被过滤。POST、PATCH 和上传不做盲目重试；重跑发布步骤时先读取既有草稿和附件，再补齐缺失内容。
 
@@ -197,7 +212,7 @@ pnpm run release --tag v0.1.69 --verify
 
 本机部署配置仍由 `deploy/.env.local` 加载，显式环境变量优先。`--verify` 需要配置更新公钥。此入口只登记已发布客户端，不部署服务端，也不发布 npm 插件。
 
-仅维护版本元数据时，可在 Release PR 工作区运行：
+在发布分支维护版本元数据时运行以下命令。
 
 ```sh
 node scripts/desktop-release-version.mjs --write

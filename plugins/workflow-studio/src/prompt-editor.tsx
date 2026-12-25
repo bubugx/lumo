@@ -16,9 +16,9 @@ const icons: Record<string, any> = {
   mcp: Plug,
   knowledge: BookOpen,
 };
-const variablePattern = /^(?:input|previous|(?:outputs|context)\.[a-z0-9_-]+)$/;
+const variablePattern = /^(?:input|previous|(?:outputs|context)\.[a-zA-Z0-9_-]+)$/;
 const referencePattern =
-  /\{\{\s*(input|previous|(?:outputs|context)\.[a-z0-9_-]+)\s*\}\}|\[@([^\]\r\n]*)\]\(lumo-resource:(skill|mcp|knowledge)\/([^\s)]+)\)/g;
+  /\{\{\s*(input|previous|(?:outputs|context)\.[a-zA-Z0-9_-]+)\s*\}\}|\[@([^\]\r\n]*)\]\(lumo-resource:(skill|mcp|knowledge)\/([^\s)]+)\)/g;
 const grammar = StarterKit.configure({
   blockquote: false,
   bold: false,

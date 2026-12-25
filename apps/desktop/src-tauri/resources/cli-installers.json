@@ -181,7 +181,7 @@
           "allowBuild": ["@deveco/deveco-code"],
           "runtimeBins": ["devecocli"],
           "probe": "acp-subcommand",
-          "notice": "首次使用时请在终端运行 deveco auth consent 查看产品协议。使用华为内置模型需运行 deveco auth login。HarmonyOS 构建和设备调试需要配置 DevEco Studio 工具链。"
+          "notice": "安装后可在「使用设置」中查看产品协议并登录华为账号。HarmonyOS 构建和设备调试需要配置 DevEco Studio 工具链。"
         }
       ]
     },

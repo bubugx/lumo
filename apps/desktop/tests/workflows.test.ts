@@ -46,6 +46,26 @@ const review = node("review", { kind: "review", fail: "draft", pass: "deliver" }
 const cycle = [node("draft", { next: "review" }), review, node("deliver")];
 
 describe("workflow graph", () => {
+  it("expands mixed-case output and shared keys without folding case", async () => {
+    const flow = graph([
+      node("draft", { outputKey: "reportText", shareKey: "API_RESULT", next: "deliver" }),
+      node("deliver", {
+        prompt: "{{outputs.reportText}} / {{ context.API_RESULT }} / {{outputs.reporttext}}",
+      }),
+    ]);
+    const prompts: string[] = [];
+    await executeWorkflow(
+      flow,
+      async (visit) => {
+        prompts.push(visit.prompt!);
+        return "summary";
+      },
+      vi.fn(),
+      () => false,
+    );
+    expect(prompts[1]).toBe("summary / summary / （outputs.reporttext 尚无值）");
+  });
+
   it("passes results and review feedback between visits, and traverses the selected branches", async () => {
     const seen = vi.fn(async ({ node, attempt }) =>
       node.kind === "review"

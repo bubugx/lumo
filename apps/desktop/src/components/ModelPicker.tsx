@@ -17,12 +17,19 @@ import { shouldShowSelectSearch } from "@lumo/ui/select";
 import {
   modelReasoningEfforts,
   reasoningEffortLabel,
+  usesCursorModelVariants,
   visibleModelReasoningEfforts,
   type ReasoningEffort,
 } from "@lumo/protocol/reasoning-effort";
 import "../model-picker.less";
 import { desktop, errorText } from "../lib/bridge";
-import { cachedModels, discoverModels, modelCacheKey, restoreModels } from "../lib/agent-models";
+import {
+  cachedModels,
+  discoverModels,
+  modelCacheKey,
+  modelCatalogGeneration,
+  restoreModels,
+} from "../lib/agent-models";
 import { useHub } from "../lib/store";
 import { instanceAgent } from "../lib/provider-instances";
 import type { Agent, AgentModel, Session } from "../lib/types";
@@ -61,8 +68,10 @@ function LocalModelPicker({
   variant = "compact",
   inherited,
   catalog,
+  agentId = agent?.id,
 }: {
   agent?: Agent;
+  agentId?: string;
   session?: ModelSelection & { workspaceId?: string };
   disabled: boolean;
   patch: (data: Partial<Session>) => void;
@@ -88,14 +97,11 @@ function LocalModelPicker({
       workspaces: state.workspaces,
     })),
   );
-  const [localModels, setModels] = useState<AgentModel[]>([]);
-  const [localLoading, setLoading] = useState(false);
+  const [local, setLocal] = useState<{ key: string; loading?: boolean; error?: string }>({
+    key: "",
+  });
   const [refresh, setRefresh] = useState(0);
-  const [localError, setError] = useState("");
-  const models = catalog?.models || localModels;
   const profiles = agent?.protocol === "acp" ? [] : catalog?.profiles || s.profiles;
-  const loading = catalog?.loading ?? localLoading;
-  const error = catalog?.error ?? localError;
   const suppliedCatalog = !!catalog;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -125,6 +131,10 @@ function LocalModelPicker({
   const modelSelection = value ? session : inherited;
   const reasoningModel = modelSelection?.nativeModel;
   const key = agent ? modelCacheKey(agent, cwd, reasoningModel) : "";
+  const generation = modelCatalogGeneration();
+  const models = catalog?.models ?? (accountError ? [] : cachedModels(key) || []);
+  const loading = catalog?.loading ?? (!accountError && local.key === key && !!local.loading);
+  const error = catalog?.error ?? (accountError || (local.key === key ? local.error : ""));
   const installedKey = JSON.stringify(
     s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed)),
   );
@@ -145,40 +155,24 @@ function LocalModelPicker({
     };
   }, [installedKey, cwd, suppliedCatalog]);
   useEffect(() => {
-    if (suppliedCatalog) return;
+    if (suppliedCatalog || !agent || !desktop || accountError) return;
     let alive = true;
-    setModels(cachedModels(key) || []);
-    setError("");
-    if (accountError) {
-      setModels([]);
-      setError(accountError);
-      setLoading(false);
-      return;
-    }
-    if (!agent || !desktop) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    void restoreModels(key).then((items) => {
-      if (alive && items) setModels(items);
-    });
     const force = refreshSeen.current !== refresh;
     refreshSeen.current = refresh;
+    void restoreModels(key).then((items) => {
+      if (alive) setLocal({ key, loading: force || !items });
+    });
     void discoverModels(agent, cwd, force, reasoningModel)
-      .then((items) => {
-        if (alive) setModels(items);
+      .then(() => {
+        if (alive) setLocal({ key });
       })
       .catch((e) => {
-        if (alive) setError(errorText(e));
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
+        if (alive) setLocal({ key, error: force || !cachedModels(key) ? errorText(e) : "" });
       });
     return () => {
       alive = false;
     };
-  }, [key, refresh, accountError, suppliedCatalog]);
+  }, [key, generation, refresh, accountError, suppliedCatalog]);
   const defaultModel = models.find((m) => m.isDefault);
   const findModel = (id?: string) => (id ? models.find((model) => model.id === id) : defaultModel);
   const selectedModel = modelSelection?.profileId
@@ -195,7 +189,8 @@ function LocalModelPicker({
   const efforts = visibleModelReasoningEfforts(selectedModel?.id, supportedEfforts);
   const effortLabel = (id: string) => reasoningEffortLabel(id, supportedEfforts);
   const hasEffort =
-    efforts.length > 0 || (!!session?.reasoningEffort && catalog?.allowReasoning !== false);
+    !usesCursorModelVariants(agentId) &&
+    (efforts.length > 0 || (!!session?.reasoningEffort && catalog?.allowReasoning !== false));
   const form = variant === "form";
   const compactEffort = hasEffort && !form;
   const currentEffort = session?.reasoningEffort || selectedModel?.defaultReasoningEffort;

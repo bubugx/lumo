@@ -195,6 +195,30 @@ const qa = {
     }
     if (command === "task_inbox_get")
       return structuredClone(items.find((item) => item.id === args.id));
+    if (command === "task_inbox_submit") {
+      const { draft, idempotencyKey, clarificationRequired } = args.proposal;
+      const entry = {
+        ...draft,
+        ...(scenarios.has("start-failure") && !draft.automation
+          ? { automation: { ...defaultTaskAutomation(), roleMode: "direct" } }
+          : {}),
+        id: idempotencyKey,
+        stage: clarificationRequired ? "clarify" : "ready",
+        revision: 1,
+        state: "pending",
+        source: { kind: "manual", id: "manual", name: "手动创建", eventId: idempotencyKey },
+        projectRequired: false,
+        requiredParameters: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      items = [...items, entry];
+      return structuredClone(entry);
+    }
+    if (command === "task_inbox_start" && scenarios.has("start-failure")) {
+      writes.push({ action: "start", ...args });
+      throw Error("已达到任务并发上限");
+    }
     if (command === "notification_channels") return [];
     if (command === "host_skill_health") return { skills: [] };
     if (command === "task_inbox_update") {
@@ -215,6 +239,12 @@ const qa = {
       if (args.request.action === "delete") items = items.filter((item) => item !== entry);
       if (["clarify", "ready"].includes(args.request.action)) {
         entry.stage = args.request.action;
+        entry.revision++;
+      }
+      if (args.request.action === "accept") {
+        if (entry.stage !== "review" || entry.runId !== args.request.runId)
+          throw Error("执行轮次已更新，请重新查看交付后验收");
+        entry.stage = "done";
         entry.revision++;
       }
       if (args.request.action === "reorder") {

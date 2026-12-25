@@ -1,7 +1,7 @@
 //! Shared streaming installer process lifetime, cancellation and bounded logging.
 use crate::installations::Context;
 use std::{collections::BTreeMap, path::Path, process::Stdio, time::Duration};
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::io::AsyncReadExt;
 
 pub(super) async fn run(
     program: &str,
@@ -62,7 +62,7 @@ async fn run_with_deadline(
             .to_string_lossy(),
         args.join(" ")
     ))?;
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::background_command(program);
     cmd.args(args)
         .envs(environment)
         .current_dir(cwd)
@@ -157,7 +157,7 @@ async fn run_with_deadline(
         }
         #[cfg(windows)]
         if let Some(id) = child.id() {
-            let _ = Command::new("taskkill.exe")
+            let _ = crate::background_command("taskkill.exe")
                 .args(["/PID", &id.to_string(), "/T", "/F"])
                 .output()
                 .await;

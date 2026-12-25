@@ -5,7 +5,7 @@ import { verifyPluginArchive } from "../../../apps/server/src/plugin-package.ts"
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 test("Skydive installs as a self-contained verified plugin archive", async () => {
   const directory = await mkdtemp(join(tmpdir(), "lumo-skydive-pack-"));
@@ -13,11 +13,20 @@ test("Skydive installs as a self-contained verified plugin archive", async () =>
     execFileSync(process.execPath, [resolve(import.meta.dirname, "../build.mjs")], {
       stdio: "pipe",
     });
+    // Windows ships npm.cmd, which execFileSync cannot launch without a shell.
+    const [command, ...args] =
+      process.platform === "win32"
+        ? [process.execPath, join(dirname(process.execPath), "node_modules/npm/bin/npm-cli.js")]
+        : ["npm"];
     const packed = JSON.parse(
-      execFileSync("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", directory], {
-        cwd: resolve(import.meta.dirname, ".."),
-        encoding: "utf8",
-      }),
+      execFileSync(
+        command,
+        [...args, "pack", "--ignore-scripts", "--json", "--pack-destination", directory],
+        {
+          cwd: resolve(import.meta.dirname, ".."),
+          encoding: "utf8",
+        },
+      ),
     )[0];
     const { metadata, manifest } = await verifyPluginArchive(
       await readFile(join(directory, packed.filename)),

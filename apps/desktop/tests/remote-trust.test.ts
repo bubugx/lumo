@@ -71,9 +71,16 @@ test("collaboration consent changes without interrupting desktop control or its 
       expect.objectContaining({ room: config.room }),
     );
     expect(boundary.call).not.toHaveBeenCalledWith("remote_access_open");
-    const hello = () =>
-      encryptPacket(config.key, config.room, { type: "hello", name: "Android" }, (n) =>
-        crypto.getRandomValues(new Uint8Array(n)),
+    const hello = (combinedScope = true) =>
+      encryptPacket(
+        config.key,
+        config.room,
+        {
+          type: "hello",
+          name: "Android",
+          capabilities: combinedScope ? ["snapshot_ack", "collaboration_screen"] : ["snapshot_ack"],
+        },
+        (n) => crypto.getRandomValues(new Uint8Array(n)),
       );
     const activeId = () =>
       boundary.call.mock.calls
@@ -96,6 +103,10 @@ test("collaboration consent changes without interrupting desktop control or its 
       allowed: true,
       scope: "collaboration_screen",
     });
+    await boundary.listener({
+      payload: { type: "packet", payload: hello(false), connectionId: activeId() },
+    });
+    expect(packets().at(-1)).toEqual({ type: "consent", allowed: true });
     const oldId = activeId();
     await remoteStart(config);
     const newId = activeId();

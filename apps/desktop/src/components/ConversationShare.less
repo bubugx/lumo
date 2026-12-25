@@ -79,7 +79,7 @@
 .share-message-control {
   position: absolute;
   inset-inline-start: -24px;
-  inset-block-start: 5px;
+  inset-block-start: 13px;
   display: grid;
   justify-items: center;
   gap: 6px;
@@ -91,8 +91,14 @@
   background: #bb8426;
 }
 .message[data-share-row] {
+  padding-block: 8px;
+  padding-inline-end: 12px;
   border-radius: 8px;
   transition: background-color var(--motion-fast, 160ms) ease-out;
+
+  &:not(.user) {
+    padding-inline-start: 12px;
+  }
 }
 .message[data-share-checked] {
   background: var(--workbench-selection);
@@ -255,11 +261,20 @@
 .share-management-heading {
   justify-content: space-between;
 }
-.share-management {
-  margin-block-start: 12px;
-}
 .share-settings-content {
   max-width: 760px;
+}
+.share-settings-heading.settings-heading {
+  align-items: center;
+
+  h1 {
+    margin: 0;
+  }
+
+  .share-device-select {
+    min-width: 0;
+    max-width: 50%;
+  }
 }
 .share-record {
   display: grid;

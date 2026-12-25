@@ -145,6 +145,36 @@ export const workflowAuthoringInstructions = [
   "所有节点须从 start 可到达，至少一条路线能正常完成，节点数 1 至 40，maxSteps 为 1 至 100。ID 仅用字母、数字、下划线和连字符。不要猜测未配置的资源、角色、工具或子工作流。不输出坐标、版本或工作流 ID。",
 ].join("\n");
 
+function serializeCatalog(catalog: Record<string, unknown[]>) {
+  const limit = 18_000;
+  const full = JSON.stringify(catalog);
+  if (full.length <= limit) return full;
+
+  // Reserve space for the envelope and the largest possible omission counts.
+  const groups = Object.entries(catalog);
+  const kept: Record<string, unknown[]> = {};
+  const omitted: Record<string, number> = {};
+  for (const [key, entries] of groups) {
+    kept[key] = [];
+    omitted[key] = entries.length;
+  }
+  const result = { ...kept, omitted };
+  let remaining = limit - JSON.stringify(result).length;
+  // Take turns so a long resource list cannot crowd out child workflows.
+  const rounds = Math.max(...groups.map(([, entries]) => entries.length));
+  for (let i = 0; i < rounds && remaining > 0; i++) {
+    for (const [key, entries] of groups) {
+      if (i >= entries.length) continue;
+      const cost = JSON.stringify(entries[i]).length + (kept[key].length ? 1 : 0);
+      if (cost > remaining) continue;
+      kept[key].push(entries[i]);
+      omitted[key]--;
+      remaining -= cost;
+    }
+  }
+  return JSON.stringify(result);
+}
+
 export function workflowAuthoringData(
   state: Hub,
   session: Session | undefined,
@@ -170,7 +200,7 @@ export function workflowAuthoringData(
       .filter((resource) => ["skill", "mcp", "knowledge"].includes(resource.kind)),
     workflows: library.map(({ id, name }) => ({ id, name })),
   };
-  const references = "可用资源目录\n" + JSON.stringify(catalog).slice(0, 18_000);
+  const references = "可用资源目录\n" + serializeCatalog(catalog);
   return transcript ? references + "\n\n来源会话记录\n" + transcript : references;
 }
 
