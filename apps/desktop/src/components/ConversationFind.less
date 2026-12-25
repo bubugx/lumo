@@ -3,16 +3,17 @@
 }
 
 .conversation-find-slot {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: 12px;
+  z-index: 8;
   display: none;
+  width: min(385px, calc(100% - 24px));
+  pointer-events: none;
 }
 
 .conversation-find-slot.is-open {
-  display: flex;
-  justify-content: flex-end;
-  flex: none;
-  block-size: var(--conversation-find-height, 52px);
-  padding-inline: 12px;
-  padding-block-start: 5px;
+  display: block;
 }
 
 .conversation-find {
@@ -20,12 +21,13 @@
   align-items: center;
   gap: 3px;
   align-self: flex-start;
-  width: min(100%, 385px);
+  width: 100%;
   padding: 5px;
   border: 1px solid var(--border);
   border-radius: var(--ui-radius, 8px);
   background: var(--surface);
   box-shadow: 0 4px 18px #0002;
+  pointer-events: auto;
 }
 
 .conversation-find-field {

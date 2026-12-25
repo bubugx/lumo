@@ -2,7 +2,16 @@ import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, writeFile, rm, realpath, copyFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  writeFile,
+  rm,
+  realpath,
+  copyFile,
+  symlink,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve, join } from "node:path";
 import { build } from "vite";
@@ -35,6 +44,10 @@ await exec(
 await writeFile(join(project, "notes.txt"), "current\n");
 await rm(join(project, "deleted.txt"));
 await writeFile(join(other, "notes.txt"), "other computer\n");
+await writeFile(join(other, "delivery.md"), "# 工作区外的远程交付\n");
+await writeFile(join(other, "delivery.html"), "<h1>工作区外的 HTML</h1>");
+await writeFile(join(other, "delivery.csv"), "来源,工作区外\n".repeat(24000));
+await symlink(join(other, "notes.txt"), join(other, "redirect.md"));
 await writeFile(
   join(project, "site.css"),
   "body{background:rgb(226,239,230);color:rgb(24,72,45);font:20px system-ui;padding:32px}",
@@ -70,7 +83,9 @@ import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{c
 import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
 const checks=[],check=(value,name)=>{if(!value)throw Error(name);checks.push(name)},project=${JSON.stringify(project)},other=${JSON.stringify(other)};
 const request=createRemote('qa-remote-preview');request.useRemote.setState({approved:true});useRemoteAccess.setState({access:{id:'qa-collaboration',accepting:true}});
-const session={id:'owner',name:'Remote owner',agentId:'codex',profileId:'',workspaceId:'project',directory:project,status:'idle',mode:'single',roleIds:[],nativeIds:{},created:Date.now(),permissionMode:'ask',messages:[]};
+const delivered=['delivery.md','delivery.html','delivery.csv','redirect.md'].map(name=>'[产物](<'+other+'/'+name+'>)').join(' ');
+const message={id:'delivery',role:'assistant',status:'completed',time:Date.now(),blocks:[{id:'text',type:'text',text:delivered}]};
+const session={id:'owner',name:'Remote owner',agentId:'codex',profileId:'',workspaceId:'project',directory:project,status:'idle',mode:'single',roleIds:[],nativeIds:{},created:Date.now(),permissionMode:'ask',messages:[message,{...message,id:'user',role:'user'}]};
 const snapshot={...initial,workspaces:[{id:'project',name:'Remote project',path:project}],sessions:[session],activeSession:session.id,plugins:[],roles:[],resources:[]};
 const save=async()=>call('save_state',{snapshot});
 useHub.setState({...snapshot,save});
@@ -80,6 +95,7 @@ devices.requestToDevice=(device,method,args)=>request.dispatchRemote({type:'requ
 const remote=(command,args={})=>readComputerFile('qa','owner',command,args);
 const frames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 const wait=async fn=>{for(let i=0;i<400;i++){if(fn())return;await frames()}throw Error('native viewer timed out')};
+const denied=async(promise,name)=>{let rejected=false;try{await promise}catch{rejected=true}check(rejected,name)};
 (async()=>{try{
  await save();
  check(await remote('directory')===project,'remote workspace resolves the owning session directory through actual IPC');
@@ -89,7 +105,22 @@ const wait=async fn=>{for(let i=0;i<400;i++){if(fn())return;await frames()}throw
  const access=await remote('file_preview_access',{path:'notes.txt'});check(access.editable,'remote editor uses the actual native session write authorization');
  await remote('write_workspace_file',{sessionId:'forged',cwd:other,path:'notes.txt',content:'saved remotely\\n'});
  check(await remote('read_preview_file',{path:'notes.txt'})==='saved remotely\\n','remote save reaches the owning native filesystem');
- let rejected=false;try{await remote('read_preview_file',{path:other+'/notes.txt'})}catch{rejected=true}check(rejected,'workspace reads reject paths from another computer/project');
+ const artifactMessageId='delivery', path=other+'/delivery.md';
+ await denied(remote('read_preview_file',{path}),'ordinary remote file browsing stays within the workspace');
+ await denied(remote('read_preview_file',{path,artifactMessageId:'forged'}),'forged message cannot authorize an outside file');
+ await denied(remote('read_preview_file',{path,artifactMessageId:'user'}),'user message cannot authorize an assistant delivery');
+ await denied(remote('read_preview_file',{path:other+'/notes.txt',artifactMessageId}),'a delivered file does not authorize its neighbors');
+ await denied(remote('read_preview_file',{path:other+'/redirect.md',artifactMessageId}),'a delivered symlink cannot grant access to its target');
+ check(await remote('read_preview_file',{path,artifactMessageId})==='# 工作区外的远程交付\\n','preview reads a delivered Markdown file outside the workspace');
+ const assets=await remote('list_session_artifacts',{artifactMessageId,paths:[path,other+'/notes.txt']});
+ check(assets.length===1&&assets[0].path===path,'inventory lists declared outside files without accepting caller-supplied neighbors');
+ const csv=await remote('read_preview_file',{path:other+'/delivery.csv',artifactMessageId});
+ check(csv==='来源,工作区外\\n'.repeat(24000),'multiple pages reconstruct an outside delivery with UTF-8 intact');
+ const binary=await remote('read_preview_asset',{path:other+'/delivery.csv',artifactMessageId});
+ check(new TextDecoder().decode(Uint8Array.from(atob(binary.data),c=>c.charCodeAt(0)))===csv,'binary preview paging transfers the actual outside file bytes');
+ check(await remote('portable_html',{path:other+'/delivery.html',artifactMessageId})==='<h1>工作区外的 HTML</h1>','external HTML is available to the preview renderer');
+ const mobile=await request.dispatchRemote({type:'request',method:'get_message_artifact',args:{sessionId:'owner',messageId:artifactMessageId,path,format:'text'}});
+ check(mobile.data==='# 工作区外的远程交付\\n','message artifact paging also reads the outside delivery');
  const html=await remote('read_preview_file',{path:'index.html'});let loaded;
  window.addEventListener('message',event=>{if(event.data?.qa==='remote-html')loaded=event.data});
  const owner={deviceId:'qa',session:{...session,id:'computer/qa/owner'},online:true,failed:new Set(),artifacts:new Map(),call:remote};

@@ -363,6 +363,121 @@ export function createMobileLumoFixture({ useHub, useTaskInbox }) {
   return fixture;
 }
 
+async function verifyWorkSheetDrag(page, engine) {
+  const handle = page.getByTestId("mobile-lumo-sheet-handle");
+  const heading = page.getByRole("heading", { name: "已安排的工作", exact: true });
+  const workButton = page.getByRole("button", { name: "已安排的工作", exact: true });
+  const firstCard = page.getByRole("button", {
+    name: "查看执行：修复 Lumo 移动端管家入口",
+    exact: true,
+  });
+  const cdp = engine === "chromium" ? await page.context().newCDPSession(page) : undefined;
+  const touch = async (target, type, x, y) => {
+    const finished = type === "touchEnd" || type === "touchCancel";
+    if (cdp) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: finished ? [] : [{ x, y }],
+      });
+      return;
+    }
+    await target.evaluate(
+      (node, { type, finished, x, y }) => {
+        const touch = document.createTouch
+          ? document.createTouch(window, node, 1, x, y, x, y, x, y)
+          : new Touch({ identifier: 1, target: node, clientX: x, clientY: y });
+        const touchList = (...items) =>
+          document.createTouchList ? document.createTouchList(...items) : items;
+        const changedTouches = touchList(touch);
+        const touches = finished ? touchList() : changedTouches;
+        node.dispatchEvent(
+          new TouchEvent(type.toLowerCase(), {
+            touches,
+            targetTouches: touches,
+            changedTouches,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      },
+      { type, finished, x, y },
+    );
+  };
+  const drag = async (target, { x, y }, offsets, { inspect, cancel } = {}) => {
+    await touch(target, "touchStart", x, y);
+    for (const offset of offsets) {
+      await page.waitForTimeout(40);
+      await touch(target, "touchMove", x, y + offset);
+    }
+    await inspect?.();
+    await touch(target, cancel ? "touchCancel" : "touchEnd", x, y + offsets.at(-1));
+  };
+  const center = (box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  const viewport = page.viewportSize();
+  try {
+    await handle.waitFor();
+    const initial = await handle.boundingBox();
+    const waitForHandleAtRest = () =>
+      page.waitForFunction(
+        (y) =>
+          Math.abs(
+            document
+              .querySelector('[data-testid="mobile-lumo-sheet-handle"]')
+              ?.getBoundingClientRect().top - y,
+          ) < 2,
+        initial.y,
+      );
+    await drag(handle, center(initial), [9, 16, 24, 30], {
+      inspect: async () => {
+        assert((await handle.boundingBox()).y >= initial.y + 10, "拖拽时面板应随手势下移");
+      },
+    });
+    await waitForHandleAtRest();
+    await drag(handle, center(initial), [15, 45, 75, 110, 150], { cancel: true });
+    await waitForHandleAtRest();
+    await drag(handle, center(initial), [15, 45, 75, 110, 150]);
+    await heading.waitFor({ state: "hidden" });
+    await workButton.click();
+    await waitForHandleAtRest();
+
+    await page.setViewportSize({ width: viewport.width, height: 460 });
+    const scroll = await firstCard.evaluateHandle((node) => {
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        if (
+          getComputedStyle(parent).overflowY === "auto" &&
+          parent.scrollHeight > parent.clientHeight
+        )
+          return parent;
+      }
+      return null;
+    });
+    const scrollElement = scroll.asElement();
+    assert(scrollElement, "短视口里的工作列表应可以滚动");
+    const list = await scrollElement.boundingBox();
+    const start = { x: list.x + list.width / 2, y: list.y + list.height * 0.45 };
+    if (cdp) {
+      await drag(firstCard, start, [-15, -35, -60, -90]);
+    } else {
+      await scrollElement.evaluate((node) => node.scrollBy(0, 100));
+    }
+    await page.waitForFunction((node) => node.scrollTop > 20, scrollElement);
+    const scrollViewTop = (await handle.boundingBox()).y;
+    await drag(firstCard, start, [15, 45, 75, 110, 150], {
+      inspect: async () => {
+        assert(
+          Math.abs((await handle.boundingBox()).y - scrollViewTop) < 2,
+          "列表区域下滑应保持面板位置",
+        );
+      },
+    });
+    await heading.waitFor();
+    await scroll.dispose();
+  } finally {
+    await page.setViewportSize(viewport);
+    await cdp?.detach();
+  }
+}
+
 export async function verifyMobileLumo({
   page,
   fixture,
@@ -389,7 +504,7 @@ export async function verifyMobileLumo({
   const showActivity = async (label) => {
     await page.getByRole("tab", { name: `Lumo 管家，${label}`, exact: true }).waitFor();
     await badge().waitFor();
-    assert.equal(await tab().innerText(), "管家");
+    assert.equal((await tab().innerText()).trim(), "管家");
   };
   const pass = (name) => {
     evidence.checks.push(name);
@@ -589,6 +704,8 @@ export async function verifyMobileLumo({
       if (width === 320) await capture("work-320");
     }
     await page.setViewportSize({ width: 393, height: 852 });
+    await verifyWorkSheetDrag(page, engine);
+    pass("顶部拖拽条随手势移动，短拖或取消时回弹，下拉关闭，再次打开后列表可滚动");
     await close();
     await workCard.click();
     await page.getByText("正在检查移动端入口与执行状态。", { exact: true }).waitFor();
@@ -730,13 +847,13 @@ export async function verifyMobileLumo({
     assert.equal(await history.getByTestId("mobile-lumo-message-work").count(), 1);
     await stoppedCard.scrollIntoViewIfNeeded();
     await capture("stopped-summary");
-    const resultLink = history.getByRole("link", { name: "查看结果", exact: true });
-    await resultLink.tap();
+    assert.equal(await history.getByRole("link", { name: "查看结果", exact: true }).count(), 0);
+    await workCard.tap();
     await page.getByText("修复 Lumo 移动端管家入口", { exact: true }).waitFor();
     await button("管理任务").waitFor();
     await tab().click();
     await stoppedSummary.waitFor();
-    pass("同一任务在派发回复、交付通知和后续汇总中只显示一张实时卡片；短链接能打开任务详情");
+    pass("历史交付通知不会重复占用会话；原派发卡片仍可打开任务详情");
     await page.emulateMedia({ reducedMotion: "reduce" });
     fixture.items[0].executionStatus = "running";
     fixture.items[0].stage = "running";

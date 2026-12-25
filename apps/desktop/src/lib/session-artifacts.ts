@@ -2,7 +2,12 @@ import type { ConversationSource } from "./conversation-source";
 import { useEffect, useMemo, useState } from "react";
 import { artifactInventory, cachedArtifactInventory } from "./artifact-inventory";
 import { desktop } from "./bridge";
-import { artifactFiles, runMessageArtifacts, type MessageArtifact } from "./message-artifacts";
+import {
+  artifactFiles,
+  runMessageArtifacts,
+  sameArtifactPath,
+  type MessageArtifact,
+} from "./message-artifacts";
 import { useHub } from "./store";
 import type { Session } from "./types";
 
@@ -73,7 +78,7 @@ export function useSessionArtifacts(
   const localSession = useHub((s) => s.sessions.find((t) => t.id === sessionId));
   const session = source?.session || localSession;
   const turns = useMemo(() => sessionArtifactTurns(session, cwd), [session?.messages, cwd]);
-  const queries = JSON.stringify(turns.map((turn) => turn.query));
+  const queries = JSON.stringify(turns.map(({ id, query }) => ({ id, query })));
   const [loaded, setLoaded] = useState<Record<string, MessageArtifact[]>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -82,15 +87,15 @@ export function useSessionArtifacts(
     let active = true;
     setLoading(true);
     setError("");
-    const requests = JSON.parse(queries) as (typeof turns)[number]["query"][];
+    const requests = JSON.parse(queries) as Pick<(typeof turns)[number], "id" | "query">[];
     void Promise.all(
-      requests.map(async (query) => {
+      requests.map(async ({ id, query }) => {
         try {
           const entries = source
-            ? await source.call<{ path: string; modified?: number }[]>(
-                "list_session_artifacts",
-                query,
-              )
+            ? await source.call<{ path: string; modified?: number }[]>("list_session_artifacts", {
+                ...query,
+                artifactMessageId: id,
+              })
             : await artifactInventory(query);
           if (!active) return;
           const files = inventoryFiles(entries);
@@ -145,12 +150,4 @@ export function groupSessionArtifacts<
   return [...grouped.values()].sort((a, b) => b.time - a.time || b.round - a.round);
 }
 
-export function sameArtifactPath(a: string, b: string, cwd: string) {
-  const normalize = (path: string) => {
-    const normalized = path.replaceAll("\\", "/").replace(/^\.\//, "");
-    const base = cwd.replaceAll("\\", "/").replace(/\/+$/, "");
-    const absolute = /^(?:[a-z]:)?\//i.test(normalized) ? normalized : `${base}/${normalized}`;
-    return /^[a-z]:\//i.test(absolute) ? absolute.toLowerCase() : absolute;
-  };
-  return normalize(a) === normalize(b);
-}
+export { sameArtifactPath };

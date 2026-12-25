@@ -550,6 +550,7 @@ export const SessionList = memo(function SessionList({
         <section id={projectsId} className="project-section" aria-label="项目会话">
           {projectsOpen &&
             sortedProjects.map(({ workspace: w }) => {
+              const isRemote = !!computerReference(w.id);
               const open = !collapsed.includes(w.id);
               const all = showAll.includes(w.id);
               const projectScope = w.pinnedAt ? "pinnedProjects" : "projects";
@@ -566,6 +567,8 @@ export const SessionList = memo(function SessionList({
                         <UiButton
                           className="project-heading"
                           aria-expanded={open}
+                          aria-haspopup={isRemote ? undefined : "menu"}
+                          aria-keyshortcuts={isRemote ? undefined : "Shift+F10 ContextMenu"}
                           onClick={() =>
                             setCollapsed((ids) =>
                               open ? [...ids, w.id] : ids.filter((id) => id !== w.id),
@@ -581,7 +584,7 @@ export const SessionList = memo(function SessionList({
                           title="在项目中新建会话"
                           aria-label={`在 ${w.name} 中新建会话`}
                           onClick={() => {
-                            if (computerReference(w.id)) newComputerSession(w.id);
+                            if (isRemote) newComputerSession(w.id);
                             else {
                               useHub.getState().newSession("single", w.id);
                               void useHub.getState().scan();

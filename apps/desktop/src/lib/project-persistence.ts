@@ -28,15 +28,30 @@ export async function saveProject(input: {
         path: input.roots[0]?.path || "",
         filePath: input.roots[0]?.filePath,
       };
-  const state = useHub.getState();
-  if (state.workspaces.find((project) => project.id === id) !== before)
-    throw Error("项目已更新，请重新打开后编辑");
   const saved: Workspace = {
     ...before,
     ...normalized,
     ...(!before?.roots && before?.path ? { legacyPath: before.path } : {}),
     revision: (before?.revision || 0) + 1,
   };
+  return persistProject(saved, before);
+}
+
+export async function renameProject(id: string, name: string, expectedRevision: number) {
+  const title = name.trim();
+  if (!title || title.length > 120) throw Error("项目名称需为 1–120 个字符");
+  const before = useHub.getState().workspaces.find((project) => project.id === id);
+  if (!before || before.hidden || (before.revision || 0) !== expectedRevision)
+    throw Error("项目已更新，请重新打开后编辑");
+  if (title === before.name) return before;
+  return persistProject({ ...before, name: title, revision: expectedRevision + 1 }, before);
+}
+
+async function persistProject(saved: Workspace, before: Workspace | undefined) {
+  const { id } = saved;
+  const state = useHub.getState();
+  if (state.workspaces.find((project) => project.id === id) !== before)
+    throw Error("项目已更新，请重新打开后编辑");
   state.update({
     workspaces: before
       ? state.workspaces.map((project) => (project.id === id ? saved : project))

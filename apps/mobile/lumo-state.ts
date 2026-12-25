@@ -9,6 +9,7 @@ import {
   lumoDiscussions,
   lumoMessageTime,
   lumoWorkByMessage,
+  isRoutineLumoProgress,
 } from "@lumo/protocol/lumo-discussion";
 import type { MobileSession } from "./connection-types";
 
@@ -25,7 +26,7 @@ export function mobileLumoConversation(sessionId: string, history: Message[], wo
   }
   return {
     messages: history
-      .filter((message) => !earlier.has(message.id))
+      .filter((message) => !earlier.has(message.id) && !isRoutineLumoProgress(message))
       .sort((left, right) => lumoMessageTime(left) - lumoMessageTime(right)),
     earlier,
     runs,

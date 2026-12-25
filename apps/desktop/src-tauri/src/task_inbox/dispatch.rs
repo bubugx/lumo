@@ -5,6 +5,13 @@ use crate::{
 };
 use std::path::Path;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StartMode {
+    Manual,
+    Automatic,
+    Concierge,
+}
+
 pub(super) fn load_snapshot(file: &Path, store: &HostStore) -> Result<Value, String> {
     let mut snapshot = host_snapshot::load_compact(file, store)?;
     // The UI's library root is runtime state, omitted from workspace.json.
@@ -102,7 +109,8 @@ pub(super) fn start_with_mode(
     automatic: bool,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     let defaults = super::defaults::settings(store)?;
-    start_with_defaults(store, file, id, revision, draft, &defaults, directory, automatic)
+    let mode = if automatic { StartMode::Automatic } else { StartMode::Manual };
+    start_with_defaults(store, file, id, revision, draft, &defaults, directory, mode)
 }
 
 pub(super) fn start_with_defaults(
@@ -113,8 +121,9 @@ pub(super) fn start_with_defaults(
     mut draft: Draft,
     defaults: &super::defaults::Settings,
     directory: impl FnOnce(&str) -> Result<String, String>,
-    automatic: bool,
+    mode: StartMode,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
+    let automatic = mode == StartMode::Automatic;
     validate(&draft)?;
     let snapshot = load_snapshot(file, store)?;
     let db = store.connection()?;
@@ -129,7 +138,7 @@ pub(super) fn start_with_defaults(
     if item.state == "started" {
         // Retried acceptance never starts twice. A new current-revision start
         // after stop/error continues in the existing task conversation.
-        if item.revision != revision || item.stage.as_deref() != Some("ready") {
+        if mode == StartMode::Concierge || item.revision != revision || item.stage.as_deref() != Some("ready") {
             return Ok((item, vec![]));
         }
         drop(db);
@@ -251,6 +260,9 @@ pub(super) fn start_with_defaults(
     if automatic && !super::automation::automatic_dispatch_allowed_on(&tx, &current)? {
         return Ok((current, vec![]));
     }
+    if mode == StartMode::Concierge {
+        super::concierge::runtime::track_task_run_on(&tx, id, &run_id)?;
+    }
     let creation = host_sessions::commit_creation(
         &tx,
         &format!("inbox.create.{id}"),
@@ -285,7 +297,6 @@ pub(super) fn start_with_defaults(
     if let Some(event) = creation.event {
         events.insert(0, event);
     }
-    super::concierge::runtime::track_task_run_on(&tx, id, &run_id)?;
     item.draft = saved_draft;
     item.state = "started".into();
     item.session_id = Some(session_id);

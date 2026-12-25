@@ -73,6 +73,9 @@ export type RemoteSessionView = {
 export type MobileSession = {
   kind?: "lumo";
   inboxId?: string;
+  needsReview?: boolean;
+  /** Latest execution identity, independent of the retained transcript window. */
+  resultRunId?: string;
   lumoDelegation?: {
     parentSessionId: string;
     sourceRunId: string;

@@ -7,15 +7,18 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const output = resolve(root, "work/mobile-pairing-delegation-qa");
+const output = resolve(
+  root,
+  process.env.LUMO_MOBILE_PAIRING_QA_OUTPUT || "work/mobile-pairing-delegation-qa",
+);
 await mkdir(output, { recursive: true });
 const contents = `import React from 'react';import{createRoot}from'react-dom/client';import{DevicePage}from'./apps/mobile/DevicePage';
 window.__calls=[];window.__invitation=undefined;window.__requests=[];window.__hold=false;window.__failResponse=false;window.__copied='';
-window.__state={status:'connected',activeDeviceId:'host-a',pairing:{server:'https://fixture.invalid'},snapshot:{capabilities:['pairing-delegation'],device:{id:'host-a',name:'电脑 A'},sessions:[],agents:[],workspaces:[],updated:Date.now()},devices:[{id:'host-a',name:'电脑 A',status:'connected'}],error:''};
+window.__state={status:'connected',authorization:'authorized',activeDeviceId:'host-a',pairing:{server:'https://fixture.invalid'},snapshot:{capabilities:['pairing-delegation'],device:{id:'host-a',name:'电脑 A'},sessions:[],agents:[],workspaces:[],updated:Date.now()},devices:[{id:'host-a',name:'电脑 A',status:'connected'}],error:''};
 window.__connection={state:window.__state,request:async(method,args={})=>{window.__calls.push({method,args});if(method==='pairing_invitation_create'){window.__invitation={id:'invite-1',link:'lumo://invite?fixture=short-lived-public-invitation',expiresAt:Date.now()+300000,targetDeviceName:'电脑 A',singleUse:true};return structuredClone(window.__invitation)}
 if(method==='pairing_invitation_status')return window.__invitation?{invitationId:window.__invitation.id,invitation:window.__invitation,expiresAt:window.__invitation.expiresAt,state:window.__requests.some(r=>r.state==='approved')?'consumed':window.__revoked?'revoked':'active',requests:structuredClone(window.__requests)}:{state:'none',requests:[]};
 if(method==='pairing_request_respond'){if(window.__hold)await new Promise(r=>window.__release=r);if(window.__failResponse){window.__failResponse=false;throw Error('connection lost')}const request=window.__requests.find(r=>r.id===args.requestId);if(!request||request.fingerprint!==args.fingerprint)throw Error('fingerprint mismatch');request.state=args.approve?'approved':'rejected';return{resolved:true}}if(method==='pairing_invitation_revoke'){window.__revoked=true;return{revoked:true}}throw Error(method)}};
-function Fixture(){const[state,setState]=React.useState(window.__state);const[seed,setSeed]=React.useState(0);window.__render=()=>setState({...window.__state});window.__remount=()=>setSeed(x=>x+1);return <div style={{padding:16,maxWidth:720,margin:'auto'}}><DevicePage key={seed} state={state} connected={state.status==='connected'} busy={false} uploading={false} onReconnect={()=>{}} onScan={()=>{}} onSelect={()=>{}} onManage={()=>{}}/></div>};createRoot(document.getElementById('root')).render(<Fixture/>);`;
+function Fixture(){const[state,setState]=React.useState(window.__state);const[seed,setSeed]=React.useState(0);window.__render=()=>setState({...window.__state});window.__remount=()=>setSeed(x=>x+1);return <div style={{padding:16,maxWidth:720,margin:'auto'}}><DevicePage key={seed} state={state} connected={state.status==='connected'} busy={false} uploading={false} onReconnect={()=>{}} onDisconnect={()=>{}} onScan={()=>{}} onSelect={()=>{}} onMore={()=>{}}/></div>};createRoot(document.getElementById('root')).render(<Fixture/>);`;
 await build({
   absWorkingDir: root,
   stdin: { contents, loader: "tsx", resolveDir: root },
@@ -93,6 +96,13 @@ page.on("pageerror", (error) => errors.push(error.message));
 const button = (name) => page.getByRole("button", { name, exact: true });
 try {
   await page.goto(`http://127.0.0.1:${server.address().port}`);
+  await button("添加设备").waitFor();
+  assert.equal(await button("让另一台电脑连接这台电脑").count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.__calls), []);
+  await page.evaluate(() => {
+    window.__state.snapshot.capabilities.push("remote_screen_v1");
+    window.__render();
+  });
   await button("让另一台电脑连接这台电脑").click();
   await button("生成 5 分钟连接邀请").click();
   await button("复制连接链接").click();
@@ -178,8 +188,8 @@ try {
     window.__state.status = "offline";
     window.__render();
   });
-  await page.getByText("执行电脑未连接，恢复连接后才能生成邀请或授权。").waitFor();
-  assert.equal(await button("核对并批准").isDisabled(), true);
+  await page.getByTestId("pairing-delegation").waitFor({ state: "detached" });
+  assert.equal(await button("重新连接").count(), 1);
   await page.evaluate(() => {
     window.__state.status = "connected";
     window.__render();
@@ -200,6 +210,7 @@ try {
         widths: [320, 375, 430, 720],
         checks: [
           "existing-scan-preserved",
+          "screen-permission-required",
           "explicit-create",
           "copy-invitation",
           "no-automatic-approval",
@@ -207,7 +218,7 @@ try {
           "explicit-two-step-approval",
           "response-pending-and-no-repeat",
           "uncertain-result-refresh-before-retry",
-          "offline-disabled",
+          "offline-invitation-hidden",
           "restore-invitation",
           "reject-and-revoke",
         ],

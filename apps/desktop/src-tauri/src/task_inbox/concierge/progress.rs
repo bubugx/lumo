@@ -104,20 +104,13 @@ fn from_work(
     let status = work["status"].as_str().unwrap_or("");
     let stage = work["stage"].as_str().unwrap_or("");
     let waiting = work["waiting"].as_str().unwrap_or("");
+    // The parent summarizes terminal receipts after its children settle.
+    // Publish a standalone notice only when the user can unblock the run.
     let (state, body, action) = match (status, stage, waiting) {
-        ("approval", _, "question") => ("question", "有个问题需要你回答。", Some("查看问题")),
-        ("approval", _, "permission") => ("permission", "在等你授权。", Some("查看请求")),
-        ("approval", _, _) => ("approval", "需要你确认才能继续。", Some("查看详情")),
-        (_, "clarify", _) => ("clarify", "我还需要一点信息。", Some("去补充")),
-        (_, "review", _) => ("review", "已交付，等你验收。", Some("查看结果")),
-        (_, "done", _) | ("succeeded" | "completed", _, _) => {
-            ("completed", "已经完成。", Some("查看结果"))
-        }
-        ("failed" | "error" | "interrupted", _, _) => {
-            ("failed", "遇到了问题，执行未完成。", Some("查看详情"))
-        }
-        ("cancelled", _, _) => ("stopped", "已经停止。", None),
-        ("running" | "thinking", _, _) => ("started", "已经开工，我会跟进结果。", None),
+        ("approval", _, "question") => ("question", "有个问题需要你回答。", "查看问题"),
+        ("approval", _, "permission") => ("permission", "在等你授权。", "查看请求"),
+        ("approval", _, _) => ("approval", "需要你确认才能继续。", "查看详情"),
+        (_, "clarify", _) => ("clarify", "我还需要一点信息。", "去补充"),
         _ => return Ok(None),
     };
     let run = work["runId"].as_str().unwrap_or("");
@@ -142,16 +135,20 @@ fn from_work(
     let title = work["title"].as_str().unwrap_or("已安排的工作");
     let title = title.replace(['\r', '\n'], " ");
     let mut text = format!("「{title}」{body}");
-    if let Some((label, url)) = action.zip(links::work_url(work)) {
-        text.push_str(&format!(" [{label}]({url})"));
+    if let Some(url) = links::work_url(work) {
+        text.push_str(&format!(" [{action}]({url})"));
     }
     let mut row = message(&id, &text, &goal["rootMessageId"], host_store::now());
     row["lumoWorkIds"] = json!([work["id"]]);
     Ok(Some(row))
 }
 
-fn pending(store: &HostStore, parent: &str, goal: &Value) -> Result<Vec<Value>, String> {
-    let db = store.connection()?;
+pub(super) fn pending(
+    db: &rusqlite::Connection,
+    store: &HostStore,
+    parent: &str,
+    goal: &Value,
+) -> Result<Vec<Value>, String> {
     let mut query = db
         .prepare(
             "SELECT task_id FROM lumo_steps WHERE goal_id=?1
@@ -168,8 +165,16 @@ fn pending(store: &HostStore, parent: &str, goal: &Value) -> Result<Vec<Value>, 
     let mut updates = Vec::new();
     for id in ids {
         let work = work_result(store, parent, &id, false)?;
-        if let Some(update) = from_work(&db, goal, &work)? {
-            if !already_posted(&db, update["id"].as_str().unwrap())? {
+        let run = work["runId"].as_str();
+        let needs_clarification =
+            run.is_none() && work["status"] == "pending" && work["stage"] == "clarify";
+        if !needs_clarification
+            && !runtime::tracked_work_run_on(db, goal["id"].as_str().unwrap_or_default(), &id, run)?
+        {
+            continue;
+        }
+        if let Some(update) = from_work(db, goal, &work)? {
+            if !already_posted(db, update["id"].as_str().unwrap())? {
                 updates.push(update);
             }
         }
@@ -178,23 +183,17 @@ fn pending(store: &HostStore, parent: &str, goal: &Value) -> Result<Vec<Value>, 
 }
 
 fn commit_pending(
-    db: &rusqlite::Connection,
+    tx: &rusqlite::Transaction<'_>,
     snapshot: &mut Value,
     parent: &str,
     updates: Vec<Value>,
 ) -> Result<Vec<StoredEvent>, String> {
-    let tx = write_transaction(db)?;
     let mut events = Vec::new();
     for message in updates {
-        if already_posted(&tx, message["id"].as_str().unwrap())? {
-            continue;
-        }
-        let publication =
-            crate::host_sessions::commit_lumo_message(&tx, parent, snapshot, message)?;
+        let publication = crate::host_sessions::commit_lumo_message(tx, parent, snapshot, message)?;
         snapshot["hostSessionRevision"] = json!(publication.publication.revision);
         events.extend(publication.event);
     }
-    tx.commit().map_err(error)?;
     Ok(events)
 }
 
@@ -204,8 +203,8 @@ pub(super) async fn sync(app: &AppHandle, parent: &str, goal: &Value) -> Result<
     let goal = goal.clone();
     let events = tauri::async_runtime::spawn_blocking(move || {
         let hub = app2.state::<crate::Hub>();
-        let updates = pending(&hub.host, &parent, &goal)?;
-        if updates.is_empty() {
+        let db = hub.host.connection()?;
+        if pending(&db, &hub.host, &parent, &goal)?.is_empty() {
             return Ok(vec![]);
         }
         let _save = hub.save_lock.blocking_lock();
@@ -213,11 +212,14 @@ pub(super) async fn sync(app: &AppHandle, parent: &str, goal: &Value) -> Result<
         if owner(&snapshot, &parent).is_err() {
             return Ok(vec![]);
         }
-        let db = hub.host.connection()?;
-        if runtime::load(&db, goal["id"].as_str().unwrap())?["state"] != "active" {
+        let tx = write_transaction(&db)?;
+        if runtime::load(&tx, goal["id"].as_str().unwrap())?["state"] != "active" {
             return Ok(vec![]);
         }
-        commit_pending(&db, &mut snapshot, &parent, updates)
+        let updates = pending(&tx, &hub.host, &parent, &goal)?;
+        let events = commit_pending(&tx, &mut snapshot, &parent, updates)?;
+        tx.commit().map_err(error)?;
+        Ok::<_, String>(events)
     })
     .await
     .map_err(error)??;
@@ -230,16 +232,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn delivery_notice_links_to_the_work_and_preserves_the_discussion_reference() {
+    fn attention_notice_links_to_the_work_and_preserves_the_discussion_reference() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         let goal = json!({"sessionId":"concierge","rootMessageId":"request"});
-        let work = json!({"id":"qa/12","kind":"task","status":"succeeded","stage":"review","title":"筛选验收"});
+        let work = json!({"id":"qa/12","kind":"task","status":"approval","waiting":"permission","title":"筛选验收"});
         let notice = from_work(&db, &goal, &work).unwrap().unwrap();
         assert_eq!(notice["lumoReplyTo"], "request");
         assert_eq!(notice["lumoWorkIds"], json!(["qa/12"]));
         assert_eq!(
             notice["blocks"][0]["text"],
-            "「筛选验收」已交付，等你验收。 [查看结果](lumo://open/task/qa%2F12)"
+            "「筛选验收」在等你授权。 [查看请求](lumo://open/task/qa%2F12)"
         );
+    }
+
+    #[test]
+    fn routine_work_states_do_not_publish_standalone_notices() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let goal = json!({"sessionId":"concierge","rootMessageId":"request"});
+        for (status, stage) in [
+            ("running", "running"),
+            ("succeeded", "review"),
+            ("completed", "done"),
+        ] {
+            let work =
+                json!({"id":"task","kind":"task","status":status,"stage":stage,"title":"验收"});
+            assert!(from_work(&db, &goal, &work).unwrap().is_none());
+        }
     }
 }

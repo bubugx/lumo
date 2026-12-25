@@ -8,8 +8,10 @@ import { resolvePluginSurface } from "./plugin-surfaces";
 import { canFocusTool } from "./tool-navigation";
 import { call, errorText } from "./bridge";
 import { previewTaskArtifact } from "./task-artifact-preview";
-import { messageArtifacts } from "./message-artifacts";
+import { artifactPath, messageArtifacts } from "./message-artifacts";
 import type { FileTab } from "./tool-dock";
+
+export { artifactPath };
 
 export async function openConversationImageInSystem(
   sessionId: string,
@@ -55,16 +57,6 @@ export interface CheckpointFilePreview {
   after?: string | null;
   binary: boolean;
   reason?: string | null;
-}
-export function artifactPath(href: string): string | null {
-  if (!href || /^(https?:|mailto:|#|javascript:|data:)/i.test(href)) return null;
-  try {
-    const path = href.startsWith("file:") ? new URL(href).pathname : href;
-    if (/^[a-z]+:/i.test(path) && !/^[a-z]:[\\/]/i.test(path)) return null;
-    return decodeURIComponent(path).replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, "");
-  } catch {
-    return null;
-  }
 }
 export function openArtifact(
   path: string,

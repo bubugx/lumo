@@ -28,7 +28,7 @@ export function taskInboxAgentOptions(
       : unavailable
         ? "当前不可用"
         : detection.readiness === "login_required"
-          ? "需要登录"
+          ? "CLI 账号未登录"
           : "已安装";
     return [
       { value: agent.id, label: agent.name, description, disabled: !configured || unavailable },

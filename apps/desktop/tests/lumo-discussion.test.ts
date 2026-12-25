@@ -5,6 +5,7 @@ import {
   lumoStoppedReplyText,
   lumoSummary,
   lumoWorkByMessage,
+  isRoutineLumoProgress,
 } from "../src/lib/lumo-discussion";
 import type { Message } from "../src/lib/types";
 import type { LumoWork } from "@lumo/protocol/lumo";
@@ -221,4 +222,47 @@ it("removes obsolete directions from legacy host notices in the chat summary", (
   });
   expect(lumoSummary(notice)).toBe("「筛选验收」已交付，等你验收。");
   expect(lumoSummary({ ...notice, id: "lumo-update-written-by-agent" })).toBe(text);
+});
+
+it("hides routine lifecycle notices while keeping actionable Lumo updates", () => {
+  const started = row(
+    "lumo-progress-started",
+    "assistant",
+    "「筛选验收」已经开工，我会跟进结果。",
+    {
+      lumoProgress: true,
+      lumoReplyTo: "request",
+      lumoWorkIds: ["task"],
+    },
+  );
+  const review = row("lumo-progress-review", "assistant", "「筛选验收」已交付，等你验收。", {
+    lumoProgress: true,
+    lumoWorkIds: ["task"],
+  });
+  const question = row("lumo-progress-question", "assistant", "「筛选验收」有个问题需要你回答。", {
+    lumoProgress: true,
+    lumoWorkIds: ["task"],
+  });
+  expect(isRoutineLumoProgress(started)).toBe(true);
+  expect(isRoutineLumoProgress(review)).toBe(true);
+  expect(isRoutineLumoProgress(question)).toBe(false);
+  const quoted = row("quoted", "user", "我来处理", {
+    blocks: [
+      {
+        id: "quote",
+        type: "text",
+        text: "回复交付",
+        textReference: { sessionId: "manager", messageId: review.id },
+      },
+    ],
+  });
+  const request = row("request", "user", "核对筛选");
+  const messages = [request, started, review, question, quoted];
+  const grouped = lumoDiscussions("manager", messages, []);
+  expect(grouped.get("quoted")?.map((message) => message.id)).toEqual([
+    request.id,
+    question.id,
+    quoted.id,
+  ]);
+  expect(grouped.has(review.id)).toBe(false);
 });

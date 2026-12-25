@@ -485,12 +485,14 @@ function HTMLPreview({
   content,
   fileReferenceEnabled,
   resolveResources = true,
+  artifactMessageId,
 }: {
   cwd: string;
   path: string;
   content: string;
   fileReferenceEnabled: boolean;
   resolveResources?: boolean;
+  artifactMessageId?: string;
 }) {
   const source = useConversationSource();
   const [remoteHtml, setRemoteHtml] = useState<string>();
@@ -502,7 +504,7 @@ function HTMLPreview({
     setRemoteError("");
     void (
       resolveResources
-        ? source.call<string>("portable_html", { path, content })
+        ? source.call<string>("portable_html", { path, content, artifactMessageId })
         : Promise.resolve(content)
     ).then(
       (html) => {
@@ -515,7 +517,7 @@ function HTMLPreview({
     return () => {
       active = false;
     };
-  }, [source?.call, path, content, resolveResources]);
+  }, [source?.call, path, content, resolveResources, artifactMessageId]);
   const localSite = desktop && (!!source || !!cwd || /^(?:[a-z]:[\\/]|\/)/i.test(path));
   const document = remoteHtml ?? content;
   const html = fileReferenceEnabled ? document + previewContextMenuScript : document;
@@ -688,6 +690,7 @@ export function ArtifactPreview({
   thumbnail,
   revision = 0,
   fileReferenceEnabled = false,
+  artifactMessageId,
 }: {
   cwd: string;
   path: string;
@@ -701,15 +704,16 @@ export function ArtifactPreview({
   thumbnail?: string;
   revision?: number;
   fileReferenceEnabled?: boolean;
+  artifactMessageId?: string;
 }) {
   const source = useConversationSource();
   const suppliedAsset = !!readAsset;
   const readRemote = useCallback(
     (transfer: PreviewTransfer) => {
       if (!source) throw Error("文件来源已失效");
-      return source.readPreview(path, transfer);
+      return source.readPreview(path, transfer, artifactMessageId);
     },
-    [source?.readPreview, path],
+    [source?.readPreview, path, artifactMessageId],
   );
   const remotePreview = !!source && !suppliedAsset && !openImage;
   const localFile = !source && !suppliedAsset;
@@ -857,6 +861,7 @@ export function ArtifactPreview({
         content={content}
         fileReferenceEnabled={fileReferenceEnabled}
         resolveResources={!suppliedAsset}
+        artifactMessageId={artifactMessageId}
       />
     );
   if (kind === "unsupported")

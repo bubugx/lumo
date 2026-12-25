@@ -15,7 +15,7 @@ pub(super) struct Outgoing {
     pub text: String,
     pub grant: Option<super::access::Access>,
 }
-fn saved(app: &AppHandle, channel: &str) -> Result<Value, String> {
+pub(super) fn saved(app: &AppHandle, channel: &str) -> Result<Value, String> {
     let hub = app.state::<crate::Hub>();
     let key = super::credential_key(channel);
     crate::credentials::read(hub.file.parent().ok_or("应用目录不可用")?, &key)?
@@ -31,11 +31,14 @@ fn trusted(app: &AppHandle, c: &Config) -> Option<Value> {
             && s["key"].as_str() == c.key.as_deref()
     })
 }
-fn screen_allowed(settings: &Value) -> bool {
+pub(super) fn screen_allowed(settings: &Value) -> bool {
     matches!(
         settings["scope"].as_str(),
         Some("screen" | "collaboration_screen")
     )
+}
+pub(super) fn screen_authorized(app: &AppHandle, c: &Config) -> bool {
+    trusted(app, c).as_ref().is_some_and(screen_allowed)
 }
 fn effective_scope(settings: &Value, enabled: bool) -> &'static str {
     match (screen_allowed(settings), enabled) {
@@ -123,21 +126,22 @@ async fn native(
     ) {
         return Ok(None);
     }
-    let settings = trusted(app, c).ok_or("请先在电脑端确认设备配对")?;
-    if screen && !screen_allowed(&settings) {
-        return Err("本机未授权远程桌面".into());
-    }
-    let grant = if !screen && method != "desktop_ping" {
-        let grant = collaboration_access(app)
-            .await
-            .ok_or("Lumo 远程连接已关闭")?;
-        if effective_scope(&settings, true) == "approval" {
-            return Err("当前设备未授权 Lumo 远程连接".into());
-        }
-        grant.ensure_active()?;
-        Some(grant)
-    } else {
+    let grant = if screen {
         None
+    } else {
+        let settings = trusted(app, c).ok_or("请先在电脑端确认设备配对")?;
+        if method == "desktop_ping" {
+            None
+        } else {
+            let grant = collaboration_access(app)
+                .await
+                .ok_or("Lumo 远程连接已关闭")?;
+            if effective_scope(&settings, true) == "approval" {
+                return Err("当前设备未授权 Lumo 远程连接".into());
+            }
+            grant.ensure_active()?;
+            Some(grant)
+        }
     };
     let args = || value.get("args").cloned().unwrap_or(json!({}));
     let result = if screen {
@@ -175,7 +179,7 @@ pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Resu
         let mut peer_epoch = 0u64;
         // Accepted work finishes even if its controller disconnects. Fence
         // replies after a disconnect, while tolerating repeated presence.
-        let mut requests = tokio::task::JoinSet::<(u64, Value)>::new();
+        let mut requests = tokio::task::JoinSet::<(u64, bool, Value)>::new();
         while access.active() {
             peer_epoch = peer_epoch.wrapping_add(1);
             let started = Instant::now();
@@ -252,12 +256,13 @@ pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Resu
                                             } else {
                                                 let app=owner.clone();let config=c.clone();let access=access.clone();let request_epoch=peer_epoch;
                                                 let peer = peer.subscribe();
+                                                let screen = method.starts_with("remote_screen_");
                                                 requests.spawn(async move {
                                                     let response=match native(&app,&config,&access,&body,peer).await {
                                                         Ok(Some(v))=>v,
                                                         Ok(None)=>json!({"type":"response","id":body["id"],"error":"不支持的远程操作"}),
                                                         Err(e)=>json!({"type":"response","id":body["id"],"error":e}),
-                                                    };(request_epoch,response)
+                                                    };(request_epoch,screen,response)
                                                 });
                                             }
                                             continue;
@@ -272,8 +277,15 @@ pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Resu
                     },
                     completed=requests.join_next(),if !requests.is_empty()=>{
                         access.ensure_active()?;
-                        if let Some(Ok((request_epoch,response)))=completed {
-                            if request_epoch==peer_epoch && trusted(&owner,&c).is_some() {write.send(packet(&c,response)?,false,Some(request_epoch))?;}
+                        if let Some(Ok((request_epoch,screen,mut response)))=completed {
+                            if request_epoch==peer_epoch {
+                                if let Some(settings)=trusted(&owner,&c) {
+                                    if screen && !screen_allowed(&settings) && response.get("result").is_some() {
+                                        response=json!({"type":"response","id":response["id"],"error":super::screen::UNAUTHORIZED});
+                                    }
+                                    write.send(packet(&c,response)?,false,Some(request_epoch))?;
+                                }
+                            }
                         }
                     },
                     outgoing=rx.recv()=>{

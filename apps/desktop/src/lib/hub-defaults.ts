@@ -89,7 +89,7 @@ export const AGENTS: Agent[] = [
     protocol: "acp",
     env: {},
     color: "#9271ce",
-    description: "Kiro · Agent Client Protocol（需先 kiro-cli login）",
+    description: "Kiro · Agent Client Protocol",
   },
   {
     id: "qwen",

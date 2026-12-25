@@ -21,12 +21,14 @@ export const accountKey = (agentId: string, instanceId?: string | null) =>
 export function invalidateInstanceSessions(
   sessions: Snapshot["sessions"],
   agentId: string,
-  instanceId: string,
+  instanceId?: string,
 ) {
-  const prefix = `${accountKey(agentId, instanceId)}/`;
+  const prefix = `${accountKey(agentId, instanceId)}/${instanceId ? "" : "/"}`;
   return sessions.map((session) => ({
     ...session,
-    ...(session.agentId === agentId && session.providerInstanceId === instanceId
+    ...(session.agentId === agentId &&
+    (session.providerInstanceId || undefined) === instanceId &&
+    (!!instanceId || !session.profileId)
       ? { nativeModel: undefined, reasoningEffort: undefined }
       : {}),
     nativeIds: Object.fromEntries(

@@ -17,6 +17,14 @@ const account = () => {
   try {
     return JSON.parse(readFileSync(auth, "utf8")).account;
   } catch {
+    if (protocol === "codex") {
+      try {
+        if (readFileSync(join(directory, "auth.json"), "utf8") === "external-sentinel")
+          return "external";
+      } catch {
+        // An account with no persisted credentials can still use a model key.
+      }
+    }
     return null;
   }
 };
@@ -31,6 +39,12 @@ if (args[0] === "login" || args[0] === "auth") {
     process.exit(account() ? 0 : 1);
   }
   log("login");
+  if (process.env.LUMO_QA_HOLD_LOGIN === "1") {
+    console.log("WAITING_FOR_AUTHORIZATION");
+    for await (const line of createInterface({ input: process.stdin })) {
+      if (line === "approve") break;
+    }
+  }
   writeFileSync(auth, JSON.stringify({ account: id }));
   console.log("LOCAL_LOGIN_COMPLETE");
   process.exit(0);
@@ -55,10 +69,20 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (value.type === "user") {
     log("run");
+    const authentication =
+      account() ||
+      (process.env.ANTHROPIC_API_KEY === "fixture-api-key" && "api-key") ||
+      (process.env.ANTHROPIC_AUTH_TOKEN &&
+        process.env.ANTHROPIC_MODEL === "fixture-custom-model" &&
+        process.env.ANTHROPIC_BASE_URL?.startsWith("http://127.0.0.1:") &&
+        "custom-model");
     send({ type: "system", session_id: "shared-thread" });
     send({
       type: "assistant",
-      message: { id: "answer", content: [{ type: "text", text: "ACCOUNT_OUTPUT_" + account() }] },
+      message: {
+        id: "answer",
+        content: [{ type: "text", text: "ACCOUNT_OUTPUT_" + authentication }],
+      },
     });
     send({
       type: "result",

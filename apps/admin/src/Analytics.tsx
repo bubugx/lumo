@@ -11,6 +11,7 @@ import {
 } from "./AnalyticsDistribution";
 import { PluginAnalytics } from "./PluginAnalytics";
 import { ShareAnalytics } from "./ShareAnalytics";
+import { AdminPagination, useListPagination } from "./AdminPagination";
 import "./analytics.less";
 
 const platforms = {
@@ -204,6 +205,9 @@ export default function Analytics({
     }))
     .sort((a, b) => b.value - a.value);
   const agentTotal = agentData.reduce((n, row) => n + row.value, 0);
+  const rangeKey = `${days}/${platform}`;
+  const dailyPages = useListPagination(daily, `${rangeKey}/${metric}`);
+  const agentPages = useListPagination(agentData, rangeKey);
 
   return (
     <div className="analytics-content" aria-busy={busy}>
@@ -295,7 +299,7 @@ export default function Analytics({
                   </tr>
                 </thead>
                 <tbody>
-                  {daily.map((row) => (
+                  {dailyPages.items.map((row) => (
                     <tr key={row.day}>
                       <td>{row.day}</td>
                       <td>{number(row.value)}</td>
@@ -304,6 +308,7 @@ export default function Analytics({
                 </tbody>
               </table>
             </div>
+            <AdminPagination {...dailyPages.pagination} label="每日概览分页" />
           </details>
         </section>
         <section className="card task-card">
@@ -457,7 +462,7 @@ export default function Analytics({
                 </tr>
               </thead>
               <tbody>
-                {agentData.map((row) => (
+                {agentPages.items.map((row) => (
                   <tr key={row.id}>
                     <td>{row.name}</td>
                     <td>{number(row.value)}</td>
@@ -480,6 +485,9 @@ export default function Analytics({
             title="当前范围尚无 Agent 使用数据"
             description="支持 Agent 分类统计的客户端上报后，将显示各执行器的使用占比。"
           />
+        )}
+        {agentView === "table" && (
+          <AdminPagination {...agentPages.pagination} label="Agent 明细分页" />
         )}
         <p className="chart-note">
           {actualPlatform} · 近 {actualDays} 天 · 按 Agent 执行次数统计，共 {number(agentTotal)}{" "}

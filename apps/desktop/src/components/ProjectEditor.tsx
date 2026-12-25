@@ -1,4 +1,4 @@
-import { saveProject } from "../lib/project-persistence";
+import { renameProject, saveProject } from "../lib/project-persistence";
 import { useRef, useState } from "react";
 import { Button, Input } from "@lumo/ui";
 import { FolderPlus, FolderClosed, Loader2, X } from "lucide-react";
@@ -14,6 +14,8 @@ import "./ProjectEditor.less";
 
 export function ProjectEditor() {
   const request = useProjectEditor((state) => state.request);
+  if (request?.renameOnly && request.id)
+    return <RenameProject key={request.id} projectId={request.id} />;
   return request ? (
     <Editor
       key={request.id || "new"}
@@ -22,6 +24,73 @@ export function ProjectEditor() {
       requireDirectory={request.requireDirectory}
     />
   ) : null;
+}
+
+function RenameProject({ projectId }: { projectId: string }) {
+  const original = useRef(useHub.getState().workspaces.find(({ id }) => id === projectId)).current;
+  const [name, setName] = useState(original?.name || "");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const canSave = !!original && !!name.trim();
+  return (
+    <Modal
+      title="重命名项目"
+      className="project-editor"
+      onClose={() => {
+        if (!pending) closeProjectEditor();
+      }}
+    >
+      <form
+        aria-busy={pending}
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (pending || !canSave) return;
+          setPending(true);
+          setError("");
+          try {
+            closeProjectEditor(await renameProject(projectId, name, original.revision || 0));
+          } catch (reason) {
+            setError(errorText(reason));
+            setPending(false);
+          }
+        }}
+      >
+        <label className="project-editor-name">
+          <span>项目名称</span>
+          <Input
+            autoFocus
+            maxLength={120}
+            value={name}
+            disabled={pending}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        {error && (
+          <p role="alert" className="project-editor-error">
+            {error}
+          </p>
+        )}
+        <div className="modal-actions">
+          <Button
+            type="button"
+            className="secondary"
+            disabled={pending}
+            onClick={() => closeProjectEditor()}
+          >
+            取消
+          </Button>
+          <Button
+            type="submit"
+            className="primary"
+            disabled={pending || !canSave}
+            loading={pending}
+          >
+            保存修改
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
 }
 
 function Editor({

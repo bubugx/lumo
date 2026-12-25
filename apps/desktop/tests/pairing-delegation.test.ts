@@ -53,6 +53,14 @@ vi.mock("../src/lib/bridge", () => ({
       else if (args.value) native.storage.set(key, JSON.stringify(args.value));
       return native.storage.has(key) ? JSON.parse(native.storage.get(key)!) : null;
     }
+    if (method === "remote_set_screen_permission") {
+      const key = `credentials:${args.channel}`;
+      const current = JSON.parse(native.storage.get(key)!);
+      expect(current.room).toBe(args.room);
+      current.scope = args.enabled ? "collaboration_screen" : "collaboration";
+      native.storage.set(key, JSON.stringify(current));
+      return current.scope;
+    }
   },
 }));
 const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
@@ -68,6 +76,60 @@ beforeEach(() => {
 });
 
 describe("phone-delegated pairing identities", () => {
+  it("changes only an indexed assisted computer's screen permission and returns public data", async () => {
+    const channel = `assisted:${crypto.randomUUID()}`;
+    const other = `assisted:${crypto.randomUUID()}`;
+    native.storage.set("assisted-registry", JSON.stringify([channel]));
+    const saved = {
+      delegated: true,
+      trusted: true,
+      peerName: "电脑 B",
+      peerFingerprint: "fingerprint",
+      room: "original-room",
+      key: "private-key",
+      desktopToken: "private-token",
+    };
+    for (const item of [channel, other])
+      native.storage.set(`credentials:${item}`, JSON.stringify(saved));
+    const publishDesktopPermission = vi.fn(async () => {});
+    const host = new PairingDelegationHost({
+      server: () => "https://relay.example.com",
+      targetDeviceName: () => "电脑 A",
+      authorizerId: () => "phone",
+      registerHost: vi.fn(async () => {}),
+      publishDesktopPermission,
+    });
+    const set = (enabled: boolean, target = channel) =>
+      host.dispatch("pairing_assisted_screen_set", { channel: target, enabled });
+    await expect(set(true, other)).rejects.toThrow("不在已授权连接中");
+    await expect(set(true, "mobile")).rejects.toThrow("控屏设置无效");
+    await expect(set(true)).resolves.toEqual([
+      {
+        channel,
+        name: "电脑 B",
+        fingerprint: "fingerprint",
+        approvedAt: undefined,
+        revokePending: false,
+        desktopAuthorized: true,
+      },
+    ]);
+    await expect(set(false)).resolves.toMatchObject([{ channel, desktopAuthorized: false }]);
+    expect(publishDesktopPermission.mock.calls).toEqual([
+      [channel, saved.room, "collaboration_screen"],
+      [channel, saved.room, "collaboration"],
+    ]);
+    expect(JSON.parse(native.storage.get(`credentials:${channel}`)!)).toEqual({
+      ...saved,
+      scope: "collaboration",
+    });
+    expect(JSON.parse(native.storage.get(`credentials:${other}`)!)).toEqual(saved);
+    expect(
+      native.calls.some(
+        ({ method }) => method === "remote_disconnect" || method === "remote_connect",
+      ),
+    ).toBe(false);
+  });
+
   it("removes the matching assisted computer once the relay confirms a remote unpair", async () => {
     const channel = `assisted:${crypto.randomUUID()}`;
     const other = `assisted:${crypto.randomUUID()}`;

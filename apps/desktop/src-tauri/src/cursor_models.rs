@@ -57,7 +57,7 @@ pub async fn discover(agent: &Agent, cwd: &str, path: &str) -> Result<Vec<Value>
         .any(|text| error.contains(text))
         {
             return Err(
-                "Cursor 尚未登录或登录已过期，请在终端运行 cursor-agent login 后刷新模型列表"
+                "Cursor 尚未登录或登录已过期，请在「设置 → Agents → Cursor → 账号」中登录后刷新模型列表"
                     .into(),
             );
         }

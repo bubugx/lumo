@@ -52,6 +52,14 @@ export function earlierLumoReplies(messages: readonly DiscussionMessage[]) {
   return earlier;
 }
 
+export function isRoutineLumoProgress(message: DiscussionMessage) {
+  if (!message.lumoProgress || !message.id.startsWith("lumo-progress-")) return false;
+  const text = message.blocks?.find((block) => block.type === "text")?.text ?? message.text ?? "";
+  return /^「[^\n]*」(?:已经开工，我会跟进结果。|已交付，等你验收。(?:结果就在下方任务里。)?|已经完成。|已经完成，结果可以在下方打开。)(?: \[查看结果\]\(lumo:\/\/open\/(?:task|session)\/[^)]+\))?$/.test(
+    text.trim(),
+  );
+}
+
 export function lumoWorkByMessage(
   messages: readonly DiscussionMessage[],
   work: readonly LumoWork[],
@@ -62,7 +70,7 @@ export function lumoWorkByMessage(
   const dispatches = new Map<string, string>();
   const references = new Map<string, string>();
   for (const message of messages) {
-    if (message.role !== "assistant") continue;
+    if (message.role !== "assistant" || isRoutineLumoProgress(message)) continue;
     const reply = earlier?.get(message.id) ?? message.id;
     if (message.runId && !dispatches.has(message.runId)) dispatches.set(message.runId, reply);
     for (const id of message.lumoWorkIds ?? []) if (!references.has(id)) references.set(id, reply);
@@ -212,6 +220,8 @@ export function lumoDiscussions<T extends DiscussionMessage>(
   }
   const groups = new Map<string, T[]>();
   for (const message of rows.values()) {
+    // Keep links through older status messages, including user replies quoting them.
+    if (isRoutineLumoProgress(message)) continue;
     const key = root(message.id);
     const group = groups.get(key);
     if (group) group.push(message);

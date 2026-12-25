@@ -6,7 +6,7 @@ import { chromium } from "playwright";
 import assert from "node:assert/strict";
 
 // Real App/components and parsers; native filesystem/Agent boundaries use fixtures.
-const output = resolve("work/deploy/workbench-ui");
+const output = resolve(process.env.LUMO_WORKBENCH_QA_OUTPUT || "work/deploy/workbench-ui");
 const manifest = JSON.parse(await readFile("plugins/knowledge-studio/lumo.plugin.json", "utf8"));
 const assets = {
   "report.pdf": (
@@ -241,6 +241,27 @@ try {
     hub.update({ sessions: hub.sessions.filter((chat) => chat.id !== "qa-sort") });
   });
   console.log("PASS stable hover geometry, drag preview and keyboard ordering");
+  const projectHeading = page.getByRole("button", { name: "QA", exact: true });
+  const projectMenu = page.getByRole("menu", { name: "项目操作" });
+  await projectHeading.click({ button: "right" });
+  await projectMenu.getByRole("menuitem", { name: "重命名项目…" }).waitFor();
+  await page.keyboard.press("Escape");
+  await projectMenu.waitFor({ state: "hidden" });
+  await projectHeading.press("Shift+F10");
+  await projectMenu.getByRole("menuitem", { name: "重命名项目…" }).click();
+  const rename = page.getByRole("dialog", { name: "重命名项目" });
+  const projectName = rename.getByRole("textbox", { name: "项目名称" });
+  await projectName.waitFor();
+  await projectName.fill("QA 重命名");
+  await rename.getByRole("button", { name: "保存修改" }).click();
+  await page
+    .getByRole("region", { name: "QA 重命名 的会话", exact: true })
+    .getByRole("button", { name: "验收会话", exact: true })
+    .waitFor();
+  assert.equal(await page.evaluate(() => window.__qa.hub.getState().workspaces[0].path), "/qa");
+  console.log(
+    "PASS project menu opens by pointer and keyboard; rename retains its path and conversations",
+  );
   assert.equal(await page.locator(".tool-tabs").getByText("知识空间", { exact: true }).count(), 0);
   assert.equal(await page.locator(".tool-tabs").getByText("变更", { exact: true }).count(), 0);
   await page
@@ -441,7 +462,7 @@ try {
   const projectTrigger = page.locator(".context-bar .project-actions");
   await projectTrigger.focus();
   await page
-    .getByRole("tooltip", { name: "QA · 1 个关联目录", exact: true })
+    .getByRole("tooltip", { name: "QA 重命名 · 1 个关联目录", exact: true })
     .waitFor({ state: "attached" });
   assert.deepEqual(
     await projectTrigger.evaluate((el) => [
@@ -990,7 +1011,7 @@ try {
       })),
     });
   });
-  await page.getByRole("button", { name: "在 QA 中新建会话", exact: true }).click();
+  await page.getByRole("button", { name: "在 QA 重命名 中新建会话", exact: true }).click();
   assert.equal(
     await page.evaluate(
       () =>

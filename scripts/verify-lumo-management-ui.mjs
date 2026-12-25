@@ -755,9 +755,10 @@ try {
         lumoReplyTo: "qa-other-request",
         lumoProgress: true,
       }),
-      row("qa-topic-started", "assistant", "筛选功能正在验收，我会跟进结果。", {
+      row("lumo-progress-qa-started", "assistant", "「完善任务看板筛选」已经开工，我会跟进结果。", {
         lumoProgress: true,
         lumoReplyTo: "qa-topic-request",
+        lumoWorkIds: ["qa-child-task"],
       }),
       dispatch,
       notice,
@@ -823,18 +824,14 @@ try {
   assert.equal(await conversation.locator('[data-message-id="qa-topic-earlier"]').count(), 0);
   assert.equal(await topicAnswer.locator(".execution-summary").count(), 0);
   assert.equal(await topicAnswer.getByRole("region", { name: "本轮派发" }).count(), 1);
-  const proactive = conversation.locator('[data-message-id="lumo-progress-qa-topic"]');
-  await proactive
-    .locator(".lumo-reply-bubble")
-    .getByRole("link", { name: "查看结果", exact: true })
-    .waitFor();
+  const routineNotices = '[data-message-id^="lumo-progress-qa-"]';
+  assert.equal(await conversation.locator(routineNotices).count(), 0);
   const resuming = conversation.locator('[data-message-id="lumo-answer-qa-topic"]');
   await resuming.getByText("正在处理…", { exact: true }).waitFor();
   const taskCard = (scope) =>
     scope.getByRole("button", { name: "查看执行结果，完善任务看板筛选，待审核", exact: true });
   assert.equal(await taskCard(conversation).count(), 1);
   assert.equal(await taskCard(topicAnswer).count(), 1);
-  assert.equal(await proactive.locator(".lumo-message-work").count(), 0);
   assert.equal(await resuming.locator(".lumo-message-work").count(), 0);
   await page.setViewportSize({ width: 1100, height: 940 });
   await topicAnswer.evaluate((row) => row.scrollIntoView({ block: "start" }));
@@ -847,10 +844,6 @@ try {
     .getByText("完善任务看板筛选", { exact: true })
     .waitFor();
   await tools.getByRole("button", { name: "关闭标签页：完善任务看板筛选", exact: true }).click();
-  const timelineOrder = await conversation
-    .locator(".message-history > article.message")
-    .evaluateAll((rows) => rows.map((row) => row.dataset.messageId));
-  assert.ok(timelineOrder.indexOf("qa-topic-started") < timelineOrder.indexOf("qa-topic-answer"));
   const checkConciergeLayout = async () => {
     const layout = await topicAnswer.evaluate((row) => {
       const heading = row.querySelector(".message-heading");
@@ -924,9 +917,9 @@ try {
     "停靠工具后，管家浮标应位于消息正文的左侧",
   );
   await capture("lumo-execution-details");
-  const relatedButton = proactive
+  const relatedButton = topicAnswer
     .locator(".message-heading")
-    .getByRole("button", { name: "查看相关对话 · 7 条", exact: true });
+    .getByRole("button", { name: /查看相关对话/ });
   await relatedButton.press("Enter");
   const discussionTab = tools.getByRole("tab", { name: "相关对话", exact: true });
   const discussion = tools.getByRole("region", { name: "相关对话", exact: true });
@@ -939,7 +932,8 @@ try {
     await discussion.getByText("另一个项目的发布会在周五。", { exact: true }).count(),
     0,
   );
-  assert.equal(await discussion.locator("article.message").count(), 7);
+  assert.equal(await discussion.locator("article.message").count(), 5);
+  assert.equal(await discussion.locator(routineNotices).count(), 0);
   assert.equal(await taskCard(discussion).count(), 1);
   await page.evaluate(async () => {
     const { useHub } = await import("/src/lib/store.ts");
@@ -960,7 +954,7 @@ try {
                         {
                           id: "qa-resumed-text",
                           type: "text",
-                          text: "我核对了交付结果，筛选和空列表验证都通过了。",
+                          text: "我核对了筛选和空列表，两项验证都通过了。你可以[查看交付](lumo://open/task/qa-child-task)。",
                         },
                       ],
                     },
@@ -969,9 +963,7 @@ try {
       ),
     });
   });
-  await discussion
-    .getByText("我核对了交付结果，筛选和空列表验证都通过了。", { exact: true })
-    .waitFor();
+  await discussion.getByRole("link", { name: "查看交付", exact: true }).waitFor();
   assert.equal(await taskCard(discussion).count(), 1);
   assert.equal(await resuming.locator(".lumo-message-work").count(), 0);
   await capture("lumo-related-discussion");
@@ -1030,7 +1022,7 @@ try {
     "Related discussion opens from the message heading into one right-side tab per session, switches topics without mixing messages, and receives live updates. The entry and action row fit at 1050px.",
   );
   checks.push(
-    "One live task card remains on the dispatch reply in both surfaces through delivery, loading and the resumed summary. The card opens the task detail in the tool panel.",
+    "Historical start and delivery notices are omitted from both views. Quoted follow-ups, the result summary and the single task card remain available.",
   );
   assert.deepEqual(errors, []);
   passed = true;

@@ -1,7 +1,9 @@
+import { Select } from "@lumo/ui/select";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@lumo/ui";
 import { Chart } from "./AnalyticsChart";
 import { LoadingState } from "./LoadingState";
+import { AdminPagination, useListPagination } from "./AdminPagination";
 
 const labels = {
   created: "生成链接",
@@ -70,6 +72,7 @@ export function ShareAnalytics({
         new Date(Date.parse(data.since) + index * 86400000).toISOString().slice(0, 10),
       )
     : [];
+  const dailyPages = useListPagination([...dates].reverse(), `${days}/${metric}`);
 
   return (
     <section className="card plugin-analytics" aria-labelledby="share-analytics-title">
@@ -95,17 +98,12 @@ export function ShareAnalytics({
           <div className="plugin-analytics-controls">
             <label>
               <span>近 {data.days} 天</span>
-              <select
-                aria-label="分享统计指标"
+              <Select
+                label="分享统计指标"
                 value={metric}
-                onChange={(event) => setMetric(event.target.value as Metric)}
-              >
-                {Object.entries(labels).map(([key, label]) => (
-                  <option key={key} value={key}>
-                    {label}
-                  </option>
-                ))}
-              </select>
+                onValueChange={(value) => setMetric(value as Metric)}
+                options={Object.entries(labels).map(([value, label]) => ({ value, label }))}
+              />
             </label>
             <strong>{format(metric, totals?.[metric] || 0)}</strong>
           </div>
@@ -152,7 +150,7 @@ export function ShareAnalytics({
                 </tr>
               </thead>
               <tbody>
-                {[...dates].reverse().map((date) => (
+                {dailyPages.items.map((date) => (
                   <tr key={date}>
                     <td>{date}</td>
                     <td>{format(metric, byDay.get(date) || 0)}</td>
@@ -160,6 +158,7 @@ export function ShareAnalytics({
                 ))}
               </tbody>
             </table>
+            <AdminPagination {...dailyPages.pagination} label="会话分享每日数值分页" />
           </details>
           <p className="chart-note">
             打开按成功请求计数，包含重复访问。会话内容和访问者标识不进入统计。
