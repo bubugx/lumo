@@ -230,6 +230,45 @@ beforeEach(async () => {
   );
 });
 
+test("can select a context resource offered from a secondary project mount", async () => {
+  useHub.setState({
+    roles: [],
+    workspaces: [
+      {
+        id: "project",
+        name: "Project",
+        path: "/web",
+        roots: [
+          { id: "web", name: "Web", path: "/web" },
+          { id: "api", name: "API", path: "/api" },
+        ],
+      },
+    ],
+    resources: [
+      {
+        id: "api-notes",
+        name: "API notes",
+        kind: "knowledge",
+        path: "/api/.lumo/notes.md",
+        content: "Notes",
+      },
+    ],
+    scan: vi.fn(async () => {}),
+  });
+  const selection = { agentId: "codex", workspaceId: "project" };
+  const catalog = await request("composer_catalog", selection);
+  expect(catalog.mentions).toContainEqual(expect.objectContaining({ id: "resource:api-notes" }));
+  const { id } = await request("new_session", selection);
+  await request("set_session_context", { sessionId: id, contextIds: ["api-notes"] });
+  expect(useHub.getState().sessions.find((session) => session.id === id)?.contextIds).toEqual([
+    "api-notes",
+  ]);
+  const created = await request("new_session", { ...selection, contextIds: ["api-notes"] });
+  expect(
+    useHub.getState().sessions.find((session) => session.id === created.id)?.contextIds,
+  ).toEqual(["api-notes"]);
+});
+
 test.each([
   { runId: "continued" },
   { stage: "done" },
@@ -269,6 +308,105 @@ test("task attachments resolve only completed uploads from the current approved 
   await expect(request("task_inbox_import_attachment", { uploadId: upload.id })).rejects.toThrow(
     "附件已失效",
   );
+});
+
+const mountedScope = { agentId: "codex", workspaceId: "mounted" };
+const secondary = "\\\\server\\share\\team";
+function mountedProject() {
+  useHub.setState({
+    roles: [],
+    libraryRoot: "D:\\data",
+    workspaces: [
+      {
+        id: "mounted",
+        name: "Team",
+        path: "C:\\project",
+        roots: [
+          { id: "main", name: "Main", path: "C:\\project" },
+          { id: "remote", name: "Remote", path: secondary },
+        ],
+      },
+      {
+        id: "private",
+        name: "Private",
+        path: "D:\\private",
+        homePath: "D:\\data\\projects\\private",
+      },
+    ],
+  });
+  return request("new_session", mountedScope);
+}
+
+test("plain sends acknowledge without waiting on a slow secondary mount", async () => {
+  const { id } = await mountedProject();
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let entered!: () => void;
+  const scanning = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const scan = vi.fn(async () => {
+    entered();
+    await blocked;
+  });
+  useHub.setState({ scan });
+  const args = { sessionId: id, text: "hello", mentionIds: [] };
+  const sent = request("send_message", args);
+  try {
+    expect(await Promise.race([sent, scanning.then(() => "blocked")])).toEqual({ ok: true });
+    for (const value of [false, "", null, {}, 0]) {
+      await expect(request("send_message", { ...args, mentionIds: value })).rejects.toThrow(
+        "引用内容",
+      );
+    }
+    expect(scan).not.toHaveBeenCalled();
+  } finally {
+    release();
+    await sent;
+  }
+});
+
+test("remote sends validate an extended UNC mention and exclude another managed home", async () => {
+  const { id } = await mountedProject();
+  const scan = vi.fn(async () => {});
+  useHub.setState({
+    scan,
+    resources: [
+      {
+        id: "mounted",
+        name: "Report",
+        kind: "skill",
+        enabled: true,
+        content: "",
+        path: "\\\\?\\UNC\\SERVER\\share\\team\\skills\\report\\SKILL.md",
+      },
+      {
+        id: "private",
+        name: "Other",
+        kind: "skill",
+        enabled: true,
+        content: "",
+        path: "\\\\?\\D:\\data\\projects\\private\\skills\\other\\SKILL.md",
+      },
+    ],
+  });
+  mock.call.mockResolvedValue([]);
+  const catalog = await request("composer_catalog", { ...mountedScope, refresh: true });
+  expect(scan).toHaveBeenCalledWith(["C:\\project", secondary]);
+  expect(catalog.mentions.map((m: { id: string }) => m.id)).toContain("resource:mounted");
+  const args = { sessionId: id, text: "read", mentionIds: ["resource:mounted"] };
+  await expect(request("send_message", args)).resolves.toEqual({ ok: true });
+  expect(useHub.getState().send).toHaveBeenCalledWith(
+    "read",
+    [],
+    expect.objectContaining({ mentionIds: args.mentionIds }),
+  );
+  await expect(
+    request("send_message", { ...args, mentionIds: ["resource:private"] }),
+  ).rejects.toThrow("引用内容");
+  expect(useHub.getState().send).toHaveBeenCalledTimes(1);
 });
 
 test("mobile catalog exposes scoped metadata and sends only host-validated references and commands", async () => {
@@ -325,6 +463,15 @@ test("mobile catalog exposes scoped metadata and sends only host-validated refer
   await request("composer_catalog", { ...scope, refresh: true });
   expect(mock.call.mock.calls.filter(([command]) => command === "agent_commands")).toHaveLength(2);
   const { id } = await request("new_session", scope);
+  await request("send_message", { sessionId: id, text: "  /qa plain", mentionIds: [] });
+  expect(useHub.getState().send).toHaveBeenCalledWith(
+    "  /qa plain",
+    [],
+    expect.objectContaining({
+      mentionIds: [],
+      commands: expect.arrayContaining([expect.objectContaining({ name: "qa" })]),
+    }),
+  );
   await request("send_message", {
     sessionId: id,
     text: "/qa task",
@@ -1589,6 +1736,7 @@ test("mobile model metadata and reasoning settings reach new and existing sessio
       supportedReasoningEfforts: [
         { reasoningEffort: "low", description: "较快" },
         { reasoningEffort: "high", description: "更深入" },
+        { reasoningEffort: "ultra" },
       ],
       privateConfig: "must-not-leave-host",
     },
@@ -1600,18 +1748,26 @@ test("mobile model metadata and reasoning settings reach new and existing sessio
   expect(choices.native[0]).toMatchObject({
     isDefault: true,
     defaultReasoningEffort: "medium",
-    supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
+    supportedReasoningEfforts: [
+      { reasoningEffort: "low" },
+      { reasoningEffort: "high" },
+      { reasoningEffort: "ultra" },
+    ],
   });
   expect(JSON.stringify(choices)).not.toContain("must-not-leave-host");
   const { id } = await request("new_session", {
     agentId: "codex",
     nativeModel: "reasoning-model",
-    reasoningEffort: "high",
+    reasoningEffort: "ultra",
   });
   let snapshot = await request("snapshot", { sessionId: id });
   expect(snapshot.capabilities).toContain("session_reasoning");
-  expect(snapshot.sessions.find((session: any) => session.id === id).reasoningEffort).toBe("high");
-  patchSession(id, (session) => ({ ...session, nativeIds: { keep: "thread" } }));
+  expect(snapshot.sessions.find((session: any) => session.id === id).reasoningEffort).toBe("ultra");
+  patchSession(id, (session) => ({
+    ...session,
+    status: "thinking",
+    nativeIds: { keep: "thread" },
+  }));
   await request("set_session_agent", {
     sessionId: id,
     agentId: "codex",
@@ -1619,6 +1775,7 @@ test("mobile model metadata and reasoning settings reach new and existing sessio
     reasoningEffort: "low",
   });
   expect(useHub.getState().sessions.find((session) => session.id === id)).toMatchObject({
+    status: "thinking",
     reasoningEffort: "low",
     nativeIds: { keep: "thread" },
   });

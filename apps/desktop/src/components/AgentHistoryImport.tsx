@@ -18,9 +18,17 @@ type Item = {
 type Preview = { items: Item[]; warnings: string[] };
 type Result = { imported: string[]; skipped: number; errors: string[] };
 
-export function AgentHistoryImport({ onImported }: { onImported?: () => void }) {
+export function AgentHistoryImport({
+  onImported,
+  initialAgentId = "",
+  onOpenSession,
+}: {
+  onImported?: () => void;
+  initialAgentId?: string;
+  onOpenSession?: () => void;
+}) {
   const hub = useHub();
-  const [agentId, setAgentId] = useState("");
+  const [agentId, setAgentId] = useState(initialAgentId);
   const [directory, setDirectory] = useState<string>();
   const [workspaceId, setWorkspaceId] = useState("");
   const [query, setQuery] = useState("");
@@ -280,12 +288,14 @@ export function AgentHistoryImport({ onImported }: { onImported?: () => void }) 
               onClick={() => {
                 const id = result.imported[0];
                 const session = useHub.getState().sessions.find((s) => s.id === id);
-                if (session)
+                if (session) {
                   useHub.getState().update({
                     activeSession: id,
                     activeWorkspace: session.workspaceId,
                     page: "workbench",
                   });
+                  onOpenSession?.();
+                }
               }}
             >
               打开导入会话

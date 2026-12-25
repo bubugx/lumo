@@ -64,7 +64,7 @@ test("the documented panel provides every element and permission the entry uses"
   }
 });
 
-test("the documented entry script restores the draft and writes it to the composer", async () => {
+test("the documented entry script restores the saved goal and appends it to the composer", async () => {
   const { entry } = await documentedExample();
   const elements = {
     goal: { value: "" },
@@ -105,7 +105,10 @@ test("the documented entry script restores the draft and writes it to the compos
     ["storage.set", { key: "draft", value: "Ship the plugin example" }],
     [
       "composer.write",
-      { text: "请完成以下目标：\nShip the plugin example\n\n先说明方案，再实施并验证。" },
+      {
+        mode: "append",
+        text: "请完成以下目标：\nShip the plugin example\n\n先说明方案，再实施并验证。",
+      },
     ],
   ]);
   assert.equal(elements.draft.disabled, false);

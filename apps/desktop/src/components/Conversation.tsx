@@ -1,13 +1,15 @@
+import { workspaceResourceFilter } from "../lib/resource-scope";
 import { useConversationShareMode } from "../lib/conversation-share-mode";
 import { a2aAgentId, a2aMentions } from "../lib/a2a";
 import { projectRoots } from "../lib/projects";
 import { VoiceButton } from "./VoiceInput";
 import { LumoActivity } from "./LumoActivity";
+import { FirstTaskCard } from "./FirstTaskCard";
 import { watchLumoWork } from "../lib/lumo-work-host";
 import { useComposerDropZone } from "../lib/use-composer-drop-zone";
 import { browserReferenceFile } from "../lib/composer-browser-reference";
 import { voice, matchesVoiceTarget, registerVoiceComposer } from "../lib/voice";
-import { resourceMentions } from "../lib/mention-suggestions";
+import { resourceCandidates } from "../lib/mention-suggestions";
 import { lumoMention } from "../lib/lumo-guide";
 import type { MentionCandidate } from "../lib/mention-suggestions";
 import { composerReferenceSources } from "../lib/composer-references";
@@ -31,7 +33,8 @@ import { workflowAssistantEnabled, WORKFLOW_CAPTURE } from "../lib/workflow-auth
 import { ComposerAttachments, useComposerAttachments } from "./ComposerAttachments";
 import { ConversationComposerToolbar } from "./ConversationComposerToolbar";
 import { DevicePicker, useConversationDevices } from "./DevicePicker";
-import { rememberAgentSelection } from "../lib/agent-selection";
+import { agentSelection, lastAgentSelection, rememberAgentSelection } from "../lib/agent-selection";
+import { defaultLaunchSelection, inspectLaunchSelection } from "../lib/launch-selection";
 import { DesignReferences } from "./DesignReferences";
 import { lazyView } from "./lazy-view";
 import { Button as UiButton } from "@lumo/ui";
@@ -203,6 +206,7 @@ export const Conversation = memo(function Conversation({
       page: state.page,
       plugins: state.plugins,
       profiles: state.profiles,
+      providerInstances: state.providerInstances,
       reportedCommands: state.reportedCommands,
       resources: state.resources,
       roles: state.roles,
@@ -427,13 +431,29 @@ export const Conversation = memo(function Conversation({
     () => s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed)),
     [s.agents, s.detections],
   );
-  const agent = session?.agentId ? s.agents.find((a) => a.id === session.agentId) : installed[0];
+  const launch = !session
+    ? defaultLaunchSelection(
+        s,
+        Object.fromEntries(s.agents.map((item) => [item.id, agentSelection(item.id)])),
+        lastAgentSelection(),
+      )
+    : undefined;
+  const agent = s.agents.find((item) => item.id === (session ? session.agentId : launch?.agentId));
+  const launchChoice = session || launch;
+  const launchStatus =
+    launchChoice && !session?.messages.length && !session?.kind && session?.mode !== "team"
+      ? inspectLaunchSelection(s, launchChoice)
+      : undefined;
   const a2aSuggestions = embedded || session?.mode === "team" ? [] : a2aMentions(s.agents);
   const project = s.workspaces.find((w) => w.id === workspaceId);
-  const resourcePath = project?.path || session?.directory;
   const resourceSuggestions = useMemo(
-    () => resourceMentions(s.resources, resourcePath, s.libraryRoot),
-    [s.resources, resourcePath, s.libraryRoot],
+    () =>
+      resourceCandidates(
+        s.resources.filter(
+          workspaceResourceFilter(s.workspaces, s.libraryRoot, workspaceId, session?.directory),
+        ),
+      ),
+    [s.resources, s.workspaces, workspaceId, session?.directory, s.libraryRoot],
   );
   const memberSuggestions = useMemo(
     () => callableRoles(s.roles, s.detections),
@@ -822,6 +842,9 @@ export const Conversation = memo(function Conversation({
           的协作任务，结果会回传到来源会话。
         </div>
       )}
+      {!embedded && !hidden && session?.kind !== "lumo" && session?.mode !== "team" && (
+        <FirstTaskCard />
+      )}
       <ConversationTimeline layout={layout} sessionId={session?.id}>
         {session?.messages.length ? (
           !share && session.collaborationView === "summary" && session.teamRun ? (
@@ -849,6 +872,11 @@ export const Conversation = memo(function Conversation({
         wrapRef={composerRef}
       >
         <ChangesSummary sessionId={session?.id} />
+        {launchStatus?.state === "login" && (
+          <p className="form-hint" role="status">
+            {launchStatus.reason} 请先登录，或手动选择其他账号或模型配置。
+          </p>
+        )}
         <TaskTray session={session} embedded={embedded} />
         <TeamProgress session={session} />
         {session && <CollaborationDelivery session={session} />}

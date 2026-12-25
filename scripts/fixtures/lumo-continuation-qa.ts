@@ -242,9 +242,6 @@ async function verifyContinuation({
   deleteItem().focus();
   check(document.activeElement === deleteItem(), "没有聚焦到永久删除菜单项");
   await input("key-enter");
-  const confirm = () => document.querySelector("dialog.lumo-confirm[open]");
-  await until(confirm, "显示永久删除确认");
-  await click("永久删除", confirm());
   const deletedCard = () => document.querySelector(`#message-${oldReply.id} .lumo-work-deleted`);
   await until(() => {
     const failure = document.querySelector(".lumo-message-error .lumo-message-copy");

@@ -7,6 +7,7 @@ import { Conversation } from "../src/components/Conversation";
 import { composerDraftKey, writeVoiceDraft } from "../src/lib/composer-draft";
 import { useHub } from "../src/lib/store";
 import type { Session } from "../src/lib/types";
+import { rememberAgentSelection } from "../src/lib/agent-selection";
 
 const { renderProgress } = vi.hoisted(() => ({ renderProgress: vi.fn(() => null) }));
 vi.mock("../src/components/TeamProgress", async (importOriginal) => ({
@@ -95,6 +96,74 @@ test("ordinary typing keeps the conversation stable and submits the latest persi
     await act(async () => root.unmount());
     useHub.setState(previous, true);
     localStorage.removeItem(key);
+    vi.unstubAllGlobals();
+    container.remove();
+  }
+});
+
+test("new task send keeps the displayed native account when its login expires", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const previous = useHub.getState();
+  const saved = new Map(
+    ["lumo.agent-selections.v1", "lumo.last-agent-selection.v1"].map((key) => [
+      key,
+      localStorage.getItem(key),
+    ]),
+  );
+  rememberAgentSelection({ agentId: "codex", profileId: "", nativeModel: "chosen-model" });
+  const send = vi.fn<typeof previous.send>(async (_text, _files, options) => {
+    options?.onAccepted?.();
+  });
+  useHub.setState({
+    activeSession: "",
+    activeWorkspace: "",
+    sessions: [],
+    workspaces: [],
+    profiles: [
+      {
+        id: "company",
+        name: "公司网关",
+        protocol: "auto",
+        baseUrl: "https://example.test",
+        model: "company-model",
+        hasKey: true,
+      },
+    ],
+    detections: [{ id: "codex", installed: true, readiness: "login_required" }],
+    send,
+  });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(Conversation)));
+    expect(container.textContent).toContain("请先连接所选 Agent 的账号");
+    const view = container.querySelector('[role="textbox"]') as HTMLElement & { editor: Editor };
+    await act(async () => view.editor.commands.insertContent("保留当前账号执行任务"));
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="发送任务"]')!.click(),
+    );
+    expect(send).toHaveBeenCalledOnce();
+    expect(useHub.getState().sessions[0]).toMatchObject({
+      agentId: "codex",
+      profileId: "",
+      nativeModel: "chosen-model",
+    });
+  } finally {
+    await act(async () => root.unmount());
+    useHub.setState(previous, true);
+    localStorage.removeItem(composerDraftKey("", undefined));
+    for (const [key, value] of saved) {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    }
     vi.unstubAllGlobals();
     container.remove();
   }

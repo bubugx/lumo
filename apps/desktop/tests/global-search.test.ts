@@ -57,6 +57,47 @@ it("indexes settings, installed plugins, resource configuration and scheduled ta
   expect(searchClientEntries(entries, "PRIVATE_RESOURCE_BODY")).toEqual([]);
 });
 
+it("labels secondary mounts and managed homes with the owning project", () => {
+  const results = clientSearchEntries({
+    plugins: [],
+    libraryRoot: "C:\\data",
+    workspaces: [
+      {
+        id: "p",
+        name: "Project",
+        path: "/web",
+        homePath: "C:\\data\\projects\\p",
+        roots: [
+          { id: "web", name: "Web", path: "/web" },
+          { id: "api", name: "API", path: "/api" },
+          { id: "share", name: "Share", path: "\\\\server\\share\\team" },
+        ],
+      },
+    ],
+    resources: [
+      "/api/AGENTS.md",
+      "\\\\?\\UNC\\server\\share\\team\\AGENTS.md",
+      "C:\\data\\projects\\p\\rules\\doc.md",
+      "C:\\data\\rules\\common.md",
+      "/old/project/rules/legacy.md",
+    ].map((path, i) => ({
+      id: String(i),
+      kind: "rule",
+      path,
+      name: "doc",
+      enabled: true,
+      content: "",
+    })),
+  });
+  expect(results.filter((e) => e.category === "resource").map((e) => e.description)).toEqual([
+    "规则 · Project",
+    "规则 · Project",
+    "规则 · Project",
+    "规则 · 全局",
+    "规则 · 未关联项目",
+  ]);
+});
+
 it("matches multiple terms and ranks exact titles ahead of descriptions without mutating entries", () => {
   const before = entries.map((entry) => entry.id);
   expect(searchClientEntries(entries, "插件")[0].id).toBe("settings:plugins");

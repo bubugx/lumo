@@ -3,7 +3,9 @@ import type { Hub } from "./hub-types";
 import type { Session } from "./types";
 import { call } from "./bridge";
 import { builtinCommands, type AgentCommand } from "./commands";
-import { resourceMentions } from "./mention-suggestions";
+import { resourceCandidates } from "./mention-suggestions";
+import { workspaceResourceFilter } from "./resource-scope";
+import { projectResourcePaths } from "./projects";
 import { callableRoles } from "./role-mode";
 import { lumoMention } from "./lumo-guide";
 import { useHub } from "./store";
@@ -18,7 +20,8 @@ export async function remoteComposer(hub: Hub, scope: Scope, refresh = false) {
   );
   if (scope.workspaceId && !workspace) throw Error("项目已移除，请重新选择");
   const cwd = scope.directory || workspace?.path;
-  await hub.scan(cwd || "");
+  const roots = workspace ? projectResourcePaths(workspace) : cwd ? [cwd] : [];
+  await hub.scan(roots);
   const current = useHub.getState();
   const key = JSON.stringify([cwd, agent.protocol]);
   let saved = commands.get(key);
@@ -40,6 +43,9 @@ export async function remoteComposer(hub: Hub, scope: Scope, refresh = false) {
     ...(hub.reportedCommands[agent.id] || []),
   ].filter((item, index, items) => items.findIndex((other) => other.name === item.name) === index);
   const roles = callableRoles(hub.roles, hub.detections);
+  const resources = current.resources.filter(
+    workspaceResourceFilter(current.workspaces, current.libraryRoot, workspace?.id, cwd),
+  );
   const mentions = [
     lumoMention,
     ...roles.map(({ id, name, identity }) => ({
@@ -51,7 +57,7 @@ export async function remoteComposer(hub: Hub, scope: Scope, refresh = false) {
     ...(roles.length
       ? [{ id: "team:auto", name: "team", kind: "team", description: "启动团队协作" }]
       : []),
-    ...resourceMentions(current.resources, cwd, workspace?.path, current.libraryRoot),
+    ...resourceCandidates(resources),
   ];
   const catalog: RemoteComposerCatalog = {
     mentions: mentions.map(({ id, name, kind, description }) => ({

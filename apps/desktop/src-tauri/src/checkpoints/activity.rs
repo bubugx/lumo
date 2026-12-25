@@ -184,14 +184,28 @@ pub(super) fn exclusive(root: &str, git_dir: &str) -> Result<Exclusive, String> 
 /// Hold registered Agent and PTY writers out while removing a task worktree.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) fn cleanup(root: &str) -> Result<Option<Exclusive>, String> {
-    let Some(scope) = discover(root)? else { return Ok(None::<Exclusive>); };
+    match try_cleanup(root)? {
+        Cleanup::Available(lock) => Ok(lock),
+        Cleanup::Busy => Err("工作区仍有活动执行或终端，现场已保留".into()),
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub(crate) enum Cleanup {
+    Available(Option<Exclusive>),
+    Busy,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub(crate) fn try_cleanup(root: &str) -> Result<Cleanup, String> {
+    let Some(scope) = discover(root)? else { return Ok(Cleanup::Available(None)); };
     let lock = platform::Lock::open(scope)?;
-    if !lock.try_exclusive()? { return Err("工作区仍有活动执行或终端，现场已保留".into()); }
+    if !lock.try_exclusive()? { return Ok(Cleanup::Busy); }
     {
         let db = lock.db()?;
         platform::clear(&db)?;
     }
-    Ok(Some(Exclusive { _lock: lock }))
+    Ok(Cleanup::Available(Some(Exclusive { _lock: lock })))
 }
 /// Ref-only collection starts when idle, then permits new shared Agent/PTY
 /// leases. A separate type prevents its lock being used for file restoration.

@@ -218,6 +218,7 @@ pub async fn browser_open(
         let popup_tab = tab_id.clone();
         navigations().lock().unwrap().insert(view_label.clone(), (url.to_string(), true));
         let view=WebviewBuilder::new(&view_label,WebviewUrl::External(url)).focused(false)
+  .scroll_bar_style(crate::webview_scroll_bar_style())
   .initialization_script_for_all_frames(include_str!(concat!(env!("OUT_DIR"), "/browser-navigation.js")))
   .initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-events.js"))).initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-mirror.js"))).initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-picker.js"))).initialization_script(include_str!(concat!(env!("OUT_DIR"), "/browser-tools.js")))
   .on_download(move|_,download|{if let DownloadEvent::Requested{..}=download{event(&download_app,"browser-notice",&download_tab,json!({"message":"这是文件下载链接，可在系统浏览器中打开下载。"}));let url = navigations().lock().ok().and_then(|mut entries| entries.get_mut(&download_label).map(|(url,loading)|{*loading=false;url.clone()}));if let Some(url)=url{event(&download_app,"browser-state",&download_tab,json!({"url":url,"loading":false}));}}false})

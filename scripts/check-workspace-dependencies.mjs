@@ -13,7 +13,7 @@ const files = execFileSync(
 
 const manifests = [...new Set(files)]
   .filter((path) =>
-    /^(?:package\.json|(?:apps|packages|plugins)\/[^/]+\/package\.json|plugins\/agentplay\/viewer\/package\.json)$/.test(
+    /^(?:package\.json|(?:apps|packages|plugins|examples)\/[^/]+\/package\.json|plugins\/agentplay\/viewer\/package\.json)$/.test(
       path,
     ),
   )

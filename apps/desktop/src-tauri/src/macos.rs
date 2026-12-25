@@ -8,6 +8,20 @@ use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
 use std::{cell::RefCell, ptr::NonNull};
 use tauri::{AppHandle, Emitter};
 
+pub(crate) fn enable_overlay_scrollbars() {
+    use objc2_foundation::{NSMutableCopying, NSArgumentDomain, NSString, NSUserDefaults};
+    let defaults = NSUserDefaults::standardUserDefaults();
+    // AppKit and WKWebView use the app's scroller preference. Keep the override
+    // in the process-only argument domain, above the system scroll bar setting.
+    unsafe {
+        let domain = defaults.volatileDomainForName(NSArgumentDomain).mutableCopy();
+        let style = NSString::from_str("WhenScrolling");
+        let key = NSString::from_str("AppleShowScrollBars");
+        domain.setObject_forKey(&style, ProtocolObject::from_ref(&*key));
+        defaults.setVolatileDomain_forName(&domain, NSArgumentDomain);
+    }
+}
+
 pub fn editor_edit(action: &str) {
     use objc2::{msg_send, runtime::AnyClass, sel, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSView};
@@ -270,19 +284,20 @@ pub fn install_search_shortcut(app: AppHandle) {
             event_ref.windowNumber() == number && event_ref.r#type() == NSEventType::KeyDown;
         let binding = key_down
             .then(|| shortcut_binding(event_ref))
-            .flatten()
-            .filter(|binding| recording || menu.matches_search(binding));
-        if let Some(binding) = binding {
+            .flatten();
+        if let Some((binding, action)) = binding.as_deref().and_then(|binding| {
+            if recording { Some((binding, None)) }
+            else { menu.window_shortcut(binding).map(|action| (binding, Some(action))) }
+        }) {
             SHIFT_TAPS.with(|state| state.borrow_mut().reset());
             if !event_ref.isARepeat() {
-                if recording {
-                    let _ = app.emit_to("main", "app-shortcut-recorded", binding);
-                } else {
-                    // Move focus before AppKit dispatches the menu event for a child view.
+                if let Some(action) = action {
                     if let Some(main) = app.get_webview("main") {
                         let _ = main.set_focus();
                     }
-                    let _ = app.emit_to("main", "app-menu", "search");
+                    let _ = app.emit_to("main", "app-menu", action);
+                } else {
+                    let _ = app.emit_to("main", "app-shortcut-recorded", binding);
                 }
             }
             return std::ptr::null_mut();

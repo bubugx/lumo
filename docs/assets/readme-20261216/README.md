@@ -11,6 +11,8 @@
 
 `lumo-lockup-light.png` 与 `lumo-lockup-dark.png` 使用仓库的 Lumo 桌面图标和横排标题，分别适配 GitHub 的浅色与深色主题。`sponsors-en.png` 与 `sponsors-zh-CN.png` 是链接到官网赞助页的中英文图片，使用 [Yuzu 官网标志](https://yuzuapi.com/assets/logo.svg)。
 
+根目录 README 的图片地址指向已发布的 Git 提交，避免 GitHub 分支级原图链接偶发加载失败。更新图片后，从包含新图的提交复制原图地址，并同步更新中英文 README。
+
 本地准备与捕获记录位于 `work/readme-refresh-20261216/`，包含 `prepare-native.mjs`、`prepare-native.log`、`capture-source.json` 与 `validation.json`；该目录不随仓库提交。
 
 SHA-256：

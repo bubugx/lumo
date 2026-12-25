@@ -526,6 +526,15 @@ pub(super) fn checkpoint(file: &Path, item: &mut Item) -> Result<(), String> {
     checkpoint_one(file, item)
 }
 
+fn save_session_artifacts(path: &Path, session: &str, workspace: &Workspace, budget: &mut u64) -> Result<(), String> {
+    let artifacts = crate::data_paths::artifacts(path, session)?;
+    let output = Path::new(&workspace.output_root);
+    if artifacts == output {
+        return Ok(());
+    }
+    copy_files(&artifacts, output, budget)
+}
+
 fn checkpoint_one(file: &Path, item: &mut Item) -> Result<(), String> {
     let Some(workspace) = item.management.workspace.clone() else {
         return Ok(());
@@ -535,13 +544,8 @@ fn checkpoint_one(file: &Path, item: &mut Item) -> Result<(), String> {
     }
     let path = verify(file, item, &workspace)?;
     let session = item.session_id.as_deref().ok_or("缺少工作区所属会话")?;
-    let artifacts = crate::data_paths::artifacts(&path, session)?;
     let mut copy_budget = 512 * 1024 * 1024;
-    copy_files(
-        &artifacts,
-        Path::new(&workspace.output_root),
-        &mut copy_budget,
-    )?;
+    save_session_artifacts(&path, session, &workspace, &mut copy_budget)?;
     if workspace.kind == "directory" {
         let run = item.run_id.as_deref().ok_or("缺少成果轮次")?;
         copy_files_except(
@@ -682,22 +686,32 @@ fn release_one(file: &Path, item: &mut Item) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn before_delete(file: &Path, item: &mut Item) -> Result<(), String> {
+pub(super) fn before_delete(file: &Path, item: &mut Item, active_paths: &[PathBuf]) -> Result<(), String> {
     if let Some(work) = item.management.workspace.clone() {
         for (index, extra) in work.additional.iter().enumerate() {
             let mut child = super::projects::companion(item, Some(extra), index);
-            before_delete(file, &mut child)?;
+            before_delete(file, &mut child, active_paths)?;
             item.management.workspace.as_mut().unwrap().additional[index] = child.management.workspace.unwrap();
         }
     }
-    if let Some(workspace) = item.management.workspace.as_ref().filter(|workspace| workspace.custom) {
+    if let Some(workspace) = item.management.workspace.as_ref().filter(|work| work.custom || work.kind == "project") {
         let path = verify(file, item, workspace)?;
         if workspace.status != "ready" || !path.is_dir() {
             return Err("用户指定目录暂不可用，请恢复并保存成果后再删除任务；目录未被修改".into());
         }
-        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        let _lease = crate::checkpoints::activity::cleanup(path.to_str().ok_or("工作目录编码无效")?)?;
-        checkpoint_one(file, item)
+        if workspace.kind != "project" && !active_paths.iter().any(|active| overlaps(active, &path)) {
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            if let crate::checkpoints::activity::Cleanup::Available(_lease) = crate::checkpoints::activity::try_cleanup(&workspace.path)? {
+                return checkpoint_one(file, item);
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+            return checkpoint_one(file, item);
+        }
+        // The task's own execution has stopped. Preserve its session artifacts
+        // without snapshotting or locking files still used by other sessions.
+        let session = item.session_id.as_deref().ok_or("缺少工作区所属会话")?;
+        let mut budget = 512 * 1024 * 1024;
+        save_session_artifacts(&path, session, workspace, &mut budget)
     } else {
         release_one(file, item)
     }

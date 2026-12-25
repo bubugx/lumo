@@ -4,6 +4,7 @@ export type AgentSelection = Pick<
   "profileId" | "nativeModel" | "reasoningEffort" | "providerInstanceId"
 >;
 const key = "lumo.agent-selections.v1";
+const lastKey = "lumo.last-agent-selection.v1";
 function read(): Record<string, AgentSelection> {
   try {
     return JSON.parse(localStorage.getItem(key) || "{}") || {};
@@ -21,8 +22,18 @@ export function rememberAgentSelection(session: Pick<Session, "agentId"> & Agent
         [session.agentId]: { profileId, nativeModel, reasoningEffort, providerInstanceId },
       }),
     );
+    localStorage.setItem(lastKey, JSON.stringify(session.agentId));
   } catch {
     /* Unavailable browser storage must not prevent model selection. */
+  }
+}
+export function lastAgentSelection(): (AgentSelection & { agentId: string }) | undefined {
+  try {
+    const agentId: unknown = JSON.parse(localStorage.getItem(lastKey) || "null");
+    if (typeof agentId === "string" && typeof read()[agentId]?.profileId === "string")
+      return { agentId, ...agentSelection(agentId) };
+  } catch {
+    /* Missing preview storage cannot prevent choosing an Agent. */
   }
 }
 export function agentSelection(agentId: string): AgentSelection {

@@ -74,7 +74,7 @@ export function LumoAvatar({
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       aria-hidden
-      style={{ width: size, height: size }}
+      style={{ width: size, height: size, pointerEvents: "none" }}
     >
       <Animated.View
         style={{

@@ -319,7 +319,7 @@ fn validate_action(request: &Action) -> Result<(), String> {
         host_store::valid_id(id)?;
     }
     if ![
-        "clarify", "ready", "record-review", "accept", "rework", "stop", "delete", "reorder",
+        "clarify", "ready", "record-review", "mark-review", "mark-done", "accept", "rework", "stop", "delete", "reorder",
         "archive", "unarchive", "release", "restore-workspace", "enable-auto", "pause-auto", "queue",
         "request-cleanup", "cancel-cleanup", "link-session",
     ]
@@ -430,6 +430,17 @@ fn apply_on(tx: Transaction<'_>, request: &Action, snapshot: Option<&Value>) -> 
         {
             let evidence = delivery_evidence(request.note.as_deref())?;
             record_progress(&mut item, "review", evidence);
+        }
+        "mark-review" | "mark-done" if item.stage.as_deref() == Some("ready")
+            && item.state != "dismissed" && item.management.archived_at.is_none()
+            && !is_active_on(&tx, &item)? =>
+        {
+            let stage = if request.action == "mark-review" { "review" } else { "done" };
+            record_progress(&mut item, stage, request.note.as_deref().unwrap_or_default().trim());
+            item.stage = Some(stage.into());
+            item.management.error = None;
+            item.management.resumed_approval = None;
+            reorder_on(&tx, &mut item, request.before_id.as_deref())?;
         }
         "accept" if item.stage.as_deref() == Some("review") && !is_active_on(&tx, &item)? => {
             if item.recorded_stage.is_none() && request.run_id != item.run_id {
@@ -714,7 +725,7 @@ pub(super) fn delivery_evidence(evidence: Option<&str>) -> Result<&str, String> 
 
 pub(super) fn record_progress(item: &mut Item, stage: &str, evidence: &str) {
     item.recorded_stage = Some(stage.into());
-    item.recorded_evidence = Some(evidence.into());
+    item.recorded_evidence = (!evidence.is_empty()).then(|| evidence.into());
     item.clarification_required = false;
     if stage != "running" {
         item.reviews.push(Review {

@@ -29,18 +29,20 @@ await mkdir(output, { recursive: true });
 await mkdir(scratch, { recursive: true });
 const temporary = await realpath(await mkdtemp(join(scratch, "remote-native-")));
 const project = join(temporary, "project"),
-  other = join(temporary, "other");
+  other = join(temporary, "other"),
+  worktree = join(temporary, "worktree");
 await mkdir(project);
 await mkdir(other);
 await writeFile(join(project, "notes.txt"), "original\n");
 await writeFile(join(project, "deleted.txt"), "removed original\n");
-await exec("git", ["init", "-q"], { cwd: project });
+await exec("git", ["init", "-q", "-b", "remote-main"], { cwd: project });
 await exec("git", ["add", "."], { cwd: project });
 await exec(
   "git",
   ["-c", "user.name=Lumo QA", "-c", "user.email=qa@localhost", "commit", "-qm", "fixture"],
   { cwd: project },
 );
+await exec("git", ["worktree", "add", "-q", "-b", "remote-worktree", worktree], { cwd: project });
 await writeFile(join(project, "notes.txt"), "current\n");
 await rm(join(project, "deleted.txt"));
 await writeFile(join(other, "notes.txt"), "other computer\n");
@@ -81,12 +83,12 @@ import{ArtifactPreview}from'./components/ArtifactPreview';import{ConversationSou
 import{readComputerFile}from'./lib/computer-session-source';import{devices}from'./lib/devices';import{useComputerWorkspace}from'./lib/computer-workspace';
 import{useHub}from'./lib/store';import{initial}from'./lib/hub-defaults';import{call}from'./lib/bridge';import{createRemote}from'./lib/remote';import{useRemoteAccess}from'./lib/remote-access';
 import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
-const checks=[],check=(value,name)=>{if(!value)throw Error(name);checks.push(name)},project=${JSON.stringify(project)},other=${JSON.stringify(other)};
+const checks=[],check=(value,name)=>{if(!value)throw Error(name);checks.push(name)},project=${JSON.stringify(project)},other=${JSON.stringify(other)},worktree=${JSON.stringify(worktree)};
 const request=createRemote('qa-remote-preview');request.useRemote.setState({approved:true});useRemoteAccess.setState({access:{id:'qa-collaboration',accepting:true}});
 const delivered=['delivery.md','delivery.html','delivery.csv','redirect.md'].map(name=>'[产物](<'+other+'/'+name+'>)').join(' ');
 const message={id:'delivery',role:'assistant',status:'completed',time:Date.now(),blocks:[{id:'text',type:'text',text:delivered}]};
 const session={id:'owner',name:'Remote owner',agentId:'codex',profileId:'',workspaceId:'project',directory:project,status:'idle',mode:'single',roleIds:[],nativeIds:{},created:Date.now(),permissionMode:'ask',messages:[message,{...message,id:'user',role:'user'}]};
-const snapshot={...initial,workspaces:[{id:'project',name:'Remote project',path:project}],sessions:[session],activeSession:session.id,plugins:[],roles:[],resources:[]};
+const snapshot={...initial,workspaces:[{id:'project',name:'Remote project',path:project}],sessions:[session,{...session,id:'linked',directory:worktree},{...session,id:'non-repo',directory:other}],activeSession:session.id,plugins:[],roles:[],resources:[]};
 const save=async()=>call('save_state',{snapshot});
 useHub.setState({...snapshot,save});
 useComputerWorkspace.setState({computers:[{id:'qa',computerId:'qa-computer',name:'Remote QA',authorized:true}]});
@@ -98,6 +100,11 @@ const wait=async fn=>{for(let i=0;i<400;i++){if(fn())return;await frames()}throw
 const denied=async(promise,name)=>{let rejected=false;try{await promise}catch{rejected=true}check(rejected,name)};
 (async()=>{try{
  await save();
+ const git=(sessionId,branchOnly)=>request.dispatchRemote({type:'request',method:'get_project_git',args:{sessionId,branchOnly,cwd:other}});
+ check((await git('owner',true)).branch==='remote-main','the project label reads the owning computer’s Git branch');
+ check((await git('linked',true)).branch==='remote-worktree','a linked session uses its own worktree branch');
+ check((await git('linked')).worktree==='worktree','the full Git query still includes worktree details');
+ check((await git('non-repo',true)).repository===false,'a non-Git project has no branch label');
  check(await remote('directory')===project,'remote workspace resolves the owning session directory through actual IPC');
  check(await remote('read_preview_file',{cwd:other,path:'notes.txt'})==='current\\n','remote reads ignore a substituted viewer directory');
  check(await remote('git_file_original',{path:'notes.txt'})==='original\\n','remote diff reads the original Git content');

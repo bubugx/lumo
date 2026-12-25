@@ -43,7 +43,15 @@ const emptyLabels: Record<string, string> = {
   rule: "未发现规则，扫描 rules、instructions 和 .cursor/rules 等目录。",
   instruction: "未发现 AGENTS.md、AGENT.md、CLAUDE.md 等工作指引，可选择包含这些文件的项目目录。",
 };
-export function AgentImport({ onImported }: { onImported?: () => void }) {
+export function AgentImport({
+  onImported,
+  initialAgentId = "",
+  onOpenSession,
+}: {
+  onImported?: () => void;
+  initialAgentId?: string;
+  onOpenSession?: () => void;
+}) {
   const [history, setHistory] = useState(false);
   return (
     <div>
@@ -56,17 +64,27 @@ export function AgentImport({ onImported }: { onImported?: () => void }) {
         </UiButton>
       </div>
       {history ? (
-        <AgentHistoryImport onImported={onImported} />
+        <AgentHistoryImport
+          onImported={onImported}
+          initialAgentId={initialAgentId}
+          onOpenSession={onOpenSession}
+        />
       ) : (
-        <ResourceImport onImported={onImported} />
+        <ResourceImport onImported={onImported} initialAgentId={initialAgentId} />
       )}
     </div>
   );
 }
-function ResourceImport({ onImported }: { onImported?: () => void }) {
+function ResourceImport({
+  onImported,
+  initialAgentId,
+}: {
+  onImported?: () => void;
+  initialAgentId: string;
+}) {
   const hub = useHub();
   const agents = hub.agents.filter((a) => hub.detections.some((d) => d.id === a.id && d.installed));
-  const [agentId, setAgentId] = useState("");
+  const [agentId, setAgentId] = useState(initialAgentId);
   const [directory, setDirectory] = useState<string>();
   const [preview, setPreview] = useState<Preview>();
   const [selected, setSelected] = useState<string[]>([]);

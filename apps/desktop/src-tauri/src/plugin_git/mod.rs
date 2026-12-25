@@ -398,9 +398,22 @@ mod collaboration_scope_tests {
 
 /// Read-only project Git state for the remote conversation menu.
 #[tauri::command]
-pub async fn project_git_info(view: tauri::Webview, cwd: String) -> Result<Value, String> {
+pub async fn project_git_info(
+    view: tauri::Webview,
+    cwd: String,
+    branch_only: Option<bool>,
+) -> Result<Value, String> {
     if view.label() != "main" {
         return Err("此操作仅供主工作台使用".into());
+    }
+    if branch_only == Some(true) {
+        let path = PathBuf::from(&cwd);
+        if let Some(branch) = tokio::task::spawn_blocking(move || repository::branch_label(&path))
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return Ok(json!({"repository":true,"branch":branch}));
+        }
     }
     repository::project_info(Path::new(&cwd)).await
 }

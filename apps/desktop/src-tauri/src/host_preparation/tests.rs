@@ -419,6 +419,104 @@ fn empty_resume_and_legacy_null_permission_keep_cold_context() {
     assert_eq!(plan.request.permission_mode, PermissionMode::Auto);
     assert!(plan.request.prompt.starts_with("对话上下文："));
 }
+
+fn mixed_role_history() -> SingleTurnPreparation {
+    let mut value = input();
+    value.configuration["roles"] = json!([
+        {"id":"reviewer","name":"需求专家","agentId":"codex","profileId":"","identity":"PRIVATE_ROLE_INSTRUCTIONS"}
+    ]);
+    value.session["nativeIds"] = json!({
+        "codex//":"old-default-thread", "codex//reviewer":"old-role-thread"
+    });
+    value.session["messages"] = json!([
+        {"id":"normal-user","role":"user","name":"你","blocks":[{"id":"a","type":"text","text":"列出需求"}]},
+        {"id":"normal-answer","role":"assistant","name":"Codex","nativeKey":"codex//","runId":"ordinary","status":"completed","blocks":[{"id":"b","type":"text","text":"待核对需求列表"}]},
+        {"id":"role-user","role":"user","name":"你","mentionIds":["reviewer"],"blocks":[{"id":"c","type":"text","text":"帮我核对需求状态"}]},
+        {"id":"role-answer","role":"assistant","name":"需求专家","roleId":"reviewer","nativeKey":"codex//reviewer","runId":"role-run","status":"completed","blocks":[
+            {"id":"d","type":"text","text":"需求 A-7319 已同步为待开发"},
+            {"id":"private","type":"thought","text":"PRIVATE_REASONING"},
+            {"id":"trace","type":"tool","text":"PRIVATE_TOOL_TRANSCRIPT"}
+        ]},
+        {"id":"follow-up","role":"user","name":"你","blocks":[{"id":"e","type":"text","text":"刚才那个需求现在是什么状态？"}]}
+    ]);
+    value
+}
+
+#[test]
+fn ordinary_and_addressed_roles_receive_the_same_public_conversation_on_switch() {
+    let value = mixed_role_history();
+    for queued in [false, true] {
+        let plan = prepare(SingleTurnPreparation { queued, ..value.clone() }).unwrap();
+        assert!(plan.request.resume_id.is_none());
+        assert_eq!(plan.assistant["nativeKey"], "/role-history-v1/codex//");
+        assert!(plan.assistant["roleId"].is_null());
+        assert!(plan.request.prompt.contains("需求专家: 需求 A-7319 已同步为待开发"));
+        assert!(plan.request.prompt.contains("刚才那个需求现在是什么状态？"));
+        assert!(!plan.request.prompt.contains("PRIVATE_"));
+        assert!(!plan.request.instructions.contains("PRIVATE_ROLE_INSTRUCTIONS"));
+        assert!(plan.context_runs.contains(&"role-run".into()));
+    }
+    let mut reverse = value;
+    reverse.session["messages"].as_array_mut().unwrap().splice(
+        4..4,
+        [json!({"id":"ordinary-after","role":"assistant","name":"Codex","nativeKey":"codex//","status":"completed","blocks":[{"id":"f","type":"text","text":"用户确认按原状态交付"}]})],
+    );
+    reverse.session["messages"][5]["mentionIds"] = json!(["reviewer"]);
+    let plan = prepare(reverse).unwrap();
+    assert!(plan.request.resume_id.is_none());
+    assert_eq!(plan.assistant["roleId"], "reviewer");
+    assert!(plan.request.prompt.contains("用户确认按原状态交付"));
+}
+
+#[test]
+fn already_mixed_legacy_threads_are_refreshed_once_and_contiguous_turns_resume() {
+    let mut value = mixed_role_history();
+    value.session["messages"].as_array_mut().unwrap().insert(
+        4,
+        json!({"id":"legacy-reply","role":"assistant","name":"Codex","nativeKey":"codex//",
+            "status":"completed","blocks":[{"id":"legacy-text","type":"text","text":"我没有看到角色的结果"}]}),
+    );
+    let first = prepare(value.clone()).unwrap();
+    assert!(first.request.resume_id.is_none());
+    assert!(first.request.prompt.contains("需求 A-7319 已同步为待开发"));
+    let key = first.assistant["nativeKey"].as_str().unwrap();
+    value.session["messages"][4]["nativeKey"] = json!(key);
+    value.session["nativeIds"][key] = json!("refreshed-thread");
+    let next = prepare(value.clone()).unwrap();
+    assert_eq!(next.request.resume_id.as_deref(), Some("refreshed-thread"));
+    assert_eq!(next.request.prompt, "刚才那个需求现在是什么状态？");
+    assert_eq!(next.assistant["nativeKey"], key);
+
+    value.session["messages"].as_array_mut().unwrap().insert(
+        5,
+        json!({"id":"updated-role-reply","role":"assistant","name":"需求专家","roleId":"reviewer",
+            "status":"completed","blocks":[{"id":"updated-text","type":"text","text":"已改为开发中"}]}),
+    );
+    let switched_again = prepare(value).unwrap();
+    assert!(switched_again.request.resume_id.is_none());
+    assert!(switched_again.request.prompt.contains("已改为开发中"));
+}
+
+#[test]
+fn restored_shared_thread_and_native_commands_keep_their_native_context() {
+    let mut value = mixed_role_history();
+    value.session["nativeIds"]["/role-history-v1/codex//"] = json!("restored-thread");
+    value.session["checkpointRestore"] = json!({"bootstrapTranscript":false,"prefixMessages":4});
+    let restored = prepare(value.clone()).unwrap();
+    assert_eq!(restored.request.resume_id.as_deref(), Some("restored-thread"));
+
+    value.session["messages"][4]["blocks"][0]["text"] = json!("/compact");
+    let compact = prepare(value.clone()).unwrap();
+    assert_eq!(compact.request.resume_id.as_deref(), Some("restored-thread"));
+    assert_eq!(compact.request.action.as_deref(), Some("compact"));
+
+    value.session["messages"][4]["blocks"][0]["text"] = json!("刚才那个需求现在是什么状态？");
+    value.session["checkpointRestore"]["bootstrapTranscript"] = Value::Bool(true);
+    let empty = prepare(value).unwrap();
+    assert!(empty.request.resume_id.is_none());
+    assert!(empty.request.prompt.contains("需求 A-7319 已同步为待开发"));
+}
+
 #[test]
 fn literal_arguments_are_not_reparsed_or_interpreted_as_replacements() {
     let commands = json!([{"name":"inspect","prompt":"$ARGUMENTS / $1 / $2 / $9 / $1x / $1中文"}]);
@@ -525,4 +623,74 @@ fn managed_task_role_continues_without_inventing_a_user_mention() {
     assert_eq!(plan.assistant["roleId"], "task-writer");
     let user = original.as_array().unwrap().iter().rev().find(|m| m["role"] == "user").unwrap();
     assert_eq!(plan.request.logical_turn.as_ref().unwrap().user_digest, crate::host_store::fingerprint(&crate::checkpoints::turns::semantic(user).unwrap()));
+}
+
+#[test]
+fn scanned_second_mount_skill_reaches_the_single_turn_request() {
+    let root = std::env::temp_dir().join(format!("lumo-mount-{}", uuid::Uuid::new_v4()));
+    let first = root.join("first");
+    let second = root.join("Second Mount");
+    let skill = second.join(".lumo/skills/report");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "# Report\nSECOND_MOUNT_BODY").unwrap();
+    let mount = dunce::canonicalize(&second).unwrap();
+    let private = second.join("private");
+    std::fs::create_dir_all(&private).unwrap();
+    let scanned = crate::storage::scan(mount.to_str().unwrap());
+    let found = scanned.iter().find(|r| r.kind == "skill").unwrap();
+    let mut turn = input();
+    turn.cwd = first.to_string_lossy().into_owned();
+    turn.session["workspaceId"] = json!("mine");
+    turn.session["messages"][0]["mentionIds"] =
+        json!([format!("resource:{}", found.id), "resource:foreign", "resource:sibling"]);
+    turn.configuration["workspaces"] = json!([
+        {"id":"mine","path":first,"roots":[{"path":first},{"path":mount}]},
+        {"id":"other","homePath":private}
+    ]);
+    turn.configuration["resources"] = json!([
+        found,
+        {"id":"foreign","kind":"skill","name":"foreign","path":mount.join("private/SKILL.md"),"content":"FOREIGN_BODY"},
+        {"id":"sibling","kind":"skill","name":"sibling","path":root.join("Second Mount-old/SKILL.md"),"content":"SIBLING_BODY"}
+    ]);
+    #[cfg(windows)]
+    {
+        let alternate = root.join("second mount");
+        let mut variant = turn.clone();
+        variant.configuration["workspaces"][0]["roots"][1]["path"] = json!(alternate);
+        // TEMP can have an 8.3 prefix. Keep the original root for this case
+        // while both the scan and the foreign resource use long paths.
+        let instructions = prepare(variant).unwrap().request.instructions;
+        assert!(!instructions.contains("FOREIGN_BODY"));
+        assert!(!instructions.contains("SIBLING_BODY"));
+        // Respect both default NTFS semantics and case-sensitive test directories.
+        assert_eq!(
+            instructions.contains("SECOND_MOUNT_BODY"),
+            alternate.canonicalize().ok() == second.canonicalize().ok()
+        );
+        // A persisted task can instead have a long root and short resource
+        // paths. Selection uses the snapshot body even if the file is offline.
+        let mut saved = turn.clone();
+        saved.configuration["resources"][0]["path"] = json!(second.join("saved/SKILL.md"));
+        saved.configuration["resources"][1]["path"] = json!(private.join("saved/SKILL.md"));
+        let instructions = prepare(saved).unwrap().request.instructions;
+        assert!(instructions.contains("SECOND_MOUNT_BODY"));
+        assert!(!instructions.contains("FOREIGN_BODY"));
+    }
+    #[cfg(unix)]
+    {
+        // Exercise both spellings even when the system temp path has no symlinks.
+        let alias = root.join("managed-link");
+        std::os::unix::fs::symlink(&private, &alias).unwrap();
+        let mut linked = turn.clone();
+        linked.configuration["workspaces"][1]["homePath"] = json!(alias);
+        let instructions = prepare(linked).unwrap().request.instructions;
+        assert!(instructions.contains("SECOND_MOUNT_BODY"));
+        assert!(!instructions.contains("FOREIGN_BODY"));
+    }
+    let plan = prepare(turn).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    assert!(plan.request.instructions.contains("SECOND_MOUNT_BODY"));
+    assert!(!plan.request.instructions.contains("FOREIGN_BODY"));
+    assert!(!plan.request.instructions.contains("SIBLING_BODY"));
 }

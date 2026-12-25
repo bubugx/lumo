@@ -975,7 +975,6 @@
     min-width: 0;
     overflow-x: auto;
     overflow-y: hidden;
-    scrollbar-width: thin;
   }
   .inbox-board {
     display: flex;
@@ -1059,7 +1058,6 @@
     background: var(--soft);
     box-shadow: -3px 0 10px rgb(0 0 0 / 4%);
     overflow-y: auto;
-    scrollbar-width: thin;
   }
   .inbox-collapsed-heading {
     display: flex;
@@ -1171,7 +1169,6 @@
     min-height: 0;
     overflow: hidden auto;
     overscroll-behavior-y: contain;
-    scrollbar-width: thin;
   }
   .inbox-task-card {
     position: relative;
@@ -1445,6 +1442,18 @@
     border-left: 1px solid var(--border);
     z-index: 2;
   }
+  .inbox-workbench-content > .inbox-task-detail {
+    box-shadow: -12px 0 24px -8px var(--inbox-detail-shadow, rgb(0 0 0 / 15%));
+    animation: inbox-detail-enter var(--motion-enter) var(--motion-ease-out);
+  }
+  @keyframes inbox-detail-enter {
+    from {
+      transform: translateX(100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
   .inbox-task-detail > .resize-handle {
     position: absolute;
     inset: 0 auto 0 -4px;
@@ -1587,7 +1596,6 @@
     min-height: 0;
     overflow: auto;
     padding: 20px 24px;
-    scrollbar-gutter: stable;
   }
   .inbox-editor-fields > .inbox-fields {
     flex: 1 0 auto;
@@ -1802,6 +1810,7 @@
 
 :root[data-theme="dark"] .task-board-page {
   --inbox-attention: #d5b179;
+  --inbox-detail-shadow: rgb(0 0 0 / 38%);
   .inbox-board-layout {
     --inbox-edge-shadow: rgb(0 0 0 / 30%);
   }
@@ -1859,7 +1868,6 @@
     max-height: min(480px, calc(var(--radix-popover-content-available-height, 80vh) - 76px));
     overflow-y: auto;
     min-height: 0;
-    scrollbar-width: thin;
   }
   .inbox-collapsed-task {
     display: grid;

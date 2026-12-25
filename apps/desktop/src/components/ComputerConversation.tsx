@@ -23,7 +23,7 @@ import { useShallow } from "zustand/react/shallow";
 import { Button, Empty, MessageFeedback, Textarea, message } from "@lumo/ui";
 import { ComposerAttachmentList, useComposerFiles } from "@lumo/ui/composer";
 import { validateComposerFiles } from "@lumo/ui/composer-files";
-import { ArrowLeft, FileText, FolderOpen, Loader2, Monitor } from "lucide-react";
+import { ArrowLeft, FileText, FolderOpen, GitBranch, Loader2, Monitor } from "lucide-react";
 import type { MobileSession, RemoteComposerCatalog } from "@lumo/protocol/remote-types";
 import type { LumoWork } from "@lumo/protocol/lumo";
 import { devices } from "../lib/devices";
@@ -104,6 +104,56 @@ function ComputerDraftEditor({
 }: Omit<ComponentProps<typeof RichEditor>, "value"> & { draftKey: string }) {
   const text = useComputerDrafts((state) => state.drafts[draftKey]?.text || "");
   return <RichEditor {...props} value={text} />;
+}
+
+function ComputerProjectBranch({
+  deviceId,
+  sessionId,
+  online,
+  busy,
+}: {
+  deviceId: string;
+  sessionId: string;
+  online: boolean;
+  busy: boolean;
+}) {
+  const [branch, setBranch] = useState<string>();
+  useEffect(() => {
+    if (!online) return;
+    let active = true;
+    let reading = false;
+    const refresh = async () => {
+      if (reading || document.hidden) return;
+      reading = true;
+      try {
+        const info = await computerRequest<{ repository: boolean; branch?: string | null }>(
+          deviceId,
+          "get_project_git",
+          { sessionId, branchOnly: true },
+        );
+        if (active) setBranch(info.repository ? info.branch || "分离的 HEAD" : undefined);
+      } catch {
+        // Keep the last branch for this session until the connection recovers.
+      } finally {
+        reading = false;
+      }
+    };
+    void refresh();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [deviceId, sessionId, online, busy]);
+  if (!branch) return null;
+  return (
+    <span className="project-button project-git-branch" title={`当前分支 ${branch}`}>
+      <GitBranch size={14} aria-hidden="true" />
+      <span>{branch}</span>
+    </span>
+  );
 }
 
 export function ComputerConversation({
@@ -988,12 +1038,23 @@ export function ComputerConversation({
                       }
                     />
                     {target.sessionId ? (
-                      <span className="project-button">
-                        <FolderOpen size={14} aria-hidden="true" />
-                        {sourceSnapshot?.workspaces.find(
-                          (workspace) => workspace.id === session?.workspaceId,
-                        )?.name || "原会话项目"}
-                      </span>
+                      <>
+                        <span className="project-button">
+                          <FolderOpen size={14} aria-hidden="true" />
+                          {sourceSnapshot?.workspaces.find(
+                            (workspace) => workspace.id === session?.workspaceId,
+                          )?.name || "原会话项目"}
+                        </span>
+                        {session?.workspaceId && (
+                          <ComputerProjectBranch
+                            key={JSON.stringify([deviceId, target.sessionId, session.workspaceId])}
+                            deviceId={deviceId}
+                            sessionId={target.sessionId}
+                            online={online}
+                            busy={busy}
+                          />
+                        )}
+                      </>
                     ) : (
                       <>
                         <Select
@@ -1162,7 +1223,7 @@ export function ComputerConversation({
                                 target.sessionId ? session?.reasoningEffort : model.reasoningEffort
                               }
                               allowReasoning={canConfigureReasoning}
-                              disabled={!online || !!pending || busy}
+                              disabled={!online || !!pending || !!session?.archivedAt}
                               onChange={(model) =>
                                 target.sessionId
                                   ? configure("set_session_agent", {
