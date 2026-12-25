@@ -394,6 +394,21 @@ import { office, type Snapshot } from "./model.ts";
     },
   };
   const host = window.lumo;
+  let surfaceVisible = document.documentElement.dataset.surface !== "hidden";
+  let visible = surfaceVisible && !document.hidden;
+  function syncVisibility() {
+    const next = surfaceVisible && !document.hidden;
+    if (visible === next) return;
+    visible = next;
+    if (!visible) {
+      generation++;
+      queued = false;
+      return;
+    }
+    layout();
+    render();
+    refresh();
+  }
   let preview = !host,
     data: Snapshot | null = null,
     loading = false,
@@ -434,6 +449,7 @@ import { office, type Snapshot } from "./model.ts";
     render();
   }
   function render() {
+    if (!visible) return;
     const source: Snapshot = preview ? demo : data;
     if (source?.session?.id !== sessionId) {
       page = 0;
@@ -599,6 +615,7 @@ import { office, type Snapshot } from "./model.ts";
     card.style.top = Math.max(5, Math.min(h - ch - 6, top)) + "px";
   }
   function draw() {
+    if (!visible) return;
     room(frame);
     places.forEach(([x, y], i) => {
       const p = people[page * capacity + i];
@@ -666,7 +683,7 @@ import { office, type Snapshot } from "./model.ts";
     }
   }
   async function refresh() {
-    if (!host || preview) return;
+    if (!host || preview || !visible) return;
     if (loading) {
       queued = true;
       return;
@@ -684,7 +701,7 @@ import { office, type Snapshot } from "./model.ts";
       error = "无法读取角色会话，请检查会话读取权限并刷新。";
     } finally {
       loading = false;
-      render();
+      if (request === generation) render();
       if (queued) {
         queued = false;
         refresh();
@@ -735,6 +752,7 @@ import { office, type Snapshot } from "./model.ts";
     if (e.key === "ArrowLeft") $(open ? "back" : "prev").click();
   });
   new ResizeObserver(() => {
+    if (!visible) return;
     layout();
     render();
   }).observe(root);
@@ -744,22 +762,28 @@ import { office, type Snapshot } from "./model.ts";
     paused = !paused;
     render();
   };
+  document.addEventListener("visibilitychange", syncVisibility);
   if (host) {
-    host.on("context.changed", () => {
-      generation++;
-      data = null;
-      error = "";
-      if (!preview) {
-        render();
-        refresh();
+    host.on("context.changed", (detail) => {
+      if (detail?.scopeChanged) {
+        generation++;
+        data = null;
+        error = "";
+        if (!preview) render();
       }
+      refresh();
     });
-    for (const name of ["collaboration.changed", "surface.changed"]) host.on(name, refresh);
+    host.on("collaboration.changed", refresh);
+    host.on("surface.changed", (detail) => {
+      if (typeof detail?.visible !== "boolean") return;
+      surfaceVisible = detail.visible;
+      syncVisibility();
+    });
   }
   render();
   refresh();
   setInterval(() => {
-    if (!paused && !document.hidden && document.documentElement.dataset.surface !== "hidden") {
+    if (!paused && visible) {
       frame++;
       draw();
     }

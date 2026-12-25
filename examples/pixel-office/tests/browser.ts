@@ -14,26 +14,36 @@ try {
   const read = (name: string) => readFile(new URL("../dist/" + name, import.meta.url), "utf8");
   await page.setContent(await read("panel.html"));
   await page.evaluate(() => {
-    const listeners = new Map<string, () => void>();
+    const listeners = new Map<string, (detail?: unknown) => void>();
+    const counts = { requests: 0, paints: 0 };
+    const fill = CanvasRenderingContext2D.prototype.fillRect;
+    CanvasRenderingContext2D.prototype.fillRect = function (...args) {
+      counts.paints++;
+      return fill.apply(this, args);
+    };
     Object.assign(window, {
+      counts,
       lumo: {
         invoke(method: string) {
           if (method !== "collaboration.snapshot") throw Error(method);
+          counts.requests++;
           return new Promise((resolve) => Object.assign(window, { reply: resolve }));
         },
-        on(name: string, fn: () => void) {
+        on(name: string, fn: (detail?: unknown) => void) {
           listeners.set(name, fn);
         },
       },
-      emit: (name: string) => {
-        listeners.get(name)();
+      emit: (name: string, detail?: unknown) => {
+        listeners.get(name)(detail);
       },
     });
   });
   await page.addScriptTag({ content: await read("index.js") });
   const reply = (data: Snapshot) =>
     page.evaluate((value) => Reflect.get(window, "reply")(value), data);
-  const emit = (event: string) => page.evaluate((name) => Reflect.get(window, "emit")(name), event);
+  const emit = (event: string, detail?: object) =>
+    page.evaluate(([name, value]) => Reflect.get(window, "emit")(name, value), [event, detail]);
+  const counts = () => page.evaluate(() => Reflect.get(window, "counts"));
   const data: Snapshot = {
     session: { id: "a", name: "A" },
     roles: Array.from({ length: 12 }, (_, i) => ({ id: i, name: "成员" + i })),
@@ -49,6 +59,11 @@ try {
   await reply(data);
   await page.locator("#seats button").first().click();
   assert.equal(await page.innerText("#task"), "<b>task</b>");
+  await emit("context.changed", { scopeChanged: false });
+  assert.equal(await page.isVisible("#card"), true);
+  await reply(data);
+  assert.equal(await page.isVisible("#card"), true);
+  assert.equal(await page.innerText("#task"), "<b>task</b>");
   await emit("collaboration.changed");
   data.run.tasks.reverse();
   await reply(data);
@@ -61,12 +76,31 @@ try {
   await page.click("#next");
   await page.locator("#seats button").first().click();
   await emit("collaboration.changed");
-  await emit("context.changed");
+  await emit("context.changed", { scopeChanged: true });
   await reply(data);
   assert.equal(await page.locator("#seats button").count(), 0);
   assert.equal(await page.isVisible("#card"), false);
   await reply({ ...data, session: { id: "b", name: "B" } });
   assert.equal(await page.innerText("#project"), "B");
+  await emit("collaboration.changed");
+  const before = await counts();
+  await emit("surface.changed", { visible: false });
+  await reply(data);
+  await emit("collaboration.changed");
+  await emit("context.changed", { scopeChanged: false });
+  await page.setViewportSize({ width: 980, height: 660 });
+  await page.waitForTimeout(250);
+  assert.deepEqual(await counts(), before);
+  await emit("surface.changed", { visible: true });
+  await emit("surface.changed", { visible: true });
+  await reply({ ...data, session: { id: "b", name: "Updated" } });
+  assert.equal((await counts()).requests, before.requests + 1);
+  assert.equal(await page.innerText("#project"), "Updated");
+  await page.click("#pause");
+  await emit("collaboration.changed");
+  await reply({ ...data, session: { id: "b", name: "Paused" } });
+  assert.equal(await page.innerText("#project"), "Paused");
+  await page.click("#pause");
   await page.click("#toggle");
   assert.equal(await page.innerText("#mode"), "演示模式");
   for (const [width, height] of [
