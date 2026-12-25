@@ -19,6 +19,8 @@ mod cli_process;
 mod client_updates;
 mod cursor_models;
 mod data_home;
+#[cfg(windows)]
+mod windows_reopen;
 mod resource_removal;
 mod resource_policy;
 mod data_paths;
@@ -2906,8 +2908,18 @@ pub fn run() {
     let destination = data_home::root(&home, &context.config().identifier);
     // Startup recovery owns every interrupted receipt in this data root.
     let Some(lease) = data_home::try_lease(&destination).expect("Lumo 无法锁定客户端数据目录") else {
+        #[cfg(windows)]
+        if std::env::args_os().len() == 1 {
+            windows_reopen::activate(&context.config().identifier);
+        }
         eprintln!("Lumo 已在运行，此实例未打开共享数据目录。");
         return;
+    };
+    #[cfg(windows)]
+    let context = {
+        let mut context = context;
+        windows_reopen::configure(context.config_mut());
+        context
     };
     #[cfg(target_os = "macos")]
     if context.config().identifier == "studio.lumo.desktop" {
