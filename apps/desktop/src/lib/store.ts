@@ -830,7 +830,7 @@ export const useHub = create<Hub>((set, get) => ({
       }
     }
     startupPhase("host_recovery", recoveryStarted);
-    set({ ready: true });
+    set({ ready: true, detecting: true });
     if (saveAfterRecovery) stateSave.schedule(false);
     startupPhase("store_ready", initStarted);
     void get().detect();

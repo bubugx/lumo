@@ -68,7 +68,15 @@ export function UsageViewer({
   const remoteSession =
     snapshot?.sessions.find((session) => session.id === remote?.sessionId) ||
     (connection?.authorization === "revoked" ? undefined : remoteSummary);
-  const { agents, detections, instances, selectedAgentId, selectedInstanceId, profileId } = useHub(
+  const {
+    agents,
+    detecting,
+    detections,
+    instances,
+    selectedAgentId,
+    selectedInstanceId,
+    profileId,
+  } = useHub(
     useShallow((state) => {
       const selected =
         showCurrentAgent && !remote
@@ -76,6 +84,7 @@ export function UsageViewer({
           : undefined;
       return {
         agents: state.agents,
+        detecting: state.detecting,
         detections: state.detections,
         instances: state.providerInstances,
         selectedAgentId: selected?.agentId,
@@ -147,7 +156,7 @@ export function UsageViewer({
   else if (profileId) status = "自定义模型配置的额度由服务商提供";
   else if (instanceId && !instance) status = "账号已移除";
   else if (!agent || !supportsQuota(agent, instanceId)) status = "暂不支持查询订阅额度";
-  else if (!installed) status = "未检测到 CLI，暂无法查询额度";
+  else if (!installed) status = detecting ? "检测 Agent 中…" : "未检测到 CLI，暂无法查询额度";
   else if (summary)
     status = `${summary.name} ${read?.error ? "上次剩余" : "剩余"} ${quotaRemaining(summary.window.usedPercent)}`;
   else if (read?.error) status = read.error;
@@ -275,8 +284,9 @@ function UsageOverview({
   refreshAccounts: () => Promise<void>;
 }) {
   const state = useHub(
-    useShallow(({ agents, detections, providerInstances, usageRecords }) => ({
+    useShallow(({ agents, detecting, detections, providerInstances, usageRecords }) => ({
       agents,
+      detecting,
       detections,
       providerInstances,
       usageRecords,
@@ -323,7 +333,9 @@ function UsageOverview({
           ? "账号已移除"
           : !supported
             ? "暂不支持查询订阅额度"
-            : "未检测到 CLI";
+            : state.detecting
+              ? "检测 Agent 中…"
+              : "未检测到 CLI";
       return {
         ...row,
         key,

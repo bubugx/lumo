@@ -195,6 +195,7 @@ export const Conversation = memo(function Conversation({
       addWorkspace: state.addWorkspace,
       agents: state.agents,
       defaultPermissionMode: state.defaultPermissionMode,
+      detecting: state.detecting,
       detections: state.detections,
       libraryRoot: state.libraryRoot,
       newSession: state.newSession,
@@ -598,7 +599,9 @@ export const Conversation = memo(function Conversation({
       return;
     }
     if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE)) {
-      s.notify("未检测到可用 Agent，请到设置中配置 CLI");
+      s.notify(
+        s.detecting ? "检测 Agent 中，请稍后再发送" : "未检测到可用 Agent，请到设置中配置 CLI",
+      );
       return;
     }
     sendingDrafts.current.add(draftOwner);
@@ -771,7 +774,11 @@ export const Conversation = memo(function Conversation({
       throw new Error("输入内容仍在处理中，请稍后发送。");
     const { mentionIds } = getDraft();
     if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE))
-      throw new Error("请先配置可用的 Agent。文字已保留。");
+      throw new Error(
+        s.detecting
+          ? "检测 Agent 中，请稍后再发送。文字已保留。"
+          : "请先配置可用的 Agent。文字已保留。",
+      );
     if (/^\/(?:new|status|goal|loop)(?:\s|$)/.test(value.trim()))
       throw new Error("这条输入需要在会话中确认后执行。");
     if (!(await submitDraft(value, true)))
@@ -1064,6 +1071,7 @@ export const Conversation = memo(function Conversation({
                   session={session}
                   agent={agent}
                   installed={installed}
+                  detecting={s.detecting}
                   permission={session?.permissionMode || s.defaultPermissionMode || "auto"}
                   onPermissionChange={(mode) => {
                     void setSessionPermission(session?.id || "", mode).catch((e) =>
