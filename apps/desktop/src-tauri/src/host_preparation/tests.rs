@@ -570,6 +570,14 @@ fn scanned_second_mount_skill_reaches_the_single_turn_request() {
             instructions.contains("SECOND_MOUNT_BODY"),
             alternate.canonicalize().ok() == second.canonicalize().ok()
         );
+        // A persisted task can instead have a long root and short resource
+        // paths. Selection uses the snapshot body even if the file is offline.
+        let mut saved = turn.clone();
+        saved.configuration["resources"][0]["path"] = json!(second.join("saved/SKILL.md"));
+        saved.configuration["resources"][1]["path"] = json!(private.join("saved/SKILL.md"));
+        let instructions = prepare(saved).unwrap().request.instructions;
+        assert!(instructions.contains("SECOND_MOUNT_BODY"));
+        assert!(!instructions.contains("FOREIGN_BODY"));
     }
     let plan = prepare(turn).unwrap();
     std::fs::remove_dir_all(root).unwrap();

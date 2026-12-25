@@ -104,20 +104,46 @@ fn applies(rule: &Rule, prompt: &str, explicit: bool) -> bool {
         .filter(|s| !s.is_empty())
         .any(|term| prompt.contains(&term.to_lowercase()))
 }
-// Scanning returns canonical paths, but Windows can supply an 8.3 alias
-// (e.g. RUNNER~1) in a project root. Resolve it once per root, not per file.
-fn scope_root(root: &str) -> std::borrow::Cow<'_, str> {
+
+// Both saved task resources and roots can contain an 8.3 prefix (RUNNER~1).
+// Resolve just that directory once per turn. The leaf may not exist on disk.
+#[derive(Default)]
+struct ScopePaths {
     #[cfg(windows)]
-    if root.as_bytes().windows(2).any(|pair| pair[0] == b'~' && pair[1].is_ascii_digit())
-        && Path::new(root).is_absolute()
-    {
-        if let Ok(long) = dunce::canonicalize(root) {
-            if let Some(path) = long.to_str() {
-                return std::borrow::Cow::Owned(path.to_owned());
-            }
+    aliases: std::collections::HashMap<std::path::PathBuf, Option<std::path::PathBuf>>,
+}
+
+impl ScopePaths {
+    fn resolve<'a>(&mut self, raw: &'a str) -> std::borrow::Cow<'a, str> {
+        #[cfg(windows)]
+        if let Some(expanded) = self.expand_local_alias(raw) {
+            return std::borrow::Cow::Owned(expanded);
         }
+        std::borrow::Cow::Borrowed(raw)
     }
-    std::borrow::Cow::Borrowed(root)
+
+    #[cfg(windows)]
+    fn expand_local_alias(&mut self, raw: &str) -> Option<String> {
+        use std::path::{Component, Prefix};
+        if !raw.contains('~') {
+            return None;
+        }
+        let path = Path::new(raw);
+        let Component::Prefix(drive) = path.components().next()? else { return None };
+        if !matches!(drive.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            || !path.is_absolute()
+            || path.components().any(|c| c == Component::ParentDir)
+        {
+            return None;
+        }
+        let prefix = path.ancestors().find(|part| {
+            part.file_name().is_some_and(|name| name.as_encoded_bytes().windows(2)
+                .any(|pair| pair[0] == b'~' && pair[1].is_ascii_digit()))
+        })?;
+        let base = self.aliases.entry(prefix.to_owned())
+            .or_insert_with(|| dunce::canonicalize(prefix).ok()).as_ref()?;
+        base.join(path.strip_prefix(prefix).ok()?).to_str().map(str::to_owned)
+    }
 }
 
 fn descendant(path: &str, root: &str) -> bool {
@@ -202,10 +228,11 @@ pub(super) fn select(
             ids.insert(id);
         }
     }
-    let roots: Vec<_> = workspaces.iter().map(|w| scope_root(string(w, "path"))).collect();
-    let library = scope_root(string(config, "libraryRoot"));
+    let mut paths = ScopePaths::default();
+    let roots: Vec<_> = workspaces.iter().map(|w| paths.resolve(string(w, "path"))).collect();
+    let library = paths.resolve(string(config, "libraryRoot"));
     let homes: Vec<_> = array(config, "workspaces").iter()
-        .map(|project| (project, scope_root(string(project, "homePath"))))
+        .map(|project| (project, paths.resolve(string(project, "homePath"))))
         .filter(|(_, home)| !home.is_empty())
         .collect();
     let in_project = |path: &str| roots.iter().any(|root| descendant(path, root));
@@ -216,14 +243,14 @@ pub(super) fn select(
             if r["enabled"] != true && !explicit {
                 return false;
             }
-            let path = string(r, "path");
+            let path = paths.resolve(string(r, "path"));
             if let Some((owner, _)) = homes.iter()
-                .filter(|(_, home)| descendant(path, home))
+                .filter(|(_, home)| descendant(&path, home))
                 .max_by_key(|(_, home)| Path::new(home.as_ref()).components().count())
             {
                 return selected_projects.iter().any(|p| p["id"] == owner["id"]);
             }
-            in_project(path) || descendant(path, &library)
+            in_project(&path) || descendant(&path, &library)
         })
         .collect();
     let mut knowledge_paths = Vec::new();
@@ -244,7 +271,7 @@ pub(super) fn select(
                 if !applies(&rule, prompt, explicit) {
                     continue;
                 }
-                let label = if in_project(path) {
+                let label = if in_project(&paths.resolve(path)) {
                     "项目规则"
                 } else {
                     "用户规则"
