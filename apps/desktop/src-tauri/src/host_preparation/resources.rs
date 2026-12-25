@@ -104,6 +104,22 @@ fn applies(rule: &Rule, prompt: &str, explicit: bool) -> bool {
         .filter(|s| !s.is_empty())
         .any(|term| prompt.contains(&term.to_lowercase()))
 }
+// Scanning returns canonical paths, but Windows can supply an 8.3 alias
+// (e.g. RUNNER~1) in a project root. Resolve it once per root, not per file.
+fn scope_root(root: &str) -> std::borrow::Cow<'_, str> {
+    #[cfg(windows)]
+    if root.as_bytes().windows(2).any(|pair| pair[0] == b'~' && pair[1].is_ascii_digit())
+        && Path::new(root).is_absolute()
+    {
+        if let Ok(long) = dunce::canonicalize(root) {
+            if let Some(path) = long.to_str() {
+                return std::borrow::Cow::Owned(path.to_owned());
+            }
+        }
+    }
+    std::borrow::Cow::Borrowed(root)
+}
+
 fn descendant(path: &str, root: &str) -> bool {
     if root.is_empty() {
         return false;
@@ -186,6 +202,13 @@ pub(super) fn select(
             ids.insert(id);
         }
     }
+    let roots: Vec<_> = workspaces.iter().map(|w| scope_root(string(w, "path"))).collect();
+    let library = scope_root(string(config, "libraryRoot"));
+    let homes: Vec<_> = array(config, "workspaces").iter()
+        .map(|project| (project, scope_root(string(project, "homePath"))))
+        .filter(|(_, home)| !home.is_empty())
+        .collect();
+    let in_project = |path: &str| roots.iter().any(|root| descendant(path, root));
     let resources: Vec<_> = array(config, "resources")
         .iter()
         .filter(|r| {
@@ -194,14 +217,13 @@ pub(super) fn select(
                 return false;
             }
             let path = string(r, "path");
-            if let Some(owner) = array(config, "workspaces").iter()
-                .filter(|project| descendant(path, string(project, "homePath")))
-                .max_by_key(|project| Path::new(string(project, "homePath")).components().count())
+            if let Some((owner, _)) = homes.iter()
+                .filter(|(_, home)| descendant(path, home))
+                .max_by_key(|(_, home)| Path::new(home.as_ref()).components().count())
             {
                 return selected_projects.iter().any(|p| p["id"] == owner["id"]);
             }
-            workspaces.iter().any(|w| descendant(path, string(w, "path")))
-                || descendant(path, string(config, "libraryRoot"))
+            in_project(path) || descendant(path, &library)
         })
         .collect();
     let mut knowledge_paths = Vec::new();
@@ -222,7 +244,7 @@ pub(super) fn select(
                 if !applies(&rule, prompt, explicit) {
                     continue;
                 }
-                let label = if workspaces.iter().any(|w| descendant(path, string(w, "path"))) {
+                let label = if in_project(path) {
                     "项目规则"
                 } else {
                     "用户规则"

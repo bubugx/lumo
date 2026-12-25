@@ -537,6 +537,8 @@ fn scanned_second_mount_skill_reaches_the_single_turn_request() {
     std::fs::create_dir_all(&skill).unwrap();
     std::fs::write(skill.join("SKILL.md"), "# Report\nSECOND_MOUNT_BODY").unwrap();
     let mount = dunce::canonicalize(&second).unwrap();
+    let private = second.join("private");
+    std::fs::create_dir_all(&private).unwrap();
     let scanned = crate::storage::scan(mount.to_str().unwrap());
     let found = scanned.iter().find(|r| r.kind == "skill").unwrap();
     let mut turn = input();
@@ -546,7 +548,7 @@ fn scanned_second_mount_skill_reaches_the_single_turn_request() {
         json!([format!("resource:{}", found.id), "resource:foreign", "resource:sibling"]);
     turn.configuration["workspaces"] = json!([
         {"id":"mine","path":first,"roots":[{"path":first},{"path":mount}]},
-        {"id":"other","homePath":mount.join("private")}
+        {"id":"other","homePath":private}
     ]);
     turn.configuration["resources"] = json!([
         found,
@@ -558,7 +560,11 @@ fn scanned_second_mount_skill_reaches_the_single_turn_request() {
         let alternate = root.join("second mount");
         let mut variant = turn.clone();
         variant.configuration["workspaces"][0]["roots"][1]["path"] = json!(alternate);
+        // TEMP can have an 8.3 prefix. Keep the original root for this case
+        // while both the scan and the foreign resource use long paths.
         let instructions = prepare(variant).unwrap().request.instructions;
+        assert!(!instructions.contains("FOREIGN_BODY"));
+        assert!(!instructions.contains("SIBLING_BODY"));
         // Respect both default NTFS semantics and case-sensitive test directories.
         assert_eq!(
             instructions.contains("SECOND_MOUNT_BODY"),
