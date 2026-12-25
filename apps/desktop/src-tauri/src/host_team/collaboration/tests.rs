@@ -15,6 +15,7 @@ impl Fixture {
         fs::create_dir_all(&source).unwrap();
         for args in [
             vec!["init", "--quiet"],
+            vec!["config", "core.autocrlf", "false"],
             vec!["config", "user.name", "QA"],
             vec!["config", "user.email", "qa@local.invalid"],
         ] {
@@ -51,17 +52,22 @@ impl Fixture {
         (launch, prepared.target)
     }
     fn clone_from(source: &Path, tasks: Vec<Task>) -> Self {
+        Self::clone_into(source, tasks, "project")
+    }
+    fn clone_into(source: &Path, tasks: Vec<Task>, name: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
             "lumo-collaboration-remote-{}",
             uuid::Uuid::new_v4()
         ));
-        let project = root.join("project");
+        let project = root.join(name);
         fs::create_dir_all(&root).unwrap();
         assert!(Command::new("git")
             .args([
                 "clone",
                 "--quiet",
                 "--no-hardlinks",
+                "--config",
+                "core.autocrlf=false",
                 source.to_str().unwrap(),
                 project.to_str().unwrap()
             ])
@@ -300,13 +306,28 @@ fn final_merge_requires_a_current_independent_review_and_clean_unchanged_target(
 
 #[test]
 fn real_bundle_transfer_checks_remote_objects_and_combined_review_sees_the_import() {
+    check_bundle_transfer("project");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_long_source_exports_and_imports_a_real_bundle() {
+    use std::os::windows::ffi::OsStrExt;
+    // Even a short TEMP should put the original loose export ref beyond MAX_PATH.
+    let temp_len = std::env::temp_dir().as_os_str().encode_wide().count();
+    let project = format!("项目 & {}", "x".repeat(52usize.saturating_sub(temp_len)));
+    check_bundle_transfer(&project);
+}
+
+fn check_bundle_transfer(project: &str) {
     let local_task = task("delegated", "role1", "read", &[], &[]);
     let mut reviewer = task("review", "role3", "read", &[], &["delegated"]);
     reviewer.phase = "review".into();
     let local = Fixture::new(vec![local_task, reviewer]);
-    let remote = Fixture::clone_from(
+    let remote = Fixture::clone_into(
         &local.source,
         vec![task("remote-code", "role1", "write", &[], &[])],
+        project,
     );
     let (local_launch, _) = local.dispatch();
     let (remote_launch, target) = remote.dispatch();
