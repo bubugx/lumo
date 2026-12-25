@@ -371,7 +371,7 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
     // select automatic rules or trigger shared resource installation advice.
     let combined = command_expanded.then(|| format!("{body}\n{expanded}"));
     let task_text = if plugin_wake { "" } else { combined.as_deref().unwrap_or(&body) };
-    let selected = resources::select(config, &workspaces, &resource_message, task_text);
+    let selected = resources::select(config, &workspaces, &selected_workspaces, &resource_message, task_text);
     let mut key = format!(
         "{}{}/{}/{}",
         agent.id,

@@ -260,7 +260,7 @@ describe("workflow graph", () => {
       detections: [{ id: "codex", installed: true }],
       roles: [],
       resources: [
-        { id: "skill", kind: "skill", path: "D:\\web\\skills\\example.md" },
+        { id: "skill", kind: "skill", path: "d:\\WEB\\skills\\example.md" },
         { id: "mcp", kind: "mcp", path: "\\\\?\\E:\\api\\.mcp.json" },
         { id: "local", kind: "knowledge", path: "D:\\data\\projects\\p\\knowledge\\doc.md" },
         { id: "shared", kind: "knowledge", path: "D:\\data\\knowledge\\common.md" },

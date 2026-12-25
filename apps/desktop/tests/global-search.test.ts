@@ -70,11 +70,13 @@ it("labels secondary mounts and managed homes with the owning project", () => {
         roots: [
           { id: "web", name: "Web", path: "/web" },
           { id: "api", name: "API", path: "/api" },
+          { id: "share", name: "Share", path: "\\\\server\\share\\team" },
         ],
       },
     ],
     resources: [
       "/api/AGENTS.md",
+      "\\\\?\\UNC\\server\\share\\team\\AGENTS.md",
       "C:\\data\\projects\\p\\rules\\doc.md",
       "C:\\data\\rules\\common.md",
     ].map((path, i) => ({
@@ -87,6 +89,7 @@ it("labels secondary mounts and managed homes with the owning project", () => {
     })),
   });
   expect(results.filter((e) => e.category === "resource").map((e) => e.description)).toEqual([
+    "规则 · Project",
     "规则 · Project",
     "规则 · Project",
     "规则 · 全局",

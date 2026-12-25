@@ -526,3 +526,48 @@ fn managed_task_role_continues_without_inventing_a_user_mention() {
     let user = original.as_array().unwrap().iter().rev().find(|m| m["role"] == "user").unwrap();
     assert_eq!(plan.request.logical_turn.as_ref().unwrap().user_digest, crate::host_store::fingerprint(&crate::checkpoints::turns::semantic(user).unwrap()));
 }
+
+#[test]
+fn scanned_second_mount_skill_reaches_the_single_turn_request() {
+    let root = std::env::temp_dir().join(format!("lumo-mount-{}", uuid::Uuid::new_v4()));
+    let first = root.join("first");
+    let second = root.join("Second Mount");
+    let skill = second.join(".lumo/skills/report");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "# Report\nSECOND_MOUNT_BODY").unwrap();
+    let mount = dunce::canonicalize(&second).unwrap();
+    let scanned = crate::storage::scan(mount.to_str().unwrap());
+    let found = scanned.iter().find(|r| r.kind == "skill").unwrap();
+    let mut turn = input();
+    turn.cwd = first.to_string_lossy().into_owned();
+    turn.session["workspaceId"] = json!("mine");
+    turn.session["messages"][0]["mentionIds"] =
+        json!([format!("resource:{}", found.id), "resource:foreign", "resource:sibling"]);
+    turn.configuration["workspaces"] = json!([
+        {"id":"mine","path":first,"roots":[{"path":first},{"path":mount}]},
+        {"id":"other","homePath":mount.join("private")}
+    ]);
+    turn.configuration["resources"] = json!([
+        found,
+        {"id":"foreign","kind":"skill","name":"foreign","path":mount.join("private/SKILL.md"),"content":"FOREIGN_BODY"},
+        {"id":"sibling","kind":"skill","name":"sibling","path":root.join("Second Mount-old/SKILL.md"),"content":"SIBLING_BODY"}
+    ]);
+    #[cfg(windows)]
+    {
+        let alternate = root.join("second mount");
+        let mut variant = turn.clone();
+        variant.configuration["workspaces"][0]["roots"][1]["path"] = json!(alternate);
+        let instructions = prepare(variant).unwrap().request.instructions;
+        // Respect both default NTFS semantics and case-sensitive test directories.
+        assert_eq!(
+            instructions.contains("SECOND_MOUNT_BODY"),
+            alternate.canonicalize().ok() == second.canonicalize().ok()
+        );
+    }
+    let plan = prepare(turn).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    assert!(plan.request.instructions.contains("SECOND_MOUNT_BODY"));
+    assert!(!plan.request.instructions.contains("FOREIGN_BODY"));
+    assert!(!plan.request.instructions.contains("SIBLING_BODY"));
+}

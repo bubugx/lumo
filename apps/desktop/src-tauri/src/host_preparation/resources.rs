@@ -110,11 +110,48 @@ fn descendant(path: &str, root: &str) -> bool {
     }
     let path = Path::new(path);
     let root = Path::new(root);
-    path != root
-        && path.starts_with(root)
-        && !path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return false;
+    }
+    #[cfg(windows)]
+    return windows_descendant(path, root);
+    #[cfg(not(windows))]
+    { path != root && path.starts_with(root) }
+}
+
+#[cfg(windows)]
+fn windows_descendant(path: &Path, root: &Path) -> bool {
+    use std::path::{Component, Prefix::*};
+    let mut parts = path.components();
+    let mut roots = root.components();
+    if let (Some(Component::Prefix(a)), Some(Component::Prefix(b))) = (parts.next(), roots.next()) {
+        match (a.kind(), b.kind()) {
+            (Disk(a) | VerbatimDisk(a), Disk(b) | VerbatimDisk(b)) if a.eq_ignore_ascii_case(&b) => {}
+            (UNC(a, s) | VerbatimUNC(a, s), UNC(b, t) | VerbatimUNC(b, t))
+                if a.eq_ignore_ascii_case(b) && s.eq_ignore_ascii_case(t) => {}
+            _ => return false,
+        }
+    } else {
+        return path != root && path.starts_with(root);
+    }
+    let mut case_differs = false;
+    for expected in roots {
+        let Some(actual) = parts.next() else { return false };
+        if actual != expected {
+            if !actual.as_os_str().eq_ignore_ascii_case(expected.as_os_str()) {
+                return false;
+            }
+            case_differs = true;
+        }
+    }
+    let remaining = parts.count();
+    if remaining == 0 || !case_differs {
+        return remaining != 0;
+    }
+    // A case-sensitive NTFS directory may contain both App and app. Only
+    // consult the filesystem for ambiguous spellings, not for every resource.
+    let Some(parent) = path.ancestors().nth(remaining) else { return false };
+    matches!((parent.canonicalize(), root.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 pub(super) fn encode_component(text: &str) -> String {
     let mut result = String::new();
@@ -136,6 +173,7 @@ pub(super) struct Selected {
 pub(super) fn select(
     config: &Value,
     workspaces: &[&Value],
+    selected_projects: &[&Value],
     last: &Value,
     prompt: &str,
 ) -> Selected {
@@ -152,10 +190,18 @@ pub(super) fn select(
         .iter()
         .filter(|r| {
             let explicit = ids.contains(string(r, "id"));
-            (r["enabled"] == true || explicit)
-                && (workspaces.iter().any(|w| descendant(string(r, "path"), string(w, "path")))
-                    || (!array(config, "workspaces").iter().any(|project| descendant(string(r, "path"), string(project, "homePath")))
-                        && descendant(string(r, "path"), string(config, "libraryRoot"))))
+            if r["enabled"] != true && !explicit {
+                return false;
+            }
+            let path = string(r, "path");
+            if let Some(owner) = array(config, "workspaces").iter()
+                .filter(|project| descendant(path, string(project, "homePath")))
+                .max_by_key(|project| Path::new(string(project, "homePath")).components().count())
+            {
+                return selected_projects.iter().any(|p| p["id"] == owner["id"]);
+            }
+            workspaces.iter().any(|w| descendant(path, string(w, "path")))
+                || descendant(path, string(config, "libraryRoot"))
         })
         .collect();
     let mut knowledge_paths = Vec::new();
@@ -257,4 +303,16 @@ pub(super) fn select(
         knowledge_paths,
         mcp_servers,
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_resource_boundaries() {
+    assert!(descendant(r"\\?\UNC\server\share\team\SKILL.md", r"\\SERVER\share\team"));
+    assert!(descendant(r"\\server\share\team\a", r"\\?\UNC\server\share\team"));
+    assert!(descendant(r"\\?\D:\project\a", r"d:\project"));
+    assert!(!descendant(r"\\?\D:\project-old\a", r"D:\project"));
+    assert!(!descendant(r"\\?\D:\project\..\a", r"D:\project"));
+    assert!(!descendant(r"\\?\D:\project", r"D:\project"));
+    assert!(!descendant(r"\\?\UNC\server\other\team\a", r"\\server\share\team"));
 }
