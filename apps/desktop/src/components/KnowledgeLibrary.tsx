@@ -7,7 +7,8 @@ import {
 } from "@lumo/ui";
 import { ManagementSearch, matchesSearch } from "./ManagementSearch";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { resourceScope, type ResourceScope } from "../lib/resource-scope";
+import type { ResourceScope } from "../lib/resource-scope";
+import { knowledgeImportName } from "../lib/knowledge-import-name";
 import {
   ResourceScopeControls,
   ResourceScopeInfo,
@@ -120,15 +121,13 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
     setEditing(entry.resource);
   }, [target, scopeState, changeQuery]);
   const beginEdit = (resource?: Resource) => {
-    setEditorScope(
-      resource ? resourceScope(resource, s.libraryRoot, s.workspaces) : scopeState.scope,
-    );
+    setEditorScope(resource ? scopeState.resourceScope(resource) : scopeState.scope);
     setEditing(resource || null);
   };
   useEffect(() => {
     changeQuery("");
   }, [scopeState.view, scopeState.projectId, changeQuery]);
-  const rootFor = (resource: Resource) => resourceScope(resource, s.libraryRoot, s.workspaces).root;
+  const rootFor = (resource: Resource) => scopeState.resourceScope(resource).root;
   const persist = async (
     name: string,
     sources: KnowledgeSource[],
@@ -162,9 +161,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
     try {
       const paths = await pickKnowledgeFiles();
       if (!paths.length) return;
-      const name =
-        (paths[0].split("/").pop() || "知识文档").replace(/\.[^.]+$/, "") +
-        (paths.length > 1 ? ` 等 ${paths.length} 份文档` : "");
+      const name = knowledgeImportName(paths);
       const result = await persist(name, [{ kind: "files", paths }], undefined, destination);
       s.notify(`已解析 ${knowledgeInfo(result).documents} 份文档`);
     } catch (e) {
@@ -301,7 +298,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
                 <div>
                   <strong>{resource.name}</strong>
                   <p className="resource-origin" title={resource.path}>
-                    {resourceScope(resource, s.libraryRoot, s.workspaces).relativePath}
+                    {scopeState.resourceScope(resource).relativePath}
                   </p>
                   <p>
                     {info.documents} 份文档
@@ -510,7 +507,7 @@ function KnowledgeForm({
                         if (paths.length) {
                           patch(i, { paths });
                           if (!name)
-                            setName((paths[0].split("/").pop() || "文档").replace(/\.[^.]+$/, ""));
+                            setName(knowledgeImportName(paths, source.kind === "directory"));
                         }
                       })
                       .catch((e) => setError(errorText(e)))

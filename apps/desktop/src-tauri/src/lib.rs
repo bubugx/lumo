@@ -119,11 +119,19 @@ mod terminal;
 mod terminal_tools;
 mod types;
 mod user_home;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod zcode_desktop;
 use serde_json::{json, Value};
 use std::{collections::HashMap, io::Write, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+// WebView2 requires a consistent style for views sharing a data directory.
+fn webview_scroll_bar_style() -> tauri::webview::ScrollBarStyle {
+    #[cfg(windows)]
+    return tauri::webview::ScrollBarStyle::FluentOverlay;
+    #[cfg(not(windows))]
+    tauri::webview::ScrollBarStyle::Default
+}
 use tokio::{process::Command, sync::Mutex};
 use types::*;
 fn background_command(program: &str) -> Command {
@@ -386,7 +394,7 @@ async fn refreshed_agent_path(base: &str) -> String {
         .into_owned()
 }
 async fn prepare_agent_launch(agent: &mut Agent, base: &str) -> Result<String, String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if zcode_desktop::default_agent(agent) {
         let search = refreshed_agent_path(base).await;
         if let Some(command) = resolve_command(&agent.command, &search) {
@@ -607,7 +615,7 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
                 return a2a::detection(root.parent().expect("Agent state root"), &a).await;
             }
             let Some(command) = resolve_command(&a.command, &path) else {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if zcode_desktop::default_agent(&a) {
                     return zcode_desktop::detect().await;
                 }
@@ -721,7 +729,7 @@ fn auth_readiness(success: bool, stdout: &str, stderr: &str) -> (String, String)
 }
 fn resolve_command(command: &str, path: &str) -> Option<String> {
     // Do not count a GUI executable as a CLI in detection or installation inventory.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if command == "zcode" {
         return zcode_desktop::standalone(path);
     }
@@ -1040,6 +1048,8 @@ async fn run_agent(
     if matches!(claimed, host_store::Claim::Existing(_)) {
         return Ok(());
     }
+    let session = request.session_id.clone();
+    let _ = app.emit("task-inbox-session-changed", &session);
     drop(_admission);
     let id = request.run_id.clone();
     let store = state.host.clone();
@@ -1061,6 +1071,7 @@ async fn run_agent(
         })
         .await;
         if matches!(recorded, Ok(Ok(_))) {
+            let _ = app.emit("task-inbox-session-changed", &session);
             task_inbox::scheduling_changed(&app);
         }
     }
@@ -2822,6 +2833,7 @@ fn show_pet(app: AppHandle) -> Result<(), String> {
         w.show().map_err(|e| e.to_string())?;
     } else {
         WebviewWindowBuilder::new(&app, "pet", WebviewUrl::App("index.html?pet=1".into()))
+            .scroll_bar_style(webview_scroll_bar_style())
             .title("Lumo · 桌面伙伴")
             .inner_size(254., 260.)
             .min_inner_size(189., 200.)
@@ -2902,6 +2914,7 @@ fn open_browser(app: AppHandle, url: String) -> Result<(), String> {
         format!("browser-{}", uuid::Uuid::new_v4()),
         WebviewUrl::External(parsed),
     )
+    .scroll_bar_style(webview_scroll_bar_style())
     .title("Lumo 浏览器")
     .inner_size(1100., 780.)
     .build()
@@ -2912,6 +2925,16 @@ fn open_browser(app: AppHandle, url: String) -> Result<(), String> {
 pub fn run() {
     let launch_started = std::time::Instant::now();
     let context = tauri::generate_context!();
+    #[cfg(target_os = "macos")]
+    macos::enable_overlay_scrollbars();
+    #[cfg(windows)]
+    let context = {
+        let mut context = context;
+        for window in &mut context.config_mut().app.windows {
+            window.scroll_bar_style = tauri::utils::config::ScrollBarStyle::FluentOverlay;
+        }
+        context
+    };
     let home = user_home::directory().expect("Lumo 无法读取用户目录");
     let destination = data_home::root(&home, &context.config().identifier);
     // Startup recovery owns every interrupted receipt in this data root.

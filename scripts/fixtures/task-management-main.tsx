@@ -19,6 +19,7 @@ import "../../packages/ui/style.less";
 const now = Date.now();
 const scenarios = new URLSearchParams(location.search);
 const sessionLinks = scenarios.has("session-links");
+const manualReview = scenarios.has("manual-review");
 let settings = {
   revision: 0,
   enabled: false,
@@ -109,6 +110,17 @@ const linkSessions = [
     },
   ],
 })) as Session[];
+if (manualReview)
+  Object.assign(
+    items.find((item) => item.id === "review-task")!,
+    {
+      executionStatus: "error",
+      recordedStage: "review",
+      recordedEvidence: "另行完成的交付已核对",
+      sessionId: "existing-session",
+      runId: "run-existing-session",
+    },
+  );
 if (sessionLinks)
   items = items
     .filter((item) => ["delete-task", "clarify-task"].includes(item.id))
@@ -245,6 +257,15 @@ const qa = {
         if (entry.stage !== "review" || entry.runId !== args.request.runId)
           throw Error("执行轮次已更新，请重新查看交付后验收");
         entry.stage = "done";
+        if ((entry as TaskInboxItem).recordedStage === "review")
+          (entry as TaskInboxItem).recordedStage = "done";
+        entry.revision++;
+      }
+      if (["mark-review", "mark-done"].includes(args.request.action)) {
+        if (entry.stage !== "ready") throw Error("任务状态已改变");
+        const stage = args.request.action === "mark-review" ? "review" : "done";
+        entry.stage = stage;
+        (entry as TaskInboxItem).recordedStage = stage;
         entry.revision++;
       }
       if (args.request.action === "reorder") {
@@ -287,7 +308,7 @@ const qa = {
 useHub.setState({
   ready: true,
   page: "inbox",
-  sessions: sessionLinks ? linkSessions : [],
+  sessions: sessionLinks || manualReview ? linkSessions : [],
   workspaces: [{ id: "project", name: "Lumo", path: "/fixture/project" }],
   libraryRoot: "/fixture/shared",
   resources: resources as any,

@@ -3,8 +3,8 @@
 <h1 align="center">
   <a href="https://lumo.org.cn">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-20261216/lumo-lockup-dark.png" />
-      <img src="docs/assets/readme-20261216/lumo-lockup-light.png" alt="Lumo" width="420" />
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/lumo-lockup-dark.png" />
+      <img src="https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/lumo-lockup-light.png" alt="Lumo" width="420" />
     </picture>
   </a>
 </h1>
@@ -26,7 +26,7 @@
 
 <br />
 
-[![Lumo 当前桌面工作台：项目会话、任务沟通与交付文件预览](docs/assets/readme-20261216/workbench.png)](docs/assets/readme-20261216/workbench.png)
+[![Lumo 当前桌面工作台：项目会话、任务沟通与交付文件预览](https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/workbench.png)](https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/workbench.png)
 
 <p align="center"><sub>原生桌面工作台示例。会话、执行过程与交付文件在同一处查看。</sub></p>
 
@@ -132,7 +132,7 @@ pnpm run desktop
 <details>
 <summary>查看团队执行与共享交接界面</summary>
 
-![Lumo 团队执行台：角色任务、共享交接与成果来源](docs/assets/readme-20261216/collaboration.png)
+![Lumo 团队执行台：角色任务、共享交接与成果来源](https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/collaboration.png)
 
 截图来自原生客户端的协作验收，展示已保存的执行与交接记录。
 
@@ -147,7 +147,7 @@ pnpm run desktop
 「**允许 Lumo 远程连接**」默认关闭，关闭时已授权的远程桌面仍可使用。在目标电脑开启后，可从手机「管家」交办工作，或在另一台电脑继续原会话、发送附件、处理审批、管理任务与计划。还可向多台电脑派发任务并汇总结果。项目、执行器和工具留在各自电脑，项目文件不会自动跨设备同步。[设备连接指南](docs/user-guide.md#设备连接与多电脑协作) · [移动端指南](docs/mobile.md#配对)
 
 <p align="center">
-  <img src="docs/assets/user-guide/mobile-lumo.webp" alt="在已配对的手机上使用 Lumo 管家跟进任务" width="224" />
+  <img src="https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/user-guide/mobile-lumo.webp" alt="在已配对的手机上使用 Lumo 管家跟进任务" width="224" />
 </p>
 
 ## 插件，把专业工具带进同一项工作
@@ -208,7 +208,7 @@ Lumo 自有代码采用 [Apache-2.0](LICENSE)。随仓库分发的第三方组�
 
 ## ❤️ 赞助
 
-[![感谢赞助商 Yuzu · 查看 Lumo 官网赞助名单](docs/assets/readme-20261216/sponsors-zh-CN.png)](https://lumo.org.cn/sponsors)
+[![感谢赞助商 Yuzu · 查看 Lumo 官网赞助名单](https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/sponsors-zh-CN.png)](https://lumo.org.cn/sponsors)
 
 ## 🙌 参与共建
 

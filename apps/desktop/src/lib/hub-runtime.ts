@@ -1,6 +1,6 @@
 import { a2aAgentId } from "./a2a";
 import { projectResourcePaths, sessionProjectDirectories } from "./projects";
-import { resourceInScope } from "./mention-suggestions";
+import { workspaceResourceFilter } from "./resource-scope";
 import { messageBody } from "./text-references";
 import { availableRoles } from "./role-mode";
 import { applySessionTitle, sessionTitleInstructions } from "./session-title";
@@ -11,7 +11,7 @@ import type { BranchInfo } from "./project-git-branch";
 import { runFileChanges } from "./run-file-changes";
 import { resourceContext, resourceInstallation } from "./resource-context";
 import { designReferenceInstructions } from "./design-reference";
-import { lumoGuideInstructions } from "./lumo-guide";
+import { LUMO_MENTION, lumoGuideInstructions } from "./lumo-guide";
 import { petStatus } from "./pet-status";
 import { lumoWork, useLumoReceipts } from "./lumo-work-host";
 import { useTaskInbox } from "./task-inbox-state";
@@ -1017,19 +1017,19 @@ export function createHubRuntime(get: () => Hub) {
       ...(role?.mentionIds || []),
     ])
       if (id.startsWith("resource:")) selectedIds.add(id.slice(9));
+    const inScope = workspaceResourceFilter(
+      s.workspaces,
+      s.libraryRoot,
+      session.workspaceId,
+      session.directory,
+    );
     const resources = s.resources.filter(
       (r) =>
         (selectedIds.has(r.id) ||
           (r.enabled && (!step || r.kind === "rule" || r.kind === "map"))) &&
         !r.path.split(/[\\/]/).includes("..") &&
         (r.kind !== "rule" || ruleApplies(r.content, taskText, selectedIds.has(r.id))) &&
-        resourceInScope(
-          r,
-          ...(workspace ? projectResourcePaths(workspace) : [session.directory]),
-          s.workspaces.some((project) => project.homePath && resourceInScope(r, project.homePath))
-            ? undefined
-            : s.libraryRoot,
-        ),
+        inScope(r),
     );
     const knowledgePaths = resources
       .filter((r) => r.kind === "knowledge")
@@ -1046,8 +1046,45 @@ export function createHubRuntime(get: () => Hub) {
         : role
           ? role.reasoningEffort
           : session.reasoningEffort;
-    const key = `${nativeKey(accountKey(agentId, providerInstanceId), profileId, role)}${!profile && selectedNativeModel ? `/model:${selectedNativeModel}` : ""}${session.permissionMode && session.permissionMode !== "auto" ? `/${session.permissionMode}` : ""}${knowledgePaths.length ? `/knowledge:${encodeURIComponent(JSON.stringify(knowledgePaths))}` : ""}${step ? "/workflow:" + step.visit.node.id : ""}`;
-    const resumeId = retryId || team || step ? null : session.nativeIds[key] || null;
+    const slash = body.trim().match(/^\/(compact|review)(?:\s|$)/)?.[1];
+    const action = !step && !team && !execution && agent.protocol === "codex" ? slash : undefined;
+    let key = `${nativeKey(accountKey(agentId, providerInstanceId), profileId, role)}${!profile && selectedNativeModel ? `/model:${selectedNativeModel}` : ""}${session.permissionMode && session.permissionMode !== "auto" ? `/${session.permissionMode}` : ""}${knowledgePaths.length ? `/knowledge:${encodeURIComponent(JSON.stringify(knowledgePaths))}` : ""}${step ? "/workflow:" + step.visit.node.id : ""}`;
+    let resumeAllowed = true;
+    if (
+      !team &&
+      !step &&
+      !execution &&
+      session.mode === "single" &&
+      session.kind !== "lumo" &&
+      !turnMentions?.includes(LUMO_MENTION) &&
+      agent.protocol !== "a2a"
+    ) {
+      const history = session.messages.slice(0, session.messages.lastIndexOf(last));
+      const boundary = history.findLastIndex(
+        (m) =>
+          m.role === "assistant" &&
+          !m.segmentClosed &&
+          m.roleId !== role?.id &&
+          Boolean(m.roleId || m.agentId || m.nativeKey),
+      );
+      if (boundary >= 0) {
+        // Match the native preparer so either bridge can continue a saved thread.
+        const sharedKey = `/role-history-v1/${key}`;
+        const latest = history
+          .slice(boundary + 1)
+          .findLast((m) => m.role === "assistant" && m.nativeKey);
+        const restore = session.checkpointRestore;
+        const current = latest
+          ? latest.status === "completed" && latest.nativeKey === sharedKey
+          : restore?.bootstrapTranscript === false && boundary < (restore.prefixMessages ?? 0);
+        if (!(nativeSlash || action) || (current && session.nativeIds[sharedKey])) {
+          key = sharedKey;
+          resumeAllowed = current;
+        }
+      }
+    }
+    const resumeId =
+      retryId || team || step || !resumeAllowed ? null : session.nativeIds[key] || null;
     const requestTitle =
       !nativeSlash &&
       (!step || step.visit.number === 1) &&
@@ -1170,7 +1207,6 @@ export function createHubRuntime(get: () => Hub) {
       status: "thinking",
     };
     const userText = last.blocks.map((b) => b.text).join("\n");
-    const slash = body.trim().match(/^\/(compact|review)(?:\s|$)/)?.[1];
     let prompt = userText;
     if (execution) {
       // The host adds the objective at dispatch, including automatic iterations.
@@ -1265,7 +1301,7 @@ export function createHubRuntime(get: () => Hub) {
       knowledgePaths,
       attachments,
       permissionMode: session.permissionMode || "auto",
-      action: !step && !team && !execution && agent.protocol === "codex" && slash ? slash : null,
+      action: action || null,
       nativeModel: profile ? null : selectedNativeModel || null,
       reasoningEffort: selectedEffort || null,
       logicalTurn: await turnReference(

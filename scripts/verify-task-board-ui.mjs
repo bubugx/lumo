@@ -1158,7 +1158,7 @@ try {
         "executor process exited before deleting task",
         5000,
       );
-      pass("永久批删真正移除记录，取消确认保留任务", {
+      pass("永久批删直接移除记录并停止目标任务执行", {
         ...deletion,
         stoppedProcessId: deletedProcess.pid,
         processExited: true,

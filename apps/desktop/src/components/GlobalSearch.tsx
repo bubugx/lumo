@@ -78,6 +78,7 @@ export function GlobalSearch({
   const previousFocus = useRef(document.activeElement);
   const data = useHub(
     useShallow((state) => ({
+      libraryRoot: state.libraryRoot,
       plugins: state.plugins,
       resources: state.resources,
       schedules: state.schedules,

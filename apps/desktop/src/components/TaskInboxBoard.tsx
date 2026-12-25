@@ -50,8 +50,7 @@ export function inboxStageName(item: TaskInboxItem) {
 }
 export function canMoveInboxTask(item: TaskInboxItem, target: InboxBoardStage) {
   // Returning a delivery for rework requires a note in the execution conversation.
-  if (!item.recordedStage && taskInboxStage(item) === "review" && target === "running")
-    return false;
+  if (taskInboxStage(item) === "review" && target === "running") return false;
   return taskInboxCanMove(item, target);
 }
 
@@ -609,7 +608,9 @@ export function TaskInboxBoard(props: BoardProps) {
                                         : [
                                             {
                                               label:
-                                                stage.id === "review" && item.executionLinked
+                                                stage.id === "review" &&
+                                                item.executionLinked &&
+                                                !item.recordedStage
                                                   ? "查看执行会话"
                                                   : "查看任务",
                                               onSelect: () => props.onOpen(item),

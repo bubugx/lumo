@@ -1,3 +1,4 @@
+import { workspaceResourceFilter } from "./resource-scope";
 import { parseMcpDocument } from "./mcp-config";
 import type { Hub } from "./hub-types";
 import type { Message, Role, Session } from "./types";
@@ -295,13 +296,12 @@ export function workflowEnabled(state: Pick<Hub, "plugins">) {
 }
 
 export function workflowResources(state: Hub, session?: Pick<Session, "workspaceId">) {
-  const path = state.workspaces.find(
-    (workspace) => workspace.id === (session ? session.workspaceId : state.activeWorkspace),
-  )?.path;
   return state.resources.filter(
-    (resource) =>
-      (path && resource.path.startsWith(path + "/")) ||
-      (state.libraryRoot && resource.path.startsWith(state.libraryRoot + "/")),
+    workspaceResourceFilter(
+      state.workspaces,
+      state.libraryRoot,
+      session ? session.workspaceId : state.activeWorkspace,
+    ),
   );
 }
 

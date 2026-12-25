@@ -16,10 +16,15 @@ export function TaskInboxRecordedDelivery({
   const [note, setNote] = useState("");
   const running = item.recordedStage === "running";
   const archived = !!item.management?.archivedAt;
+  if (!item.recordedEvidence && (archived || item.recordedStage === "done")) return null;
   return (
     <section>
-      <h3>{running ? "外部执行进度" : "交付依据"}</h3>
-      <p className="inbox-readonly">{item.recordedEvidence}</p>
+      {item.recordedEvidence && (
+        <>
+          <h3>{running ? "外部执行进度" : "交付依据"}</h3>
+          <p className="inbox-readonly">{item.recordedEvidence}</p>
+        </>
+      )}
       {running && !archived && (
         <label className="inbox-field">
           <span>交付结果与依据</span>

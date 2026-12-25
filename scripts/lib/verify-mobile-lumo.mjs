@@ -58,7 +58,10 @@ export function createMobileLumoFixture({ useHub, useTaskInbox }) {
   fixture.approvals = [];
   fixture.conversationReads = [];
   fixture.taskReads = [];
+  const appearance = process.argv.includes("--preview") ? undefined : Promise.withResolvers();
+  fixture.releaseAppearance = () => appearance?.resolve();
   fixture.beforeRequest = async (request) => {
+    if (request.method === "lumo_appearance_get") await appearance?.promise;
     if (request.method === "lumo_open" || request.method === "view_session") {
       fixture.conversationReads.push(request);
       if (request.method === "lumo_open") await fixture.holdOpen;
@@ -537,7 +540,21 @@ export async function verifyMobileLumo({
   try {
     const loadingView = Promise.withResolvers();
     fixture.holdParentView = loadingView.promise;
-    await tab().click();
+    try {
+      const initialImage = await tab()
+        .getByTestId("mobile-lumo-tab-avatar")
+        .locator("img")
+        .elementHandle();
+      const { x, y, width, height } = await tab().boundingBox();
+      await page.mouse.move(x + width / 2, y + height / 2);
+      await page.mouse.down();
+      fixture.releaseAppearance();
+      // The host's image replaces the fallback between press and release.
+      await page.waitForFunction((image) => !image.isConnected, initialImage);
+    } finally {
+      fixture.releaseAppearance();
+      await page.mouse.up();
+    }
     await page.getByRole("heading", { name: "Lumo 管家", exact: true }).waitFor();
     await button("已安排的工作").waitFor();
     try {
@@ -559,7 +576,7 @@ export async function verifyMobileLumo({
       fixture.conversationReads.map((request) => request.method),
       ["view_session"],
     );
-    pass("初始化只显示居中的加载图标；已有管家只需一次读取");
+    pass("按下时替换形象仍能打开管家；加载图标居中，已有管家只需一次读取");
     const attentionColor = await badge().evaluate((node) => getComputedStyle(node).backgroundColor);
     assert.equal(
       await page.getByTestId("mobile-lumo-work-avatar").count(),

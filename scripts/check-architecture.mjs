@@ -31,14 +31,14 @@ async function walk(dir) {
   return result;
 }
 const workspaces = [];
-for (const group of ["apps", "packages", "plugins"])
-  for (const entry of await readdir(resolve(root, group), {
+for (const directory of ["apps", "packages", "plugins", "examples"])
+  for (const entry of await readdir(resolve(root, directory), {
     withFileTypes: true,
   })) {
-    const path = resolve(root, group, entry.name);
+    const path = resolve(root, directory, entry.name);
     if (!entry.isDirectory() || !existsSync(join(path, "package.json"))) continue;
     const manifest = JSON.parse(await readFile(join(path, "package.json"), "utf8"));
-    workspaces.push({ path, group, manifest });
+    workspaces.push({ path, group: directory === "examples" ? "plugins" : directory, manifest });
   }
 const viewer = resolve(root, "plugins/agentplay/viewer");
 workspaces.push({

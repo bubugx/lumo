@@ -203,20 +203,9 @@ else {
     );
     await dragToFooter();
     await page.mouse.up();
-    const confirm = page
-      .getByRole("dialog")
-      .filter({ has: page.getByRole("button", { name: "永久删除", exact: true }) });
-    await confirm.waitFor();
-    await capture("desktop-delete-confirm");
-    await confirm.getByRole("button", { name: "取消", exact: true }).click();
-    assert.equal(await card.count(), 1);
-    await dragToFooter();
-    await page.mouse.up();
-    await confirm.getByRole("button", { name: "永久删除", exact: true }).click();
     await card.waitFor({ state: "detached" });
-    checks.push(
-      "Drop uses the existing confirmation: cancellation preserves the task and confirmation commits exactly one deletion",
-    );
+    assert.equal(await page.getByRole("dialog", { name: "永久删除任务" }).count(), 0);
+    checks.push("Dropping in the delete area commits the deletion directly without a dialog");
     await page.reload();
     await card.waitFor();
     await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
@@ -351,6 +340,34 @@ else {
     );
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(address);
+    for (const stage of ["review", "done"]) {
+      const target = page.locator(`[data-board-column="${stage}"]`);
+      await target.scrollIntoViewIfNeeded();
+      await ready.scrollIntoViewIfNeeded();
+      // Keep both columns visible at once, including the rightmost Done column.
+      await page.setViewportSize({ width: 1840, height: 900 });
+      const task = ready.locator('[data-task-id="delete-task"]');
+      await task.waitFor();
+      const [source, destination] = await Promise.all([task.boundingBox(), target.boundingBox()]);
+      await page.mouse.move(source.x + 35, source.y + 25);
+      await page.mouse.down();
+      await page.mouse.move(destination.x + destination.width / 2, destination.y + 90, {
+        steps: 12,
+      });
+      await target.and(page.locator(".drop-active")).waitFor();
+      await page.mouse.up();
+      await target.locator('[data-task-id="delete-task"]').waitFor();
+      assert.deepEqual(
+        await page.evaluate(() => window.taskManagementQA.writes.map((value) => value.action)),
+        [stage === "review" ? "mark-review" : "mark-done"],
+      );
+      await capture(`desktop-ready-to-${stage}`, { animations: "disabled" });
+      await page.reload();
+    }
+    checks.push(
+      "Ready cards can be dragged directly into Review and Done without starting execution",
+    );
+    await page.setViewportSize({ width: 1440, height: 900 });
     const reviewCard = page.locator('[data-task-id="review-task"]');
     const completedCard = page.locator('[data-task-id="done-task"]');
     const done = page.locator('[data-board-column="done"]');
@@ -414,6 +431,19 @@ else {
     assert.equal(saved[0].automation.roleMode, "direct");
     checks.push(
       "A failed start and list refresh leave the saved task editable with its inherited role and identity",
+    );
+    await page.goto(new URL("?manual-review", address).href);
+    await reviewCard
+      .getByRole("button", { name: "查看任务：移动端任务详情调整", exact: true })
+      .click();
+    await detail.getByText("另行完成的交付已核对", { exact: true }).waitFor();
+    await detail.getByRole("button", { name: "确认完成", exact: true }).click();
+    await done.locator('[data-task-id="review-task"]').waitFor();
+    const [manual] = await page.evaluate(() => window.taskManagementQA.writes);
+    assert.equal(manual.action, "accept");
+    assert.equal(manual.runId, "run-existing-session");
+    checks.push(
+      "A manually marked review shows its evidence and accepts while retaining the old run",
     );
     assert.deepEqual(errors, []);
     passed = true;
