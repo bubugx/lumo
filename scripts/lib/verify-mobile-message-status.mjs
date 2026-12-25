@@ -91,6 +91,9 @@ export function createMobileMessageStatusFixture(useHub, useTaskInbox) {
         error,
         message("ui-success", "调整已完成"),
       ]),
+      base("ui-unavailable", "暂未同步的执行结果", "completed", [
+        message("ui-unavailable-result", "重试后可查看的完整交付。"),
+      ]),
       base("ui-idle-error", "消息发送失败", "idle", [
         message("ui-send-failed", "检查项目", "user", {
           status: "error",
@@ -199,7 +202,26 @@ export async function verifyMobileMessageStatus({
   };
   const tag = (name) => page.getByLabel(`内容引用：${name}`, { exact: true });
   try {
+    const unavailable = "暂未同步的执行结果";
+    fixture.unavailableSession = "ui-unavailable";
+    await open(unavailable);
+    await page.getByText(/验收会话暂时无法读取/).waitFor();
+    await open(unavailable);
     await button("切换会话").click();
+    await row(unavailable).waitFor();
+    assert.equal(await indicator(unavailable, "completed").count(), 1);
+    assert.equal(
+      useHub.getState().sessions.find((session) => session.id === "ui-unavailable").viewedResultId,
+      undefined,
+    );
+    fixture.unavailableSession = undefined;
+    await row(unavailable).click();
+    await drawer.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: /^重新同步/ }).click();
+    await page.getByText("重试后可查看的完整交付。", { exact: true }).waitFor();
+    await button("切换会话").click();
+    await indicator(unavailable, "completed").waitFor({ state: "hidden" });
+    pass("会话详情读取失败时重复打开保留未读结果，同步成功后清除绿点");
     await button("打开会话：修复加载图标与拖动边线").waitFor();
     assert.match(await description("修复加载图标与拖动边线"), /执行异常/);
     assert.match(await description("消息发送失败"), /执行异常/);
@@ -234,6 +256,21 @@ export async function verifyMobileMessageStatus({
     const size = await diagnostic.evaluate((node) => getComputedStyle(node).fontSize);
     assert.equal(size, "13px");
     await page.getByText("已调整加载提示的布局，并保留当前文件改动。", { exact: true }).waitFor();
+    const viewedOnMobile = () =>
+      useHub.getState().sessions.find((session) => session.id === "ui-error")?.viewedResultId;
+    if (!viewedOnMobile())
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          unsubscribe();
+          reject(Error("宿主未收到手机已查看回执"));
+        }, 5000);
+        const unsubscribe = useHub.subscribe(() => {
+          if (!viewedOnMobile()) return;
+          clearTimeout(timeout);
+          unsubscribe();
+          resolve();
+        });
+      });
     assert.equal(await tag("unslop").count(), 1);
     await shot("mobile-message-error");
     pass("历史 Agent 与 Lumo 同文错误只保留一处提示，正文和执行过程保留", { fontSize: size });
@@ -243,6 +280,10 @@ export async function verifyMobileMessageStatus({
     await row("修复加载图标与拖动边线").waitFor();
     assert.equal(await indicator("修复加载图标与拖动边线", "error").count(), 0);
     assert.equal(await indicator("消息发送失败", "error").count(), 1);
+    assert.equal(useHub.getState().markSessionViewed("ui-idle-error"), true);
+    send({ type: "snapshot", result: await dispatch({ type: "request", method: "snapshot" }) });
+    await indicator("消息发送失败", "error").waitFor({ state: "hidden" });
+    pass("手机查看后宿主记录本轮结果，宿主查看后已打开的手机列表同步清除红点");
     await button("搜索会话").click();
     await page.getByRole("textbox", { name: "搜索会话", exact: true }).fill("已完成的样式调整");
     await indicator("已完成的样式调整", "completed").tap();

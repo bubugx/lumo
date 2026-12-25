@@ -3,7 +3,7 @@ import { ModelRecommendations, modelProtocols, type ModelEndpoints } from "./Mod
 import { A2aAgents } from "./A2aAgents";
 import { LumoSettingsPanel } from "./LumoSettings";
 import { saveRole } from "../lib/role-persistence";
-import { VoiceSettingsPanel } from "./VoiceInput";
+import { DictationSettings } from "./VoiceInput";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { useShallow } from "zustand/react/shallow";
 import { Empty } from "@lumo/ui";
@@ -313,7 +313,7 @@ function General() {
           </div>
         </div>
       </section>
-      <VoiceSettingsPanel />
+      <DictationSettings />
       <section className="setting-section" aria-label="资源与帮助">
         <div className="setting-row">
           <div>
@@ -479,6 +479,11 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
           .filter((a) => matchesSearch(query, a.name, a.command, a.description))
           .map((a) => {
             const d = s.detections.find((d) => d.id === a.id);
+            const desktopZcode = a.id === "zcode" && d?.desktopBundle;
+            const detail =
+              d?.readiness === "login_required" && a.protocol === "claude"
+                ? "可选择已配置 API Key 的自定义模型直接运行。使用 Claude 原生模型时，请从「账号」登录。"
+                : d?.detail;
             return (
               <article className="setting-row" key={a.id}>
                 <AgentMark agent={a} />
@@ -501,22 +506,19 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
                   <p className="agent-version" title={d?.version || d?.path || a.command}>
                     {d?.version || d?.path || a.command}
                   </p>
-                  {d?.readiness !== "ready" && (
-                    <p className={`agent-readiness ${d?.readiness || "unknown"}`}>
-                      {d?.readiness === "login_required" && a.protocol === "claude"
-                        ? "可选择已配置 API Key 的自定义模型直接运行。使用 Claude 原生模型时，请从「账号」登录。"
-                        : d?.detail || "已检测到 CLI，首次任务时验证可用性。"}
-                    </p>
+                  {detail && d?.readiness !== "ready" && (
+                    <p className={`agent-readiness ${d?.readiness || "unknown"}`}>{detail}</p>
                   )}
                 </div>
-                {d?.desktopBundle && a.id === "zcode" && (
+                {desktopZcode ? (
                   <UiButton className="secondary" onClick={() => onInstall(a.id)}>
                     安装独立 CLI
                   </UiButton>
+                ) : (
+                  <UiButton className="secondary" onClick={() => setAccounts(a)}>
+                    {a.id === "deveco" ? "使用设置" : "账号"}
+                  </UiButton>
                 )}
-                <UiButton className="secondary" onClick={() => setAccounts(a)}>
-                  {a.id === "deveco" ? "使用设置" : "账号"}
-                </UiButton>
                 <UiButton className="secondary" onClick={() => setEditing(a)}>
                   配置
                 </UiButton>
@@ -869,7 +871,14 @@ function Plugins({ target }: { target?: SettingsTarget }) {
             <BookOpen size={15} />
             开发文档
           </UiButton>
-          <UiButton className="primary" onClick={() => void s.installPlugin()}>
+          <UiButton
+            className="primary"
+            onClick={() =>
+              void s.installPlugin().then((plugin) => {
+                if (plugin?.id === "lumo.skydive") setPermissionPlugin(plugin.id);
+              })
+            }
+          >
             <Download size={15} />
             导入插件
           </UiButton>

@@ -17,6 +17,7 @@ export function instanceAgent(
 }
 export const accountKey = (agentId: string, instanceId?: string | null) =>
   instanceId ? `${agentId}/instance:${instanceId}` : agentId;
+export const roleHistoryPrefix = "/role-history-v1/";
 
 export function invalidateInstanceSessions(
   sessions: Snapshot["sessions"],
@@ -32,7 +33,9 @@ export function invalidateInstanceSessions(
       ? { nativeModel: undefined, reasoningEffort: undefined }
       : {}),
     nativeIds: Object.fromEntries(
-      Object.entries(session.nativeIds).filter(([key]) => !key.startsWith(prefix)),
+      Object.entries(session.nativeIds).filter(
+        ([key]) => !key.startsWith(prefix) && !key.startsWith(roleHistoryPrefix + prefix),
+      ),
     ),
   }));
 }

@@ -69,7 +69,7 @@ pub fn tools() -> Vec<Value> {
 }
 fn build_schemas() -> Vec<Value> {
     let mut tools = vec![
-        json!({"name":"computer_apps","description":"列出本机正在运行的桌面应用。当前支持 macOS。先查看真实应用再操作，不得猜测界面。需要会话授权。","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
+        json!({"name":"computer_apps","description":"列出本机正在运行的桌面应用。当前支持 macOS。先查看真实应用再操作，不得猜测界面。需要会话授权。","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
         json!({"name":"computer_open","description":"用已知的 macOS bundleId 后台打开已安装应用。系统不会收到激活请求，工具返回 PID 和实际前台状态。打开后先观察目标窗口，勿为切换前台重复调用。需要启用 Skydive。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"}},"required":["bundleId"],"additionalProperties":false}}),
         json!({"name":"computer_activate","description":"把已运行的指定应用切换到前台。bundleId 来自 computer_apps。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"}},"required":["bundleId"],"additionalProperties":false}}),
         json!({"name":"computer_snapshot","description":"读取指定应用实际界面与可交互节点。返回的节点 id 仅在本次任务最近一次快照中有效，5 分钟过期；操作后重新读取。需要 macOS 辅助功能授权。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"}},"required":["bundleId"],"additionalProperties":false}}),
@@ -130,6 +130,30 @@ async fn script(_request: &Value) -> Result<Value, String> {
 fn installed(app: &AppHandle) -> bool {
     let hub = app.state::<crate::Hub>();
     skydive::enabled_at(&hub.file)
+}
+
+pub(crate) async fn resolve_skydive_application(app: &AppHandle, name: String) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let _ = send.send(skydive::resolve_application(&name));
+        }).ok()?;
+        tokio::time::timeout(Duration::from_millis(500), receive).await.ok()?.ok()?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, name);
+        None
+    }
+}
+
+pub(crate) fn skydive_background_only(file: &std::path::Path) -> Result<bool, String> {
+    let policy = skydive::policy_at(file)?;
+    if !policy.enabled {
+        return Err("Skydive 插件已停用".into());
+    }
+    Ok(policy.background_only)
 }
 
 // Freefall 2c67a77: loginwindow can handle session chords even when events

@@ -206,6 +206,7 @@ export interface SendOptions {
   editMessageId?: string;
   retryMessageId?: string;
   immediate?: boolean;
+  enqueue?: boolean;
   queuedMessageId?: string;
   clientMessageId?: string;
   onAccepted?: () => void;
@@ -365,6 +366,7 @@ export interface Session {
     teamId?: string;
   };
   kind?: "lumo";
+  skydive?: true;
   remoteCreationId?: string;
   historyImport?: {
     key: string;
@@ -435,6 +437,7 @@ export interface Session {
   teamVersions?: Record<string, number>;
   teamStateSequence?: number;
   status: Status;
+  viewedResultId?: string;
   messages: Message[];
   queuedMessages?: Message[];
   nativeIds: Record<string, string>;

@@ -4,6 +4,7 @@ use std::{
     collections::{HashMap, VecDeque},
     io::{Read, Write},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter};
 const OUTPUT_LIMIT: usize = 256 * 1024;
@@ -36,6 +37,7 @@ pub struct Terminal {
     pub writer: Box<dyn Write + Send>,
     pub killer: Box<dyn ChildKiller + Send + Sync>,
     pub output: Arc<Mutex<Output>>,
+    account_pid: Option<Arc<Mutex<Option<u32>>>>,
     pub cwd: String,
     pub session_id: String,
     pub title: String,
@@ -216,6 +218,10 @@ pub fn open(
         lease.bind_child(child.process_id());
     }
     let killer = child.clone_killer();
+    let account_pid = options
+        .launch
+        .as_ref()
+        .map(|_| Arc::new(Mutex::new(child.process_id())));
     let reused = reused_output.is_some();
     let output = reused_output.unwrap_or_else(|| Arc::new(Mutex::new(Output::default())));
     {
@@ -233,6 +239,7 @@ pub fn open(
             writer,
             killer,
             output: output.clone(),
+            account_pid: account_pid.clone(),
             cwd,
             session_id: options.session_id,
             title,
@@ -268,7 +275,27 @@ pub fn open(
             }
             publish(&buf[..n]);
         }
-        let status = child.wait();
+        let status = if let Some(account_pid) = account_pid {
+            loop {
+                let result = {
+                    let mut pid = account_pid.lock().unwrap();
+                    let result = child.try_wait();
+                    if !matches!(result, Ok(None)) {
+                        // Pin the recorded PID through reaping so a retry cannot
+                        // signal a process group whose ID has been reused.
+                        *pid = None;
+                    }
+                    result
+                };
+                match result {
+                    Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                    Ok(Some(status)) => break Ok(status),
+                    Err(error) => break Err(error),
+                }
+            }
+        } else {
+            child.wait()
+        };
         drop(generation);
         drop(generations);
         drop(_cli_use);
@@ -315,6 +342,35 @@ pub fn list(terminals: &Terminals) -> Result<Value, String> {
 pub fn close(terminals: &Terminals, id: &str) -> Result<(), String> {
     let mut registry = terminals.lock().map_err(|_| "终端注册表不可用")?;
     if let Some(terminal) = registry.get_mut(id) {
+        if let Some(account_pid) = terminal.account_pid.clone() {
+            let output = terminal.output.clone();
+            let mut killer = terminal.killer.clone_killer();
+            drop(registry);
+            {
+                let pid = account_pid.lock().map_err(|_| "账号认证进程状态不可用")?;
+                if let Some(pid) = *pid {
+                    stop_account_child(pid, &mut *killer)?;
+                }
+            }
+            // Login helpers can outlive their launcher. Wait for terminal
+            // output to drain and its CLI-use permit to be released before
+            // allowing a replacement to use the same credentials.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while output.lock().map_err(|_| "终端输出不可用")?.running() {
+                if Instant::now() >= deadline {
+                    return Err("上一轮账号认证尚未退出，请稍后重试。".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let mut registry = terminals.lock().map_err(|_| "终端注册表不可用")?;
+            if registry
+                .get(id)
+                .is_some_and(|terminal| Arc::ptr_eq(&terminal.output, &output))
+            {
+                registry.remove(id);
+            }
+            return Ok(());
+        }
         let running = terminal
             .output
             .lock()
@@ -337,9 +393,81 @@ pub fn close(terminals: &Terminals, id: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(unix)]
+fn stop_account_child(pid: u32, _killer: &mut dyn ChildKiller) -> Result<(), String> {
+    // portable-pty creates a separate session for each child. Stop the full
+    // login process group, including npm/Node launcher descendants.
+    if unsafe { libc::kill(-(pid as i32), libc::SIGKILL) } == -1 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(format!("无法停止账号认证：{error}"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn stop_account_child(pid: u32, killer: &mut dyn ChildKiller) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new("taskkill.exe");
+    crate::cli_process::hide_console_std(&mut command);
+    if let Ok(mut taskkill) = command
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while matches!(taskkill.try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        match taskkill.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => {}
+            _ => {
+                let _ = taskkill.kill();
+                let _ = taskkill.wait();
+            }
+        }
+    }
+    killer
+        .kill()
+        .map_err(|error| format!("无法停止账号认证：{error}"))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn stopping_an_account_launcher_also_closes_its_child_output() {
+        use std::{
+            io::{BufRead, BufReader},
+            os::unix::process::CommandExt,
+            process::{Command, Stdio},
+        };
+
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "/bin/sleep 30 & printf '%s\\n' \"$!\"; wait"])
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let mut descendant = String::new();
+        reader.read_line(&mut descendant).unwrap();
+        assert!(descendant.trim().parse::<u32>().is_ok());
+
+        stop_account_child(child.id(), &mut *child.clone_killer()).unwrap();
+        assert!(!child.wait().unwrap().success());
+        let (done, drained) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(reader.read(&mut [0; 1]).unwrap());
+        });
+        assert_eq!(drained.recv_timeout(Duration::from_secs(2)).unwrap(), 0);
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_conpty_killer_reports_actual_success_and_accepts_exited_child() {

@@ -215,7 +215,7 @@ pub(crate) async fn dispatch_context(
 ) -> Result<Value, String> {
     let app = &context.app;
     let hub = app.state::<crate::Hub>();
-    let library = crate::resource_root(&hub)?;
+    let library = crate::resource_root(&hub.file)?;
     let snapshot = context.snapshot().await?;
     let session = snapshot["sessions"]
         .as_array()

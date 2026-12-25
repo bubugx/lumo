@@ -55,6 +55,35 @@ struct SpeechFinalizationPolicy {
     }
 }
 
+/// Skydive's sentence boundary uses the room's noise floor as well as the
+/// microphone level. A steady fan should not keep the command open.
+struct SkydiveSpeechEndpoint {
+    private var noiseFloor = 0.0
+    private(set) var quiet: Double?
+
+    mutating func resetUtterance() {
+        quiet = nil
+    }
+
+    mutating func append(seconds: Double, level: Double) {
+        guard seconds > 0 && level.isFinite else { return }
+        let threshold = max(0.04, noiseFloor * 1.65)
+        if level >= threshold {
+            quiet = 0
+        } else if let elapsed = quiet {
+            quiet = elapsed + seconds
+        }
+        // Follow downward changes immediately and let a sustained level
+        // raise the floor slowly enough to distinguish speech from ambience.
+        let weight = min(1, seconds / 1.2)
+        noiseFloor = min(level, noiseFloor + (level - noiseFloor) * weight)
+    }
+
+    func shouldFinalize(stableFor: Double) -> Bool {
+        stableFor >= 0.24 && (quiet.map { $0 >= 0.62 } ?? (stableFor >= 0.85))
+    }
+}
+
 struct SpeechTranscript {
     private var committed = ""
     private var sealed = ""

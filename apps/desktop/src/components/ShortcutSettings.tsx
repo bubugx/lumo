@@ -5,7 +5,6 @@ import { errorText } from "../lib/bridge";
 import {
   defaultShortcuts,
   formatShortcut,
-  globalVoiceBinding,
   keyBinding,
   macShortcuts,
   recordAppShortcut,
@@ -18,7 +17,6 @@ import {
   type ShortcutBindings,
   type ShortcutId,
 } from "../lib/app-shortcuts";
-import { useVoiceSettings } from "../lib/voice";
 import { ManagementSearch, matchesSearch } from "./ManagementSearch";
 import { Modal } from "./Modal";
 import "./ShortcutSettings.less";
@@ -132,7 +130,6 @@ function ShortcutEditor({ id, onClose }: { id: ShortcutId; onClose: () => void }
 export function ShortcutSettings() {
   const bindings = useAppShortcuts((state) => state.bindings);
   const saving = useAppShortcuts((state) => state.saving);
-  const backgroundVoice = useVoiceSettings((state) => state.settings.background);
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<ShortcutId>();
   const [error, setError] = useState("");
@@ -143,15 +140,8 @@ export function ShortcutSettings() {
       matchesSearch(query, title, shortcutLabels[id], bindings[id], formatShortcut(bindings[id])),
     ),
   }));
-  const voiceLabel = "全局语音快捷键";
-  const showVoice = matchesSearch(
-    query,
-    voiceLabel,
-    globalVoiceBinding,
-    formatShortcut(globalVoiceBinding),
-  );
   const showGesture = matchesSearch(query, "双击 Shift 全局搜索");
-  const hasResults = showVoice || showGesture || results.some(({ ids }) => ids.length > 0);
+  const hasResults = showGesture || results.some(({ ids }) => ids.length > 0);
 
   async function resetAll(bindings: ShortcutBindings) {
     setError("");
@@ -211,7 +201,7 @@ export function ShortcutSettings() {
             </section>
           ),
       )}
-      {(showVoice || showGesture) && (
+      {showGesture && (
         <section className="shortcut-group">
           <h2>内置快捷键</h2>
           <ul>
@@ -221,17 +211,6 @@ export function ShortcutSettings() {
                 <span className="shortcut-keys">
                   双击 <kbd>Shift</kbd>
                 </span>
-              </li>
-            )}
-            {showVoice && (
-              <li className="shortcut-row shortcut-fixed">
-                <div>
-                  {voiceLabel}
-                  <span className="shortcut-default">
-                    {backgroundVoice ? "已开启" : "在通用设置中开启"}
-                  </span>
-                </div>
-                <Keys binding={globalVoiceBinding} />
               </li>
             )}
           </ul>

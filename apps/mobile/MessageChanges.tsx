@@ -13,23 +13,22 @@ export function MessageChanges({ message, sessionId }: { message: Message; sessi
     [error, setError] = useState("");
   const [diff, setDiff] = useState("");
   const supportsDiff = connection.state.snapshot.capabilities?.includes("file_diff");
-  const changes = expanded
-    ? [...(message.fileChanges || []), ...extra]
-    : (message.fileChanges || []).slice(0, 10);
+  const files = [...(message.fileChanges || []), ...extra];
+  const changes = expanded ? files : (message.fileChanges || []).slice(0, 10);
   const count = message.fileChangeCount || message.fileChanges?.length || 0;
   if (!count || !["completed", "error", "cancelled"].includes(message.status || "")) return null;
-  const more = async () => {
-    setExpanded(true);
-    if ((message.fileChanges?.length || 0) + extra.length >= count) return;
+  const loadMore = async () => {
+    if (busy || files.length >= count) return;
     setBusy(true);
     setError("");
     try {
-      const offset = (message.fileChanges?.length || 0) + extra.length;
       const result = await connection.request<{ changes: NonNullable<Message["fileChanges"]> }>(
         "get_message_changes",
-        { sessionId, messageId: message.id, offset },
+        { sessionId, messageId: message.id, offset: files.length },
       );
+      if (!result.changes.length) throw Error("暂时无法读取其余文件");
       setExtra((value) => [...value, ...result.changes]);
+      return result.changes;
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -78,7 +77,10 @@ export function MessageChanges({ message, sessionId }: { message: Message; sessi
         <View style={s.actions}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => (expanded ? setExpanded(false) : void more())}
+            onPress={() => {
+              setExpanded(!expanded);
+              if (!expanded) void loadMore();
+            }}
             style={s.more}
             disabled={busy}
           >
@@ -91,7 +93,7 @@ export function MessageChanges({ message, sessionId }: { message: Message; sessi
               accessibilityRole="button"
               style={s.more}
               disabled={busy}
-              onPress={() => void more()}
+              onPress={() => void loadMore()}
             >
               <Text style={s.hint}>继续加载（剩余 {remaining} 个）</Text>
             </Pressable>
@@ -103,6 +105,12 @@ export function MessageChanges({ message, sessionId }: { message: Message; sessi
           sessionId={sessionId}
           messageId={message.id}
           path={diff}
+          files={files}
+          fileCount={count}
+          filesLoading={busy}
+          filesError={error}
+          onLoadMore={loadMore}
+          onSelect={setDiff}
           onClose={() => setDiff("")}
         />
       )}

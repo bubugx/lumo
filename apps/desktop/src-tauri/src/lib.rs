@@ -1,5 +1,6 @@
 mod a2a;
 mod voice;
+mod skydive_window;
 mod file_access;
 mod agent_import;
 mod agent_history;
@@ -149,7 +150,8 @@ struct Hub {
     save_preparation: Mutex<()>,
     lifecycle: Mutex<()>,
     quota_reads: provider_accounts::QuotaReads,
-    deveco_auth: Arc<Mutex<()>>,
+    deveco_agreement_update: Arc<Mutex<()>>,
+    deveco_login_sessions: deveco_auth::LoginSessions,
     checkpoint_ops: Mutex<()>,
     path: String,
 }
@@ -667,10 +669,8 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
                     _ => ("unknown".to_string(), "登录状态检查超时或不可用，可在「账号」中重新检查。".into()),
                 }
             } else if a.id == "deveco" {
-                ("unknown".to_string(), "在「使用设置」中查看产品协议，或登录华为账号使用内置模型。".to_string())
-            } else if auth.is_some() {
-                ("unknown".into(), "登录或模型凭据可在「账号」中配置，模型访问权限将在执行任务时验证。".into())
-            } else { ("unknown".into(), "已检测到安装，当前 CLI 没有已适配的登录状态查询。".into()) };
+                ("unknown".to_string(), "在「使用设置」中登录华为账号，以使用 DevEco Code 内置模型。".to_string())
+            } else { ("unknown".into(), "当前 CLI 暂不支持在 Lumo 中检查登录状态。".into()) };
             json!({"id":a.id,"installed":true,"path":command,"version":ver,"readiness":readiness,"detail":detail})
         });
     }
@@ -701,10 +701,7 @@ fn auth_readiness(success: bool, stdout: &str, stderr: &str) -> (String, String)
         .iter()
         .any(|text| lower.contains(text))
     {
-        return (
-            "login_required".into(),
-            "尚未登录，可在「账号」中发起登录。".into(),
-        );
+        return ("login_required".into(), "尚未登录。".into());
     }
     if lower.contains("unknown command")
         || lower.contains("unrecognized subcommand")
@@ -712,19 +709,13 @@ fn auth_readiness(success: bool, stdout: &str, stderr: &str) -> (String, String)
     {
         return (
             "unknown".into(),
-            "当前 CLI 版本不支持登录状态查询，可在「账号」中发起登录。".into(),
+            "当前 CLI 版本不支持登录状态查询。".into(),
         );
     }
     if success && !lower.trim().is_empty() {
-        (
-            "ready".into(),
-            "已安装，登录状态检查通过。模型访问权限将在执行任务时验证。".into(),
-        )
+        ("ready".into(), "登录状态检查通过。".into())
     } else {
-        (
-            "unknown".into(),
-            "已安装，暂时无法确认登录状态，可在「账号」中重新检查。".into(),
-        )
+        ("unknown".into(), "暂时无法确认登录状态。".into())
     }
 }
 fn resolve_command(command: &str, path: &str) -> Option<String> {
@@ -938,6 +929,7 @@ async fn provider_account_login(
     state: State<'_, Hub>,
     agent: Agent,
     sign_out: Option<bool>,
+    restart: Option<bool>,
 ) -> Result<Value, String> {
     agent_storage::validate_instance(&agent)?;
     let usage = state.installations.use_cli(&agent.id)?;
@@ -973,10 +965,11 @@ async fn provider_account_login(
     {
         return Err("该账号仍有任务执行中，请先停止任务再重新登录。".into());
     }
-    if provider_accounts::login_in_progress(&state.terminals, &agent)? {
+    let signing_out = sign_out.unwrap_or(false);
+    let restarting = restart.unwrap_or(false) && !signing_out;
+    if !restarting && provider_accounts::login_in_progress(&state.terminals, &agent)? {
         return Err("此账号的认证仍在运行，请先完成或取消认证。".into());
     }
-    let signing_out = sign_out.unwrap_or(false);
     let (cwd, launch) = provider_accounts::login_plan(&root.join("agent-state"), &agent, command, signing_out)?;
     let options = terminal::Options {
         session_id: session.clone(),
@@ -998,6 +991,9 @@ async fn provider_account_login(
     let next = id.clone();
     let directory = cwd.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        if restarting {
+            provider_accounts::close_previous_login(&app, &terminals, &options.session_id)?;
+        }
         terminal::open(app, directory, next, terminals, search, options)
     })
     .await
@@ -1077,6 +1073,7 @@ async fn run_agent(
     }
     result
 }
+
 async fn launch_agent(
     app: AppHandle,
     state: &Hub,
@@ -1133,17 +1130,9 @@ async fn launch_agent(
             "before",
         )
     });
-    let path = cli_install::managed_path(state.file.parent().ok_or("应用目录不存在")?, &state.path);
     let root = state.file.parent().ok_or("应用目录不存在")?;
     let a2a = request.agent.protocol == "a2a";
-    let (search, key) = if a2a {
-        (path, a2a::stored_credentials(root, &request.agent)?)
-    } else {
-        let search = prepare_agent_launch(&mut request.agent, &path).await?;
-        let key = request.profile.as_ref().map(|p| storage::get_key(root, &p.id))
-            .transpose().map_err(|_| "无法读取模型密钥，请在模型设置中重新保存 API Key")?;
-        (search, key)
-    };
+    let direct_model = request.agent.protocol == engine::skydive_direct::ID;
     request.state_root = Some(
         state
             .file
@@ -1153,6 +1142,65 @@ async fn launch_agent(
             .to_string_lossy()
             .into(),
     );
+    // Preserve the real launch identity before adding per-run OAuth/plugin
+    // endpoints. Historical recovery must not replay expired credentials.
+    if native_context
+        .as_ref()
+        .is_some_and(|fence| fence.requires_file_refresh())
+    {
+        request.instructions.push_str("\n当前工作区曾经过检查点恢复，本次使用新的原生上下文。历史对话中关于文件内容、执行结果及变更的假设可能已失效；请先检查当前实际文件与 Git 状态，再继续任务，不要将历史描述当作当前文件事实。\n");
+    }
+    // Admission and recall must see the same durable turn. Only the snapshot
+    // read (including recovery) needs the save lock. Memory stays best effort.
+    let mut skydive_tools = false;
+    let mut local_command = None;
+    let model_snapshot = if !a2a {
+        let file = state.file.clone();
+        let host = state.host.clone();
+        let save = state.save_lock.clone().lock_owned().await;
+        let (admitted, snapshot, skydive, intent) = tauri::async_runtime::spawn_blocking(move || {
+            let snapshot = host_snapshot::load_compact(&file, &host)?;
+            drop(save);
+            task_inbox::concierge::runtime::prepare(&host, &snapshot, &mut request)?;
+            let session = snapshot["sessions"].as_array().into_iter().flatten()
+                .find(|session| session["id"] == request.session_id && session["skydive"] == true);
+            let skydive = cfg!(target_os = "macos") && session.is_some();
+            if skydive && !computer_tools::skydive::enabled_at(&file) {
+                return Err("Skydive 插件已停用".into());
+            }
+            let intent = session.filter(|_| skydive).and_then(|session| {
+                engine::skydive_apps::queued_intent(&host, &request, session).ok().flatten()
+            });
+            Ok::<_, String>((request, snapshot, skydive, intent))
+        }).await.map_err(|e| e.to_string())??;
+        request = admitted;
+        skydive_tools = skydive;
+        if direct_model {
+            engine::skydive_direct::authorize(&request, &snapshot, skydive)?;
+        }
+        if let Some(intent) = intent {
+            local_command = engine::skydive_apps::resolve(&app, intent).await;
+        }
+        (!direct_model && local_command.is_none()).then_some(snapshot)
+    } else {
+        None
+    };
+    let native_command = local_command.is_some();
+    let (search, key) = if native_command {
+        (String::new(), None)
+    } else {
+        let path = cli_install::managed_path(root, &state.path);
+        if a2a {
+            (path, a2a::stored_credentials(root, &request.agent)?)
+        } else {
+            let search = if direct_model { String::new() } else {
+                prepare_agent_launch(&mut request.agent, &path).await?
+            };
+            let key = request.profile.as_ref().map(|p| storage::get_key(root, &p.id))
+                .transpose().map_err(|_| "无法读取模型密钥，请在模型设置中重新保存 API Key")?;
+            (search, key)
+        }
+    };
     let continuation_store = state.host.clone();
     let continuation_request = request.clone();
     let continuation_key = key.clone();
@@ -1165,27 +1213,7 @@ async fn launch_agent(
     })
     .await
     .map_err(|e| e.to_string())??;
-    // Preserve the real launch identity before adding per-run OAuth/plugin
-    // endpoints. Historical recovery must not replay expired credentials.
-    if native_context
-        .as_ref()
-        .is_some_and(|fence| fence.requires_file_refresh())
-    {
-        request.instructions.push_str("\n当前工作区曾经过检查点恢复，本次使用新的原生上下文。历史对话中关于文件内容、执行结果及变更的假设可能已失效；请先检查当前实际文件与 Git 状态，再继续任务，不要将历史描述当作当前文件事实。\n");
-    }
-    // Admission and recall must see the same durable turn. Only the snapshot
-    // read (including recovery) needs the save lock. Memory stays best effort.
-    if !a2a {
-        let file = state.file.clone();
-        let host = state.host.clone();
-        let save = state.save_lock.clone().lock_owned().await;
-        let (admitted, snapshot) = tauri::async_runtime::spawn_blocking(move || {
-            let snapshot = host_snapshot::load_compact(&file, &host)?;
-            drop(save);
-            task_inbox::concierge::runtime::prepare(&host, &snapshot, &mut request)?;
-            Ok::<_, String>((request, snapshot))
-        }).await.map_err(|e| e.to_string())??;
-        request = admitted;
+    if let Some(snapshot) = model_snapshot {
         let started = std::time::Instant::now();
         let file = state.file.clone();
         let host = state.host.clone();
@@ -1214,7 +1242,7 @@ async fn launch_agent(
         request.knowledge_paths.clear();
     }
     let mut checkpoint_request = request.clone();
-    if !request.knowledge_paths.is_empty() {
+    if !native_command && !direct_model && !request.knowledge_paths.is_empty() {
         if request
             .mcp_servers
             .iter()
@@ -1223,21 +1251,34 @@ async fn launch_agent(
             return Err("lumo_knowledge 为内置知识库服务名称，请重命名同名 MCP".into());
         }
         let root = state.file.parent().ok_or("应用目录不存在")?;
-        let library = resource_root(&state)?;
+        let library = resource_root(&state.file)?;
         let ids =
             knowledge::prepare(root, &library, &request.cwd, &request.knowledge_paths).await?;
         request.mcp_servers.push(json!({"name":"lumo_knowledge","command":std::env::current_exe().map_err(|e|e.to_string())?,"args":["--knowledge-mcp",knowledge::database(root),serde_json::to_string(&ids).map_err(|e|e.to_string())?]}));
     }
-    if !a2a {
+    if !a2a && !native_command && !direct_model {
         let root = state.file.parent().ok_or("应用目录不存在")?;
         plugin_tools::inject(root, &request.session_id, &mut request.mcp_servers)?;
         skipped_mcp.extend(oauth::inject(root, &mut request.mcp_servers).await);
     }
     checkpoint_request.state_root = request.state_root.clone();
+    // These reads can take time in a large worktree. Complete them before
+    // entering the shared install/restore/launch lock.
+    let (_, git_capture, git_watch) = tokio::join!(
+        checkpoint,
+        plugin_git::history::start(&state.file, &request),
+        async {
+            if watch_git {
+                git_change_watch::Watch::new(request.cwd.clone()).await
+            } else {
+                None
+            }
+        },
+    );
     let _lifecycle = state.lifecycle.lock().await;
-    state
-        .installations
-        .assert_cli_available(&request.agent.id)?;
+    if !native_command && !direct_model {
+        state.installations.assert_cli_available(&request.agent.id)?;
+    }
     let restore_store = state.host.clone();
     let restore_cwd = request.cwd.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1245,7 +1286,7 @@ async fn launch_agent(
     })
     .await
     .map_err(|e| e.to_string())??;
-    if request.agent.instance_id.is_some()
+    if !native_command && !direct_model && request.agent.instance_id.is_some()
         && provider_accounts::login_in_progress(&state.terminals, &request.agent)?
     {
         return Err("独立账号正在登录，请先完成或取消认证。".into());
@@ -1257,10 +1298,12 @@ async fn launch_agent(
     {
         return Err("正在安装应用更新，请重启后继续任务".into());
     }
-    if !a2a {
+    if !a2a && !direct_model {
         request.instructions.push_str(crate::tool_catalog::INSTRUCTIONS);
+        if skydive_tools {
+            request.instructions.push_str("\nSkydive 桌面指令直接使用 lumo_tools 中的电脑操作工具。列出应用用 computer_apps，读取界面用 computer_snapshot；用已知 bundleId 后台打开应用时用 computer_open，明确要求切到前台时用 computer_activate。已知多步操作用 computer_batch，检查回执并在结果不确定时先读取界面。只有需要其他工具时才搜索和加载。完成后简短回复。");
+        }
     }
-    let _ = checkpoint.await;
     checkpoint_request.instructions = request.instructions.clone();
     let seed_store = state.host.clone();
     let seed_request = checkpoint_request.clone();
@@ -1272,7 +1315,7 @@ async fn launch_agent(
     let context_store = state.host.clone();
     let context_key = key.clone();
     let timeline_prompt = tauri::async_runtime::spawn_blocking(move || {
-        let timeline = if use_task_timeline {
+        let timeline = if use_task_timeline && !native_command && !direct_model {
             task_inbox::timeline::context::prepare(&context_store, &checkpoint_request)?
         } else {
             None
@@ -1297,12 +1340,17 @@ async fn launch_agent(
         request.prompt.push_str(&timeline);
     }
     host_authority::check_app(app.clone(), request.clone(), false).await?;
-    let git_capture = plugin_git::history::start(&state.file, &request).await;
-    let git_watch = if watch_git {
-        git_change_watch::Watch::new(request.cwd.clone()).await
+    let mode = if native_command {
+        if input_guard.is_some() {
+            return Err("Skydive 本地指令不能用于待恢复上下文".into());
+        }
+        engine::LaunchMode::SkydiveLocal
+    } else if direct_model {
+        engine::LaunchMode::SkydiveDirect
     } else {
-        None
+        engine::LaunchMode::Turn { skydive_tools }
     };
+    let direct_key = if direct_model && !native_command { key.clone() } else { None };
     let p = engine::launch(
         app.clone(),
         request,
@@ -1310,6 +1358,7 @@ async fn launch_agent(
         search,
         state.host.clone(),
         native_context,
+        mode,
     )
     .await?;
     if let Some(guard) = input_guard {
@@ -1342,7 +1391,14 @@ async fn launch_agent(
     }
     tauri::async_runtime::spawn(async move {
         let mut done = p.done.subscribe();
-        if let Err(e) = engine::execute(p.clone()).await {
+        let execution = if let Some(command) = local_command {
+            engine::skydive_apps::execute(&app, &p, command).await
+        } else if let Some(key) = direct_key {
+            engine::skydive_direct::execute(&app, &p, &key).await
+        } else {
+            engine::execute(p.clone()).await
+        };
+        if let Err(e) = execution {
             p.finish(json!({"status":"error","error":e}));
         }
         if !*done.borrow() {
@@ -1604,17 +1660,18 @@ fn managed_directory(state: &Hub, group: &str, id: &str) -> Result<String, Strin
 fn session_directory(state: State<Hub>, id: String) -> Result<String, String> {
     managed_directory(&state, "chats", &id)
 }
-fn resource_root(state: &Hub) -> Result<String, String> {
-    state
-        .file
-        .parent()
-        .map(|p| p.to_string_lossy().into_owned())
-        .ok_or("应用目录不可用".into())
+fn resource_root(file: &std::path::Path) -> Result<String, String> {
+    // The resource scanner and managed project homes both return canonical paths.
+    let root = file.parent().ok_or("应用目录不可用")?;
+    std::fs::canonicalize(root)
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| format!("应用目录不可用：{error}"))
 }
 #[tauri::command]
 fn library_directory(state: State<Hub>) -> Result<String, String> {
-    resource_root(&state)
+    resource_root(&state.file)
 }
+
 // Resource operations only need the registered project roots. Missing or
 // unreadable indexes still go through the normal host recovery path.
 fn resource_workspaces(
@@ -1629,7 +1686,7 @@ fn resource_workspaces(
 async fn remove_resource(state: State<'_, Hub>, cwd: String, path: String) -> Result<String, String> {
     let file = state.file.clone();
     let host = state.host.clone();
-    let global = resource_root(&state)?;
+    let global = resource_root(&state.file)?;
     tauri::async_runtime::spawn_blocking(move || {
         let workspaces = resource_workspaces(&file, &host)?;
         let allowed = cwd == global || workspaces.as_array().is_some_and(|items| {
@@ -1649,7 +1706,7 @@ fn preview_agent_import(
     agent: Agent,
     directory: Option<String>,
 ) -> Result<agent_import::Preview, String> {
-    let root = resource_root(&state)?;
+    let root = resource_root(&state.file)?;
     agent_import::preview(&agent, directory.as_deref(), std::path::Path::new(&root))
 }
 #[tauri::command]
@@ -1659,7 +1716,7 @@ fn import_agent_resources(
     directory: Option<String>,
     ids: Vec<String>,
 ) -> Result<agent_import::ImportResult, String> {
-    let root = resource_root(&state)?;
+    let root = resource_root(&state.file)?;
     agent_import::import(
         &agent,
         directory.as_deref(),
@@ -1687,7 +1744,7 @@ async fn create_resource(
     content: Option<String>,
     cwd: Option<String>,
 ) -> Result<(), String> {
-    let library = resource_root(&state)?;
+    let library = resource_root(&state.file)?;
     let file = state.file.clone();
     let host = state.host.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1706,7 +1763,7 @@ async fn save_knowledge(
     cwd: Option<String>,
 ) -> Result<Resource, String> {
     let root = state.file.parent().ok_or("应用目录不存在")?;
-    let library = resource_root(&state)?;
+    let library = resource_root(&state.file)?;
     let destination = if path.is_none() {
         let library = library.clone();
         let file = state.file.clone();
@@ -1740,7 +1797,7 @@ async fn search_knowledge(
     cwd: Option<String>,
 ) -> Result<knowledge::SearchResult, String> {
     let root = state.file.parent().ok_or("应用目录不存在")?;
-    let library = resource_root(&state)?;
+    let library = resource_root(&state.file)?;
     let ids =
         knowledge::prepare(root, &library, cwd.as_deref().unwrap_or(&library), &paths).await?;
     let path = knowledge::database(root);
@@ -1778,7 +1835,7 @@ async fn prepare_knowledge_embeddings(
 ) -> Result<Value, String> {
     let root = state.file.parent().ok_or("应用目录不存在")?.to_path_buf();
     embeddings::download(&root).await?;
-    let library = resource_root(&state)?;
+    let library = resource_root(&state.file)?;
     let file = state.file.clone();
     let host = state.host.clone();
     let save = state.save_lock.clone().lock_owned().await;
@@ -1857,7 +1914,7 @@ async fn import_resource(
     path: String,
     cwd: Option<String>,
 ) -> Result<Resource, String> {
-    let library = resource_root(&state)?;
+    let library = resource_root(&state.file)?;
     let file = state.file.clone();
     let host = state.host.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -2803,8 +2860,12 @@ fn terminal_resize(state: State<Hub>, id: String, rows: u16, cols: u16) -> Resul
         .map_err(|e| e.to_string())
 }
 #[tauri::command]
-fn terminal_close(app: AppHandle, state: State<Hub>, id: String) -> Result<(), String> {
-    terminal::close(&state.terminals, &id)?;
+async fn terminal_close(app: AppHandle, state: State<'_, Hub>, id: String) -> Result<(), String> {
+    let terminals = state.terminals.clone();
+    let closing = id.clone();
+    tauri::async_runtime::spawn_blocking(move || terminal::close(&terminals, &closing))
+        .await
+        .map_err(|error| error.to_string())??;
     let _ = app.emit("terminal-state", json!({"id":id}));
     Ok(())
 }
@@ -3014,7 +3075,6 @@ pub fn run() {
         .manage(remote::access::restore(&destination))
         .manage(device_controller::ControllerSockets::default())
         .manage(control_mcp::Control::default())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
@@ -3102,7 +3162,8 @@ pub fn run() {
                 save_preparation: Mutex::new(()),
                 lifecycle: Mutex::new(()),
                 quota_reads: provider_accounts::QuotaReads::default(),
-                deveco_auth: Arc::new(Mutex::new(())),
+                deveco_agreement_update: Arc::new(Mutex::new(())),
+                deveco_login_sessions: deveco_auth::LoginSessions::default(),
                 checkpoint_ops: Mutex::new(()),
                 path,
             });
@@ -3504,17 +3565,24 @@ pub fn run() {
             open_browser,
             voice::voice_start,
             voice::voice_stop,
-            voice::voice_shortcut,
-            voice::voice_overlay,
-            voice::voice_action,
-            voice::voice_geometry,
-            voice::voice_open_settings
+            voice::voice_open_settings,
+            skydive_window::skydive_window_visible,
+            skydive_window::skydive_window_save_position,
+            skydive_window::skydive_window_action,
+            skydive_window::skydive_open_permission_settings,
+            engine::skydive_warm::skydive_prewarm,
+            engine::skydive_warm::skydive_release_prewarm
         ])
         .on_window_event(|window, event| {
-            if window.label() == "voice" {
+            if window.label() == "skydive" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    let _ = window.app_handle().emit_to("main", "voice-action", "cancel");
+                    let _ = window.hide();
+                    let _ = window.app_handle().emit_to(
+                        "main",
+                        "skydive-window-action",
+                        skydive_window::Action::Close,
+                    );
                 }
             }
             if window.label() == "pet" {

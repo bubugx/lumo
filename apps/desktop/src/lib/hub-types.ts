@@ -8,6 +8,7 @@ import type {
   Message,
   Role,
   Workspace,
+  Plugin,
 } from "./types";
 import type { AgentCommand } from "./commands";
 import type { WorkflowAnswer, WorkflowQuestion } from "./workflows";
@@ -44,6 +45,7 @@ export interface Hub extends Snapshot {
       activate?: boolean;
       id?: string;
       kind?: "lumo";
+      skydive?: true;
       selection?: import("./launch-selection").LaunchSelection;
     },
   ) => Session | null;
@@ -86,7 +88,8 @@ export interface Hub extends Snapshot {
     range?: { fromMessageId?: string; toMessageId: string },
   ) => Session | null;
   removeMessages: (sessionId: string, messageIds: string[]) => void;
+  markSessionViewed: (sessionId: string, resultId?: string) => boolean;
   save: () => Promise<void>;
   setPetEnabled: (enabled: boolean) => Promise<void>;
-  installPlugin: () => Promise<void>;
+  installPlugin: () => Promise<Plugin | undefined>;
 }

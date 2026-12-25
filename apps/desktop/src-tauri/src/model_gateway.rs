@@ -104,8 +104,41 @@ struct Shared {
     selected: Mutex<Option<UpstreamRoute>>,
     stop: watch::Receiver<bool>,
     diagnostics: Option<Diagnostics>,
+    thinking_disabled: bool,
+}
+
+pub(crate) fn is_official_deepseek(profile: &Profile) -> bool {
+    reqwest::Url::parse(&profile.base_url).ok().is_some_and(|url| {
+        url.scheme() == "https" && url.host_str() == Some("api.deepseek.com")
+    })
+}
+
+pub(crate) fn disables_deepseek_thinking(profile: &Profile, effort: Option<&str>) -> bool {
+    matches!(effort, Some("none" | "off")) && is_official_deepseek(profile)
+        && (profile.model.starts_with("deepseek-v4-") || matches!(profile.model.as_str(), "deepseek-chat" | "deepseek-reasoner"))
 }
 impl Shared {
+    fn new(
+        profile: &Profile,
+        key: &str,
+        token: String,
+        stop: watch::Receiver<bool>,
+        diagnostics: Option<Diagnostics>,
+        effort: Option<&str>,
+    ) -> Result<Self, String> {
+        crate::engine::validate_profile("", profile)?;
+        Ok(Self {
+            profile: profile.clone(),
+            key: key.into(),
+            token,
+            client: http_client(&profile.base_url)?,
+            selected: Mutex::new(cached_route(profile, key)),
+            stop,
+            diagnostics,
+            thinking_disabled: disables_deepseek_thinking(profile, effort),
+        })
+    }
+
     fn log_auth_failure(&self, operation: &'static str, started: Instant) {
         if let Some(diagnostics) = &self.diagnostics {
             diagnostics.outcome(operation, started, false);
@@ -140,7 +173,15 @@ impl Gateway {
         key: &str,
         diagnostics: Option<Diagnostics>,
     ) -> Result<Self, String> {
-        crate::engine::validate_profile("", profile)?;
+        Self::start_for_effort(profile, key, diagnostics, None).await
+    }
+
+    pub async fn start_for_effort(
+        profile: &Profile,
+        key: &str,
+        diagnostics: Option<Diagnostics>,
+        effort: Option<&str>,
+    ) -> Result<Self, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|_| "无法启动本地模型适配服务")?;
@@ -154,15 +195,7 @@ impl Gateway {
             uuid::Uuid::new_v4().simple()
         );
         let (stop, rx) = watch::channel(false);
-        let state = Arc::new(Shared {
-            profile: profile.clone(),
-            key: key.into(),
-            token: token.clone(),
-            client: http_client(&profile.base_url)?,
-            selected: Mutex::new(cached_route(profile, key)),
-            stop: rx.clone(),
-            diagnostics,
-        });
+        let state = Arc::new(Shared::new(profile, key, token.clone(), rx.clone(), diagnostics, effort)?);
         let router = Router::new()
             .route("/v1/responses", post(handle))
             .route("/v1/messages", post(handle))
@@ -186,6 +219,48 @@ impl Gateway {
             task,
             state,
         })
+    }
+}
+
+pub(crate) struct Direct(Shared);
+
+impl Direct {
+    pub(crate) fn new(profile: &Profile, key: &str, stop: watch::Receiver<bool>) -> Result<Self, String> {
+        Shared::new(profile, key, String::new(), stop, None, Some("none")).map(Self)
+    }
+
+    pub(crate) async fn complete(
+        &self,
+        request: &Value,
+        on_text: &(dyn Fn(&str) + Sync),
+    ) -> Result<Value, String> {
+        let state = &self.0;
+        let mut stop = state.stop.clone();
+        let completion = async {
+            let started = Instant::now();
+            let upstream = connect(state, Api::Chat, request, &HeaderMap::new())
+                .await.map_err(|(_, error)| error)?;
+            let route = upstream.route;
+            let catalog = if upstream.native {
+                let mut tools = model_formats::normalize(request, Api::Chat)?.1;
+                for tool in &mut tools {
+                    tool.name.clone_from(&tool.original);
+                }
+                tools
+            } else {
+                upstream.catalog.clone()
+            };
+            let mut reply = Reply::default();
+            consume(upstream, &mut reply, None, None, started, Some(on_text)).await?;
+            let response = Emitter::new(Api::Chat, &state.profile.model).json(&reply, &catalog)?;
+            remember_success(state, route).await;
+            Ok(response)
+        };
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopped| *stopped) => Err("模型任务已结束".into()),
+            result = completion => result.map_err(|error: String| scrub(state, &error)),
+        }
     }
 }
 fn authorized(headers: &HeaderMap, state: &Shared) -> bool {
@@ -409,13 +484,13 @@ async fn connect(
 ) -> Result<Upstream, (StatusCode, String)> {
     let selected = *state.selected.lock().await;
     let (base_url, configured_api) = upstream_base(&state.profile.base_url);
-    let candidates = if let Some(api) = explicit(&state.profile) {
+    let mut candidates = if let Some(api) = explicit(&state.profile) {
         vec![api]
     } else {
         let preferred = selected
             .map(|route| route.api)
             .or(configured_api)
-            .unwrap_or(from);
+            .unwrap_or(if state.thinking_disabled { Api::Chat } else { from });
         let mut options = vec![preferred];
         for api in UPSTREAM_APIS {
             if !options.contains(&api) {
@@ -424,6 +499,12 @@ async fn connect(
         }
         options
     };
+    if state.thinking_disabled {
+        candidates.retain(|api| matches!(api, Api::Chat | Api::Messages));
+        if candidates.is_empty() {
+            return Err((StatusCode::UNPROCESSABLE_ENTITY, "DeepSeek 关闭思考需要 Chat Completions 或 Messages 接口".into()));
+        }
+    }
     let mut auth_failure = None;
     let mut conversion_failure = None;
     for (i, api) in candidates.iter().copied().enumerate() {
@@ -444,6 +525,15 @@ async fn connect(
         };
         forward_cache_key(&state.profile.base_url, from, api, request, &mut body);
         body["model"] = json!(state.profile.model);
+        if state.thinking_disabled && matches!(api, Api::Chat | Api::Messages) {
+            body["thinking"] = json!({"type":"disabled"});
+            if let Some(body) = body.as_object_mut() {
+                body.remove("reasoning_effort");
+                if let Some(config) = body.get_mut("output_config").and_then(Value::as_object_mut) {
+                    config.remove("effort");
+                }
+            }
+        }
         #[cfg(test)]
         eprintln!("MODEL_GATEWAY request {:?} bytes={} messages={} tools={} sourceThinking={} sourceEffort={}", api, body.to_string().len(), body["messages"].as_array().map_or(0, Vec::len), body["tools"].as_array().map_or(0, Vec::len), request["thinking"], request["output_config"]["effort"]);
         let endpoint = endpoint(base_url, configured_api, api);
@@ -675,8 +765,16 @@ async fn handle(
     let started = Instant::now();
     let upstream = tokio::select! {
         result = connect(&state, from, &request, &headers) => match result {
-            Ok(upstream) => upstream,
+            Ok(upstream) => {
+                if let Some(diagnostics) = &state.diagnostics {
+                    diagnostics.outcome("model_upstream_headers", started, true);
+                }
+                upstream
+            },
             Err((status, message)) => {
+                if let Some(diagnostics) = &state.diagnostics {
+                    diagnostics.outcome("model_upstream_headers", started, false);
+                }
                 match status {
                     StatusCode::UNAUTHORIZED => state.log_auth_failure("model_gateway_upstream_unauthorized", started),
                     StatusCode::FORBIDDEN => state.log_auth_failure("model_gateway_upstream_forbidden", started),
@@ -737,15 +835,15 @@ async fn handle(
         } else {
             "application/json"
         };
-        return stream_body(state, upstream, from, requested_stream, true, content_type);
+        return stream_body(state, upstream, from, requested_stream, true, content_type, started);
     }
     if requested_stream {
-        return stream_body(state, upstream, from, true, false, "text/event-stream");
+        return stream_body(state, upstream, from, true, false, "text/event-stream", started);
     }
     let catalog = upstream.catalog.clone();
     let route = upstream.route;
     let mut reply = Reply::default();
-    let result = tokio::select! {r=consume(upstream,&mut reply,None)=>r,_=stop.changed()=>Err("模型任务已结束".into())};
+    let result = tokio::select! {r=consume(upstream,&mut reply,None,state.diagnostics.as_ref(),started,None)=>r,_=stop.changed()=>Err("模型任务已结束".into())};
     match result.and_then(|_| Emitter::new(from, &state.profile.model).json(&reply, &catalog)) {
         Ok(v) => {
             remember_success(&state, route).await;
@@ -761,6 +859,7 @@ fn stream_body(
     requested_stream: bool,
     passthrough: bool,
     content_type: &str,
+    started: Instant,
 ) -> Response {
     let (tx, rx) = mpsc::channel::<Result<Bytes, Infallible>>(16);
     let catalog = upstream.catalog.clone();
@@ -775,6 +874,11 @@ fn stream_body(
                 let mut frames = SseFrames::default();
                 let mut size = 0;
                 while let Some(chunk) = response.chunk().await.map_err(|_| "模型连接中断")? {
+                    if size == 0 && !chunk.is_empty() {
+                        if let Some(diagnostics) = &state.diagnostics {
+                            diagnostics.outcome("model_upstream_first_bytes", started, true);
+                        }
+                    }
                     size += chunk.len();
                     if size > LIMIT {
                         return Err("模型输出超过 32 MiB 限制".into());
@@ -811,7 +915,7 @@ fn stream_body(
                 remember_success(&state, route).await;
             } else {
                 let _ = tx.send(Ok(Bytes::from(emitter.start()))).await;
-                consume(upstream, &mut reply, Some((&tx, &mut emitter))).await?;
+                consume(upstream, &mut reply, Some((&tx, &mut emitter)), state.diagnostics.as_ref(), started, None).await?;
                 match emitter.finish(&reply, &catalog) {
                     Ok(s) => {
                         remember_success(&state, route).await;
@@ -914,6 +1018,9 @@ async fn consume(
     mut upstream: Upstream,
     reply: &mut Reply,
     mut output: Option<(&mpsc::Sender<Result<Bytes, Infallible>>, &mut Emitter)>,
+    diagnostics: Option<&Diagnostics>,
+    started: Instant,
+    on_text: Option<&(dyn Fn(&str) + Sync)>,
 ) -> Result<(), String> {
     #[cfg(test)]
     let stream_started = Instant::now();
@@ -932,6 +1039,11 @@ async fn consume(
         .await
         .map_err(|_| "模型流连接中断")?
     {
+        if total == 0 && !chunk.is_empty() {
+            if let Some(diagnostics) = diagnostics {
+                diagnostics.outcome("model_upstream_first_bytes", started, true);
+            }
+        }
         #[cfg(test)]
         if total == 0 {
             eprintln!(
@@ -949,20 +1061,23 @@ async fn consume(
             continue;
         }
         for event in frames.push(&chunk)? {
-            if process_event(&event, upstream.route.api, reply, &mut output).await? {
+            if process_event(&event, upstream.route.api, reply, &mut output, on_text).await? {
                 return Ok(());
             }
         }
     }
     if sse {
         for event in frames.finish()? {
-            if process_event(&event, upstream.route.api, reply, &mut output).await? {
+            if process_event(&event, upstream.route.api, reply, &mut output, on_text).await? {
                 break;
             }
         }
     } else {
         let value: Value = serde_json::from_slice(&pending).map_err(|_| "模型未返回有效 JSON")?;
         let delta = reply.accept(upstream.route.api, &value)?;
+        if let Some(on_text) = on_text.filter(|_| !delta.is_empty()) {
+            on_text(&delta);
+        }
         if let Some((tx, emitter)) = output.as_mut() {
             tx.send(Ok(Bytes::from(emitter.text(&delta))))
                 .await
@@ -976,6 +1091,7 @@ async fn process_event(
     api: Api,
     reply: &mut Reply,
     output: &mut Option<(&mpsc::Sender<Result<Bytes, Infallible>>, &mut Emitter)>,
+    on_text: Option<&(dyn Fn(&str) + Sync)>,
 ) -> Result<bool, String> {
     if data == "[DONE]" {
         // A provider may keep its HTTP body open after this terminal frame.
@@ -985,6 +1101,9 @@ async fn process_event(
     }
     let value: Value = serde_json::from_str(data).map_err(|_| "模型流包含无效 JSON")?;
     let delta = reply.accept(api, &value)?;
+    if let Some(on_text) = on_text.filter(|_| !delta.is_empty()) {
+        on_text(&delta);
+    }
     if let Some((tx, emitter)) = output.as_mut() {
         let text = emitter.text(&delta);
         if !text.is_empty() {

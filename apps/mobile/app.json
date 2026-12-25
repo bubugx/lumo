@@ -2,7 +2,7 @@
   "expo": {
     "name": "Lumo",
     "slug": "lumo-companion",
-    "version": "0.2.18",
+    "version": "0.2.19",
     "scheme": "lumo",
     "orientation": "default",
     "userInterfaceStyle": "light",
@@ -32,7 +32,7 @@
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT"
       ],
-      "versionCode": 52
+      "versionCode": 53
     },
     "web": {
       "bundler": "metro",

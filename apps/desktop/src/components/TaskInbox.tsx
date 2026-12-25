@@ -1107,6 +1107,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   key={item.sessionId}
                   target={{ deviceId: remoteSession.deviceId, sessionId: remoteSession.id }}
                   embedded
+                  inert={tab !== "session"}
                 />
               ) : (
                 <Conversation

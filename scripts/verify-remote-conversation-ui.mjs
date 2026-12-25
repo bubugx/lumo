@@ -47,7 +47,7 @@ const files={a:{[outside]:'# 工作区外的远程交付','report.md':md,'notes.
 const binary={'overview.png':atob(${JSON.stringify(image)}),[outsideImage]:atob(${JSON.stringify(image)}),'slides.pptx':atob(${JSON.stringify(pptx)})};
 const manager=(id)=>({...remoteSession,id:'manager',kind:'lumo',name:'Lumo',queueCount:1,queuedMessages:[{id:'waiting',text:'远程排队消息 '+id,revision:1}],messages:[{...user,attachments:[]},{...reply,id:'manager-reply',name:'Lumo',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'已由电脑 '+id+' 上的管家安排工作。</think:6124c78e>'}]}]});
 const child=(id)=>({...remoteSession,id:'child',name:'核对远程项目 '+id,lumoDelegation:{kind:'task',parentSessionId:'manager',sourceRunId:'run'},messages:[{...reply,name:'Codex',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'执行电脑 '+id+' 的子任务已完成。'}]}]});
-const snapshot=(id)=>({selectedSessionId:'same-session',capabilities:['desktop_workspace_v1','artifact_pages','session_cache','lumo','desktop_queue_tray_v1','session_reasoning'],sessions:[id==='a'?remoteSession:{...remoteSession,name:'设备 B 的会话'},manager(id),child(id)],agents:[{id:'codex',name:'Codex'}],workspaces:[{id:'project',name:'远程项目'}],updated:now});
+const snapshot=(id)=>({selectedSessionId:'same-session',capabilities:['desktop_workspace_v1','artifact_pages','session_cache','session_result_read_v1','lumo','desktop_queue_tray_v1','session_reasoning'],sessions:[id==='a'?remoteSession:{...remoteSession,name:'设备 B 的会话'},manager(id),child(id)],agents:[{id:'codex',name:'Codex'}],workspaces:[{id:'project',name:'远程项目'}],updated:now});
 const connections=Object.fromEntries(['a','b'].map(id=>[id,{status:'connected',authorization:'authorized',snapshot:snapshot(id)}]));
 const reviews = {};
 function prepareReview(device) {
@@ -109,6 +109,12 @@ devices.requestToDevice=async(device,method,args={})=>{
  log.push({device,method,args});
  if(connections[device].status!=='connected')throw Error('设备已离线');
  if(method==='snapshot')return connections[device].snapshot;
+ if(method==='mark_session_viewed'){
+  const result=connections[device].snapshot.sessions.find(session=>session.id===args.sessionId)?.result;
+  if(!result||result.id!==args.resultId)throw Error('会话结果已变化');
+  window.remoteQA.setSession(device,{result:{...result,viewed:true}});
+  return {ok:true};
+ }
  if(method==='lumo_open')return{id:'manager',snapshot:{...connections[device].snapshot,selectedSessionId:'manager'}};
  if(method==='lumo_work_list')return{items:[{id:'qa-task',kind:'session',sessionId:'child',title:'核对远程项目 '+device,sourceRunId:'run',status:'succeeded',agentId:'codex'}]};
  if(method==='manage_queue'&&args.action==='read')return{text:'远程排队消息 '+device};
@@ -158,7 +164,9 @@ devices.requestToDevice=async(device,method,args={})=>{
  }
  throw Error('Unexpected remote method '+method);
 };
-window.remoteQA={log,files,connections,binary,failPath:'',useComputerDrafts,prepareReview,loadIndex:()=>refreshComputerIndex('a',true),invoke:async(command,args)=>{
+const microphoneCalls=[];
+window.remoteQA={log,files,connections,binary,microphoneCalls,failPath:'',useComputerDrafts,prepareReview,loadIndex:()=>refreshComputerIndex('a',true),invoke:async(command,args)=>{
+ if(command.startsWith('voice_')){microphoneCalls.push({command,args});return;}
  if(command==='session_directory')return'/local';
  if(command==='agent_commands'||command==='list_workflows'||command==='agent_history_status')return[];
  if(command==='task_inbox_list')return{items:[],total:0,hasMore:false,counts:{pending:0,started:0,dismissed:0}};
@@ -178,6 +186,15 @@ window.remoteQA.closeShortcutState=()=>({
  tool:useHub.getState().tool,
 });
 window.remoteQA.closeShortcutPage=page=>useHub.getState().update({page});
+window.remoteQA.openRecordedTask=()=>{
+ const openedAt = log.length;
+ const result = {id:'recorded-task-result',kind:'completed',at:Date.now()};
+ reviews.a = {...reviews.a,recordedStage:'done',stage:'done'};
+ window.remoteQA.setSession('a',{status:'completed',result});
+ useComputerWorkspace.setState(state=>({scopes:{...state.scopes,tasks:'a'}}));
+ useHub.getState().update({page:'inbox',inboxTargetId:computerObjectId('a','same-task')});
+ return openedAt;
+};
 window.remoteQA.closeShortcutTabs=()=>{
  const dock=useToolDock.getState();
  const a=computerObjectId('a','same-session');
@@ -212,8 +229,28 @@ const vite = qaUrl
         {
           name: "remote-conversation-fixture",
           enforce: "pre",
+          resolveId(id, importer) {
+            if (
+              id === "@tauri-apps/api/event" &&
+              importer === resolve("apps/desktop/src/lib/voice.ts")
+            )
+              return "\0remote-voice-events";
+          },
+          load(id) {
+            if (id === "\0remote-voice-events")
+              return `export async function listen(name, handle) {
+                const receiver = (event) => handle({payload:event.detail});
+                window.addEventListener(name, receiver);
+                return () => window.removeEventListener(name, receiver);
+              }`;
+          },
           transform(code, id) {
             if (id === resolve("apps/desktop/src/main.tsx")) return source;
+            if (id === resolve("apps/desktop/src/lib/voice.ts"))
+              return (
+                code.replace("call, desktop, errorText, uid", "call, errorText, uid") +
+                "\nconst desktop = true;\n"
+              );
             if (id === resolve("apps/desktop/src/lib/bridge.ts"))
               return code
                 .replace("export const desktop = isLumoDesktop();", "export const desktop = false;")
@@ -241,12 +278,73 @@ else {
   page.on("pageerror", (error) => errors.push(error.message));
   let passed = false;
   try {
+    await context.addInitScript(() => {
+      if (window === window.top)
+        localStorage.setItem("lumo.voice", JSON.stringify({ background: true, language: "en-US" }));
+    });
     await page.goto(vite.resolvedUrls.local[0]);
     await page.locator(".message.assistant:visible .markdown table").waitFor();
+    const emitVoice = (id, event) =>
+      page.evaluate(
+        ({ id, event }) =>
+          window.dispatchEvent(new CustomEvent("voice-event", { detail: { id, ...event } })),
+        { id, event },
+      );
+    const startRecording = async (scope) => {
+      await scope.getByRole("button", { name: "语音输入", exact: true }).click();
+      await scope.getByRole("button", { name: "结束语音输入", exact: true }).waitFor();
+      return page.evaluate(
+        () =>
+          window.remoteQA.microphoneCalls.findLast(({ command }) => command === "voice_start").args
+            .id,
+      );
+    };
+    await page.keyboard.press("ControlOrMeta+Shift+Space");
+    assert.deepEqual(await page.evaluate(() => window.remoteQA.microphoneCalls), []);
+    const local = page.locator(".conversation:visible").first();
+    const localDraft = local.getByRole("textbox").last();
+    const localRecording = await startRecording(local);
+    await emitVoice(localRecording, { kind: "ready" });
+    await emitVoice(localRecording, { kind: "partial", text: "本地合成转写" });
+    await localDraft.getByText("本地合成转写", { exact: true }).waitFor();
+    await local.getByRole("button", { name: "结束语音输入", exact: true }).click();
+    await emitVoice(localRecording, { kind: "final", text: "本地合成转写完成" });
+    await localDraft.getByText("本地合成转写完成", { exact: true }).waitFor();
+    assert.equal(
+      await page.evaluate(() => window.remoteQA.microphoneCalls[0].args.language),
+      "en-US",
+    );
+    checks.push(
+      "legacy shortcut setting has no effect, and local dictation retains the saved language",
+    );
     await page.screenshot({ path: join(output, "01-local.png") });
-    await page.evaluate(() => window.remoteQA.switch("a"));
+    await page.evaluate(() => {
+      window.remoteQA.setSession("a", {
+        status: "completed",
+        result: { id: "remote-result-a", kind: "completed", at: Date.now() },
+      });
+      window.remoteQA.switch("a");
+    });
     const conversation = page.locator(".computer-remote-conversation");
     await conversation.locator(".execution-summary").waitFor();
+    await page.waitForFunction(() =>
+      window.remoteQA.connections.a.snapshot.sessions.some(
+        (session) => session.result?.id === "remote-result-a" && session.result.viewed,
+      ),
+    );
+    assert.deepEqual(
+      await page.evaluate(() =>
+        window.remoteQA.log.filter(({ method }) => method === "mark_session_viewed"),
+      ),
+      [
+        {
+          device: "a",
+          method: "mark_session_viewed",
+          args: { sessionId: "same-session", resultId: "remote-result-a" },
+        },
+      ],
+    );
+    checks.push("opening a remote desktop conversation acknowledges only that computer's result");
     assert.equal(await conversation.locator(".tool-call").count(), 0);
     assert.equal(await conversation.locator(".message-artifact-icon").count(), 5);
     await conversation.locator(".process-toggle").click();
@@ -678,6 +776,116 @@ else {
     checks.push(
       "Closing only affects the visible conversation or tool, confirms unsaved files and leaves another computer's tab open",
     );
+    const remoteDraft = conversation.getByRole("textbox", { name: "发给 工作 Mac 的消息" });
+    await remoteDraft.fill("已有远程草稿");
+    const recording = await startRecording(conversation);
+    await emitVoice(recording, { kind: "ready" });
+    await emitVoice(recording, { kind: "partial", text: "远程初稿" });
+    await remoteDraft.getByText(/远程初稿/).waitFor();
+    await emitVoice(recording, { kind: "partial", text: "远程转写修订" });
+    await remoteDraft.getByText(/远程转写修订/).waitFor();
+    await emitVoice(recording, {
+      kind: "utterance",
+      text: "远程转写修订 确认发送",
+      utterance: "确认发送",
+    });
+    assert.equal(
+      await page.evaluate(
+        () =>
+          window.remoteQA.log.filter(
+            (entry) => entry.method === "send_message" && entry.args.text.includes("远程转写修订"),
+          ).length,
+      ),
+      0,
+    );
+    const final = {
+      kind: "final",
+      text: "远程转写修订 确认发送",
+      utterance: "确认发送",
+      confirmed: true,
+    };
+    await emitVoice(recording, final);
+    await emitVoice(recording, final);
+    await page.waitForFunction(() =>
+      window.remoteQA.log.some(
+        (entry) =>
+          entry.method === "send_message" && entry.args.text === "已有远程草稿\n远程转写修订",
+      ),
+    );
+    assert.deepEqual(
+      await page.evaluate(() =>
+        window.remoteQA.log
+          .filter(
+            (entry) => entry.method === "send_message" && entry.args.text.includes("远程转写修订"),
+          )
+          .map(({ device, args }) => [device, args.sessionId, args.text]),
+      ),
+      [["a", "same-session", "已有远程草稿\n远程转写修订"]],
+    );
+    const previous = await startRecording(conversation);
+    await emitVoice(previous, { kind: "ready" });
+    await emitVoice(previous, { kind: "partial", text: "保留在电脑 A" });
+    await remoteDraft.getByText(/保留在电脑 A/).waitFor();
+    await page.evaluate(() => window.remoteQA.switch("b"));
+    const otherDraft = conversation.getByRole("textbox", { name: "发给 设备 B 的消息" });
+    await otherDraft.waitFor();
+    await emitVoice(previous, { kind: "final", text: "迟到的转写" });
+    assert(!(await otherDraft.innerText()).includes("迟到的转写"));
+    await page.evaluate(() => window.remoteQA.switch("a"));
+    await remoteDraft.getByText(/保留在电脑 A/).waitFor();
+    await remoteDraft.fill("");
+    const disconnected = await startRecording(conversation);
+    await emitVoice(disconnected, { kind: "ready" });
+    await emitVoice(disconnected, { kind: "partial", text: "断线前保留的文字" });
+    await remoteDraft.getByText(/断线前保留的文字/).waitFor();
+    await page.evaluate(() => window.remoteQA.offline("a"));
+    await page.waitForFunction(
+      (id) =>
+        window.remoteQA.microphoneCalls.some(
+          ({ command, args }) => command === "voice_stop" && args.id === id && args.cancel === true,
+        ),
+      disconnected,
+    );
+    await emitVoice(disconnected, { kind: "final", text: "断线后的迟到结果" });
+    await page.evaluate(() => window.remoteQA.restore("a"));
+    await remoteDraft.getByText(/断线前保留的文字/).waitFor();
+    assert(!(await remoteDraft.innerText()).includes("断线后的迟到结果"));
+    checks.push(
+      "remote dictation revises the correct draft, sends a confirmed result once, and cancels after changing computers or disconnecting",
+    );
+    const openedAt = await page.evaluate(() => window.remoteQA.openRecordedTask());
+    const task = page.getByRole("region", { name: "任务详情" });
+    const taskConversation = task.locator(".computer-remote-conversation");
+    await taskConversation.waitFor({ state: "attached" });
+    await page.waitForFunction(
+      (offset) =>
+        window.remoteQA.log
+          .slice(offset)
+          .some(
+            ({ device, method, args }) =>
+              device === "a" && method === "snapshot" && args.sideSessionId === "same-session",
+          ),
+      openedAt,
+    );
+    assert.equal(await taskConversation.isVisible(), false);
+    assert.equal(
+      await page.evaluate(() =>
+        window.remoteQA.log.some(
+          ({ method, args }) =>
+            method === "mark_session_viewed" && args.resultId === "recorded-task-result",
+        ),
+      ),
+      false,
+      "opening task details must leave the hidden session result unread",
+    );
+    await task.getByRole("button", { name: "查看会话", exact: true }).click();
+    await taskConversation.locator(".markdown table").waitFor();
+    await page.waitForFunction(() =>
+      window.remoteQA.connections.a.snapshot.sessions.some(
+        ({ result }) => result?.id === "recorded-task-result" && result.viewed,
+      ),
+    );
+    checks.push("the remote task result stays unread until its conversation tab is visible");
     assert.deepEqual(errors, []);
     passed = true;
   } finally {

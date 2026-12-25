@@ -68,6 +68,8 @@ function LocalModelPicker({
   variant = "compact",
   inherited,
   catalog,
+  showReasoning = true,
+  showCustomProfiles = true,
   agentId = agent?.id,
 }: {
   agent?: Agent;
@@ -77,6 +79,8 @@ function LocalModelPicker({
   patch: (data: Partial<Session>) => void;
   variant?: "compact" | "form";
   inherited?: ModelSelection;
+  showReasoning?: boolean;
+  showCustomProfiles?: boolean;
   catalog?: {
     models: AgentModel[];
     reasoningEfforts?: ReasoningEffort[];
@@ -101,7 +105,8 @@ function LocalModelPicker({
     key: "",
   });
   const [refresh, setRefresh] = useState(0);
-  const profiles = agent?.protocol === "acp" ? [] : catalog?.profiles || s.profiles;
+  const profiles =
+    !showCustomProfiles || agent?.protocol === "acp" ? [] : catalog?.profiles || s.profiles;
   const suppliedCatalog = !!catalog;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -189,6 +194,7 @@ function LocalModelPicker({
   const efforts = visibleModelReasoningEfforts(selectedModel?.id, supportedEfforts);
   const effortLabel = (id: string) => reasoningEffortLabel(id, supportedEfforts);
   const hasEffort =
+    showReasoning &&
     !usesCursorModelVariants(agentId) &&
     (efforts.length > 0 || (!!session?.reasoningEffort && catalog?.allowReasoning !== false));
   const form = variant === "form";

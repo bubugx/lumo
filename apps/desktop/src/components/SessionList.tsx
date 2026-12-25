@@ -33,7 +33,11 @@ import { useHub } from "../lib/store";
 import { ProjectContext } from "./ProjectContext";
 import { projectGroups } from "@lumo/protocol/project-groups";
 import { computerReference } from "../lib/computer-identity";
-import { manageComputerSession, newComputerSession } from "../lib/computer-workspace";
+import {
+  manageComputerSession,
+  markComputerSessionViewed,
+  newComputerSession,
+} from "../lib/computer-workspace";
 import { ComputerSessionContext } from "./ComputerSessionContext";
 import { errorText } from "../lib/bridge";
 import { canReferenceSession, SESSION_DROP_EVENT } from "../lib/session-mentions";
@@ -203,11 +207,17 @@ export const SessionList = memo(function SessionList({
   const projectsId = useId();
   const [orders, setOrders] = useState(readOrders);
   const [completionViews, setCompletionViews] = useState(readCompletionViews);
-  const viewCompletion = useCallback((id: string, completedAt: number) => {
-    setCompletionViews((current) => ({
-      ...current,
-      viewed: { ...current.viewed, [id]: completedAt },
-    }));
+  const viewResult = useCallback((session: NavigationSession, active: boolean) => {
+    const reference = computerReference(session.id);
+    if (!reference) useHub.getState().markSessionViewed(session.id, session.result?.id);
+    else if (active) markComputerSessionViewed(reference.deviceId, reference.id, session.result);
+    if (session.completedAt && !session.result) {
+      const at = session.completedAt;
+      setCompletionViews((current) => ({
+        ...current,
+        viewed: { ...current.viewed, [session.id]: at },
+      }));
+    }
   }, []);
   useEffect(() => {
     try {
@@ -337,22 +347,25 @@ export const SessionList = memo(function SessionList({
     () => new Map(workspaces.map((workspace) => [workspace.id, workspace])),
     [workspaces],
   );
-  const row = (session: NavigationSession) => (
-    <SessionRow
-      key={session.id}
-      session={session}
-      project={workspaceById.get(session.workspaceId)}
-      active={activeId === session.id}
-      onSelect={onSelect}
-      unseenCompletion={
-        !session.approval &&
-        !!session.completedAt &&
-        session.completedAt >
-          Math.max(completionViews.since, completionViews.viewed[session.id] || 0)
-      }
-      onViewCompletion={viewCompletion}
-    />
-  );
+  const row = (session: NavigationSession) => {
+    const resultAt = session.result?.at ?? session.completedAt ?? 0;
+    const unseen =
+      !session.busy &&
+      !session.approval &&
+      !session.result?.viewed &&
+      resultAt > Math.max(completionViews.since, completionViews.viewed[session.id] || 0);
+    return (
+      <SessionRow
+        key={session.id}
+        session={session}
+        project={workspaceById.get(session.workspaceId)}
+        active={activeId === session.id}
+        onSelect={onSelect}
+        unseenResult={unseen ? (session.result?.kind ?? "completed") : undefined}
+        onViewResult={viewResult}
+      />
+    );
+  };
   const orderForScope = (scope: string) => {
     if (scope === "pinnedProjects" || scope === "projects") return projectOrders[scope];
     if (scope === "pinnedChats") return pinned.map((chat) => chat.id);
@@ -666,29 +679,35 @@ const SessionRow = memo(function SessionRow({
   project,
   active,
   onSelect,
-  unseenCompletion,
-  onViewCompletion,
+  unseenResult,
+  onViewResult,
 }: {
   session: NavigationSession;
   project?: Workspace;
   active: boolean;
   onSelect: (id: string) => void;
-  unseenCompletion: boolean;
-  onViewCompletion: (id: string, completedAt: number) => void;
+  unseenResult?: "completed" | "error";
+  onViewResult: (session: NavigationSession, active: boolean) => void;
 }) {
   const approval = t.approval;
   const busy = !approval && t.busy;
   const Indicator = approval ? ShieldAlert : busy ? Loader2 : t.mode === "team" ? Users : null;
+  const description =
+    unseenResult === "completed"
+      ? "执行完成，未查看"
+      : unseenResult === "error"
+        ? "执行异常，未查看"
+        : undefined;
   return (
     <SessionScopeContext session={t} project={project}>
       <div className={`chat-item ${active ? "active" : ""}`}>
         <UiButton
           className="chat-open"
           aria-current={active ? "page" : undefined}
-          aria-description={unseenCompletion ? "执行完成，未查看" : undefined}
-          title={unseenCompletion ? "执行完成，未查看" : undefined}
+          aria-description={description}
+          title={description}
           onClick={() => {
-            if (unseenCompletion && t.completedAt) onViewCompletion(t.id, t.completedAt);
+            onViewResult(t, active);
             onSelect(t.id);
           }}
         >
@@ -698,8 +717,8 @@ const SessionRow = memo(function SessionRow({
               {t.computerName}
             </span>
           )}
-          {unseenCompletion ? (
-            <span className="session-status session-completed" aria-hidden />
+          {unseenResult ? (
+            <span className={`session-status session-${unseenResult}`} aria-hidden />
           ) : (
             Indicator && (
               <Indicator

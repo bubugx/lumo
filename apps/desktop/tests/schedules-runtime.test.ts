@@ -39,6 +39,7 @@ import {
   refreshScheduledRuns,
   runDueSchedules,
   runScheduledTask,
+  startScheduledTask,
   resolveUnacceptedScheduledRun,
   saveScheduledTask,
   scheduledRunState,
@@ -441,6 +442,52 @@ describe("field merge and lifecycle", () => {
   });
 });
 describe("synchronous exclusion and sustained work", () => {
+  it("submits separate plans while the first is preparing and keeps each running plan exclusive", async () => {
+    fixture.state.schedules = [plan(), plan({ id: "other" })];
+    const firstSave = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const dispatched: string[] = [];
+    fixture.state.save.mockImplementationOnce(() => firstSave.promise);
+    fixture.state.send.mockImplementation(async (_text, _files, { sessionId }) => {
+      const current = fixture.state.sessions.find((s: Session) => s.id === sessionId)!;
+      current.status = "thinking";
+      dispatched.push(current.scheduleId);
+      await finish.promise;
+      current.status = "completed";
+      current.messages = [{ role: "assistant", status: "completed", finishedAt: 2, blocks: [] }];
+    });
+
+    const first = startScheduledTask("plan");
+    await expect(startScheduledTask("plan")).rejects.toThrow("仍在执行");
+    expect(dispatched).toEqual([]);
+    await startScheduledTask("other");
+    expect(dispatched).toEqual(["other"]);
+    firstSave.resolve();
+    await first;
+    expect(dispatched).toEqual(["other", "plan"]);
+    expect(fixture.state.schedules.map((task: ScheduledTask) => task.runs.length)).toEqual([1, 1]);
+    expect(isScheduledTaskBusy("plan")).toBe(true);
+    expect(isScheduledTaskBusy("other")).toBe(true);
+
+    finish.resolve();
+    await vi.waitFor(() => {
+      expect(fixture.state.schedules.map((task: ScheduledTask) => task.runs[0].status)).toEqual([
+        "completed",
+        "completed",
+      ]);
+    });
+    expect(isScheduledTaskBusy("plan")).toBe(false);
+    expect(isScheduledTaskBusy("other")).toBe(false);
+  });
+
+  it("rejects manual submission when the run record cannot be saved", async () => {
+    fixture.state.save.mockRejectedValueOnce(Error("disk full"));
+    await expect(startScheduledTask("plan")).rejects.toThrow("启动记录保存失败");
+    expect(fixture.state.send).not.toHaveBeenCalled();
+    expect(task().runs[0].dispatchState).toBe("not-started");
+    expect(isScheduledTaskBusy("plan")).toBe(false);
+  });
+
   it("double click, timer and delete are excluded before first await; pause does not stop current work", async () => {
     let release!: () => void;
     fixture.state.save.mockImplementationOnce(

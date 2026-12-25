@@ -28,3 +28,11 @@ export function remoteSessionVersion(session: Session, roles: Role[], workspaces
   sessions.set(session, { roles, workspaces, version });
   return version;
 }
+
+export function withViewedSessionResult(session: Session, resultId: string): Session {
+  const viewed = { ...session, viewedResultId: resultId };
+  // The sidebar result changes, but cached conversation details and history stay valid.
+  const version = sessions.get(session);
+  if (version) sessions.set(viewed, version);
+  return viewed;
+}

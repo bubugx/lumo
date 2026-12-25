@@ -1,0 +1,421 @@
+.navigation-rail > .skydive-launcher.lumo-button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+
+  &[aria-expanded="true"] {
+    background: var(--workbench-selection);
+    color: var(--accent);
+  }
+}
+
+.skydive-mark {
+  position: relative;
+  width: 27px;
+  height: 22px;
+  filter: drop-shadow(0 4px 6px rgb(63 161 218 / 38%));
+
+  .skydive-dock__orb & {
+    width: 41px;
+    height: 33px;
+    animation: skydive-orb-float 2800ms ease-in-out infinite;
+  }
+
+  > span {
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(ellipse at 34% 21%, #fff 0%, rgb(247 254 255 / 85%) 11%, transparent 38%),
+      radial-gradient(ellipse at 72% 74%, #61bbef 4%, transparent 58%),
+      linear-gradient(160deg, #e2f8ff 12%, #addef6 61%, #76c9f1);
+    -webkit-mask:
+      radial-gradient(ellipse 26% 36% at 24% 59%, #000 94%, transparent 100%),
+      radial-gradient(ellipse 29% 48% at 46% 49%, #000 94%, transparent 100%),
+      radial-gradient(ellipse 26% 37% at 74% 61%, #000 94%, transparent 100%);
+    mask:
+      radial-gradient(ellipse 26% 36% at 24% 59%, #000 94%, transparent 100%),
+      radial-gradient(ellipse 29% 48% at 46% 49%, #000 94%, transparent 100%),
+      radial-gradient(ellipse 26% 37% at 74% 61%, #000 94%, transparent 100%);
+  }
+
+  &::before {
+    position: absolute;
+    z-index: 1;
+    inset: 18% 42% auto 22%;
+    height: 17%;
+    border-radius: 50%;
+    background: linear-gradient(90deg, rgb(255 255 255 / 80%), rgb(255 255 255 / 8%));
+    content: "";
+    filter: blur(1px);
+    transform: rotate(-11deg);
+  }
+}
+
+@keyframes skydive-orb-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(-7deg) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -2px, 0) rotate(5deg) scale(1.045, 0.965);
+  }
+}
+
+.skydive-root,
+.skydive-root body,
+.skydive-root #root {
+  background: transparent !important;
+}
+
+.skydive-cloud {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  color: var(--text);
+  --cloud-ink: color-mix(in srgb, #278bc0 76%, var(--text));
+  --cloud-glass: color-mix(in srgb, var(--surface) 87%, #bdeaff);
+  --cloud-highlight: color-mix(in srgb, #83d5ff 34%, var(--surface));
+}
+
+.skydive-dock__orb.lumo-button {
+  position: absolute;
+  top: 48px;
+  left: calc(50% - 27px);
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  min-width: 54px;
+  min-height: 54px;
+  padding: 7px;
+  border: 0;
+  border-radius: 48% 52% 51% 49% / 54% 45% 55% 46%;
+  background: transparent;
+  box-shadow: none;
+  cursor: grab;
+  touch-action: none;
+  transition: transform 180ms ease;
+
+  &:hover {
+    transform: translateY(-1px) scale(1.055);
+  }
+
+  &:focus-visible {
+    box-shadow: none;
+
+    .skydive-mark {
+      filter: drop-shadow(0 2px 3px rgb(26 133 193 / 72%))
+        drop-shadow(0 5px 8px rgb(63 161 218 / 42%));
+    }
+  }
+
+  &[aria-expanded="true"] {
+    transform: scale(0.96);
+  }
+}
+
+.skydive-dock__menu {
+  position: relative;
+  width: 158px;
+  height: 124px;
+  outline: none;
+  pointer-events: none;
+  z-index: 90;
+  animation: skydive-menu-enter 150ms ease-out both;
+
+  &::before {
+    position: absolute;
+    left: 20px;
+    top: 18px;
+    width: 118px;
+    height: 118px;
+    background: conic-gradient(
+      from -83deg,
+      var(--cloud-glass) 0deg 54deg,
+      transparent 54deg 57deg,
+      var(--cloud-glass) 57deg 109deg,
+      transparent 109deg 112deg,
+      var(--cloud-glass) 112deg 166deg,
+      transparent 166deg
+    );
+    -webkit-mask: radial-gradient(circle, transparent 28px, #000 29px 57px, transparent 58px);
+    mask: radial-gradient(circle, transparent 28px, #000 29px 57px, transparent 58px);
+    content: "";
+  }
+}
+
+.skydive-dock__menu-item {
+  position: absolute;
+  top: 34px;
+  left: 79px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--cloud-ink);
+  outline: none;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  cursor: pointer;
+
+  &[data-action="edit"] {
+    top: 53px;
+    left: 43px;
+  }
+
+  &[data-action="stop"] {
+    top: 53px;
+    left: 115px;
+  }
+
+  &[data-highlighted] {
+    background: var(--cloud-highlight);
+  }
+
+  &[data-disabled] {
+    opacity: 0.38;
+    cursor: default;
+  }
+}
+
+.skydive-cloud__close.lumo-button {
+  position: absolute;
+  top: 100px;
+  left: calc(50% - 12px);
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--cloud-glass);
+  color: var(--cloud-ink);
+
+  &:hover,
+  &:focus-visible {
+    background: var(--cloud-highlight);
+    box-shadow: none;
+  }
+}
+
+@keyframes skydive-menu-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.skydive-dock__capsule {
+  position: absolute;
+  top: 133px;
+  left: 50%;
+  width: max-content;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  max-width: calc(100% - 24px);
+  gap: 6px;
+  margin: 0;
+  padding: 2px 9px 2px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 85%, transparent);
+  box-shadow: 0 3px 12px rgb(44 95 130 / 10%);
+  backdrop-filter: blur(16px);
+  font-size: 12px;
+
+  > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  > .lumo-button {
+    flex: none;
+    min-height: 23px;
+    min-width: 23px;
+    padding: 0 3px;
+    color: var(--muted);
+    border: 0;
+    background: transparent;
+    border-radius: 50%;
+    &:hover {
+      color: var(--text);
+    }
+  }
+
+  &[data-editing="true"] {
+    width: 100%;
+    &:focus-within {
+      border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+    }
+  }
+
+  > input.lumo-input {
+    --ui-field-background: transparent;
+    --ui-field-hover: transparent;
+    --ui-field-border: transparent;
+    width: 100%;
+    min-width: 0;
+    min-height: 23px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    font: inherit;
+  }
+}
+
+.skydive-dock__signal {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+  margin-inline-start: 2px;
+  color: #55bce9;
+
+  i {
+    width: 2px;
+    height: 6px;
+    border-radius: 999px;
+    background: currentColor;
+    box-shadow: 0 0 5px rgb(85 188 233 / 70%);
+    animation: skydive-signal 820ms ease-in-out infinite;
+  }
+  i:nth-child(2) {
+    height: 11px;
+    animation-delay: -240ms;
+  }
+  i:nth-child(3) {
+    height: 8px;
+    animation-delay: -420ms;
+  }
+  i:nth-child(4) {
+    height: 5px;
+    animation-delay: -620ms;
+  }
+}
+
+.skydive-cloud__error {
+  position: absolute;
+  top: 163px;
+  inset-inline: 12px;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--danger);
+  font-size: 11px;
+}
+
+@keyframes skydive-signal {
+  0%,
+  100% {
+    transform: scaleY(0.55);
+    opacity: 0.58;
+  }
+  50% {
+    transform: scaleY(1.2);
+    opacity: 1;
+  }
+}
+
+.skydive-history {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.skydive-execution-settings {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+}
+
+.skydive-execution-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+
+  .model-control-label {
+    line-height: 18px;
+  }
+
+  > .model-picker--form {
+    min-width: 0;
+
+    .modal & {
+      margin-bottom: 0;
+    }
+  }
+}
+
+.skydive-history__turn {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+
+  > summary {
+    cursor: pointer;
+    padding: 9px 12px;
+
+    > span {
+      display: inline-block;
+      vertical-align: bottom;
+      max-width: calc(100% - 24px);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    > small {
+      display: block;
+      margin-inline-start: 14px;
+    }
+  }
+}
+
+.skydive-history__details {
+  padding: 4px 12px 12px;
+  overflow-wrap: anywhere;
+
+  details > summary {
+    cursor: pointer;
+    padding: 4px 0;
+  }
+  small {
+    color: var(--muted);
+  }
+  pre {
+    max-height: 200px;
+    overflow: auto;
+    white-space: pre-wrap;
+    margin: 4px 0 10px;
+    padding: 8px;
+    border-radius: 6px;
+    background: var(--hover);
+  }
+  > button {
+    margin: 6px 6px 0 0;
+  }
+}
+
+.skydive-history__turn > summary > small {
+  color: var(--muted);
+}
+.skydive-history__turn[open] > summary > span {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skydive-dock__signal i,
+  .skydive-mark,
+  .skydive-dock__menu {
+    animation: none;
+  }
+}

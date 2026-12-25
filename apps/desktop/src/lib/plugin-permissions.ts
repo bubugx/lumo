@@ -2,6 +2,9 @@ import { lt, valid } from "semver";
 import { version as clientVersion } from "../../package.json";
 import contract from "@lumo/protocol/plugin-contract";
 import type { Plugin } from "./types";
+export const skydivePermissionNotice =
+  "启用后，从 Skydive 发出的指令默认使用完全访问权限。所选 Agent 可以访问本机文件、运行命令和操作桌面应用，Lumo 不会逐次弹出权限审批。麦克风、语音识别、辅助功能和屏幕录制仍由 macOS 授权。";
+
 export const permissionNames: Record<string, string> = {
   "computer.control": "优先使用 Skydive 操作电脑应用；仍遵守会话授权与系统辅助功能权限",
   "tools.read": "通过统一网关读取客户端和当前会话已授权的插件工具能力",

@@ -1336,6 +1336,51 @@ test("other conversations do not invalidate a cached view and removed conversati
   ).rejects.toThrow("找不到");
 });
 
+test("viewing a session result updates the host, other controllers and their indexes without clearing a newer result", async () => {
+  const { createRemote } = await import("../src/lib/remote");
+  const other = createRemote("qa-result-reader");
+  other.useRemote.setState({ approved: true });
+  const observe = (method: string) => other.dispatchRemote({ type: "request", method });
+  const { id } = await request("new_session", { agentId: "codex" });
+  const updateResult = (status: "completed" | "error", finishedAt: number) =>
+    patchSession(id, (session) => ({
+      ...session,
+      status,
+      messages: [{ id: "reply", role: "assistant", time: 1, finishedAt, status, blocks: [] }],
+    }));
+  updateResult("completed", 2);
+  const history = await request("view_session", { sessionId: id });
+  const green = history.snapshot.sessions[0].result;
+  expect(green).toMatchObject({ kind: "completed", at: 2 });
+  const before = await observe("session_index");
+  const ack = (resultId: string) => request("mark_session_viewed", { sessionId: id, resultId });
+  const save = useHub.getState().save;
+  await expect(ack(green.id)).resolves.toEqual({ ok: true });
+  expect(save).toHaveBeenCalled();
+  expect(useHub.getState().sessions[0].viewedResultId).toBe(green.id);
+  expect((await observe("snapshot")).sessions[0].result).toEqual({ ...green, viewed: true });
+  expect(await request("view_session", { sessionId: id, version: history.version })).toMatchObject({
+    unchanged: true,
+    version: history.version,
+  });
+  const after = await observe("session_index");
+  expect(after.items[0].result?.viewed).toBe(true);
+  expect(after.version).not.toBe(before.version);
+
+  updateResult("error", 3);
+  expect(await request("view_session", { sessionId: id, version: history.version })).toMatchObject({
+    unchanged: false,
+  });
+  await ack(green.id);
+  const red = (await observe("snapshot")).sessions[0].result;
+  expect(red).toMatchObject({ kind: "error", at: 3 });
+  expect(red.viewed).toBeUndefined();
+  expect(useHub.getState().markSessionViewed(id)).toBe(true);
+  expect((await request("snapshot")).sessions[0].result).toEqual({ ...red, viewed: true });
+  updateResult("error", 4);
+  expect((await request("snapshot")).sessions[0].result?.viewed).toBeUndefined();
+});
+
 test("mobile team decisions require the exact pending question and explicit role consent", async () => {
   const { id } = await request("new_session", { agentId: "codex" });
   const respond = vi.fn(async () => {});
