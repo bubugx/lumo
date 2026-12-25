@@ -995,3 +995,42 @@ impl ErrorText for Result<Option<Prepared>, String> {
         }
     }
 }
+
+#[test]
+fn checkout_paths_preserve_existing_workcopies_and_full_keys() {
+    let root = std::env::temp_dir().join(format!("lumo-path-{}", uuid::Uuid::new_v4()));
+    let team = root.join(fingerprint(&json!("team")));
+    for kind in ["workcopy", "integration", "import"] {
+        let key = format!("{kind}-{}", fingerprint(&json!(["team", "run"])));
+        let legacy = team.join(&key);
+        #[cfg(windows)]
+        assert_eq!(checkout_path(&team, &key).unwrap(), root.join(&key));
+        #[cfg(not(windows))]
+        assert_eq!(checkout_path(&team, &key).unwrap(), legacy);
+        fs::create_dir_all(&legacy).unwrap();
+        assert_eq!(checkout_path(&team, &key).unwrap(), legacy);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_workcopy_checks_out_deep_files_without_changing_source() {
+    let f = Fixture::new(vec![task("a", "role1", "write", &[], &[])]);
+    let relative = PathBuf::from("nested-component/".repeat(8)).join("deep.txt");
+    let file = f.source.join(&relative);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "original").unwrap();
+    workcopy::git(&f.source, &["add", "."]).unwrap();
+    workcopy::git(&f.source, &["commit", "--quiet", "-m", "nested"]).unwrap();
+    let (_, target) = f.dispatch();
+    let cwd = Path::new(&target.working_directory);
+    let copy = cwd.join(&relative);
+    assert!(copy.as_os_str().len() > 260);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "original");
+    workcopy::clean(cwd).unwrap();
+    fs::write(copy, "changed").unwrap();
+    assert!(workcopy::clean(cwd).is_err());
+    assert_eq!(fs::read_to_string(file).unwrap(), "original");
+    workcopy::clean(&f.source).unwrap();
+}

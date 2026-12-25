@@ -40,6 +40,10 @@ fn git_index(cwd: &Path, args: &[&str], index: Option<&Path>) -> Result<String, 
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
+    // Deep tracked files can still exceed MAX_PATH under a short checkout.
+    // Limit the setting to this Git invocation, including later status/add.
+    #[cfg(windows)]
+    command.args(["-c", "core.longpaths=true"]);
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
