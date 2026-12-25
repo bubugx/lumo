@@ -579,6 +579,17 @@ fn scanned_second_mount_skill_reaches_the_single_turn_request() {
         assert!(instructions.contains("SECOND_MOUNT_BODY"));
         assert!(!instructions.contains("FOREIGN_BODY"));
     }
+    #[cfg(unix)]
+    {
+        // Exercise both spellings even when the system temp path has no symlinks.
+        let alias = root.join("managed-link");
+        std::os::unix::fs::symlink(&private, &alias).unwrap();
+        let mut linked = turn.clone();
+        linked.configuration["workspaces"][1]["homePath"] = json!(alias);
+        let instructions = prepare(linked).unwrap().request.instructions;
+        assert!(instructions.contains("SECOND_MOUNT_BODY"));
+        assert!(!instructions.contains("FOREIGN_BODY"));
+    }
     let plan = prepare(turn).unwrap();
     std::fs::remove_dir_all(root).unwrap();
     assert!(plan.request.instructions.contains("SECOND_MOUNT_BODY"));

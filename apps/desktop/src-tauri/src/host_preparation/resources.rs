@@ -105,44 +105,44 @@ fn applies(rule: &Rule, prompt: &str, explicit: bool) -> bool {
         .any(|term| prompt.contains(&term.to_lowercase()))
 }
 
-// Both saved task resources and roots can contain an 8.3 prefix (RUNNER~1).
-// Resolve just that directory once per turn. The leaf may not exist on disk.
+// A scan, a saved task and a managed home may name the same directory via
+// different aliases (Windows 8.3, junctions or /var vs /private/var on macOS).
+// Compare both sides in the same namespace. Cache per turn, never across turns.
 #[derive(Default)]
 struct ScopePaths {
-    #[cfg(windows)]
-    aliases: std::collections::HashMap<std::path::PathBuf, Option<std::path::PathBuf>>,
+    directories: std::collections::HashMap<std::path::PathBuf, Option<std::path::PathBuf>>,
 }
 
 impl ScopePaths {
     fn resolve<'a>(&mut self, raw: &'a str) -> std::borrow::Cow<'a, str> {
+        let path = Path::new(raw);
+        if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
+            return std::borrow::Cow::Borrowed(raw);
+        }
+        // Do not probe UNC shares during preparation of a saved task.
         #[cfg(windows)]
-        if let Some(expanded) = self.expand_local_alias(raw) {
-            return std::borrow::Cow::Owned(expanded);
+        if !matches!(path.components().next(), Some(std::path::Component::Prefix(p))
+            if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+        {
+            return std::borrow::Cow::Borrowed(raw);
+        }
+        // Snapshot contents can outlive the file. Resolve the deepest existing
+        // prefix, retaining the rest of the path and its component boundaries.
+        for prefix in path.ancestors() {
+            let resolved = self.directories.entry(prefix.to_owned())
+                .or_insert_with(|| dunce::canonicalize(prefix).ok());
+            let Some(base) = resolved else { continue };
+            if base.as_path() == prefix {
+                break;
+            }
+            if let Ok(tail) = path.strip_prefix(prefix) {
+                if let Some(value) = base.join(tail).to_str() {
+                    return std::borrow::Cow::Owned(value.to_owned());
+                }
+            }
+            break;
         }
         std::borrow::Cow::Borrowed(raw)
-    }
-
-    #[cfg(windows)]
-    fn expand_local_alias(&mut self, raw: &str) -> Option<String> {
-        use std::path::{Component, Prefix};
-        if !raw.contains('~') {
-            return None;
-        }
-        let path = Path::new(raw);
-        let Component::Prefix(drive) = path.components().next()? else { return None };
-        if !matches!(drive.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-            || !path.is_absolute()
-            || path.components().any(|c| c == Component::ParentDir)
-        {
-            return None;
-        }
-        let prefix = path.ancestors().find(|part| {
-            part.file_name().is_some_and(|name| name.as_encoded_bytes().windows(2)
-                .any(|pair| pair[0] == b'~' && pair[1].is_ascii_digit()))
-        })?;
-        let base = self.aliases.entry(prefix.to_owned())
-            .or_insert_with(|| dunce::canonicalize(prefix).ok()).as_ref()?;
-        base.join(path.strip_prefix(prefix).ok()?).to_str().map(str::to_owned)
     }
 }
 
