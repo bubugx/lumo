@@ -88,7 +88,10 @@ export function verifyFirstTaskArtifact(): Promise<void> {
     const { progress } = useOnboarding.getState();
     const session = useHub.getState().sessions.find((item) => item.id === progress.sampleSessionId);
     if (!session) throw Error("示例会话已移除。");
-    const message = completedFirstTask(session, progress.startedAt || 0, progress.sampleRunId);
+    const runId =
+      progress.sampleRunId ||
+      session.messages.find((m) => m.role === "assistant" && m.runId)?.runId;
+    const message = runId ? completedFirstTask(session, progress.startedAt || 0, runId) : undefined;
     if (!message?.runId || !session.directory)
       throw Error("尚未确认示例执行完成，请先查看执行记录。");
     useFirstTask.setState({ checking: true, error: "" });
@@ -110,7 +113,12 @@ export function verifyFirstTaskArtifact(): Promise<void> {
       path: file.path,
     });
     if (!text.trim()) throw Error("示例文件为空，请检查执行记录。");
-    if (useOnboarding.getState().progress.sampleSessionId !== session.id) return;
+    const current = useOnboarding.getState().progress;
+    if (
+      current.sampleSessionId !== session.id ||
+      (current.sampleRunId && current.sampleRunId !== message.runId)
+    )
+      return;
     await saveOnboardingProgress({
       step: "done",
       sampleRunId: message.runId,

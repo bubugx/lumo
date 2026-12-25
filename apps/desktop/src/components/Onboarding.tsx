@@ -32,7 +32,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   const [panel, setPanel] = useState<"install" | "account" | "model" | "tour" | "a2a" | "import">();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
-  const [accountCheck, setAccountCheck] = useState<{ key: string; detection: Detection }>();
+  const [accountChecks, setAccountChecks] = useState<Record<string, Detection>>({});
   const [a2a, setA2a] = useState<Agent>();
   const dialog = useRef<HTMLDivElement>(null);
   const acting = useRef(false);
@@ -47,7 +47,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   } catch {
     /* The connection view explains a removed account. */
   }
-  const accountDetection = accountCheck?.key === accountKey ? accountCheck.detection : undefined;
+  const accountDetection = accountChecks[accountKey];
   const status = inspectLaunchSelection(s, choice, accountDetection);
   const act = (operation: () => Promise<void>) => {
     if (acting.current) return;
@@ -70,7 +70,8 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
           instanceAgent(agent, useHub.getState().providerInstances, choice.providerInstanceId),
         ],
       });
-      if (request.current === current && detection) setAccountCheck({ key: accountKey, detection });
+      if (request.current === current && detection)
+        setAccountChecks((checks) => ({ ...checks, [accountKey]: detection }));
     }
   };
   useEffect(() => {
@@ -118,6 +119,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   const closePanel = () => setPanel(undefined);
   const closeConnectionPanel = () => {
     closePanel();
+    setAccountChecks({});
     act(refresh);
   };
   const skip = () =>
@@ -188,7 +190,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
         onSelect={(providerInstanceId) => {
           change({ ...choice, providerInstanceId, nativeModel: undefined });
           setPanel(undefined);
-          setAccountCheck(undefined);
+          setAccountChecks({});
         }}
         onClose={closeConnectionPanel}
       />

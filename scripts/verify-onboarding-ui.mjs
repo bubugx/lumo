@@ -13,7 +13,7 @@ const frontend = await mkdtemp(join(tmpdir(), "lumo-onboarding-web-"));
 const bridgeSource = `
 export const desktop=false,uid=()=>crypto.randomUUID(),errorText=e=>e.message||String(e);
 export const chooseDirectory=async()=>null,chooseFile=async()=>null,formatTime=value=>String(value);
-export const qa={calls:[],resources:[]};
+export const qa={calls:[],resources:[],probes:[],sends:[]};
 const importItems=[
  {id:'qa-mcp',name:'示例 MCP',kind:'mcp',source:'/qa/source/mcp.json',description:'受控导入示例',enabled:true,alreadyImported:false},
  {id:'qa-skill',name:'示例 Skill',kind:'skill',source:'/qa/source/skills/example',description:'受控 Skill 包示例',enabled:true,alreadyImported:false}
@@ -25,7 +25,8 @@ export async function call(command,args={}) {
  if(command==='save_state'){localStorage.setItem('lumo-preview',JSON.stringify(args.snapshot));return;}
  if(command==='detect_agents'){
   if(scenario==='failure')throw Error('连接检测暂时失败，请重试');
-  return args.agents.map(a=>({id:a.id,installed:scenario!=='cold',readiness:scenario==='login'?'login_required':scenario==='unknown'?'unknown':a.id==='claude'?'ready':'login_required'}));
+  qa.probes.push(args.agents.map(a=>({id:a.id,instanceId:a.instanceId})));
+  return args.agents.map(a=>({id:a.id,installed:scenario!=='cold',readiness:scenario.startsWith('accounts')?(!a.instanceId||(a.instanceId==='personal')===(scenario==='accounts-reversed')?'ready':'login_required'):scenario==='login'?'login_required':scenario==='unknown'?'unknown':a.id==='claude'?'ready':'login_required'}));
  }
  if(command==='library_directory')return '/qa/lumo';
  if(command==='scan_resources')return qa.resources;
@@ -46,12 +47,15 @@ export async function call(command,args={}) {
 `;
 const entry = `
 import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';
-import{useHub}from'./lib/store';import{prepareOnboarding}from'./lib/onboarding';import{qa,call}from'./lib/bridge';
+import{useHub}from'./lib/store';import{prepareOnboarding,useOnboarding}from'./lib/onboarding';import{rememberAgentSelection}from'./lib/agent-selection';import{qa,call}from'./lib/bridge';
 import'./styles.less';import'./theme.less';import'./onboarding.less';import'./quick-starts.less';import'@lumo/ui/style.less';
 const agents=[{id:'codex',name:'Codex',command:'codex',args:[],env:{},protocol:'codex',color:'#587963',description:'QA'},{id:'claude',name:'Claude Code',command:'claude',args:[],env:{},protocol:'claude',color:'#c67b57',description:'QA'}];
+const scenario=new URLSearchParams(location.search).get('scenario')||'connected';
+const accounts=scenario.startsWith('accounts')?['work','personal'].map(id=>({id,agentId:'codex',name:id==='work'?'工作账号':'个人账号',createdAt:1})):[];
 const saved=await call('load_state');
-useHub.setState({...saved,ready:true,init:async()=>{},agents:saved?.agents||agents,detections:[],profiles:saved?.profiles||[],providerInstances:saved?.providerInstances||[],resources:saved?.resources||[],roles:[],plugins:[],workspaces:[],sessions:saved?.sessions||[],activeSession:saved?.activeSession||'',activeWorkspace:'',petEnabled:false,activityFloatEnabled:false,page:'workbench'});
-window.__onboardingQA={qa,state:()=>useHub.getState()};
+useHub.setState({...saved,ready:true,init:async()=>{},agents:saved?.agents||agents,detections:[],profiles:saved?.profiles||[],providerInstances:saved?.providerInstances||accounts,resources:saved?.resources||[],roles:[],plugins:[],workspaces:[],sessions:saved?.sessions||[],activeSession:saved?.activeSession||'',activeWorkspace:'',petEnabled:false,activityFloatEnabled:false,page:'workbench'});
+window.__onboardingQA={qa,state:()=>useHub.getState(),onboarding:useOnboarding,remember:rememberAgentSelection};
+useHub.setState({send:async(text,_files,options)=>{const session=useHub.getState().sessions.find(s=>s.id===options?.sessionId||s.id===useHub.getState().activeSession);qa.sends.push({text,agentId:session?.agentId,profileId:session?.profileId,providerInstanceId:session?.providerInstanceId});options?.onAccepted?.();}});
 const initialOnboarding=await prepareOnboarding();
 createRoot(document.getElementById('root')).render(<App initialOnboarding={initialOnboarding}/>);
 `;
@@ -357,6 +361,129 @@ try {
   screenshots.push("api-connected.png");
   checks.push(
     "Native login is optional for a compatible saved API model; save does not run a probe",
+  );
+  await context.close();
+  for (const reversed of [false, true]) {
+    ({ context, page } = await open(reversed ? "accounts-reversed" : "accounts"));
+    await page
+      .getByRole("group", { name: "已检测到的 Agent", exact: true })
+      .getByRole("button", { name: /^Codex/ })
+      .click();
+    const picker = page.getByRole("combobox", { name: "本次使用的账号", exact: true });
+    const choose = async (label) => {
+      await picker.click();
+      await page.getByRole("option", { name: label, exact: true }).click();
+    };
+    const refresh = async () => {
+      await page.getByRole("button", { name: "重新检测连接", exact: true }).click();
+      await page.waitForFunction(() => !document.querySelector(".setup-header button")?.disabled);
+    };
+    const reason = page.locator(".setup-connection > [role=status]");
+    await choose("工作账号");
+    await refresh();
+    assert.match(await reason.innerText(), reversed ? /请先连接/ : /已检测到连接配置/);
+    await choose("个人账号");
+    assert.match(await reason.innerText(), /请检查所选账号/);
+    await refresh();
+    assert.match(await reason.innerText(), reversed ? /已检测到连接配置/ : /请先连接/);
+    await choose("工作账号");
+    assert.match(await reason.innerText(), reversed ? /请先连接/ : /已检测到连接配置/);
+    await choose("默认账号");
+    assert.match(await reason.innerText(), /已检测到连接配置/);
+    await page.screenshot({
+      path: join(output, reversed ? "accounts-reversed.png" : "accounts.png"),
+    });
+    await context.close();
+  }
+  checks.push(
+    "Work/personal/default account detections are isolated and restored in both login-state directions",
+  );
+  ({ context, page } = await open("login"));
+  await page.getByRole("button", { name: "暂时跳过", exact: true }).click();
+  await page.locator(".setup-guide").waitFor({ state: "detached" });
+  await page.evaluate(() => {
+    window.__onboardingQA.remember({
+      agentId: "codex",
+      profileId: "",
+      nativeModel: "chosen-model",
+    });
+    window.__onboardingQA.state().update({
+      profiles: [
+        {
+          id: "company",
+          name: "公司网关",
+          protocol: "auto",
+          baseUrl: "https://example.test/v1",
+          model: "company-model",
+          hasKey: true,
+        },
+      ],
+    });
+  });
+  await page.getByRole("status").filter({ hasText: "请先连接所选 Agent 的账号" }).waitFor();
+  await page.getByRole("textbox").fill("保留当前原生账号执行任务");
+  await page.getByRole("button", { name: "发送任务", exact: true }).click();
+  await page.waitForFunction(() => window.__onboardingQA.qa.sends.length === 1);
+  assert.deepEqual(
+    await page.evaluate(() => {
+      const { agentId, profileId } = window.__onboardingQA.qa.sends[0];
+      return { agentId, profileId };
+    }),
+    { agentId: "codex", profileId: "" },
+  );
+  checks.push(
+    "Ordinary workbench send retains the displayed native choice and login hint despite an available company API profile",
+  );
+  await page.evaluate(() => {
+    const hub = window.__onboardingQA.state();
+    const sample = {
+      id: "failed-sample",
+      name: "Failed sample",
+      mode: "single",
+      agentId: "codex",
+      profileId: "",
+      workspaceId: "",
+      nativeIds: {},
+      created: 1,
+      status: "completed",
+      messages: [
+        {
+          id: "original",
+          role: "assistant",
+          status: "error",
+          runId: "original-run",
+          time: 2,
+          blocks: [],
+        },
+        {
+          id: "later",
+          role: "assistant",
+          status: "completed",
+          runId: "later-run",
+          time: 3,
+          blocks: [],
+        },
+      ],
+    };
+    window.__onboardingQA.onboarding.setState({
+      loaded: true,
+      progress: {
+        version: 1,
+        step: "task",
+        startedAt: 1,
+        sampleSessionId: sample.id,
+        sampleRunId: "original-run",
+        selection: { agentId: "codex", profileId: "" },
+      },
+      error: "",
+    });
+    hub.update({ sessions: [sample], activeSession: sample.id });
+  });
+  await page.getByRole("button", { name: "重新体验", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "重新检查产物", exact: true }).count(), 0);
+  await page.screenshot({ path: join(output, "failed-original-later-success.png") });
+  checks.push(
+    "Failed original sample remains retryable after a later successful run in the same session",
   );
   await context.close();
   ({ context, page } = await open("unknown"));

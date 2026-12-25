@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { rememberAgentSelection } from "../src/lib/agent-selection";
 import { inspectLaunchSelection, recommendedLaunchSelection } from "../src/lib/launch-selection";
 import type { Agent, Detection, Profile, ProviderInstance } from "../src/lib/types";
 import type { Hub } from "../src/lib/hub-types";
@@ -25,8 +26,51 @@ const detected = (id: string, readiness: Detection["readiness"]): Detection => (
   installed: true,
   readiness,
 });
+afterEach(() => vi.unstubAllGlobals());
 
 describe("new user launch selection", () => {
+  it("keeps the explicitly selected native account when login expires despite a saved API profile", () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key),
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+    rememberAgentSelection({ agentId: "codex", profileId: "", nativeModel: "chosen-model" });
+    const hub = {
+      ...state([detected("codex", "login_required"), detected("claude", "ready")], [profile]),
+      sessions: [],
+      workspaces: [],
+      update(patch: Partial<Hub>) {
+        Object.assign(this, patch);
+      },
+    } as unknown as Hub;
+    const actions = sessionActions(
+      () => hub,
+      () => {},
+    );
+    expect(actions.newSession()).toMatchObject({
+      agentId: "codex",
+      profileId: "",
+      nativeModel: "chosen-model",
+    });
+    expect(inspectLaunchSelection(hub, hub.sessions[0]).state).toBe("login");
+  });
+  it("leaves a normal session unbound rather than silently choosing an unselected API profile", () => {
+    const hub = {
+      ...state([detected("codex", "login_required")], [profile]),
+      sessions: [],
+      workspaces: [],
+      update(patch: Partial<Hub>) {
+        Object.assign(this, patch);
+      },
+    } as unknown as Hub;
+    expect(
+      sessionActions(
+        () => hub,
+        () => {},
+      ).newSession(),
+    ).toMatchObject({ agentId: "", profileId: "" });
+  });
   it("applies readiness when creating a normal session and leaves an unconfigured session unbound", () => {
     const hub = {
       ...state([detected("codex", "login_required"), detected("claude", "ready")]),

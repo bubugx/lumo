@@ -174,3 +174,24 @@ it("requires a nonempty readable artifact before recording success", async () =>
   expect(f.progress.artifactOpenedAt).toBeUndefined();
   expect(f.send).not.toHaveBeenCalled();
 });
+
+it.each(["error", "cancelled"] as const)(
+  "never verifies later success for a %s sample and requires an explicit retry",
+  async (status) => {
+    completedSample();
+    const sample = f.hub.sessions[0];
+    sample.messages[0].status = status;
+    sample.messages.push({ ...sample.messages[0], runId: "later", status: "completed", time: 3 });
+    const { firstTaskState } = await import("../src/lib/first-task-state");
+    const { startFirstTask, verifyFirstTaskArtifact } = await import("../src/lib/first-task");
+    expect(firstTaskState(f.progress, sample)).toBe("failed");
+    await expect(verifyFirstTaskArtifact()).rejects.toThrow("尚未确认示例执行完成");
+    expect(f.call).not.toHaveBeenCalled();
+    expect(f.saveProgress).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+    await startFirstTask(true);
+    expect(f.send).toHaveBeenCalledOnce();
+    expect(f.progress.sampleRunId).toBeUndefined();
+    expect(f.progress.sampleCompletedAt).toBeUndefined();
+  },
+);

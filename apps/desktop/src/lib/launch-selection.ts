@@ -64,6 +64,7 @@ export function recommendedLaunchSelection(
   state: LaunchState,
   saved: Record<string, AgentSelection> = {},
   last?: LaunchSelection,
+  suggestProfiles = true,
 ): LaunchSelection | undefined {
   if (last && canStartLaunch(inspectLaunchSelection(state, last))) return last;
   const candidates = state.agents.flatMap((agent) => {
@@ -71,7 +72,7 @@ export function recommendedLaunchSelection(
     const choices: LaunchSelection[] = [
       ...(previous ? [{ agentId: agent.id, ...previous }] : []),
       { agentId: agent.id, profileId: "" },
-      ...(supportsCustomModel(agent.protocol)
+      ...(suggestProfiles && supportsCustomModel(agent.protocol)
         ? state.profiles.map((profile) => ({ agentId: agent.id, profileId: profile.id }))
         : []),
     ];
@@ -81,4 +82,14 @@ export function recommendedLaunchSelection(
   return (
     candidates.find((item) => item.status.state === "connected")?.choice || candidates[0]?.choice
   );
+}
+
+/** Ordinary tasks keep the user's choice; only setup may propose an unused API profile. */
+export function defaultLaunchSelection(
+  state: LaunchState,
+  saved: Record<string, AgentSelection> = {},
+  last?: LaunchSelection,
+): LaunchSelection | undefined {
+  if (last && state.agents.some((agent) => agent.id === last.agentId)) return last;
+  return recommendedLaunchSelection(state, saved, undefined, false);
 }

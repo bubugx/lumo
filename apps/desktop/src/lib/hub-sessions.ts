@@ -5,11 +5,7 @@ import { agentSelection, lastAgentSelection } from "./agent-selection";
 import { lumoSelection } from "./lumo-settings";
 import { uid } from "./bridge";
 import { forkSessionSnapshot, sessionBusy } from "./sessions";
-import {
-  recommendedLaunchSelection,
-  inspectLaunchSelection,
-  canStartLaunch,
-} from "./launch-selection";
+import { defaultLaunchSelection, inspectLaunchSelection, canStartLaunch } from "./launch-selection";
 
 type SessionActions = Pick<
   Hub,
@@ -36,7 +32,7 @@ export function sessionActions(
       const recommended =
         options.selection ||
         (mode === "single" && !options.kind
-          ? recommendedLaunchSelection(
+          ? defaultLaunchSelection(
               s,
               Object.fromEntries(s.agents.map((agent) => [agent.id, agentSelection(agent.id)])),
               lastAgentSelection(),

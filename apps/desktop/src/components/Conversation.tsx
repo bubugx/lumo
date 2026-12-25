@@ -33,7 +33,7 @@ import { ComposerAttachments, useComposerAttachments } from "./ComposerAttachmen
 import { ConversationComposerToolbar } from "./ConversationComposerToolbar";
 import { DevicePicker, useConversationDevices } from "./DevicePicker";
 import { agentSelection, lastAgentSelection, rememberAgentSelection } from "../lib/agent-selection";
-import { recommendedLaunchSelection } from "../lib/launch-selection";
+import { defaultLaunchSelection, inspectLaunchSelection } from "../lib/launch-selection";
 import { DesignReferences } from "./DesignReferences";
 import { lazyView } from "./lazy-view";
 import { Button as UiButton } from "@lumo/ui";
@@ -204,6 +204,7 @@ export const Conversation = memo(function Conversation({
       page: state.page,
       plugins: state.plugins,
       profiles: state.profiles,
+      providerInstances: state.providerInstances,
       reportedCommands: state.reportedCommands,
       resources: state.resources,
       roles: state.roles,
@@ -429,13 +430,18 @@ export const Conversation = memo(function Conversation({
     [s.agents, s.detections],
   );
   const launch = !session
-    ? recommendedLaunchSelection(
+    ? defaultLaunchSelection(
         s,
         Object.fromEntries(s.agents.map((item) => [item.id, agentSelection(item.id)])),
         lastAgentSelection(),
       )
     : undefined;
   const agent = s.agents.find((item) => item.id === (session ? session.agentId : launch?.agentId));
+  const launchChoice = session || launch;
+  const launchStatus =
+    launchChoice && !session?.messages.length && !session?.kind && session?.mode !== "team"
+      ? inspectLaunchSelection(s, launchChoice)
+      : undefined;
   const a2aSuggestions = embedded || session?.mode === "team" ? [] : a2aMentions(s.agents);
   const project = s.workspaces.find((w) => w.id === workspaceId);
   const resourcePath = project?.path || session?.directory;
@@ -854,6 +860,11 @@ export const Conversation = memo(function Conversation({
         wrapRef={composerRef}
       >
         <ChangesSummary sessionId={session?.id} />
+        {launchStatus?.state === "login" && (
+          <p className="form-hint" role="status">
+            {launchStatus.reason} 请先登录，或手动选择其他账号或模型配置。
+          </p>
+        )}
         <TaskTray session={session} embedded={embedded} />
         <TeamProgress session={session} />
         {session && <CollaborationDelivery session={session} />}

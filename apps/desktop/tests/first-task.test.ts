@@ -65,3 +65,24 @@ it("keeps the example bound to its own run when the user continues the same conv
   expect(completedFirstTask(continued, 10, "later")).toBeUndefined();
   expect(completedFirstTask(continued, 10, "run")?.runId).toBe("run");
 });
+
+it.each(["error", "cancelled"] as const)(
+  "keeps a %s sample retryable after later work succeeds or runs",
+  (status) => {
+    for (const later of ["completed", "thinking", "approval"] as const) {
+      const continued = {
+        ...session,
+        status: later,
+        messages: [
+          { ...session.messages[0], status },
+          { ...session.messages[0], runId: "later", status: later, time: 20 },
+        ],
+      } as Session;
+      expect(firstTaskState({ ...progress, sampleRunId: "run" }, continued)).toBe("failed");
+    }
+  },
+);
+
+it("does not use another run when the bound run is absent", () => {
+  expect(firstTaskState({ ...progress, sampleRunId: "missing" }, session)).toBe("unconfirmed");
+});

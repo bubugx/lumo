@@ -32,11 +32,16 @@ export function firstTaskState(progress: OnboardingProgress, session?: Session) 
   if (!progress.sampleSessionId) return "idle";
   if (!session) return "missing";
   if (progress.sampleCompletedAt && progress.samplePath) return "complete";
-  if (
-    progress.sampleRunId &&
-    completedFirstTask(session, progress.startedAt || 0, progress.sampleRunId)
-  )
-    return "verify";
+  if (progress.sampleRunId) {
+    if (completedFirstTask(session, progress.startedAt || 0, progress.sampleRunId)) return "verify";
+    const messages = session.messages.filter((message) => message.role === "assistant");
+    const bound = messages.findLast((message) => message.runId === progress.sampleRunId);
+    if (bound?.status === "error" || bound?.status === "cancelled") return "failed";
+    if (!bound || bound.runId !== messages.at(-1)?.runId) return "unconfirmed";
+    if (session.status === "approval") return "approval";
+    if (session.status === "thinking") return "running";
+    return "unconfirmed";
+  }
   if (session.status === "approval") return "approval";
   if (session.status === "thinking") return "running";
   if (session.status === "error" || session.status === "cancelled") return "failed";
