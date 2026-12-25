@@ -2,11 +2,13 @@ import { create } from "zustand";
 import { useCallback, useSyncExternalStore } from "react";
 import type {
   MobileSession,
+  RemoteModelOptions,
   RemoteSessionIndex,
   RemoteSessionSummary,
   SavedDevice,
   Snapshot,
 } from "@lumo/protocol/remote-types";
+import { createModelCatalogCache } from "@lumo/protocol/remote-model-catalog";
 import { call, errorText } from "./bridge";
 import { devices } from "./devices";
 import { deviceRead, deviceRemove, deviceWrite } from "./device-storage";
@@ -64,11 +66,21 @@ export const useComputerWorkspace = create<{
 
 // Revocation followed by reauthorization must not adopt a previous membership's response.
 const membershipEpochs = new Map<string, number>();
+export const computerModelCatalogs = createModelCatalogCache(
+  ({ deviceId, ...args }, refresh) =>
+    computerRequest<RemoteModelOptions>(deviceId, "agent_models", { ...args, refresh }),
+  {
+    getItem: async (key) => localStorage.getItem(key),
+    setItem: async (key, value) => localStorage.setItem(key, value),
+  },
+);
 useComputerWorkspace.subscribe((state, previous) => {
   for (const old of previous.computers) {
     const current = state.computers.find((computer) => computer.id === old.id);
-    if (!current || current.authorized === false || current.computerId !== old.computerId)
+    if (!current || current.authorized === false || current.computerId !== old.computerId) {
       membershipEpochs.set(old.id, (membershipEpochs.get(old.id) || 0) + 1);
+      computerModelCatalogs.invalidateDevice(old.id);
+    }
   }
 });
 

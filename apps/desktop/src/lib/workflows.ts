@@ -545,7 +545,7 @@ export async function runWorkflowGraph(
       attempts.set(node.id, attempt);
       const prompt = node.prompt
         .replace(
-          /\{\{\s*(input|previous|outputs\.[a-z0-9_-]+|context\.[a-z0-9_-]+)\s*\}\}/g,
+          /\{\{\s*(input|previous|outputs\.[a-zA-Z0-9_-]+|context\.[a-zA-Z0-9_-]+)\s*\}\}/g,
           (_, token: string) => {
             if (token === "input") return input.slice(-16000);
             if (token === "previous") return previous?.output || "（暂无上一步输出）";

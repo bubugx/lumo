@@ -104,27 +104,20 @@ fn from_work(
     let status = work["status"].as_str().unwrap_or("");
     let stage = work["stage"].as_str().unwrap_or("");
     let waiting = work["waiting"].as_str().unwrap_or("");
-    let (state, body) = match (status, stage, waiting) {
-        ("approval", _, "question") => (
-            "question",
-            "有个问题需要你回答。打开下方工作可以查看问题并继续。",
-        ),
-        ("approval", _, "permission") => (
-            "permission",
-            "在等你授权。可以打开下方工作，核对请求后决定是否允许。",
-        ),
-        ("approval", _, _) => ("approval", "需要你确认才能继续。请打开下方工作查看。"),
-        (_, "clarify", _) => ("clarify", "我还需要一点信息。请在下方任务里补充。"),
-        (_, "review", _) => ("review", "已交付，等你验收。结果就在下方任务里。"),
+    let (state, body, action) = match (status, stage, waiting) {
+        ("approval", _, "question") => ("question", "有个问题需要你回答。", Some("查看问题")),
+        ("approval", _, "permission") => ("permission", "在等你授权。", Some("查看请求")),
+        ("approval", _, _) => ("approval", "需要你确认才能继续。", Some("查看详情")),
+        (_, "clarify", _) => ("clarify", "我还需要一点信息。", Some("去补充")),
+        (_, "review", _) => ("review", "已交付，等你验收。", Some("查看结果")),
         (_, "done", _) | ("succeeded" | "completed", _, _) => {
-            ("completed", "已经完成，结果可以在下方打开。")
+            ("completed", "已经完成。", Some("查看结果"))
         }
-        ("failed" | "error" | "interrupted", _, _) => (
-            "failed",
-            "遇到了问题，执行未完成。可以打开下方工作查看详情。",
-        ),
-        ("cancelled", _, _) => ("stopped", "已经停止。"),
-        ("running" | "thinking", _, _) => ("started", "已经开工，我会跟进结果。"),
+        ("failed" | "error" | "interrupted", _, _) => {
+            ("failed", "遇到了问题，执行未完成。", Some("查看详情"))
+        }
+        ("cancelled", _, _) => ("stopped", "已经停止。", None),
+        ("running" | "thinking", _, _) => ("started", "已经开工，我会跟进结果。", None),
         _ => return Ok(None),
     };
     let run = work["runId"].as_str().unwrap_or("");
@@ -148,12 +141,11 @@ fn from_work(
     );
     let title = work["title"].as_str().unwrap_or("已安排的工作");
     let title = title.replace(['\r', '\n'], " ");
-    let mut row = message(
-        &id,
-        &format!("「{title}」{body}"),
-        &goal["rootMessageId"],
-        host_store::now(),
-    );
+    let mut text = format!("「{title}」{body}");
+    if let Some((label, url)) = action.zip(links::work_url(work)) {
+        text.push_str(&format!(" [{label}]({url})"));
+    }
+    let mut row = message(&id, &text, &goal["rootMessageId"], host_store::now());
     row["lumoWorkIds"] = json!([work["id"]]);
     Ok(Some(row))
 }
@@ -231,4 +223,23 @@ pub(super) async fn sync(app: &AppHandle, parent: &str, goal: &Value) -> Result<
     .map_err(error)??;
     crate::host_execution::publish(app, events);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_notice_links_to_the_work_and_preserves_the_discussion_reference() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let goal = json!({"sessionId":"concierge","rootMessageId":"request"});
+        let work = json!({"id":"qa/12","kind":"task","status":"succeeded","stage":"review","title":"筛选验收"});
+        let notice = from_work(&db, &goal, &work).unwrap().unwrap();
+        assert_eq!(notice["lumoReplyTo"], "request");
+        assert_eq!(notice["lumoWorkIds"], json!(["qa/12"]));
+        assert_eq!(
+            notice["blocks"][0]["text"],
+            "「筛选验收」已交付，等你验收。 [查看结果](lumo://open/task/qa%2F12)"
+        );
+    }
 }

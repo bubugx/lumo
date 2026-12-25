@@ -25,6 +25,14 @@ it("does not parse a giant older tool record to render the latest exchange", () 
   expect(historyWindowStart(messages, 1)).toBe(0);
   expect(messages[0].blocks[0].text.length).toBe(12 * 1024 * 1024);
 });
+it("bounds the initial batch of large replies without losing older pages", () => {
+  const messages = Array.from({ length: 6 }, () => message("x".repeat(32 * 1024)));
+  const first = historyWindowStart(messages);
+  expect(first).toBe(3);
+  expect(historyWindowStart(messages, first)).toBe(0);
+  messages[5].blocks[0].text += "x";
+  expect(historyWindowStart(messages)).toBe(4);
+});
 it("always includes the latest exchange, including an oversized current reply", () => {
   const messages = [message("old"), message("question"), message("x".repeat(6 * 1024 * 1024))];
   expect(historyWindowStart(messages)).toBe(1);

@@ -305,6 +305,23 @@ export function createMobileLumoFixture({ useHub, useTaskInbox }) {
       messages: [
         ...session.messages,
         {
+          id: "lumo-progress-qa-delivery",
+          role: "assistant",
+          name: "Lumo",
+          status: "completed",
+          time: Date.now(),
+          lumoProgress: true,
+          lumoReplyTo: session.messages[0].id,
+          lumoWorkIds: [running.id],
+          blocks: [
+            {
+              id: "qa-delivery-text",
+              type: "text",
+              text: `「${running.title}」已经完成。 [查看结果](lumo://open/task/${running.id})`,
+            },
+          ],
+        },
+        {
           id: "lumo-result-qa-stopped-summary",
           role: "user",
           name: "Lumo 任务回执",
@@ -482,8 +499,9 @@ export async function verifyMobileLumo({
     fixture.startReply();
     await reply.getByText("正在处理…", { exact: true }).waitFor();
     assert.equal(await history.getByText("正在核对项目的内部安排。", { exact: true }).count(), 0);
-    const workCard = reply.getByTestId("mobile-lumo-message-work").first();
+    const workCard = reply.getByTestId("mobile-lumo-message-work");
     await workCard.waitFor();
+    assert.equal(await history.getByTestId("mobile-lumo-message-work").count(), 1);
     await reply.scrollIntoViewIfNeeded();
     await capture("loading");
     const first = "移动端管家入口已修好，可以从底部「管家」进入。";
@@ -497,10 +515,9 @@ export async function verifyMobileLumo({
     assert.equal(await sheet.getByText("发布记录稍后独立汇报。", { exact: true }).count(), 0);
     const cardBackground = (card) =>
       card.evaluate((node) => getComputedStyle(node).backgroundColor);
-    assert.equal(
-      await cardBackground(workCard),
-      await cardBackground(sheet.getByTestId("mobile-lumo-message-work").first()),
-    );
+    const relatedWork = sheet.getByTestId("mobile-lumo-message-work");
+    assert.equal(await relatedWork.count(), 1);
+    assert.equal(await cardBackground(workCard), await cardBackground(relatedWork));
     const tabResult = "待处理通过右上角圆点提示，底栏保持单行。";
     const narrowResult = "320 px 下可查看回复和子任务详情。";
     const followUp = "打开试用版完成一项待处理工作，确认圆点随状态更新。";
@@ -709,11 +726,17 @@ export async function verifyMobileLumo({
     await stoppedSummary.waitFor();
     const stoppedCard = history.getByTestId("mobile-lumo-reply").filter({ has: stoppedSummary });
     await stoppedCard.getByRole("button", { name: "查看执行详情", exact: true }).waitFor();
-    const stoppedWork = stoppedCard.getByTestId("mobile-lumo-message-work");
-    await stoppedWork.getByText("已完成", { exact: true }).waitFor();
-    await stoppedWork.scrollIntoViewIfNeeded();
+    await workCard.getByText("已完成", { exact: true }).waitFor();
+    assert.equal(await history.getByTestId("mobile-lumo-message-work").count(), 1);
+    await stoppedCard.scrollIntoViewIfNeeded();
     await capture("stopped-summary");
-    pass("宿主的结果汇总取消独立显示，已完成的子会话和查看执行详情入口仍可用");
+    const resultLink = history.getByRole("link", { name: "查看结果", exact: true });
+    await resultLink.tap();
+    await page.getByText("修复 Lumo 移动端管家入口", { exact: true }).waitFor();
+    await button("管理任务").waitFor();
+    await tab().click();
+    await stoppedSummary.waitFor();
+    pass("同一任务在派发回复、交付通知和后续汇总中只显示一张实时卡片；短链接能打开任务详情");
     await page.emulateMedia({ reducedMotion: "reduce" });
     fixture.items[0].executionStatus = "running";
     fixture.items[0].stage = "running";

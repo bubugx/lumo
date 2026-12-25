@@ -26,6 +26,7 @@ mod deployment;
 mod device_controller;
 mod device_tools;
 mod diagnostics;
+mod deveco_auth;
 mod embeddings;
 mod engine;
 mod execution_snapshot;
@@ -36,6 +37,8 @@ mod editor_extensions;
 mod figma;
 mod figma_cache;
 mod file_preview;
+mod git_change_cache;
+mod git_change_watch;
 mod clipboard;
 mod clipboard_staging;
 mod host_authority;
@@ -134,6 +137,7 @@ struct Hub {
     save_preparation: Mutex<()>,
     lifecycle: Mutex<()>,
     quota_reads: provider_accounts::QuotaReads,
+    deveco_auth: Arc<Mutex<()>>,
     checkpoint_ops: Mutex<()>,
     path: String,
 }
@@ -617,7 +621,7 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
                     _ => ("unknown".to_string(), format!("登录状态检查超时或不可用。可先在终端运行 {login}，再重新检测。")),
                 }
             } else if a.id == "deveco" {
-                ("unknown".to_string(), "首次使用请运行 deveco auth consent 查看产品协议。使用华为内置模型需运行 deveco auth login。".to_string())
+                ("unknown".to_string(), "在「使用设置」中查看产品协议，或登录华为账号使用内置模型。".to_string())
             } else { ("unknown".to_string(), "已检测到安装；此 CLI 未提供已适配的登录状态查询。若首次任务提示认证，请按 CLI 提示完成登录或配置模型凭据。".to_string()) };
             json!({"id":a.id,"installed":true,"path":command,"version":ver,"readiness":readiness,"detail":detail})
         });
@@ -908,6 +912,7 @@ async fn run_agent(
     app: AppHandle,
     state: State<'_, Hub>,
     mut request: RunRequest,
+    watch_git: Option<bool>,
 ) -> Result<(), String> {
     let automation = app.state::<Arc<task_inbox::automation::Runtime>>();
     let _admission = automation.gate.lock().await;
@@ -953,7 +958,7 @@ async fn run_agent(
         .await
         .map_err(|e| e.to_string())??;
     let id = request.run_id.clone();
-    let result = launch_agent(app.clone(), &state, request).await;
+    let result = launch_agent(app.clone(), &state, request, watch_git.unwrap_or(false)).await;
     if result.is_err() {
         let store = state.host.clone();
         // Receipts intentionally omit raw startup errors, which can include
@@ -972,7 +977,12 @@ async fn run_agent(
     }
     result
 }
-async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> Result<(), String> {
+async fn launch_agent(
+    app: AppHandle,
+    state: &Hub,
+    mut request: RunRequest,
+    watch_git: bool,
+) -> Result<(), String> {
     if state.runs.lock().await.contains_key(&request.run_id) {
         return Err("任务 ID 已存在".into());
     }
@@ -1188,6 +1198,11 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
     }
     host_authority::check_app(app.clone(), request.clone(), false).await?;
     let git_capture = plugin_git::history::start(&state.file, &request).await;
+    let git_watch = if watch_git {
+        git_change_watch::Watch::new(request.cwd.clone()).await
+    } else {
+        None
+    };
     let p = engine::launch(
         app.clone(),
         request,
@@ -1205,7 +1220,26 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
         .set(std::sync::Arc::new(host_authority::Gate(app.clone())));
     let id = p.request.run_id.clone();
     state.runs.lock().await.insert(id.clone(), p.clone());
+    client_updates::runs_changed(&app);
     engine::report_skipped_mcp(&p, skipped_mcp);
+    if let Some(mut watch) = git_watch {
+        let app = app.clone();
+        let cwd = p.request.cwd.clone();
+        let mut done = p.done.subscribe();
+        tauri::async_runtime::spawn(async move {
+            while !*done.borrow() {
+                tokio::select! {
+                    _ = done.changed() => break,
+                    _ = watch.wait_due() => {
+                        let Some(changed) = watch.take_due() else { continue };
+                        if git_changes_since(cwd.clone(), changed).await.is_ok() && !*done.borrow() {
+                            let _ = app.emit_to("main", "git-changes-observed", json!({"cwd":cwd}));
+                        }
+                    }
+                }
+            }
+        });
+    }
     tauri::async_runtime::spawn(async move {
         let mut done = p.done.subscribe();
         if let Err(e) = engine::execute(p.clone()).await {
@@ -1215,6 +1249,7 @@ async fn launch_agent(app: AppHandle, state: &Hub, mut request: RunRequest) -> R
             let _ = done.changed().await;
         }
         app.state::<Hub>().runs.lock().await.remove(&id);
+        client_updates::runs_changed(&app);
         let memory_root = app
             .state::<Hub>()
             .file
@@ -2259,15 +2294,32 @@ async fn read_chat_attachment(
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn git_changes(cwd: String) -> Result<Value, String> {
-    git_snapshot(cwd, true).await
+async fn git_changes(cwd: String, fresh: Option<bool>, cached_only: Option<bool>) -> Result<Value, String> {
+    if cached_only == Some(true) {
+        return git_change_cache::cached(cwd).await;
+    }
+    let since = fresh.unwrap_or(false).then(std::time::Instant::now);
+    git_change_cache::read(cwd, true, since).await
 }
 #[tauri::command]
 async fn git_change_baseline(cwd: String) -> Result<Value, String> {
-    git_snapshot(cwd, false).await
+    git_change_cache::read(cwd, false, Some(std::time::Instant::now())).await
 }
-async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
-    let status = background_command("git")
+pub(crate) async fn git_changes_since(
+    cwd: String,
+    since: std::time::Instant,
+) -> Result<Value, String> {
+    git_change_cache::read(cwd, true, Some(since)).await
+}
+fn read_git_snapshot(cwd: &str, details: bool) -> Result<Value, String> {
+    let git = || {
+        let mut command = std::process::Command::new("git");
+        #[cfg(windows)]
+        cli_process::hide_console_std(&mut command);
+        command.current_dir(cwd);
+        command
+    };
+    let status = git()
         // A read-only changes view must not race checkpoint capture for the index.
         .env("GIT_OPTIONAL_LOCKS", "0")
         .args([
@@ -2278,16 +2330,14 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
             "--",
             ".",
         ])
-        .current_dir(&cwd)
         .output()
-        .await
         .map_err(|e| e.to_string())?;
     if !status.status.success() {
         let error = String::from_utf8_lossy(&status.stderr);
         if error.contains("not a git repository") {
             // A workspace can be a container for several independent projects.
             // Aggregate their real Git records instead of showing an empty board.
-            let mut queue = vec![(PathBuf::from(&cwd), 0)];
+            let mut queue = vec![(PathBuf::from(cwd), 0)];
             let mut files = vec![];
             while let Some((directory, depth)) = queue.pop() {
                 if let Ok(entries) = std::fs::read_dir(&directory) {
@@ -2311,12 +2361,9 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
                         }
                         let child = entry.path();
                         if child.join(".git").exists() {
-                            if let Ok(result) =
-                                Box::pin(git_snapshot(child.to_string_lossy().into(), details))
-                                    .await
-                            {
+                            if let Ok(result) = read_git_snapshot(&child.to_string_lossy(), details) {
                                 let prefix = child
-                                    .strip_prefix(&cwd)
+                                    .strip_prefix(cwd)
                                     .unwrap_or(&child)
                                     .to_string_lossy()
                                     .replace('\\', "/");
@@ -2341,16 +2388,19 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
         return Err(format!("无法读取 Git 变更：{}", error.trim()));
     }
     let branch = if details {
-        background_command("git")
+        git()
             .args(["branch", "--show-current"])
-            .current_dir(&cwd)
             .output()
-            .await
             .map_err(|e| e.to_string())?
             .stdout
     } else {
         vec![]
     };
+    let branch = String::from_utf8_lossy(&branch);
+    let branch = branch.trim();
+    if status.stdout.is_empty() {
+        return Ok(json!({"repository":true,"branch":branch,"files":[]}));
+    }
     let mut entries = String::from_utf8_lossy(&status.stdout)
         .split('\0')
         .filter(|s| !s.is_empty())
@@ -2358,22 +2408,18 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
         .collect::<Vec<_>>()
         .into_iter();
     let mut files = vec![];
-    let prefix_output = background_command("git")
+    let prefix_output = git()
         .args(["rev-parse", "--show-prefix"])
-        .current_dir(&cwd)
         .output()
-        .await
         .map_err(|e| e.to_string())?;
     let prefix = String::from_utf8_lossy(&prefix_output.stdout)
         .trim()
         .to_string();
     let stats = if details {
-        background_command("git")
+        git()
             .args(["-c", "diff.autoRefreshIndex=false"])
             .args(["diff", "--numstat", "-z", "HEAD", "--", "."])
-            .current_dir(&cwd)
             .output()
-            .await
             .ok()
     } else {
         None
@@ -2381,19 +2427,22 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
     let stats = stats
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         .unwrap_or_default();
-    let numstats: HashMap<String, (Option<usize>, Option<usize>)> = stats
-        .split('\0')
-        .filter_map(|line| {
-            let mut columns = line.splitn(3, '\t');
-            Some((
-                columns.nth(2)?.to_string(),
-                (
-                    line.split('\t').next()?.parse().ok(),
-                    line.split('\t').nth(1)?.parse().ok(),
-                ),
-            ))
-        })
-        .collect();
+    let mut numstats: HashMap<&str, (Option<usize>, Option<usize>)> = HashMap::new();
+    let mut records = stats.split_terminator('\0');
+    while let Some(record) = records.next() {
+        let mut columns = record.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(mut path)) =
+            (columns.next(), columns.next(), columns.next())
+        else {
+            continue;
+        };
+        // With -z, renames and copies have an empty path followed by old and new names.
+        if path.is_empty() {
+            let Some(destination) = records.nth(1) else { break };
+            path = destination;
+        }
+        numstats.insert(path, (added.parse().ok(), removed.parse().ok()));
+    }
     while let Some(entry) = entries.next() {
         if entry.len() < 4 {
             continue;
@@ -2402,11 +2451,9 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
         let repo_path = &entry[3..];
         let path = repo_path.strip_prefix(&prefix).unwrap_or(repo_path);
         if !path.starts_with("../") {
-            let file = std::path::Path::new(&cwd).join(path);
+            let file = std::path::Path::new(cwd).join(path);
             if file.is_dir() && file.join(".git").exists() {
-                if let Ok(nested) =
-                    Box::pin(git_snapshot(file.to_string_lossy().into(), details)).await
-                {
+                if let Ok(nested) = read_git_snapshot(&file.to_string_lossy(), details) {
                     for mut change in nested["files"].as_array().cloned().unwrap_or_default() {
                         change["path"] = json!(format!(
                             "{}/{}",
@@ -2431,38 +2478,26 @@ async fn git_snapshot(cwd: String, details: bool) -> Result<Value, String> {
                 }
                 continue;
             }
-            let bytes = storage::within(&cwd, path).ok().and_then(|p| {
-                std::fs::metadata(&p)
-                    .ok()
-                    .filter(|m| m.len() <= 8 * 1024 * 1024)
-                    .and_then(|_| std::fs::read(p).ok())
-            });
-            use sha2::{Digest, Sha256};
-            let fingerprint = bytes
-                .as_ref()
-                .map(|b| format!("{:x}", Sha256::digest(b)))
-                .unwrap_or_else(|| {
-                    format!(
-                        "{:?}",
-                        std::fs::metadata(&file)
-                            .ok()
-                            .map(|m| (m.len(), m.modified().ok()))
-                    )
-                });
             let (mut added, mut removed) = numstats.get(repo_path).copied().unwrap_or_default();
             if code == "??" {
+                let bytes = storage::within(cwd, path).ok().and_then(|p| {
+                    std::fs::metadata(&p)
+                        .ok()
+                        .filter(|m| m.len() <= 8 * 1024 * 1024)
+                        .and_then(|_| std::fs::read(p).ok())
+                });
                 if let Some(text) = bytes.as_ref().and_then(|b| std::str::from_utf8(b).ok()) {
                     added = Some(text.lines().count());
                     removed = Some(0);
                 }
             }
-            files.push(json!({"status":code.trim(),"path":path,"fingerprint":fingerprint,"stamp":stamp,"additions":added,"deletions":removed}));
+            files.push(json!({"status":code.trim(),"path":path,"stamp":stamp,"additions":added,"deletions":removed}));
         }
         if code.contains('R') || code.contains('C') {
             entries.next();
         }
     }
-    Ok(json!({"repository":true,"branch":String::from_utf8_lossy(&branch).trim(),"files":files}))
+    Ok(json!({"repository":true,"branch":branch,"files":files}))
 }
 #[tauri::command]
 async fn git_diff(cwd: String, path: String) -> Result<String, String> {
@@ -2882,6 +2917,7 @@ pub fn run() {
                 save_preparation: Mutex::new(()),
                 lifecycle: Mutex::new(()),
                 quota_reads: provider_accounts::QuotaReads::default(),
+                deveco_auth: Arc::new(Mutex::new(())),
                 checkpoint_ops: Mutex::new(()),
                 path,
             });
@@ -3017,6 +3053,7 @@ pub fn run() {
             control_mcp::control_mcp_decide,
             control_mcp::control_mcp_revoke,
             client_updates::client_update_status,
+            client_updates::client_update_active_sessions,
             client_updates::client_update_check,
             client_updates::client_update_download,
             client_updates::client_update_install,
@@ -3086,6 +3123,8 @@ pub fn run() {
             discover_agent_models,
             agent_quota,
             provider_account_login,
+            deveco_auth::deveco_agreement,
+            deveco_auth::deveco_login,
             run_agent,
             host_command_receipt,
             host_schedule_seal_unaccepted,
@@ -3420,19 +3459,22 @@ mod git_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
-    async fn nested_project_changes_have_fingerprints_counts_and_correct_originals() {
+    async fn nested_project_changes_have_stamps_counts_and_correct_originals() {
         let root = std::env::temp_dir().join(format!("lumo-nested-{}", uuid::Uuid::new_v4()));
         let repo = root.join("project");
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::write(repo.join("src/a.txt"), "one\n").unwrap();
+        std::fs::write(repo.join("old.txt"), "first\nsecond\nthird\nfourth\n").unwrap();
         let unchanged = repo.join("src/unchanged.txt");
         std::fs::write(&unchanged, "unchanged\n").unwrap();
         for args in [
             vec!["init"],
             vec!["config", "user.name", "Fixture"],
             vec!["config", "user.email", "fixture@example.test"],
+            vec!["config", "diff.renames", "true"],
             vec!["add", "."],
             vec!["commit", "-m", "initial"],
+            vec!["mv", "old.txt", "new name.txt"],
         ] {
             assert!(Command::new("git")
                 .args(args)
@@ -3444,6 +3486,7 @@ mod git_tests {
                 .success());
         }
         std::fs::write(repo.join("src/a.txt"), "two\nthree\n").unwrap();
+        std::fs::write(repo.join("new name.txt"), "first\nsecond\nthird\nfourth\nlast\n").unwrap();
         std::fs::create_dir_all(repo.join("new-folder")).unwrap();
         std::fs::write(repo.join("new-folder/new.txt"), "new\n").unwrap();
         std::fs::File::options()
@@ -3456,7 +3499,9 @@ mod git_tests {
             .unwrap();
         let index = repo.join(".git/index");
         let index_before = std::fs::read(&index).unwrap();
-        let changes = git_changes(root.to_string_lossy().into()).await.unwrap();
+        let changes = git_changes(root.to_string_lossy().into(), None, None)
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&index).unwrap(), index_before);
         let files = changes["files"].as_array().unwrap();
         let changed = files
@@ -3465,7 +3510,11 @@ mod git_tests {
             .unwrap();
         assert_eq!(changed["additions"], 2);
         assert_eq!(changed["deletions"], 1);
-        assert!(changed["fingerprint"].as_str().unwrap().len() > 20);
+        assert!(changed["stamp"].as_str().is_some_and(|stamp| stamp != "None"));
+        assert!(changed.get("fingerprint").is_none());
+        let renamed = files.iter().find(|f| f["path"] == "project/new name.txt").unwrap();
+        assert_eq!(renamed["additions"], 1);
+        assert_eq!(renamed["deletions"], 0);
         assert!(files
             .iter()
             .any(|f| f["path"] == "project/new-folder/new.txt" && f["additions"] == 1));
@@ -3477,7 +3526,7 @@ mod git_tests {
         for file in light {
             let full = files.iter().find(|f| f["path"] == file["path"]).unwrap();
             assert_eq!(file["stamp"], full["stamp"]);
-            assert!(file.get("fingerprint").is_none());
+            assert!(file.get("additions").is_none());
         }
         assert_eq!(
             baseline,
@@ -3485,7 +3534,7 @@ mod git_tests {
                 .await
                 .unwrap()
         );
-        let sub = git_changes(repo.join("src").to_string_lossy().into())
+        let sub = git_changes(repo.join("src").to_string_lossy().into(), None, None)
             .await
             .unwrap();
         assert_eq!(sub["files"][0]["path"], "a.txt");

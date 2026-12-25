@@ -209,6 +209,45 @@ try {
         commits: window.__qa.commits,
       };
     });
+    const appendedAtBottom = await viewport.evaluate(async (el) => {
+      const paint = () =>
+        new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      document.querySelector('[aria-label="验收输入"]').focus();
+      el.scrollTop = el.scrollHeight - el.clientHeight * 2;
+      await paint();
+      el.scrollTop = el.scrollHeight;
+      await paint();
+      const hub = window.__qa.hub;
+      const session = hub.getState().sessions[0];
+      const id = "pressure-appended";
+      return new Promise((resolve) => {
+        const observer = new MutationObserver(() => {
+          clearTimeout(timeout);
+          observer.disconnect();
+          resolve(!!el.querySelector(`[data-message-id="${id}"]`));
+        });
+        const timeout = setTimeout(() => {
+          observer.disconnect();
+          resolve(false);
+        }, 2000);
+        observer.observe(el, { childList: true, subtree: true, attributes: true });
+        hub.setState({
+          sessions: [
+            {
+              ...session,
+              messages: [
+                ...session.messages,
+                {
+                  ...session.messages[0],
+                  id,
+                  blocks: [{ id, type: "text", text: "回到底部后追加的消息。" }],
+                },
+              ],
+            },
+          ],
+        });
+      });
+    });
     const report = {
       phase,
       engine,
@@ -217,6 +256,7 @@ try {
       workloadDigest,
       ...result,
       retainedFocus,
+      appendedAtBottom,
       wheelMs,
       maxLongTask: Math.max(0, ...result.longTasks.map((t) => t.duration)),
       errors,
@@ -241,6 +281,10 @@ try {
       assert(
         report.retainedFocus.focusPreserved,
         "reading older history must preserve keyboard focus",
+      );
+      assert(
+        report.appendedAtBottom,
+        "returning to the end must render the next append immediately",
       );
       assert.deepEqual(errors, []);
     }

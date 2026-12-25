@@ -143,10 +143,13 @@ export function RemoteSettings({ kind }: { kind: "desktop" | "mobile" }) {
   };
   const confirmDesktopPairing = async () => {
     if (
-      !(await confirmAction("允许此设备查看主屏幕并使用鼠标和键盘操作各应用？确认后可直接重连。", {
-        title: "确认桌面配对",
-        confirmText: "允许控制桌面",
-      }))
+      !(await confirmAction(
+        "允许此设备查看本机各显示器的完整画面，并使用鼠标和键盘操作各应用？确认后可直接重连。",
+        {
+          title: "确认桌面配对",
+          confirmText: "允许控制桌面",
+        },
+      ))
     )
       return;
     setBusy(true);
@@ -280,8 +283,8 @@ export function RemoteSettings({ kind }: { kind: "desktop" | "mobile" }) {
           </div>
           {desktopAllowed && (
             <small className="remote-pairing-note">
-              配对后可查看整个主屏幕并操作各应用，重连无需再次确认。Mac 需在「隐私与安全性」中为
-              Lumo 开启屏幕录制和辅助功能。
+              配对后可查看本机各显示器的完整画面并操作各应用，重连无需再次确认。Mac
+              需在「隐私与安全性」中为 Lumo 开启屏幕录制和辅助功能。
             </small>
           )}
           {kind === "desktop" && !pairing.trusted && (
@@ -446,7 +449,7 @@ export function RemoteConsent({ kind = "desktop" }: { kind?: "desktop" | "mobile
         <strong>允许「{state.peer}」连接这台电脑？</strong>
         <p>
           {screen
-            ? "仅配对你信任的设备。对方可在本机解锁时打开主屏幕并操作各应用，重新连接无需再次确认。开启 Lumo 远程连接后，已配对设备还可访问会话、任务和项目。"
+            ? "仅配对你信任的设备。本机解锁时，对方可查看各显示器的完整画面并操作各应用，重新连接无需再次确认。开启 Lumo 远程连接后，已配对设备还可访问会话、任务和项目。"
             : "此设备可在 Lumo 远程连接开启时访问会话、任务和项目。"}
         </p>
       </div>

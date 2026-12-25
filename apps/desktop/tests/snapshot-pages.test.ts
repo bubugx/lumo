@@ -1,10 +1,13 @@
 import { zstdCompressSync } from "node:zlib";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { searchConversations } from "../src/lib/conversation-search";
 import { historyOffsets, historyWindowStart } from "../src/lib/history-window";
+import { decodeSnapshotBytes } from "../src/lib/snapshot-bytes";
 import { decodeWorkspaceSnapshot } from "../src/lib/snapshot-decoding";
 import { createSnapshotTransfer } from "../src/lib/snapshot-delta";
+import { encodeSnapshot } from "../src/lib/snapshot-encoding";
 import { pendingBlocks, coldEstimate, readSearchBlocks } from "../src/lib/snapshot-pages";
+import type { SnapshotPart } from "../src/lib/snapshot-parts";
 import type { Snapshot } from "../src/lib/types";
 
 const body = [
@@ -81,6 +84,49 @@ it("preserves edits to an unread message and serializes cold pages on a full rep
   await transfer.save({ ...reload, hostSessionRevision: 1 });
   expect(JSON.parse(JSON.stringify(payload)).sessions[0].messages[0].blocks).toEqual(body.flat());
 });
+
+it("keeps history cold when encoding a full save and rejects a damaged page", async () => {
+  type Request = { id: number; parts: SnapshotPart[]; complete: boolean; gzip: boolean };
+  type Reply = { id: number; bytes?: ArrayBuffer; error?: string };
+  let receive!: (event: { data: Request }) => Promise<void>;
+  const reply = vi.fn();
+  vi.stubGlobal("postMessage", reply);
+  vi.stubGlobal("onmessage", undefined);
+  try {
+    await import("../src/lib/snapshot.worker");
+    receive = globalThis.onmessage as typeof receive;
+    vi.stubGlobal(
+      "Worker",
+      class {
+        onmessage?: (event: { data: Reply }) => void;
+        postMessage(request: Request) {
+          reply.mockImplementation((data: Reply) => this.onmessage?.({ data }));
+          void receive({ data: structuredClone(request) });
+        }
+        terminate() {}
+      },
+    );
+    const snapshot = await decodeWorkspaceSnapshot<Snapshot>(wire());
+    const message = snapshot.sessions[0].messages[0];
+    const identity = pendingBlocks(message);
+    const encoded = await encodeSnapshot(snapshot, true);
+    expect(pendingBlocks(message)).toBe(identity);
+    expect(identity).toEqual([]);
+    expect((await decodeSnapshotBytes<Snapshot>(encoded)).sessions[0].messages[0].blocks).toEqual(
+      body.flat(),
+    );
+
+    const damaged = wire();
+    const pageStart = 8 + new DataView(damaged).getUint32(4, true);
+    new Uint8Array(damaged)[pageStart] = 0;
+    const unreadable = await decodeWorkspaceSnapshot<Snapshot>(damaged);
+    await expect(encodeSnapshot(unreadable)).rejects.toThrow("无法序列化客户端状态");
+    expect(pendingBlocks(unreadable.sessions[0].messages[0])).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("rejects a truncated, conflicting or misdirected frame before publishing any state", async () => {
   for (const packet of [
     wire().slice(0, -1),

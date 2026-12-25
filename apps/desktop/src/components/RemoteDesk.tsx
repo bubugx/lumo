@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { Input as UiInput } from "@lumo/ui";
-import { useRemoteWindow } from "@lumo/ui/remote-window";
+import { displayName, useRemoteWindow } from "@lumo/ui/remote-window";
 import {
   canControlDesktop,
   positionedScrollCapability,
@@ -8,7 +8,7 @@ import {
   screenKeys,
   type SavedDevice,
 } from "@lumo/protocol/remote-types";
-import { ArrowLeft, Minimize, Pause, Play, Unplug, ZoomIn } from "lucide-react";
+import { ArrowLeft, Minimize, Monitor, Pause, Play, Unplug, ZoomIn } from "lucide-react";
 import { devices } from "../lib/devices";
 import { useComputerConnection } from "../lib/computer-workspace";
 import { DesktopScreen } from "./DesktopScreen";
@@ -83,14 +83,11 @@ export function RemoteDesk({
     },
     [device.id, epoch],
   );
-  const { frame, error, busy, stale, secureInput, input, onFrameError } = useRemoteWindow(
-    attempt !== undefined ? `${device.id}:${attempt}` : undefined,
-    request,
-    {
+  const { frame, error, busy, stale, secureInput, input, onFrameError, selectDisplay } =
+    useRemoteWindow(attempt !== undefined ? `${device.id}:${attempt}` : undefined, request, {
       online,
       positionedScroll: connection?.snapshot.capabilities?.includes(positionedScrollCapability),
-    },
-  );
+    });
   const playing = attempt !== undefined && (!!frame || !error);
   const live = online && !stale;
   const status = !online
@@ -102,6 +99,8 @@ export function RemoteDesk({
         : frame && stale
           ? "等待画面更新"
           : "已连接";
+  const displays = frame?.displays ?? [];
+  const currentDisplay = displays.findIndex(({ id }) => id === frame?.displayId);
   const ratio = frame ? frame.width / frame.height : 16 / 9;
   const scale = zoom ? 1.65 : 1;
   const imageWidth = `calc(${scale} * min(100cqw - 32px, (100cqh - 32px) * ${ratio}))`;
@@ -132,7 +131,7 @@ export function RemoteDesk({
         {frame?.image ? (
           <div className="remote-player-viewport">
             <DesktopScreen
-              key={frame.id}
+              key={`${frame.id}:${frame.displayId ?? ""}`}
               frame={frame}
               input={input}
               onFrameError={onFrameError}
@@ -176,6 +175,30 @@ export function RemoteDesk({
             )}
             <span>{zoom ? "适应屏幕" : "放大"}</span>
           </button>
+          {displays.length > 1 && currentDisplay >= 0 && (
+            <Menu
+              label="切换显示器"
+              trigger={
+                <button
+                  type="button"
+                  className="remote-player-control"
+                  aria-label="切换显示器"
+                  disabled={!live || busy}
+                >
+                  <Monitor size={17} aria-hidden="true" />
+                  <span>{displayName(currentDisplay, displays[currentDisplay].primary)}</span>
+                </button>
+              }
+              items={displays.map(({ id, primary }, index) => ({
+                label: displayName(index, primary),
+                disabled: id === frame?.displayId,
+                onSelect: () => {
+                  setZoom(false);
+                  selectDisplay(id);
+                },
+              }))}
+            />
+          )}
         </div>
         {frame && <ScreenKeyboard input={input} busy={busy || !live} />}
         <button

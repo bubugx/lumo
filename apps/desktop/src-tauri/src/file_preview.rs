@@ -1,8 +1,8 @@
+use crate::background_command;
 use base64::Engine;
 use serde_json::{json, Value};
 use std::io::Read;
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 
 const PREVIEW_LIMIT: usize = 50 * 1024 * 1024;
 const PREVIEW_LIMIT_ERROR: &str = "文件超过 50 MiB，请使用系统应用打开";
@@ -83,21 +83,21 @@ pub async fn git_diff(cwd: String, path: String, offset: usize) -> Result<Value,
     // discover the repository from the file's directory, including for deletions.
     let directory = file.parent().ok_or("文件父目录不存在")?;
     let relative = file.file_name().ok_or("请选择文件")?;
-    let head = Command::new("git")
+    let head = background_command("git")
         .args(["rev-parse", "--verify", "HEAD"])
         .current_dir(directory)
         .output().await.map_err(|e| e.to_string())?;
     let base = if head.status.success() {
         "HEAD".to_owned()
     } else {
-        let worktree = Command::new("git").args(["rev-parse", "--is-inside-work-tree"])
+        let worktree = background_command("git").args(["rev-parse", "--is-inside-work-tree"])
             .current_dir(directory).output().await.map_err(|e| e.to_string())?;
         if !worktree.status.success() || !worktree.stdout.starts_with(b"true") {
             return Err("文件所在目录不是 Git 工作树".into());
         }
         // A newly initialized repository has no HEAD. Compare its index and
         // working tree with the empty tree in the repository's hash format.
-        let empty = Command::new("git").args(["hash-object", "-t", "tree", "--stdin"])
+        let empty = background_command("git").args(["hash-object", "-t", "tree", "--stdin"])
             .stdin(std::process::Stdio::null())
             .current_dir(directory).output().await.map_err(|e| e.to_string())?;
         if !empty.status.success() {
@@ -105,7 +105,7 @@ pub async fn git_diff(cwd: String, path: String, offset: usize) -> Result<Value,
         }
         String::from_utf8_lossy(&empty.stdout).trim().to_owned()
     };
-    let mut child = Command::new("git")
+    let mut child = background_command("git")
         .args(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color"])
         .arg(base).arg("--").arg(relative).current_dir(directory)
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
@@ -130,7 +130,7 @@ pub async fn git_diff(cwd: String, path: String, offset: usize) -> Result<Value,
         return Err("无法读取当前工作区的 Git 差异".into());
     }
     if bytes.is_empty() && file.is_file() {
-        let tracked = Command::new("git")
+        let tracked = background_command("git")
             .args(["--literal-pathspecs", "ls-files", "--error-unmatch", "--"])
             .arg(relative).current_dir(directory)
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
@@ -199,7 +199,7 @@ fn asset_file(file: &std::path::Path) -> Result<Value, String> {
 
 pub async fn original(cwd: String, path: String) -> Result<Option<String>, String> {
     let file = crate::file_access::preview_path(&cwd, &path)?;
-    let base = Command::new("git")
+    let base = background_command("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(file.parent().ok_or("文件父目录不存在")?)
         .output()
@@ -215,7 +215,7 @@ pub async fn original(cwd: String, path: String) -> Result<Option<String>, Strin
         .map_err(|_| "文件不在仓库内")?
         .to_string_lossy()
         .replace('\\', "/");
-    let mut child = Command::new("git")
+    let mut child = background_command("git")
         .args(["show", &format!("HEAD:{relative}")])
         .current_dir(base)
         .stdout(std::process::Stdio::piped())
@@ -244,6 +244,7 @@ pub async fn original(cwd: String, path: String) -> Result<Option<String>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::process::Command;
     #[test]
     fn large_utf8_preview_uses_the_viewer_limit() {
         let root = std::env::temp_dir().join(format!("lumo-text-preview-{}", uuid::Uuid::new_v4()));

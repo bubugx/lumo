@@ -1562,8 +1562,10 @@ export function TaskCenter({
                             idempotencyKey: creationKey.current,
                           });
                           if (!mounted.current) return;
+                          const saved = taskDraft(created);
                           setItem(created);
-                          const started = await taskAction(created, "start", draft);
+                          setDraft(saved);
+                          const started = await taskAction(created, "start", saved);
                           if (mounted.current) {
                             setItem(started);
                             setDraft(taskDraft(started));

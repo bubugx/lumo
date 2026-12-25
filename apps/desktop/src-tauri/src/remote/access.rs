@@ -5,7 +5,9 @@ use tokio::sync::{watch, Mutex};
 
 const CLOSED: &str = "Lumo 远程连接未开启或已关闭";
 const PREFERENCE: &str = "remote:collaboration-enabled";
+const LEGACY_PREFERENCE: &str = "remote:access-enabled";
 const ENABLED: &str = "enabled-v1";
+const DISABLED: &str = "disabled-v1";
 
 #[derive(Clone, serde::Serialize)]
 pub struct AccessInfo {
@@ -60,15 +62,38 @@ impl Default for Access {
 }
 
 pub(crate) fn restore(root: &Path) -> Relay {
-    let enabled = crate::credentials::read(root, PREFERENCE)
-        .ok()
-        .flatten()
-        .as_deref()
-        == Some(ENABLED);
     Relay(Mutex::new(super::RelayState {
-        access: enabled.then(Access::new),
+        access: restore_collaboration(root).then(Access::new),
         ..Default::default()
     }))
+}
+
+fn restore_collaboration(root: &Path) -> bool {
+    use crate::credentials::{read, write};
+    match read(root, PREFERENCE) {
+        Ok(Some(value)) => return value == ENABLED,
+        Err(_) => return false,
+        Ok(None) => {}
+    }
+
+    let previously_enabled = match read(root, LEGACY_PREFERENCE) {
+        Ok(Some(value)) => value == ENABLED,
+        Ok(None) => ["mobile", "desktop"].into_iter().any(|channel| {
+            // Before the access switch existed, a trusted pairing with no
+            // scope already had conversation access.
+            read(root, &super::credential_key(channel))
+                .ok()
+                .flatten()
+                .and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
+                .is_some_and(|value| {
+                    value["trusted"] == true
+                        && value["revokePending"] != true
+                        && value.get("scope").is_none()
+                })
+        }),
+        Err(_) => false,
+    };
+    previously_enabled && write(root, PREFERENCE, Some(ENABLED)).is_ok()
 }
 
 pub(crate) fn has_connections(app: &AppHandle) -> bool {
@@ -120,7 +145,7 @@ impl super::RelayState {
         };
         access.revoked.send_replace(true);
         // Retain the ID on a write error so the local UI can retry saving the choice.
-        crate::credentials::write(root, PREFERENCE, None)
+        crate::credentials::write(root, PREFERENCE, Some(DISABLED))
             .map_err(|error| format!("Lumo 远程连接已暂停，关闭设置保存失败，请重试：{error}"))?;
         self.access = None;
         Ok(true)
@@ -314,13 +339,71 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn old_transport_preference_does_not_enable_collaboration() {
+    async fn previous_remote_access_choice_is_migrated_and_can_be_disabled() {
         let root = TestRoot::new();
-        crate::credentials::write(root.path(), "remote:access-enabled", Some(ENABLED)).unwrap();
+        crate::credentials::write(root.path(), LEGACY_PREFERENCE, Some(ENABLED)).unwrap();
         let relay = restore(root.path());
-        let state = relay.0.lock().await;
-        assert!(state.collaboration_access().is_none());
+        let mut state = relay.0.lock().await;
+        let access = state.collaboration_access().unwrap();
+        assert_eq!(
+            crate::credentials::read(root.path(), PREFERENCE)
+                .unwrap()
+                .as_deref(),
+            Some(ENABLED)
+        );
+        assert!(state.disable(root.path(), &access.info.id).unwrap());
+        assert!(restore(root.path())
+            .0
+            .lock()
+            .await
+            .collaboration_access()
+            .is_none());
         assert!(state.connection_access(None).unwrap().active());
+    }
+
+    #[tokio::test]
+    async fn a_pre_switch_trusted_phone_keeps_conversation_access_across_upgrades() {
+        let root = TestRoot::new();
+        crate::credentials::write(
+            root.path(),
+            &super::super::credential_key("mobile"),
+            Some(r#"{"trusted":true}"#),
+        )
+        .unwrap();
+        let relay = restore(root.path());
+        let mut state = relay.0.lock().await;
+        let access = state.collaboration_access().unwrap();
+        assert!(state.disable(root.path(), &access.info.id).unwrap());
+        assert!(restore(root.path())
+            .0
+            .lock()
+            .await
+            .collaboration_access()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn new_pending_screen_only_and_revoked_pairings_leave_collaboration_off() {
+        let root = TestRoot::new();
+        for pairing in [
+            r#"{"trusted":false}"#,
+            r#"{"trusted":true,"scope":"screen"}"#,
+            r#"{"trusted":true,"scope":"collaboration_screen"}"#,
+            r#"{"trusted":true,"revokePending":true}"#,
+        ] {
+            crate::credentials::write(
+                root.path(),
+                &super::super::credential_key("mobile"),
+                Some(pairing),
+            )
+            .unwrap();
+            assert!(restore(root.path())
+                .0
+                .lock()
+                .await
+                .collaboration_access()
+                .is_none());
+        }
     }
 
     #[tokio::test]

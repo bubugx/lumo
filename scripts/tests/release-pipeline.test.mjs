@@ -18,6 +18,8 @@ import {
 import { prepareRelease, publishRelease, validateProvenance } from "../lib/release-publication.mjs";
 import { publishedRelease, verifyDistribution } from "../lib/release-distribution.mjs";
 import { planRelease } from "../plan-client-release.mjs";
+import { mergeClientRelease } from "../merge-client-release.mjs";
+import { verifyReleasePull } from "../verify-release-policy.mjs";
 
 const repository = "example/lumo",
   version = "0.1.70",
@@ -549,7 +551,7 @@ test("distribution checks actual download bytes, signatures, website metadata an
   await assert.rejects(verify(), /Update feed differs/);
 });
 
-test("verification gate accepts only an exact successful main push run from this repository", async () => {
+test("verification gate accepts only exact successful main push or dispatch runs from this repository", async () => {
   const run = {
     head_sha: sha,
     head_branch: "main",
@@ -560,6 +562,7 @@ test("verification gate accepts only an exact successful main push run from this
     path: ".github/workflows/verify.yml",
   };
   assert.equal(verifiedMainRun(run, repository, sha), true);
+  assert.equal(verifiedMainRun({ ...run, event: "workflow_dispatch" }, repository, sha), true);
   for (const changes of [
     { head_sha: "b".repeat(40) },
     { event: "pull_request" },
@@ -801,7 +804,7 @@ async function planFixture(t, { mode = "check", existingSha } = {}) {
     api,
     readVersion: () => desktopReleaseVersion(root),
   };
-  return { options, calls };
+  return { options, calls, root };
 }
 
 test("check mode can build a later main commit without touching an existing public tag", async (t) => {
@@ -827,54 +830,95 @@ test("a published release enters synchronization directly without rebuilding", a
   assert.equal(result.sync, true);
 });
 
-test("ordinary main changes do not re-release the unchanged desktop version", async (t) => {
-  const { options, calls } = await planFixture(t);
-  const result = await planRelease({
-    ...options,
-    eventName: "workflow_run",
-    event: { workflow_run: { head_sha: options.workflowSha, id: 1 } },
+async function taggedPlanFixture(t) {
+  const { options, root } = await planFixture(t);
+  const { git } = options;
+  const base = options.workflowSha;
+  const tag = "v0.1.71";
+  const branch = `release/${tag}`;
+  git("switch", "-c", branch);
+  await put(root, "apps/desktop/version.txt", "0.1.71\n");
+  await put(root, "docs/releases/CHANGELOG.md", "# Changelog\n\n## 0.1.71\n\nRelease notes.\n");
+  await desktopReleaseVersion(root, { write: true });
+  git("add", ".");
+  git("commit", "-m", `chore(release): prepare ${tag}`);
+  const source = git("rev-parse", "HEAD");
+  git("tag", "-a", tag, "-m", tag);
+  const verify = (head_sha, head_branch) => ({
+    head_sha,
+    head_branch,
+    event: "push",
+    status: "completed",
+    conclusion: "success",
+    head_repository: { full_name: repository },
   });
-  assert.equal(result.build, false);
-  assert.equal(result.sync, false);
-  assert.deepEqual(calls, []);
-});
-
-test("publication recovery validates the previous build run and keeps the original source", async (t) => {
-  const { options } = await planFixture(t, { mode: "publish" });
-  const sourceSha = options.git("rev-parse", "HEAD^");
-  const baseApi = options.api;
-  options.event.inputs.artifact_run_id = "41";
-  options.event.inputs.ref = sourceSha;
-  let unverifiedTooling = false;
   options.api = async (path) => {
-    if (path.startsWith("releases/tags/")) return undefined;
-    if (path.startsWith("git/ref/")) return { object: { type: "commit", sha: sourceSha } };
+    if (path === `releases/tags/${tag}`) return undefined;
+    if (path === `git/ref/heads/${branch}`) return { object: { type: "commit", sha: source } };
+    if (path === `git/ref/tags/${tag}`) return { object: { type: "commit", sha: source } };
     if (path.startsWith("actions/workflows/verify.yml/runs?")) {
-      const requestedSha = new URLSearchParams(path.split("?")[1]).get("head_sha");
+      const params = new URLSearchParams(path.split("?")[1]);
       return {
-        workflow_runs:
-          unverifiedTooling && requestedSha === options.workflowSha
-            ? []
-            : [
-                {
-                  head_sha: requestedSha,
-                  head_branch: "main",
-                  event: "push",
-                  status: "completed",
-                  conclusion: "success",
-                  head_repository: { full_name: repository },
-                },
-              ],
+        workflow_runs: [verify(base, "main"), verify(source, branch)].filter(
+          (run) =>
+            run.head_sha === params.get("head_sha") && run.head_branch === params.get("branch"),
+        ),
       };
     }
+    throw Error("Unexpected API call: " + path);
+  };
+  return { options, base, source, branch, tag, verify };
+}
+
+test("a new annotated version tag builds only the verified matching release branch", async (t) => {
+  const { options, base, source, branch, tag } = await taggedPlanFixture(t);
+  const automatic = {
+    ...options,
+    eventName: "push",
+    event: { created: true },
+    workflowRef: `refs/tags/${tag}`,
+    workflowSha: options.git("rev-parse", tag),
+  };
+  const result = await planRelease(automatic);
+  assert.equal(result.sha, source);
+  assert.equal(result.tooling_sha, base);
+  assert.equal(result.release_branch, branch);
+  assert.equal(result.build, true);
+  assert.equal(result.sync, true);
+  const api = options.api;
+  await assert.rejects(
+    planRelease({
+      ...automatic,
+      api: async (path) =>
+        path === `git/ref/heads/${branch}` ? { object: { sha: base } } : api(path),
+    }),
+    /current head/,
+  );
+  await assert.rejects(
+    planRelease({
+      ...automatic,
+      api: async (path) => (path.includes("branch=release%2F") ? { workflow_runs: [] } : api(path)),
+    }),
+    /successful Verify push run/,
+  );
+  await assert.rejects(
+    planRelease({
+      ...automatic,
+      workflowRef: "refs/heads/main",
+    }),
+    /stable vX.Y.Z tag/,
+  );
+});
+
+test("publication recovery validates the previous tag build run and keeps the original source", async (t) => {
+  const { options, source, tag, verify } = await taggedPlanFixture(t);
+  const baseApi = options.api;
+  options.event.inputs = { mode: "publish", ref: tag, artifact_run_id: "41" };
+  options.api = async (path) => {
     if (path === "actions/runs/41")
       return {
-        head_repository: { full_name: repository },
-        head_branch: "main",
-        head_sha: sourceSha,
+        ...verify(source, tag),
         path: ".github/workflows/client-release.yml",
-        event: "workflow_run",
-        status: "completed",
         conclusion: "failure",
       };
     if (path.startsWith("actions/runs/41/jobs?"))
@@ -895,11 +939,77 @@ test("publication recovery validates the previous build run and keeps the origin
   };
   const result = await planRelease(options);
   assert.equal(result.artifact_run_id, "41");
-  assert.equal(result.sha, sourceSha);
+  assert.equal(result.sha, source);
   assert.equal(result.build, true);
   assert.equal(result.sync, true);
-  unverifiedTooling = true;
-  await assert.rejects(planRelease(options), /No successful main Verify/);
+});
+
+test("main cannot publish a new client version and a release PR needs its published tag", async (t) => {
+  const { options } = await planFixture(t, { mode: "publish" });
+  const api = options.api;
+  await assert.rejects(
+    planRelease({
+      ...options,
+      api: (path) => (path.startsWith("releases/tags/") ? undefined : api(path)),
+    }),
+    /require a verified release branch and tag/,
+  );
+
+  const tagged = await taggedPlanFixture(t);
+  const input = {
+    event: {
+      pull_request: {
+        base: { ref: "main", sha: tagged.base },
+        head: { ref: tagged.branch, sha: tagged.source, repo: { full_name: repository } },
+      },
+    },
+    repository,
+    api: tagged.options.api,
+    runGit: tagged.options.git,
+  };
+  await assert.rejects(verifyReleasePull(input), /matching source tag is published/);
+  await verifyReleasePull({
+    ...input,
+    api: (path) => (path.startsWith("releases/tags/") ? { draft: false } : input.api(path)),
+  });
+});
+
+test("the release back-merge pins the PR to its published tag and retries without creating another PR", async () => {
+  const branch = `release/${tag}`;
+  const resultSha = "b".repeat(40);
+  const url = "https://github.com/example/lumo/pull/17";
+  const pull = { html_url: url, number: 17, head: { sha, repo: { full_name: repository } } };
+  let merged = false;
+  let dispatched = false;
+  const writes = [];
+  const api = async (path, options = {}) => {
+    if (options.method) writes.push([path, options]);
+    if (path === `releases/tags/${tag}`) return {};
+    if (path === `git/ref/tags/${tag}` || path === `git/ref/heads/${branch}`)
+      return { object: { type: "commit", sha } };
+    if (path.startsWith("pulls?"))
+      return merged ? [{ ...pull, merged_at: "2026-12-24", merge_commit_sha: resultSha }] : [];
+    if (path === "pulls") return pull;
+    if (path === "pulls/17/merge") {
+      merged = true;
+      return { merged, sha: resultSha };
+    }
+    if (path.startsWith("actions/workflows/verify.yml/runs?"))
+      return { workflow_runs: dispatched ? [{ status: "queued" }] : [] };
+    if (path === "actions/workflows/verify.yml/dispatches") {
+      dispatched = true;
+      return;
+    }
+    throw Error("Unexpected API call: " + path);
+  };
+  const input = { api, repository, branch, sha, tag };
+  assert.equal(await mergeClientRelease(input), url);
+  assert.equal(await mergeClientRelease(input), url);
+  assert.deepEqual(
+    writes.map(([path]) => path),
+    ["pulls", "pulls/17/merge", "actions/workflows/verify.yml/dispatches"],
+  );
+  assert.deepEqual(writes[1][1].body, { merge_method: "merge", sha });
 });
 
 test("artifact reuse rejects check mode, archive imports and malformed run IDs", async (t) => {
@@ -975,41 +1085,6 @@ test("GitHub reads retry transient HTTP and network errors, with a bounded delay
     assert.equal(delays.length, 2);
     assert.ok(delays.every((milliseconds) => milliseconds <= 5000));
   }
-});
-
-test("automatic releases keep verified tooling when main has advanced to an unverified commit", async (t) => {
-  const { options } = await planFixture(t, { mode: "publish" });
-  const sourceSha = options.workflowSha;
-  const git = options.git;
-  options.git = (...args) =>
-    args[0] === "show" && args[1] === `${sourceSha}^:apps/desktop/package.json`
-      ? JSON.stringify({ version: "0.1.69" })
-      : git(...args);
-  const api = options.api;
-  options.api = async (path) => {
-    assert.ok(!path.includes("b".repeat(40)), "Must not depend on newer, unverified main");
-    if (path === "actions/runs/42")
-      return {
-        head_sha: sourceSha,
-        head_branch: "main",
-        event: "push",
-        status: "completed",
-        conclusion: "success",
-        head_repository: { full_name: repository },
-        path: ".github/workflows/verify.yml",
-      };
-    if (path.startsWith("releases/tags/")) return undefined;
-    return api(path);
-  };
-  const result = await planRelease({
-    ...options,
-    eventName: "workflow_run",
-    workflowSha: "b".repeat(40),
-    event: { workflow_run: { head_sha: sourceSha, id: 42 } },
-  });
-  assert.equal(result.build, true);
-  assert.equal(result.sha, sourceSha);
-  assert.equal(result.tooling_sha, sourceSha);
 });
 
 test("GitHub permission errors, long rate limits and writes fail without blind retries", async () => {

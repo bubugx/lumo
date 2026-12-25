@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
+import { zstdCompressSync } from "node:zlib";
 import { createHubRuntime } from "../src/lib/hub-runtime";
 import { LUMO_MENTION, lumoGuideInstructions } from "../src/lib/lumo-guide";
+import { decodePagedSnapshot, pendingBlocks } from "../src/lib/snapshot-pages";
 import type { Hub } from "../src/lib/hub-types";
 import type { SingleTurnPreparation } from "@lumo/protocol/native-wire";
 const bridge = vi.hoisted(() => ({ id: 0, native: false, call: vi.fn() }));
@@ -614,6 +616,37 @@ describe("versioned native / renderer single-turn preparation parity", () => {
       expect(args.input.session.messages).toEqual(sample.input.session.messages);
       expect(args.input.queued).toBe(queued);
     }
+  });
+  it("uses binary native preparation without opening older compressed messages", async () => {
+    const sample = JSON.parse(readFileSync(fixtureUrl, "utf8")).samples[0];
+    const { blocks, ...oldMessage } = message("old", "assistant", "历史");
+    const raw = Buffer.from(JSON.stringify(blocks));
+    const compressed = zstdCompressSync(raw);
+    const session = {
+      ...sample.input.session,
+      messages: [oldMessage, ...sample.input.session.messages],
+    };
+    const header = Buffer.from(
+      JSON.stringify([
+        { version: 1, _historyBase: "a".repeat(64), sessions: [session] },
+        [[0, 0, [[compressed.length, raw.length, 1]], [2], 2]],
+      ]),
+    );
+    const prefix = Buffer.alloc(8);
+    prefix.write("LWP1");
+    prefix.writeUInt32LE(header.length, 4);
+    sample.input.session = decodePagedSnapshot(
+      Uint8Array.from(Buffer.concat([prefix, header, compressed])).buffer,
+    ).sessions[0];
+    const old = sample.input.session.messages[0];
+    bridge.native = true;
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    bridge.call.mockResolvedValue(sample.expected);
+    await legacy(sample.input);
+    const [command, args] = bridge.call.mock.calls[0];
+    expect(command).toBe("host_prepare_single_fast");
+    expect(args.input.session.messages[0]).toBe(old);
+    expect(pendingBlocks(old)).toEqual([]);
   });
   it("propagates native validation failure instead of silently using a reduced fallback", async () => {
     const sample = JSON.parse(readFileSync(fixtureUrl, "utf8")).samples[0];

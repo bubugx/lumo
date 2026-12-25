@@ -35,8 +35,13 @@ export class MarkdownCache {
     private maxEntries = 128,
   ) {}
   read = (text: string) => this.entries.get(text)?.tree;
+  readComplete = (text: string) =>
+    this.unavailable ? this.parse(text) : this.entries.get(text)?.parsed;
   parse(text: string): Parsed | undefined {
     let entry = this.entries.get(text);
+    // Virtual rows mount synchronously during a fling. The worker can format
+    // cold text after the viewport has rendered the readable fallback.
+    if (!this.unavailable && performance.now() < scrollingUntil) return entry?.parsed;
     if (!entry) {
       entry = { id: ++this.sequence, text, bytes: text.length * 2, listeners: new Set() };
       this.entries.set(text, entry);

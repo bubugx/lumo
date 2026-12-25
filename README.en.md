@@ -137,8 +137,9 @@ encryption. Select **允许配对与桌面控制** (Allow pairing and desktop co
 you trust. It can reconnect without asking again.
 
 **Remote desktop** starts when you select **更多 → 控制电脑桌面** under **设备** on
-your phone or **已添加电脑** on another computer. You can see the entire
-primary display, switch apps, click, drag, and type. Keep the Mac or Windows
+your phone or **已添加电脑** on another computer. The primary display opens first.
+You can switch displays, see the entire selected screen, switch apps, click,
+drag, and type. Keep the Mac or Windows
 host online and unlocked with Lumo running. Collaboration-only pairings need explicit
 desktop access on the host.
 

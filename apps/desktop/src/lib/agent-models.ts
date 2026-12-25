@@ -1,11 +1,15 @@
 import { call } from "./bridge";
+import { usesCursorModelVariants } from "@lumo/protocol/reasoning-effort";
 import type { Agent, AgentModel } from "./types";
 
-const cache = new Map<string, { items: AgentModel[]; at: number }>();
+type Entry = { items: AgentModel[]; checkedAt?: number };
+const cache = new Map<string, Entry>();
 const pending = new Map<string, Promise<AgentModel[]>>();
 const restored = new Map<string, Promise<AgentModel[] | undefined>>();
 const storageKey = "lumo.agent-model-catalogs.v1";
+const freshFor = 5 * 60_000;
 let generation = 0;
+export const modelCatalogGeneration = () => generation;
 export function invalidateModelCatalogs() {
   generation++;
   cache.clear();
@@ -36,7 +40,6 @@ function snapshots(): Catalog[] {
               /^[a-f0-9]{64}$/.test(r.key) &&
               Number.isFinite(r.at) &&
               r.at <= Date.now() &&
-              Date.now() - r.at < 86400000 &&
               Array.isArray(r.items) &&
               r.items.length <= 500 &&
               r.items.every(
@@ -59,7 +62,7 @@ export function restoreModels(key: string): Promise<AgentModel[] | undefined> {
       if (current !== generation) return undefined;
       const snapshot = snapshots().find((r) => r.key === hash);
       // Never replace a catalog that was refreshed while storage was loading.
-      if (snapshot && !cache.has(key)) cache.set(key, snapshot);
+      if (snapshot && !cache.has(key)) cache.set(key, { items: snapshot.items });
       return cache.get(key)?.items;
     })
     .catch(() => undefined)
@@ -69,54 +72,62 @@ export function restoreModels(key: string): Promise<AgentModel[] | undefined> {
   restored.set(key, task);
   return task;
 }
-async function persist(key: string, catalog: { items: AgentModel[]; at: number }) {
+async function persist(key: string, items: AgentModel[], at: number) {
   const current = generation;
   try {
     const hash = await fingerprint(key);
-    if (current !== generation) return;
+    if (current !== generation || cache.get(key)?.items !== items) return;
     localStorage.setItem(
       storageKey,
       JSON.stringify(
-        [...snapshots().filter((r) => r.key !== hash), { key: hash, ...catalog }].slice(-32),
+        [...snapshots().filter((r) => r.key !== hash), { key: hash, items, at }].slice(-32),
       ),
     );
   } catch {
     /* Private browsing / full storage must not block Agent use. */
   }
 }
-export const modelCacheKey = (agent: Agent, cwd?: string, reasoningModel?: string) =>
-  JSON.stringify([
+export function modelCacheKey(agent: Agent, cwd?: string, reasoningModel?: string) {
+  const cursor = agent.protocol === "acp" && usesCursorModelVariants(agent.id);
+  return JSON.stringify([
     agent.id,
     agent.instanceId,
     agent.command,
     agent.args,
     agent.env,
     agent.protocol,
-    agent.id === "cursor" && agent.protocol === "acp" ? undefined : cwd,
-    agent.protocol === "acp" ? reasoningModel : undefined,
+    cursor ? undefined : cwd,
+    cursor ? "cli-model-variants" : agent.protocol === "acp" ? reasoningModel : undefined,
   ]);
+}
 export function cachedModels(key: string) {
   return cache.get(key)?.items;
 }
 export function discoverModels(agent: Agent, cwd?: string, force = false, reasoningModel?: string) {
-  const target = agent.protocol === "acp" ? reasoningModel : undefined;
+  const target =
+    agent.protocol === "acp" && !usesCursorModelVariants(agent.id) ? reasoningModel : undefined;
   const key = modelCacheKey(agent, cwd, target);
   const running = pending.get(key);
   if (running) return running;
+  const previous = cache.get(key);
+  if (!force && previous?.checkedAt !== undefined && Date.now() - previous.checkedAt < freshFor)
+    return Promise.resolve(previous.items);
   const current = generation;
+  const checkAccount = () => {
+    if (current !== generation) throw Error("账号已变化，请重新读取模型列表");
+  };
   const task = restoreModels(key)
-    .then(() => {
-      const previous = cache.get(key);
-      if (!force && previous && Date.now() - previous.at < 300000) return previous.items;
-      return call<AgentModel[]>("discover_agent_models", { agent, cwd, reasoningModel: target });
-    })
-    .then((items) => {
-      if (current !== generation) return items;
-      // Don't extend a restored cache entry's freshness without a real fetch.
-      if (cache.get(key)?.items === items) return items;
-      const catalog = { items, at: Date.now() };
-      cache.set(key, catalog);
-      void persist(key, catalog);
+    .then(async () => {
+      checkAccount();
+      const items = await call<AgentModel[]>("discover_agent_models", {
+        agent,
+        cwd,
+        reasoningModel: target,
+      });
+      checkAccount();
+      const checkedAt = Date.now();
+      cache.set(key, { items, checkedAt });
+      void persist(key, items, checkedAt);
       return items;
     })
     .finally(() => {

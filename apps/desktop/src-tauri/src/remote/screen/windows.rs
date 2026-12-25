@@ -1,6 +1,7 @@
-use super::{Input, Key};
+use super::{Display, Input, Key};
 use std::{mem::size_of, ptr::null_mut};
 use windows_sys::Win32::{
+    Foundation::{LPARAM, RECT},
     Graphics::Gdi::*,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
@@ -10,15 +11,52 @@ pub(super) fn ready() -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn dimensions() -> Result<(u32, u32), String> {
-    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    if w <= 0 || h <= 0 {
-        return Err("无法获取 Windows 主屏幕尺寸".into());
+pub(super) fn displays() -> Result<Vec<Display>, String> {
+    unsafe extern "system" fn collect(
+        monitor: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        data: LPARAM,
+    ) -> i32 {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) } != 0 {
+            let end = info
+                .szDevice
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(info.szDevice.len());
+            let rect = info.monitorInfo.rcMonitor;
+            let displays = unsafe { &mut *(data as *mut Vec<Display>) };
+            displays.push(Display {
+                id: String::from_utf16_lossy(&info.szDevice[..end]),
+                origin: (rect.left, rect.top),
+                size: (
+                    (rect.right - rect.left) as u32,
+                    (rect.bottom - rect.top) as u32,
+                ),
+                primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+            });
+        }
+        1
     }
-    Ok((w as u32, h as u32))
+
+    let mut displays = Vec::<Display>::new();
+    let ok = unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            std::ptr::null(),
+            Some(collect),
+            (&mut displays as *mut Vec<Display>) as LPARAM,
+        )
+    };
+    if ok == 0 {
+        return Err("无法读取 Windows 显示器".into());
+    }
+    Ok(displays)
 }
 
-fn draw_cursor(dc: HDC, scale: f64) {
+fn draw_cursor(dc: HDC, display: &Display, scale: f64) {
     let mut cursor = CURSORINFO {
         cbSize: size_of::<CURSORINFO>() as u32,
         ..Default::default()
@@ -34,8 +72,8 @@ fn draw_cursor(dc: HDC, scale: f64) {
         }
         DrawIconEx(
             dc,
-            scaled(cursor.ptScreenPos.x - icon.xHotspot as i32),
-            scaled(cursor.ptScreenPos.y - icon.yHotspot as i32),
+            scaled(cursor.ptScreenPos.x - display.origin.0 - icon.xHotspot as i32),
+            scaled(cursor.ptScreenPos.y - display.origin.1 - icon.yHotspot as i32),
             cursor.hCursor,
             scaled(GetSystemMetrics(SM_CXCURSOR)).max(1),
             scaled(GetSystemMetrics(SM_CYCURSOR)).max(1),
@@ -51,8 +89,8 @@ fn draw_cursor(dc: HDC, scale: f64) {
     }
 }
 
-pub(super) fn capture((width, height): (u32, u32)) -> Result<Vec<u8>, String> {
-    let (source_w, source_h) = dimensions()?;
+pub(super) fn capture(display: &Display, (width, height): (u32, u32)) -> Result<Vec<u8>, String> {
+    let (source_w, source_h) = display.size;
     let (w, h) = (width as i32, height as i32);
     if !(1..=1440).contains(&w) || !(1..=1000).contains(&h) {
         return Err("远程画面尺寸无效".into());
@@ -75,7 +113,7 @@ pub(super) fn capture((width, height): (u32, u32)) -> Result<Vec<u8>, String> {
     let copied = unsafe {
         let screen = GetDC(null_mut());
         if screen.is_null() {
-            return Err("无法读取 Windows 主屏幕".into());
+            return Err("无法读取 Windows 显示器".into());
         }
         let dc = CreateCompatibleDC(screen);
         let bitmap = CreateCompatibleBitmap(screen, w, h);
@@ -92,14 +130,14 @@ pub(super) fn capture((width, height): (u32, u32)) -> Result<Vec<u8>, String> {
                     w,
                     h,
                     screen,
-                    0,
-                    0,
+                    display.origin.0,
+                    display.origin.1,
                     source_w as i32,
                     source_h as i32,
                     SRCCOPY | CAPTUREBLT,
                 ) != 0;
                 if drawn {
-                    draw_cursor(dc, width as f64 / source_w as f64);
+                    draw_cursor(dc, display, width as f64 / source_w as f64);
                 }
                 SelectObject(dc, previous);
                 copied = drawn
@@ -172,9 +210,28 @@ fn keyboard(code: u16, scan: u16, flags: u32) -> INPUT {
     }
 }
 
-fn events(action: Input) -> Vec<INPUT> {
+fn events(action: Input, display: &Display, desktop: RECT) -> Vec<INPUT> {
     let mut batch = Vec::new();
-    let point = |x, y| mouse(MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE, x, y, 0);
+    let point = |x: f64, y: f64| {
+        let x = f64::from(display.origin.0 - desktop.left)
+            + (x * f64::from(display.size.0 - 1)).round();
+        let y =
+            f64::from(display.origin.1 - desktop.top) + (y * f64::from(display.size.1 - 1)).round();
+        let center = |pixel: f64, length: i32| {
+            // SendInput maps [0, 65535] to bins across the virtual desktop.
+            // Target the middle of the pixel's bin, including monitor edges.
+            ((pixel + 0.5) * 65536. / f64::from(length.max(1)))
+                .floor()
+                .clamp(0., 65535.)
+                / 65535.
+        };
+        mouse(
+            MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE | MOUSEEVENTF_VIRTUALDESK,
+            center(x, desktop.right - desktop.left),
+            center(y, desktop.bottom - desktop.top),
+            0,
+        )
+    };
     let button = |flags| mouse(flags, 0., 0., 0);
     match action {
         Input::Move { x, y } => batch.push(point(x, y)),
@@ -276,11 +333,18 @@ fn releases(sent: &[INPUT]) -> Vec<INPUT> {
     held
 }
 
-pub(super) fn input(action: Input, size: (u32, u32)) -> Result<(), String> {
-    let batch = events(action);
-    if dimensions()? != size {
-        return Err("主屏幕尺寸已改变，请等待新画面".into());
-    }
+pub(super) fn input(action: Input, display: &Display) -> Result<(), String> {
+    let desktop = unsafe {
+        let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        RECT {
+            left,
+            top,
+            right: left + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            bottom: top + GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        }
+    };
+    let batch = events(action, display, desktop);
     let send = |events: &[INPUT]| unsafe {
         SendInput(
             events.len() as u32,
@@ -302,17 +366,59 @@ pub(super) fn input(action: Input, size: (u32, u32)) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn primary_events(action: Input) -> Vec<INPUT> {
+        events(
+            action,
+            &Display {
+                id: "main".into(),
+                origin: (0, 0),
+                size: (65536, 65536),
+                primary: true,
+            },
+            RECT {
+                left: 0,
+                top: 0,
+                right: 65536,
+                bottom: 65536,
+            },
+        )
+    }
+
+    #[test]
+    fn secondary_display_input_uses_the_virtual_desktop_origin() {
+        let display = Display {
+            id: "secondary".into(),
+            origin: (-1000, -200),
+            size: (1000, 800),
+            primary: false,
+        };
+        let desktop = RECT {
+            left: -1000,
+            top: -200,
+            right: 1001,
+            bottom: 801,
+        };
+        let batch = events(Input::Click { x: 1., y: 0. }, &display, desktop);
+        let point = unsafe { batch[0].Anonymous.mi };
+        assert_eq!((point.dx, point.dy), (32735, 32));
+        assert_ne!(point.dwFlags & MOUSEEVENTF_VIRTUALDESK, 0);
+    }
+
     #[test]
     fn positioned_scroll_moves_to_the_target_before_sending_the_signed_wheel_delta() {
         for delta in [-3, 4] {
-            let batch = events(Input::Scroll {
+            let batch = primary_events(Input::Scroll {
                 delta,
                 x: Some(0.25),
                 y: Some(0.75),
             });
             assert_eq!(batch.len(), 2);
             let (point, wheel) = unsafe { (batch[0].Anonymous.mi, batch[1].Anonymous.mi) };
-            assert_eq!(point.dwFlags, MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE);
+            assert_eq!(
+                point.dwFlags,
+                MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE | MOUSEEVENTF_VIRTUALDESK
+            );
             assert_eq!((point.dx, point.dy), (16384, 49151));
             assert_eq!(wheel.dwFlags, MOUSEEVENTF_WHEEL);
             assert_eq!(wheel.mouseData as i32, delta * WHEEL_DELTA as i32);
@@ -329,7 +435,7 @@ mod tests {
 
     #[test]
     fn drag_moves_between_primary_display_edges_and_releases_mouse() {
-        let batch = events(Input::Drag {
+        let batch = primary_events(Input::Drag {
             x: 0.,
             y: 1.,
             to_x: 1.,
@@ -351,7 +457,7 @@ mod tests {
 
     #[test]
     fn interrupted_shortcut_releases_only_the_keys_already_pressed() {
-        let batch = events(Input::Key { key: Key::Paste });
+        let batch = primary_events(Input::Key { key: Key::Paste });
         for (n, expected) in [
             vec![],
             vec![VK_CONTROL],
@@ -377,7 +483,7 @@ mod tests {
 
     #[test]
     fn text_preserves_surrogate_pairs_and_shortcuts_release_the_modifier() {
-        let batch = events(Input::Text {
+        let batch = primary_events(Input::Text {
             text: "甲🚀".into(),
         });
         assert_eq!(batch.len(), 6);
@@ -390,7 +496,7 @@ mod tests {
                 (unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)
             );
         }
-        let shortcut = events(Input::Key {
+        let shortcut = primary_events(Input::Key {
             key: Key::SwitchApp,
         });
         let keys: Vec<_> = shortcut

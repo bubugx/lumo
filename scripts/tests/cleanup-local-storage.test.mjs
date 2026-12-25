@@ -3,7 +3,17 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { cleanupCandidates, isRollbackBundle } from "../lib/development-cleanup.mjs";
+import { busy, cleanupCandidates, isRollbackBundle } from "../lib/development-cleanup.mjs";
+
+test("open paths protect only the instance itself and its descendants", () => {
+  const instance = join(tmpdir(), "studio.lumo.qa.active");
+  assert.equal(busy(instance, [instance]), true);
+  assert.equal(busy(instance, [join(instance, "data", "workspace.json")]), true);
+  assert.equal(busy(instance, [join(instance + ".old", "workspace.json")]), false);
+  assert.equal(busy(instance, [tmpdir()]), false);
+  if (process.platform === "win32")
+    assert.equal(busy(instance, [instance.toUpperCase().replaceAll("\\", "/") + "/data"]), true);
+});
 
 test("development cleanup keeps history backups and active QA instances", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "lumo-development-cleanup-"));
