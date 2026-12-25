@@ -39,6 +39,59 @@ pub(super) fn usable(snapshot: &Value, role: &Value, automatic: bool) -> bool {
             })
 }
 
+fn launchable_agent(agent: &Value, path: &str) -> bool {
+    if agent["protocol"] == "a2a" {
+        return true;
+    }
+    if agent["command"]
+        .as_str()
+        .is_some_and(|command| crate::resolve_command(command, path).is_some())
+    {
+        return true;
+    }
+    #[cfg(windows)]
+    if agent["id"] == "zcode" {
+        return serde_json::from_value::<crate::types::Agent>(agent.clone())
+            .ok()
+            .is_some_and(|mut agent| {
+                crate::zcode_desktop::default_agent(&agent)
+                    && crate::zcode_desktop::prepare(&mut agent).is_ok()
+            });
+    }
+    false
+}
+
+pub(super) fn automatic_candidates(snapshot: &Value, path: &str) -> Vec<Value> {
+    snapshot["roles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|role| {
+            usable(snapshot, role, true)
+                && snapshot["agents"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|agent| {
+                        agent["id"] == role["agentId"] && launchable_agent(agent, path)
+                    })
+        })
+        .take(256)
+        .map(|r| {
+            json!({
+                "id": r["id"],
+                "name": r["name"],
+                "responsibilities": r["identity"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(1200)
+                    .collect::<String>()
+            })
+        })
+        .collect()
+}
+
 fn selected(snapshot: &Value, id: &str, reason: &str, automatic: bool) -> Result<Choice, String> {
     let role = snapshot["roles"]
         .as_array()
@@ -85,7 +138,7 @@ pub(super) async fn choose(app: &AppHandle, draft: &Draft, automatic: bool) -> R
         .map_err(error)?
         .to_string_lossy()
         .into_owned();
-    let candidates: Vec<_> = snapshot["roles"].as_array().into_iter().flatten().filter(|role| usable(&snapshot, role, true) && snapshot["agents"].as_array().into_iter().flatten().any(|agent| agent["id"] == role["agentId"] && (agent["protocol"] == "a2a" || agent["command"].as_str().is_some_and(|command| crate::resolve_command(command, &role_path).is_some())))).take(256).map(|r| json!({"id":r["id"],"name":r["name"],"responsibilities":r["identity"].as_str().unwrap_or("").chars().take(1200).collect::<String>()})).collect();
+    let candidates = automatic_candidates(&snapshot, &role_path);
     if candidates.is_empty() {
         return Ok(direct("没有可自动调用的角色"));
     }
