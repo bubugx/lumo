@@ -2354,12 +2354,21 @@ export function createRemote(channel: string) {
           .join("\n\n").length > 100000
       )
         throw new Error("任务内容应为 1–100000 字");
+      const requestedMentions = args.mentionIds === undefined ? [] : args.mentionIds;
+      if (
+        !Array.isArray(requestedMentions) ||
+        requestedMentions.length > 30 ||
+        requestedMentions.some((id: unknown) => typeof id !== "string")
+      )
+        throw Error("引用内容已变更，请刷新建议后重新选择");
+      // Remote clients send [] even for plain text. A slow mount must not
+      // delay the receipt when there is no reference or command to resolve.
       const composer =
-        !original && (args.mentionIds !== undefined || args.text.trimStart().startsWith("/"))
+        !original && (requestedMentions.length > 0 || args.text.trimStart().startsWith("/"))
           ? await remoteComposer(hub, session)
           : undefined;
       const mentionIds = composer
-        ? remoteMentionIds(args.mentionIds || [], composer.catalog)
+        ? remoteMentionIds(requestedMentions, composer.catalog)
         : undefined;
       const sent = hub.send(args.retry && original ? messageBody(original) : args.text, files, {
         sessionId: session.id,

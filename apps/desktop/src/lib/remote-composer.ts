@@ -3,7 +3,8 @@ import type { Hub } from "./hub-types";
 import type { Session } from "./types";
 import { call } from "./bridge";
 import { builtinCommands, type AgentCommand } from "./commands";
-import { resourceInScope, resourceMentions } from "./mention-suggestions";
+import { resourceCandidates } from "./mention-suggestions";
+import { workspaceResourceFilter } from "./resource-scope";
 import { projectResourcePaths } from "./projects";
 import { callableRoles } from "./role-mode";
 import { lumoMention } from "./lumo-guide";
@@ -42,12 +43,8 @@ export async function remoteComposer(hub: Hub, scope: Scope, refresh = false) {
     ...(hub.reportedCommands[agent.id] || []),
   ].filter((item, index, items) => items.findIndex((other) => other.name === item.name) === index);
   const roles = callableRoles(hub.roles, hub.detections);
-  // Managed project homes may sit inside the global library.
-  const otherHomes = current.workspaces.flatMap((project) =>
-    project.id !== workspace?.id && project.homePath ? [project.homePath] : [],
-  );
   const resources = current.resources.filter(
-    (resource) => !resourceInScope(resource, ...otherHomes),
+    workspaceResourceFilter(current.workspaces, current.libraryRoot, workspace?.id, cwd),
   );
   const mentions = [
     lumoMention,
@@ -60,7 +57,7 @@ export async function remoteComposer(hub: Hub, scope: Scope, refresh = false) {
     ...(roles.length
       ? [{ id: "team:auto", name: "team", kind: "team", description: "启动团队协作" }]
       : []),
-    ...resourceMentions(resources, ...roots, current.libraryRoot),
+    ...resourceCandidates(resources),
   ];
   const catalog: RemoteComposerCatalog = {
     mentions: mentions.map(({ id, name, kind, description }) => ({
