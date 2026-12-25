@@ -117,6 +117,8 @@ mod terminal;
 mod terminal_tools;
 mod types;
 mod user_home;
+#[cfg(windows)]
+mod zcode_desktop;
 use serde_json::{json, Value};
 use std::{collections::HashMap, io::Write, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -319,6 +321,15 @@ fn local_agent_path(base: &str) -> Vec<PathBuf> {
     }
     paths
 }
+#[cfg(windows)]
+const WINDOWS_PATH_QUERY: &str = concat!(
+    // Windows PowerShell otherwise encodes piped output with the legacy
+    // console code page, losing characters before Rust can decode the path.
+    "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); ",
+    "[Environment]::GetEnvironmentVariable('Path','User'); ",
+    "[Environment]::GetEnvironmentVariable('Path','Machine')",
+);
+
 async fn refreshed_agent_path(base: &str) -> String {
     let paths = local_agent_path(base);
     #[cfg(windows)]
@@ -330,7 +341,7 @@ async fn refreshed_agent_path(base: &str) -> String {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "[Environment]::GetEnvironmentVariable('Path','User'); [Environment]::GetEnvironmentVariable('Path','Machine')",
+            WINDOWS_PATH_QUERY,
         ]);
         let result = cli_process::output(&mut registry_path, std::time::Duration::from_secs(5)).await;
         if let Ok(output) = result {
@@ -372,6 +383,22 @@ async fn refreshed_agent_path(base: &str) -> String {
         .to_string_lossy()
         .into_owned()
 }
+async fn prepare_agent_launch(agent: &mut Agent, base: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    if zcode_desktop::default_agent(agent) {
+        let search = refreshed_agent_path(base).await;
+        if let Some(command) = resolve_command(&agent.command, &search) {
+            agent.command = command;
+        } else {
+            zcode_desktop::prepare(agent)?;
+        }
+        return Ok(search);
+    }
+    let (command, search) = agent_launch_path(&agent.command, base).await?;
+    agent.command = command;
+    Ok(search)
+}
+
 // Normal turns already know the CLI. Resolve locally first; only an explicit
 // re-detection or a missing executable needs a Windows registry PATH refresh.
 // Keep the full search path for child tools (including Node/npm wrappers).
@@ -570,6 +597,10 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
                 return a2a::detection(root.parent().expect("Agent state root"), &a).await;
             }
             let Some(command) = resolve_command(&a.command, &path) else {
+                #[cfg(windows)]
+                if zcode_desktop::default_agent(&a) {
+                    return zcode_desktop::detect().await;
+                }
                 return json!({"id":a.id,"installed":false});
             };
             let prepared = match agent_storage::prepare_agent(&root,&a) {
@@ -679,6 +710,11 @@ fn auth_readiness(success: bool, output: &str, login: &str) -> (String, String) 
     }
 }
 fn resolve_command(command: &str, path: &str) -> Option<String> {
+    // Do not count a GUI executable as a CLI in detection or installation inventory.
+    #[cfg(windows)]
+    if command == "zcode" {
+        return zcode_desktop::standalone(path);
+    }
     let p = std::path::Path::new(command);
     if p.is_absolute() {
         return executable_candidate(p);
@@ -744,6 +780,31 @@ fn executable_candidate(candidate: &std::path::Path) -> Option<String> {
 mod windows_command_resolution_tests {
     use super::*;
     #[tokio::test]
+    async fn windows_agent_path_query_preserves_unicode_when_redirected() {
+        // Use a process-only fixture so the test never writes the user's PATH.
+        let root = std::env::temp_dir().join(format!("lumo-路径 é {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let cli = root.join("unicode-agent.exe");
+        std::fs::write(&cli, b"fixture").unwrap();
+        let mut command = Command::new("powershell.exe");
+        let query = format!(
+            "[Console]::OutputEncoding=[Text.Encoding]::ASCII; {WINDOWS_PATH_QUERY}; $env:LUMO_TEST_BIN"
+        );
+        command.args(["-NoProfile", "-NonInteractive", "-Command", &query])
+            .env("LUMO_TEST_BIN", &root);
+        let output = cli_process::output(&mut command, std::time::Duration::from_secs(10))
+            .await.unwrap();
+        let found = std::str::from_utf8(&output.stdout).ok()
+            .and_then(|text| text.lines().last())
+            .and_then(|line| resolve_command("unicode-agent", line))
+            .and_then(|file| std::fs::canonicalize(file).ok());
+        let expected = std::fs::canonicalize(&cli).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(output.status.success());
+        assert_eq!(found, Some(expected));
+    }
+
+    #[tokio::test]
     async fn npm_style_windows_shims_precede_unix_siblings_and_execute_from_space_paths() {
         let root =
             std::env::temp_dir().join(format!("lumo command & shim {}", uuid::Uuid::new_v4()));
@@ -789,8 +850,7 @@ async fn discover_agent_models(
     }
     let usage = state.installations.use_cli(&agent.id)?;
     let path = cli_install::managed_path(state.file.parent().ok_or("应用目录不存在")?, &state.path);
-    let (command, search) = agent_launch_path(&agent.command, &path).await?;
-    agent.command = command;
+    let search = prepare_agent_launch(&mut agent, &path).await?;
     let fallback_cwd = state
         .file
         .parent()
@@ -1039,8 +1099,7 @@ async fn launch_agent(
     let (search, key) = if a2a {
         (path, a2a::stored_credentials(root, &request.agent)?)
     } else {
-        let (command, search) = agent_launch_path(&request.agent.command, &path).await?;
-        request.agent.command = command;
+        let search = prepare_agent_launch(&mut request.agent, &path).await?;
         let key = request.profile.as_ref().map(|p| storage::get_key(root, &p.id))
             .transpose().map_err(|_| "无法读取模型密钥，请在模型设置中重新保存 API Key")?;
         (search, key)
@@ -3449,11 +3508,16 @@ mod git_tests {
         for directory in [&managed, &external] {
             std::fs::write(directory.join(filename), b"fixture").unwrap();
         }
-        let search = std::env::join_paths([&managed, &external]).unwrap();
-        assert_eq!(
-            resolve_command("codex", &search.to_string_lossy()),
-            Some(managed.join(filename).to_string_lossy().into_owned())
-        );
+        // Windows may return codex.EXE from PATHEXT for a codex.exe file.
+        // Check the selected file, including directory precedence, in both orders.
+        for (first, second) in [(&managed, &external), (&external, &managed)] {
+            let search = std::env::join_paths([first, second]).unwrap();
+            let found = resolve_command("codex", &search.to_string_lossy()).unwrap();
+            assert_eq!(
+                std::fs::canonicalize(found).unwrap(),
+                std::fs::canonicalize(first.join(filename)).unwrap()
+            );
+        }
         let explicit = external.join(filename).to_string_lossy().into_owned();
         assert_eq!(resolve_command(&explicit, &empty), Some(explicit));
         std::fs::remove_dir_all(root).unwrap();
