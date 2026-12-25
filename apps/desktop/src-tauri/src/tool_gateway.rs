@@ -221,6 +221,10 @@ pub(crate) async fn agent_raw_call(
         id,
     )
     .await?;
+    raw_result(&result)
+}
+
+pub(crate) fn raw_result(result: &Value) -> Result<Value, String> {
     if result["isError"] == true {
         return Err(result["content"][0]["text"]
             .as_str()

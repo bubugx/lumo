@@ -37,6 +37,44 @@ pub(crate) async fn output_with_limits(
     stdout_limit: usize,
     stderr_limit: usize,
 ) -> Result<std::process::Output, String> {
+    supervised_output(
+        command,
+        deadline,
+        stdout_limit,
+        stderr_limit,
+        std::future::pending(),
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn output_until_cancelled(
+    command: &mut Command,
+    deadline: Duration,
+    mut cancelled: tokio::sync::watch::Receiver<bool>,
+    progress: Option<(&'static [u8], tokio::sync::oneshot::Sender<()>)>,
+) -> Result<std::process::Output, String> {
+    supervised_output(
+        command,
+        deadline,
+        1024 * 1024,
+        1024 * 1024,
+        async move {
+            let _ = cancelled.wait_for(|cancelled| *cancelled).await;
+        },
+        progress,
+    )
+    .await
+}
+
+async fn supervised_output(
+    command: &mut Command,
+    deadline: Duration,
+    stdout_limit: usize,
+    stderr_limit: usize,
+    cancelled: impl std::future::Future<Output = ()> + Send + 'static,
+    progress: Option<(&'static [u8], tokio::sync::oneshot::Sender<()>)>,
+) -> Result<std::process::Output, String> {
     let program = command
         .as_std()
         .get_program()
@@ -57,6 +95,8 @@ pub(crate) async fn output_with_limits(
     if let Some(lease) = &generation {
         lease.bind_child(child.id());
     }
+    #[cfg(windows)]
+    let terminate_tree = progress.is_some();
     // The host supervisor owns the child and lease even if an IPC waiter or
     // discovery JoinSet is dropped. A deadline always terminates and reaps it.
     tokio::spawn(async move {
@@ -66,21 +106,32 @@ pub(crate) async fn output_with_limits(
         async fn read(
             reader: impl tokio::io::AsyncRead + Unpin,
             limit: usize,
+            mut progress: Option<(&'static [u8], tokio::sync::oneshot::Sender<()>)>,
         ) -> Result<Vec<u8>, String> {
             let mut bytes = Vec::new();
-            reader
-                .take(limit as u64 + 1)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(|_| "CLI 查询输出读取失败")?;
+            let mut reader = reader.take(limit as u64 + 1);
+            let mut chunk = [0; 4096];
+            while let Some((marker, _)) = &progress {
+                let count = reader.read(&mut chunk).await.map_err(|_| "CLI 查询输出读取失败")?;
+                if count == 0 { break; }
+                let previous = bytes.len();
+                bytes.extend_from_slice(&chunk[..count]);
+                let start = previous.saturating_sub(marker.len() - 1);
+                if bytes[start..].windows(marker.len()).any(|window| window == *marker) {
+                    if let Some((_, found)) = progress.take() {
+                        let _ = found.send(());
+                    }
+                }
+            }
+            reader.read_to_end(&mut bytes).await.map_err(|_| "CLI 查询输出读取失败")?;
             if bytes.len() > limit {
                 return Err("CLI 查询输出超过大小限制".into());
             }
             Ok(bytes)
         }
-        let mut out = tokio::spawn(read(stdout, stdout_limit));
-        let mut err = tokio::spawn(read(stderr, stderr_limit));
-        let result = timeout(deadline, async {
+        let mut out = tokio::spawn(read(stdout, stdout_limit, progress));
+        let mut err = tokio::spawn(read(stderr, stderr_limit, None));
+        let collect = async {
             let stdout = (&mut out).await.map_err(|_| "CLI 查询标准输出任务中断")??;
             let stderr = (&mut err).await.map_err(|_| "CLI 查询错误输出任务中断")??;
             let status = child.wait().await.map_err(|_| "CLI 查询进程等待失败")?;
@@ -89,9 +140,11 @@ pub(crate) async fn output_with_limits(
                 stdout,
                 stderr,
             })
-        })
-        .await
-        .unwrap_or_else(|_| Err("CLI 查询超时".into()));
+        };
+        let result = tokio::select! {
+            result = timeout(deadline, collect) => result.unwrap_or_else(|_| Err("CLI 查询超时".into())),
+            _ = cancelled => Err("CLI 操作已取消".into()),
+        };
         if result.is_err() {
             #[cfg(unix)]
             if let Some(pid) = child.id() {
@@ -100,6 +153,13 @@ pub(crate) async fn output_with_limits(
                 unsafe {
                     libc::kill(-(pid as i32), libc::SIGKILL);
                 }
+            }
+            #[cfg(windows)]
+            if let Some(pid) = child.id().filter(|_| terminate_tree) {
+                let _ = timeout(Duration::from_secs(5), crate::background_command("taskkill.exe")
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .kill_on_drop(true)
+                    .output()).await;
             }
             let _ = child.kill().await;
             let _ = child.wait().await;

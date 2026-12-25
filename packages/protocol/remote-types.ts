@@ -70,12 +70,20 @@ export type RemoteSessionView = {
   unchanged: boolean;
   snapshot?: Snapshot;
 };
+export const sessionResultReadCapability = "session_result_read_v1";
+export type SessionResult = {
+  id: string;
+  kind: "completed" | "error";
+  at: number;
+  viewed?: true;
+};
 export type MobileSession = {
   kind?: "lumo";
   inboxId?: string;
   needsReview?: boolean;
   /** Latest execution identity, independent of the retained transcript window. */
   resultRunId?: string;
+  result?: SessionResult;
   lumoDelegation?: {
     parentSessionId: string;
     sourceRunId: string;

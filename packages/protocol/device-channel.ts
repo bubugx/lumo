@@ -106,11 +106,13 @@ const replayableReads = new Set([
   "schedule_list",
   "schedule_get",
 ]);
-function mayReplayRead(method: string, args: Record<string, unknown>) {
+function mayReplayRequest(method: string, args: Record<string, unknown>) {
   // view_session and snapshot({ sessionId }) also select the host subscription.
   // A superseded conversation must not select itself again after reconnecting.
   return (
     replayableReads.has(method) ||
+    // The host compares the exact result, so retrying cannot acknowledge a newer run.
+    method === "mark_session_viewed" ||
     (method === "snapshot" && args.sessionId === undefined) ||
     (method === "manage_queue" && args.action === "read")
   );
@@ -797,7 +799,7 @@ export class DeviceChannel {
     const replayArgs = { ...args };
     const deadline = Date.now() + timeout;
     const request = this.requestOnce<T>(method, args, timeout);
-    if (!mayReplayRead(method, replayArgs)) return request;
+    if (!mayReplayRequest(method, replayArgs)) return request;
     return request.catch(async (error: unknown) => {
       if (!(error instanceof RemoteConnectionError) || error.code !== "disconnected") throw error;
       await this.waitForConnection(Math.min(deadline, Date.now() + 8000), pairing);

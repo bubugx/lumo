@@ -1,5 +1,4 @@
-import { MessageNotice } from "@lumo/ui";
-import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
+import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { useState, useEffect, useRef, useId, useCallback } from "react";
 import { createPortal } from "react-dom";
 
@@ -132,21 +131,26 @@ export function Modal({ title, children, onClose, busy = false, className = "" }
     document.body,
   );
 }
-export function Auth({ onLogin, admin = false, notice = "" }) {
+export function Auth({ onLogin, admin = false, notice = "", showBrand = true }) {
   const [register, setRegister] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [visible, setVisible] = useState(false);
+  const passwordId = useId();
   return (
     <div className="auth-card">
-      <Brand admin={admin} />
+      {showBrand && <Brand admin={admin} />}
       <h1>{register ? "创建发布者账户" : admin ? "登录管理中心" : "欢迎回来"}</h1>
       <p>
         {admin
           ? "使用管理员账户审核插件，查看匿名聚合统计。"
           : "浏览与使用 Lumo 无需登录。登录后可以发布和管理插件。"}
       </p>
-      {notice && <MessageNotice content={notice} onClose={() => {}} />}
+      {notice && !error && (
+        <div className="auth-notice" role="status">
+          {notice}
+        </div>
+      )}
       <form
         key={register ? "register" : "login"}
         onSubmit={async (e) => {
@@ -193,10 +197,11 @@ export function Auth({ onLogin, admin = false, notice = "" }) {
               spellCheck={false}
             />
           </label>
-          <label>
-            密码
+          <div className="auth-password">
+            <label htmlFor={passwordId}>密码</label>
             <div className="password-field">
               <UiInput
+                id={passwordId}
                 name="password"
                 type={visible ? "text" : "password"}
                 required
@@ -209,11 +214,34 @@ export function Auth({ onLogin, admin = false, notice = "" }) {
                 type="button"
                 onClick={() => setVisible(!visible)}
                 aria-label={visible ? "隐藏密码" : "显示密码"}
+                aria-controls={passwordId}
               >
-                {visible ? "隐藏" : "显示"}
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  {visible ? (
+                    <>
+                      <path d="M10.7 5.1 12 5c5.5 0 9 4.6 10 7-.5 1.2-1.5 2.8-3 4.2M6.1 6.1C4.1 7.5 2.7 10.2 2 12c1 2.4 4.5 7 10 7a9.8 9.8 0 0 0 5.9-1.9" />
+                      <path d="m3 3 18 18M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+                    </>
+                  ) : (
+                    <>
+                      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </>
+                  )}
+                </svg>
               </UiButton>
             </div>
-          </label>
+          </div>
           {register && (
             <>
               <small id="password-hint" className="muted">
@@ -232,7 +260,11 @@ export function Auth({ onLogin, admin = false, notice = "" }) {
               </label>
             </>
           )}
-          {error && <MessageFeedback>{error}</MessageFeedback>}
+          {error && (
+            <div className="auth-error" role="alert">
+              {error}
+            </div>
+          )}
           <UiButton className="button primary auth-submit" disabled={busy}>
             {busy ? "正在连接…" : register ? "创建账户并登录" : "登录"}
           </UiButton>

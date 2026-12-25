@@ -4,7 +4,8 @@ import type { Session } from "./types";
 import { agentSelection, lastAgentSelection } from "./agent-selection";
 import { lumoSelection } from "./lumo-settings";
 import { uid } from "./bridge";
-import { forkSessionSnapshot, sessionBusy } from "./sessions";
+import { forkSessionSnapshot, sessionBusy, sessionResult } from "./sessions";
+import { withViewedSessionResult } from "./remote-session-version";
 import { defaultLaunchSelection, inspectLaunchSelection, canStartLaunch } from "./launch-selection";
 
 type SessionActions = Pick<
@@ -16,6 +17,7 @@ type SessionActions = Pick<
   | "renameSession"
   | "forkSession"
   | "removeMessages"
+  | "markSessionViewed"
 >;
 export function sessionActions(
   get: () => Hub,
@@ -53,6 +55,7 @@ export function sessionActions(
       const session: Session = {
         id: options.id || uid(),
         kind: options.kind,
+        skydive: options.skydive,
         workspaceId: s.workspaces.some((w) => w.id === workspaceId) ? workspaceId : "",
         ...(project?.roots
           ? {
@@ -71,7 +74,7 @@ export function sessionActions(
           : "",
         mode,
         roleIds: [],
-        permissionMode: s.defaultPermissionMode || "auto",
+        permissionMode: options.skydive ? "full" : s.defaultPermissionMode || "auto",
         contextIds: [],
         status: "idle",
         messages: [],
@@ -81,7 +84,7 @@ export function sessionActions(
       };
       s.update({
         sessions: [session, ...s.sessions],
-        ...(options.activate === false
+        ...(options.activate === false || options.skydive
           ? {}
           : {
               activeSession: session.id,
@@ -163,6 +166,14 @@ export function sessionActions(
         execution: undefined,
         checkpointRestore: undefined,
       }));
+    },
+    markSessionViewed(id, resultId) {
+      const source = get().sessions.find((session) => session.id === id);
+      const result = source && sessionResult(source);
+      if (!result || (resultId !== undefined && resultId !== result.id)) return false;
+      if (!result.viewed)
+        patchSession(id, (session) => withViewedSessionResult(session, result.id));
+      return true;
     },
     forkSession(id, range) {
       const s = get(),

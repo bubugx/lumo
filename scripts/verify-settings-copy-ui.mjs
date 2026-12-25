@@ -40,7 +40,7 @@ window.settingsQA={writes,native:async(command,args={})=>{
  if(command==='marketplace_catalog')return {plugins:[]};
  if(command==='detect_agents')return [{id:'codex',installed:true,readiness:'ready',version:'0.80.0'}];
  if(command==='model_key')return '';
- if(command==='voice_open_settings'||command==='voice_shortcut'||command==='notification_test'){writes.push({command,args});return;}
+ if(command==='voice_open_settings'||command==='notification_test'){writes.push({command,args});return;}
  if(command==='set_app_theme'||command==='client_log'||command==='companion_diagnostic')return;
  return null;
 }};
@@ -248,28 +248,21 @@ else {
           ),
         );
         checks.push("motion setting and old copy are absent; theme buttons retain transitions");
+        assert.equal(await page.getByText("全局语音快捷键", { exact: true }).count(), 0);
         const language = page.getByRole("combobox", { name: "语音识别语言", exact: true });
         await language.click();
         await page.getByRole("option", { name: "English (US)", exact: true }).click();
         assert((await language.textContent()).includes("English"));
-        await page.getByRole("checkbox", { name: "启用后台语音快捷键", exact: true }).check();
-        await page.waitForFunction(() =>
-          window.settingsQA.writes.some((w) => w.command === "voice_shortcut"),
-        );
         await page.getByRole("button", { name: "打开系统语音设置", exact: true }).click();
         await page.waitForFunction(() =>
-          window.settingsQA.writes.some((w) => w.command === "voice_open_settings"),
+          window.settingsQA.writes.some((write) => write.command === "voice_open_settings"),
         );
-        checks.push("voice language selection, shortcut toggle and system settings action");
-        const voiceHelp = page.getByRole("button", { name: "使用说明", exact: true });
-        await voiceHelp.focus();
-        await page.keyboard.press("Enter");
-        await page.getByRole("dialog", { name: "语音输入使用说明" }).waitFor();
-        await shot("voice-help-popover");
-        await page.keyboard.press("Escape");
-        await page.getByRole("dialog", { name: "语音输入使用说明" }).waitFor({ state: "detached" });
+        await open("shortcuts");
+        await page.getByText("全局搜索手势", { exact: true }).waitFor();
+        assert.equal(await page.getByText("全局语音快捷键", { exact: true }).count(), 0);
+        await open("general");
         checks.push(
-          "voice instructions open in a keyboard-accessible popover and close with Escape",
+          "shortcut settings no longer list voice, while conversation recognition language still changes",
         );
         await page.getByRole("radio", { name: "自定义", exact: true }).click();
         await page.getByRole("combobox", { name: "自定义主题基础外观", exact: true }).click();
@@ -325,7 +318,9 @@ else {
         checks.push("model-assisted memory displays its external-data and cost notice, and saves");
         await open("remote");
         const disclosure = await page
-          .getByText("上报功能计数、执行结果与插件标识，不含对话或文件内容。", { exact: true })
+          .getByText("上报功能计数、执行结果、插件标识与赞助卡片操作，不含对话或文件内容。", {
+            exact: true,
+          })
           .evaluate((el) => ({ client: el.clientHeight, scroll: el.scrollHeight }));
         assert(disclosure.client >= disclosure.scroll - 1);
         await shot("telemetry-details");

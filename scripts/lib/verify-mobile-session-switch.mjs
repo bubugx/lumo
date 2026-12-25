@@ -435,6 +435,16 @@ export async function verifyMobileSessionSwitch({
       .getByRole("heading", { name: "第二轮网页", exact: true })
       .waitFor();
     await waitForArtifactPreview(page);
+    const artifact = page.getByTestId("mobile-artifact-preview");
+    const [surface, header, body] = await Promise.all(
+      [
+        artifact,
+        artifact.getByTestId("mobile-artifact-header"),
+        artifact.getByTestId("mobile-artifact-content"),
+      ].map((node) => node.boundingBox()),
+    );
+    assert(Math.abs(header.y - surface.y) <= 1, "the web preview has no fixed top spacer");
+    assert(body.y - header.y <= 105, "the artifact starts directly below the compact toolbar");
     const bounds = await page.locator('iframe[title="second.html"]').boundingBox();
     const frameWidth = await page
       .frameLocator('iframe[title="second.html"]')

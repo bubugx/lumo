@@ -117,7 +117,7 @@ impl Policy {
 // Reuse the small authorization projection, bound to the exact file generation
 // (including Unix ctime). Every call and pre-write check re-stats the file; no
 // TTL is involved, and same-size/mtime in-place revocations invalidate it too.
-pub(super) fn enabled_at(file: &std::path::Path) -> bool {
+pub(crate) fn enabled_at(file: &std::path::Path) -> bool {
     policy_at(file).is_ok_and(|policy| policy.enabled)
 }
 pub(super) fn policy_at(file: &std::path::Path) -> Result<Policy, String> {
@@ -130,6 +130,83 @@ pub(super) fn policy_at(file: &std::path::Path) -> Result<Policy, String> {
         .map_err(|e| e.to_string())
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string()));
     Policy::from_state(&state.map_err(|_| "无法读取 Skydive 执行设置，当前操作未执行".to_string())?)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn resolve_application(name: &str) -> Option<String> {
+    use objc2::{
+        msg_send,
+        rc::Retained,
+        runtime::{AnyClass, AnyObject},
+    };
+    use objc2_foundation::{NSString, NSURL};
+    use std::{collections::BTreeSet, path::PathBuf};
+
+    let bundle_id = |url: &NSURL| unsafe {
+        let bundle = AnyClass::get(c"NSBundle")?;
+        let bundle: Option<Retained<AnyObject>> = msg_send![bundle, bundleWithURL: url];
+        let id: Option<Retained<NSString>> = msg_send![&*bundle?, bundleIdentifier];
+        id.map(|id| id.to_string())
+    };
+    let browser = matches!(
+        name.to_ascii_lowercase().as_str(),
+        "浏览器" | "默认浏览器" | "browser" | "the browser" | "default browser"
+    );
+    objc2::rc::autoreleasepool(|_| {
+        if browser {
+            // Resolve the user's registered handler without opening this URL.
+            let workspace = AnyClass::get(c"NSWorkspace")?;
+            let url = NSURL::URLWithString(&NSString::from_str("https://example.invalid/"))?;
+            let workspace: Retained<AnyObject> = unsafe { msg_send![workspace, sharedWorkspace] };
+            let app: Option<Retained<NSURL>> =
+                unsafe { msg_send![&*workspace, URLForApplicationToOpenURL: &*url] };
+            return app.as_deref().and_then(bundle_id);
+        }
+
+        let list = workspace(&json!({"action":"list"})).ok()?;
+        let mut matches = BTreeSet::new();
+        for app in list["apps"].as_array()? {
+            if app["name"]
+                .as_str()
+                .is_some_and(|value| value.eq_ignore_ascii_case(name))
+            {
+                if let Some(id) = app["bundleId"].as_str().filter(|value| !value.is_empty()) {
+                    matches.insert(id.to_owned());
+                }
+            }
+        }
+        let filename = match name {
+            "计算器" => "Calculator",
+            "日历" => "Calendar",
+            "备忘录" => "Notes",
+            "提醒事项" => "Reminders",
+            "邮件" => "Mail",
+            "终端" => "Terminal",
+            _ => name,
+        };
+        let roots = [
+            "/Applications",
+            "/System/Applications",
+            "/System/Applications/Utilities",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .chain(std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Applications")));
+        for root in roots {
+            let path = root.join(format!("{filename}.app"));
+            if path.is_dir() {
+                let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
+                if let Some(id) = bundle_id(&url) {
+                    matches.insert(id);
+                }
+            }
+        }
+        if matches.len() == 1 {
+            matches.pop_first()
+        } else {
+            None
+        }
+    })
 }
 
 #[cfg(target_os = "macos")]

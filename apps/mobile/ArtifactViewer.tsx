@@ -16,6 +16,7 @@ import { connection, type MobileSession } from "./connection";
 import { colors } from "./mobile-theme";
 import Ionicons from "./MobileIcon";
 import { listenForArtifactSwipe, useArtifactSwipe } from "./artifact-swipe";
+import { FilePreviewNavigation, FilePreviewSurface, filePreviewStyles } from "./FilePreviewChrome";
 
 type ArtifactPage = { data: string; bytes: number; revision?: string; nextOffset: number | null };
 type CachedArtifact = {
@@ -432,9 +433,15 @@ export function ArtifactScope({
         </View>
       )}
       {!!selected && (
-        <Modal visible animationType="slide" onRequestClose={closePreview}>
-          <View {...swipe} testID="mobile-artifact-preview" style={s.modal}>
-            <View style={s.header}>
+        <Modal
+          visible
+          animationType="slide"
+          statusBarTranslucent
+          navigationBarTranslucent
+          onRequestClose={closePreview}
+        >
+          <FilePreviewSurface {...swipe} testID="mobile-artifact-preview">
+            <View style={s.header} testID="mobile-artifact-header">
               <Text numberOfLines={1} style={[s.text, { flex: 1 }]}>
                 {selected.name}
               </Text>
@@ -472,47 +479,17 @@ export function ArtifactScope({
                 <Ionicons name="close" size={24} color={colors.text} />
               </Pressable>
             </View>
-            <View style={s.navigation}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="查看全部会话产物"
-                accessibilityState={{ expanded: showFiles }}
-                onPress={() => setShowFiles((v) => !v)}
-                style={[s.action, s.fileTrigger]}
-              >
-                <Ionicons name="documents-outline" size={18} color={colors.text} />
-                <Text style={s.text}>会话产物 · {allFiles.length}</Text>
-                <Ionicons
-                  name={showFiles ? "chevron-up" : "chevron-down"}
-                  size={16}
-                  color={colors.muted}
-                />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="上一个产物"
-                disabled={selectedIndex <= 0}
-                onPress={() => switchFile(-1)}
-                style={[s.action, selectedIndex <= 0 && { opacity: 0.35 }]}
-              >
-                <Ionicons name="chevron-back" size={20} color={colors.text} />
-              </Pressable>
-              <Text style={s.muted}>
-                {selectedIndex < 0 ? "" : `${selectedIndex + 1} / ${allFiles.length}`}
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="下一个产物"
-                disabled={selectedIndex < 0 || selectedIndex >= allFiles.length - 1}
-                onPress={() => switchFile(1)}
-                style={[
-                  s.action,
-                  (selectedIndex < 0 || selectedIndex >= allFiles.length - 1) && { opacity: 0.35 },
-                ]}
-              >
-                <Ionicons name="chevron-forward" size={20} color={colors.text} />
-              </Pressable>
-            </View>
+            <FilePreviewNavigation
+              title="会话产物"
+              listLabel="查看全部会话产物"
+              fileLabel="产物"
+              icon="documents-outline"
+              index={selectedIndex}
+              count={allFiles.length}
+              expanded={showFiles}
+              onToggle={() => setShowFiles((v) => !v)}
+              onStep={switchFile}
+            />
             {showFiles ? (
               <ScrollView
                 style={{ flex: 1 }}
@@ -642,7 +619,7 @@ export function ArtifactScope({
                 )}
               </>
             )}
-          </View>
+          </FilePreviewSurface>
         </Modal>
       )}
     </ArtifactContext.Provider>
@@ -772,42 +749,7 @@ function ArtifactBody({
   );
 }
 const s = StyleSheet.create({
-  modal: {
-    flex: 1,
-    backgroundColor: colors.surface,
-    paddingTop: 44,
-    paddingBottom: 20,
-  },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-    minHeight: 56,
-  },
-  navigation: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-    minHeight: 48,
-  },
-  action: {
-    minWidth: 44,
-    minHeight: 44,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  fileTrigger: {
-    flex: 1,
-    flexDirection: "row",
-    justifyContent: "flex-start",
-    gap: 6,
-  },
-  text: { color: colors.text, fontSize: 14 },
+  ...filePreviewStyles,
   muted: { color: colors.muted, fontSize: 12 },
   card: {
     flexDirection: "row",

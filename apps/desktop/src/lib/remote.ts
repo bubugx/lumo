@@ -44,6 +44,7 @@ import {
   combinedRemoteScopeCapability,
   positionedScrollCapability,
   remoteScope,
+  sessionResultReadCapability,
   type RemoteAgentSelection,
   type RemoteScope,
 } from "@lumo/protocol/remote-types";
@@ -121,6 +122,7 @@ import {
   lastMessage,
   sessionBusy,
   sessionModeBlockReason,
+  sessionResult,
 } from "./sessions";
 import type { Role } from "./types";
 
@@ -525,7 +527,8 @@ export function createRemote(channel: string) {
     const sessions = hub.sessions
       .filter(
         (session) =>
-          !session.scheduleId || detailed(session.id) || session.id === history?.sessionId,
+          !session.skydive &&
+          (!session.scheduleId || detailed(session.id) || session.id === history?.sessionId),
       )
       .slice()
       .sort(
@@ -546,6 +549,7 @@ export function createRemote(channel: string) {
           session.status === "completed" || session.status === "error"
             ? session.messages.at(-1)?.runId || session.messages.at(-1)?.id
             : undefined,
+        result: sessionResult(session),
         lumoDelegation: session.lumoDelegation,
         detailVersion: remoteSessionVersion(session, hub.roles, hub.workspaces),
         messageView: detailed(session.id) || history ? "full" : "preview",
@@ -869,6 +873,7 @@ export function createRemote(channel: string) {
           "desktop_queue_tray_v1",
           "message_history",
           "session_cache",
+          sessionResultReadCapability,
           "device_tasks",
           "device_context_v1",
           "collaboration_workcopies",
@@ -1797,7 +1802,7 @@ export function createRemote(channel: string) {
     }
     if (request.method === "view_session") {
       const session = hub.sessions.find((session) => session.id === args.sessionId);
-      if (!session) throw Error("电脑上找不到这段会话。");
+      if (!session || session.skydive) throw Error("电脑上找不到这段会话。");
       if (selectedSession !== session.id) sideSession = "";
       selectedSession = session.id;
       snapshotCache = undefined;
@@ -1988,7 +1993,7 @@ export function createRemote(channel: string) {
       if (!useRemote.getState().approved) throw Error("电脑授权已失效，请重新连接");
       const sideSource =
         typeof args.sideOf === "string"
-          ? hub.sessions.find((session) => session.id === args.sideOf)
+          ? hub.sessions.find((session) => session.id === args.sideOf && !session.skydive)
           : undefined;
       if (
         args.sideOf !== undefined &&
@@ -2033,7 +2038,12 @@ export function createRemote(channel: string) {
       return { id: session.id };
     }
     const session = hub.sessions.find((s) => s.id === args.sessionId);
-    if (!session) throw new Error("会话不存在");
+    if (!session || session.skydive) throw new Error("会话不存在");
+    if (request.method === "mark_session_viewed") {
+      if (typeof args.resultId !== "string" || !args.resultId) throw Error("执行结果标识无效");
+      if (hub.markSessionViewed(session.id, args.resultId)) await hub.save();
+      return { ok: true };
+    }
     if (request.method === "desktop_workspace")
       return desktopWorkspace.dispatch(
         hub,

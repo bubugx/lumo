@@ -505,9 +505,18 @@ async function creation() {
 
 async function dragCard(id: string, destination: Element) {
   const source = await until(() => card(id), "draggable " + id);
-  destination.scrollIntoView({ block: "nearest", inline: "nearest" });
+  destination.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  const target = await until(
+    () => {
+      const to = destination.getBoundingClientRect();
+      const clientX = to.x + to.width / 2;
+      const clientY = to.y + Math.min(60, to.height / 2);
+      const hit = document.elementFromPoint(clientX, clientY);
+      return hit && destination.contains(hit) ? { clientX, clientY } : undefined;
+    },
+    "visible drop target " + destination.getAttribute("data-board-column"),
+  );
   const from = source.getBoundingClientRect();
-  const to = destination.getBoundingClientRect();
   const start = { clientX: from.x + 30, clientY: from.y + 20 };
   source.dispatchEvent(
     new PointerEvent("pointerdown", {
@@ -525,19 +534,17 @@ async function dragCard(id: string, destination: Element) {
   try {
     document.dispatchEvent(
       new PointerEvent("pointermove", {
+        ...target,
         bubbles: true,
         pointerId: 1,
-        clientX: to.x + to.width / 2,
-        clientY: to.y + Math.min(60, to.height / 2),
       }),
     );
     await sleep(50);
     document.dispatchEvent(
       new PointerEvent("pointerup", {
+        ...target,
         bubbles: true,
         pointerId: 1,
-        clientX: to.x + to.width / 2,
-        clientY: to.y + Math.min(60, to.height / 2),
       }),
     );
   } finally {
@@ -559,21 +566,31 @@ async function drag() {
       list.findIndex((entry) => entry.id === b.id) < list.findIndex((entry) => entry.id === a.id)
     );
   }, "native reorder");
-  const beforeInvalid = await item(a.id);
-  await dragCard(a.id, column("done")!);
-  const afterInvalid = await item(a.id);
-  check(
-    taskInboxStage(afterInvalid) === "ready" &&
-      !afterInvalid.sessionId &&
-      afterInvalid.revision === beforeInvalid.revision,
-    "Invalid drop fabricated completion or a run",
-  );
   await dragCard(a.id, column("running")!);
   const real = await stage(a.id, "review");
   check(
     real.state === "started" && real.sessionId && real.runId,
     "Valid ready-to-running drop did not create a real execution",
   );
+  const manualReview = await create("拖动登记待审核");
+  const sessions = sessionCount();
+  for (const [entry, target] of [
+    [b, "done"],
+    [manualReview, "review"],
+  ] as const) {
+    const before = await item(entry.id);
+    await dragCard(entry.id, column(target)!);
+    const recorded = await stage(entry.id, target);
+    check(
+      recorded.recordedStage === target &&
+        recorded.revision > before.revision &&
+        !recorded.sessionId &&
+        !recorded.runId &&
+        recorded.reviews?.some((review) => review.verdict === "record" && !review.runId) &&
+        sessionCount() === sessions,
+      `Manual drop to ${target} must persist a record without creating any execution`,
+    );
+  }
   const order = (await all()).map((entry) => ({
     id: entry.id,
     stage: taskInboxStage(entry),

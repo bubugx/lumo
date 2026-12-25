@@ -2,12 +2,19 @@ import React, { useEffect, useState } from "react";
 import { ActivityIndicator, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { taskInboxStage, type TaskInboxItem } from "@lumo/protocol/task-inbox";
+import { sessionResultReadCapability } from "@lumo/protocol/remote-types";
 import type { MobileSession } from "./connection-types";
+import { connection } from "./connection";
 import { colors } from "./mobile-theme";
 import { styles } from "./mobile-styles";
 import { taskArchived } from "./task-center-state";
 
-type ResultIndicator = { kind: "completed" | "error"; id: string; run: string };
+type ResultIndicator = {
+  kind: "completed" | "error";
+  id: string;
+  run: string;
+  resultId?: string;
+};
 type Indicator = { kind: "running" | "approval" | "review" } | ResultIndicator;
 
 export const indicatorLabels = {
@@ -60,11 +67,13 @@ function sessionIndicator(session: MobileSession): Indicator | undefined {
   if (session.archivedAt) return;
   const active = activeIndicator(session);
   if (active) return active;
+  if (session.result?.viewed) return;
   const last = session.messages.at(-1);
-  const failed =
-    session.status === "error" ||
-    session.teamRun?.status === "error" ||
-    (session.status === "idle" && last?.status === "error");
+  const failed = session.result
+    ? session.result.kind === "error"
+    : session.status === "error" ||
+      session.teamRun?.status === "error" ||
+      (session.status === "idle" && last?.status === "error");
   if (!failed && session.status !== "completed") return;
   return {
     kind: failed ? "error" : "completed",
@@ -75,6 +84,7 @@ function sessionIndicator(session: MobileSession): Indicator | undefined {
       last?.id ||
       session.teamRun?.id ||
       String(session.created),
+    resultId: session.result?.id,
   };
 }
 
@@ -110,12 +120,15 @@ export function useTaskIndicators(deviceId?: string) {
   // Keep only the last viewed outcome for each row, scoped to the paired computer.
   const result = (indicator: ResultIndicator) => ({
     key: JSON.stringify([deviceId, indicator.id]),
-    value: JSON.stringify([indicator.kind, indicator.run]),
+    value: JSON.stringify([indicator.kind, indicator.resultId ?? indicator.run]),
   });
   const isViewed = (indicator?: Indicator) => {
     if (!indicator || !("id" in indicator)) return false;
     const { key, value } = result(indicator);
-    return viewed[key] === value;
+    return (
+      viewed[key] === value ||
+      (!!indicator.resultId && viewed[key] === JSON.stringify([indicator.kind, indicator.run]))
+    );
   };
   const markViewed = (indicator?: Indicator) => {
     if (!indicator || !("id" in indicator)) return;
@@ -125,11 +138,36 @@ export function useTaskIndicators(deviceId?: string) {
     setViewed((current) => ({ ...current, ...change }));
     void AsyncStorage.mergeItem(storageKey, JSON.stringify(change)).catch(() => {});
   };
+  const markSessionViewed = (session: MobileSession) => {
+    if (
+      session.result &&
+      (session.messageView === "preview" ||
+        session.historyVersion !== session.detailVersion ||
+        (session.messageTotal && !session.messages.length))
+    )
+      return;
+    const indicator = sessionIndicator(session);
+    if (!indicator || !("id" in indicator)) return;
+    markViewed(indicator);
+    if (
+      deviceId &&
+      indicator.resultId &&
+      connection.snapshotFor(deviceId)?.snapshot.capabilities?.includes(sessionResultReadCapability)
+    ) {
+      void connection
+        .requestToDevice(deviceId, "mark_session_viewed", {
+          sessionId: session.id,
+          resultId: indicator.resultId,
+        })
+        .catch(() => {});
+    }
+  };
   return {
     session: sessionIndicator,
     task: inboxIndicator,
     isViewed,
     markViewed,
+    markSessionViewed,
   };
 }
 

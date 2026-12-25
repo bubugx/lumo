@@ -1113,7 +1113,7 @@ try {
       );
       pass("五列新增按阶段落库；手动交付登记不伪造执行", await rpc("creation"));
       const ordering = await rpc("drag");
-      pass("合法拖拽启动真实执行，禁止伪造审核，列内排序写入SQLite", ordering);
+      pass("拖拽可启动真实执行或手工标记审核与完成，列内排序写入 SQLite", ordering);
       pass("真实Conversation在任务页审批、回答、补充要求且保持原会话", await rpc("conversation"));
       pass("同任务审核退回、原会话再执行、通过完成并保留审核记录", await rpc("review"));
       pass(

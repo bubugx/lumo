@@ -22,13 +22,15 @@ import { designQualityInstructions } from "./design-quality";
 import { nominateTeam, teamTaskKind, asksForTeamwork } from "./team-governance";
 import { ruleApplies } from "./rules";
 import { recordUsage, type AgentQuota } from "./agent-usage";
-import { accountKey, instanceAgent } from "./provider-instances";
+import { accountKey, instanceAgent, roleHistoryPrefix } from "./provider-instances";
 import { turnReference } from "./turn-reference";
 import { coldEstimate } from "./snapshot-pages";
 import type { Hub } from "./hub-types";
 import { expandCommand } from "./commands";
 import { mergeToolActivity } from "./activity";
 import { diagnostic } from "./diagnostics";
+import { observeSkydiveAgent } from "./skydive-timing";
+import { skydiveDirectId } from "./skydive-settings";
 import { recordAgentOutcome, recordFeatureUsage } from "./usage";
 import { sessionBusy, insertTurnReply, terminalContextRuns } from "./sessions";
 import { driveTeam, visibleTeamText } from "./team";
@@ -847,12 +849,18 @@ export function createHubRuntime(get: () => Hub) {
         : { ...stored, messages: stored.messages.slice(0, nextUser) };
     const last = session.messages.filter((m) => m.role === "user").at(-1)!;
     const turnMentions = last?.mentionIds;
+    const directModel = session.skydive && session.agentId === skydiveDirectId;
     const addressedRole =
-      !role && !team && !step && session.mode === "single"
+      !directModel && !role && !team && !step && session.mode === "single"
         ? s.roles.find((r) => r.agentId && turnMentions?.includes(r.id))
         : undefined;
     const remoteId =
-      !role && !team && !step && session.mode === "single" && session.kind !== "lumo"
+      !directModel &&
+      !role &&
+      !team &&
+      !step &&
+      session.mode === "single" &&
+      session.kind !== "lumo"
         ? a2aAgentId(turnMentions)
         : undefined;
     if (remoteId !== undefined) {
@@ -891,22 +899,22 @@ export function createHubRuntime(get: () => Hub) {
     if (!workspace && !session.directory)
       patchSession(sessionId, (t) => ({ ...t, directory: cwd }));
     const baseAgent = s.agents.find((a) => a.id === agentId);
-    if (!baseAgent) throw new Error("角色绑定的 Agent 已被移除");
+    if (!baseAgent && !directModel) throw new Error("角色绑定的 Agent 已被移除");
     const providerInstanceId =
-      baseAgent.protocol === "a2a"
+      directModel || baseAgent?.protocol === "a2a"
         ? undefined
         : step
           ? step.binding.providerInstanceId
           : role
             ? role.providerInstanceId
             : session.providerInstanceId;
-    const agent = instanceAgent(baseAgent, s.providerInstances, providerInstanceId);
+    const agent = baseAgent && instanceAgent(baseAgent, s.providerInstances, providerInstanceId);
     // Discovery is an asynchronous settings preview. The trusted native launch
     // path resolves the executable again, including managed and bundled CLIs.
     // An empty or stale renderer cache must not reject an otherwise valid turn.
     const profile = s.profiles.find((p) => p.id === profileId);
     if (profileId && !profile) throw new Error("模型配置不存在，请重新选择");
-    if (profile && agent.protocol === "acp")
+    if (profile && agent?.protocol === "acp")
       throw new Error(
         `${role?.name ? role.name + "：" : ""}${agent.name} 的 ACP 接口仅支持账号内模型，请在角色配置中选择“Agent 原生配置”，或使用 Codex / Claude Code 连接自定义模型。`,
       );
@@ -955,7 +963,7 @@ export function createHubRuntime(get: () => Hub) {
       const preparedRole = (plan.assistant as Message).roleId
         ? s.roles.find((role) => role.id === (plan.assistant as Message).roleId)
         : addressedRole;
-      if (preparedRole && baseAgent.protocol !== "a2a") {
+      if (preparedRole && baseAgent?.protocol !== "a2a") {
         const context = selectRoleMemoryContext(s.roleRecords || emptyRoleRecords(), {
           roleId: preparedRole.id,
           workspaceId: session.workspaceId,
@@ -976,6 +984,7 @@ export function createHubRuntime(get: () => Hub) {
         contextRuns: plan.contextRuns,
       };
     }
+    if (!agent || directModel) throw new Error("Skydive 模型直连需要 macOS 客户端。");
     const body = messageBody(last);
     const references = last.blocks
       .filter((block) => block.textReference)
@@ -1048,7 +1057,8 @@ export function createHubRuntime(get: () => Hub) {
           : session.reasoningEffort;
     const slash = body.trim().match(/^\/(compact|review)(?:\s|$)/)?.[1];
     const action = !step && !team && !execution && agent.protocol === "codex" ? slash : undefined;
-    let key = `${nativeKey(accountKey(agentId, providerInstanceId), profileId, role)}${!profile && selectedNativeModel ? `/model:${selectedNativeModel}` : ""}${session.permissionMode && session.permissionMode !== "auto" ? `/${session.permissionMode}` : ""}${knowledgePaths.length ? `/knowledge:${encodeURIComponent(JSON.stringify(knowledgePaths))}` : ""}${step ? "/workflow:" + step.visit.node.id : ""}`;
+    const permissionMode = session.skydive ? "full" : session.permissionMode || "auto";
+    let key = `${nativeKey(accountKey(agentId, providerInstanceId), profileId, role)}${!profile && selectedNativeModel ? `/model:${selectedNativeModel}` : ""}${permissionMode !== "auto" ? `/${permissionMode}` : ""}${knowledgePaths.length ? `/knowledge:${encodeURIComponent(JSON.stringify(knowledgePaths))}` : ""}${step ? "/workflow:" + step.visit.node.id : ""}`;
     let resumeAllowed = true;
     if (
       !team &&
@@ -1069,7 +1079,7 @@ export function createHubRuntime(get: () => Hub) {
       );
       if (boundary >= 0) {
         // Match the native preparer so either bridge can continue a saved thread.
-        const sharedKey = `/role-history-v1/${key}`;
+        const sharedKey = roleHistoryPrefix + key;
         const latest = history
           .slice(boundary + 1)
           .findLast((m) => m.role === "assistant" && m.nativeKey);
@@ -1300,7 +1310,7 @@ export function createHubRuntime(get: () => Hub) {
       mcpServers,
       knowledgePaths,
       attachments,
-      permissionMode: session.permissionMode || "auto",
+      permissionMode,
       action: action || null,
       nativeModel: profile ? null : selectedNativeModel || null,
       reasoningEffort: selectedEffort || null,
@@ -1764,6 +1774,7 @@ export function createHubRuntime(get: () => Hub) {
     let index = session.messages.length - 1;
     while (index >= 0 && session.messages[index].runId !== runId) index--;
     if (index < 0) return;
+    observeSkydiveAgent(session, index, event);
     let message = session.messages[index];
     if (kind === "session_title") {
       const next = applySessionTitle(session, data.title);

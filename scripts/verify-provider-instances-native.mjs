@@ -5,7 +5,10 @@ import { mkdir, mkdtemp, writeFile, readFile, chmod, rm } from "node:fs/promises
 import { tmpdir, homedir } from "node:os";
 import { resolve, join } from "node:path";
 import assert from "node:assert/strict";
-const output = resolve("work/deploy/provider-instances-native");
+const output = resolve(
+  process.env.LUMO_QA_ACCOUNT_BUILD || "work/deploy/provider-instances-native",
+);
+const results = resolve(process.env.LUMO_QA_ACCOUNT_RESULTS || "work/agent-install-research");
 const visual = process.env.LUMO_QA_VISUAL === "1";
 const screenshots = process.env.LUMO_QA_AUTH_SCREENSHOTS;
 const productName = visual ? "Lumo Accounts QA" : "Lumo";
@@ -16,7 +19,9 @@ const cliCommands = {
   claude: process.env.LUMO_QA_CLAUDE_COMMAND || "claude",
 };
 await rm(qaRoot, { recursive: true, force: true });
-const temp = await mkdtemp(join(tmpdir(), "lumo-provider-accounts-"));
+const temp = await mkdtemp(
+  join(process.env.LUMO_QA_ACCOUNT_TEMP_ROOT || tmpdir(), "lumo-provider-accounts-"),
+);
 const windowHelper = join(temp, "qa-window");
 if (screenshots) {
   await mkdir(screenshots, { recursive: true });
@@ -175,7 +180,11 @@ let closeAccounts,reopenAccounts;function Root(){const[current,setCurrent]=React
  await listen('host-event',event=>stream.receive(event.payload));stream.startPolling(100);
  await call('focus_main');
  createRoot(document.getElementById('root')).render(<Root/>);
- await until(()=>document.querySelector('[aria-label="新账号名称"]'),'账号管理弹窗');
+ await until(()=>document.querySelector('[role="dialog"] summary')?.textContent.trim()==='新增或编辑账号','账号管理弹窗');
+ const accountEditor=[...document.querySelectorAll('[role="dialog"] summary')].find(item=>item.textContent.trim()==='新增或编辑账号');
+ check(!accountEditor.closest('details').open,'账号编辑管理默认展开');
+ accountEditor.click();
+ await until(()=>document.querySelector('[aria-label="新账号名称"]')?.getClientRects().length,'展开账号编辑');
  const ids=[];
  for(const name of ['工作账号','私人账号']){
    const input=fill('新账号名称',name);await wait(60);input.closest('form').requestSubmit();
@@ -255,10 +264,15 @@ let closeAccounts,reopenAccounts;function Root(){const[current,setCurrent]=React
    if(item.id==='cursor'){
      let duplicate=false;try{await call('provider_account_login',{agent})}catch{duplicate=true}
      check(duplicate,'同一账号可同时启动两个登录');
-     await call('terminal_write',{id:login.id,data:'reject\\r'});
-     await until(async()=>!(await call('terminal_open',{id:login.id,cwd:login.cwd,sessionId:login.sessionId})).running,'失败退出');
-     check((await call('terminal_open',{id:login.id,cwd:login.cwd,sessionId:login.sessionId})).exitSuccess===false,'失败退出被误报为成功');
+     const replacement=await call('provider_account_login',{agent,restart:true});
+     check(replacement.id!==login.id&&replacement.sessionId===login.sessionId,'重新发起未替换同一账号的认证进程');
+     check(!(await call('terminal_list')).some(item=>item.id===login.id),'旧的登录进程仍存在');
      await call('terminal_close',{id:login.id});
+     check((await call('terminal_list')).some(item=>item.id===replacement.id&&item.running),'关闭旧登录进程影响了新登录');
+     await call('terminal_write',{id:replacement.id,data:'reject\\r'});
+     await until(async()=>!(await call('terminal_open',{id:replacement.id,cwd:replacement.cwd,sessionId:replacement.sessionId})).running,'失败退出');
+     check((await call('terminal_open',{id:replacement.id,cwd:replacement.cwd,sessionId:replacement.sessionId})).exitSuccess===false,'失败退出被误报为成功');
+     await call('terminal_close',{id:replacement.id});
      reopenAccounts(agent,true);
      await until(()=>document.querySelector('[aria-label="CLI 认证"]'),'直接发起后台认证');
      check(!document.querySelector('[aria-label="账号登录终端"]'),'直接登录默认展开详情');
@@ -274,7 +288,11 @@ let closeAccounts,reopenAccounts;function Root(){const[current,setCurrent]=React
        document.querySelector('.provider-login summary').click();
        await until(()=>!document.querySelector('.provider-login-terminal'),'收起认证详情');
      }
-     await call('terminal_write',{id:restarted.id,data:'approve\\r'});
+     press('重新发起登录');
+     await until(async()=>(await call('terminal_list')).some(t=>t.running&&t.sessionId===login.sessionId&&t.id!==restarted.id),'界面重新发起登录');
+     const fromUi=(await call('terminal_list')).find(t=>t.running&&t.sessionId===login.sessionId);
+     check(!(await call('terminal_list')).some(t=>t.id===restarted.id),'界面重新发起保留了旧认证进程');
+     await call('terminal_write',{id:fromUi.id,data:'approve\\r'});
      await until(()=>[...document.querySelectorAll('[role="status"]')].some(el=>el.textContent.includes('检查通过')),'默认账号自动确认');
      press('退出登录');
      await until(()=>[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='确认退出登录'&&!b.disabled),'退出登录确认');
@@ -300,7 +318,7 @@ let closeAccounts,reopenAccounts;function Root(){const[current,setCurrent]=React
    }
    authMatrix.push(item.id);
  }
- stream.stop();if(${visual})reopenAccounts();await post('/result',{passed:true,authMatrix,managedLauncher:true,defaultLoginRetryCancelLogout:true,uiCreateRenameLogin:true,directLoginPty:true,detailsCollapsedByDefault:true,optionalAuth:{externalLogin:true,apiKey:true,customModelWhileAuthPending:true},modelsIsolated:true,tasksIsolated:true,nativeIdsIsolated:true,usageIsolated:true,activeLoginRefused:true,persistedSelection:true,realCliIsolation:actual,engine:'actual macOS WebKit'});
+ stream.stop();if(${visual})reopenAccounts();await post('/result',{passed:true,authMatrix,managedLauncher:true,defaultLoginRetryCancelLogout:true,restartReplacesOnlyPreviousLogin:true,uiCreateRenameLogin:true,directLoginPty:true,detailsCollapsedByDefault:true,optionalAuth:{externalLogin:true,apiKey:true,customModelWhileAuthPending:true},modelsIsolated:true,tasksIsolated:true,nativeIdsIsolated:true,usageIsolated:true,activeLoginRefused:true,persistedSelection:true,realCliIsolation:actual,engine:'actual macOS WebKit'});
 }catch(error){await post('/result',{passed:false,error:String(error)+' '+String(error.stack||''),body:document.body.innerText.slice(-3500)});}})();`;
 try {
   await build({
@@ -398,8 +416,9 @@ try {
     "Run escaped isolated account directories",
   );
   const final = { ...report, checkedAt: new Date().toISOString() };
+  await mkdir(results, { recursive: true });
   await writeFile(
-    "work/agent-install-research/provider-instances-native-result.json",
+    join(results, "provider-instances-native-result.json"),
     JSON.stringify(final, null, 2),
   );
   assert.equal(report.passed, true, JSON.stringify(report));
