@@ -1,4 +1,17 @@
+import type { Hub } from "./hub-types";
 import type { Agent, Detection } from "./types";
+
+const scanning = { label: "检测 Agent 中…", retry: false } as const;
+const failed = { label: "Agent 检测失败", retry: true } as const;
+
+/** A refresh must not replace known results, including installed: false. */
+export function initialAgentDiscovery(
+  state: Pick<Hub, "detections" | "detecting" | "detectionFailed">,
+) {
+  if (state.detections.length) return;
+  if (state.detecting) return scanning;
+  if (state.detectionFailed) return failed;
+}
 
 /** Readiness belongs to the launch configuration that was actually probed. */
 export function agentDetectionKey(agent: Agent) {
@@ -29,11 +42,13 @@ export function createAgentDetector({
   agents,
   probe,
   publish,
+  onFailure,
   setDetecting,
 }: {
   agents: () => Agent[];
   probe: (agents: Agent[]) => Promise<Detection[]>;
   publish: (detections: Detection[]) => void;
+  onFailure?: () => void;
   setDetecting: (detecting: boolean) => void;
 }) {
   let pending: Promise<void> | undefined;
@@ -54,6 +69,10 @@ export function createAgentDetector({
             publish(results.filter((result) => ids.has(result.id)));
             return;
           }
+        })
+        .catch((error) => {
+          onFailure?.();
+          throw error;
         })
         .finally(() => {
           pending = undefined;

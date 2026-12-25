@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 import { Plus } from "lucide-react";
+import type { initialAgentDiscovery } from "../lib/agent-detection";
+import { useHub } from "../lib/store";
 import { agentSelection } from "../lib/agent-selection";
 import type { Agent, PermissionMode, Session } from "../lib/types";
 import {
@@ -9,6 +11,7 @@ import {
   type ContextKind,
 } from "./ComposerControls";
 import { ModelPicker } from "./ModelPicker";
+import { RefreshButton } from "./RefreshButton";
 import { Menu, Select } from "./Select";
 
 export function ComposerAddMenu({
@@ -66,7 +69,7 @@ export function ConversationComposerToolbar({
   session,
   agent,
   installed,
-  detecting,
+  discovery,
   permission,
   onPermissionChange,
   onPickFiles,
@@ -92,7 +95,7 @@ export function ConversationComposerToolbar({
   >;
   agent?: Agent;
   installed: Agent[];
-  detecting: boolean;
+  discovery?: ReturnType<typeof initialAgentDiscovery>;
   permission: PermissionMode;
   onPermissionChange: (mode: PermissionMode) => void;
   onPickFiles: () => void;
@@ -134,13 +137,21 @@ export function ConversationComposerToolbar({
               disabled={disabled}
               options={installed.map(({ id, name }) => ({ value: id, label: name }))}
               placeholder={
-                detecting ? "检测 Agent 中…" : agent ? "当前 Agent 不可用" : "无可用 Agent"
+                discovery?.label ??
+                (agent ? "当前 Agent 不可用" : installed.length ? "请选择 Agent" : "无可用 Agent")
               }
               onValueChange={(agentId) => {
                 onLeaveAgent?.();
                 patch({ agentId, ...agentSelection(agentId), nativeIds: {} });
               }}
             />
+            {discovery?.retry && (
+              <RefreshButton
+                title="重新检测 Agent"
+                aria-label="重新检测 Agent"
+                onRefresh={() => useHub.getState().detect()}
+              />
+            )}
             <ModelPicker
               agent={agent ? { ...agent, instanceId: session?.providerInstanceId } : undefined}
               session={session}

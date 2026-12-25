@@ -21,6 +21,7 @@ import {
   type UsageRecord,
   type UsageTrendPoint,
 } from "../lib/agent-usage";
+import { initialAgentDiscovery } from "../lib/agent-detection";
 import { agentSelection, rememberAgentSelection } from "../lib/agent-selection";
 import {
   useComputerConnection,
@@ -70,7 +71,7 @@ export function UsageViewer({
     (connection?.authorization === "revoked" ? undefined : remoteSummary);
   const {
     agents,
-    detecting,
+    discovery,
     detections,
     instances,
     selectedAgentId,
@@ -84,7 +85,7 @@ export function UsageViewer({
           : undefined;
       return {
         agents: state.agents,
-        detecting: state.detecting,
+        discovery: initialAgentDiscovery(state),
         detections: state.detections,
         instances: state.providerInstances,
         selectedAgentId: selected?.agentId,
@@ -156,7 +157,7 @@ export function UsageViewer({
   else if (profileId) status = "自定义模型配置的额度由服务商提供";
   else if (instanceId && !instance) status = "账号已移除";
   else if (!agent || !supportsQuota(agent, instanceId)) status = "暂不支持查询订阅额度";
-  else if (!installed) status = detecting ? "检测 Agent 中…" : "未检测到 CLI，暂无法查询额度";
+  else if (!installed) status = discovery?.label ?? "未检测到 CLI，暂无法查询额度";
   else if (summary)
     status = `${summary.name} ${read?.error ? "上次剩余" : "剩余"} ${quotaRemaining(summary.window.usedPercent)}`;
   else if (read?.error) status = read.error;
@@ -284,12 +285,12 @@ function UsageOverview({
   refreshAccounts: () => Promise<void>;
 }) {
   const state = useHub(
-    useShallow(({ agents, detecting, detections, providerInstances, usageRecords }) => ({
-      agents,
-      detecting,
-      detections,
-      providerInstances,
-      usageRecords,
+    useShallow((hub) => ({
+      agents: hub.agents,
+      discovery: initialAgentDiscovery(hub),
+      detections: hub.detections,
+      providerInstances: hub.providerInstances,
+      usageRecords: hub.usageRecords,
     })),
   );
   const quotas = useHub((hub) => hub.agentQuotas);
@@ -333,9 +334,7 @@ function UsageOverview({
           ? "账号已移除"
           : !supported
             ? "暂不支持查询订阅额度"
-            : state.detecting
-              ? "检测 Agent 中…"
-              : "未检测到 CLI";
+            : (state.discovery?.label ?? "未检测到 CLI");
       return {
         ...row,
         key,
@@ -370,6 +369,15 @@ function UsageOverview({
           {remote && <p>以下为本机 Agent 账号的额度</p>}
         </div>
         <div className="usage-overview-actions">
+          {state.discovery?.retry && (
+            <RefreshButton
+              className="text-button"
+              aria-label="重新检测 Agent"
+              onRefresh={() => useHub.getState().detect()}
+            >
+              重新检测
+            </RefreshButton>
+          )}
           {someQueryable && (
             <RefreshButton className="text-button" onRefresh={refreshAccounts}>
               刷新全部
