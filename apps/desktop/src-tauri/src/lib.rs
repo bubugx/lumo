@@ -3449,11 +3449,16 @@ mod git_tests {
         for directory in [&managed, &external] {
             std::fs::write(directory.join(filename), b"fixture").unwrap();
         }
-        let search = std::env::join_paths([&managed, &external]).unwrap();
-        assert_eq!(
-            resolve_command("codex", &search.to_string_lossy()),
-            Some(managed.join(filename).to_string_lossy().into_owned())
-        );
+        // Windows may return codex.EXE from PATHEXT for a codex.exe file.
+        // Check the selected file, including directory precedence, in both orders.
+        for (first, second) in [(&managed, &external), (&external, &managed)] {
+            let search = std::env::join_paths([first, second]).unwrap();
+            let found = resolve_command("codex", &search.to_string_lossy()).unwrap();
+            assert_eq!(
+                std::fs::canonicalize(found).unwrap(),
+                std::fs::canonicalize(first.join(filename)).unwrap()
+            );
+        }
         let explicit = external.join(filename).to_string_lossy().into_owned();
         assert_eq!(resolve_command(&explicit, &empty), Some(explicit));
         std::fs::remove_dir_all(root).unwrap();
