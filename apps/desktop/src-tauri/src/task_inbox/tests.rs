@@ -21,6 +21,7 @@ fn conversation_followup_reuses_original_and_tracks_real_runs_without_dispatch()
     crate::storage::save(&file, &snapshot).unwrap();
     let first = connections::from_session(&store, &snapshot, "original-chat", None, true, ready_proposal("follow")).unwrap();
     assert_eq!(first.session_id.as_deref(), Some("original-chat"));
+    assert_eq!(first.draft.permission_mode, "ask");
     assert!(first.execution_linked);
     assert_eq!(first.stage.as_deref(), Some("ready"));
     assert!(first.run_id.is_none());
@@ -37,8 +38,14 @@ fn conversation_followup_reuses_original_and_tracks_real_runs_without_dispatch()
     assert_eq!(review.stage.as_deref(), Some("review"));
     let done = board::apply(&store, &action(&review, "accept-follow", "accept")).unwrap();
     assert_eq!(done.stage.as_deref(), Some("done"));
-    let item = connections::from_session(&store, &snapshot, "original-chat", Some("original-message"), false, ready_proposal("message")).unwrap();
+    let independent = || {
+        let mut proposal = ready_proposal("message");
+        proposal.draft.permission_mode = "default".into();
+        proposal
+    };
+    let item = connections::from_session(&store, &snapshot, "original-chat", Some("original-message"), false, independent()).unwrap();
     assert_eq!(item.state, "pending");
+    assert_eq!(item.draft.permission_mode, "default");
     assert!(item.session_id.is_none());
     assert_eq!(item.source.session_id.as_deref(), Some("original-chat"));
     assert_eq!(item.source.evidence.as_deref(), Some("原始事项"));
@@ -1559,7 +1566,7 @@ fn tool_proposals_persist_explicit_stages_and_preserve_the_legacy_receipt() {
     let create = |key: &str, stage, evidence: Option<&str>| {
         let mut source = plugin.clone();
         source.evidence = evidence.map(str::to_owned);
-        submit_with_stage(&store, ready_proposal(key), source, stage)
+        submit_with_stage(&store, ready_proposal(key), source, stage, None)
     };
 
     let original = submit(&store, ready_proposal("legacy"), plugin.clone()).unwrap();
@@ -1574,7 +1581,7 @@ fn tool_proposals_persist_explicit_stages_and_preserve_the_legacy_receipt() {
     assert_eq!(ready.state, "pending");
     assert!(ready.run_id.is_none());
     assert!(submit_with_stage(
-        &store, proposal("missing"), plugin.clone(), Some(InitialStage::Ready),
+        &store, proposal("missing"), plugin.clone(), Some(InitialStage::Ready), None,
     ).is_err());
     assert!(create("no-evidence", Some(InitialStage::Review), Some(" ")).is_err());
 
@@ -1598,6 +1605,32 @@ fn tool_proposals_persist_explicit_stages_and_preserve_the_legacy_receipt() {
 }
 
 #[test]
+fn generated_task_permissions_preserve_existing_proposal_and_deletion_receipts() {
+    let (_dir, store) = store();
+    let mut source = source();
+    source.kind = "schedule".into();
+    let legacy = submit(&store, ready_proposal("old-proposal"), source.clone()).unwrap();
+    let create = |key: &str, title: &str| {
+        let mut proposal = ready_proposal(key);
+        proposal.draft.title = title.into();
+        proposal.draft.permission_mode = "default".into();
+        submit_with_stage(&store, proposal, source.clone(), None, Some("ask"))
+    };
+    let title = &legacy.draft.title;
+    let replay = create("old-proposal", title).unwrap();
+    assert_eq!(replay.id, legacy.id);
+    assert_eq!(replay.draft.permission_mode, "ask");
+    assert!(create("old-proposal", "不同的任务").unwrap_err().contains("不同内容"));
+
+    let generated = create("new-proposal", title).unwrap();
+    assert_eq!(generated.draft.permission_mode, "default");
+    assert_eq!(create("new-proposal", title).unwrap().id, generated.id);
+
+    board::apply(&store, &action(&legacy, "delete-old", "delete")).unwrap();
+    assert!(create("old-proposal", title).unwrap_err().contains("已被永久删除"));
+}
+
+#[test]
 fn externally_running_tasks_can_record_a_delivery_without_starting_a_run() {
     let (_dir, store) = store();
     let mut plugin = source();
@@ -1605,7 +1638,7 @@ fn externally_running_tasks_can_record_a_delivery_without_starting_a_run() {
     let create = |evidence: Option<&str>| {
         let mut source = plugin.clone();
         source.evidence = evidence.map(str::to_owned);
-        submit_with_stage(&store, ready_proposal("track"), source, Some(InitialStage::Running))
+        submit_with_stage(&store, ready_proposal("track"), source, Some(InitialStage::Running), None)
     };
     assert!(create(None).is_err());
     assert_eq!(list(&store, None, 0, 10).unwrap().total, 0);

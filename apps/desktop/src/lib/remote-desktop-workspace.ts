@@ -51,7 +51,12 @@ export class RemoteDesktopWorkspace {
           ).data,
       );
     }
-    if (command === "git_changes") return call(command, { cwd });
+    if (command === "git_changes")
+      return call(command, {
+        cwd,
+        ...(args.fresh === true ? { fresh: true } : {}),
+        ...(args.cachedOnly === true ? { cachedOnly: true } : {}),
+      });
     if (command === "search_workspace_files") {
       if (typeof args.query !== "string" || args.query.length > 1000) throw Error("搜索内容无效");
       return call(command, { cwd, query: args.query });

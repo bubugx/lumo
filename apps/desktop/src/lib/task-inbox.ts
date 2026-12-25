@@ -329,7 +329,8 @@ export function createTaskInboxClient(backend: {
             : {}),
         },
       });
-      if (stage === "running" && item.state !== "started") item = await api.start(item, draft);
+      if (stage === "running" && item.state !== "started")
+        item = await api.start(item, draftFor(item));
       await refresh();
       return item;
     },

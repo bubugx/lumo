@@ -132,14 +132,12 @@ function App() {
       else focus();
     });
     window.addEventListener("focus", focus);
-    const timer = setInterval(focus, 30000);
     return () => {
       ++generation.current;
       ++contextEpoch.current;
       unsubscribe?.();
       visibility?.();
       window.removeEventListener("focus", focus);
-      clearInterval(timer);
       dismissFeedback.current?.();
     };
   }, [refresh]);

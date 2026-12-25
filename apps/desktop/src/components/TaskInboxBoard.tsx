@@ -49,8 +49,28 @@ export function inboxStageName(item: TaskInboxItem) {
   return taskInboxStatus(item);
 }
 export function canMoveInboxTask(item: TaskInboxItem, target: InboxBoardStage) {
-  if (!item.recordedStage && taskInboxStage(item) === "review" && target !== "review") return false;
+  // Returning a delivery for rework requires a note in the execution conversation.
+  if (!item.recordedStage && taskInboxStage(item) === "review" && target === "running")
+    return false;
   return taskInboxCanMove(item, target);
+}
+
+export function taskQueueMenuItems(
+  columns: TaskWorkflowColumn[],
+  currentId: string | undefined,
+  onChange: (columnId?: string) => void,
+  disabled: boolean,
+) {
+  return [
+    ...(currentId ? [{ label: "移出队列", disabled, onSelect: () => onChange() }] : []),
+    ...columns
+      .filter((column) => column.id !== currentId)
+      .map((column) => ({
+        label: `移入${column.name}`,
+        disabled,
+        onSelect: () => onChange(column.id),
+      })),
+  ];
 }
 
 export type TaskBoardMove = { id: string; stage: InboxBoardStage; beforeId?: string };
@@ -70,7 +90,6 @@ type BoardProps = {
   visibleStages: InboxBoardStage[];
   stageOrder: InboxBoardStage[];
   onReorder: (stage: InboxBoardStage, target: InboxBoardStage) => void;
-  compact: boolean;
   filtered: boolean;
   onResetFilters: () => void;
   agentName: (id: string) => string;
@@ -211,13 +230,7 @@ export function TaskInboxBoard(props: BoardProps) {
   }, [props.visibleStages]);
   useTaskBoardMotion(
     board,
-    JSON.stringify([
-      props.visibleStages,
-      props.compact,
-      props.filtered,
-      props.selecting,
-      columnDrag.dragging,
-    ]),
+    JSON.stringify([props.visibleStages, props.filtered, props.selecting, columnDrag.dragging]),
     !!dragged || !!columnDrag.dragging,
   );
   useEffect(() => {
@@ -403,7 +416,7 @@ export function TaskInboxBoard(props: BoardProps) {
             className={`inbox-board-scroll${dragged || columnDrag.dragging ? " is-dragging" : ""}`}
             ref={board}
           >
-            <div className={`inbox-board${props.compact ? " compact" : ""}`}>
+            <div className="inbox-board">
               {orderedStages
                 .filter((stage) => props.visibleStages.includes(stage.id))
                 .map((stage) => {
@@ -632,28 +645,12 @@ export function TaskInboxBoard(props: BoardProps) {
                                             computerReference(item.id)?.deviceId ===
                                               props.workflowOwner &&
                                             !item.management?.archivedAt
-                                              ? [
-                                                  ...(item.automation?.columnId
-                                                    ? [
-                                                        {
-                                                          label: "移回默认队列",
-                                                          disabled: props.busy,
-                                                          onSelect: () => props.onQueue?.(item),
-                                                        },
-                                                      ]
-                                                    : []),
-                                                  ...(props.columns || [])
-                                                    .filter(
-                                                      (column) =>
-                                                        column.id !== item.automation?.columnId,
-                                                    )
-                                                    .map((column) => ({
-                                                      label: `移入${column.name}`,
-                                                      disabled: props.busy,
-                                                      onSelect: () =>
-                                                        props.onQueue?.(item, column.id),
-                                                    })),
-                                                ]
+                                              ? taskQueueMenuItems(
+                                                  props.columns || [],
+                                                  item.automation?.columnId,
+                                                  (columnId) => props.onQueue?.(item, columnId),
+                                                  props.busy,
+                                                )
                                               : []),
                                             ...inboxStages
                                               .filter((target) => target.id !== stage.id)

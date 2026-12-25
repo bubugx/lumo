@@ -47,7 +47,8 @@ else {
     errors = [];
   page.setDefaultTimeout(12000);
   page.on("pageerror", (error) => errors.push(error.message));
-  const capture = (name) => page.screenshot({ path: join(output, name + ".png") });
+  const capture = (name, options = {}) =>
+    page.screenshot({ path: join(output, name + ".png"), ...options });
   const card = page.locator('[data-task-id="delete-task"]');
   const recycle = page.locator("[data-board-delete]");
   const dragTo = async (card, target) => {
@@ -80,15 +81,64 @@ else {
     assert(Math.abs(r.x - content.x) < 1 && Math.abs(r.width - content.width) < 1);
     assert(Math.abs(r.y - f.y) < 1 && Math.abs(r.height - f.height) < 1);
   };
+  const more = page.getByRole("button", { name: "更多任务操作", exact: true });
   const openSettings = async () => {
-    await page.getByRole("button", { name: "更多任务操作", exact: true }).click();
+    await more.click();
     await page.getByRole("menuitem", { name: "自动调度设置", exact: true }).click();
     await page.getByRole("dialog", { name: "自动调度设置", exact: true }).waitFor();
   };
   let passed = false;
   try {
+    await page.addInitScript(() => {
+      const key = "lumo.task-board.preferences.v1";
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ compact: true }));
+    });
     await page.goto(address);
     await card.waitFor();
+    assert.equal(
+      await card.evaluate((element) => getComputedStyle(element.parentElement).gap),
+      "7px",
+    );
+    await page.getByRole("button", { name: "显示设置", exact: true }).click();
+    const display = page.getByRole("dialog", { name: "显示设置", exact: true });
+    await display.waitFor();
+    assert.equal(await display.getByRole("checkbox").count(), 5);
+    assert.equal(await display.getByText("紧凑间距", { exact: true }).count(), 0);
+    assert.equal(await display.getByText("批量管理", { exact: true }).count(), 0);
+    const doneToggle = display.getByRole("checkbox", { name: "已完成", exact: true });
+    const doneColumn = page.locator('[data-board-column="done"]');
+    await doneToggle.uncheck();
+    await doneColumn.waitFor({ state: "detached" });
+    await doneToggle.check();
+    await doneColumn.waitFor();
+    await capture("task-display-settings", { animations: "disabled" });
+    await page.keyboard.press("Escape");
+    await display.waitFor({ state: "hidden" });
+
+    await more.press("Enter");
+    const batchAction = page.getByRole("menuitem", { name: "批量管理", exact: true });
+    await batchAction.waitFor();
+    await capture("task-more-menu", { animations: "disabled" });
+    await batchAction.press("Enter");
+    const batchBar = page.locator(".inbox-batch-bar");
+    await batchBar.waitFor();
+    assert.equal(await more.evaluate((element) => document.activeElement === element), true);
+    const cardCheckbox = card.getByRole("checkbox");
+    await cardCheckbox.check();
+    await batchBar.getByText("已选 1 项", { exact: true }).waitFor();
+    await capture("task-batch-management", { animations: "disabled" });
+    await batchBar.getByRole("button", { name: "完成", exact: true }).click();
+    await batchBar.waitFor({ state: "detached" });
+    await more.click();
+    await batchAction.click();
+    await batchBar.getByText("已选 0 项", { exact: true }).waitFor();
+    assert.equal(await cardCheckbox.isChecked(), false);
+    await more.click();
+    await batchAction.click();
+    await batchBar.waitFor({ state: "detached" });
+    checks.push(
+      "Display settings only toggle columns, legacy spacing uses the default, and More toggles batch selection by keyboard and pointer",
+    );
     const clarify = page.locator('[data-board-column="clarify"]');
     const ready = page.locator('[data-board-column="ready"]');
     const pendingCard = page.locator('[data-task-id="clarify-task"]');
@@ -298,6 +348,72 @@ else {
     }
     checks.push(
       "The board fills the content area at both heights. Vertical wheel input stays in the active card list with its heading fixed, and horizontal scrolling reaches other columns.",
+    );
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(address);
+    const reviewCard = page.locator('[data-task-id="review-task"]');
+    const completedCard = page.locator('[data-task-id="done-task"]');
+    const done = page.locator('[data-board-column="done"]');
+    await completedCard.scrollIntoViewIfNeeded();
+    const reviewBounds = await reviewCard.boundingBox();
+    const doneBounds = await completedCard.boundingBox();
+    await page.mouse.move(reviewBounds.x + 35, reviewBounds.y + 25);
+    await page.mouse.down();
+    await page.mouse.move(doneBounds.x + doneBounds.width / 2, doneBounds.y + 15, { steps: 12 });
+    await done.locator(".drop-before").waitFor();
+    await page.mouse.up();
+    await done
+      .locator('[data-task-id="review-task"]')
+      .getByText("已完成", { exact: true })
+      .waitFor();
+    await page.locator(".inbox-task-drag-preview").waitFor({ state: "detached" });
+    assert.deepEqual(
+      await done
+        .locator("[data-task-id]")
+        .evaluateAll((cards) => cards.map((el) => el.dataset.taskId)),
+      ["review-task", "done-task"],
+    );
+    const actions = await page.evaluate(() => window.taskManagementQA.writes);
+    assert.deepEqual(
+      actions.map(({ action }) => action),
+      ["accept", "reorder"],
+    );
+    assert.equal(actions[0].runId, "run-review-task");
+    assert.equal(actions[1].beforeId, "done-task");
+    assert.equal(await page.getByRole("button", { name: "关闭任务详情", exact: true }).count(), 0);
+    await capture("review-drag-completed");
+    checks.push(
+      "Dropping a completed execution into Done accepts its current run and saves its position",
+    );
+    await page.goto(new URL("?start-failure", address).href);
+    await page.getByRole("button", { name: "在执行中新建任务", exact: true }).click();
+    const creation = page.getByRole("dialog", { name: "新建任务", exact: true });
+    await creation.getByRole("textbox", { name: "任务名称" }).fill("保留执行失败的任务");
+    await creation.getByRole("textbox", { name: "任务说明" }).fill("先验证执行上限");
+    await page.evaluate(() => (window.taskManagementQA.failListReads = true));
+    await creation.getByRole("button", { name: "创建任务" }).click();
+    await page.getByText("已达到任务并发上限", { exact: true }).waitFor();
+    const [start] = await page.evaluate(() => window.taskManagementQA.writes);
+    assert.equal(start.draft.automation.roleMode, "direct");
+    assert.ok(await page.evaluate(() => window.taskManagementQA.listReadFailures > 0));
+    await creation.waitFor({ state: "hidden" });
+    const detail = page.getByRole("region", { name: "任务详情" });
+    await page.locator(`[data-task-id="${start.id}"]`).waitFor();
+    await page.evaluate(() => (window.taskManagementQA.failListReads = false));
+    await detail.getByRole("textbox", { name: "任务说明" }).fill("改为稍后执行");
+    await detail.getByRole("button", { name: "保存任务" }).click();
+    await page.waitForFunction(() =>
+      window.taskManagementQA.writes.some((w) => w.action === "edit"),
+    );
+    const saved = await page.evaluate(() =>
+      window.taskManagementQA.items().filter((item) => item.title === "保留执行失败的任务"),
+    );
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].id, start.id);
+    assert.equal(saved[0].instruction, "改为稍后执行");
+    assert.equal(saved[0].automation.roleMode, "direct");
+    checks.push(
+      "A failed start and list refresh leave the saved task editable with its inherited role and identity",
     );
     assert.deepEqual(errors, []);
     passed = true;

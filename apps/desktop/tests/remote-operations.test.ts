@@ -1796,7 +1796,7 @@ test("mobile explicit model refresh bypasses the host model cache", async () => 
   expect(mock.call.mock.calls.filter(([name]) => name === "discover_agent_models")).toHaveLength(2);
 });
 
-test.each(["claude", "cursor", "opencode", "codebuddy", "dsh", "kimi"])(
+test.each(["claude", "opencode", "codebuddy", "dsh", "kimi"])(
   "remote sessions use the model-specific reasoning options for %s",
   async (agentId) => {
     useHub.setState({ detections: [{ id: agentId, installed: true }] as any });
@@ -1839,6 +1839,36 @@ test.each(["claude", "cursor", "opencode", "codebuddy", "dsh", "kimi"])(
     ).toBeUndefined();
   },
 );
+
+test("Cursor remote sessions select CLI variants without a model-specific catalog request", async () => {
+  useHub.setState({ detections: [{ id: "cursor", installed: true }] as any });
+  const variants = [
+    { id: "grok-4.7-low", name: "Grok 4.7 Low", supportedReasoningEfforts: [] },
+    { id: "grok-4.7-xhigh-fast", name: "Grok 4.7 Extra High Fast", supportedReasoningEfforts: [] },
+  ];
+  mock.call.mockImplementation(async (command) =>
+    command === "discover_agent_models" ? variants : null,
+  );
+  const { id } = await request("new_session", { agentId: "cursor", nativeModel: "grok-4.7-low" });
+  patchSession(id, (session) => ({ ...session, reasoningEffort: "high" }));
+  const catalog = await request("agent_models", {
+    agentId: "cursor",
+    reasoningModel: "grok-4.7-low",
+  });
+  expect(catalog.native).toEqual(variants);
+  await request("set_session_agent", {
+    sessionId: id,
+    agentId: "cursor",
+    nativeModel: "grok-4.7-xhigh-fast",
+  });
+  await request("agent_models", { agentId: "cursor", reasoningModel: "grok-4.7-xhigh-fast" });
+  const discovery = mock.call.mock.calls.filter(([command]) => command === "discover_agent_models");
+  expect(discovery).toHaveLength(1);
+  expect(discovery[0][1].reasoningModel).toBeUndefined();
+  const session = useHub.getState().sessions.find((session) => session.id === id);
+  expect(session?.nativeModel).toBe("grok-4.7-xhigh-fast");
+  expect(session?.reasoningEffort).toBeUndefined();
+});
 
 test("ACP catalogs expose native models without offering unsupported custom providers", async () => {
   useHub.setState({

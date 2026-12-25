@@ -20,6 +20,8 @@ async fn live_model_probe() {
 }
 use axum::extract::Request;
 
+const LUMO_SEARCH_TOOL: &str = "mcp__lumo_tools__tools_search";
+
 #[tokio::test]
 async fn completed_streams_release_tools_without_waiting_for_http_eof() {
     for to in [Api::Chat, Api::Messages, Api::Responses] {
@@ -75,6 +77,21 @@ async fn done_sentinel_does_not_authorize_truncated_tool_calls() {
         .unwrap();
     assert!(wire.contains("完成事件前中断"));
     assert!(!wire.contains("\"type\":\"tool_use\""));
+}
+
+#[test]
+fn sse_decoder_accepts_a_fragmented_bom_and_cr_only_frames_before_eof() {
+    for separator in ["\r", "\n", "\r\n"] {
+        let text =
+            format!("\u{feff}data: 中文{separator}{separator}data: [DONE]{separator}{separator}");
+        let mut frames = SseFrames::default();
+        let mut result = vec![];
+        for byte in text.as_bytes() {
+            result.extend(frames.push(&[*byte]).unwrap());
+        }
+        assert_eq!(result, ["中文", "[DONE]"]);
+        assert!(frames.finish().unwrap().is_empty());
+    }
 }
 
 #[test]
@@ -148,6 +165,13 @@ async fn fixture(api: Api, mode: &str) -> Fixture {
         if mode=="wrong_json" {return Json(json!({"ok":true,"data":[]})).into_response()}
         if mode=="soft_model_missing" {return Json(json!({"error":{"code":"model_not_found","message":"model not found"}})).into_response()}
         if mode=="empty_sse" {return ([("content-type","text/event-stream")],"").into_response()}
+        if mode == "also_messages" && path.ends_with(Api::Messages.path()) {
+            return Json(json!({
+                "id":"msg-native","type":"message","role":"assistant","model":"configured-model",
+                "content":[{"type":"text","text":"Native document accepted"}],
+                "stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1}
+            })).into_response();
+        }
         if !path.ends_with(api.path()) {
             if mode=="soft_missing" {return Json(json!({"error":{"code":"not_found_error","message":"Not Found"}})).into_response()}
             return error(StatusCode::NOT_FOUND,"endpoint not found")
@@ -156,6 +180,7 @@ async fn fixture(api: Api, mode: &str) -> Fixture {
         if mode=="message_json" {return Json(json!({"id":"msg-json","type":"message","role":"assistant","model":"configured-model","content":[{"type":"thinking","thinking":"vendor thought","signature":"signed-thought"},{"type":"text","text":"你好，Lumo"},{"type":"tool_use","id":"call-original","name":"fetch_doc","input":{"query":"资料"}}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":17,"output_tokens":9}})).into_response()}
         if api==Api::Chat && body["stream"]==false {return Json(json!({"id":"chat-json","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1}})).into_response()}
         let name=match api {Api::Chat=>body["tools"][0]["function"]["name"].as_str(),Api::Responses=>body["tools"][0]["name"].as_str(),Api::Messages=>body["tools"][0]["name"].as_str()}.unwrap_or("fetch_doc");
+        let name = if mode == "original_mcp_name" { LUMO_SEARCH_TOOL } else { name };
         let use_tools=body["tools"].as_array().is_some_and(|t|!t.is_empty());let args="{\"query\":\"中文资料\"}";
         let mut events=vec![];
         match api {
@@ -597,6 +622,164 @@ async fn json_clients_get_complete_converted_reply_and_restored_tool_names() {
         assert_eq!(result["usage"]["output_tokens"], 9);
     }
 }
+
+#[tokio::test]
+async fn claude_accepts_the_original_mcp_name_only_when_declared() {
+    let server = fixture(Api::Chat, "original_mcp_name").await;
+    let gateway = Gateway::start(&profile(&server.url, "openai"), "upstream-secret")
+        .await
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for streaming in [true, false] {
+        for declared in [true, false] {
+            let mut body = request(Api::Messages, streaming);
+            if declared {
+                body["tools"][0]["name"] = json!(LUMO_SEARCH_TOOL);
+            }
+            let response = client
+                .post(format!("{}/messages", gateway.base_url))
+                .bearer_auth(&gateway.token)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let wire = response.text().await.unwrap();
+            if declared {
+                assert_eq!(status, StatusCode::OK, "{wire}");
+                assert!(
+                    wire.contains(&format!("\"name\":\"{LUMO_SEARCH_TOOL}\"")),
+                    "{wire}"
+                );
+                assert!(
+                    wire.contains("call_fixture") && wire.contains("中文资料"),
+                    "{wire}"
+                );
+            } else {
+                let expected = if streaming {
+                    StatusCode::OK
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                assert_eq!(status, expected);
+                assert!(
+                    wire.contains(&format!("模型返回未声明的工具 {LUMO_SEARCH_TOOL}")),
+                    "{wire}"
+                );
+                assert!(!wire.contains("\"type\":\"tool_use\""), "{wire}");
+            }
+        }
+    }
+}
+
+#[test]
+fn tool_aliases_do_not_shadow_original_names_and_ambiguous_originals_are_rejected() {
+    let request = json!({"tools":[
+        {"type":"function","name":"fetch_doc"},
+        {"type":"function","name":"lumo_tool_0"},
+        {"type":"namespace","name":"alpha","tools":[{"type":"function","name":"search"}]},
+        {"type":"namespace","name":"beta","tools":[{"type":"function","name":"search"}]},
+        {"type":"function","name":""}
+    ]});
+    let (_, catalog) = model_formats::normalize(&request, Api::Responses).unwrap();
+    let emit_call = |name: &str, arguments: &str| {
+        let mut reply = Reply::default();
+        reply
+            .accept(
+                Api::Chat,
+                &json!({"choices":[{"message":{"tool_calls":[{
+                    "id":"action","function":{"name":name,"arguments":arguments}
+                }]},"finish_reason":"tool_calls"}]}),
+            )
+            .unwrap();
+        Emitter::new(Api::Responses, "fixture").json(&reply, &catalog)
+    };
+
+    assert_eq!(
+        emit_call("lumo_tool_0", "{}").unwrap()["output"][0]["name"],
+        "lumo_tool_0"
+    );
+    assert_eq!(
+        emit_call(&catalog[0].name, "").unwrap()["output"][0]["name"],
+        "fetch_doc"
+    );
+    assert_eq!(
+        emit_call(&catalog[2].name, "{}").unwrap()["output"][0]["namespace"],
+        "alpha"
+    );
+    assert_eq!(
+        emit_call("beta.search", "{}").unwrap()["output"][0]["namespace"],
+        "beta"
+    );
+    assert_eq!(
+        emit_call("search", "{}").unwrap_err(),
+        "模型返回的工具名称有歧义 search"
+    );
+    assert!(emit_call("", "{}").is_err());
+    for arguments in ["null", "[]", "42", "\"fixture\""] {
+        assert!(emit_call("fetch_doc", arguments).is_err());
+    }
+}
+
+#[tokio::test]
+async fn automatic_detection_uses_native_route_when_conversion_fails() {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut messages = request(Api::Messages, false);
+    messages["messages"][0]["content"][1] = json!({
+        "type":"document", "source":{"type":"text","media_type":"text/plain","data":"fixture document"}
+    });
+
+    for (mode, protocol, status, attempted_native) in [
+        ("also_messages", "auto", StatusCode::OK, true),
+        ("normal", "auto", StatusCode::UNPROCESSABLE_ENTITY, true),
+        ("also_messages", "responses", StatusCode::UNPROCESSABLE_ENTITY, false),
+    ] {
+        let server = fixture(Api::Responses, mode).await;
+        let auto = profile(&server.url, "auto");
+        let seed = Gateway::start(&auto, "upstream-secret").await.unwrap();
+        let first = client
+            .post(format!("{}/responses", seed.base_url))
+            .bearer_auth(&seed.token)
+            .json(&request(Api::Responses, true))
+            .send()
+            .await
+            .unwrap();
+        assert!(first.text().await.unwrap().contains("response.completed"));
+        assert!(
+            cached_route(&auto, "upstream-secret").is_some_and(|route| route.api == Api::Responses)
+        );
+
+        let gateway = Gateway::start(&profile(&server.url, protocol), "upstream-secret")
+            .await
+            .unwrap();
+        let response = client
+            .post(format!("{}/messages", gateway.base_url))
+            .bearer_auth(&gateway.token)
+            .json(&messages)
+            .send()
+            .await
+            .unwrap();
+        let actual_status = response.status();
+        let body = response.text().await.unwrap();
+        assert_eq!(actual_status, status, "{mode} {protocol}: {body}");
+        if status == StatusCode::OK {
+            assert!(body.contains("Native document accepted"), "{body}");
+        } else {
+            assert!(body.contains("不支持内容类型 document"), "{body}");
+        }
+
+        let requests = server.requests.lock().await;
+        if attempted_native {
+            assert_eq!(requests.len(), 2);
+            assert!(requests[1].0.ends_with(Api::Messages.path()));
+            assert_eq!(requests[1].1["messages"], messages["messages"]);
+            assert_eq!(requests[1].1["tools"], messages["tools"]);
+        } else {
+            assert_eq!(requests.len(), 1);
+        }
+    }
+}
+
 #[tokio::test]
 async fn automatic_detection_caches_success_and_never_retries_auth_or_missing_model() {
     let server = fixture(Api::Chat, "normal").await;
@@ -774,6 +957,88 @@ fn custom_namespaces_history_and_approval_boundaries_survive_conversion() {
     assert_eq!(messages["messages"][1]["content"][0]["type"], "tool_result");
 }
 
+#[test]
+fn claude_tool_search_results_can_be_replayed_on_other_model_apis() {
+    let body = json!({
+        "tools":[
+            {"name":"ToolSearch","input_schema":{"type":"object"}},
+            {"name":LUMO_SEARCH_TOOL,"input_schema":{"type":"object"},"defer_loading":true}
+        ],
+        "messages":[
+            {"role":"assistant","content":[{"type":"tool_use","id":"call_search","name":"ToolSearch","input":{"query":"fixture"}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"call_search","content":[
+                {"type":"tool_reference","tool_name":LUMO_SEARCH_TOOL},
+                {"type":"tool_reference","tool_name":"mcp__removed__tool"},
+                {"type":"text","text":"Search complete"}
+            ]}]}
+        ]
+    });
+    let (chat, catalog) = model_formats::normalize(&body, Api::Messages).unwrap();
+    let id = &chat["messages"][0]["tool_calls"][0]["id"];
+    let result = &chat["messages"][1];
+    assert_eq!(&result["tool_call_id"], id);
+    let parts = &result["content"];
+    assert!(parts[0]["text"].as_str().unwrap().contains(&catalog[1].name));
+    assert!(parts[1]["text"].as_str().unwrap().contains("unavailable"));
+    assert_eq!(parts[2]["text"], "Search complete");
+    let responses = model_formats::encode(&chat, Api::Responses).unwrap();
+    assert_eq!(&responses["input"][1]["call_id"], id);
+    assert_eq!(responses["input"][1]["output"][0]["type"], "input_text");
+    assert_eq!(responses["tools"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn cross_api_requests_preserve_an_explicit_single_tool_limit() {
+    let mut messages = request(Api::Messages, true);
+    messages["tool_choice"] = json!({"type":"auto","disable_parallel_tool_use":true});
+    let (chat, _) = model_formats::normalize(&messages, Api::Messages).unwrap();
+    for api in [Api::Chat, Api::Responses] {
+        let upstream = model_formats::encode(&chat, api).unwrap();
+        assert_eq!(upstream["parallel_tool_calls"], false);
+    }
+
+    for api in [Api::Chat, Api::Responses] {
+        let mut body = request(api, true);
+        body["parallel_tool_calls"] = json!(false);
+        let (chat, _) = model_formats::normalize(&body, api).unwrap();
+        let upstream = model_formats::encode(&chat, Api::Messages).unwrap();
+        assert_eq!(upstream["tool_choice"], json!({"type":"auto","disable_parallel_tool_use":true}));
+    }
+}
+
+#[test]
+fn tool_result_images_keep_parallel_results_together_on_chat() {
+    let input = json!({"messages":[
+        {"role":"assistant","content":[
+            {"type":"tool_use","id":"call_image","name":"screenshot","input":{}},
+            {"type":"tool_use","id":"call_other","name":"lookup","input":{}}
+        ]},
+        {"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"call_image","content":[
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}
+            ]},
+            {"type":"tool_result","tool_use_id":"call_other","is_error":true,"content":"Lookup timed out"},
+            {"type":"text","text":"Continue with the image"}
+        ]}
+    ]});
+    let (chat, _) = model_formats::normalize(&input, Api::Messages).unwrap();
+    let upstream = model_formats::encode(&chat, Api::Chat).unwrap();
+    let messages = upstream["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 5);
+    assert_eq!(messages[1]["tool_call_id"], "call_image");
+    assert_eq!(messages[1]["content"][0]["type"], "text");
+    assert_eq!(messages[2]["tool_call_id"], "call_other");
+    assert_eq!(messages[2]["content"], "Tool execution failed.\nLookup timed out");
+    assert_eq!(messages[3]["role"], "user");
+    assert!(messages[3]["content"][0]["text"].as_str().unwrap().contains("call_image"));
+    assert_eq!(messages[3]["content"][1]["image_url"]["url"], "data:image/png;base64,AA==");
+    assert_eq!(messages[4]["content"][0]["text"], "Continue with the image");
+
+    let responses = model_formats::encode(&chat, Api::Responses).unwrap();
+    assert_eq!(responses["input"][2]["type"], "function_call_output");
+    assert_eq!(responses["input"][2]["output"][0]["type"], "input_image");
+}
+
 #[tokio::test]
 async fn ending_an_agent_cancels_an_inflight_upstream_request() {
     use tokio::io::AsyncReadExt;
@@ -887,6 +1152,70 @@ async fn native_api_keeps_vendor_fields_and_uses_only_the_host_credential() {
     assert_eq!(body["text"], input["text"]);
 }
 
+#[tokio::test]
+async fn anthropic_feature_headers_are_preserved_only_on_native_messages() {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (from, to) in [
+        (Api::Messages, Api::Messages),
+        (Api::Messages, Api::Chat),
+        (Api::Chat, Api::Messages),
+    ] {
+        let server = fixture(to, "normal").await;
+        let gateway = Gateway::start(&profile(&server.url, to.label()), "upstream-secret")
+            .await
+            .unwrap();
+        let response = client
+            .post(format!("{}/{}", gateway.base_url, from.path()))
+            .header("x-api-key", gateway.token.as_str())
+            .bearer_auth("ignored-authorization")
+            .header("anthropic-version", "2099-01-01")
+            .header("anthropic-beta", "advanced-tool-use-2025-11-20")
+            .header("anthropic-beta", "context-management-2025-06-27")
+            .header("x-client-private", "client-only")
+            .json(&request(from, true))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        assert!(!response
+            .text()
+            .await
+            .unwrap()
+            .contains("model_bridge_error"));
+
+        let records = server.requests.lock().await;
+        assert_eq!(records.len(), 1);
+        let (_, _, headers) = &records[0];
+        assert!(!headers.contains_key("x-client-private"));
+        if to == Api::Messages {
+            assert_eq!(headers["x-api-key"], "upstream-secret");
+            assert!(!headers.contains_key("authorization"));
+        } else {
+            assert_eq!(headers["authorization"], "Bearer upstream-secret");
+            assert!(!headers.contains_key("x-api-key"));
+        }
+        if from == Api::Messages && to == Api::Messages {
+            assert_eq!(headers["anthropic-version"], "2099-01-01");
+            let feature_flags = headers
+                .get_all("anthropic-beta")
+                .iter()
+                .map(|header| header.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                feature_flags,
+                ["advanced-tool-use-2025-11-20", "context-management-2025-06-27"]
+            );
+        } else {
+            assert!(!headers.contains_key("anthropic-beta"));
+            if to == Api::Messages {
+                assert_eq!(headers["anthropic-version"], "2023-06-01");
+            } else {
+                assert!(!headers.contains_key("anthropic-version"));
+            }
+        }
+    }
+}
+
 #[test]
 fn only_matching_openai_translations_forward_an_existing_routing_key() {
     let official = "https://api.openai.com/v1";
@@ -979,6 +1308,26 @@ fn reordered_namespaces_produce_identical_prefixes_and_route_tools_by_name() {
     request["tools"][1]["tools"][0]["parameters"]["required"] = json!(["path"]);
     let (changed, _) = model_formats::normalize(&request, Api::Responses).unwrap();
     assert_ne!(first["tools"], changed["tools"]);
+}
+
+#[test]
+fn unqualified_history_and_tool_choice_prefer_the_top_level_tool() {
+    let request = json!({
+        "tools":[
+            {"type":"namespace","name":"catalog","tools":[{"type":"function","name":"search"}]},
+            {"type":"function","name":"search"}
+        ],
+        "tool_choice":{"type":"function","name":"search"},
+        "input":[
+            {"type":"function_call","name":"search","call_id":"root","arguments":"{}"},
+            {"type":"function_call","namespace":"catalog","name":"search","call_id":"nested","arguments":"{}"}
+        ]
+    });
+    let (chat, catalog) = model_formats::normalize(&request, Api::Responses).unwrap();
+    let calls = &chat["messages"][0]["tool_calls"];
+    assert_eq!(calls[0]["function"]["name"], catalog[1].name);
+    assert_eq!(calls[1]["function"]["name"], catalog[0].name);
+    assert_eq!(chat["tool_choice"]["function"]["name"], catalog[1].name);
 }
 
 #[tokio::test]

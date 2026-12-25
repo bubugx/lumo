@@ -16,6 +16,10 @@ pub struct Settings {
     pub native_model: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
 }
 
 impl Default for Settings {
@@ -27,6 +31,8 @@ impl Default for Settings {
             profile_id: None,
             native_model: None,
             reasoning_effort: None,
+            role_mode: None,
+            role_id: None,
         }
     }
 }
@@ -71,6 +77,20 @@ pub(crate) fn settings(store: &HostStore) -> Result<Settings, String> {
     settings_on(&store.connection()?)
 }
 
+pub(super) fn apply_role_on(db: &rusqlite::Connection, draft: &mut Draft) -> Result<(), String> {
+    if draft.automation.is_none() {
+        let settings = settings_on(db)?;
+        if let Some(role_mode) = settings.role_mode.filter(|mode| mode != "auto") {
+            draft.automation = Some(automation::Policy {
+                role_mode,
+                role_id: settings.role_id,
+                ..Default::default()
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn apply(settings: &Settings, draft: &mut Draft) {
     if draft.permission_mode == "default" {
         draft.permission_mode = match settings.permission_mode {
@@ -90,14 +110,15 @@ pub(super) fn apply(settings: &Settings, draft: &mut Draft) {
         .as_deref()
         .is_none_or(|agent_id| agent_id == draft.agent_id);
     if model_defaults_apply {
-        if draft.profile_id.is_empty() && draft.native_model.is_none() {
+        let inherits_model = draft.profile_id.is_empty() && draft.native_model.is_none();
+        if inherits_model {
             if let Some(profile_id) = settings.profile_id.as_deref() {
                 draft.profile_id = profile_id.into();
             } else if let Some(native_model) = settings.native_model.as_deref() {
                 draft.native_model = Some(native_model.into());
             }
         }
-        if draft.reasoning_effort.is_none() {
+        if draft.reasoning_effort.is_none() && (draft.agent_id != "cursor" || inherits_model) {
             draft.reasoning_effort = settings.reasoning_effort.clone();
         }
     }
@@ -127,6 +148,22 @@ fn validate(settings: &Settings) -> Result<(), String> {
     if settings.profile_id.is_some() && settings.native_model.is_some() {
         return Err("任务默认模型只能选择一种模型配置".into());
     }
+    match (settings.role_mode.as_deref(), settings.role_id.as_deref()) {
+        (Some("specified"), Some(id)) => host_store::valid_id(id)?,
+        (Some("specified"), None) => return Err("请选择默认负责角色".into()),
+        (None | Some("auto" | "direct"), None) => {}
+        _ => return Err("默认角色分配无效".into()),
+    }
+    Ok(())
+}
+
+fn validate_role(snapshot: &Value, role_id: &str) -> Result<(), String> {
+    let available = snapshot["roles"].as_array().into_iter().flatten().any(|role| {
+        role["id"] == role_id && super::roles::usable(snapshot, role, false)
+    });
+    if !available {
+        return Err("默认负责角色已移除、归档或配置不可用，请重新选择".into());
+    }
     Ok(())
 }
 
@@ -151,6 +188,11 @@ fn save_on(db: &rusqlite::Connection, mut settings: Settings) -> Result<Settings
         .unwrap_or(0);
     if settings.revision != revision as u64 {
         return Err("任务默认设置已更新，请重新载入后保存".into());
+    }
+    if settings.role_mode.is_none() && revision > 0 {
+        let previous = settings_on(db)?;
+        settings.role_mode = previous.role_mode;
+        settings.role_id = previous.role_id;
     }
     settings.revision += 1;
     db.execute(
@@ -183,8 +225,15 @@ pub async fn task_defaults_settings(app: AppHandle) -> Result<Settings, String> 
 
 #[tauri::command]
 pub async fn task_defaults_save(app: AppHandle, settings: Settings) -> Result<Settings, String> {
-    let store = app.state::<crate::Hub>().host.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || save_settings(&store, settings))
+    let hub = app.state::<crate::Hub>();
+    let store = hub.host.clone();
+    let file = hub.file.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(role_id) = settings.role_id.as_deref() {
+            validate_role(&crate::host_snapshot::load_compact(&file, &store)?, role_id)?;
+        }
+        save_settings(&store, settings)
+    })
         .await
         .map_err(error)??;
     super::changed(&app);
@@ -196,11 +245,12 @@ pub(crate) fn tools() -> Vec<Value> {
     let optional =
         json!({"type":"string","maxLength":200,"description":"省略或传空字符串清除该默认值。"});
     vec![
-        spec("task_inbox_defaults_get", "读取本机全局任务默认权限、执行器、模型、思考深度和修订号。", json!({}), &[], true),
-        spec("task_inbox_defaults_save", "使用最新 revision 整体保存任务默认设置。可选值省略时清除，既有任务可以单独覆盖。profileId 和 nativeModel 只能选一种。", json!({
+        spec("task_inbox_defaults_get", "读取本机全局任务默认权限、执行器、模型、思考深度、角色分配和修订号。", json!({}), &[], true),
+        spec("task_inbox_defaults_save", "使用最新 revision 保存任务默认设置。profileId 和 nativeModel 只能选一种。角色分配省略时保留，选择 specified 时须填写 roleId。", json!({
             "commandId":crate::personal_tools::id(),"revision":{"type":"integer","minimum":0,"maximum":9007199254740990u64},
             "permissionMode":{"enum":["ask","auto","full"]},
-            "agentId":optional,"profileId":optional,"nativeModel":optional,"reasoningEffort":optional
+            "agentId":optional,"profileId":optional,"nativeModel":optional,"reasoningEffort":optional,
+            "roleMode":{"enum":["auto","specified","direct"]},"roleId":{"type":"string","minLength":1,"maxLength":200}
         }), &["commandId","revision","permissionMode"], false),
     ]
 }
@@ -221,6 +271,9 @@ pub(crate) async fn dispatch(
         .remove("commandId");
     let settings: Settings = serde_json::from_value(input).map_err(error)?;
     let snapshot = context.snapshot().await?;
+    if let Some(role_id) = settings.role_id.as_deref() {
+        validate_role(&snapshot, role_id)?;
+    }
     let exists = |collection: &str, field: &Option<String>| {
         field
             .as_deref()
@@ -283,6 +336,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn role_defaults_are_saved_into_new_task_drafts_and_preserve_explicit_choices() {
+        let root = crate::data_paths::scratch(&format!("task-role-defaults-{}", uuid::Uuid::new_v4())).unwrap();
+        let store = HostStore::open(root.path()).unwrap();
+        crate::host_queue::schema(&store).unwrap();
+        super::super::schema(&store).unwrap();
+        let saved = save_settings(
+            &store,
+            Settings {
+                role_mode: Some("specified".into()),
+                role_id: Some("reviewer".into()),
+                ..Default::default()
+            },
+        ).unwrap();
+        let saved = save_settings(
+            &store,
+            Settings { revision: saved.revision, ..Default::default() },
+        ).unwrap();
+        assert_eq!(saved.role_id.as_deref(), Some("reviewer"));
+
+        let submit_task = |key: &str, policy: Option<automation::Policy>| {
+            let mut draft: Draft = serde_json::from_value(json!({
+                "title":"评审变更", "instruction":"检查任务交付", "agentId":"codex"
+            })).unwrap();
+            draft.automation = policy;
+            let proposal = Proposal {
+                idempotency_key: key.into(),
+                draft,
+                project_required: false,
+                required_parameters: vec![],
+                clarification_required: false,
+                clarification_note: None,
+            };
+            let source = Source {
+                kind: "schedule".into(),
+                id: "review-plan".into(),
+                name: "定时评审".into(),
+                event_id: key.into(),
+                session_id: None,
+                evidence: None,
+            };
+            submit(&store, proposal, source).unwrap()
+        };
+        let inherited = submit_task("first", None);
+        let selected = inherited.draft.automation.as_ref().unwrap();
+        assert_eq!(selected.role_mode, "specified");
+        assert_eq!(selected.role_id.as_deref(), Some("reviewer"));
+        let explicit = submit_task("explicit", Some(automation::Policy::default()));
+        assert_eq!(explicit.draft.automation.unwrap().role_mode, "auto");
+
+        save_settings(
+            &store,
+            Settings { revision: saved.revision, role_mode: Some("direct".into()), ..Default::default() },
+        ).unwrap();
+        let replay = submit_task("first", None);
+        assert_eq!(replay.id, inherited.id);
+        assert_eq!(replay.draft.automation.unwrap().role_mode, "specified");
+        assert_eq!(submit_task("next", None).draft.automation.unwrap().role_mode, "direct");
+    }
+
+    #[test]
     fn a_task_inherits_defaults_and_can_override_each_execution_setting() {
         let root =
             std::env::temp_dir().join(format!("lumo-task-defaults-{}", uuid::Uuid::new_v4()));
@@ -326,6 +439,22 @@ mod tests {
         assert!(
             different_agent.native_model.is_none() && different_agent.reasoning_effort.is_none()
         );
+        let cursor_defaults = Settings {
+            agent_id: Some("cursor".into()),
+            ..current
+        };
+        let mut cursor_task: Draft = serde_json::from_value(json!({
+            "title":"工作","instruction":"使用指定版本","agentId":"cursor",
+            "nativeModel":"grok-4.7-xhigh"
+        }))
+        .unwrap();
+        apply(&cursor_defaults, &mut cursor_task);
+        assert_eq!(cursor_task.native_model.as_deref(), Some("grok-4.7-xhigh"));
+        assert!(cursor_task.reasoning_effort.is_none());
+        cursor_task.native_model = None;
+        apply(&cursor_defaults, &mut cursor_task);
+        assert_eq!(cursor_task.native_model.as_deref(), Some("shared-model"));
+        assert_eq!(cursor_task.reasoning_effort.as_deref(), Some("high"));
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }

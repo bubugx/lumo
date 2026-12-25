@@ -483,7 +483,9 @@ impl Process {
         let mut initialized = self.connection.initialized.lock().await;
         if let Some(value) = initialized.as_ref() { return Ok(value.clone()); }
         let mut capabilities = json!({"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false});
-        if crate::cursor_models::is_cursor(&self.request.agent) {
+        if crate::cursor_models::is_cursor(&self.request.agent)
+            && self.request.session_id != "model-discovery"
+        {
             capabilities["_meta"] = json!({"parameterizedModelPicker":true});
         }
         let value = self.rpc("initialize", json!({"protocolVersion":1,"clientInfo":{"name":"lumo","version":"0.1.0"},"clientCapabilities":capabilities})).await?;
@@ -519,13 +521,20 @@ pub async fn discover_models(
     if cursor {
         agent.env.insert("NO_OPEN_BROWSER".into(), "1".into());
     }
+    let cursor_error = if cursor {
+        match crate::cursor_models::discover(&agent, &cwd, &path).await {
+            Ok(models) => return Ok(models),
+            Err(error) => Some(error),
+        }
+    } else {
+        None
+    };
+    let reasoning_model = if cursor { None } else { reasoning_model };
     let mut req: RunRequest = serde_json::from_value(json!({"runId":uuid::Uuid::new_v4().to_string(),"sessionId":"model-discovery","agent":agent,"cwd":cwd,"prompt":"","profile":null,"resumeId":null,"nativeModel":reasoning_model})).map_err(|e| e.to_string())?;
     req.state_root = state_root;
-    let p = match launch_with_sink(req, None, path.clone(), Arc::new(|_| {})).await {
-        Ok(process) => process,
-        Err(_) if cursor => return crate::cursor_models::discover(&agent, &cwd, &path).await,
-        Err(error) => return Err(error),
-    };
+    let p = launch_with_sink(req, None, path.clone(), Arc::new(|_| {}))
+        .await
+        .map_err(|error| cursor_error.clone().unwrap_or(error))?;
     let result: Result<Vec<Value>, String> = timeout(Duration::from_secs(15), async {
         let models=p.adapter.models(p.clone()).await?;
         let mut seen = std::collections::HashSet::new();
@@ -536,10 +545,10 @@ pub async fn discover_models(
         }).collect())
     }).await.unwrap_or_else(|_|Err("模型列表读取超时，可继续使用 CLI 默认模型或手动刷新".into()));
     p.stop_probe().await;
-    let mut items = match result {
-        Ok(items) if !items.is_empty() || !cursor => Ok(items),
-        _ if cursor => crate::cursor_models::discover(&agent, &cwd, &path).await,
-        other => other,
+    let mut items = match (result, cursor_error) {
+        (Ok(items), _) if !items.is_empty() => Ok(items),
+        (_, Some(error)) => Err(error),
+        (result, None) => result,
     }?;
     if agent.protocol == "acp" && agent.id == "opencode" {
         providers::opencode_models::enrich(&mut items, &agent, &cwd, &path).await;

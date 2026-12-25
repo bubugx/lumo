@@ -139,45 +139,71 @@ export async function tagCommit(api, tag) {
   throw Error("Release tag does not resolve to a commit");
 }
 
-export function verifiedMainRun(run, repository, sha) {
+export const versionTag = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+function verifiedRun(run, repository, sha, branch) {
   return (
     run.head_sha === sha &&
-    run.head_branch === "main" &&
-    run.event === "push" &&
+    run.head_branch === branch &&
+    (run.event === "push" || (branch === "main" && run.event === "workflow_dispatch")) &&
     run.status === "completed" &&
     run.conclusion === "success" &&
     run.head_repository?.full_name === repository
   );
 }
 
+export function verifiedMainRun(run, repository, sha) {
+  return verifiedRun(run, repository, sha, "main");
+}
+
+export async function requireVerifiedRelease(api, repository, sha, branch) {
+  if (!branch.startsWith("release/") || !versionTag.test(branch.slice("release/".length)))
+    throw Error("Invalid versioned release branch");
+  const runs = await api(
+    `actions/workflows/verify.yml/runs?head_sha=${sha}&branch=${encodeURIComponent(branch)}&event=push&status=success&per_page=100`,
+  );
+  if (!runs.workflow_runs.some((run) => verifiedRun(run, repository, sha, branch)))
+    throw Error(`Wait for a successful Verify push run on ${branch} at ${sha}`);
+}
+
 export async function requireVerifiedMain(api, repository, sha, runId) {
   if (runId) {
     const run = await api(`actions/runs/${runId}`);
     if (!verifiedMainRun(run, repository, sha) || run.path !== ".github/workflows/verify.yml")
-      throw Error(
-        "Release source requires a successful Verify push run on main in this repository",
-      );
+      throw Error("Release source requires a successful Verify run on main in this repository");
     return;
   }
-  const runs = await api(
-    `actions/workflows/verify.yml/runs?head_sha=${sha}&branch=main&event=push&status=success&per_page=100`,
-  );
-  if (!runs.workflow_runs.some((run) => verifiedMainRun(run, repository, sha)))
+  if (!(await hasVerifiedMain(api, repository, sha)))
     throw Error(`No successful main Verify run for ${sha}; wait for verification before releasing`);
+}
+
+export async function hasVerifiedMain(api, repository, sha) {
+  const runs = await api(
+    `actions/workflows/verify.yml/runs?head_sha=${sha}&branch=main&status=success&per_page=100`,
+  );
+  return runs.workflow_runs.some((run) => verifiedMainRun(run, repository, sha));
 }
 
 export async function requireReusableBuild(api, repository, runId) {
   if (!/^[1-9]\d*$/.test(String(runId))) throw Error("Invalid artifact run ID");
   const run = await api(`actions/runs/${runId}`);
+  const taggedRun = run.event === "push" && versionTag.test(run.head_branch || "");
+  const mainRun =
+    run.head_branch === "main" && ["workflow_run", "workflow_dispatch"].includes(run.event);
   if (
     run.head_repository?.full_name !== repository ||
     run.path !== ".github/workflows/client-release.yml" ||
-    run.head_branch !== "main" ||
-    !["workflow_run", "workflow_dispatch"].includes(run.event) ||
+    (!taggedRun && !mainRun) ||
     run.status !== "completed"
   )
-    throw Error("Artifact reuse requires a completed Client release run on this repository's main");
-  await requireVerifiedMain(api, repository, run.head_sha);
+    throw Error("Artifact reuse requires a completed Client release run from this repository");
+  if (taggedRun) {
+    if ((await tagCommit(api, run.head_branch)) !== run.head_sha)
+      throw Error("The original release run no longer matches its tag");
+    await requireVerifiedRelease(api, repository, run.head_sha, `release/${run.head_branch}`);
+  } else {
+    await requireVerifiedMain(api, repository, run.head_sha);
+  }
   const jobs = [];
   for (let page = 1; ; page++) {
     const batch = await api(`actions/runs/${runId}/jobs?filter=all&per_page=100&page=${page}`);

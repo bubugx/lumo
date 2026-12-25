@@ -253,7 +253,6 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   blockId?: string;
 }) {
   const container = useRef<HTMLDivElement>(null);
-  // Completed history must be formatted on its first paint, including device switches.
   const complete = useMemo(
     () => (streaming ? undefined : markdownCache.parse(text)),
     [text, streaming],
@@ -261,7 +260,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const node = container.current;
-    if (!node || !streaming) return;
+    if (!node || complete) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
@@ -273,14 +272,15 @@ export const MessageMarkdown = memo(function MessageMarkdown({
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [streaming]);
+  }, [complete]);
   const parsed = useSyncExternalStore(
     useMemo(
       () => (listener: () => void) =>
-        !streaming || visible ? markdownCache.subscribe(text, listener) : () => {},
-      [text, streaming, visible],
+        complete || visible ? markdownCache.subscribe(text, listener) : () => {},
+      [text, complete, visible],
     ),
-    () => complete ?? markdownCache.readLatest(text),
+    () =>
+      streaming ? markdownCache.readLatest(text) : (complete ?? markdownCache.readComplete(text)),
     () => complete,
   );
   const hasTail = !!tail;

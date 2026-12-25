@@ -5,6 +5,7 @@ mod forge;
 pub(crate) mod history;
 mod operations;
 mod repository;
+pub(crate) use repository::worktree_git_directory;
 
 use crate::{
     host_store::{fingerprint, Claim, HostStore},

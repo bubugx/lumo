@@ -30,7 +30,7 @@ window.taskSettingsQA={settings:()=>settings,defaults:()=>defaults,writes,channe
  if(command==='notification_channel_save'){channels=[...channels.filter(c=>c.id!==args.channel.id),args.channel];return args.channel;}
  throw Error('Unexpected fixture command '+command);
 },conflict:()=>{settings={...settings,revision:settings.revision+1,rules:'另一窗口更新的规则'};useTaskAutomation.setState({settings})}};
-useHub.setState({ready:true,page:'inbox',sessions:[],workspaces:[],resources:[],plugins:[],detections:[{id:'codex',installed:true}],save:async()=>{}});
+useHub.setState({ready:true,page:'inbox',sessions:[],workspaces:[],resources:[],plugins:[],roles:[{id:'review',name:'代码评审',agentId:'codex',profileId:''}],detections:[{id:'codex',installed:true},{id:'cursor',installed:true}],save:async()=>{}});
 useTaskInbox.setState({page,error:''});
 createRoot(document.getElementById('root')).render(<div className='app-shell'><TaskInboxPage/></div>);
 `;
@@ -173,7 +173,7 @@ else {
     await menu("全局设置");
     const global = page.getByRole("dialog", { name: "全局设置", exact: true });
     await global.waitFor();
-    await global.getByText(/新建任务默认继承这里的执行器、模型、思考深度和操作权限/).waitFor();
+    await global.getByText(/新建任务默认继承.*操作权限和角色分配/).waitFor();
     assert.equal(await global.getByText("自定义任务队列", { exact: true }).count(), 0);
     await global.getByRole("combobox", { name: "默认操作权限", exact: true }).click();
     await page.getByRole("option", { name: "完全访问", exact: true }).click();
@@ -198,6 +198,83 @@ else {
     checks.push(
       "saving global permissions persists the independent defaults record without changing scheduler concurrency",
     );
+    await menu("全局设置");
+    const roleMode = global.getByRole("combobox", { name: "默认角色分配", exact: true });
+    const model = global.getByRole("button", { name: "选择模型", exact: true });
+    const effort = global.getByRole("combobox", { name: "选择思考深度", exact: true });
+    const selectAgent = async (name) => {
+      await global.getByRole("combobox", { name: "默认执行器", exact: true }).click();
+      await page.getByRole("option", { name, exact: true }).click();
+    };
+    const assertSameRow = (left, right) => {
+      assert(Math.abs(left.y - right.y) < 1 && left.x + left.width < right.x);
+      assert(Math.abs(left.width - right.width) < 1);
+    };
+    const assertNextRow = (above, below) => {
+      assert(Math.abs(above.x - below.x) < 1 && above.y + above.height < below.y);
+    };
+    await selectAgent("Cursor");
+    assert.match(await roleMode.textContent(), /自动匹配/);
+    assert.equal(await effort.count(), 0);
+    assertNextRow(await model.boundingBox(), await roleMode.boundingBox());
+    await global.screenshot({ path: join(output, "task-default-model-only.png") });
+    await roleMode.click();
+    await page.getByRole("option", { name: "指定角色", exact: true }).click();
+    const saveGlobal = global.getByRole("button", { name: "保存全局设置", exact: true });
+    assert(await saveGlobal.isDisabled());
+    const role = global.getByRole("combobox", { name: "默认负责角色", exact: true });
+    await role.click();
+    await page.getByRole("option", { name: "代码评审", exact: true }).click();
+    await selectAgent("Codex");
+    await effort.waitFor();
+    const [modelBounds, effortBounds, roleModeBounds, roleBounds] = await Promise.all([
+      model.boundingBox(),
+      effort.boundingBox(),
+      roleMode.boundingBox(),
+      role.boundingBox(),
+    ]);
+    assertSameRow(modelBounds, effortBounds);
+    assertNextRow(modelBounds, roleModeBounds);
+    assertSameRow(roleModeBounds, roleBounds);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const [narrowModel, narrowEffort, narrowMode, narrowRole] = await Promise.all([
+      model.boundingBox(),
+      effort.boundingBox(),
+      roleMode.boundingBox(),
+      role.boundingBox(),
+    ]);
+    assert([narrowEffort, narrowMode, narrowRole].every((box) => box.x === narrowModel.x));
+    assert(
+      narrowModel.y < narrowEffort.y &&
+        narrowEffort.y < narrowMode.y &&
+        narrowMode.y < narrowRole.y,
+    );
+    assert(await global.evaluate((element) => element.scrollWidth <= element.clientWidth));
+    await page.setViewportSize({ width: 1440, height: 940 });
+    checks.push("model and reasoning share a row above the role controls; narrow widths stack");
+    await saveGlobal.click();
+    await global.waitFor({ state: "hidden" });
+    await menu("全局设置");
+    assert.match(await roleMode.textContent(), /指定角色/);
+    assert.match(await role.textContent(), /代码评审/);
+    await global.screenshot({ path: join(output, "task-default-role.png") });
+    await global.getByRole("button", { name: "取消", exact: true }).click();
+    const defaults = await page.evaluate(() => window.taskSettingsQA.defaults());
+    assert.equal(defaults.permissionMode, "full");
+    assert.equal(defaults.roleMode, "specified");
+    assert.equal(defaults.roleId, "review");
+    await page.getByRole("button", { name: "新建任务", exact: true }).first().click();
+    const create = page.getByRole("dialog", { name: "新建任务", exact: true });
+    await create.locator("summary").filter({ hasText: "高级选项" }).click();
+    await create.locator("summary").filter({ hasText: "角色分配" }).click();
+    const taskRole = create.getByRole("combobox", { name: "负责角色", exact: true });
+    assert.match(await taskRole.textContent(), /代码评审/);
+    await create.getByRole("combobox", { name: "角色选择方式", exact: true }).click();
+    await page.getByRole("option", { name: "使用所选执行器", exact: true }).click();
+    assert.equal(await taskRole.count(), 0);
+    assert.equal((await page.evaluate(() => window.taskSettingsQA.defaults())).roleId, "review");
+    await create.getByRole("button", { name: "取消", exact: true }).click();
+    checks.push("default role selection persists and the new task form can override it");
     for (const width of [1050, 1440]) {
       await page.setViewportSize({ width, height: 800 });
       const header = page.locator(".inbox-workbench-header");
@@ -211,7 +288,7 @@ else {
     throw error;
   } finally {
     const report = {
-      passed: checks.length === 7 && errors.length === 0,
+      passed: checks.length === 9 && errors.length === 0,
       checks,
       errors,
       syntheticTransport: true,

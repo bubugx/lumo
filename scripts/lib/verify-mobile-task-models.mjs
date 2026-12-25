@@ -31,6 +31,7 @@ export function createMobileTaskModelFixture({ useHub, useTaskInbox }) {
       task("legacy-cursor", "修复旧任务的模型配置", {
         agentId: "cursor",
         profileId: "custom-model",
+        reasoningEffort: "low",
         mentionIds: ["resource:qa-guide"],
         attachments: [
           { id: "qa-file", name: "验收.txt", path: "/qa/验收.txt", size: 3, mime: "text/plain" },
@@ -71,14 +72,7 @@ export function createMobileTaskModelFixture({ useHub, useTaskInbox }) {
           args.agent.protocol === "acp"
             ? [
                 { id: "cursor-model", name: "Cursor 原生模型", isDefault: true },
-                {
-                  id: "cursor-thinking",
-                  name: "Cursor 可调深度模型",
-                  supportedReasoningEfforts:
-                    args.reasoningModel === "cursor-thinking"
-                      ? [{ reasoningEffort: "low" }, { reasoningEffort: "high" }]
-                      : [],
-                },
+                { id: "grok-4.7-xhigh-fast", name: "Grok 4.7 Extra High Fast" },
               ]
             : [
                 {
@@ -104,10 +98,21 @@ export function createMobileTaskModelFixture({ useHub, useTaskInbox }) {
         args.proposal.draft.title,
         args.proposal.draft,
       );
+      value.automation ??= {
+        roleMode: "specified",
+        roleId: "reviewer",
+        dependencies: [],
+        rules: "",
+      };
       fixture.items.push(value);
     } else if (command === "task_inbox_update" || command === "task_inbox_start") {
       const item = stored(args.id);
       assert.equal(item.revision, args.revision);
+      if (command === "task_inbox_start" && fixture.failNextStart) {
+        fixture.failNextStart = false;
+        fixture.failedStart = structuredClone(args);
+        throw Error("执行队列已满，请稍后重试");
+      }
       // Native Draft deserialization replaces absent optional model fields with
       // None; the transport omits JavaScript undefined properties.
       Object.assign(item, { nativeModel: undefined, reasoningEffort: undefined }, args.draft, {
@@ -215,16 +220,18 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
     await click("保存");
     await until(() => fixture.items[0].nativeModel === "cursor-model");
     assert.equal(fixture.items[0].profileId, "");
+    assert.equal(fixture.items[0].reasoningEffort, undefined);
     pass("旧 Cursor 自定义模型任务先进入调整，选择原生模型后保存并解除执行限制");
 
     await click("返回列表");
     await click("查看任务：修复旧任务的模型配置");
     await button("选择模型").getByText("Cursor 原生模型", { exact: true }).waitFor();
-    await chooseModel("Cursor 可调深度模型");
-    await click("思考深度");
-    await click("思考深度：高");
+    await chooseModel("Grok 4.7 Extra High Fast");
+    assert.equal(await button("思考深度").count(), 0);
     await click("保存");
-    await until(() => fixture.items[0].reasoningEffort === "high");
+    await until(() => fixture.items[0].nativeModel === "grok-4.7-xhigh-fast");
+    assert.equal(fixture.items[0].reasoningEffort, undefined);
+    assert(!smoke.modelRequests.some((args) => args.agentId === "cursor" && args.reasoningModel));
     await chooseModel("Cursor 原生模型");
     await click("保存");
     await until(
@@ -233,7 +240,7 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
         fixture.items[0].reasoningEffort === undefined,
     );
     assert.equal(await button("思考深度").count(), 0);
-    pass("选择 Cursor 模型后读取该模型的档位，切换到无档位模型时清除深度");
+    pass("Cursor 使用完整模型变体，不请求独立思考档位，切换模型清除旧深度");
 
     await chooseAgent("Codex");
     await button("选择模型").getByText("跟随 CLI 默认", { exact: true }).waitFor();
@@ -314,6 +321,23 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
     assert.equal(fixture.items.at(-1).profileId, "custom-model");
     assert.equal(fixture.starts.length, 2);
     pass("默认模型任务仍可直接执行，新建任务可选择模型且保存不会自动执行");
+
+    await click("返回列表");
+    await click("新建");
+    await page.getByRole("textbox", { name: "任务名称", exact: true }).fill("重试默认角色任务");
+    await page
+      .getByRole("textbox", { name: "任务说明", exact: true })
+      .fill("核对重试时的负责角色。");
+    fixture.failNextStart = true;
+    await click("开始执行");
+    await page.getByText("执行队列已满，请稍后重试", { exact: true }).waitFor();
+    assert.equal(fixture.failedStart.draft.automation?.roleId, "reviewer");
+    await click("开始执行");
+    await button("查看执行会话").waitFor();
+    assert.equal(fixture.starts.length, 3);
+    assert.equal(fixture.starts[2].id, fixture.failedStart.id);
+    assert.deepEqual(fixture.starts[2].draft.automation, fixture.failedStart.draft.automation);
+    pass("手机新建任务后首次启动失败，重试保留电脑返回的默认角色并使用同一任务");
 
     await click("返回列表");
     await page.getByRole("tab", { name: "定时任务", exact: true }).click();
