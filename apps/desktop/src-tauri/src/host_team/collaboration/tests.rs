@@ -1,11 +1,11 @@
 use super::*;
-use crate::host_team::tests::{spec, task};
+use crate::host_team::tests::{spec, task, TestRoot};
 use std::{fs, process::Command};
 
 struct Fixture {
-    root: PathBuf,
     source: PathBuf,
     store: HostStore,
+    root: TestRoot,
 }
 impl Fixture {
     fn new(tasks: Vec<Task>) -> Self {
@@ -38,9 +38,9 @@ impl Fixture {
         spec.team.tasks = tasks;
         submit(&store, spec).unwrap();
         Self {
-            root,
             source,
             store,
+            root: TestRoot(root),
         }
     }
     fn dispatch(&self) -> (Launch, ExecutionTarget) {
@@ -78,9 +78,9 @@ impl Fixture {
         spec.team.tasks = tasks;
         submit(&store, spec).unwrap();
         Self {
-            root,
             source: project,
             store,
+            root: TestRoot(root),
         }
     }
     fn finish(&self, launch: &Launch, text: String) {
@@ -94,10 +94,14 @@ impl Fixture {
         finish(&self.store, "team", &launch.attempt.run_id, result).unwrap();
     }
 }
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
+
+#[test]
+fn fixture_releases_the_database_before_removing_the_project() {
+    let f = Fixture::new(vec![task("code", "role1", "write", &[], &[])]);
+    let path = f.root.to_path_buf();
+    assert!(path.try_exists().unwrap());
+    drop(f);
+    assert!(!path.try_exists().unwrap());
 }
 
 fn report() -> String {

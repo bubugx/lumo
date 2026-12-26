@@ -175,10 +175,10 @@ pub fn check_launch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host_team::tests::{spec, task};
+    use crate::host_team::tests::{spec, task, TestRoot};
     struct Fixture {
-        root: std::path::PathBuf,
         store: HostStore,
+        _root: TestRoot,
     }
     impl Fixture {
         fn new(mut specification: Spec) -> Self {
@@ -188,15 +188,13 @@ mod tests {
             super::super::schema(&store).unwrap();
             specification.team.id = "team".into();
             submit(&store, specification).unwrap();
-            Self { root, store }
+            Self {
+                store,
+                _root: TestRoot(root),
+            }
         }
         fn publish(&self, paused: &[&str], archived: &[&str]) {
             publish(&self.store,&json!({"roles":(0..4).map(|i|{let id=format!("role{i}");json!({"id":id,"name":id,"automaticPaused":paused.contains(&id.as_str()),"archivedAt":if archived.contains(&id.as_str()){json!(1)}else{Value::Null}})}).collect::<Vec<_>>()})).unwrap();
-        }
-    }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
     #[test]
