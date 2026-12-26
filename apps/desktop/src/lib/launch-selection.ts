@@ -1,9 +1,19 @@
 import type { AgentSelection } from "./agent-selection";
 import { t } from "./i18n";
-import type { Detection, Snapshot } from "./types";
+import type { Detection, Session, Snapshot } from "./types";
 import { supportsInstances } from "./provider-instances";
 
 export type LaunchSelection = AgentSelection & { agentId: string };
+
+/** The shared model picker also resets session-only state such as nativeIds. */
+export function applyLaunchModelPatch(
+  choice: LaunchSelection,
+  patch: Partial<Session>,
+): LaunchSelection {
+  const { profileId, nativeModel, reasoningEffort } = { ...choice, ...patch };
+  return { ...choice, profileId, nativeModel, reasoningEffort };
+}
+
 export type LaunchState = Pick<Snapshot, "agents" | "profiles" | "providerInstances"> & {
   detections: Detection[];
 };
