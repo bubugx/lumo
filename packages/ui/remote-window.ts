@@ -1,4 +1,5 @@
-import { uiText } from "./locale-source.ts";
+import { remoteMessage } from "@lumo/i18n/remote-messages";
+import { uiText, useUiLocale } from "./locale.ts";
 import { useEffect, useRef, useState } from "react";
 import type { RemoteScreenInput, RemoteWindowFrame } from "@lumo/protocol/remote-types";
 
@@ -103,6 +104,7 @@ export function useRemoteWindow(
     maxWidth?: number;
   } = {},
 ) {
+  const locale = useUiLocale();
   const [entry, setEntry] = useState<{ identity: string; frame: RemoteWindowFrame }>();
   const [issue, setIssue] = useState<{ identity: string; text: string }>();
   const [busy, setBusy] = useState(false);
@@ -454,7 +456,7 @@ export function useRemoteWindow(
   };
   return {
     frame,
-    error: issue?.identity === identity ? issue?.text : undefined,
+    error: issue?.identity === identity ? remoteMessage(locale, issue?.text) : undefined,
     busy,
     stale: !online || stale,
     secureInput: online && secureInput,

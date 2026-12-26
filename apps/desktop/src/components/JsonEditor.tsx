@@ -10,7 +10,7 @@ import { indentWithTab } from "@codemirror/commands";
 export function JsonEditor({
   value,
   onChange,
-  label = translate("JSON 配置", "JSON Configuration"),
+  label = translate("JSON 配置", "JSON configuration"),
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -105,8 +105,8 @@ export function JsonEditor({
       <div ref={host} />
       <div className="json-editor-status" role="status">
         {error
-          ? translate("JSON 格式待修正", "JSON format to be amended")
-          : translate("JSON 格式有效", "JSON format is valid")}
+          ? translate("JSON 格式待修正", "JSON format to be corrected")
+          : translate("JSON 格式有效", "JSON format valid")}
       </div>
     </div>
   );

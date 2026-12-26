@@ -27,7 +27,7 @@ export function TextReferences({
             ? reference.file.name +
               (reference.file.excerpt ? translate(" · 片段", " :: Snippets") : "")
             : reference.text.trim().replace(/\s+/g, " ") ||
-              translate("会话摘录", "Session Extracts"));
+              translate("会话摘录", "TextReferences session references"));
         return (
           <div className="text-reference-chip" key={reference.id}>
             <Popover
@@ -53,7 +53,7 @@ export function TextReferences({
               }
             >
               <section className="text-reference-entry">
-                <header>{reference.source || translate("会话摘录", "Session Extracts")}</header>
+                <header>{reference.source || translate("会话摘录", "TextReferences session references")}</header>
                 <blockquote>{reference.text}</blockquote>
               </section>
             </Popover>
@@ -61,7 +61,7 @@ export function TextReferences({
               <Button
                 className="text-reference-remove"
                 type="button"
-                aria-label={translate("移除引用 {0}", "Remove Reference {0}", label)}
+                aria-label={translate("移除引用 {0}", "Remove reference to {0} in Composer Controls.", label)}
                 title={translate("移除引用", "Remove Reference")}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => onRemove([reference.id])}

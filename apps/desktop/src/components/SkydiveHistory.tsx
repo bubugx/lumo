@@ -63,7 +63,7 @@ export function SkydiveHistory({ onClose }: { onClose: () => void }) {
   };
   return (
     <Modal
-      title={translate("Skydive 执行历史", "SkyDive Implementation History")}
+      title={translate("Skydive 执行历史", "Skydive execution history.")}
       className="skydive-panel-modal"
       onClose={onClose}
     >
@@ -84,7 +84,7 @@ export function SkydiveHistory({ onClose }: { onClose: () => void }) {
             <details key={`${session.id}:${user.id}`} className="skydive-history__turn">
               <summary>
                 <span title={command}>
-                  {command || translate("Skydive 指令", "SkyDive Command")}
+                  {command || translate("Skydive 指令", "Skydive History · Skydive Command")}
                 </span>
                 <small>
                   {status} · {new Date(user.time).toLocaleString(getLocale())}
@@ -110,7 +110,7 @@ export function SkydiveHistory({ onClose }: { onClose: () => void }) {
                       )
                     }
                   >
-                    {translate("打开系统设置", "Open System Settings")}
+                    {translate("打开系统设置", "Skydive History · Open System Settings")}
                   </Button>
                 )}
                 {last?.status === "approval" && last.approval && <ApprovalCard message={last} />}
@@ -127,7 +127,7 @@ export function SkydiveHistory({ onClose }: { onClose: () => void }) {
                     className="secondary"
                     onClick={() => act(() => useHub.getState().sendQueued(session.id, user.id))}
                   >
-                    {translate("继续执行", "Implementation continued")}
+                    {translate("继续执行", "SkydiveHistory continue execution")}
                   </Button>
                 )}
                 {(last?.status === "thinking" || last?.status === "approval") && (

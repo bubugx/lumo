@@ -251,7 +251,7 @@ export function DateTimePicker({
         <Clock3 size={15} />
         <span>{translate("时间", "Time")}</span>
         <Select
-          label={translate("{0}小时", "{0} hours", label)}
+          label={translate("{0}小时", "DateTimePicker {0} hours", label)}
           value={String(draft.getHours())}
           onValueChange={(v) => timePart("hour", v)}
           options={timeOptions("hour", 24)}

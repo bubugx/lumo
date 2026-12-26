@@ -15,27 +15,27 @@ import { Modal } from "./Modal";
 import { Select } from "./Select";
 
 export function concurrencyLabel(policy: TeamConcurrency) {
-  if (policy.mode === "custom") return translate("上限 {0} 项", "{0} entry", policy.limit);
-  return policy.mode === "auto" ? translate("自动", "Auto") : translate("不限制", "Unlimited");
+  if (policy.mode === "custom") return translate("上限 {0} 项", "Team concurrency dialog, limit {0} tasks.", policy.limit);
+  return policy.mode === "auto" ? translate("自动", "ModelPicker automatic") : translate("不限制", "TeamConcurrencyDialog unlimited");
 }
 
 const descriptions = {
   get auto() {
     return translate(
       "就绪任务并行执行。模型限流时暂缓相关派工，本机内存紧张时暂缓增加并发。",
-      "The readiness task is carried out in parallel. The model limits the time of flow to the relevant dispatcher and the time of stress on the aircraft to increase co-exist.",
+      "Ready tasks execute in parallel. When model throttling occurs, suspend related dispatches, and suspend additional concurrency when the local memory is tight.",
     );
   },
   get unlimited() {
     return translate(
       "就绪任务立即启动。模型限流时也继续派工，可能增加失败率。",
-      "The readiness task is launched immediately. Model time limits also continue to be applied, which may increase the failure rate.",
+      "TeamConcurrencyDialog Ready tasks will start immediately. Even when the model is throttled, work will continue, which may increase the failure rate.",
     );
   },
   get custom() {
     return translate(
       "空出名额即补派，遇到模型限流时暂缓相关派工。",
-      "Free places are filled, and the assignment is suspended in case of model currents.",
+      "Leave slots open for future assignments. Tasks will be postponed when encountering model throttling.",
     );
   },
 };
@@ -84,8 +84,8 @@ export function TeamConcurrencyDialog({
     <Modal
       title={
         session
-          ? translate("当前会话并发设置", "Current session with settings")
-          : translate("团队并发设置", "Team and Send Settings")
+          ? translate("当前会话并发设置", "Current session concurrency settings in Composer Controls.")
+          : translate("团队并发设置", "Team concurrency dialog, team concurrency settings.")
       }
       onClose={() => !busy && onClose()}
     >
@@ -97,9 +97,9 @@ export function TeamConcurrencyDialog({
       >
         {session && (
           <label>
-            {translate("作用范围", "Scope of action")}
+            {translate("作用范围", "TeamConcurrencyDialog scope")}
             <Select
-              label={translate("作用范围", "Scope of action")}
+              label={translate("作用范围", "TeamConcurrencyDialog scope")}
               disabled={busy}
               value={once ? "once" : "session"}
               onValueChange={(value) => setOnce(value === "once")}
@@ -111,9 +111,9 @@ export function TeamConcurrencyDialog({
           </label>
         )}
         <label>
-          {translate("并发策略", "Simultaneous strategy.")}
+          {translate("并发策略", "TeamConcurrencyDialog concurrency strategy")}
           <Select
-            label={translate("并发策略", "Simultaneous strategy.")}
+            label={translate("并发策略", "TeamConcurrencyDialog concurrency strategy")}
             disabled={busy}
             value={mode}
             onValueChange={(value) => setMode(value as typeof mode)}
@@ -124,15 +124,15 @@ export function TeamConcurrencyDialog({
                       value: "inherit",
                       label: translate(
                         "跟随{0}（{1}）",
-                        "Follow {0} ({1})",
-                        once ? translate("会话", "Session") : translate("全局", "Global"),
+                        "Team concurrency dialog, follow {0} ({1}).",
+                        once ? translate("会话", "Session") : translate("全局", "Global Knowledge Library"),
                         concurrencyLabel(inherited),
                       ),
                     },
                   ]
                 : []),
-              { value: "auto", label: translate("自动（推荐）", "Automatic (recommended)") },
-              { value: "unlimited", label: translate("不限制", "Unlimited") },
+              { value: "auto", label: translate("自动（推荐）", "Team concurrency dialog, auto (recommended).") },
+              { value: "unlimited", label: translate("不限制", "TeamConcurrencyDialog unlimited") },
               { value: "custom", label: translate("自定义上限", "Custom ceilings") },
             ]}
           />
@@ -164,23 +164,23 @@ export function TeamConcurrencyDialog({
           {descriptions[mode === "inherit" ? inherited.mode : mode]}
           {translate(
             "所有策略都检查依赖、成员占用和文件冲突。",
-            " All strategies examine dependency, membership occupancy and document conflicts.",
+            " All strategies check dependencies, member usage, and file conflicts. Empty slots will be filled, and tasks will be postponed when encountering model throttling.",
           )}
         </p>
         <p className="form-hint">
           {once
             ? translate(
                 "仅用于本会话下一轮团队任务，启动后恢复原设置。关闭或重新加载窗口会清除临时设置。",
-                "Only for the next round of team tasks in this session, and restores the original settings after startup. Closing or reloading windows clears temporary settings.",
+                "Only for the next team task in this session. After enabling, restore original settings. Closing or reloading the window clears temporary settings.",
               )
             : session
               ? translate(
                   "从下一轮团队任务开始生效，替换当前会话的并发设置。",
-                  "Effective from the next round of team tasks, replaces the current session ' s simultaneous settings.",
+                  "TeamConcurrencyDialog Starts from the next team task, replacing the current session's concurrency settings.",
                 )
               : translate(
                   "适用于所有跟随全局设置的团队，从下一轮团队任务开始生效。",
-                  "To apply to all teams following global set-up, effective from the next round of team tasks.",
+                  "TeamConcurrencyDialog Applies to all teams following global settings, starting from the next team task.",
                 )}
         </p>
         {error && <MessageFeedback>{error}</MessageFeedback>}

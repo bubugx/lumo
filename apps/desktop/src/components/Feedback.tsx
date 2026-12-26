@@ -106,7 +106,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
         throw new Error(
           translate(
             "请选择 2 MiB 以内的 PNG、JPEG 或 WebP 图片。",
-            "Please select a PNG, JPEG or WebP image within 2 MiB.",
+            "Select PNG, JPEG, or WebP images up to 2 MiB in size.",
           ),
         );
       if (
@@ -226,7 +226,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
             {receipt}
           </code>
           <UiButton className="primary" onClick={onClose}>
-            {translate("完成", "Completed")}
+            {translate("完成", "Client Updates Completed")}
           </UiButton>
         </div>
       ) : (
@@ -257,7 +257,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
                       ? logs.entries
                         ? translate(
                             "{0} 条 · {1} KiB{2}",
-                            "{0} rule {1} KiB {2}",
+                            "Feedback {0} items · {1} KiB{2}",
                             logs.entries,
                             (logs.bytes / 1024).toFixed(1),
                             logs.truncated ? translate(" · 不完整", " :: Incomplete") : "",
@@ -266,7 +266,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
                             "所选时间内暂无日志",
                             "No log available during the selected time",
                           )
-                      : translate("暂时无法读取", "Could not read for the time being")}
+                      : translate("暂时无法读取", "CollaborationInspection Unable to read at the moment")}
                 </small>
               </div>
               <Select
@@ -341,8 +341,8 @@ export function Feedback({ onClose }: { onClose: () => void }) {
               <div className="feedback-image" key={i}>
                 <img src={`data:${p.mime};base64,${p.data}`} alt={p.name} />
                 <UiButton
-                  title={translate("移除图片 {0}", "Remove Image {0}", i + 1)}
-                  aria-label={translate("移除图片 {0}", "Remove Image {0}", i + 1)}
+                  title={translate("移除图片 {0}", "Feedback Remove image {0}", i + 1)}
+                  aria-label={translate("移除图片 {0}", "Feedback Remove image {0}", i + 1)}
                   disabled={busy}
                   onClick={() => setPictures(pictures.filter((_, j) => i !== j))}
                 >
@@ -374,7 +374,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
           <small className="feedback-privacy">
             {translate(
               "仅提交所选诊断日志、问题描述和图片。日志不包含聊天正文、文件内容和 API Key。图片最多 5 张，每张 2 MiB；服务端保留 90 天。",
-              "Submits only selected diagnostic logs, question descriptions and pictures. The logs do not contain chat text, file contents and API Key.",
+              "Feedback Submit only selected diagnostic logs, problem description, and images. Logs do not include chat text, file content, and API key. Images up to 5, each up to 2 MiB; server retains for 90 days.",
             )}
           </small>
           {error && <MessageFeedback>{error}</MessageFeedback>}
@@ -389,7 +389,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
               onClick={() => void submit()}
             >
               {busy
-                ? translate("正在提交…", "Submiting...")
+                ? translate("正在提交…", "Approval Card")
                 : translate("提交反馈", "Submission of feedback")}
             </UiButton>
           </footer>

@@ -35,7 +35,7 @@ function GalleryImage({
     readAsset: source ? readAsset : undefined,
   });
   if (error) return <MessageFeedback>{error}</MessageFeedback>;
-  if (!url) return <span role="status">{translate("正在加载图片…", "Loading pictures...")}</span>;
+  if (!url) return <span role="status">{translate("正在加载图片…", "Loading Image…")}</span>;
   return (
     <img crossOrigin="anonymous" src={url} alt={path.split(/[\\/]/).pop()} draggable={false} />
   );
@@ -137,7 +137,7 @@ export function ArtifactImagePreview({
           <span className="artifact-image-status" role="status">
             {failed
               ? translate("无法读取图片", "Could not read image")
-              : translate("正在加载图片…", "Loading pictures...")}
+              : translate("正在加载图片…", "Loading Image…")}
           </span>
         )}
         {failed && (

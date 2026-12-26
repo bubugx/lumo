@@ -40,7 +40,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
   const [busy, setBusy] = useState("");
   const [query, setQuery] = useState("");
   const handledTarget = useRef<SettingsTarget | undefined>(undefined);
-  const title = kind === "mcp" ? translate("MCP 工具", "MCP Tools") : "Skills";
+  const title = kind === "mcp" ? translate("MCP 工具", "AgentImport MCP tool") : "Skills";
   const Icon = kind === "mcp" ? Plug : Sparkles;
   useEffect(() => {
     if (!target?.itemId || handledTarget.current === target) return;
@@ -144,11 +144,11 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
         <div>
           <h1>{title}</h1>
           <p>
-            {translate("全局", "Global ")}
+            {translate("全局", "Global Knowledge Library ")}
             {title}
-            {translate("适用于所有会话，项目", " All Sessions, Items ")}
+            {translate("适用于所有会话，项目", " Applies to all sessions, projects ")}
             {title}
-            {translate("仅在关联项目中加载。", " Loads only in associated items.")}
+            {translate("仅在关联项目中加载。", " Load only in associated projects.")}
           </p>
         </div>
         <RefreshButton
@@ -175,7 +175,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
           onClick={() => setEditor({ scope: state.scope })}
         >
           <Plus size={15} />
-          {translate("添加", "Add")}
+          {translate("添加", "Composer Controls")}
         </Button>
       </div>
       <ResourceScopeControls state={state} label={title} onChange={() => setQuery("")}>
@@ -185,14 +185,14 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
             onChange={setQuery}
             label={translate(
               "搜索{0}{1}",
-              "Search {0} {1}",
-              state.view === "global" ? translate("全局", "Global") : translate("项目", "Project"),
+              "Search {0}{1}",
+              state.view === "global" ? translate("全局", "Global Knowledge Library") : translate("项目", "Project"),
               title,
             )}
           />
           <span className="management-result-count">
             {resources.length}
-            {translate(" 项", " Item")}
+            {translate(" 项", " Items")}
           </span>
         </div>
         <div className={kind === "mcp" ? "mcp-grid" : "resource-list"}>
@@ -229,7 +229,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
                   disabled={!scope.root}
                   onClick={() => setEditor({ resource, scope })}
                 >
-                  {translate("编辑", "Edit")}
+                  {translate("编辑", "Edit Knowledge Library")}
                 </Button>
                 <Button
                   className="secondary"
@@ -245,7 +245,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
                   className="mcp-card-servers"
                   role={servers.length > 1 ? "region" : undefined}
                   aria-label={
-                    servers.length > 1 ? translate("{0} 的服务", "{0} service", label) : undefined
+                    servers.length > 1 ? translate("{0} 的服务", "Service for {0}", label) : undefined
                   }
                   tabIndex={servers.length > 1 ? 0 : undefined}
                 >
@@ -261,7 +261,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
                             {servers.length > 1 && <strong>{name}</strong>}
                             <span>
                               {endpoint ||
-                                translate("尚未设置服务地址", "No service address set yet")}
+                                translate("尚未设置服务地址", "No service address set")}
                             </span>
                           </div>
                           <McpAuthorization
@@ -291,14 +291,14 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
             size="compact"
             title={
               state.scanning
-                ? translate("正在读取{0}…", "Reading {0}...", title)
+                ? translate("正在读取{0}…", "Reading {0}…", title)
                 : query
                   ? translate("没有匹配的{0}", "No match for {0}", title)
                   : state.view === "global"
                     ? translate("还没有全局{0}", "No global {0}", title)
                     : !state.projectId
                       ? translate("还没有项目", "There's no project.")
-                      : translate("该项目还没有{0}", "{0} not yet available", title)
+                      : translate("该项目还没有{0}", "This project has no {0}", title)
             }
           >
             {!state.scanning && (query || state.canCreate) && (
@@ -307,12 +307,12 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
                 onClick={() => (query ? setQuery("") : setEditor({ scope: state.scope }))}
               >
                 {query
-                  ? translate("清除搜索", "Clear Search")
+                  ? translate("清除搜索", "Management Search")
                   : translate(
                       "添加{0}{1}",
-                      "Add {0} {1}",
+                      "Add {0}{1}",
                       state.view === "global"
-                        ? translate("全局", "Global")
+                        ? translate("全局", "Global Knowledge Library")
                         : translate("项目", "Project"),
                       title,
                     )}
@@ -323,7 +323,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
       </ResourceScopeControls>
       {editor && (
         <Modal
-          title={`${editor.resource ? translate("编辑", "Edit") : translate("添加", "Add")}${scopeLabel(editor.scope, title)}`}
+          title={`${editor.resource ? translate("编辑", "Edit Knowledge Library") : translate("添加", "Composer Controls")}${scopeLabel(editor.scope, title)}`}
           onClose={() => setEditor(null)}
         >
           {kind === "mcp" ? (
@@ -358,7 +358,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
             {scopeLabel(removing.scope, title)}
             {translate(
               "中移除此资源。完整文件会移至所在空间的 .lumo 回收目录，可手动恢复。",
-              ". The complete file is moved to the.lumo recovery directory of the space in which you are located and can be manually restored.",
+              "Removes this resource. Complete files will be moved to the .lumo recycle directory of the space, manually recoverable.",
             )}
           </p>
           <p className="rule-remove-path">{removing.resource.path}</p>

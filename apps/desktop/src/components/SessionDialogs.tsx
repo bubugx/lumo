@@ -43,7 +43,7 @@ export function SessionDialogs() {
           ? translate("重命名会话", "Rename Session")
           : dialog.kind === "deployment"
             ? translate("会话部署环境", "Session deployment environment")
-            : translate("永久删除会话", "Delete Sessions Forever")
+            : translate("永久删除会话", "Computer Session Context · Permanently Delete Session")
       }
       onClose={() => setDialog(null)}
     >
@@ -84,12 +84,12 @@ export function SessionDialogs() {
             {session.name}
             {translate(
               "」在 Lumo 中的会话记录，此操作无法撤销。项目文件会保留。",
-              ". The project file will be kept.",
+              "Session records in Lumo, this operation cannot be undone. Project files will be retained.",
             )}
           </p>
           {sessionBusy(session) && (
             <p className="form-hint">
-              {translate("请先停止正在执行的任务。", "Please stop the task under way.")}
+              {translate("请先停止正在执行的任务。", "Please stop the currently running task before proceeding.")}
             </p>
           )}
           <div className="session-dialog-actions">
@@ -104,7 +104,7 @@ export function SessionDialogs() {
                 setDialog(null);
               }}
             >
-              {translate("永久删除", "Delete permanently")}
+              {translate("永久删除", "Permanently delete")}
             </UiButton>
           </div>
         </div>

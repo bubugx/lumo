@@ -145,25 +145,25 @@ export function UsageViewer({
     };
   }, [agentId, canReadActive, instanceId, open, quota?.updatedAt]);
 
-  let status = translate("暂无额度数据", "Data not available");
+  let status = translate("暂无额度数据", "No quota data available.");
   if (remote)
     status = translate("远程会话额度暂不可查看", "Remote session amount is not yet visible");
   else if (profileId)
     status = translate(
       "自定义模型配置的额度由服务商提供",
-      "The amount of the custom model configuration is provided by the service provider",
+      "UsageViewer · Custom model configuration quotas are provided by the service provider.",
     );
   else if (instanceId && !instance) status = translate("账号已移除", "Account removed");
   else if (!agent || !supportsQuota(agent, instanceId))
     status = translate("暂不支持查询订阅额度", "Subscription quota checks are unavailable");
   else if (!installed)
-    status = translate("未检测到 CLI，暂无法查询额度", "CLI not detected, cannot query amount");
+    status = translate("未检测到 CLI，暂无法查询额度", "UsageViewer · No CLI detected, unable to query the quotas.");
   else if (summary)
-    status = `${summary.name} ${read?.error ? translate("上次剩余", "Last surplus") : translate("剩余", "Remaining")} ${quotaRemaining(summary.window.usedPercent)}`;
+    status = `${summary.name} ${read?.error ? translate("上次剩余", "Last remaining quota") : translate("剩余", "Remaining")} ${quotaRemaining(summary.window.usedPercent)}`;
   else if (read?.error) status = read.error;
   else if (read?.reading) status = translate("正在查询额度…", "Querying amount...");
   else if (quota?.ordinaryUsageAllowed === false)
-    status = translate("订阅额度当前不可用", "Subscriptions are not currently available");
+    status = translate("订阅额度当前不可用", "Subscription quota is currently unavailable.");
   else if (windows.length) status = translate("额度待刷新", "Amount to be refreshed");
   else if (hasCredits) status = translate("查看账号点数", "View account points");
   else if (quota)
@@ -174,7 +174,7 @@ export function UsageViewer({
     ? [
         activeAgent.name,
         instance?.name ||
-          (!instanceId && !profileId ? translate("默认账号", "Default account number") : undefined),
+          (!instanceId && !profileId ? translate("默认账号", "Default account") : undefined),
         status,
       ]
         .filter(Boolean)
@@ -348,7 +348,7 @@ function UsageOverview({
         agentName: agent?.name || row.agentId,
         accountName: row.instanceId
           ? instance?.name || translate("已移除账号", "Removed Account")
-          : translate("默认账号", "Default account number"),
+          : translate("默认账号", "Default account"),
       };
     })
     .sort(
@@ -376,7 +376,7 @@ function UsageOverview({
             <p>
               {translate(
                 "以下为本机 Agent 账号的额度",
-                "Below is the amount of the Agent account.",
+                "UsageViewer · Below are the quotas for the local Agent accounts.",
               )}
             </p>
           )}
@@ -392,14 +392,14 @@ function UsageOverview({
       <div
         className="usage-overview-scroll"
         role="region"
-        aria-label={translate("各 Agent 订阅额度", "Subscriptions per Agent")}
+        aria-label={translate("各 Agent 订阅额度", "UsageViewer · Quotas for each Agent subscription.")}
         tabIndex={0}
       >
         {accounts.length === 0 && (
           <p className="usage-empty">
             {translate(
               "暂无 Agent 额度或用量记录",
-              "No Agent amount or usage recorded at this time",
+              "UsageViewer · No Agent quota or usage records are available.",
             )}
           </p>
         )}
@@ -515,7 +515,7 @@ function UsageAccountPicker({
               .notify(
                 translate(
                   "已更新 {0} 新会话使用的账号",
-                  "Account number updated for {0} new session",
+                  "UsageViewer · {0} new accounts using the session have been updated.",
                   agent.name,
                 ),
               );
@@ -574,7 +574,7 @@ function UsageMetrics({ records }: { records: UsageRecord[] }) {
   return (
     <div className="usage-metrics">
       <UsageMetric
-        label={translate("累计 Token", "Cumulative Token")}
+        label={translate("累计 Token", "UsageViewer close usage details")}
         value={total.known ? total.total : undefined}
         detail={
           total.cost === undefined
@@ -588,7 +588,7 @@ function UsageMetrics({ records }: { records: UsageRecord[] }) {
         value={total.known ? total.input : undefined}
       />
       <UsageMetric
-        label={translate("输出（含推理）", "Output (including reasoning)")}
+        label={translate("输出（含推理）", "UsageViewer input (with cache)")}
         value={total.known ? total.output : undefined}
       />
       <div className="usage-metric">
@@ -596,7 +596,7 @@ function UsageMetrics({ records }: { records: UsageRecord[] }) {
           <small>{translate("缓存命中率", "Cache Hit")}</small>
           <ToolIconButton
             className="icon-button usage-cache-info"
-            tooltip={translate("缓存命中率说明", "Cache Hit Description")}
+            tooltip={translate("缓存命中率说明", "UsageViewer output (with inference)")}
             tooltipSide="top"
             tooltipOpenOnClick
             tooltipContent={
@@ -604,13 +604,13 @@ function UsageMetrics({ records }: { records: UsageRecord[] }) {
                 {cache
                   ? translate(
                       "读取 {0} / {1} Token",
-                      "Read {0}/ {1} Token",
+                      "Reading {0} / {1} Token",
                       cache.read.toLocaleString(getLocale()),
                       cache.input.toLocaleString(getLocale()),
                     )
                   : translate("未报告缓存", "Unreported Cache")}
                 {cache && cache.input < total.input && (
-                  <div>{translate("仅含已报告缓存的输入", "Only input reported caches")}</div>
+                  <div>{translate("仅含已报告缓存的输入", "UsageViewer cache hit rate explanation")}</div>
                 )}
               </>
             }
@@ -625,19 +625,19 @@ function UsageMetrics({ records }: { records: UsageRecord[] }) {
       </div>
       {cache && total.cacheByProfile.length > 1 && (
         <div className="usage-cache-profiles">
-          <h4>{translate("各模型配置的缓存命中率", "Cache hits per model configuration")}</h4>
+          <h4>{translate("各模型配置的缓存命中率", "UsageViewer only reported cache inputs")}</h4>
           {total.cacheByProfile.map(({ profileId, read, input, total: all }) => (
             <div key={profileId}>
               <span>
                 {profileId
                   ? profiles.find((profile) => profile.id === profileId)?.name ||
-                    translate("已移除的配置", "Removed Configuration")
-                  : translate("CLI 默认配置", "CLI Default Configuration")}
+                    translate("已移除的配置", "UsageViewer cache hit rates per model")
+                  : translate("CLI 默认配置", "UsageViewer removed configs")}
               </span>
               <span>
                 {input
-                  ? `${cachePercent().format(read / input)} · ${formatUsageNumber(read)} / ${formatUsageNumber(input)}${input < all ? translate("（部分输入）", "(Partial input)") : ""}`
-                  : translate("未报告缓存读取量", "Cache Readers Not reported")}
+                  ? `${cachePercent().format(read / input)} · ${formatUsageNumber(read)} / ${formatUsageNumber(input)}${input < all ? translate("（部分输入）", "UsageViewer CLI default config") : ""}`
+                  : translate("未报告缓存读取量", "UsageViewer (partial input)")}
               </span>
             </div>
           ))}

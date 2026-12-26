@@ -169,7 +169,7 @@ export function ComputerArtifactPreview({
       if (!active()) throw Error(translate("预览已关闭", "Preview closed"));
       if (!Number.isSafeInteger(page.bytes) || page.bytes < 0)
         throw Error(
-          translate("文件大小无效，请重新读取。", "The file size is not valid. Read it again."),
+          translate("文件大小无效，请重新读取。", "ComputerArtifactPreview The file size is invalid. Please re-read."),
         );
       if (page.bytes > limit)
         throw Error(
@@ -182,7 +182,7 @@ export function ComputerArtifactPreview({
         throw Error(
           translate(
             "文件已变化，请重新读取。",
-            "The document has been changed and please read it again.",
+            "The previewed file has changed, please re-read it.",
           ),
         );
       data ??= new Uint8Array(page.bytes);
@@ -196,7 +196,7 @@ export function ComputerArtifactPreview({
         throw Error(
           translate(
             "文件传输未完成，请重新读取。",
-            "File transfer is not complete. Read it again.",
+            "ComputerArtifactPreview The file transfer has not completed. Please re-read.",
           ),
         );
       for (let index = 0; index < chunk.length; index++)
@@ -222,7 +222,7 @@ export function ComputerArtifactPreview({
           throw Error(
             translate(
               "工作区差异已变化，请重新读取。",
-              "The workspace differences have changed. Read them again.",
+              "ComputerArtifactPreview The workspace differences have changed. Please re-read.",
             ),
           );
         const page = await computerRequest<{ text: string; nextOffset: number | null }>(
@@ -249,7 +249,7 @@ export function ComputerArtifactPreview({
           throw Error(
             translate(
               "文件已变化，请重新读取。",
-              "The document has been changed and please read it again.",
+              "The previewed file has changed, please re-read it.",
             ),
           );
         text = page.data;
@@ -259,7 +259,7 @@ export function ComputerArtifactPreview({
         throw Error(
           translate(
             "后续内容未读取完整，请重试。",
-            "If the follow-up is not complete, please try again.",
+            "ComputerArtifactPreview The preview of the file has not been fully read. Please try again.",
           ),
         );
       const value = { ...preview, text: (preview.text || "") + text, nextOffset, at: Date.now() };
@@ -355,7 +355,7 @@ export function ComputerArtifactPreview({
             <p>
               {translate(
                 "此文件可取回到当前电脑查看。",
-                "It is advisable to go back to the current computer.",
+                "ComputerArtifactPreview This file can be retrieved and viewed on the current computer.",
               )}
             </p>
           )}
@@ -363,14 +363,14 @@ export function ComputerArtifactPreview({
       )}
       <div className="modal-actions">
         <Button className="secondary" onClick={onClose}>
-          {translate("关闭", "Close")}
+          {translate("关闭", "Preview Artifact")}
         </Button>
         <Button
           className="secondary"
           disabled={!known || loading}
           onClick={() => setRetry((value) => value + 1)}
         >
-          {translate("重新读取", "Reread")}
+          {translate("重新读取", "Re-read")}
         </Button>
         {artifact.type === "artifact" && (
           <Button className="primary" disabled={!known || loading} onClick={() => void download()}>

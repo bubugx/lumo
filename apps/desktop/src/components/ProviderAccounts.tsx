@@ -43,7 +43,7 @@ export function ProviderInstancePicker({
   agent,
   value,
   disabled,
-  label = translate("选择账号实例", "Select Account Example"),
+  label = translate("选择账号实例", "ProviderAccounts choose account instance."),
   className,
   onChange,
   onManage,
@@ -68,13 +68,13 @@ export function ProviderInstancePicker({
         value={value || ""}
         disabled={disabled}
         options={[
-          { value: "", label: translate("默认账号", "Default account number") },
+          { value: "", label: translate("默认账号", "Default account") },
           ...instances.map((item) => ({ value: item.id, label: item.name })),
           ...(value && !instances.some((item) => item.id === value)
             ? [
                 {
                   value,
-                  label: translate("账号已移除，请重新选择", "Account removed. Please re-select"),
+                  label: translate("账号已移除，请重新选择", "ProviderAccounts Account removed, please choose again"),
                 },
               ]
             : []),
@@ -234,7 +234,7 @@ export function ProviderAccounts({
       setDetailsOpen(false);
       if (cancel) {
         setError("");
-        setResultHint(translate("已取消认证。", "Authentication cancelled."));
+        setResultHint(translate("已取消认证。", "ProviderAccounts unauthenticated."));
       }
       return true;
     } catch (cause) {
@@ -305,7 +305,7 @@ export function ProviderAccounts({
         setResultHint(
           translate(
             "认证命令已结束，模型访问权限将在执行任务时验证。",
-            "The authentication order has been terminated and the model access rights will be validated on mission.",
+            "Authentication command has ended, model access permissions will be validated when executing tasks.",
           ),
         );
       } else if (result?.readiness === (login.signOut ? "login_required" : "ready")) {
@@ -313,8 +313,8 @@ export function ProviderAccounts({
         hub.update({ sessions: invalidateInstanceSessions(hub.sessions, agent.id, instance?.id) });
         setResultHint(
           login.signOut
-            ? translate("已退出登录。", "Exiting login.")
-            : translate("账号认证已完成。", "Account authentication completed."),
+            ? translate("已退出登录。", "ProviderAccounts logged out.")
+            : translate("账号认证已完成。", "Provider Accounts Authentication for Account Completed."),
         );
       } else if (result) {
         setResultHint(
@@ -384,20 +384,20 @@ export function ProviderAccounts({
     launched.current = true;
     void start();
   }, [auth, launchLogin, start]);
-  const accountLabel = instance?.name || translate("本机默认账号", "Default account number");
+  const accountLabel = instance?.name || translate("本机默认账号", "Default account");
   const statusDetail =
     status?.detail ||
-    (status?.installed === false ? translate("未找到 CLI。", "No CLI found.") : "");
+    (status?.installed === false ? translate("未找到 CLI。", "Provider Accounts No CLI found.") : "");
   const activeLabel =
     instances.find((item) => item.id === activeAccount)?.name ||
     (activeAccount
-      ? translate("账号已移除，请重新选择", "Account removed. Please re-select")
-      : translate("本机默认账号", "Default account number"));
+      ? translate("账号已移除，请重新选择", "ProviderAccounts Account removed, please choose again")
+      : translate("本机默认账号", "Default account"));
   const canRetry = loggingIn && !login?.signOut && !auth?.interactive;
   const loginLabel = canRetry
-    ? translate("重新发起登录", "Relaunch Login")
+    ? translate("重新发起登录", "DevecoSetup Re-login initiated")
     : auth?.interactive
-      ? translate("打开认证设置", "Open authentication settings")
+      ? translate("打开认证设置", "Provider Accounts Open Authentication Settings")
       : status?.readiness === "ready"
         ? translate("重新登录", "Relog")
         : instance
@@ -414,7 +414,7 @@ export function ProviderAccounts({
         : !selected && auth
           ? translate(
               "可沿用现有 CLI 登录、API Key 或自定义模型配置。",
-              "The existing CLI login, API Key or custom model configuration can be used.",
+              "Existing CLI login, API Key, or custom model configurations can be reused.",
             )
           : "";
 
@@ -424,7 +424,7 @@ export function ProviderAccounts({
 
   return (
     <Modal
-      title={translate("{0} 账号管理", "{0} account management", agent.name)}
+      title={translate("{0} 账号管理", "Provider Accounts {0} Account Management", agent.name)}
       className={`provider-accounts-modal ${className}`}
       overlayClassName={overlayClassName}
       onClose={onClose}
@@ -437,7 +437,7 @@ export function ProviderAccounts({
             {accountHint && <p>{accountHint}</p>}
             {!auth && auth !== null && !authError && (
               <p role="status">
-                {translate("正在读取认证方式…", "Reading authentication mode...")}
+                {translate("正在读取认证方式…", "Provider Accounts Reading Authentication Method…")}
               </p>
             )}
           </div>
@@ -449,17 +449,17 @@ export function ProviderAccounts({
               className="text-button"
               onClick={() => setAuthRequest((request) => request + 1)}
             >
-              {translate("重新读取", "Reread")}
+              {translate("重新读取", "Re-read")}
             </UiButton>
           </div>
         )}
         {hasInstances && (
           <div className="provider-account-selection">
             <Select
-              label={translate("管理账号实例", "Examples of managing accounts")}
+              label={translate("管理账号实例", "Provider Accounts Manage Account Instances")}
               value={selected}
               options={[
-                { value: "", label: translate("本机默认账号", "Default account number") },
+                { value: "", label: translate("本机默认账号", "Default account") },
                 ...instances.map((item) => ({ value: item.id, label: item.name })),
               ]}
               disabled={busy || loggingIn}
@@ -503,7 +503,7 @@ export function ProviderAccounts({
                 {activeLabel}
                 {translate(
                   "。切换后应用于此 Agent 的普通会话和新会话。",
-                  ". Toggles the ordinary and new sessions applied to this Agent.",
+                  "After switching, this agent's ordinary sessions and new sessions will apply the new settings.",
                 )}
               </p>
             )}
@@ -536,7 +536,7 @@ export function ProviderAccounts({
                     disabled={busy}
                     onClick={() => void start(true)}
                   >
-                    {translate("确认退出登录", "Confirm exit login")}
+                    {translate("确认退出登录", "Provider Accounts Confirming Exit Login")}
                   </UiButton>
                 </>
               ) : (
@@ -573,32 +573,32 @@ export function ProviderAccounts({
               )}
             </div>
             {pending === "login" && (
-              <p role="status">{translate("正在启动登录命令…", "Starting login command...")}</p>
+              <p role="status">{translate("正在启动登录命令…", "Provider Accounts Starting Login Command…")}</p>
             )}
             {pending === "logout" && (
-              <p role="status">{translate("正在启动退出命令…", "Starting exit command...")}</p>
+              <p role="status">{translate("正在启动退出命令…", "Provider Accounts Starting Exit Command…")}</p>
             )}
             {pending === "check" && (
-              <p role="status">{translate("正在检查登录状态…", "Checking login status...")}</p>
+              <p role="status">{translate("正在检查登录状态…", "Provider Accounts Checking Login Status…")}</p>
             )}
             {resultHint && <p role="status">{resultHint}</p>}
             {statusDetail && !loggingIn && <p role="status">{statusDetail}</p>}
             {login && (
               <section
                 className="provider-login"
-                aria-label={translate("CLI 认证", "CLI Authentication")}
+                aria-label={translate("CLI 认证", "Provider Accounts CLI Authentication")}
               >
                 {loggingIn && pending !== "login" && (
                   <div className="provider-login-status">
                     <div>
                       <strong role="status">
                         {pending === "cancel"
-                          ? translate("正在取消认证…", "Uncertifier...")
+                          ? translate("正在取消认证…", "Provider Accounts Canceling Authentication…")
                           : login.signOut
-                            ? translate("正在退出登录", "Exiting login")
+                            ? translate("正在退出登录", "Provider Accounts Exiting Login")
                             : auth.interactive
-                              ? translate("认证设置已启动", "Authentication settings started")
-                              : translate("登录命令已启动", "Login command started")}
+                              ? translate("认证设置已启动", "Provider Accounts Authentication Started")
+                              : translate("登录命令已启动", "Provider Accounts Login Command Started")}
                       </strong>
                       {!login.signOut && pending !== "cancel" && (
                         <p>
@@ -609,7 +609,7 @@ export function ProviderAccounts({
                               )
                             : translate(
                                 "如果浏览器未打开，请展开认证详情查看链接或验证码。",
-                                "If the browser is not open, please expand authentication details to see links or authentication codes.",
+                                "If the browser is not open, expand the authentication details to view the link or code.",
                               )}
                         </p>
                       )}
@@ -635,7 +635,7 @@ export function ProviderAccounts({
                   {detailsOpen && (
                     <div
                       className="provider-login-terminal"
-                      aria-label={translate("账号登录终端", "Account Login Terminal")}
+                      aria-label={translate("账号登录终端", "Provider Accounts Account Login Terminal")}
                     >
                       {auth.menu && loggingIn && (
                         <div className="provider-login-menu">
@@ -649,7 +649,7 @@ export function ProviderAccounts({
                               }).catch((cause) => setError(errorText(cause)))
                             }
                           >
-                            {translate("打开登录菜单", "Open Login Menu")}
+                            {translate("打开登录菜单", "Provider Accounts Open Login Menu")}
                           </UiButton>
                         </div>
                       )}
@@ -679,7 +679,7 @@ export function ProviderAccounts({
           <details className="provider-account-edit">
             <summary>
               <ChevronRight size={14} aria-hidden="true" />
-              {translate("新增或编辑账号", "Add or edit an account")}
+              {translate("新增或编辑账号", "Provider Accounts Add or Edit Account")}
             </summary>
             <div className="provider-account-edit-content">
               <p>
@@ -711,7 +711,7 @@ export function ProviderAccounts({
               >
                 <UiInput
                   aria-label={translate("新账号名称", "New Account Name")}
-                  placeholder={translate("例如：工作账号", "For example, working account number")}
+                  placeholder={translate("例如：工作账号", "Provider Accounts For Example: Work Account")}
                   value={newName}
                   maxLength={80}
                   disabled={busy || loggingIn}
@@ -738,7 +738,7 @@ export function ProviderAccounts({
                     }}
                   >
                     <UiInput
-                      aria-label={translate("账号实例名称", "Name of account instance")}
+                      aria-label={translate("账号实例名称", "Provider Accounts Account Instance Name")}
                       value={name}
                       disabled={busy || loggingIn}
                       maxLength={80}

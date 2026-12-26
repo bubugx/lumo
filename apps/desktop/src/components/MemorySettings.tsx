@@ -160,13 +160,13 @@ export function MemorySettings() {
   return (
     <section
       className="memory-settings"
-      aria-label={translate("会话记忆管理", "Sessional memory management")}
+      aria-label={translate("会话记忆管理", "Manage session memory")}
     >
       <div className="settings-heading">
         <div>
           <h1>
             <BrainCircuit size={22} />
-            {translate("会话记忆", "Sessional memory")}
+            {translate("会话记忆", "Session memory")}
           </h1>
         </div>
         <div className="memory-actions">
@@ -200,7 +200,7 @@ export function MemorySettings() {
               <strong>{data.stats.candidates}</strong>
             </div>
             <div>
-              <span>{translate("执行场景", "Implementation scene")}</span>
+              <span>{translate("执行场景", "Execution Scenario")}</span>
               <strong>{data.stats.turns}</strong>
               {data.stats.summaries !== undefined ? (
                 <span>
@@ -210,29 +210,29 @@ export function MemorySettings() {
               ) : null}
             </div>
             <div>
-              <span>{translate("最近自动召回 / 预算", "Recent automatic recall/ budget")}</span>
+              <span>{translate("最近自动召回 / 预算", "Recent auto recall / budget")}</span>
               <strong>
                 {data.stats.recallTokens} <small>/ {data.settings.recallBudget}</small>
               </strong>
               <span>
-                {translate("估算词元，非账单用量", "Estimating dictionaries, non-invoice usage")}
+                {translate("估算词元，非账单用量", "Estimating tokens, non-billing usage")}
               </span>
             </div>
           </div>
           {(!data.settings.enabled || !data.settings.recallEnabled) && (
             <p className="memory-mode">
               {!data.settings.enabled
-                ? translate("自动收集已关闭。", "Automatic collection closed.")
+                ? translate("自动收集已关闭。", "Auto-collecting when closed")
                 : ""}
               {!data.settings.recallEnabled
-                ? translate("Agent 记忆召回已关闭。", "Agent memory recall is closed.")
+                ? translate("Agent 记忆召回已关闭。", "MemorySettings Agent memory recall has been disabled")
                 : ""}
-              {translate("已有记忆仍可查看和清理。", " The memory is still visible and clean.")}
+              {translate("已有记忆仍可查看和清理。", " MemorySettings Memories still available for viewing and cleaning")}
             </p>
           )}
           <div className="memory-toolbar">
             <ManagementSearch
-              label={translate("搜索记忆与执行场景", "Searching memory and execution scenes")}
+              label={translate("搜索记忆与执行场景", "Search memory and execution scenarios")}
               value={query}
               onChange={(v) => filter(() => setQuery(v))}
             />
@@ -241,7 +241,7 @@ export function MemorySettings() {
               value={scope}
               onValueChange={(v) => filter(() => setScope(v))}
               options={[
-                { value: "*", label: translate("全部项目", "All items") },
+                { value: "*", label: translate("全部项目", "MemorySettings all projects") },
                 { value: "", label: translate("全局偏好", "Global Preferences") },
                 ...data.projects.map((p) => ({ value: p.id, label: p.name })),
               ]}
@@ -272,7 +272,7 @@ export function MemorySettings() {
             />
           </div>
           <div className="memory-viewbar">
-            <div role="group" aria-label={translate("记忆显示方式", "Memory Display")}>
+            <div role="group" aria-label={translate("记忆显示方式", "Memory display settings")}>
               <UiButton
                 className={view === "graph" ? "active" : ""}
                 aria-pressed={view === "graph"}
@@ -303,24 +303,24 @@ export function MemorySettings() {
               }
             >
               <Trash2 size={14} />
-              {translate("清理过期记忆", "Clear expired memory")}
+              {translate("清理过期记忆", "MemorySettings Clear expired memories")}
             </UiButton>
           </div>
           {loading && !graph ? (
             <div className="memory-empty">
               <Loader2 className="spin" />
-              {translate("正在读取记忆", "Reading memory")}
+              {translate("正在读取记忆", "Reading memory...")}
             </div>
           ) : !data.facts.length && !data.turns.length ? (
             <Empty
               title={
                 query || scope !== "*" || state || kind
-                  ? translate("没有匹配的记忆", "No matching memory.")
-                  : translate("从下一次对话开始积累", "Starting with the next dialogue")
+                  ? translate("没有匹配的记忆", "No matching memory found")
+                  : translate("从下一次对话开始积累", "MemorySettings Accumulate from next conversation")
               }
               description={
                 query || scope !== "*" || state || kind
-                  ? translate("试试调整筛选条件。", "Try adjusting the filter conditions.")
+                  ? translate("试试调整筛选条件。", "ArchivedSessions Try adjusting filter conditions.")
                   : translate(
                       "长期偏好和确认后的记忆会保留在这里。",
                       "Long-term preferences and post-confirmation memories will remain here.",
@@ -335,7 +335,7 @@ export function MemorySettings() {
                   tabIndex={0}
                   aria-label={translate(
                     "记忆关系图谱，可滚动查看",
-                    "Memory relationship map to be viewed on scroll",
+                    "MemorySettings Memory relationship graph, scrollable view",
                   )}
                 >
                   <GraphCanvas
@@ -350,7 +350,7 @@ export function MemorySettings() {
                       role="group"
                       aria-label={translate(
                         "用户、项目、场景与事实关系",
-                        "Users, projects, scenarios and factual relationships",
+                        "MemorySettings User, project, scenario, and fact relationships",
                       )}
                     >
                       <g aria-hidden="true">
@@ -416,8 +416,8 @@ export function MemorySettings() {
                         {f.scope
                           ? data.projects.find((p) => p.id === f.scope)?.name ||
                             translate("当前项目", "Current item")
-                          : translate("全局", "Global")}
-                        {f.pinned ? translate(" · 已固定", " • Fixed") : ""}
+                          : translate("全局", "Global Knowledge Library")}
+                        {f.pinned ? translate(" · 已固定", " MemorySettings · Fixed") : ""}
                       </small>
                     </UiButton>
                   ))}
@@ -430,17 +430,17 @@ export function MemorySettings() {
                         onClick={() => setSelected("turn:" + turn.id)}
                       >
                         <span className="memory-status">
-                          {translate("执行场景 · ", "Implementation scene. ")}
+                          {translate("执行场景 · ", "MemorySettings Execute scene · ")}
                           {date(turn.createdAt)}
                         </span>
-                        <strong title={turn.userText || translate("无文本任务", "No Text Tasks")}>
-                          {turn.userText || translate("无文本任务", "No Text Tasks")}
+                        <strong title={turn.userText || translate("无文本任务", "No Text Task")}>
+                          {turn.userText || translate("无文本任务", "No Text Task")}
                         </strong>
                         <small>
                           {turn.project}
                           {translate(
                             " · 点击查看摘要、工具及来源",
-                            " • Click to view summaries, tools and sources",
+                            " MemorySettings · Click to view summary, tools, and sources",
                           )}
                         </small>
                       </UiButton>
@@ -457,14 +457,14 @@ export function MemorySettings() {
                       {detail?.kind === "fact"
                         ? translate("记忆详情", "Memory Details")
                         : detail?.kind === "turn"
-                          ? translate("执行场景", "Implementation scene")
+                          ? translate("执行场景", "Execution Scenario")
                           : selected === "profile"
                             ? translate("用户画像", "User Images")
                             : translate("项目记忆", "Project memory")}
                     </h3>
                     <UiButton
                       className="icon-button"
-                      aria-label={translate("关闭记忆详情", "Close Memory Details")}
+                      aria-label={translate("关闭记忆详情", "MemorySettings Close memory details")}
                       onClick={() => setSelected("")}
                     >
                       <X size={16} />
@@ -475,13 +475,13 @@ export function MemorySettings() {
                       <p>
                         {translate(
                           "由已确认的用户偏好与长期约定组成。当前用户请求始终优先。",
-                          "It consists of confirmed user preferences and long-term engagements.",
+                          "Composed of confirmed user preferences and long-term agreements. Current user requests are always prioritized.",
                         )}
                       </p>
                       <p>
                         {translate(
                           "全局记忆可以跨项目使用；项目事实和执行摘要只在对应项目中检索。",
-                          "Global memory can be used across projects; project facts and executive summaries are available only for corresponding items.",
+                          "Global memory can be used across projects; project facts and execution summaries are only searched within the corresponding project.",
                         )}
                       </p>
                     </>
@@ -491,7 +491,7 @@ export function MemorySettings() {
                       <p>
                         {translate(
                           "项目内的执行场景与事实可相互追溯。点击场景或事实查看原话、执行摘要与关联会话。",
-                          "Click on the scene or fact to view the original, executive summary and associated sessions.",
+                          "Execution scenes and facts within the project can be traced. Clicking on scenes or facts will show the original quote, execution summary, and related conversations.",
                         )}
                       </p>
                     </>
@@ -507,7 +507,7 @@ export function MemorySettings() {
                             <span>
                               {detail.fact.scope
                                 ? translate("项目内", "Within the project")
-                                : translate("全局", "Global")}
+                                : translate("全局", "Global Knowledge Library")}
                             </span>
                           </div>
                           <p className="memory-detail-content">{detail.fact.content}</p>
@@ -519,10 +519,10 @@ export function MemorySettings() {
                             <dt>{translate("来源可信度", "Credibility of sources")}</dt>
                             <dd>
                               {detail.fact.confidence === 1
-                                ? translate("明确的用户原话", "Clear user text")
+                                ? translate("明确的用户原话", "MemorySettings Explicit user quote")
                                 : translate(
                                     "模型提议，需核对来源",
-                                    "Model proposal to check source",
+                                    "MemorySettings Model proposal, needs source verification",
                                   )}
                             </dd>
                           </dl>
@@ -574,7 +574,7 @@ export function MemorySettings() {
                                 onClick={() => openSource(e.sessionId, e.messageId)}
                               >
                                 <ExternalLink size={13} />
-                                {translate("查看原会话", "View original session")}
+                                {translate("查看原会话", "View Original Session")}
                               </UiButton>
                             </div>
                           ))}
@@ -590,21 +590,21 @@ export function MemorySettings() {
                           <p className="memory-summary">
                             {detail.turn.summary ||
                               detail.turn.assistantText ||
-                              translate("暂无回复摘要", "Summary of pending responses")}
+                              translate("暂无回复摘要", "MemorySettings No reply summary")}
                           </p>
                           <p className="memory-mode">
                             {detail.turn.summaryMethod === "agent"
                               ? translate(
                                   "Agent 整理的历史经验，已关联实际完成回执。",
-                                  "The historical experience of Agent is linked to the actual completion of its return.",
+                                  "Agent consolidates historical experiences, associated with actual completion receipts.",
                                 )
                               : translate(
                                   "从实际回复中在本地提取的摘要。",
-                                  "Abstracts drawn locally from the actual responses.",
+                                  "MemorySettings Summary extracted from actual replies locally",
                                 )}
                             {translate(
                               "涉及结果时仍需核验当前状态。",
-                              " The current status still needs to be verified when the results are involved.",
+                              " MemorySettings Still need to verify current state when involving results",
                             )}
                           </p>
                           {detail.turn.detail && (
@@ -620,7 +620,7 @@ export function MemorySettings() {
                                         id: selected,
                                         action: "retry",
                                       }),
-                                    translate("已安排重新分析", "Re-analyse scheduled"),
+                                    translate("已安排重新分析", "MemorySettings Scheduled re-analysis"),
                                   )
                                 }
                               >
@@ -635,7 +635,7 @@ export function MemorySettings() {
                             }
                           >
                             <ExternalLink size={13} />
-                            {translate("查看原会话", "View original session")}
+                            {translate("查看原会话", "View Original Session")}
                           </UiButton>
                         </>
                       )}
@@ -646,8 +646,8 @@ export function MemorySettings() {
                       >
                         <Trash2 size={14} />
                         {detail.kind === "fact"
-                          ? translate("删除这条记忆", "Remove this memory.")
-                          : translate("删除场景与独有记忆", "Remove scene and unique memory")}
+                          ? translate("删除这条记忆", "MemorySettings Delete this memory")
+                          : translate("删除场景与独有记忆", "MemorySettings Delete scene and unique memory")}
                       </UiButton>
                     </>
                   )}
@@ -679,7 +679,7 @@ export function MemorySettings() {
                 <ChevronLeft size={16} />
               </UiButton>
               <span>
-                {translate("第 ", "Article ")}
+                {translate("第 ", "File Workbench ")}
                 {page + 1}
                 {translate(" 页", " Page")}
               </span>
@@ -706,7 +706,7 @@ export function MemorySettings() {
       {!data && loading && (
         <div className="memory-empty">
           <Loader2 className="spin" />
-          {translate("正在读取本地记忆", "Reading local memory")}
+          {translate("正在读取本地记忆", "MemorySettings Reading local memory")}
         </div>
       )}
       {settings && (
@@ -723,19 +723,19 @@ export function MemorySettings() {
                   await call("memory_configure", { settings });
                   setSettings(undefined);
                 },
-                translate("记忆设置已保存", "Memory Settings Saved"),
+                translate("记忆设置已保存", "MemorySettings Memory settings saved"),
               );
             }}
           >
             <label className="memory-toggle">
               <span>
                 <strong>
-                  {translate("自动收集会话记忆", "Automatically collect session memory")}
+                  {translate("自动收集会话记忆", "MemorySettings Auto collect session memory")}
                 </strong>
                 <small>
                   {translate(
                     "仅收集新任务，不保存思考过程、原始工具日志或敏感配置。",
-                    "Collect only new tasks, without saving the reflection process, raw tool logs or sensitive configuration.",
+                    "Only collects new tasks, does not save thinking processes, original tool logs, or sensitive configurations.",
                   )}
                 </small>
               </span>
@@ -748,12 +748,12 @@ export function MemorySettings() {
             <label className="memory-toggle">
               <span>
                 <strong>
-                  {translate("允许 Agent 按需召回", "Allow Agent to recall as required")}
+                  {translate("允许 Agent 按需召回", "MemorySettings Allow Agent to recall on demand")}
                 </strong>
                 <small>
                   {translate(
                     "当前需求和项目规则优先于历史记忆。",
-                    "Current needs and project rules take precedence over historical memory.",
+                    "MemorySettings Current needs and project rules take precedence over historical memories",
                   )}
                 </small>
               </span>
@@ -766,12 +766,12 @@ export function MemorySettings() {
             <label className="memory-toggle">
               <span>
                 <strong>
-                  {translate("精简已索引的早期对话", "Streamlining indexed early dialogue")}
+                  {translate("精简已索引的早期对话", "MemorySettings Simplify indexed early dialog")}
                 </strong>
                 <small>
                   {translate(
                     "仅对新建上下文生效；保留近期完整对话、附件和未索引记录。",
-                    "Entry into force for new settings only; retention of recent complete dialogue, attachments and unindexed records.",
+                    "Only effective for new contexts; retains recent complete conversations, attachments, and unindexed records.",
                   )}
                 </small>
               </span>
@@ -782,9 +782,9 @@ export function MemorySettings() {
               />
             </label>
             <label>
-              {translate("模型辅助分析", "Model-supplemented analysis")}
+              {translate("模型辅助分析", "MemorySettings Model-assisted analysis")}
               <Select
-                label={translate("记忆分析模型", "Memory analysis model")}
+                label={translate("记忆分析模型", "MemorySettings Memory analysis model")}
                 value={settings.extractionProfileId}
                 onValueChange={(v) => setSettings({ ...settings, extractionProfileId: v })}
                 options={[
@@ -792,7 +792,7 @@ export function MemorySettings() {
                     value: "",
                     label: translate(
                       "本地整理与召回，不额外调用模型",
-                      "Local collation and recall, no extra call model",
+                      "MemorySettings Local indexing and recall without additional model calls",
                     ),
                   },
                   ...profiles.map((p) => ({ value: p.id, label: p.name })),
@@ -803,12 +803,12 @@ export function MemorySettings() {
               <p>
                 {translate(
                   "脱敏的用户原话和执行摘要会发送至所选模型，可能产生费用；提取的记忆需确认后使用。",
-                  "A desensitive user's original language and executive summary will be sent to the selected model, which may result in costs; the memory extracted needs to be confirmed and used.",
+                  "Sensitive user quotes and execution summaries will be sent to the selected model, which may incur fees; extracted memories need to be confirmed before use.",
                 )}
               </p>
             )}
             <label>
-              {translate("单次召回预算（估算词元）", "Individual recall budget (estimated term)")}
+              {translate("单次召回预算（估算词元）", "MemorySettings Budget for single recall (estimated tokens)")}
               <UiInput
                 type="number"
                 min="128"
@@ -823,7 +823,7 @@ export function MemorySettings() {
               />
             </label>
             <label>
-              {translate("过期清理周期（天）", "Expired clearance cycle (days)")}
+              {translate("过期清理周期（天）", "MemorySettings Cleanup cycle (days)")}
               <UiInput
                 type="number"
                 min="7"
@@ -840,7 +840,7 @@ export function MemorySettings() {
             <p>
               {translate(
                 "仅清理过期的未确认记忆、停用记忆及场景。固定记忆和已收录的长期偏好会保留。",
-                "Only cleans up old unidentified memories, deactivated memories, and scenes.",
+                "Only clear expired unconfirmed memories, disabled memories, and scenes. Fixed memories and long-term preferences that have been recorded will be retained.",
               )}
             </p>
             <UiButton
@@ -853,17 +853,17 @@ export function MemorySettings() {
                   useHub
                     .getState()
                     .notify(
-                      translate("已建立 {0} 条本地语义索引", "{0} local synonym index created", n),
+                      translate("已建立 {0} 条本地语义索引", "MemorySettings Established {0} local semantic indexes", n),
                     );
                 })
               }
             >
-              {translate("建立本地语义索引", "Create local syntax index")}
+              {translate("建立本地语义索引", "MemorySettings Build local semantic index")}
             </UiButton>
             <small>
               {translate(
                 "复用知识库已下载的语义模型；模型未准备时，全文检索仍可正常使用。每次最多处理 100 条。",
-                "Reuse the semantic models that have been downloaded from the knowledge base; full-text searches are still available for normal use when the model is not prepared.",
+                "Reuse semantic models downloaded from the knowledge library; full-text search can still be used when models are not prepared. Up to 100 can be processed each time.",
               )}
             </small>
             <div className="memory-actions">
@@ -881,8 +881,8 @@ export function MemorySettings() {
         <Modal
           title={
             confirm.id
-              ? translate("清理这条记忆", "Clean up this memory.")
-              : translate("清理过期记忆", "Clear expired memory")
+              ? translate("清理这条记忆", "MemorySettings Clear memory")
+              : translate("清理过期记忆", "MemorySettings Clear expired memories")
           }
           onClose={() => setConfirm(undefined)}
         >
@@ -891,11 +891,11 @@ export function MemorySettings() {
               {confirm.id
                 ? translate(
                     "这会移除记忆及关联索引，并阻止相同内容被自动重新收录。原会话不会删除。删除场景会同时移除只来自该场景的记忆。",
-                    "This removes memory and association indexes, and prevents the same content from being automatically re-recorded. The original session will not be deleted. Deleting the scene removes memories only from it.",
+                    "This will remove memory and associated indexes, preventing the same content from being automatically re-indexed. Original sessions will not be deleted. Deleting scenes will also remove memories that are only from that scene.",
                   )
                 : translate(
                     "将清理 {0} 条过期记忆和 {1} 个过期场景，固定的记忆与长期偏好会保留。",
-                    "{0} and {1} will be cleaned up, with fixed memories and long-term preferences retained.",
+                    "Clear {0} expired memories and {1} expired scenes. Fixed memories and long-term preferences will be retained.",
                     confirm.facts,
                     confirm.turns,
                   )}

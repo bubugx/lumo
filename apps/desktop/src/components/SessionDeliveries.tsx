@@ -57,7 +57,7 @@ const statuses: Record<string, string> = {
     return translate("已成功", "Success");
   },
   get failed() {
-    return translate("失败", "Failed");
+    return translate("失败", "Failure");
   },
   get cancelled() {
     return translate("已取消", "Canceled");
@@ -99,7 +99,7 @@ export function DeliveryCard({
         <small>
           {resource.pluginName} · {kinds[resource.kind]}
           {resource.documentRevision
-            ? translate(" · 正文 v{0}", " • Text v {0}", resource.documentRevision)
+            ? translate(" · 正文 v{0}", " Session Deliveries · Main Content v{0}", resource.documentRevision)
             : resource.revision
               ? ` · v${resource.revision}`
               : ""}

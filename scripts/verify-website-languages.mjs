@@ -182,7 +182,7 @@ try {
     await visit(page, item, "en");
     await inspectEnglish(page, item.name);
 
-    for (const width of [320, 390, 800, 801, 900, 1024, 1081, 1440]) {
+    for (const width of [320, 390, 800, 801, 900, 1024, 1081, 1241, 1440]) {
       await page.setViewportSize({ width, height: 1000 });
       await assertFits(page, `${item.name} English at ${width}px`);
       if (screenshotDir && [390, 1440].includes(width)) {
@@ -319,7 +319,7 @@ try {
   await chinese.close();
   assert.deepEqual(errors, [], "browser page errors");
   console.log(
-    `PASS ${useWebKit ? "WebKit" : "Chromium"}: ${pages.length} website routes, 8 English widths, Chinese locale, preference lifecycle, download variants, and API states`,
+    `PASS ${useWebKit ? "WebKit" : "Chromium"}: ${pages.length} website routes, 9 English widths, Chinese locale, preference lifecycle, download variants, and API states`,
   );
 } finally {
   await browser.close();

@@ -11,7 +11,7 @@ export function TerminalPane(props: ComponentProps<typeof Terminal>) {
         <div
           className="panel-loading"
           role="status"
-          aria-label={translate("正在加载终端", "Loading terminal")}
+          aria-label={translate("正在加载终端", "Loading terminal pane.")}
         >
           <Loader2 className="spin" size={18} />
         </div>

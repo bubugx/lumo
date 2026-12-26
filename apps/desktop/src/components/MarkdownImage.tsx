@@ -68,7 +68,7 @@ function FileMarkdownImage({
   }, [cwd, path, readRemote, sessionId]);
   const { url, error, setError } = useArtifactMedia({ cwd, path, readAsset });
   if (error) return <UnavailableImage alt={alt} error={error} />;
-  if (!url) return <span role="status">{translate("正在加载图片…", "Loading pictures...")}</span>;
+  if (!url) return <span role="status">{translate("正在加载图片…", "Loading Image…")}</span>;
   return (
     <ImageCopyMenu>
       <img
@@ -78,7 +78,7 @@ function FileMarkdownImage({
         alt={alt || ""}
         decoding="async"
         onError={(event) => {
-          setError(translate("图片格式无效或文件已损坏", "Image format invalid or file corrupted"));
+          setError(translate("图片格式无效或文件已损坏", "MarkdownImage · Invalid image format or file is damaged."));
           onError?.(event);
         }}
       />

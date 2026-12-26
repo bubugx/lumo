@@ -96,7 +96,7 @@ export function VoiceHost() {
     if (continuous) return;
     if (phase === "starting") dismiss.current?.();
     if (phase !== "error") return;
-    const reason = errorText(error || translate("语音识别中断", "Voice recognition aborted."));
+    const reason = errorText(error || translate("语音识别中断", "VoiceInput end"));
     const help = voiceHelp(reason);
     if (help) {
       dismiss.current?.();
@@ -148,7 +148,7 @@ export function DictationSettings() {
           {desktop && (
             <Button type="button" className="secondary" onClick={() => openSpeechSettings()}>
               <Settings2 size={14} />
-              {translate("打开系统语音设置", "Open system voice settings")}
+              {translate("打开系统语音设置", "VoiceInput interrupt")}
             </Button>
           )}
           <Select

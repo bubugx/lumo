@@ -21,7 +21,7 @@ export function ProjectOpenMenu({
   const roots = projectRoots(project);
   return (
     <Popover
-      label={translate("项目打开方式", "Item Open with")}
+      label={translate("项目打开方式", "ProjectOpenMenu project open options")}
       tooltip={`${project.name} · ${projectDirectoryLabel(project)}`}
       open={open}
       onOpenChange={(value) => {
@@ -31,7 +31,7 @@ export function ProjectOpenMenu({
       trigger={
         <UiButton
           className="project-button project-actions"
-          aria-label={translate("项目：{0}", "Project: {0}", project.name)}
+          aria-label={translate("项目：{0}", "ProjectOpenMenu project: {0}", project.name)}
         >
           {project.filePath ? <FileText size={15} /> : <FolderOpen size={15} />}
           <span>{project.name}</span>
@@ -50,7 +50,7 @@ export function ProjectOpenMenu({
         }}
       >
         <FolderOpen size={16} />
-        <span>{translate("编辑名称与关联目录…", "Edit Name and Associated Directory...")}</span>
+        <span>{translate("编辑名称与关联目录…", "ProjectOpenMenu editing name and associated directory…")}</span>
       </UiButton>
       {roots.length > 1 &&
         roots.map((root) => (
@@ -69,7 +69,7 @@ export function ProjectOpenMenu({
       {apps.loading && (
         <div className="project-menu-hint">
           <Loader2 size={14} className="spin" />
-          {translate("检测本机应用…", "Test the mainframe application...")}
+          {translate("检测本机应用…", "Detect local apps…")}
         </div>
       )}
       {apps.apps.map((app) => (
@@ -83,7 +83,7 @@ export function ProjectOpenMenu({
         >
           {app.kind === "terminal" ? <Terminal size={16} /> : <Code2 size={16} />}
           <span>
-            {translate("在 ", "Yes. ")}
+            {translate("在 ", "In ")}
             {app.name}
             {translate(" 中打开", " Open")}
           </span>
@@ -106,7 +106,7 @@ export function ProjectOpenMenu({
         }}
       >
         <FolderOpen size={16} />
-        <span>{translate("在文件夹中打开", "Open in Folder")}</span>
+        <span>{translate("在文件夹中打开", "Open in folder")}</span>
       </UiButton>
       <div className="menu-separator" />
       <UiButton
@@ -150,7 +150,7 @@ export function DirectoryOpenMenu({ path, disabled }: { path: string; disabled?:
     >
       {apps.loading && (
         <p className="project-menu-hint">
-          {translate("检测本机应用…", "Test the mainframe application...")}
+          {translate("检测本机应用…", "Detect local apps…")}
         </p>
       )}
       {apps.apps.map((app) => (
@@ -164,7 +164,7 @@ export function DirectoryOpenMenu({ path, disabled }: { path: string; disabled?:
         >
           {app.kind === "terminal" ? <Terminal size={16} /> : <Code2 size={16} />}
           <span>
-            {translate("在 ", "Yes. ")}
+            {translate("在 ", "In ")}
             {app.name}
             {translate(" 中打开", " Open")}
           </span>
@@ -179,7 +179,7 @@ export function DirectoryOpenMenu({ path, disabled }: { path: string; disabled?:
         }}
       >
         <FolderOpen size={16} />
-        <span>{translate("在文件夹中打开", "Open in Folder")}</span>
+        <span>{translate("在文件夹中打开", "Open in folder")}</span>
       </UiButton>
     </Popover>
   );

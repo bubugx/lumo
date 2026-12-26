@@ -24,7 +24,7 @@ export function TaskInboxRecordedDelivery({
         <>
           <h3>
             {running
-              ? translate("外部执行进度", "Progress in the implementation of external commitments")
+              ? translate("外部执行进度", "External execution progress")
               : translate("交付依据", "Basis of delivery")}
           </h3>
           <p className="inbox-readonly">{item.recordedEvidence}</p>
@@ -32,7 +32,7 @@ export function TaskInboxRecordedDelivery({
       )}
       {running && !archived && (
         <label className="inbox-field">
-          <span>{translate("交付结果与依据", "Results and basis of delivery")}</span>
+          <span>{translate("交付结果与依据", "Delivery result and basis")}</span>
           <Textarea
             value={note}
             disabled={!!busy}
@@ -58,7 +58,7 @@ export function TaskInboxRecordedDelivery({
               loading={busy === "accept"}
               onClick={onAccept}
             >
-              {translate("确认完成", "Confirm complete.")}
+              {translate("确认完成", "ConversationTaskReview confirm completion")}
             </Button>
           )}
         </div>

@@ -122,7 +122,7 @@ function buildActivities(
       at: schedule.createdAt || schedule.updatedAt || 0,
       title: schedule.name,
       detail: translate("已创建定时任务", "Scheduled task created"),
-      status: schedule.enabled ? translate("已启用", "Enabled") : translate("已暂停", "Paused"),
+      status: schedule.enabled ? translate("已启用", "Enabled") : translate("已暂停", "Execution Paused"),
       kind: "schedule",
     });
   }
@@ -223,13 +223,13 @@ function LumoConciergeButton({ open, onToggle }: { open: boolean; onToggle: () =
       className={`lumo-concierge-trigger${open ? " is-open" : ""}`}
       aria-label={
         open
-          ? translate("关闭管家活动", "Closure of housekeeper activities")
-          : translate("打开管家活动", "Open housekeeper activities")
+          ? translate("关闭管家活动", "Close assistant activity")
+          : translate("打开管家活动", "Open assistant activity")
       }
       title={
         open
-          ? translate("关闭管家活动", "Closure of housekeeper activities")
-          : translate("查看管家活动", "View housekeeper activities")
+          ? translate("关闭管家活动", "Close assistant activity")
+          : translate("查看管家活动", "View assistant activity")
       }
       style={
         position && {
@@ -295,7 +295,7 @@ export function LumoActivity({ sessionId }: { sessionId: string }) {
       <div className="lumo-activity-scrim" hidden={!open} onClick={() => setOpen(false)} />
       <aside
         className={`lumo-activity-drawer${open ? " is-open" : ""}`}
-        aria-label={translate("管家活动", "Housekeeper activities")}
+        aria-label={translate("管家活动", "Assistant activity")}
         aria-hidden={!open}
         inert={!open || undefined}
       >
@@ -305,7 +305,7 @@ export function LumoActivity({ sessionId }: { sessionId: string }) {
           </div>
           <Button
             className="icon-button"
-            aria-label={translate("关闭管家活动", "Closure of housekeeper activities")}
+            aria-label={translate("关闭管家活动", "Close assistant activity")}
             onClick={() => setOpen(false)}
           >
             <X size={17} />
@@ -324,11 +324,11 @@ export function LumoActivity({ sessionId }: { sessionId: string }) {
           ) : (
             <div className="lumo-activity-empty">
               <Sparkles size={24} />
-              <strong>{translate("还没有管家活动", "There's no housekeeper.")}</strong>
+              <strong>{translate("还没有管家活动", "No assistant activity yet")}</strong>
               <span>
                 {translate(
                   "告诉管家你的目标，任务和执行会话会显示在这里。",
-                  "Tell the butler your goal, mission and executive session will be displayed here.",
+                  "Tell Lumo Assistant your goal. Tasks and sessions it starts appear here.",
                 )}
               </span>
             </div>

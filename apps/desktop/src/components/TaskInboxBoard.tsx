@@ -196,7 +196,7 @@ function TaskCardContent({
         </span>
         {showAutomation && (
           <span className="inbox-status-badge inbox-task-automation-badge">
-            {translate("全局调度", "Global schedule")}
+            {translate("全局调度", "TaskAutomation global scheduling")}
           </span>
         )}
       </span>
@@ -655,7 +655,7 @@ export function TaskInboxBoard(props: BoardProps) {
                                             {
                                               label: translate(
                                                 "打开原会话",
-                                                "Open original session",
+                                                "Computer Conversation",
                                               ),
                                               onSelect: () => props.onOpen(item),
                                             },
@@ -729,7 +729,7 @@ export function TaskInboxBoard(props: BoardProps) {
                                                 onSelect: () => props.onMove(item, target.id),
                                               })),
                                             {
-                                              label: translate("永久删除", "Delete permanently"),
+                                              label: translate("永久删除", "Permanently delete"),
                                               danger: true,
                                               disabled: props.busy,
                                               onSelect: () => props.onDelete([item]),

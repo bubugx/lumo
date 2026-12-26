@@ -15,13 +15,13 @@ const app: Field[] = [
   {
     key: "appId",
     get label() {
-      return translate("应用 App ID / Client ID", "Apply App ID / Client ID");
+      return translate("应用 App ID / Client ID", "ChannelControlSettings · Application App ID / Client ID");
     },
   },
   {
     key: "appSecret",
     get label() {
-      return translate("应用 App Secret / Client Secret", "Apply AppSecret / ClientScret");
+      return translate("应用 App Secret / Client Secret", "App Secret / Client Secret");
     },
     secret: true,
   },
@@ -37,13 +37,13 @@ const fields: Partial<Record<NotificationKind, Field[]>> = {
     {
       key: "botId",
       get label() {
-        return translate("智能机器人 Bot ID", "Smart Robotic Bot ID");
+        return translate("智能机器人 Bot ID", "Smart robot Bot ID.");
       },
     },
     {
       key: "botSecret",
       get label() {
-        return translate("智能机器人 Secret", "Smart RobotsSecret");
+        return translate("智能机器人 Secret", "Smart robot Secret.");
       },
       secret: true,
     },
@@ -54,7 +54,7 @@ const fields: Partial<Record<NotificationKind, Field[]>> = {
       get label() {
         return translate(
           "OneBot 正向 WebSocket 地址（ws:// 或 wss://）",
-          "OneBot is heading to WebSocket (ws:// or wss://)",
+          "OneBot's forward WebSocket address (ws:// or wss://).",
         );
       },
     },
@@ -64,7 +64,7 @@ const guides: Partial<Record<NotificationKind, string>> = {
   get wechat() {
     return translate(
       "复用扫码建立的 ClawBot 会话，只接受扫码用户的私聊。开启后新收到的文字可直接创建任务。",
-      "Repeats the ClawBot session created with a sweep. Only private chats are given to sweep users.",
+      "Reuse the session created by scanning a QR code, only accepting private chats from users who scanned. After enabling, new received text can directly create tasks.",
     );
   },
   get feishu() {
@@ -76,7 +76,7 @@ const guides: Partial<Record<NotificationKind, string>> = {
   get wecom() {
     return translate(
       "创建企业微信智能机器人，选择 API 模式并启用长连接。会话 ID 填群 chatid，私聊填用户 userid；授权用户也使用 userid。",
-      "Creates an enterprise micro-credit smart robot, selects the API mode and enables long connections. Session ID fillup groupchatid, private chat fill user userid; authorized users also use use userid.",
+      "Create an intelligent robot for WeCom, choose API mode and enable long connection. Enter chatid for group chat and userid for private chat; also authorize users with userid.",
     );
   },
   get dingtalk() {
@@ -189,7 +189,7 @@ export function ChannelControlSettings({
             />
           </label>
           <label>
-            {translate("执行权限", "Execute Permissions")}
+            {translate("执行权限", "Execution permissions")}
             <Select
               label={translate("聊天任务权限", "Chat task permissions")}
               value={value.config.controlPermissionMode || "ask"}
@@ -198,7 +198,7 @@ export function ChannelControlSettings({
                   value: "ask",
                   label: translate(
                     "每次询问（在 Lumo 确认）",
-                    "Every Question (as confirmed in Lumo)",
+                    "Ask each time (after Lumo confirmation).",
                   ),
                 },
                 {
@@ -247,20 +247,20 @@ export function ChannelControlSettings({
                 checked={value.config.lark === "true"}
                 onChange={(e) => patch("lark", String(e.target.checked))}
               />
-              {translate("使用国际版 Lark 应用", "Use international Lock application")}
+              {translate("使用国际版 Lark 应用", "Use the international version of Lark app.")}
             </label>
           )}
           {value.kind !== "wechat" && (
             <label>
-              {translate("允许派发任务的用户 ID", "User ID allowed to send tasks")}
+              {translate("允许派发任务的用户 ID", "The user ID of the users allowed to dispatch tasks.")}
               <textarea
-                aria-label={translate("允许派发任务的用户 ID", "User ID allowed to send tasks")}
+                aria-label={translate("允许派发任务的用户 ID", "The user ID of the users allowed to dispatch tasks.")}
                 required
                 rows={3}
                 value={value.config.allowedSenders || ""}
                 placeholder={translate(
                   "每行一个用户 ID，或用逗号分隔",
-                  "One user ID per row, or comma separated",
+                  "Each line is a user ID, or separated by commas.",
                 )}
                 onChange={(e) => patch("allowedSenders", e.target.value)}
               />
@@ -274,10 +274,10 @@ export function ChannelControlSettings({
           </p>
           <p className="notification-help" role="status">
             {connection
-              ? `${connection.state === "connected" ? translate("已连接", "Connected") : connection.state === "error" ? translate("连接异常", "Connection Malformed") : translate("连接中", "Connecting")} · ${connection.detail}`
+              ? `${connection.state === "connected" ? translate("已连接", "Connected") : connection.state === "error" ? translate("连接异常", "Connection Malformed") : translate("连接中", "Connected")} · ${connection.detail}`
               : translate(
                   "保存渠道后建立接收连接。",
-                  "The channel is saved and the receiving connection is established.",
+                  "After saving the channel, establish a receiving connection.",
                 )}
           </p>
           {error && <MessageFeedback>{error}</MessageFeedback>}

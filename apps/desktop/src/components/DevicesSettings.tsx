@@ -35,7 +35,7 @@ const statuses = {
     return translate("已连接", "Connected");
   },
   get connecting() {
-    return translate("连接中", "Connecting");
+    return translate("连接中", "Connected");
   },
   get waiting() {
     return translate("等待上线或确认", "Devices settings wait for online or confirmation");
@@ -53,8 +53,8 @@ const sectionTabs = () =>
   ] as const;
 const connectionTabs = () =>
   [
-    ["computers", translate("电脑配对", "Computer pairing")],
-    ["collaboration", translate("协作任务", "Collaborative tasks")],
+    ["computers", translate("电脑配对", "Pairing Computers")],
+    ["collaboration", translate("协作任务", "Collaboration Tasks")],
   ] as const;
 
 function DeviceSettingsTabs<T extends string>({
@@ -233,7 +233,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
             ),
             {
               title: translate("永久解除配对", "Permanently unpair devices"),
-              confirmText: translate("确认解除", "Confirm release."),
+              confirmText: translate("确认解除", "Confirm Removal"),
               danger: true,
             },
           ))
@@ -466,7 +466,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                   aria-labelledby={connectedComputersHeading}
                 >
                   <h3 id={connectedComputersHeading}>
-                    {translate("已添加电脑", "Added Computer")}
+                    {translate("已添加电脑", "Devices Added")}
                   </h3>
                   {deviceCards ||
                     (busy === "restore" ? (
@@ -586,7 +586,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                       disabled={!!busy || !title.trim()}
                     >
                       <Plus size={15} />
-                      {translate("开始协作", "Start collaboration")}
+                      {translate("开始协作", "Start Collaboration")}
                     </UiButton>
                     <small>
                       {translate(
@@ -598,7 +598,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                 )}
                 {runs.length > 0 && (
                   <div className="device-section-heading">
-                    <h3>{translate("协作记录", "Log of collaboration")}</h3>
+                    <h3>{translate("协作记录", "Collaboration history")}</h3>
                   </div>
                 )}
                 {runs.map((run) => (
@@ -617,7 +617,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                         }
                       >
                         <Copy size={14} />
-                        {translate("复制结果", "Copy Results")}
+                        {translate("复制结果", "DevicesSettings is copying result")}
                       </UiButton>
                     </header>
                     {[...run.tasks, ...(run.summary ? [run.summary] : [])].map((task) => (
@@ -650,8 +650,8 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                             <summary>
                               {translate("查看", "View ")}
                               {run.summary?.id === task.id
-                                ? translate("汇总", "Summary")
-                                : translate("结果", "Results")}
+                                ? translate("汇总", "DevicesSettings is summary")
+                                : translate("结果", "DevicesSettings is result")}
                             </summary>
                             <pre>{task.result}</pre>
                             {task.resultTruncated && (
@@ -669,7 +669,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                             <UiButton className="secondary" onClick={() => setViewer(task)}>
                               {translate("查看会话", "View session ")}
                               {task.status === "approval"
-                                ? translate("与审批", "With approval")
+                                ? translate("与审批", "DevicesSettings is with approval")
                                 : ""}
                             </UiButton>
                           )}
@@ -733,7 +733,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                 "Pair device serial or invite with a phone assistant.",
               )}
               <UiTextarea
-                aria-label={translate("电脑配对串", "Computer pairing")}
+                aria-label={translate("电脑配对串", "DevicesSettings is computer pairing code")}
                 value={link}
                 onChange={(event) => setLink(event.target.value)}
                 placeholder={translate(
@@ -774,14 +774,14 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
               className="primary"
               disabled={!!busy || !link.trim()}
             >
-              {translate("连接电脑", "Connect to computers")}
+              {translate("连接电脑", "DevicesSettings is connecting computer")}
             </UiButton>
           </form>
         </Modal>
       )}
       {rename && (
         <Modal
-          title={translate("重命名电脑", "Rename Computer")}
+          title={translate("重命名电脑", "DevicesSettings is renaming computer")}
           onClose={() => setRename(undefined)}
         >
           <form
@@ -811,7 +811,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
       )}
       {remove && (
         <Modal
-          title={translate("移除电脑", "Remove Computer")}
+          title={translate("移除电脑", "DevicesSettings is removing computer")}
           onClose={() => setRemove(undefined)}
         >
           <p>
@@ -896,7 +896,7 @@ export function RemoteDeviceSession({
           <article key={message.id}>
             <strong>
               {message.role === "user"
-                ? translate("任务", "Tasks")
+                ? translate("任务", "Task")
                 : message.name || translate("执行器", "Agent")}
             </strong>
             <pre>{message.text}</pre>
@@ -969,7 +969,7 @@ function DeviceApproval({
   };
   return (
     <div className="device-approval">
-      <strong>{approval.title || translate("需要审批", "Required approval")}</strong>
+      <strong>{approval.title || translate("需要审批", "DevicesSettings requires approval")}</strong>
       {approval.description && <p>{approval.description}</p>}
       {(approval.command || approval.input?.command) && (
         <pre>
@@ -997,7 +997,7 @@ function DeviceApproval({
               />
             )}
             <UiInput
-              aria-label={translate("回答：{0}", "Devices settings answer: {0}", q.title)}
+              aria-label={translate("回答：{0}", "Answer: {0}", q.title)}
               value={answers[q.id] || ""}
               onChange={(event) =>
                 setAnswers((previous) => ({
@@ -1028,8 +1028,8 @@ function DeviceApproval({
             onClick={() => void respond(true)}
           >
             {approval.question
-              ? translate("提交回答", "Submission of responses")
-              : translate("允许", "Allow")}
+              ? translate("提交回答", "Submit answer")
+              : translate("允许", "DevicesSettings is allowing")}
           </UiButton>
         )}
       </div>

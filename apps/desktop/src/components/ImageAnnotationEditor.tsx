@@ -437,11 +437,11 @@ export function ImageAnnotationEditor({
               <Icon size={17} aria-hidden="true" />
             </ToolIconButton>
           ))}
-          <Tooltip label={translate("标注颜色", "Label Colours")} side="top">
+          <Tooltip label={translate("标注颜色", "Annotation Color")} side="top">
             <input
               className="image-annotation-color"
               type="color"
-              aria-label={translate("标注颜色", "Label Colours")}
+              aria-label={translate("标注颜色", "Annotation Color")}
               value={selected === undefined ? color : items[selected].color}
               onChange={(event) => {
                 const next = event.target.value;

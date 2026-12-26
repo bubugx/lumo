@@ -61,7 +61,7 @@ const permissions = [
   {
     value: "ask",
     get label() {
-      return translate("请求批准", "Permission granted.");
+      return translate("请求批准", "Composer Controls");
     },
     get description() {
       return translate(
@@ -73,7 +73,7 @@ const permissions = [
   {
     value: "auto",
     get label() {
-      return translate("自动审批", "Automatic approval");
+      return translate("自动审批", "Auto-approve");
     },
     get description() {
       return translate(
@@ -140,18 +140,18 @@ function Pagination({
       <span className="schedule-pagination-total">
         {translate("共 ", "Total ")}
         {total}
-        {translate(" 条", " Article")}
+        {translate(" 条", " Threads")}
       </span>
       <div
         className="schedule-pagination-pages"
         role="group"
-        aria-label={translate("选择页码", "Select Page Number")}
+        aria-label={translate("选择页码", "Schedules choose page number")}
       >
         <UiButton
           type="button"
           className="schedule-page-button"
-          title={translate("上一页", "Previous Page")}
-          aria-label={translate("上一页", "Previous Page")}
+          title={translate("上一页", "Previous page")}
+          aria-label={translate("上一页", "Previous page")}
           disabled={current === 0}
           onClick={() => onChange(current - 1)}
         >
@@ -178,8 +178,8 @@ function Pagination({
         <UiButton
           type="button"
           className="schedule-page-button"
-          title={translate("下一页", "Next Page")}
-          aria-label={translate("下一页", "Next Page")}
+          title={translate("下一页", "Next page")}
+          aria-label={translate("下一页", "Next page")}
           disabled={current === pages - 1}
           onClick={() => onChange(current + 1)}
         >
@@ -195,9 +195,9 @@ function Pagination({
         aria-live="polite"
         aria-atomic="true"
       >
-        {translate("第 ", "Article ")}
+        {translate("第 ", "File Workbench ")}
         {current + 1}
-        {translate(" 页，共 ", " Pages combined ")}
+        {translate(" 页，共 ", " Schedules page, of ")}
         {pages}
         {translate(" 页", " Page")}
       </span>
@@ -210,7 +210,7 @@ function runDuration(started: number, finishedAt?: number) {
   if (seconds < 60) return translate("{0} 秒", "{0} seconds", seconds);
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60)
-    return translate("{0} 分 {1} 秒", "{0} minutes {1} seconds", minutes, seconds % 60);
+    return translate("{0} 分 {1} 秒", "Installation Progress · {0} Minutes {1} Seconds", minutes, seconds % 60);
   return translate(
     "{0} 小时 {1} 分",
     "Schedules is {0} hours {1} minutes.",
@@ -223,13 +223,13 @@ const statusLabels: Record<string, string> = {
     return translate("执行中", "Running");
   },
   get approval() {
-    return translate("等待批准", "Pending approval");
+    return translate("等待批准", "Computer Schedule Run Details");
   },
   get completed() {
     return translate("已完成", "Done");
   },
   get error() {
-    return translate("失败", "Failed");
+    return translate("失败", "Failure");
   },
   get cancelled() {
     return translate("已停止", "Stopped");
@@ -357,8 +357,8 @@ function ScheduleRunCleanup({
             }}
           >
             {value === "selected"
-              ? translate("勾选记录", "Check log")
-              : translate("按位置清理", "Clear by Location")}
+              ? translate("勾选记录", "Schedules check records")
+              : translate("按位置清理", "Schedules clear by location")}
           </UiButton>
         ))}
       </div>
@@ -392,9 +392,9 @@ function ScheduleRunCleanup({
             const date = new Date(run.started).toLocaleString(getLocale(), { hour12: false });
             const status =
               run.dispatchState === "unknown"
-                ? translate("派发待核对", "Send to check")
+                ? translate("派发待核对", "Schedule Run Details")
                 : run.dispatchState === "not-started"
-                  ? translate("未启动", "Not started")
+                  ? translate("未启动", "Schedule Run Details")
                   : statusLabels[run.status] || translate("状态未知", "Unknown Status");
             return (
               <li key={run.id} className={includes && available ? "is-selected" : undefined}>
@@ -454,7 +454,7 @@ function ScheduleRunCleanup({
       <div className="modal-actions schedule-cleanup-actions">
         <span role="status">
           {mode === "selected"
-            ? translate("已选 {0} 条", "Selected {0} bar", count)
+            ? translate("已选 {0} 条", "Conversation Share · Selected {0} Items", count)
             : boundary
               ? translate(
                   "分界 {0} · 可清理 {1} 条",
@@ -494,7 +494,7 @@ function scheduleFrequency(task: ScheduledTask) {
         "每周 {0} {1}",
         "Schedules Weekly {0} {1}",
         (task.weekdays || [])
-          .map((day) => translate("日一二三四五六", "One, two, three, four, five, six days")[day])
+          .map((day) => translate("日一二三四五六", "Schedule Exclusions · Monday to Friday")[day])
           .join("、"),
         task.time,
       );
@@ -516,7 +516,7 @@ function scheduleNextRun(task: ScheduledTask) {
         "一次性已触发（不代表执行成功）",
         "One-time triggered (does not indicate successful execution).",
       )
-    : translate("已暂停", "Paused");
+    : translate("已暂停", "Execution Paused");
 }
 function scheduleActivity(task: ScheduledTask, sessions: Session[]) {
   const run = task.runs[0];
@@ -524,7 +524,7 @@ function scheduleActivity(task: ScheduledTask, sessions: Session[]) {
   const session = sessions.find((item) => item.id === run.sessionId);
   if (session ? !sessionBusy(session) : run.dispatchState === "unknown") return;
   return (session?.status || run.status) === "approval"
-    ? translate("等待审批", "Pending approval")
+    ? translate("等待审批", "Schedules waiting approval")
     : translate("执行中", "Running");
 }
 export function SchedulesPage() {
@@ -642,7 +642,7 @@ export function SchedulesPage() {
     <div className="schedules-page">
       <div className="page-heading">
         <div>
-          <h1>{translate("定时任务", "Time Tasks")}</h1>
+          <h1>{translate("定时任务", "Schedules scheduled task")}</h1>
           <p>
             {translate(
               "让 Agent 按计划处理重复的工作。",
@@ -658,13 +658,13 @@ export function SchedulesPage() {
             onClick={() => setShowSettings(true)}
           >
             <Settings2 size={15} />
-            {translate("设置", "Settings")}
+            {translate("设置", "Schedules settings")}
           </UiButton>
           <UiButton
             className="secondary"
             onClick={() => s.update({ page: "inbox", inboxShowSources: true })}
           >
-            {translate("接入说明 ", "Access description ")}
+            {translate("接入说明 ", "Schedules connection instructions ")}
             <ArrowUpRight size={13} />
           </UiButton>
           <UiButton className="primary" onClick={create}>
@@ -726,11 +726,11 @@ export function SchedulesPage() {
                     : ""}{" "}
                   ·{" "}
                   {s.workspaces.find((w) => w.id === t.workspaceId)?.name ||
-                    translate("未关联项目", "Unconnected Items")}
+                    translate("未关联项目", "Archived Sessions")}
                 </small>
               </div>
               <span className={`schedule-plan-status${t.enabled ? " is-enabled" : ""}`}>
-                {t.enabled ? translate("已启用", "Enabled") : translate("已暂停", "Paused")}
+                {t.enabled ? translate("已启用", "Enabled") : translate("已暂停", "Execution Paused")}
               </span>
             </div>
             <div className="schedule-card-prompt">
@@ -738,7 +738,7 @@ export function SchedulesPage() {
             </div>
             {!!t.exclusions?.length && (
               <p className="schedule-card-exclusions">
-                {translate("已设置 ", "Setup ")}
+                {translate("已设置 ", "Schedules set ")}
                 {t.exclusions.length}
                 {translate(" 条禁用规则", " Rule of disallowed")}
               </p>
@@ -767,7 +767,7 @@ export function SchedulesPage() {
                         "{0} notification channels",
                         t.notificationChannelIds.length,
                       )
-                    : translate("系统通知", "System Notifications"),
+                    : translate("系统通知", "System notifications"),
                 )}
                 aria-haspopup="dialog"
                 onClick={() => {
@@ -783,7 +783,7 @@ export function SchedulesPage() {
                       "{0} notification channels",
                       t.notificationChannelIds.length,
                     )
-                  : translate("系统通知", "System Notifications")}
+                  : translate("系统通知", "System notifications")}
                 <ChevronDown size={12} />
               </UiButton>
               <UiButton
@@ -832,7 +832,7 @@ export function SchedulesPage() {
 
             <div className="schedule-card-footer">
               <span>
-                {translate("执行记录", "Execute records ")}{" "}
+                {translate("执行记录", "Execution Trace ")}{" "}
                 <span className="schedule-run-count">
                   {computerScheduleSource(t)?.runsTotal ?? t.runs.length}
                 </span>
@@ -843,7 +843,7 @@ export function SchedulesPage() {
                 aria-label={translate("查看 {0} 详情", "Schedules view {0} details", t.name)}
                 onClick={() => showDetail(t)}
               >
-                {translate("查看详情 ", "View Details ")}
+                {translate("查看详情 ", "Schedules view details ")}
                 <ChevronRight size={14} />
               </UiButton>
             </div>
@@ -862,7 +862,7 @@ export function SchedulesPage() {
             <div className="schedule-plan-detail">
               <section
                 className="schedule-plan-overview"
-                aria-label={translate("计划概览", "Overview of the plan")}
+                aria-label={translate("计划概览", "Schedules plan overview")}
               >
                 <div className="schedule-plan-summary">
                   <span className="schedule-plan-symbol">
@@ -870,13 +870,13 @@ export function SchedulesPage() {
                   </span>
                   <div>
                     <span className="schedule-plan-eyebrow">
-                      {translate("执行计划", "Implementation plan")}
+                      {translate("执行计划", "Schedules run plan")}
                     </span>
                     <div className="schedule-plan-frequency">
                       <strong>{scheduleFrequency(t)}</strong>
                       <span className={`schedule-plan-status${t.enabled ? " is-enabled" : ""}`}>
                         <span aria-hidden="true" />
-                        {t.enabled ? translate("已启用", "Enabled") : translate("已暂停", "Paused")}
+                        {t.enabled ? translate("已启用", "Enabled") : translate("已暂停", "Execution Paused")}
                       </span>
                     </div>
                     <p>
@@ -911,11 +911,11 @@ export function SchedulesPage() {
                       <dt>{translate("执行项目", "Schedule execution for projects")}</dt>
                       <dd title={s.workspaces.find((w) => w.id === t.workspaceId)?.path}>
                         {s.workspaces.find((w) => w.id === t.workspaceId)?.name ||
-                          translate("未关联项目", "Unconnected Items")}
+                          translate("未关联项目", "Archived Sessions")}
                         <small>
                           {t.outputTarget === "task-inbox"
                             ? translate("输出到任务收件箱", "Schedules output to task inbox")
-                            : translate("输出到会话", "Output to Session")}
+                            : translate("输出到会话", "Schedules output to session")}
                         </small>
                       </dd>
                     </div>
@@ -923,7 +923,7 @@ export function SchedulesPage() {
                   <div>
                     <ShieldCheck size={16} />
                     <div>
-                      <dt>{translate("执行权限", "Execute Permissions")}</dt>
+                      <dt>{translate("执行权限", "Execution permissions")}</dt>
                       <dd>{permissionLabel(t.permissionMode)}</dd>
                     </div>
                   </div>
@@ -938,7 +938,7 @@ export function SchedulesPage() {
                               "{0} notification channels",
                               t.notificationChannelIds.length,
                             )
-                          : translate("系统通知", "System Notifications")}
+                          : translate("系统通知", "System notifications")}
                       </dd>
                     </div>
                   </div>
@@ -951,7 +951,7 @@ export function SchedulesPage() {
                     <span>
                       {translate("禁用时间 · ", "Schedules disable time · ")}
                       {t.exclusions.length}
-                      {translate(" 条规则", " Rule")}
+                      {translate(" 条规则", " Schedules 9 rules")}
                     </span>
                     <ChevronDown size={14} />
                   </summary>
@@ -1059,9 +1059,9 @@ export function SchedulesPage() {
                             : state.dispatchState || state.status;
                         const label =
                           status === "not-started"
-                            ? translate("未启动", "Not started")
+                            ? translate("未启动", "Schedule Run Details")
                             : status === "unknown"
-                              ? translate("派发待核对", "Send to check")
+                              ? translate("派发待核对", "Schedule Run Details")
                               : statusLabels[status] || translate("状态未知", "Unknown Status");
                         const tone =
                           status === "completed"
@@ -1086,7 +1086,7 @@ export function SchedulesPage() {
                         const projectName = session
                           ? s.workspaces.find((w) => w.id === session.workspaceId)?.name ||
                             session.directory ||
-                            translate("未关联项目", "Unconnected Items")
+                            translate("未关联项目", "Archived Sessions")
                           : translate(
                               "历史项目未记录",
                               "Schedules historical projects not recorded",
@@ -1186,8 +1186,8 @@ export function SchedulesPage() {
                                 )}
                               >
                                 {status === "approval"
-                                  ? translate("处理审批", "Processing approvals")
-                                  : translate("查看详情", "View Details")}
+                                  ? translate("处理审批", "Schedules handle approval")
+                                  : translate("查看详情", "Schedules view details")}
                                 <ArrowUpRight size={13} />
                               </UiButton>
                               {hasDelivery && (
@@ -1200,7 +1200,7 @@ export function SchedulesPage() {
                                     new Date(r.started).toLocaleString(getLocale()),
                                   )}
                                 >
-                                  {translate("查看交付", "View delivery ")}
+                                  {translate("查看交付", "Schedules view delivery ")}
                                   {result?.files.length
                                     ? translate(
                                         " · {0} 个文件",
@@ -1222,7 +1222,7 @@ export function SchedulesPage() {
                                     )
                                   }
                                 >
-                                  {translate("核对未启动", "Check not started")}
+                                  {translate("核对未启动", "Schedules check not started")}
                                 </UiButton>
                               )}
                             </div>
@@ -1246,7 +1246,7 @@ export function SchedulesPage() {
               {!t.runs.length && (
                 <section
                   className="schedule-history schedule-history-empty"
-                  aria-label={translate("执行记录", "Execute records")}
+                  aria-label={translate("执行记录", "Execution Trace")}
                 >
                   <h3>
                     <History size={15} />
@@ -1279,7 +1279,7 @@ export function SchedulesPage() {
             </div>
             <div className="modal-actions">
               <UiButton className="secondary" onClick={() => setDetailTaskId(null)}>
-                {translate("关闭", "Close")}
+                {translate("关闭", "Preview Artifact")}
               </UiButton>
               <UiButton className="primary" onClick={() => openEditor(t.id)}>
                 <Pencil size={14} />
@@ -1343,7 +1343,7 @@ export function SchedulesPage() {
                 }
               }}
             >
-              {pending ? translate("正在保存…", "Saving...") : translate("保存", "Save")}
+              {pending ? translate("正在保存…", "Saving…") : translate("保存", "Save")}
             </UiButton>
           </div>
         </Modal>
@@ -1402,8 +1402,8 @@ export function SchedulesPage() {
               }
             >
               {pending
-                ? translate("正在保存…", "Saving...")
-                : translate("删除计划", "Delete Schedule")}
+                ? translate("正在保存…", "Saving…")
+                : translate("删除计划", "Schedules delete plan")}
             </UiButton>
           </div>
         </Modal>
@@ -1475,9 +1475,9 @@ function ScheduleSettings({ onClose, computerId }: { onClose: () => void; comput
             value={days}
             onValueChange={setDays}
             options={[
-              { value: "7", label: translate("7 天", "7 days") },
-              { value: "30", label: translate("30 天", "30 days") },
-              { value: "90", label: translate("90 天", "90 days") },
+              { value: "7", label: translate("7 天", "Schedules 7 days") },
+              { value: "30", label: translate("30 天", "Schedules 30 days") },
+              { value: "90", label: translate("90 天", "Schedules 90 days") },
               { value: "0", label: translate("永久保留", "Permanently Retain") },
             ]}
           />
@@ -1512,7 +1512,7 @@ function ScheduleSettings({ onClose, computerId }: { onClose: () => void; comput
             disabled={loading || !loaded}
           >
             {saving
-              ? translate("正在保存…", "Saving...")
+              ? translate("正在保存…", "Saving…")
               : loading
                 ? translate("正在读取…", "Reading…")
                 : translate("保存设置", "Save settings")}
@@ -1624,7 +1624,7 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
       >
         {computerId && (
           <p className="form-hint">
-            {translate("在 ", "Yes. ")}
+            {translate("在 ", "In ")}
             {computerName(computerId)}
             {translate(" 调度 · 时间使用", " Schedules schedule · time usage ")}{" "}
             {computerScheduleSource(task)?.timezone ||
@@ -1701,7 +1701,7 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
                     {(computerId
                       ? remoteCatalog?.mentions.find((item) => item.id === id)?.name
                       : s.resources.find((r) => r.id === id.slice(9))?.name) ||
-                      translate("资源已移除", "Resource Removed")}
+                      translate("资源已移除", "Composer Controls")}
                     <UiButton
                       type="button"
                       title={translate("移除资源引用", "Schedules Remove resource references")}
@@ -1945,7 +1945,7 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
               </p>
             </details>
             <label>
-              {translate("执行权限", "Execute Permissions")}
+              {translate("执行权限", "Execution permissions")}
               <Select
                 label={translate("定时任务权限", "Schedules Scheduled tasks permissions")}
                 value={value.permissionMode}
@@ -1981,7 +1981,7 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
             {translate("取消", "Cancel")}
           </UiButton>
           <UiButton type="submit" className="primary" loading={saving}>
-            {saving ? translate("正在保存…", "Saving...") : translate("保存任务", "Save task")}
+            {saving ? translate("正在保存…", "Saving…") : translate("保存任务", "Save task")}
           </UiButton>
         </div>
       </ModalForm>

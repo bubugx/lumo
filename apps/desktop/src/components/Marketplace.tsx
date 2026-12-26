@@ -134,15 +134,15 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
           ? previous.enabled && !plugin.enabled
             ? translate(
                 "插件已更新，新增权限需确认后启用。",
-                "Plugins have been updated. Additional permissions need to be confirmed and enabled.",
+                "Marketplace · Plugin updated. New permissions need confirmation to enable.",
               )
             : translate(
                 "插件已更新，已保留启用状态。",
-                "Plugins have been updated and are kept active.",
+                "Marketplace · Plugin updated. Retained enabled status.",
               )
           : translate(
               "插件已安装，请检查权限后启用。",
-              "Plugins are installed. Please check permissions to enable them.",
+              "Marketplace · Plugin installed. Check permissions and enable.",
             ),
       );
     } catch (e) {
@@ -167,7 +167,7 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
           onClick={() => void refresh()}
         >
           <RefreshCw size={14} />
-          {translate("检查更新", "Check for updates")}
+          {translate("检查更新", "Check Updates")}
         </UiButton>
       </div>
       <label className="marketplace-search">
@@ -275,7 +275,7 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
               title={translate("暂无公开插件", "No public plugin for the time being")}
               description={translate(
                 "发布并通过审核后会显示在这里。",
-                "It'll be published and cleared and shown here.",
+                "Marketplace · Published and approved plugins will be displayed here.",
               )}
             />
           )}
@@ -344,7 +344,7 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                       <p>
                         {translate(
                           "此插件不申请额外权限。",
-                          "This plugin does not require additional privileges.",
+                          "Marketplace This plugin does not request additional permissions.",
                         )}
                       </p>
                     )}
@@ -362,13 +362,13 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                     <strong>
                       {previousVersion
                         ? translate("更新完成", "Update completed")
-                        : translate("安装完成", "Install complete")}
+                        : translate("安装完成", "Installation Complete")}
                     </strong>
                     <p>
                       {s.plugins.find((p) => p.id === review.id)?.enabled
                         ? translate(
                             "已保留插件的启用状态与配置。",
-                            "The enabling state and configuration of the plugin are retained.",
+                            "Marketplace · Enabled and configured status of retained plugins.",
                           )
                         : translate(
                             "请确认插件权限后启用。",
@@ -399,7 +399,7 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                   <Dialog.Close className="secondary">
                     {installStatus === "review"
                       ? translate("取消", "Cancel")
-                      : translate("关闭", "Close")}
+                      : translate("关闭", "Preview Artifact")}
                   </Dialog.Close>
                 )}
                 {installStatus === "succeeded" ? (
@@ -417,7 +417,7 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                     </UiButton>
                   ) : (
                     <Dialog.Close className="primary">
-                      {translate("完成", "Completed")}
+                      {translate("完成", "Client Updates Completed")}
                     </Dialog.Close>
                   )
                 ) : (

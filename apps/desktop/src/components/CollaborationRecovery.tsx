@@ -121,7 +121,7 @@ export function CollaborationRecovery({
       <p>
         {translate(
           "先从原电脑核对终止回执，再明确安排后续工作。原任务、已取回成果和本次处理记录都会保留。",
-          "The original task, the results recovered and the records of this processing will be kept.",
+          "First verify the termination confirmation from the original computer, then clearly arrange subsequent work. Original tasks, retrieved results, and current processing records will be retained.",
         )}
       </p>
       <p>
@@ -218,7 +218,7 @@ export function CollaborationRecovery({
                 <p className="muted">
                   {translate(
                     "未选择阶段成果，将从本轮已记录基线重新执行，不会自动复制远端未保存文件。",
-                    "The outcome of the phase was not selected and will be re-executed from the baseline recorded in the current round, without automatically copying remote unsavory files.",
+                    "If no stage deliverables are selected, reexecute from the baseline recorded in this round, and do not automatically copy unsaved files from remote ends.",
                   )}
                 </p>
               )}

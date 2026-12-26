@@ -137,7 +137,7 @@ export function LumoWorkList({
                   translate("团队会话", "Team Session")
                 ) : (
                   <>
-                    {task ? translate("任务", "Tasks") : translate("会话", "Session")} ·{" "}
+                    {task ? translate("任务", "Task") : translate("会话", "Session")} ·{" "}
                     {roleName(item.roleId) || agentName(item.agentId) || item.agentId}
                   </>
                 )}
@@ -156,13 +156,13 @@ export function LumoWorkList({
         className="lumo-message-work"
         aria-label={
           relatedWork
-            ? translate("关联工作进度", "Linking progress")
+            ? translate("关联工作进度", "LumoTasks Link progress to tasks")
             : translate("本轮派发", "It's our turn.")
         }
       >
         <small>
           {relatedWork
-            ? translate("关联工作进度", "Linking progress")
+            ? translate("关联工作进度", "LumoTasks Link progress to tasks")
             : translate("已安排 {0} 项工作", "Scheduled {0} entry", shown.length)}
         </small>
         {rows}
@@ -182,13 +182,13 @@ export function LumoWorkList({
   return (
     <section
       className="lumo-work-panel"
-      aria-label={translate("管家派发概览", "The housekeeper sends out an overview.")}
+      aria-label={translate("管家派发概览", "Assistant assignments")}
     >
       <header>
         <strong>{translate("已安排的工作", "Programmed work")}</strong>
         {onSettings && (
           <Button
-            aria-label={translate("管家设置", "Housekeeper Settings")}
+            aria-label={translate("管家设置", "Assistant settings")}
             className="icon-button"
             onClick={onSettings}
           >
@@ -221,7 +221,7 @@ export function LumoWorkList({
         <p className="form-hint">
           {translate(
             "需要独立执行时，安排的任务和会话会显示在这里。普通问答由管家直接处理。",
-            "The usual question-and-answer sessions are handled directly by the housekeeper.",
+            "Tasks and sessions started for separate runs appear here. Lumo Assistant handles simple questions directly.",
           )}
         </p>
       )}

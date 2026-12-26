@@ -95,7 +95,7 @@ function SessionAssignmentLinks({
     <section
       className="lumo-message-work session-assignment-cards"
       aria-label={
-        outgoing ? translate("会话派发", "Session Send") : translate("来源会话", "Source Session")
+        outgoing ? translate("会话派发", "Dispatch Session") : translate("来源会话", "Source Session")
       }
     >
       <div className="lumo-work-list">
@@ -119,7 +119,7 @@ function SessionAssignmentLinks({
               </span>
               <em>
                 {!session
-                  ? translate("会话不可用", "Session Not Available")
+                  ? translate("会话不可用", "Session Unavailable")
                   : outgoing
                     ? translate("已派发", "Dispatched")
                     : translate("来源会话", "Source Session")}
@@ -528,8 +528,8 @@ export const MessageView = memo(function MessageView({
       );
       s.notify(
         m.role === "assistant"
-          ? translate("回复已复制", "Reply copied")
-          : translate("消息已复制", "Message copied"),
+          ? translate("回复已复制", "Reply Copied")
+          : translate("消息已复制", "Message Copied"),
       );
     } catch (error) {
       s.notify(translate("复制失败：", "Could not copy: ") + errorText(error));
@@ -566,7 +566,7 @@ export const MessageView = memo(function MessageView({
   const assistantActions = m.role === "assistant" && (settled || executionLink) && (
     <div
       className="assistant-message-actions"
-      aria-label={translate("回复操作", "Reply Operation")}
+      aria-label={translate("回复操作", "Reply to Operation")}
     >
       {executionLink}
       {settled && (
@@ -582,7 +582,7 @@ export const MessageView = memo(function MessageView({
             ownerId && (
               <UiButton
                 className="message-reply-action"
-                aria-label={translate("回复管家", "Answer the butler.")}
+                aria-label={translate("回复管家", "Reply to Lumo Assistant")}
                 title={translate(
                   "引用这条回复继续询问管家",
                   "Message Refer to this reply to continue asking the assistant.",
@@ -705,8 +705,8 @@ export const MessageView = memo(function MessageView({
           {pluginPush && (
             <span className="plugin-push-badge">
               {pluginPush.mode === "wake"
-                ? translate("事件唤醒", "Event Awakening")
-                : translate("插件推送", "Plugins Sending")}
+                ? translate("事件唤醒", "Event Activation")
+                : translate("插件推送", "Plugin Push")}
             </span>
           )}
           {pluginPush?.sourceRef &&
@@ -740,7 +740,7 @@ export const MessageView = memo(function MessageView({
               disabled={!remoteView?.sessionId}
               onClick={() => setRemoteOpen(true)}
             >
-              {translate("电脑 · ", "Computer. ")}
+              {translate("电脑 · ", "Computer · ")}
               {m.deviceExecution.deviceName}
             </UiButton>
           )}
@@ -751,7 +751,7 @@ export const MessageView = memo(function MessageView({
                 void deviceCoordinator.reconcile(remoteTask.id).catch((e) => s.notify(errorText(e)))
               }
             >
-              {translate("核对任务", "Check Tasks")}
+              {translate("核对任务", "Verify Tasks")}
             </UiButton>
           )}
           {remoteOpen && remoteView && (
@@ -790,7 +790,7 @@ export const MessageView = memo(function MessageView({
                 <span className="lumo-related-count">
                   {" "}
                   · {relatedCount}
-                  {translate(" 条", " Article")}
+                  {translate(" 条", " Threads")}
                 </span>
               </span>
             </UiButton>
@@ -820,7 +820,7 @@ export const MessageView = memo(function MessageView({
                   <FileText size={18} />
                   <span>
                     {id.slice(10).split(/[\\/]/).pop()}
-                    <small>{translate("文件夹引用", "Folder Reference")}</small>
+                    <small>{translate("文件夹引用", "Folder References")}</small>
                   </span>
                 </span>
               ))}
@@ -979,7 +979,7 @@ export const MessageView = memo(function MessageView({
           m.teamTaskTitle && (
             <p className="team-live-status">
               {m.name}
-              {translate(" 正在", " Working on it.")}
+              {translate(" 正在", " Currently")}
               {m.teamTaskTitle}
               {translate(
                 "，等待 Agent 返回内容；执行输出会实时显示在这里。",
@@ -993,7 +993,7 @@ export const MessageView = memo(function MessageView({
             role="status"
             aria-label={
               m.teamTaskTitle
-                ? translate("正在{0}", "{0}", m.teamTaskTitle)
+                ? translate("正在{0}", "Currently {0}", m.teamTaskTitle)
                 : translate("正在等待 Agent 输出", "Message Waiting for Agent output.")
             }
           >
@@ -1008,7 +1008,7 @@ export const MessageView = memo(function MessageView({
         {m.workflowArtifact && (
           <section
             className="message-artifacts"
-            aria-label={translate("工作流产物", "Work miscarriages")}
+            aria-label={translate("工作流产物", "Workflow Deliverables")}
           >
             <UiButton
               className="message-artifact-card"
@@ -1040,12 +1040,12 @@ export const MessageView = memo(function MessageView({
           >
             <header>
               <strong>
-                {translate("已修改 ", "modified ")}
+                {translate("已修改 ", "Modified ")}
                 {changeCount}
                 {translate(" 个文件", " File")}
               </strong>
               <UiButton onClick={() => viewChange(initialChanges[0].path)}>
-                {translate("查看变更", "View Change")}
+                {translate("查看变更", "View Changes")}
               </UiButton>
             </header>
             {(allChanges ? changes : initialChanges.slice(0, 10)).map((f) => (
@@ -1084,7 +1084,7 @@ export const MessageView = memo(function MessageView({
                 }}
               >
                 {allChanges
-                  ? translate("收起变更", "Close the changes")
+                  ? translate("收起变更", "Collapse Changes")
                   : translate(
                       "展开其余 {0} 个文件",
                       "Message Expanding {0} remaining files.",
@@ -1125,8 +1125,8 @@ export const MessageView = memo(function MessageView({
         {executionKind && (
           <span className="message-execution-tag">
             {executionKind === "goal"
-              ? translate("目标执行", "Objective implementation")
-              : translate("循环执行", "Cycle execution")}
+              ? translate("目标执行", "Target Execution")
+              : translate("循环执行", "Loop Execution")}
           </span>
         )}
         {!source && m.sessionAssignment && (
@@ -1168,7 +1168,7 @@ export const MessageView = memo(function MessageView({
               <>
                 <UiButton disabled={disabled} onClick={() => void editMessage()}>
                   <Pencil size={13} />
-                  {translate("编辑", "Edit")}
+                  {translate("编辑", "Edit Knowledge Library")}
                 </UiButton>
                 {failed && (
                   <UiButton
@@ -1250,7 +1250,7 @@ export const MessageView = memo(function MessageView({
               )}
             </p>
             <label>
-              {translate("历史起点", "Historical starting point")}
+              {translate("历史起点", "Historical Origin")}
               <Select
                 label={translate("分支历史起点", "Load more changes")}
                 value={branchStart}
@@ -1264,7 +1264,7 @@ export const MessageView = memo(function MessageView({
                         .filter((b) => b.type === "text")
                         .map((b) => b.text)
                         .join(" ")
-                        .slice(0, 70) || translate("工具活动", "Tool activities")
+                        .slice(0, 70) || translate("工具活动", "Tool Activities")
                     }`,
                   }))}
               />

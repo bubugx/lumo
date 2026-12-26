@@ -68,7 +68,7 @@ export function ResourceForm({
       onSubmit={(e) => {
         e.preventDefault();
         if (!name.trim() || !body.trim()) {
-          setError(translate("请填写名称和内容", "Please fill out the name and contents."));
+          setError(translate("请填写名称和内容", "Please fill in the name and content"));
           return;
         }
         if (kind === "rule" && mode === "scenario" && !scenes.length && !keywords.trim()) {
@@ -110,7 +110,7 @@ export function ResourceForm({
                   "例如：{0}",
                   "For example: {0}",
                   kind === "rule"
-                    ? translate("项目编码规范", "Project coding specifications")
+                    ? translate("项目编码规范", "Project coding guidelines")
                     : translate("产品知识", "Product knowledge"),
                 )
           }
@@ -121,7 +121,7 @@ export function ResourceForm({
           {translate("说明", "Description")}
           <UiInput
             required
-            aria-label={translate("Skill 说明", "Scill Note")}
+            aria-label={translate("Skill 说明", "Skill description")}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder={translate(
@@ -136,7 +136,7 @@ export function ResourceForm({
           <label>
             {translate("应用方式", "Application")}
             <Select
-              label={translate("规则应用方式", "Application of the rules")}
+              label={translate("规则应用方式", "Rule application method")}
               value={mode}
               onValueChange={(value) => setMode(value as RuleMode)}
               options={[
@@ -168,12 +168,12 @@ export function ResourceForm({
               <label>
                 {translate("匹配关键词", "Match Keywords")}
                 <UiInput
-                  aria-label={translate("规则匹配关键词", "Rules match keywords")}
+                  aria-label={translate("规则匹配关键词", "Rule matching keywords")}
                   value={keywords}
                   onChange={(e) => setKeywords(e.target.value)}
                   placeholder={translate(
                     "多个关键词用逗号分隔",
-                    "Multiple keywords separated by comma",
+                    "Multiple keywords separated by commas",
                   )}
                 />
               </label>
@@ -202,7 +202,7 @@ export function ResourceForm({
             kind === "skill"
               ? translate(
                   "写下 Agent 应遵循的步骤、约束及参考资料…",
-                  "Write down the steps, constraints and references that Agent should follow...",
+                  "Write down the steps, constraints, and references that the agent should follow…",
                 )
               : translate("支持 Markdown…", "Support Markdown...")
           }

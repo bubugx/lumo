@@ -77,10 +77,10 @@ export function FileToolbarHeader() {
   const secondary = [
     {
       key: "reveal",
-      label: translate("在文件夹中显示", "Show in Folder"),
+      label: translate("在文件夹中显示", "Show in folder"),
       node: desktop && reveal,
     },
-    { key: "search", label: translate("搜索项目内容", "Search for Item Contents"), node: search },
+    { key: "search", label: translate("搜索项目内容", "Search project content"), node: search },
     {
       key: "extensions",
       label: translate("安装和管理 VS Code 扩展", "Install and manage VS Code extensions"),
@@ -93,12 +93,12 @@ export function FileToolbarHeader() {
     },
     {
       key: "reference",
-      label: translate("将文件添加到会话", "Add File to Session"),
+      label: translate("将文件添加到会话", "Add file to session"),
       node: reference,
     },
     {
       key: "refresh",
-      label: translate("刷新文件与变更", "Refresh Files and Changes"),
+      label: translate("刷新文件与变更", "Refresh files and changes"),
       node: refresh,
     },
   ].filter((action) => action.node);

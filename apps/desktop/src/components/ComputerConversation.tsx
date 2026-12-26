@@ -83,7 +83,7 @@ function approvalMessage(message: MobileSession["messages"][number]): Message {
   return {
     id: message.id,
     role: message.role === "user" ? "user" : "assistant",
-    name: message.name || translate("执行助手", "Executive Assistant"),
+    name: message.name || translate("执行助手", "Computer Conversation"),
     time: message.time,
     runId: message.runId,
     blocks: [],
@@ -137,7 +137,7 @@ function ComputerProjectBranch({
         );
         if (active)
           setBranch(
-            info.repository ? info.branch || translate("分离的 HEAD", "Separated HEAD") : undefined,
+            info.repository ? info.branch || translate("分离的 HEAD", "ComputerConversation Separated HEAD") : undefined,
           );
       } catch {
         // Keep the last branch for this session until the connection recovers.
@@ -478,7 +478,7 @@ export function ComputerConversation({
         throw Error(
           translate(
             "已有操作正在进行，请稍后发送。",
-            "The operation is already in progress. Please send it later.",
+            "ComputerConversation There are ongoing operations. Please try again later.",
           ),
         );
       return;
@@ -830,7 +830,7 @@ export function ComputerConversation({
                 className="plain"
                 onClick={() => openComputerSession(deviceId, target.sessionId)}
               >
-                {translate("打开原会话", "Open original session")}
+                {translate("打开原会话", "Computer Conversation")}
               </Button>
               <Button
                 className="plain icon-button"
@@ -1038,7 +1038,7 @@ export function ComputerConversation({
                         })
                       }
                     >
-                      {translate("重新读取", "Reread")}
+                      {translate("重新读取", "Re-read")}
                     </Button>
                   </Empty>
                 )}
@@ -1062,7 +1062,7 @@ export function ComputerConversation({
                           onRespond={approve}
                           message={approvalMessage({
                             id: messageId,
-                            name: translate("执行助手", "Executive Assistant"),
+                            name: translate("执行助手", "Computer Conversation"),
                             role: "assistant",
                             text: "",
                             time: 0,
@@ -1117,7 +1117,7 @@ export function ComputerConversation({
                   paused={session?.queuePaused}
                   detail={session?.queueDetail}
                   disabled={!online || !!pending}
-                  editTitle={translate("编辑队列任务", "Edit Queue Task")}
+                  editTitle={translate("编辑队列任务", "Edit queue tasks")}
                   onEdit={(item) =>
                     void perform("queue-read", async () => {
                       const result = await computerRequest<{ text: string }>(
@@ -1200,7 +1200,7 @@ export function ComputerConversation({
                             setDraftContexts([]);
                           }}
                           options={[
-                            { value: "", label: translate("独立会话", "Independent Session") },
+                            { value: "", label: translate("独立会话", "Computer Conversation") },
                             ...(sourceSnapshot?.workspaces || []).map((workspace) => ({
                               value: workspace.id,
                               label: workspace.name,
@@ -1271,7 +1271,7 @@ export function ComputerConversation({
                           : busy
                             ? translate("追加任务或补充要求…", "Additional tasks or requests...")
                             : isLumo
-                              ? translate("告诉 Lumo 你的目标…", "Tell Lumo your target...")
+                              ? translate("告诉 Lumo 你的目标…", "Your goal is being told to Lumo.")
                               : translate(
                                   "描述任务，或继续这项工作…",
                                   "Describe the mission, or continue it...",
@@ -1411,7 +1411,7 @@ export function ComputerConversation({
           </div>
           {knownComputer && queueEdit && (
             <Modal
-              title={translate("编辑队列任务", "Edit Queue Task")}
+              title={translate("编辑队列任务", "Edit queue tasks")}
               onClose={() => setQueueEdit(undefined)}
             >
               <Textarea
@@ -1556,7 +1556,7 @@ function QuestionAnswerFieldsRemote({
         >
           {roleRequest
             ? translate("批准请求", "Request granted")
-            : translate("提交回答", "Submission of responses")}
+            : translate("提交回答", "Submit answer")}
         </Button>
       </div>
     </>

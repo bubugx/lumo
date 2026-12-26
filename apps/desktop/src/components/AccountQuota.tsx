@@ -72,7 +72,7 @@ export function QuotaReadings({
       {read?.error && <p role="status">{read.error}</p>}
       {quota?.ordinaryUsageAllowed === false && (
         <p role="status">
-          {translate("订阅额度当前不可用", "Subscriptions are not currently available")}
+          {translate("订阅额度当前不可用", "Subscription quota is currently unavailable.")}
         </p>
       )}
       {!windows.length && !credits && !read?.reading && !read?.error && (
@@ -83,7 +83,7 @@ export function QuotaReadings({
                   "当前账号未返回订阅额度。",
                   "This account did not report a subscription quota.",
                 )
-              : translate("暂无额度数据", "Data not available"))}
+              : translate("暂无额度数据", "No quota data available."))}
         </p>
       )}
       {!!windows.length && (
@@ -139,7 +139,7 @@ function QuotaMeter({
         <strong>
           {expired
             ? translate("待刷新", "Refresh needed")
-            : `${previous ? translate("上次剩余", "Last surplus") : translate("剩余", "Remaining")} ${quotaRemaining(used)}`}
+            : `${previous ? translate("上次剩余", "Last remaining quota") : translate("剩余", "Remaining")} ${quotaRemaining(used)}`}
         </strong>
       </div>
       <div
@@ -161,7 +161,7 @@ function QuotaMeter({
           </span>
         )}
         <span>
-          {expired ? translate("上次剩余", "Last surplus") : translate("已用", "Used")}{" "}
+          {expired ? translate("上次剩余", "Last remaining quota") : translate("已用", "Used")}{" "}
           {expired ? quotaRemaining(used) : formatQuotaPercent(used)}
         </span>
       </div>

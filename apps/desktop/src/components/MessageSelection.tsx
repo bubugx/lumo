@@ -158,13 +158,13 @@ export function MessageSelection({
       ref={actions}
       className="message-selection-actions"
       role="group"
-      aria-label={translate("引用所选对话", "Quote selected dialogue")}
+      aria-label={translate("引用所选对话", "Message Selection · Reference Selected Conversation")}
       style={{ left: selection.left, top: selection.top }}
       onMouseDown={(e) => e.preventDefault()}
     >
       <Button onClick={() => act(false)}>{translate("添加到对话", "Add to Dialogue")}</Button>
       <Button disabled={sideDisabled} onClick={() => act(true)}>
-        {translate("在侧边聊天中提问", "Questions in side chats")}
+        {translate("在侧边聊天中提问", "Message Selection · Ask Questions in the Side Chat")}
       </Button>
     </div>,
     document.body,

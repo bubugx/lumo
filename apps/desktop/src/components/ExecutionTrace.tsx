@@ -64,7 +64,7 @@ export const ExecutionTrace = memo(
     const current = visible.filter((b) => b.type !== "text").at(-1);
     const currentLabel = current ? activityLabel(current) : undefined;
     const label = stopped
-      ? translate("执行记录", "Execute records")
+      ? translate("执行记录", "Execution Trace")
       : working
         ? message.status === "approval"
           ? translate("等待你的确认", "Wait for your confirmation.")
@@ -72,9 +72,9 @@ export const ExecutionTrace = memo(
         : message.status === "cancelled"
           ? translate("已停止", "Stopped")
           : runFailed
-            ? translate("执行失败", "Implementation Failed")
+            ? translate("执行失败", "Execution Failed")
             : failed
-              ? translate("执行记录", "Execute records")
+              ? translate("执行记录", "Execution Trace")
               : translate("已完成", "Done");
     const health = working || stopped ? message.agentHealth : undefined;
     if (!visible.length && !health) return null;
@@ -105,7 +105,7 @@ export const ExecutionTrace = memo(
             {currentLabel.kind === "log"
               ? message.agentReadyAt
                 ? translate("等待模型响应…", "Waiting for model response...")
-                : translate("正在连接 Agent…", "Connecting Agent...")
+                : translate("正在连接 Agent…", "AgentRunStatus Connecting Agent…")
               : [currentLabel.label, currentLabel.detail].filter(Boolean).join(" ")}
           </span>
         )}
@@ -193,7 +193,7 @@ const ExecutionItem = memo(function ExecutionItem({
       <div className="execution-item image">
         <div className="execution-line">
           <Images size={14} />
-          <span>{translate("已查看 1 张图像", "Viewed 1 image")}</span>
+          <span>{translate("已查看 1 张图像", "Execution trace has viewed 1 image.")}</span>
         </div>
         <ToolImage
           path={imagePath}
@@ -225,7 +225,7 @@ const ExecutionItem = memo(function ExecutionItem({
       )}
       <span className="execution-item-label">{label}</span>
       {detail && <span className="execution-item-detail">{detail}</span>}
-      {failed && <span className="execution-item-state">{translate("失败", "Failed")}</span>}
+      {failed && <span className="execution-item-state">{translate("失败", "Failure")}</span>}
       {expandable && <ChevronRight size={11} className="execution-chevron" />}
     </>
   );
@@ -245,7 +245,7 @@ const ExecutionItem = memo(function ExecutionItem({
         <div className="execution-output">
           {(block.textSource || (source && block.truncated)) && !full && (
             <p role="status">
-              {readError || translate("正在读取完整执行记录…", "Reading full executor record...")}
+              {readError || translate("正在读取完整执行记录…", "Execution trace is currently reading complete execution records…")}
             </p>
           )}
           {sections.map((s, i) => (

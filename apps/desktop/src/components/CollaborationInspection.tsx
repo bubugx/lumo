@@ -58,11 +58,11 @@ function ReadError({ error, retry, busy }: { error: string; retry: () => void; b
     <div className="collaboration-read-error" role="status">
       <AlertCircle size={15} />
       <div>
-        <strong>{translate("暂时无法读取", "Could not read for the time being")}</strong>
+        <strong>{translate("暂时无法读取", "CollaborationInspection Unable to read at the moment")}</strong>
         <p>{error}</p>
       </div>
       <Button className="secondary" loading={busy} onClick={retry}>
-        {translate("重新读取", "Reread")}
+        {translate("重新读取", "Re-read")}
       </Button>
     </div>
   ) : null;
@@ -73,7 +73,7 @@ function DiffText({ text }: { text: string }) {
     <pre
       className="collaboration-diff-text"
       data-selectable="true"
-      aria-label={translate("文件差异", "Document differences")}
+      aria-label={translate("文件差异", "File differences")}
     >
       {text.split("\n").map((line, index) => (
         <span
@@ -134,7 +134,7 @@ function PaginatedDiff({
         throw Error(
           translate(
             "返回的差异分页无效，请重新读取。",
-            "Read again if you have returned an invalid page break.",
+            "CollaborationInspection The difference pages returned are invalid. Please re-read.",
           ),
         );
       const previousVersion = pagesRef.current[0]?.version;
@@ -142,7 +142,7 @@ function PaginatedDiff({
         throw Error(
           translate(
             "成果版本已变化，保留已读取内容。请从第一页重新读取。",
-            "The result version has been changed to keep the readout. Read it again from page one.",
+            "The deliverable version has changed. Please read from the first page again. The read content will be retained.",
           ),
         );
       const entry = { ...page, offset, readAt: Date.now() };
@@ -178,7 +178,7 @@ function PaginatedDiff({
           onClick={() => void load(0)}
         >
           <RefreshCw size={13} />
-          {translate("重新读取", "Reread")}
+          {translate("重新读取", "Re-read")}
         </Button>
       </div>
       {pages[0]?.version && (
@@ -193,7 +193,7 @@ function PaginatedDiff({
         <p className="collaboration-reading-note">
           {translate(
             "每页标明实际读取时间。工作目录可能继续变化，现场差异不作为固定交付版本或最终验收。",
-            "Each page indicates when you actually read it. The work directory may continue to change and the field differences are not a fixed delivery version or final acceptance.",
+            "Every page indicates the actual read time. The project directory may continue to change, and site differences are not considered a fixed deliverable or final acceptance.",
           )}
         </p>
       )}
@@ -228,7 +228,7 @@ function PaginatedDiff({
                 )}
                 description={translate(
                   "二进制成果或仍在执行的变更请回到源会话核对。",
-                  "For binary results or changes that are still being implemented, please return to the source session for reconciliation.",
+                  "CollaborationInspection · Binary deliverables or ongoing changes in a session need to be reviewed at the source session.",
                 )}
               />
             )}
@@ -373,7 +373,7 @@ function RemoteInspection({
           throw Error(
             translate(
               "返回的历史记录不属于所选会话。",
-              "Returns historical records are not part of the selected session.",
+              "CollaborationInspection The history records do not belong to the selected session.",
             ),
           );
         if (!alive.current) return;
@@ -460,7 +460,7 @@ function RemoteInspection({
                 <header>
                   <strong>
                     {message.role === "user"
-                      ? translate("任务", "Tasks")
+                      ? translate("任务", "Task")
                       : message.name || translate("执行器", "Agent")}
                   </strong>
                   <time>{dateTime(message.time)}</time>
@@ -529,7 +529,7 @@ function RemoteInspection({
                   value: message.id,
                   label: translate(
                     "{0} · {1} · {2} 个文件",
-                    "{0} XYZ {1} {2} files",
+                    "CollaborationInspection · {0} · {1} · {2} files",
                     message.name || translate("执行器", "Agent"),
                     dateTime(message.time),
                     message.fileChangeCount || message.fileChanges?.length || 0,
@@ -547,11 +547,11 @@ function RemoteInspection({
                   image={false}
                   title={translate(
                     "尚未记录可查看的文件变更",
-                    "Cannot initialise Evolution's mail component.",
+                    "CollaborationInspection No recorded changes to view have been recorded.",
                   )}
                   description={translate(
                     "执行中的变更可能尚未形成回执；可以刷新记录或回到源会话查看。",
-                    "The change under implementation may not yet be recognizable; it can be updated or returned to the source session.",
+                    "CollaborationInspection Changes in execution may not yet have been confirmed; you can refresh the record or return to the source session to view.",
                   )}
                 />
               )
@@ -602,7 +602,7 @@ function RemoteChanges({
           (!Number.isSafeInteger(result.nextOffset) || result.nextOffset <= offset))
       )
         throw Error(
-          translate("返回的变更清单分页无效。", "The returned change list page is invalid."),
+          translate("返回的变更清单分页无效。", "CollaborationInspection The change list pages returned are invalid."),
         );
       setChanges((old) => (offset === 0 ? result.changes : [...old, ...result.changes]));
       setNext(result.nextOffset);
@@ -653,7 +653,7 @@ function RemoteChanges({
       <p className="collaboration-reading-note">
         {translate(
           "变更来自所选消息的已记录文件。读取 Diff 时核对实际工作目录，尚未绑定不可变交付版本。",
-          "Change a recorded file from the selected message. Checks the actual work directory when you read Diff, and no irreversible delivery has been tied.",
+          "Changes from recorded files selected. When reading Diff, verify the actual working directory, and cannot be bound to immutable deliveries if not.",
         )}
       </p>
       <ReadError error={error} retry={() => void read(retryOffset.current)} busy={busy} />

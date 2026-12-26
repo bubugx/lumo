@@ -42,28 +42,28 @@ export function SkydiveExecutionSettings() {
       className="skydive-execution-settings"
       aria-label={translate(
         "Skydive 执行方式与模型",
-        "Skydive Implementation Modalities and Models",
+        "Skydive execution method and model.",
       )}
     >
-      <strong>{translate("执行方式与模型", "Modalities and models for implementation")}</strong>
+      <strong>{translate("执行方式与模型", "Skydive Settings choose execution method and model")}</strong>
       <div className="skydive-execution-fields">
         <div className="model-control">
           <span className="model-control-label">
             {translate("执行方式", "Means of implementation")}
           </span>
           <Select
-            label={translate("Skydive 执行方式", "Skydive execution mode")}
+            label={translate("Skydive 执行方式", "Skydive execution method.")}
             placeholder={
               detecting
-                ? translate("正在检测 Agent…", "Testing Agent...")
-                : translate("选择执行方式", "Select execution method")
+                ? translate("正在检测 Agent…", "Skydive Settings are detecting the agent…")
+                : translate("选择执行方式", "Skydive Settings choose execution method")
             }
             value={saved.direct ? skydiveDirectId : selection.agentId}
             options={[
               ...available.map((entry) => ({ value: entry.id, label: entry.name })),
               {
                 value: skydiveDirectId,
-                label: translate("直接使用模型（更快）", "Direct use model (more rapid)"),
+                label: translate("直接使用模型（更快）", "Skydive Settings use models directly (faster)"),
               },
             ]}
             onValueChange={(agentId) => {
@@ -85,11 +85,11 @@ export function SkydiveExecutionSettings() {
         </div>
         {saved.direct ? (
           <div className="model-control">
-            <span className="model-control-label">{translate("模型", "Model")}</span>
+            <span className="model-control-label">{translate("模型", "Model Information")}</span>
             {directProfiles.length ? (
               <Select
-                label={translate("Skydive 直连模型", "SkyDive straight-on model")}
-                placeholder={translate("选择已配置的模型", "Select a configured model")}
+                label={translate("Skydive 直连模型", "Skydive direct connection model.")}
+                placeholder={translate("选择已配置的模型", "Skydive Settings select configured models")}
                 value={
                   directProfiles.find((profile) => profile.id === saved.directProfileId)?.id || ""
                 }
@@ -105,7 +105,7 @@ export function SkydiveExecutionSettings() {
                 className="secondary"
                 onClick={() => openSearchTarget({ kind: "settings", target: { tab: "models" } })}
               >
-                {translate("前往配置模型", "Go to Configure Model")}
+                {translate("前往配置模型", "Skydive Settings go to model configuration")}
               </Button>
             )}
           </div>
@@ -157,8 +157,8 @@ export function SkydiveSettings({ pluginId }: { pluginId: string }) {
       await useHub.getState().save();
       setFeedback(
         !enabled
-          ? translate("已开启仅后台执行", "Start only backstage execution")
-          : translate("已关闭仅后台执行", "Closed only backstage execution"),
+          ? translate("已开启仅后台执行", "Skydive Settings are enabled for background execution only")
+          : translate("已关闭仅后台执行", "Skydive Settings are disabled for background execution only"),
       );
     } catch (error) {
       if (
@@ -173,7 +173,7 @@ export function SkydiveSettings({ pluginId }: { pluginId: string }) {
   };
   return (
     <section
-      aria-label={translate("Skydive 执行设置", "SkyDive Implementation Settings")}
+      aria-label={translate("Skydive 执行设置", "Skydive execution settings.")}
       className="skydive-settings"
     >
       {voiceAvailable && desktop && /Mac/.test(navigator.platform) && <SkydiveExecutionSettings />}
@@ -183,7 +183,7 @@ export function SkydiveSettings({ pluginId }: { pluginId: string }) {
           <p id="skydive-background-description">
             {translate(
               "只操作后台应用，不支持时停止。",
-              "Only back-office applications are operated and stop when not supported.",
+              "Only operate on background applications, stop if not supported.",
             )}
           </p>
         </div>
@@ -200,17 +200,17 @@ export function SkydiveSettings({ pluginId }: { pluginId: string }) {
         </Button>
       </div>
       <details className="settings-help">
-        <summary>{translate("后台执行限制", "Backstage execution restrictions")}</summary>
+        <summary>{translate("后台执行限制", "Skydive Settings set background execution limits")}</summary>
         <p>
           {translate(
             "禁止前台激活、前台操作兜底、带修饰键的快捷键和主屏幕截图，仍可读取应用界面。",
-            "Disables front-office activation, front-office operation of the back pocket, modifier keys and main screenshots. The application interface is still readable.",
+            "Prevents foreground activation, foreground operations, modifier-key shortcuts, and main screen captures. Still allows reading the application interface.",
           )}
         </p>
         <p>
           {translate(
             "目标应用自行切到前台时，停止后续步骤；已发出的操作不会重试。",
-            "Targets should be cut to the front desk and follow-up steps should be stopped; no retesting will take place for any given operation.",
+            "Stop subsequent steps if the target application switches to the foreground; operations already sent will not be retried.",
           )}
         </p>
       </details>
@@ -218,14 +218,14 @@ export function SkydiveSettings({ pluginId }: { pluginId: string }) {
         <p>
           {translate(
             "启用 Skydive 后生效；当前设置仍禁止前台兜底。",
-            "Enable Skydive to enter into force; the current settings still prohibit front-office spins.",
+            "After enabling Skydive, it will take effect; current settings still prohibit front-end fallback.",
           )}
         </p>
       )}
       {feedback && <p role="status">{feedback}</p>}
       {voiceAvailable && (
         <Button className="secondary" onClick={() => setHistory(true)}>
-          {translate("查看执行历史", "View Implementation History")}
+          {translate("查看执行历史", "Skydive Settings show execution history")}
         </Button>
       )}
       {voiceAvailable && history && <SkydiveHistory onClose={() => setHistory(false)} />}

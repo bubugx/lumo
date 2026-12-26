@@ -22,7 +22,7 @@ type Preview = { directory: string; items: Item[]; warnings: string[] };
 type Result = { imported: Resource[]; skipped: number; errors: string[] };
 const labels: Record<string, string> = {
   get mcp() {
-    return translate("MCP 工具", "MCP Tools");
+    return translate("MCP 工具", "AgentImport MCP tool");
   },
   skill: "Skills",
   get rule() {
@@ -46,25 +46,25 @@ const emptyLabels: Record<string, string> = {
   get mcp() {
     return translate(
       "未发现 MCP 配置，支持 config.toml、settings.json、mcp.json 等。",
-      "No MCP configuration found, supporting config.toml, settings. json, mcp. json, etc.",
+      "No MCP configuration found; supports config.toml, settings.json, mcp.json, etc.",
     );
   },
   get skill() {
     return translate(
       "未发现 Skills，扫描 skills、共享 Skills 和 .system 内置目录。",
-      "Not found Skills, scan skills, share Skills and.system built-in directories.",
+      "No Skills found. Scan for Skills, share Skills, and .system internal directories.",
     );
   },
   get rule() {
     return translate(
       "未发现规则，扫描 rules、instructions 和 .cursor/rules 等目录。",
-      "No rules were found to scan directories such as riles, instructions and.cursor/rules.",
+      "No rules found; scan rules, instructions, and .cursor/rules directories.",
     );
   },
   get instruction() {
     return translate(
       "未发现 AGENTS.md、AGENT.md、CLAUDE.md 等工作指引，可选择包含这些文件的项目目录。",
-      "No guidelines have been found for AGENTS.md, AGENT.md, CLAUDE.md etc. to select a directory of items containing these documents.",
+      "No work guidelines found for AGENTS.md, AGENT.md, or CLAUDE.md; choose the project directory containing these files.",
     );
   },
 };
@@ -203,7 +203,7 @@ function ResourceImport({
           value={current?.id || ""}
           placeholder={
             hub.detecting
-              ? translate("检测 Agent 中…", "Testing Agent...")
+              ? translate("检测 Agent 中…", "Detecting Agent…")
               : translate("未检测到 Agent", "Not detected")
           }
           disabled={importing || !agents.length}
@@ -220,7 +220,7 @@ function ResourceImport({
             void chooseDirectory(
               translate(
                 "选择 Agent 配置目录或项目目录",
-                "Select Agent Configuration Directory or Project Directory",
+                "AgentImport · Choose the Agent configuration directory or project directory.",
               ),
             )
               .then((path) => {
@@ -246,16 +246,16 @@ function ResourceImport({
       )}
       {!current && (
         <Empty
-          title={translate("暂无可导入的 Agent", "Not yet imported")}
+          title={translate("暂无可导入的 Agent", "No Agent to import.")}
           description={
             desktop
               ? translate(
                   "安装并登录 Agent 后读取已有配置。",
-                  "Installs and logs into Agent to read the existing configuration.",
+                  "AgentImport · Install and log in the Agent to read existing configurations.",
                 )
               : translate(
                   "请在桌面应用中导入本机配置。",
-                  "Please import this configuration into the desktop application.",
+                  "Please import the local configuration in the desktop application.",
                 )
           }
         >
@@ -323,7 +323,7 @@ function ResourceImport({
               {preview.items.length
                 ? translate(
                     "共 {0} 项配置 · 已选 {1} 项",
-                    "{0} Item Configuration. Selected {1} Item",
+                    "AgentImport · Total {0} items · Selected {1} items",
                     preview.items.length,
                     selected.length,
                   )
@@ -410,7 +410,7 @@ function ResourceImport({
             {result.imported.length}
             {translate(" 项配置", " Item Configuration ")}
             {result.skipped
-              ? translate("，略过 {0} 项已有资源", "Skipped {0}", result.skipped)
+              ? translate("，略过 {0} 项已有资源", "Skip {0} items that already have resources.", result.skipped)
               : ""}
           </p>
           {result.errors.map((e, i) => (
@@ -422,7 +422,7 @@ function ResourceImport({
         <small>
           {translate(
             "复制到 Lumo 资源库，保留 Skill 包内文件；已有 Agent 配置保持原样。",
-            "Copy to Lumo library, keep the file in the Skill package; there is already Agent configuration as it is.",
+            "Copy to Lumo resource library, retain files within the Skill package; keep existing Agent configurations unchanged.",
           )}
         </small>
         <UiButton
@@ -434,7 +434,7 @@ function ResourceImport({
           <Download size={14} />
           {translate("导入", "Import ")}
           {selected.length
-            ? translate(" {0} 项", " {0} entry", selected.length)
+            ? translate(" {0} 项", " {0} item", selected.length)
             : translate("配置", "Configure")}
         </UiButton>
       </div>

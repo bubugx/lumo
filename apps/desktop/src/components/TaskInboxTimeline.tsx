@@ -73,25 +73,25 @@ const timeFormat = () =>
   });
 const runLabels: Record<string, string> = {
   get accepted() {
-    return translate("执行排队", "Queue for execution");
+    return translate("执行排队", "TaskInboxTimeline task queue");
   },
   get queued() {
-    return translate("执行排队", "Queue for execution");
+    return translate("执行排队", "TaskInboxTimeline task queue");
   },
   get running() {
     return translate("正在执行", "Running");
   },
   get succeeded() {
-    return translate("本轮执行完成", "This round is complete.");
+    return translate("本轮执行完成", "This round of execution completed in Task Inbox Timeline.");
   },
   get completed() {
-    return translate("本轮执行完成", "This round is complete.");
+    return translate("本轮执行完成", "This round of execution completed in Task Inbox Timeline.");
   },
   get failed() {
-    return translate("执行失败", "Implementation Failed");
+    return translate("执行失败", "Execution Failed");
   },
   get error() {
-    return translate("执行失败", "Implementation Failed");
+    return translate("执行失败", "Execution Failed");
   },
   get interrupted() {
     return translate("执行中断", "Run interrupted");
@@ -120,16 +120,16 @@ const fieldLabels: Record<string, string> = {
     return translate("执行器", "Agent");
   },
   get model() {
-    return translate("模型", "Model");
+    return translate("模型", "Model Information");
   },
   get reasoning() {
-    return translate("思考深度", "Thinking depth.");
+    return translate("思考深度", "Model Picker");
   },
   get permissions() {
-    return translate("操作权限", "Operation Permissions");
+    return translate("操作权限", "Task Inbox Fields");
   },
   get directory() {
-    return translate("执行位置", "Execute Location");
+    return translate("执行位置", "Task Inbox Fields");
   },
   get parameters() {
     return translate("任务参数", "Task parameters");
@@ -138,7 +138,7 @@ const fieldLabels: Record<string, string> = {
     return translate("附件与引用", "Annexes and references");
   },
   get role() {
-    return translate("负责角色", "Responsible roles");
+    return translate("负责角色", "Task Automation");
   },
   get queue() {
     return translate("任务队列", "Task Queue");
@@ -189,7 +189,7 @@ function SourceSessionButton({ sessionId }: { sessionId: string }) {
         }
       }}
     >
-      {translate("打开来源会话 ", "Open Source Session ")}
+      {translate("打开来源会话 ", "Open the source session ")}
       <ArrowUpRight size={12} aria-hidden="true" />
     </Button>
   );
@@ -228,7 +228,7 @@ function TimelineRow({
     replyButton.current?.focus({ preventScroll: true });
   };
   const children = replies.get(entry.id);
-  const replyLabel = depth ? translate("回复", "Reply") : translate("评论", "Comments");
+  const replyLabel = depth ? translate("回复", "Reply") : translate("评论", "Task Inbox Timeline");
   let title = translate("任务记录", "Task record");
   let Icon = History;
   let body: ReactNode;
@@ -249,7 +249,7 @@ function TimelineRow({
               {item.source.sessionId && <SourceSessionButton sessionId={item.source.sessionId} />}
               {onOpenExecution && (
                 <Button className="secondary" type="button" onClick={onOpenExecution}>
-                  {translate("查看执行会话 ", "View executable session ")}
+                  {translate("查看执行会话 ", "View execution session ")}
                   <ArrowUpRight size={12} aria-hidden="true" />
                 </Button>
               )}
@@ -287,7 +287,7 @@ function TimelineRow({
       Icon = FileText;
       body =
         entry.text.length > 420 ? (
-          <Details label={translate("查看变更内容", "View Changes")}>
+          <Details label={translate("查看变更内容", "View change content")}>
             <MessageMarkdown text={entry.text} />
           </Details>
         ) : (
@@ -295,7 +295,7 @@ function TimelineRow({
         );
       break;
     case "change": {
-      title = translate("任务信息已更新", "Mission information updated");
+      title = translate("任务信息已更新", "Task information updated");
       Icon = Pencil;
       const compared = entry.fields.filter(
         (field) => field.before !== undefined && field.after !== undefined,
@@ -306,7 +306,7 @@ function TimelineRow({
             {entry.fields.map(({ field }) => fieldLabels[field] || field).join("、")}
           </p>
           {compared.length > 0 && (
-            <Details label={translate("查看修改内容", "View Changes")}>
+            <Details label={translate("查看修改内容", "View change content")}>
               {compared.map(({ field, before, after }) => (
                 <div className="task-timeline-diff" key={field}>
                   <strong>{fieldLabels[field] || field}</strong>
@@ -327,25 +327,25 @@ function TimelineRow({
     case "stage":
       title =
         entry.to === "clarify"
-          ? translate("标记为待澄清", "Mark as to clarify")
+          ? translate("标记为待澄清", "Mark as unclear")
           : translate("确认待执行", "Confirm to execute");
       if (entry.note) body = <MessageMarkdown text={entry.note} />;
       break;
     case "archive":
       title = entry.archived
         ? translate("任务已归档", "Task Archived")
-        : translate("已恢复归档任务", "Archived task resumed");
+        : translate("已恢复归档任务", "Reopened archived tasks");
       break;
     case "session":
       title = translate("已关联执行会话", "Associated with Executing Session");
       Icon = Link2;
       break;
     case "run":
-      title = runLabels[entry.status] || translate("执行记录", "Execute records");
+      title = runLabels[entry.status] || translate("执行记录", "Execution Trace");
       if (entry.id === `run/${item.runId}` && item.executionWaiting)
         title =
           item.executionWaiting === "question"
-            ? translate("等待回答", "Waiting for an answer.")
+            ? translate("等待回答", "Waiting for answer")
             : translate("等待授权", "Awaiting approval");
       Icon = Play;
       body = (
@@ -372,14 +372,14 @@ function TimelineRow({
     case "recordedProgress":
       title = translate(
         "登记外部执行进度",
-        "Progress in the implementation of external registration",
+        "Register external execution progress",
       );
       Icon = Play;
       body = <MessageMarkdown text={entry.text} />;
       break;
     case "note":
       title = entry.parentId
-        ? translate("评论", "Comments")
+        ? translate("评论", "Task Inbox Timeline")
         : translate("人工记录", "Manual records");
       Icon = Pencil;
       body = <TaskTimelineNoteContent item={item} entry={entry} />;
@@ -397,8 +397,8 @@ function TimelineRow({
             <Button
               type="button"
               className="icon-button"
-              aria-label={translate("编辑记录", "Edit Records")}
-              title={translate("编辑记录", "Edit Records")}
+              aria-label={translate("编辑记录", "Task Inbox Timeline")}
+              title={translate("编辑记录", "Task Inbox Timeline")}
               onClick={() => onEdit(entry)}
             >
               <Pencil size={13} aria-hidden="true" />
@@ -467,7 +467,7 @@ function TimelineRow({
           <ol
             className="task-timeline-thread"
             data-flat={depth >= 2 || undefined}
-            aria-label={depth ? translate("回复", "Reply") : translate("评论", "Comments")}
+            aria-label={depth ? translate("回复", "Reply") : translate("评论", "Task Inbox Timeline")}
           >
             {children.map((note) => (
               <TimelineRow
@@ -701,7 +701,7 @@ export function TaskInboxTimeline({
           <p className="task-timeline-feedback" role="status">
             {translate(
               "执行电脑暂未连接，已加载的记录仍可查看。",
-              "Computer execution is not connected yet and the loaded records are still accessible.",
+              "The execution computer is not connected. Loaded records can still be viewed.",
             )}
           </p>
         )}
@@ -709,13 +709,13 @@ export function TaskInboxTimeline({
           <p className="task-timeline-feedback">
             {translate(
               "更新执行电脑的 Lumo 后可查看完整时间线并补充记录。",
-              "The full time line can be reviewed and the records supplemented by Lumo, which is an executive computer.",
+              "TaskInboxTimeline After updating the Lumo on the execution computer, you can view the complete timeline and supplement the records.",
             )}
           </p>
         )}
         {reading && !page && (
           <p className="task-timeline-feedback" role="status">
-            {translate("正在读取任务记录…", "Reading task log...")}
+            {translate("正在读取任务记录…", "Reading task records…")}
           </p>
         )}
         {error && (
@@ -733,7 +733,7 @@ export function TaskInboxTimeline({
             loading={reading}
             onClick={() => void read(true)}
           >
-            {translate("加载更早记录", "Load earlier records")}
+            {translate("加载更早记录", "Loading earlier records")}
           </Button>
         )}
         {[...days].map(([date, rows]) => (

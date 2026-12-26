@@ -20,8 +20,8 @@ export function RevealFileButton({
     <ToolIconButton
       type="button"
       className="icon-button"
-      tooltip={translate("在文件夹中显示", "Show in Folder")}
-      aria-label={translate("在文件夹中显示", "Show in Folder")}
+      tooltip={translate("在文件夹中显示", "Show in folder")}
+      aria-label={translate("在文件夹中显示", "Show in folder")}
       onClick={() =>
         void (async () => {
           if (attachmentId) {

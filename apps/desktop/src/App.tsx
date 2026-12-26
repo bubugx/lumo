@@ -14,6 +14,7 @@ import { lazyView } from "./components/lazy-view";
 import { preparePluginOverlay } from "./lib/plugins/overlay";
 import { MessageNotice, Button as UiButton, useMotion } from "@lumo/ui";
 import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
+import { remoteMessage } from "@lumo/i18n/remote-messages";
 import { canControlDesktop, canKeepDesktop } from "@lumo/protocol/remote-types";
 import {
   ArrowLeft,
@@ -1198,7 +1199,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           </div>
         </div>
       </div>
-      <MessageNotice content={s.notice} onClose={() => s.notify("")} />
+      <MessageNotice content={remoteMessage(locale, s.notice)} onClose={() => s.notify("")} />
       <SessionDialogs />
       <SessionTaskDialog />
       {gitDiff && (

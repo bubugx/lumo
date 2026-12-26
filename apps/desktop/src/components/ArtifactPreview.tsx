@@ -34,7 +34,7 @@ function RemotePreviewProgress({ received, total }: PreviewProgress) {
   return (
     <div className="tool-empty remote-preview-progress">
       <p role="status">
-        {translate("正在从远程电脑加载文件…", "Loading files from remote computer...")}
+        {translate("正在从远程电脑加载文件…", "Loading files from the remote computer is in progress.")}
       </p>
       <progress
         aria-label={translate("远程文件加载进度", "Remote file loading progress")}
@@ -71,11 +71,11 @@ function VideoPreview({
           errorCode === 4
             ? translate(
                 "当前 WebView 不支持这个文件的编码（WebM 常见为 VP9/Opus）。可以使用系统应用打开，或导出为 MP4（H.264）后预览。",
-                "The current WebView code for this file is not supported (WebM usually VP9/Opus). You can open it with a system application or export it to MP4(H.264) preview.",
+                "The current WebView does not support this file's encoding (commonly VP9/Opus in WebM). It can be opened using a system application or exported as MP4 (H.264) for preview.",
               )
             : translate(
                 "可以使用系统应用打开，或将视频导出为 MP4（H.264）后预览。",
-                "You can open the system application or export the video to a preview after MP4(H.264).",
+                "ArtifactPreview You can use the system application to open it. Or, after exporting the video as MP4 (H.264), you can preview it.",
               )
         }
       >
@@ -95,7 +95,7 @@ function VideoPreview({
               void openInSystem().catch((reason) => useHub.getState().notify(errorText(reason)))
             }
           >
-            {translate("使用系统应用打开", "Open using system application")}
+            {translate("使用系统应用打开", "Open with system app")}
           </UiButton>
         )}
       </ErrorState>
@@ -273,7 +273,7 @@ function PDFPreview({
               void openInSystem().catch((reason) => useHub.getState().notify(errorText(reason)))
             }
           >
-            {translate("使用系统应用打开", "Open using system application")}
+            {translate("使用系统应用打开", "Open with system app")}
           </UiButton>
         )}
       </ErrorState>
@@ -282,13 +282,13 @@ function PDFPreview({
     <div className="pdf-preview">
       <div className="preview-pagination">
         <UiButton disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-          {translate("上一页", "Previous Page")}
+          {translate("上一页", "Previous page")}
         </UiButton>
         <span>
           {page} / {count || "…"}
         </span>
         <UiButton disabled={page >= count} onClick={() => setPage((p) => p + 1)}>
-          {translate("下一页", "Next Page")}
+          {translate("下一页", "Next page")}
         </UiButton>
       </div>
       {!count && (
@@ -622,7 +622,7 @@ function HTMLPreview({
           throw Error(
             translate(
               "预览服务没有返回有效地址，请重试。",
-              "The preview service has not returned to its valid address. Please try again.",
+              "The preview service did not return a valid address, please try again.",
             ),
           );
         clearTimeout(timeout);
@@ -644,20 +644,20 @@ function HTMLPreview({
     return (
       <ErrorState
         error={remoteError}
-        title={translate("无法加载网页预览", "Could not load page preview")}
+        title={translate("无法加载网页预览", "Unable to load webpage preview")}
       />
     );
   if (source && remoteHtml === undefined)
     return (
       <div className="tool-empty" role="status">
-        {translate("正在加载网页预览…", "Loading page previews...")}
+        {translate("正在加载网页预览…", "Loading webpage preview…")}
       </div>
     );
   if (error)
     return (
       <ErrorState
         error={error}
-        title={translate("无法加载网页预览", "Could not load page preview")}
+        title={translate("无法加载网页预览", "Unable to load webpage preview")}
       >
         <UiButton className="secondary" onClick={() => setAttempt((value) => value + 1)}>
           {translate("重新加载预览", "Reload Preview")}
@@ -667,7 +667,7 @@ function HTMLPreview({
   if (localSite && !preview)
     return (
       <div className="tool-empty" role="status">
-        {translate("正在加载网页预览…", "Loading page previews...")}
+        {translate("正在加载网页预览…", "Loading webpage preview…")}
       </div>
     );
   return (
@@ -678,13 +678,13 @@ function HTMLPreview({
             className={"icon-button" + (pickerActive ? " selected" : "")}
             tooltip={
               pickerActive
-                ? translate("取消选择网页节点", "Unselect Web Node")
-                : translate("选择网页节点并添加到会话", "Select web node and add to session")
+                ? translate("取消选择网页节点", "Cancel selection of web nodes")
+                : translate("选择网页节点并添加到会话", "Select a webpage node and add it to the session.")
             }
             aria-label={
               pickerActive
-                ? translate("取消选择网页节点", "Unselect Web Node")
-                : translate("选择网页节点并添加到会话", "Select web node and add to session")
+                ? translate("取消选择网页节点", "Cancel selection of web nodes")
+                : translate("选择网页节点并添加到会话", "Select a webpage node and add it to the session.")
             }
             aria-pressed={pickerActive}
             onClick={() => {
@@ -700,7 +700,7 @@ function HTMLPreview({
             <span>
               {translate(
                 "点击页面中的元素，再添加到会话",
-                "Click on the elements in the page and add them to the session",
+                "Click the element on the page, then add to the session.",
               )}
             </span>
           )}
@@ -858,7 +858,7 @@ export function ArtifactPreview({
               )
             }
           >
-            {translate("使用系统应用打开", "Open using system application")}
+            {translate("使用系统应用打开", "Open with system app")}
           </UiButton>
         )}
       </ErrorState>
@@ -916,7 +916,7 @@ export function ArtifactPreview({
       <div className="tool-empty">
         {translate(
           "此格式暂不支持内嵌预览。文档、演示文稿和表格可以分别另存为 .docx、.pptx 和 .xlsx 后查看。",
-          "This format does not support an embedded preview. Documents, presentations and tables can be saved as.docx,.pptx and.xx.",
+          "This format does not support embedding previews. Documents, presentations, and tables can be saved separately as .docx, .pptx, and .xlsx to view later.",
         )}
         {localFile && desktop && (
           <UiButton
@@ -926,7 +926,7 @@ export function ArtifactPreview({
               )
             }
           >
-            {translate("使用系统应用打开", "Open using system application")}
+            {translate("使用系统应用打开", "Open with system app")}
           </UiButton>
         )}
       </div>

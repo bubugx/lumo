@@ -89,12 +89,12 @@ export function Avatar({
 }
 export async function avatarFromFile(file: File): Promise<string> {
   if (file.size > 5 * 1024 * 1024)
-    throw Error(translate("头像图片不能超过 5 MB", "The image can't exceed 5 MB."));
+    throw Error(translate("头像图片不能超过 5 MB", "Avatar image cannot exceed 5 MB."));
   if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.type))
     throw Error(
       translate(
         "请选择 PNG、JPEG、WebP 或 GIF 图片",
-        "Please select PNG, JPEG, WebP or GIF pictures",
+        "Select an image: PNG, JPEG, WebP, or GIF.",
       ),
     );
   const url = URL.createObjectURL(file);

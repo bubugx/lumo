@@ -44,10 +44,10 @@ export function TaskAuthorizationProjectPicker({
     return (
       <div className="task-authorization-project-picker">
         <span className="task-authorization-project-label">
-          {translate("允许提交到哪些项目", "Which items are allowed to be submitted")}
+          {translate("允许提交到哪些项目", "Task Authorization Project Picker · Which Projects Can Be Submitted To")}
         </span>
         <p className="form-hint">
-          {translate("请先添加可用项目。", "Please add the available items first.")}
+          {translate("请先添加可用项目。", "Add available projects first.")}
         </p>
       </div>
     );
@@ -56,7 +56,7 @@ export function TaskAuthorizationProjectPicker({
   return (
     <div className="task-authorization-project-picker">
       <label className="task-authorization-project-label" htmlFor={id}>
-        {translate("允许提交到哪些项目", "Which items are allowed to be submitted")}
+        {translate("允许提交到哪些项目", "Task Authorization Project Picker · Which Projects Can Be Submitted To")}
       </label>
       <div
         className="task-authorization-project-control"
@@ -84,7 +84,7 @@ export function TaskAuthorizationProjectPicker({
                 <Button
                   type="button"
                   className="icon-button"
-                  aria-label={translate("移除项目：{0}", "Remove Item: {0}", name)}
+                  aria-label={translate("移除项目：{0}", "Remove project: {0}", name)}
                   disabled={disabled}
                   onClick={() => {
                     input.current?.focus();
@@ -109,7 +109,7 @@ export function TaskAuthorizationProjectPicker({
             spellCheck={false}
             disabled={disabled}
             value={query}
-            placeholder={translate("搜索项目名称或 ID", "Search for item name or ID")}
+            placeholder={translate("搜索项目名称或 ID", "Search by project name or ID")}
             onClick={() => setOpen(true)}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -137,7 +137,7 @@ export function TaskAuthorizationProjectPicker({
             <div
               id={listId}
               role="listbox"
-              aria-label={translate("可授权的项目", "Authorized projects")}
+              aria-label={translate("可授权的项目", "Authorized Projects")}
               aria-multiselectable="true"
             >
               {matches.map((project, index) => {

@@ -67,7 +67,7 @@ export function TaskInboxFields({
   )?.name;
   const inheritedPermissionLabel = defaultPermissionName
     ? translate("跟随默认权限（{0}）", "Follow default permissions ({0})", defaultPermissionName)
-    : translate("跟随默认权限", "Follow Default Permissions");
+    : translate("跟随默认权限", "Follow default permissions");
   const canInheritPermission =
     !computerId ||
     draft.permissionMode === "default" ||
@@ -180,10 +180,10 @@ export function TaskInboxFields({
             value={draft.agentId}
             placeholder={
               draft.agentId
-                ? translate("原执行器不可用", "Original executor not available")
+                ? translate("原执行器不可用", "Auto-dispatch settings")
                 : agentOptions.length
-                  ? translate("请选择执行器", "Please select the executor")
-                  : translate("暂无已安装的执行器", "There are currently no installed executors")
+                  ? translate("请选择执行器", "Select executor in Task Inbox Fields.")
+                  : translate("暂无已安装的执行器", "No installed executors available in Task Inbox Fields.")
             }
             disabled={disabled}
             onValueChange={(value) => {
@@ -246,8 +246,8 @@ export function TaskInboxFields({
               {key}
               <small>
                 {item?.requiredParameters.includes(key)
-                  ? translate("必填", "Required")
-                  : translate("参数", "Parameters")}
+                  ? translate("必填", "ProjectEditor required")
+                  : translate("参数", "McpForm parameters")}
               </small>
             </span>
             <Input
@@ -269,16 +269,16 @@ export function TaskInboxFields({
         </summary>
         <div className="inbox-execution-core-grid">
           <div className="inbox-field">
-            <span>{translate("执行位置", "Execute Location")}</span>
+            <span>{translate("执行位置", "Task Inbox Fields")}</span>
             <Select
-              label={translate("执行位置", "Execute Location")}
+              label={translate("执行位置", "Task Inbox Fields")}
               value={workspaceMode}
               disabled={disabled || choosingDirectory || choosingProject}
               options={[
                 {
                   value: "project",
                   label: draft.workspaceId
-                    ? translate("直接在项目执行", "Directly in project implementation")
+                    ? translate("直接在项目执行", "Execute directly in the project")
                     : translate("自动创建任务目录", "Create task directory automatically"),
                 },
                 {
@@ -295,7 +295,7 @@ export function TaskInboxFields({
                         },
                       ).length),
                 },
-                { value: "custom", label: translate("自定义工作目录", "Custom Task Directory") },
+                { value: "custom", label: translate("自定义工作目录", "Customize the workspace directory") },
               ]}
               onValueChange={(value) => {
                 onChange("workspaceMode", value as TaskInboxDraft["workspaceMode"]);
@@ -316,12 +316,12 @@ export function TaskInboxFields({
                 : workspaceMode === "worktree"
                   ? translate(
                       "从项目已提交的 Git 版本自动创建独立 worktree，无需选择目录。",
-                      "Automatically create a separate worktree from the Git version of the project that has been submitted.",
+                      "Automatically create independent worktrees from the Git version of submitted projects without choosing directories.",
                     )
                   : draft.workspaceId
                     ? translate(
                         "使用项目关联目录；未关联目录时使用项目数据目录。",
-                        "Use the project association directory; use the project data directory if it is not linked.",
+                        "TaskInboxFields Use the project-associated directory. If no directory is associated, use the project data directory.",
                       )
                     : translate(
                         "未选择项目时自动创建任务目录，无需选择目录。",
@@ -330,9 +330,9 @@ export function TaskInboxFields({
             </p>
           </div>
           <div className="inbox-field">
-            <span>{translate("操作权限", "Operation Permissions")}</span>
+            <span>{translate("操作权限", "Task Inbox Fields")}</span>
             <Select
-              label={translate("操作权限", "Operation Permissions")}
+              label={translate("操作权限", "Task Inbox Fields")}
               value={draft.permissionMode}
               disabled={disabled}
               onValueChange={(value) =>
@@ -349,10 +349,10 @@ export function TaskInboxFields({
         </div>
         {workspaceMode === "custom" && (
           <div className="inbox-field">
-            <span>{translate("运行工作目录", "Run Work Directory")}</span>
+            <span>{translate("运行工作目录", "Task Inbox Fields · Run Task Directory")}</span>
             <div className="inbox-workspace-input">
               <Input
-                aria-label={translate("运行工作目录", "Run Work Directory")}
+                aria-label={translate("运行工作目录", "Task Inbox Fields · Run Task Directory")}
                 aria-describedby={workspaceHintId}
                 value={draft.workspacePath || ""}
                 maxLength={16000}
@@ -362,7 +362,7 @@ export function TaskInboxFields({
                         "填写执行电脑上的绝对路径",
                         "Fill in the absolute path to execute the computer",
                       )
-                    : translate("选择或填写绝对路径", "Select or fill in absolute path")
+                    : translate("选择或填写绝对路径", "Choose or fill in the absolute path")
                 }
                 disabled={disabled || choosingDirectory || choosingProject}
                 onChange={(event) => {
@@ -374,14 +374,14 @@ export function TaskInboxFields({
                 <Button
                   type="button"
                   className="secondary"
-                  aria-label={translate("选择运行工作目录", "Select Run Work Directory")}
+                  aria-label={translate("选择运行工作目录", "Choose the execution workspace directory")}
                   disabled={disabled || choosingDirectory || choosingProject}
                   loading={choosingDirectory}
                   onClick={async () => {
                     setChoosingDirectory(true);
                     try {
                       const path = await chooseDirectory(
-                        translate("选择任务运行工作目录", "Select Task Run Work Directory"),
+                        translate("选择任务运行工作目录", "Choose the execution workspace directory"),
                       );
                       if (path) {
                         onChange("workspaceMode", "custom");

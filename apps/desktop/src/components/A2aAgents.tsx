@@ -34,11 +34,11 @@ export function A2aAgents({
     const confirmed = await confirmAction(
       translate(
         "移除「{0}」及其保存的连接凭证？",
-        "Remove {0} and its saved connection?",
+        "Remove «{0}» and saved connection credentials?",
         agent.name,
       ),
       {
-        title: translate("移除 A2A Agent", "Remove A2A Agent"),
+        title: translate("移除 A2A Agent", "Remove A2A Agent."),
         confirmText: translate("移除", "Remove"),
         danger: true,
       },
@@ -93,7 +93,7 @@ export function A2aAgents({
                     }
                   >
                     <Trash2 size={15} />
-                    <span>{translate("移除 A2A Agent", "Remove A2A Agent")}</span>
+                    <span>{translate("移除 A2A Agent", "Remove A2A Agent.")}</span>
                   </Context.Item>
                 </Context.Content>
               </Context.Portal>
@@ -101,7 +101,7 @@ export function A2aAgents({
           );
         })}
         {!agents.length && (
-          <Empty title={translate("尚未连接 A2A Agent", "Unconnected A2A Agent")} size="compact" />
+          <Empty title={translate("尚未连接 A2A Agent", "A2aAgents not connected")} size="compact" />
         )}
       </div>
       {editing && <ConnectionForm agent={editing} onClose={() => onEdit(undefined)} />}
@@ -188,7 +188,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
     <Modal
       title={
         existing
-          ? translate("配置 {0}", "Configure {0}", agent.name)
+          ? translate("配置 {0}", "A2aAgents Configure {0}", agent.name)
           : translate("添加 A2A Agent", "Add A2A Agent")
       }
       onClose={() => !busy && onClose()}
@@ -210,7 +210,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
         {!existing && (
           <div className="a2a-card-import">
             <label>
-              {translate("Agent Card 地址", "Agent Card Address")}
+              {translate("Agent Card 地址", "A2aAgents Card address")}
               <Input
                 value={card}
                 placeholder="https://agent.example.com/.well-known/agent-card.json"
@@ -236,7 +236,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
                   });
                   setMessage({
                     error: false,
-                    text: translate("已读取 Agent Card", "Read Agent Card"),
+                    text: translate("已读取 Agent Card", "A2aAgents Card read"),
                   });
                 })
               }
@@ -255,7 +255,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
           />
         </label>
         <label>
-          {translate("服务地址", "Service address")}
+          {translate("服务地址", "Service Address")}
           <Input
             required
             type="url"

@@ -126,7 +126,7 @@ export const PluginHost = memo(function PluginHost({
             action: "respond",
             args: {
               ...job,
-              error: translate("插件会话授权已撤销", "Plugin session permission revoked"),
+              error: translate("插件会话授权已撤销", "Session authorization for plugin revoked"),
             },
           });
           if (!stopped) completeJob.current(job);
@@ -179,7 +179,7 @@ export const PluginHost = memo(function PluginHost({
           const source = await native.snapshot(true);
           if (!source || disposed) return;
           const image = new Image();
-          image.alt = translate("工具实时画面", "Tool real-time images");
+          image.alt = translate("工具实时画面", "Real-time display of tool");
           image.draggable = false;
           image.src = source;
           await image.decode();
@@ -625,7 +625,7 @@ export const PluginHost = memo(function PluginHost({
         <div
           className="plugin-runtime-loading"
           role={phase === "error" ? "alert" : "status"}
-          aria-label={translate("正在加载插件", "Loading plugins")}
+          aria-label={translate("正在加载插件", "PluginHost loading plugin")}
         >
           <div className="plugin-runtime-status">
             {phase !== "error" && (
@@ -633,10 +633,10 @@ export const PluginHost = memo(function PluginHost({
             )}
             <strong>
               {phase === "error"
-                ? translate("{0}未能打开", "{0} failed to open", name)
+                ? translate("{0}未能打开", "PluginHost {0} failed to open", name)
                 : phase === "data"
-                  ? translate("正在读取插件数据…", "Reading plugin data...")
-                  : translate("正在打开{0}…", "Opening {0}...", name)}
+                  ? translate("正在读取插件数据…", "PluginHost reading plugin data…")
+                  : translate("正在打开{0}…", "PluginHost opening {0}…", name)}
             </strong>
             {(loadError || slow) && (
               <p>
@@ -657,7 +657,7 @@ export const PluginHost = memo(function PluginHost({
                   setRuntimeGeneration((g) => g + 1);
                 }}
               >
-                {translate("重新加载插件", "Reload Plugins")}
+                {translate("重新加载插件", "PluginHost reload plugin")}
               </button>
             )}
           </div>

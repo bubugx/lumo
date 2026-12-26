@@ -77,7 +77,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
           {editing ? (
             <Input
               type="text"
-              aria-label={translate("补充说明", "Supplementary explanation")}
+              aria-label={translate("补充说明", "Additional details")}
               value={note}
               maxLength={16000}
               autoFocus
@@ -114,7 +114,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
                   disabled={blocked || !feedback || tooLong}
                   loading={pending === "rework"}
                 >
-                  {translate("提交并继续", "Submitted and continued")}
+                  {translate("提交并继续", "ConversationTaskReview submit and continue")}
                 </Button>
               </>
             ) : (
@@ -129,7 +129,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
                     setEditing(true);
                   }}
                 >
-                  {translate("补充说明", "Supplementary explanation")}
+                  {translate("补充说明", "Additional details")}
                 </Button>
                 <Button
                   className="primary"
@@ -138,7 +138,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
                   loading={pending === "accept"}
                   onClick={() => void submit("accept")}
                 >
-                  {translate("确认完成", "Confirm complete.")}
+                  {translate("确认完成", "ConversationTaskReview confirm completion")}
                 </Button>
               </>
             )}

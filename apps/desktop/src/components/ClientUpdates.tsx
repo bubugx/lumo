@@ -23,7 +23,7 @@ import "../client-updates.less";
 
 const labels = {
   get idle() {
-    return translate("检查是否有可用的新版本。", "Checks if a new version is available.");
+    return translate("检查是否有可用的新版本。", "ClientUpdates Checking for available new versions.");
   },
   get checking() {
     return translate("正在检查更新…", "Checking update...");
@@ -34,23 +34,23 @@ const labels = {
   get available() {
     return translate(
       "新版本已就绪，可以开始下载。",
-      "A new version is ready to start downloading.",
+      "ClientUpdates The new version is ready. Downloading can begin.",
     );
   },
   get downloading() {
     return translate("正在下载更新…", "Downloading update...");
   },
   get verifying() {
-    return translate("下载完成，正在校验签名…", "Download complete, checking signature...");
+    return translate("下载完成，正在校验签名…", "ClientUpdates Download complete. Verifying signature...");
   },
   get ready() {
     return translate(
       "下载和校验已完成，安装后将自动重启。",
-      "Downloads and verifications have been completed and will be automatically restarted after installation.",
+      "ClientUpdates · Download and verification completed, installation will automatically restart after.",
     );
   },
   get installing() {
-    return translate("正在安装更新，即将重新启动…", "Installing update, restarting soon...");
+    return translate("正在安装更新，即将重新启动…", "ClientUpdates The update is being installed. The computer will restart shortly.");
   },
   get error() {
     return translate("更新暂未完成，请重试。", "The update is not yet complete, please try again.");
@@ -96,7 +96,7 @@ export function ClientUpdateSettings() {
     <section className="setting-section client-update-settings">
       <div className="settings-heading">
         <div>
-          <h1>{translate("应用更新", "Apply Update")}</h1>
+          <h1>{translate("应用更新", "Updates")}</h1>
           <p>
             {translate("当前版本 v", "Current version v ")}
             {status.currentVersion}
@@ -123,14 +123,14 @@ export function ClientUpdateSettings() {
                   : translate("启动时自动检查更新", "Automatically check updates on startup"))
               : translate(
                   "浏览器预览不执行本机更新，请使用桌面客户端。",
-                  "The browser preview does not perform the home page update. Use a desktop client.",
+                  "ClientUpdates · Browser preview does not execute local updates, please use the desktop client.",
                 )}
           </p>
         </div>
         <UiButton className="secondary" onClick={() => void check(true)}>
           {status.version
             ? translate("查看更新", "View Updates")
-            : translate("检查更新", "Check for updates")}
+            : translate("检查更新", "Check Updates")}
           <RefreshCw size={14} />
         </UiButton>
       </div>
@@ -216,7 +216,7 @@ function OpenClientUpdateDialog() {
               {installBlocked
                 ? translate(
                     "更新包已下载并校验，等待安装。",
-                    "Update package downloaded and verified pending installation.",
+                    "ClientUpdates The update package has been downloaded and verified. Waiting for installation.",
                   )
                 : labels[status.phase]}
             </strong>
@@ -313,11 +313,11 @@ function OpenClientUpdateDialog() {
                 {taskCheck.error
                   ? translate(
                       "本机任务检测失败，请刷新重试。{0}",
-                      "The current task test failed, please refresh. {0}",
+                      "ClientUpdates · Local task detection failed, please refresh and retry. {0}",
                       taskCheck.error,
                     )
                   : sessionIds
-                    ? translate("本机没有正在执行的任务。", "This aircraft has no ongoing mandate.")
+                    ? translate("本机没有正在执行的任务。", "ClientUpdates There are no ongoing tasks on this computer.")
                     : translate("正在检测本机任务…", "Testing for host task...")}
               </p>
             )}
@@ -329,7 +329,7 @@ function OpenClientUpdateDialog() {
               <p className="client-update-hint">
                 {translate(
                   "安装将保存会话并关闭应用及终端，然后自动重启。",
-                  "Install will save the session and close the application and terminal, and then restart automatically.",
+                  "ClientUpdates · Installation will save the session and close the app and terminal, then automatically restart.",
                 )}
               </p>
             ) : null}
@@ -349,7 +349,7 @@ function OpenClientUpdateDialog() {
             {downloading
               ? translate("后台下载", "Backstage Download")
               : status.phase === "latest"
-                ? translate("完成", "Completed")
+                ? translate("完成", "Client Updates Completed")
                 : translate("稍后", "Later")}
           </UiButton>
           {status.phase === "ready" ? (
@@ -382,7 +382,7 @@ function OpenClientUpdateDialog() {
             >
               <RotateCw size={15} />
               {saving
-                ? translate("正在保存…", "Saving...")
+                ? translate("正在保存…", "Saving…")
                 : translate("安装并重启", "Install and restart")}
             </UiButton>
           ) : (

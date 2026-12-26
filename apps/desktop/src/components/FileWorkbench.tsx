@@ -104,7 +104,7 @@ export function FileWorkbench({
     <ToolIconButton
       ref={layoutToggle}
       className="icon-button"
-      tooltip={translate("调整查看器布局", "Adjust Viewer Layout")}
+      tooltip={translate("调整查看器布局", "FileWorkbench Adjust viewer layout")}
       aria-pressed={editingLayout}
       onClick={() => setEditingLayout((value) => !value)}
     >
@@ -259,7 +259,7 @@ export function FileWorkbench({
   if (browseDirectories.length && !browseDirectories.some((entry) => entry.path === cwd))
     browseDirectories.unshift({
       id: "execution",
-      name: translate("当前执行目录", "Current Executing Directory"),
+      name: translate("当前执行目录", "Current working directory"),
       path: cwd,
     });
   const localBusy = useHub((state) => {
@@ -330,7 +330,7 @@ export function FileWorkbench({
   }, [tab.sourceRevision]);
   const listModes = [
     { id: "artifacts", label: translate("产物", "Artifact") },
-    { id: "sources", label: translate("来源", "Source") },
+    { id: "sources", label: translate("来源", "Activity Float") },
     { id: "files", label: translate("文件", "File") },
     { id: "changes", label: translate("变更 {0}", "Change {0}", changes.length) },
   ] as const;
@@ -439,7 +439,7 @@ export function FileWorkbench({
         .notify(
           translate(
             "请先保存修改，再重新连接扩展",
-            "Please save the changes and reconnect to the extension.",
+            "FileWorkbench · Please save your changes and reconnect the extension first.",
           ),
         );
       return;
@@ -509,7 +509,7 @@ export function FileWorkbench({
     desktop && !source && cwd ? (
       <ToolIconButton
         className="icon-button"
-        aria-label={translate("搜索项目内容", "Search for Item Contents")}
+        aria-label={translate("搜索项目内容", "Search project content")}
         aria-pressed={toolsPanel === "search"}
         tooltip={
           toolsPanel === "search" && !extensionActive
@@ -520,7 +520,7 @@ export function FileWorkbench({
               )
             : toolsPanel === "search"
               ? translate("收起项目搜索", "Close Project Search")
-              : translate("搜索项目内容", "Search for Item Contents")
+              : translate("搜索项目内容", "Search project content")
         }
         onClick={() => togglePanel("search")}
       >
@@ -786,7 +786,7 @@ export function FileWorkbench({
         className="icon-button"
         tooltip={
           terminalVisible
-            ? translate("收起项目终端", "Close the project terminal")
+            ? translate("收起项目终端", "Collapse project terminal in File Workbench.")
             : translate("打开项目终端", "Open Project Terminal")
         }
         aria-expanded={terminalVisible}
@@ -1084,7 +1084,7 @@ export function FileWorkbench({
                         }
                         refresh={
                           <RefreshButton
-                            title={translate("刷新文件与变更", "Refresh Files and Changes")}
+                            title={translate("刷新文件与变更", "Refresh files and changes")}
                             onRefresh={refresh}
                           />
                         }
@@ -1126,7 +1126,7 @@ export function FileWorkbench({
                     search={searchButton}
                     refresh={
                       <RefreshButton
-                        title={translate("刷新文件与变更", "Refresh Files and Changes")}
+                        title={translate("刷新文件与变更", "Refresh files and changes")}
                         onRefresh={refresh}
                       />
                     }
@@ -1137,7 +1137,7 @@ export function FileWorkbench({
                     <span>
                       {translate(
                         "从文件列表打开代码、差异或任务产物",
-                        "Open code, discrepancy or task product from file list",
+                        "FileWorkbench · Open code, differences, or task deliverables from the file list.",
                       )}
                     </span>
                   </div>
@@ -1369,7 +1369,7 @@ export function FileWorkbench({
                           >
                             <header title={group.title}>
                               <strong>
-                                {translate("第 ", "Article ")}
+                                {translate("第 ", "File Workbench ")}
                                 {group.round}
                                 {translate(" 轮", " Wheel")}
                               </strong>
@@ -1869,7 +1869,7 @@ function FileEditor({
           }
           refresh={
             <RefreshButton
-              title={translate("刷新文件与变更", "Refresh Files and Changes")}
+              title={translate("刷新文件与变更", "Refresh files and changes")}
               disabled={loading || saving}
               onRefresh={() => Promise.all([refresh(), reloadFile(false)])}
             />
@@ -1886,7 +1886,7 @@ function FileEditor({
         {!visible && !dirty && !retainPreview && (view !== "code" || !editable) ? null : error &&
           !showingCheckpoint &&
           !tableView ? (
-          <ErrorState error={error} title={translate("无法打开文件", "Could not open file")} />
+          <ErrorState error={error} title={translate("无法打开文件", "File Workbench · Unable to Open File")} />
         ) : loading ? (
           <div className="tool-empty" role="status">
             {translate("正在打开文件…", "Opening file...")}
@@ -1894,12 +1894,12 @@ function FileEditor({
         ) : showingCheckpoint && checkpointDiff.binary ? (
           <div className="tool-empty">
             {checkpointDiff.reason ||
-              translate("此文件没有可显示的文本差异", "No text differences to show in this file")}
+              translate("此文件没有可显示的文本差异", "FileWorkbench · This file has no visible text differences.")}
           </div>
         ) : view === "diff" && !showingCheckpoint && diffError ? (
           <ErrorState
             error={diffError}
-            title={translate("无法读取文件差异", "Could not read file difference")}
+            title={translate("无法读取文件差异", "File Workbench · Unable to Read File Differences")}
           />
         ) : paged && !showingCheckpoint && !tableView ? (
           <FileReferenceMenu target={fileReference} key={selected}>

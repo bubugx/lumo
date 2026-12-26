@@ -21,12 +21,12 @@ export function MessagePluginDeliveries({
   return (
     <section
       className="message-plugin-deliveries"
-      aria-label={translate("关联插件成果", "Association Plugin Outcome")}
+      aria-label={translate("关联插件成果", "Message Plugin Deliveries · Associate Plugin Deliverables")}
     >
       <small>
         {translate(
           "插件中的原始内容 · 点击查看最新版本与处理记录",
-          "• Click to view the latest version and processing records",
+          "Plugin content in the plugin · Click to view latest version and processing records.",
         )}
       </small>
       {resources.map((r) => (

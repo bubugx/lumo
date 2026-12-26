@@ -82,15 +82,15 @@ export function ScheduleNotificationPicker({
           (value.length
             ? translate(
                 "任务结束后发送到所选渠道；发送失败时通过系统通知提醒。",
-                "Sends after the task is over to the selected channel; alerts are notified through the system when sending failed.",
+                "After task completion, it will be sent to the selected channel; if sending fails, a system notification will remind you.",
               )
             : translate(
                 "默认使用客户端系统通知，也可以绑定下面的接收渠道。",
-                "By default, use a client system notification or bind the channel below.",
+                "Default uses client system notifications; you can also bind the following notification channels.",
               ))}
       </p>
       {loading ? (
-        <p role="status">{translate("正在加载通知渠道…", "Loading notification channel...")}</p>
+        <p role="status">{translate("正在加载通知渠道…", "Notification Settings · Loading Notification Channels…")}</p>
       ) : (
         <div className="notification-picker-options">
           {channels.map((channel) => (
@@ -111,7 +111,7 @@ export function ScheduleNotificationPicker({
                 {channel.name}
                 <small>
                   {notificationProvider(channel.kind)?.name}
-                  {!channel.enabled ? translate(" · 已停用", " • Disabled") : ""}
+                  {!channel.enabled ? translate(" · 已停用", " · Disabled") : ""}
                 </small>
               </span>
             </label>
@@ -124,7 +124,7 @@ export function ScheduleNotificationPicker({
                 onChange={() => onChange(value.filter((v) => v !== id))}
               />
               <span>
-                {translate("渠道已删除或不可用", "Channel deleted or not available")}
+                {translate("渠道已删除或不可用", "Channel deleted or unavailable")}
                 <small>{id}</small>
               </span>
             </label>
@@ -133,7 +133,7 @@ export function ScheduleNotificationPicker({
       )}
       {!!value.length && (
         <Button type="button" className="text-button" onClick={() => onChange([])}>
-          {translate("恢复系统通知", "Restart system notifications")}
+          {translate("恢复系统通知", "Resuming system notifications")}
         </Button>
       )}
       <Button
@@ -151,7 +151,7 @@ export function ScheduleNotificationPicker({
         }
         onClick={() => setManaging(true)}
       >
-        {translate("管理通知渠道", "Manage the channels for notification")}
+        {translate("管理通知渠道", "Schedule Notification Picker · Manage Notification Channels")}
       </Button>
       {computerId && (
         <p className="notification-help">
@@ -166,7 +166,7 @@ export function ScheduleNotificationPicker({
       {error && <MessageFeedback>{error}</MessageFeedback>}
       {managing && (
         <Modal
-          title={translate("管理通知渠道", "Manage the channels for notification")}
+          title={translate("管理通知渠道", "Schedule Notification Picker · Manage Notification Channels")}
           onClose={() => {
             setManaging(false);
             refresh();

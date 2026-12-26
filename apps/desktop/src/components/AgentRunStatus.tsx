@@ -31,9 +31,9 @@ export function AgentRunStatus({ message }: { message: Message }) {
           {message.agentReadyAt
             ? translate(
                 "Agent 已连接，等待模型首段回复…",
-                "Agent is connected, awaiting the first part of the model to respond...",
+                "AgentRunStatus · Agent connected, waiting for the model's first response…",
               )
-            : translate("正在连接 Agent…", "Connecting Agent...")}
+            : translate("正在连接 Agent…", "AgentRunStatus Connecting Agent…")}
         </p>
       )}
       {health && (
@@ -43,7 +43,7 @@ export function AgentRunStatus({ message }: { message: Message }) {
           {!stopped && health.idleMs >= 1000
             ? translate(
                 " · {0} 秒无新进展",
-                " • {0} seconds of no new developments",
+                " {0} seconds of no new progress.",
                 Math.floor(health.idleMs / 1000),
               )
             : ""}

@@ -108,7 +108,7 @@ export function WorkspaceCode({
       readOnly: !editable,
       contextmenu: !referenceMenu,
       ariaLabel: diff
-        ? translate("文件差异", "Document differences")
+        ? translate("文件差异", "File differences")
         : translate("文件代码", "File code"),
       minimap: { enabled: false },
       scrollBeyondLastLine: false,

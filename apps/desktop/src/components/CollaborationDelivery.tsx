@@ -89,11 +89,11 @@ export function CollaborationDelivery({ session }: { session: Session }) {
           {finalized
             ? translate(
                 "已验收成果已合入目标工作区",
-                "Receiving and inspection results have been integrated into the target work area",
+                "CollaborationDelivery Accepted outcomes have been merged into the target workspace.",
               )
             : translate(
                 "协作成果已形成，等待验收后合入",
-                "The results of the collaboration have been developed and are awaiting acceptance and integration",
+                "CollaborationDelivery Collaborative outcomes have been formed. Waiting for acceptance before merging into the target workspace.",
               )}
         </span>
         {!finalized && (
@@ -114,7 +114,7 @@ export function CollaborationDelivery({ session }: { session: Session }) {
           <p>
             {translate(
               "成果已在独立副本整合。最终合入会再次核对独立复核版本、目标分支与工作区状态。",
-              "The results have been consolidated in an independent copy.",
+              "Deliverables have been integrated into an independent copy. The final integration will again verify the independent review version, the target branch, and the workspace status.",
             )}
           </p>
           <div className="collaboration-delivery-evidence">

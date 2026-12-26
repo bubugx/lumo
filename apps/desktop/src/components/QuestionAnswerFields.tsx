@@ -64,8 +64,8 @@ export function QuestionAnswerFields({
       <div className="answer-details">
         <label htmlFor={id}>
           {choice
-            ? translate("补充说明（可选）", "Additional notes (optional)")
-            : translate("你的回答", "Your answer.")}
+            ? translate("补充说明（可选）", "Optional explanation")
+            : translate("你的回答", "Your answer")}
         </label>
         <Textarea
           id={id}
@@ -80,7 +80,7 @@ export function QuestionAnswerFields({
                   "补充平台、范围或其他要求…",
                   "Additional platform, scope or other requirements...",
                 )
-              : translate("写下你的回答…", "Write down your answer...")
+              : translate("写下你的回答…", "Question Answer Fields Write Your Answer…")
           }
           disabled={disabled}
         />

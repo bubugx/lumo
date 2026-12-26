@@ -71,7 +71,7 @@ export function KnowledgeRetrieval({ resources }: { resources: Resource[] }) {
           <small>
             {translate(
               "首次下载约 465 MiB，之后可离线使用；文档不上传，未准备时使用全文检索。",
-              "The first download is about 465 MiB, which can then be used offline; the document is not available and full-text searches are used when not prepared.",
+              "First download about 465 MiB, after which it can be used offline; documents are not uploaded, and full-text search is available when not prepared.",
             )}
           </small>
         )}

@@ -21,31 +21,31 @@ const categories = {
     return [translate("数据库", "Database"), "#567bb3"];
   },
   get agents() {
-    return [translate("Agent 状态", "Agent Status"), "#b17635"];
+    return [translate("Agent 状态", "Storage Settings are agent status"), "#b17635"];
   },
   get instances() {
-    return [translate("其他 Lumo 实例", "Other Lumo Examples"), "#8b7865"];
+    return [translate("其他 Lumo 实例", "Storage Settings are other Lumo instances"), "#8b7865"];
   },
   get components() {
-    return [translate("插件与运行组件", "Plugins and running components"), "#8b669b"];
+    return [translate("插件与运行组件", "Storage Settings are plugin and running components"), "#8b669b"];
   },
   get backups() {
     return [translate("备份", "Backup"), "#627997"];
   },
   get maintenance() {
-    return [translate("日志与应用缓存", "Log and Application Cache"), "#758d57"];
+    return [translate("日志与应用缓存", "Storage Settings are logs and application cache"), "#758d57"];
   },
   get projectFiles() {
-    return [translate("项目内的会话文件", "Session files in the project"), "#6996ab"];
+    return [translate("项目内的会话文件", "Storage Settings are session files within projects"), "#6996ab"];
   },
   get webCache() {
-    return [translate("WebKit 磁盘缓存", "WebKit disk cache"), "#ad634d"];
+    return [translate("WebKit 磁盘缓存", "Storage Settings are WebKit disk cache"), "#ad634d"];
   },
   get systemCache() {
-    return [translate("系统应用缓存", "System Application Cache"), "#a1815e"];
+    return [translate("系统应用缓存", "Storage Settings are system application cache"), "#a1815e"];
   },
   get systemData() {
-    return [translate("系统应用数据", "System application data"), "#6e7889"];
+    return [translate("系统应用数据", "Storage Settings are system application data"), "#6e7889"];
   },
   get scratch() {
     return [translate("临时执行文件", "Interim implementation document"), "#a38742"];
@@ -100,43 +100,43 @@ type Task = {
 const directoryActions = {
   get scratch() {
     return [
-      translate("清理临时文件", "Clear temporary files"),
+      translate("清理临时文件", "Storage Settings Clear temporary files"),
       translate(
         "清除闲置会话和已退出客户端留下的临时文件。仍在使用的目录会保留。",
-        "Clears idle sessions and temporary files left by an exit client. The directory that is still in use will be retained.",
+        "Clear idle sessions and temporary files left by exited clients. Directories in use will be retained.",
       ),
     ];
   },
   get logs() {
     return [
-      translate("清理诊断日志", "Cleanup diagnostic logs"),
-      translate("清除本机客户端的诊断日志。", "Clears the client's diagnostic log."),
+      translate("清理诊断日志", "Storage Settings Clear diagnostic logs"),
+      translate("清除本机客户端的诊断日志。", "Clear the diagnostic logs of the local client."),
     ];
   },
   get traces() {
     return [
-      translate("清理执行追踪", "Clean-up execution tracking"),
-      translate("清除已结束的执行追踪日志。", "Clear the completed implementation tracking log."),
+      translate("清理执行追踪", "Storage Settings Clear execution tracking"),
+      translate("清除已结束的执行追踪日志。", "Clear the execution tracking logs of completed tasks."),
     ];
   },
   get cache() {
     return [
-      translate("清理应用缓存", "Clean application cache"),
-      translate("清除可重建的本机应用缓存。", "Clears a recyclable application cache."),
+      translate("清理应用缓存", "Storage Settings Clear application cache"),
+      translate("清除可重建的本机应用缓存。", "Clear the local application cache of the rebuilt native app."),
     ];
   },
   get agentCache() {
     return [
-      translate("清理 Agent 缓存", "Clear Agent Cache"),
+      translate("清理 Agent 缓存", "Storage Settings Clear agent cache"),
       translate(
         "按保留规则清除过期的 Agent Shell 快照。",
-        "Clear the expired Agent Shell snapshots according to the reservation rule.",
+        "Expiring Agent Shell snapshots will be automatically cleared according to retention rules.",
       ),
     ];
   },
   get speech() {
     return [
-      translate("清理语音缓存", "Clear Voice Cache"),
+      translate("清理语音缓存", "Storage Settings Clear voice cache"),
       translate(
         "清除语音识别的辅助文件，下次使用时重新生成。",
         "Clears speech recognition support files and recreates them next time they are used.",
@@ -148,25 +148,25 @@ const directoryActions = {
       translate("删除备份", "Remove Backup"),
       translate(
         "永久删除此目录下的备份，届时将无法使用这些副本恢复。",
-        "Delete the backups from this directory permanently, and it will not be possible to restore them with these copies.",
+        "After deleting backups in this directory, they will no longer be usable to restore them.",
       ),
     ];
   },
   get storageBackups() {
     return [
-      translate("删除迁移备份", "Remove Migration Backup"),
+      translate("删除迁移备份", "Storage Settings Delete migration backups"),
       translate(
         "永久删除旧存储的迁移备份，届时将无法使用这些副本恢复。",
-        "Permanently remove the old stored migration backup, which will not be restored with these copies.",
+        "After enabling migration backups, old storage backups will no longer be usable to restore them.",
       ),
     ];
   },
   get resourceTrash() {
     return [
-      translate("清空资源回收目录", "Empty Resource Recovery Directory"),
+      translate("清空资源回收目录", "Storage Settings Empty resource recycle bin"),
       translate(
         "永久删除资源回收目录中的文件。",
-        "Deletes files from the resource recovery directory permanently.",
+        "Permanently delete files from the recycle directory of the resource.",
       ),
     ];
   },
@@ -218,7 +218,7 @@ function openSession(id: string) {
   const session = hub.sessions.find((entry) => entry.id === id);
   if (!session) {
     hub.notify(
-      translate("会话已移除，请刷新存储统计", "Session removed, please refresh storage statistics"),
+      translate("会话已移除，请刷新存储统计", "Session has been removed, please refresh storage statistics."),
     );
     return;
   }
@@ -274,7 +274,7 @@ export default function StorageSettings() {
       } finally {
         void refresh().catch((error) => {
           message(
-            translate("刷新统计失败。 ", "Synchronising folder failed. ") + errorText(error),
+            translate("刷新统计失败。 ", "Storage Settings Refresh statistics failed. ") + errorText(error),
             "error",
           );
         });
@@ -284,17 +284,17 @@ export default function StorageSettings() {
 
   function compactDatabase() {
     cleanup(
-      translate("整理数据库", "Collapse database"),
+      translate("整理数据库", "Storage Settings"),
       translate(
         "回收 SQLite 空闲页与写入日志空间。请在任务空闲时整理。",
-        "Recovers the free SQLite page and write log space. Please organize it when the task is free.",
+        "Recycle idle SQLite pages and write logs. Please tidy up when the task is idle.",
       ),
       async () => {
         const report = await call<{ reclaimedBytes: number; walPending: boolean }>(
           "compact_storage_database",
         );
         return (
-          translate("数据库已整理，回收 ", "Databases are processed and recovered ") +
+          translate("数据库已整理，回收 ", "Storage Settings Database tidied, reclaimed ") +
           size(report.reclaimedBytes) +
           (report.walPending
             ? translate(
@@ -309,10 +309,10 @@ export default function StorageSettings() {
 
   function clearWebCache() {
     cleanup(
-      translate("清理网页缓存", "Clear Web Cache"),
+      translate("清理网页缓存", "Clear web cache"),
       translate(
         "清除 WebKit 网页磁盘缓存，保留登录状态与网站数据。下次打开网页时会重新下载缓存。",
-        "Clears the WebKit web disk cache, saves login status and site data. The cache will be downloaded again next time you open the web page.",
+        "Clear WebKit web disk cache, retaining login status and website data. The next time you open a webpage, it will be re-downloaded.",
       ),
       async () => {
         await call("clear_storage_web_cache");
@@ -331,17 +331,17 @@ export default function StorageSettings() {
     cleanup(title, description + "\n\n" + group.path, async () => {
       const result = await call<Report>("clear_storage_directory", { target });
       if (result.errors.length)
-        message(translate("部分文件清理失败", "Partial file cleanup failed"), "error", {
+        message(translate("部分文件清理失败", "Storage Settings Partial file cleanup failed"), "error", {
           details: result.errors.join("\n"),
         });
       const kept = result.inUse
-        ? translate("仍在使用的文件已保留。", "Documents still in use have been retained.")
+        ? translate("仍在使用的文件已保留。", "Storage Settings Retained files in use")
         : "";
       if (!result.removedFiles) {
         if (kept || !result.errors.length)
           message(
             kept ||
-              translate("当前没有可清理的文件。", "There are no currently clean-up documents."),
+              translate("当前没有可清理的文件。", "Storage Settings No files to clear currently"),
             kept ? "warning" : "info",
           );
         return;
@@ -368,23 +368,23 @@ export default function StorageSettings() {
         run: () => clearDirectory(group),
       };
     if (group.kind === "webCache" && data?.diskCacheCleanup)
-      return { label: translate("清理网页缓存", "Clear Web Cache"), run: clearWebCache };
+      return { label: translate("清理网页缓存", "Clear web cache"), run: clearWebCache };
     if (name === "host-runtime" && data?.database)
-      return { label: translate("整理数据库", "Collapse database"), run: compactDatabase };
+      return { label: translate("整理数据库", "Storage Settings"), run: compactDatabase };
     if (group.kind === "sessions" || group.kind === "projectFiles")
       return { label: translate("查看会话", "View session"), run: () => switchView("sessions") };
     if (group.kind === "workspaces")
       return { label: translate("查看任务", "View tasks"), run: () => switchView("tasks") };
     switch (name) {
       case "skills":
-        return { label: translate("管理 Skills", "Manage Skills"), run: () => settings("skill") };
+        return { label: translate("管理 Skills", "Storage Settings Manage Skills"), run: () => settings("skill") };
       case "rules":
         return {
           label: translate("管理规则", "Administrative rules"),
           run: () => settings("rule"),
         };
       case "mcp":
-        return { label: translate("管理 MCP", "Manage MCP"), run: () => settings("mcp") };
+        return { label: translate("管理 MCP", "Storage Settings Manage MCP"), run: () => settings("mcp") };
       case "knowledge":
         return {
           label: translate("管理知识库", "Management knowledge base"),
@@ -394,7 +394,7 @@ export default function StorageSettings() {
         return { label: translate("管理插件", "Manage Plugins"), run: () => settings("plugins") };
       case "cli":
         return {
-          label: translate("管理 Agents", "AdministrationAgents"),
+          label: translate("管理 Agents", "Storage Settings Manage Agents"),
           run: () => settings("agents"),
         };
       case "memory":
@@ -441,11 +441,11 @@ export default function StorageSettings() {
     <section className="storage-page">
       <div className="settings-heading">
         <div>
-          <h1>{translate("存储空间", "Storage Space")}</h1>
+          <h1>{translate("存储空间", "Storage")}</h1>
           <p>
             {translate(
               "查看这台电脑上的 Lumo 数据，定位占用空间的会话和任务。",
-              "View the Lumo data on this computer and locate sessions and tasks that occupy space.",
+              "View Lumo data on this computer, locate sessions and tasks occupying space.",
             )}
           </p>
         </div>
@@ -461,7 +461,7 @@ export default function StorageSettings() {
       {!data && busy && (
         <p className="storage-scanning" role="status">
           <Loader2 className="spin" size={16} />
-          {translate(" 正在统计磁盘占用…", " Stating disk occupancy...")}
+          {translate(" 正在统计磁盘占用…", " Storage Settings Currently counting disk usage…")}
         </p>
       )}
       {data && (
@@ -503,9 +503,9 @@ export default function StorageSettings() {
               <h2>{translate("清理与整理", "Cleaning and sorting")}</h2>
               <p>
                 {data.database
-                  ? translate("数据库空闲页 ", "Database Free Pages ") +
+                  ? translate("数据库空闲页 ", "Storage Settings Idle pages in database ") +
                     size(data.database.unusedBytes) +
-                    translate(" · 写入日志 (WAL) ", " • Write the log (WAL) ") +
+                    translate(" · 写入日志 (WAL) ", " · Write Ahead Log (WAL) ") +
                     size(data.database.walBytes)
                   : translate(
                       "可按保留规则清理过期日志和应用缓存。",
@@ -519,10 +519,10 @@ export default function StorageSettings() {
                 disabled={busy}
                 onClick={() =>
                   cleanup(
-                    translate("清理过期数据", "Clear expired data"),
+                    translate("清理过期数据", "Storage Settings Clearing expired data"),
                     translate(
                       "按现有保留规则清理过期日志、可重建缓存和旧插件版本，并尝试回收写入日志空间。会话、附件和任务数据会保留。",
-                      "Clears expired logs in accordance with existing retention rules, recreates the cache and old plugin versions, and attempts to recover log space. Sessions, attachments, and task data will be retained.",
+                      "Clear expired logs, rebuild caches, and recycle old plugin versions, trying to recover write log space. Sessions, attachments, and task data will be retained.",
                     ),
                     async () => {
                       const report = await call<Report>("maintain_storage");
@@ -539,23 +539,23 @@ export default function StorageSettings() {
                 }
               >
                 <Trash2 size={14} />
-                {translate(" 清理过期数据", " Clear expired data")}
+                {translate(" 清理过期数据", " Storage Settings Clearing expired data")}
               </Button>
               {data.diskCacheCleanup && breakdown.some((group) => group.kind === "webCache") && (
                 <Button className="secondary" disabled={busy} onClick={clearWebCache}>
-                  {translate("清理网页缓存", "Clear Web Cache")}
+                  {translate("清理网页缓存", "Clear web cache")}
                 </Button>
               )}
               {data.database && data.database.unusedBytes + data.database.walBytes > 0 && (
                 <Button className="secondary" disabled={busy} onClick={compactDatabase}>
-                  {translate("整理数据库", "Collapse database")}
+                  {translate("整理数据库", "Storage Settings")}
                 </Button>
               )}
             </div>
           </section>
           {data.payloadAudit && (
             <p className="storage-caption">
-              {translate("当前会话引用 ", "Current Session Reference ")}
+              {translate("当前会话引用 ", "Storage Settings Current session referenced ")}
               {data.payloadAudit.currentFiles}
               {translate(" 份正文，另有", " It's a text. There's another one.")}{" "}
               {data.payloadAudit.backupFiles}
@@ -568,19 +568,19 @@ export default function StorageSettings() {
                   {data.payloadAudit.unclassifiedFiles}
                   {translate(" 份（", " minutes (%)")}
                   {size(data.payloadAudit.unclassifiedBytes)}
-                  {translate("）可能用于恢复，已保留。", " May be used for restoration, retained.")}
+                  {translate("）可能用于恢复，已保留。", " They may be used for recovery and are retained.")}
                 </>
               )}
             </p>
           )}
           {(data.skipped > 0 || data.warnings.length > 0) && (
             <details className="storage-warnings">
-              <summary>{translate("部分数据暂未统计", "Partially unstatisticated")}</summary>
+              <summary>{translate("部分数据暂未统计", "Storage Settings Part of data not yet counted")}</summary>
               {data.skipped > 0 && (
                 <p>
                   {translate("有 ", "Yes. ")}
                   {data.skipped}
-                  {translate(" 处文件或目录无法读取。", " File or directory cannot be read.")}
+                  {translate(" 处文件或目录无法读取。", " Files or directories cannot be read.")}
                 </p>
               )}
               {data.warnings.map((warning, index) => (
@@ -592,13 +592,13 @@ export default function StorageSettings() {
             <div
               className="storage-views"
               role="group"
-              aria-label={translate("存储明细视图", "Storage Details View")}
+              aria-label={translate("存储明细视图", "Storage details view")}
             >
               {(
                 [
                   ["locations", translate("目录", "Folder")],
                   ["sessions", translate("会话", "Session")],
-                  ["tasks", translate("任务", "Tasks")],
+                  ["tasks", translate("任务", "Task")],
                 ] as const
               ).map(([key, label]) => (
                 <Button key={key} aria-pressed={view === key} onClick={() => switchView(key)}>
@@ -611,12 +611,12 @@ export default function StorageSettings() {
                 aria-label={
                   view === "sessions"
                     ? translate("搜索会话", "Search Session")
-                    : translate("搜索任务", "Search Tasks")
+                    : translate("搜索任务", "StorageSettings search tasks")
                 }
                 placeholder={
                   view === "sessions"
-                    ? translate("搜索会话名称或 ID", "Search Session Name or ID")
-                    : translate("搜索任务名称或 ID", "Search for Task Name or ID")
+                    ? translate("搜索会话名称或 ID", "Search by session name or ID")
+                    : translate("搜索任务名称或 ID", "Search by task name or ID")
                 }
                 value={query}
                 onChange={(event) => {
@@ -652,7 +652,7 @@ export default function StorageSettings() {
                 );
               })}
               {!data.groups.length && (
-                <Empty title={translate("暂无存储数据", "No storage data available")} />
+                <Empty title={translate("暂无存储数据", "No storage data")} />
               )}
             </div>
           )}
@@ -661,7 +661,7 @@ export default function StorageSettings() {
               <p className="storage-caption">
                 {translate(
                   "会话大小包含记录估算和共享文件。任务工作区也可在任务视图查看。",
-                  "The session size contains log estimates and shared files. The task workspace is also viewed in the task view.",
+                  "Session size includes estimated records and shared files. Task workspaces can also be viewed in the task view.",
                 )}
               </p>
               <div className="storage-rows">
@@ -669,10 +669,10 @@ export default function StorageSettings() {
                   <div className="storage-row" key={entry.id}>
                     <div>
                       <strong title={entry.name}>
-                        {entry.name || translate("未命名会话", "Unnamed Session")}
+                        {entry.name || translate("未命名会话", "StorageSettings unnamed session")}
                       </strong>
                       <span className="storage-caption">
-                        {entry.archived && translate("已归档 · ", "Archived. ")}
+                        {entry.archived && translate("已归档 · ", "Archived · ")}
                         {(Object.keys(fields) as Field[])
                           .filter((key) => entry[key] > 0)
                           .map((key) => fields[key] + " " + size(entry[key]))
@@ -687,7 +687,7 @@ export default function StorageSettings() {
                   </div>
                 ))}
                 {!sessions.length && (
-                  <Empty title={translate("没有匹配的会话", "No match session")} />
+                  <Empty title={translate("没有匹配的会话", "No matching session found in Storage Settings.")} />
                 )}
               </div>
               {sessions.length > limit && (
@@ -729,25 +729,25 @@ export default function StorageSettings() {
                         disabled={busy}
                         onClick={() =>
                           cleanup(
-                            translate("释放工作区", "Release of the workspace"),
+                            translate("释放工作区", "Release workspace"),
                             translate("释放「", "Release") +
                               task.name +
                               translate(
                                 "」的工作区。Lumo 会先保存可恢复的成果，再检查目录归属、活动进程与文件变更。",
-                                ". Lumo will first save the recoverable results and then check for directory belongings, active processes and file changes.",
+                                "The workspace of Lumo. Lumo will first save recoverable deliverables, then check directory ownership, activity, and file changes.",
                               ),
                             async () => {
                               const current = await taskInbox.get(task.id);
                               await taskInbox.action(current, { action: "release" });
                               return translate(
                                 "工作区已释放，任务记录与保存的成果可从任务详情查看。",
-                                "The workspace has been released and mission records and saved results can be seen from the details of the mission.",
+                                "Workspace has been released, session records and saved deliverables can be viewed in task details.",
                               );
                             },
                           )
                         }
                       >
-                        {translate("释放工作区", "Release of the workspace")}
+                        {translate("释放工作区", "Release workspace")}
                       </Button>
                     )}
                   </div>
@@ -763,7 +763,7 @@ export default function StorageSettings() {
               {!tasks.length && <Empty title={translate("没有匹配的任务", "No matching tasks")} />}
               {tasks.length > limit && (
                 <Button className="secondary storage-more" onClick={() => setLimit(limit + 25)}>
-                  {translate("显示更多任务", "Show More Tasks")}
+                  {translate("显示更多任务", "Show more tasks")}
                 </Button>
               )}
             </div>

@@ -13,8 +13,8 @@ export const scopeLabel = (scope: ResourceScope, label: string) =>
   scope.kind === "global"
     ? translate("全局{0}", "Global {0}", label)
     : scope.workspace
-      ? translate("项目{0} · {1}", "Project {0} {1}", label, scope.workspace.name)
-      : translate("未关联项目", "Unconnected Items");
+      ? translate("项目{0} · {1}", "Projects {0} · {1}", label, scope.workspace.name)
+      : translate("未关联项目", "Archived Sessions");
 
 /** Keep a management selection independent of the conversation's active project. */
 export function useResourceScope(kind: Resource["kind"]) {
@@ -193,10 +193,10 @@ export function ResourceScopeControls({
                     ? [
                         {
                           value: unassignedProject,
-                          label: translate("未关联项目", "Unconnected Items"),
+                          label: translate("未关联项目", "Archived Sessions"),
                           description: translate(
                             "目录尚未添加为项目",
-                            "Directory not added as item",
+                            "ResourceScopeControls Project directory not added yet.",
                           ),
                         },
                       ]
@@ -216,7 +216,7 @@ export function ResourceScopeInfo({ scope, label }: { scope: ResourceScope; labe
   return (
     <div className="rule-form-scope">
       <strong>{scopeLabel(scope, label)}</strong>
-      <span>{scope.root || translate("适用于所有会话", "All Sessions")}</span>
+      <span>{scope.root || translate("适用于所有会话", "ResourceScopeControls Applies to all sessions.")}</span>
     </div>
   );
 }

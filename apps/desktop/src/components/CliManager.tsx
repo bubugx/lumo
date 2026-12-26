@@ -365,8 +365,8 @@ export function CliManager({
                 <label className="management-search">
                   <Search size={15} />
                   <UiInput
-                    aria-label={translate("搜索 Agent 安装列表", "Search Agent Install List")}
-                    placeholder={translate("搜索 Agent", "Search Agent")}
+                    aria-label={translate("搜索 Agent 安装列表", "Search the list of installed agents.")}
+                    placeholder={translate("搜索 Agent", "CliManager Search Agent")}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                   />
@@ -411,15 +411,15 @@ export function CliManager({
                       size="compact"
                       title={
                         query.trim()
-                          ? translate("没有匹配的 Agent", "No match, Agent.")
+                          ? translate("没有匹配的 Agent", "CliManager No matching Agent found")
                           : view === "installed"
                             ? translate(
                                 "当前电脑暂无已安装的 Agent",
-                                "There are currently no installed Agents",
+                                "This execution computer has no installed agents.",
                               )
                             : translate(
                                 "当前列表中的 Agent 均已安装",
-                                "Agent is installed in the current list",
+                                "The agents in the current list are all installed.",
                               )
                       }
                     />
@@ -506,14 +506,14 @@ export function CliManager({
                           <p className="cli-install-current">
                             {translate(
                               "已在本机安装 · 由原安装方式维护",
-                              "installed on this machine..... maintained by the original installation",
+                              "CliManager Already installed on this computer · maintained by the original installation method.",
                             )}
                           </p>
                           {localPath && <code className="cli-external-path">{localPath}</code>}
                           <p className="cli-install-current">
                             {translate(
                               "如需更新或卸载，请使用原包管理器或官方文档。",
-                              "If you want to update or unmount, use the original package manager or official document.",
+                              "CliManager · For updates or uninstallation, use the original package manager or official documentation.",
                             )}
                           </p>
                         </>
@@ -546,7 +546,7 @@ export function CliManager({
                             <p>
                               {translate(
                                 "此系统和架构暂没有已适配的官方安装方式。",
-                                "For the time being, there is no official way to install this system and architecture.",
+                                "CliManager · This system and architecture do not have an officially adapted installation method yet.",
                               )}
                             </p>
                           )}
@@ -555,7 +555,7 @@ export function CliManager({
                               {record.homebrew?.owned
                                 ? translate(
                                     "此包由 Lumo 通过 Homebrew 新安装，可在此更新或卸载；不自动移除依赖。",
-                                    "This package is newly installed by Lumo via Homebrew and can be updated or unmounted here; no dependency is automatically removed.",
+                                    "This package was newly installed by Lumo through Homebrew, which can be updated or uninstalled here; dependencies are not automatically removed.",
                                   )
                                 : record.winget?.owned
                                   ? translate(
@@ -564,7 +564,7 @@ export function CliManager({
                                     )
                                   : translate(
                                       "此版本由官方安装器或系统包管理器维护，卸载请按官方文档操作。",
-                                      "This version is maintained by an official installer or a package manager. Unloading should be done as an official document.",
+                                      "CliManager This version is maintained by the official installer or system package manager. Uninstalling requires following the official documentation.",
                                     )}
                             </p>
                           )}
@@ -594,12 +594,12 @@ export function CliManager({
                                     <p>
                                       {translate(
                                         "将自动安装私有 Node.js ",
-                                        "Private Node.js will be installed automatically ",
+                                        "CliManager Private Node.js will be automatically installed. ",
                                       )}
                                       {plan.nodeRuntime.version}
                                       {translate(
                                         " 和 npm，无需预装环境。",
-                                        " and npm, without preloading.",
+                                        " CliManager And npm, no need to pre-install the environment.",
                                       )}
                                     </p>
                                   )}

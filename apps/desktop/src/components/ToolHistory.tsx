@@ -71,7 +71,7 @@ export function ToolHistory({
           <strong>
             {terminalOnly
               ? translate("终端记录", "Terminal records")
-              : translate("执行记录", "Execute records")}
+              : translate("执行记录", "Execution Trace")}
           </strong>
           <span>
             {tools.length}
@@ -96,15 +96,15 @@ export function ToolHistory({
                 : translate(
                     "暂无{0}执行记录",
                     "Not available {0} executable",
-                    terminalOnly ? translate("终端", "Terminal") : translate("工具", "Tools"),
+                    terminalOnly ? translate("终端", "Terminal") : translate("工具", "Tool History"),
                   )
             }
             description={
               query
-                ? translate("试试其他操作名称或关键词。", "Try another operation name or keyword.")
+                ? translate("试试其他操作名称或关键词。", "ToolHistory · Try other operation names or keywords.")
                 : translate(
                     "Agent 的工具操作和执行结果会显示在这里。",
-                    "Agent's tool operations and implementation results will be displayed here.",
+                    "Agent tool operations and execution results will be displayed here.",
                   )
             }
           />
@@ -181,7 +181,7 @@ const HistoryItem = memo(function HistoryItem({
         kind as "read" | "search" | "edit" | "tool" | "plan"
       ] || Terminal;
   const state = failed
-    ? translate("失败", "Failed")
+    ? translate("失败", "Failure")
     : running
       ? translate("执行中", "Running")
       : block.status === "completed"
@@ -219,7 +219,7 @@ const HistoryItem = memo(function HistoryItem({
           )}
         </span>
         <strong>
-          {toolImagePath(block) ? translate("已查看 1 张图像", "Viewed 1 image") : label}
+          {toolImagePath(block) ? translate("已查看 1 张图像", "Execution trace has viewed 1 image.") : label}
         </strong>
         {!toolImagePath(block) && <span className="history-detail">{detail}</span>}
         <span className={`history-state ${stateKind}`} role="img" aria-label={state} title={state}>
@@ -233,9 +233,9 @@ const HistoryItem = memo(function HistoryItem({
             {readError
               ? translate(
                   "暂时无法读取完整记录，请重新展开重试。",
-                  "For the time being, it is not possible to read the full record. Please retry.",
+                  "Unable to read complete records. Please try expanding and retrying.",
                 )
-              : translate("正在读取完整执行记录…", "Reading full executor record...")}
+              : translate("正在读取完整执行记录…", "Execution trace is currently reading complete execution records…")}
           </p>
         </>
       )}

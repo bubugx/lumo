@@ -417,7 +417,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     setDraft((previous) => ({ ...previous, [key]: value }));
   const projectName = (id: string) =>
     hub.workspaces.find((workspace) => workspace.id === id)?.name ||
-    (id ? translate("原项目", "Original item") : translate("独立任务", "Independent task"));
+    (id ? translate("原项目", "RoleRecords original project") : translate("独立任务", "Independent task"));
   const agentName = (id: string) =>
     hub.agents.find((agent) => agent.id === id)?.name ||
     translate("未选择执行器", "Task Inbox No executor selected");
@@ -553,8 +553,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     const names = {
       start: translate("开始执行", "Start"),
       archive: translate("归档", "Archive"),
-      unarchive: translate("恢复", "Restore"),
-      release: translate("释放工作区", "Release of the workspace"),
+      unarchive: translate("恢复", "Archived Sessions"),
+      release: translate("释放工作区", "Release workspace"),
     };
     const preview = entries.map((entry) => {
       let reason = isComputerSessionExecution(entry)
@@ -992,7 +992,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   onSelect: () => manage(item, "restore-workspace"),
                 },
                 {
-                  label: translate("释放工作区", "Release of the workspace"),
+                  label: translate("释放工作区", "Release workspace"),
                   disabled:
                     !!busy ||
                     !item.management?.workspace ||
@@ -1039,7 +1039,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         <h2>{item.title}</h2>
         {remoteComputer && (
           <span className="computer-task-source">
-            {translate("在 ", "Yes. ")}
+            {translate("在 ", "In ")}
             {computerName(remoteComputer)}
             {translate(" 执行", " Execute")}
           </span>
@@ -1052,8 +1052,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       >
         {(
           [
-            ["task", translate("任务", "Tasks")],
-            ["session", translate("执行会话", "Execute Session")],
+            ["task", translate("任务", "Task")],
+            ["session", translate("执行会话", "Computer Schedule Run Details")],
             ["resources", translate("关联资源", "Associated resources")],
             ["source", translate("任务记录", "Task record")],
           ] as const
@@ -1082,7 +1082,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     {item.sessionId
                       ? session?.name ||
                         translate("已关联执行会话", "Associated with Executing Session")
-                      : translate("执行会话", "Execute Session")}
+                      : translate("执行会话", "Computer Schedule Run Details")}
                   </strong>
                   <p>
                     {item.sessionId
@@ -1342,7 +1342,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 ? itemStage === "clarify"
                   ? translate("确认并执行", "Confirm and Execute")
                   : translate("开始执行", "Start")
-                : translate("继续执行", "Implementation continued")}
+                : translate("继续执行", "SkydiveHistory continue execution")}
             </Button>
           </div>
           {executionHint && (
@@ -1422,7 +1422,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         >
           <div className="inbox-sidebar-content" inert={!prefs.sidebar}>
             <div className="inbox-sidebar-title">
-              <span>{translate("任务", "Tasks")}</span>
+              <span>{translate("任务", "Task")}</span>
               <Button
                 className="icon-button"
                 aria-label={translate("收起任务导航", "Collapse task navigation")}
@@ -1645,7 +1645,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 <SearchInput
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  aria-label={translate("搜索任务", "Search Tasks")}
+                  aria-label={translate("搜索任务", "StorageSettings search tasks")}
                   placeholder={translate("搜索任务…", "Search Tasks…")}
                 />
                 <Select
@@ -1672,7 +1672,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   value={project}
                   onValueChange={setProject}
                   options={[
-                    { value: "", label: translate("全部项目", "All items") },
+                    { value: "", label: translate("全部项目", "MemorySettings all projects") },
                     ...hub.workspaces
                       .filter((workspace) =>
                         items.some((entry) => taskInboxWorkspaceIds(entry).includes(workspace.id)),
@@ -1831,9 +1831,9 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     )
                   }
                 />
-                {translate("已选 ", "Selected ")}
+                {translate("已选 ", "Archived Sessions ")}
                 {checked.length}
-                {translate(" 项", " Item")}
+                {translate(" 项", " Items")}
               </label>
               <Select
                 label={translate("批量任务操作", "Batch task operations")}
@@ -1847,7 +1847,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   { value: "start", label: translate("开始执行", "Start") },
                   { value: "archive", label: translate("归档", "Archive") },
                   { value: "unarchive", label: translate("恢复归档", "TaskInbox restore archive") },
-                  { value: "release", label: translate("释放工作区", "Release of the workspace") },
+                  { value: "release", label: translate("释放工作区", "Release workspace") },
                 ]}
               />
               <Button
@@ -1866,7 +1866,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   setChecked([]);
                 }}
               >
-                {translate("完成", "Completed")}
+                {translate("完成", "Client Updates Completed")}
               </Button>
             </div>
           )}

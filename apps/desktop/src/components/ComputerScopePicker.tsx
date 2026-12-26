@@ -43,8 +43,8 @@ export function ComputerScopePicker({ section }: { section: ComputerSection }) {
       <Dropdown.Trigger asChild>
         <Button
           className="computer-scope-trigger plain"
-          title={translate("电脑范围：{0}", "Computer Scope: {0}", selected)}
-          aria-label={translate("电脑范围：{0}", "Computer Scope: {0}", selected)}
+          title={translate("电脑范围：{0}", "{0}", selected)}
+          aria-label={translate("电脑范围：{0}", "{0}", selected)}
         >
           <Monitor size={14} aria-hidden="true" />
           <span>{selected}</span>
@@ -89,7 +89,7 @@ export function ComputerScopePicker({ section }: { section: ComputerSection }) {
                     computer.status === "connected"
                       ? translate("已连接", "Connected")
                       : computer.status === "connecting"
-                        ? translate("连接中", "Connecting")
+                        ? translate("连接中", "Connected")
                         : translate("无法连接", "Unable to connect"),
                 })),
             ].map((computer) => (
@@ -174,7 +174,7 @@ export function ComputerIndexStatus({ section = "sessions" }: { section?: Comput
             for (const computer of failed) void refreshComputerIndex(computer.id, true);
           }}
         >
-          {translate("重新读取", "Reread")}
+          {translate("重新读取", "Re-read")}
         </Button>
       )}
     </div>
@@ -245,7 +245,7 @@ export function ComputerPageStatus({
               .finally(() => setRetrying(false));
           }}
         >
-          {translate("重新读取", "Reread")}
+          {translate("重新读取", "Re-read")}
         </Button>
       )}
     </div>

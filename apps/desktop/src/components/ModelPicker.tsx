@@ -45,9 +45,9 @@ export function ModelPicker(props: Parameters<typeof LocalModelPicker>[0]) {
       return (
         <div className="model-picker model-picker--form">
           <div className="model-control">
-            <span className="model-control-label">{translate("模型", "Model")}</span>
+            <span className="model-control-label">{translate("模型", "Model Information")}</span>
             <Select
-              label={translate("选择模型", "Select Model")}
+              label={translate("选择模型", "Select model")}
               value="server"
               options={[
                 {
@@ -224,7 +224,7 @@ function LocalModelPicker({
     );
   const depthName = session?.reasoningEffort
     ? effortLabel(session.reasoningEffort)
-    : translate("自动", "Auto");
+    : translate("自动", "ModelPicker automatic");
   const isUltra = efforts[effortIndex]?.reasoningEffort === "ultra" && currentEffort === "ultra";
   const profileName = (id: string) =>
     profiles.find((profile) => profile.id === id)?.name || translate("自定义模型", "Custom model");
@@ -232,7 +232,7 @@ function LocalModelPicker({
     ? profileName(modelSelection.profileId)
     : selectedModel?.name ||
       modelSelection?.nativeModel ||
-      translate("跟随 CLI 默认", "Follow CLI Default");
+      translate("跟随 CLI 默认", "Model Picker · Follow CLI Defaults");
   const inheritedModelName = inherited?.profileId
     ? profileName(inherited.profileId)
     : inherited?.nativeModel && (findModel(inherited.nativeModel)?.name || inherited.nativeModel);
@@ -241,10 +241,10 @@ function LocalModelPicker({
     : "";
   const modelLabel = value
     ? modelName
-    : inheritedModelLabel || translate("自动 · {0}", "Auto {0}", modelName);
+    : inheritedModelLabel || translate("自动 · {0}", "ModelPicker Auto · {0}", modelName);
   const triggerIcon =
     loading && !models.length && !modelSelection?.profileId ? (
-      <Loader2 size={13} className="spin" aria-label={translate("正在读取模型", "Reading model")} />
+      <Loader2 size={13} className="spin" aria-label={translate("正在读取模型", "Model Picker · Reading Models Currently")} />
     ) : (
       <ChevronDown size={form ? 14 : 13} aria-hidden="true" />
     );
@@ -254,21 +254,21 @@ function LocalModelPicker({
       label:
         inheritedModelLabel ||
         (defaultModel
-          ? translate("自动 · {0}", "Auto {0}", defaultModel.name)
-          : translate("自动（跟随 Agent 默认）", "Auto (following Agent default)")),
-      group: catalog?.agentName || agent?.name || translate("Agent 模型", "Agent Model"),
+          ? translate("自动 · {0}", "ModelPicker Auto · {0}", defaultModel.name)
+          : translate("自动（跟随 Agent 默认）", "ModelPicker Auto (follow Agent default)")),
+      group: catalog?.agentName || agent?.name || translate("Agent 模型", "Agent model"),
     },
     ...models.map((model) => ({
       value: `native:${model.id}`,
       label: model.name,
-      group: catalog?.agentName || agent?.name || translate("Agent 模型", "Agent Model"),
+      group: catalog?.agentName || agent?.name || translate("Agent 模型", "Agent model"),
     })),
     ...(session?.nativeModel && !models.some((model) => model.id === session.nativeModel)
       ? [
           {
             value: `native:${session.nativeModel}`,
             label: session.nativeModel,
-            group: catalog?.agentName || agent?.name || translate("Agent 模型", "Agent Model"),
+            group: catalog?.agentName || agent?.name || translate("Agent 模型", "Agent model"),
           },
         ]
       : []),
@@ -299,12 +299,12 @@ function LocalModelPicker({
       aria-label={translate("模型配置", "Model Configuration")}
     >
       <div className="model-control">
-        {form && <span className="model-control-label">{translate("模型", "Model")}</span>}
+        {form && <span className="model-control-label">{translate("模型", "Model Information")}</span>}
         <Popover
           label={
             compactEffort
-              ? translate("思考深度与模型", "Thinking depths and models")
-              : translate("选择模型", "Select Model")
+              ? translate("思考深度与模型", "Model Picker · Thinking Depth and Model")
+              : translate("选择模型", "Select model")
           }
           className="model-settings-popover"
           align={form ? "start" : "end"}
@@ -327,8 +327,8 @@ function LocalModelPicker({
               disabled={disabled}
               aria-label={
                 compactEffort
-                  ? translate("选择思考深度", "Select the depth of thought")
-                  : translate("选择模型", "Select Model")
+                  ? translate("选择思考深度", "ModelPicker Choose depth of thought")
+                  : translate("选择模型", "Select model")
               }
               title={modelLabel}
             >
@@ -355,8 +355,8 @@ function LocalModelPicker({
               <UiButton
                 type="button"
                 className="model-effort-reset"
-                aria-label={translate("恢复默认思考深度", "Restore default depth of thought")}
-                title={translate("恢复模型默认深度", "Restore model default depth")}
+                aria-label={translate("恢复默认思考深度", "Model Picker · Restore Default Thinking Depth")}
+                title={translate("恢复模型默认深度", "Model Picker · Restore Model Default Depth")}
                 disabled={disabled}
                 onClick={() => patch({ reasoningEffort: undefined })}
               >
@@ -412,13 +412,13 @@ function LocalModelPicker({
                   <input
                     type="range"
                     className="model-effort-slider"
-                    aria-label={translate("思考深度", "Thinking depth.")}
+                    aria-label={translate("思考深度", "Model Picker")}
                     aria-valuetext={
                       session?.reasoningEffort
                         ? effortLabel(session.reasoningEffort)
                         : translate(
                             "自动（{0}）",
-                            "Auto ({0})",
+                            "Model Picker · Automatic (Model {0})",
                             currentEffort
                               ? effortLabel(currentEffort)
                               : translate("模型默认", "Model Default"),
@@ -459,21 +459,21 @@ function LocalModelPicker({
                   <UiButton
                     type="button"
                     className="icon-button"
-                    aria-label={translate("返回思考深度", "Back to the depth of thought")}
+                    aria-label={translate("返回思考深度", "Model Picker · Return to Thinking Depth")}
                     onClick={() => setChoosingModel(false)}
                   >
                     <ChevronLeft size={16} />
                   </UiButton>
                 )}
-                <strong>{translate("选择模型", "Select Model")}</strong>
+                <strong>{translate("选择模型", "Select model")}</strong>
                 {(desktop || suppliedCatalog) && (
                   <UiButton
                     type="button"
                     className="icon-button"
-                    aria-label={translate("重新读取模型列表", "Reread Model List")}
+                    aria-label={translate("重新读取模型列表", "Model Picker · Re-read Model List")}
                     title={translate(
                       "重新读取账号与模型配置",
-                      "Reread Account & Model Configuration",
+                      "Model Picker · Re-read Account and Model Configuration",
                     )}
                     disabled={disabled || loading}
                     loading={loading}
@@ -516,7 +516,7 @@ function LocalModelPicker({
                         option.value.startsWith("custom:") && agent?.protocol === "acp"
                           ? translate(
                               "当前 ACP 接口仅支持 Agent 账号内的模型；自定义接口请使用 Codex 或 Claude Code",
-                              "Current ACP interface only supports models in Agent accounts; custom interfaces are available using Codex or Claude Code",
+                              "The current ACP interface only supports models within the Agent account; custom interfaces should use Codex or Claude Code.",
                             )
                           : undefined
                       }
@@ -545,9 +545,9 @@ function LocalModelPicker({
       </div>
       {hasEffort && form && (
         <div className="model-control">
-          <span className="model-control-label">{translate("思考深度", "Thinking depth.")}</span>
+          <span className="model-control-label">{translate("思考深度", "Model Picker")}</span>
           <Select
-            label={translate("选择思考深度", "Select the depth of thought")}
+            label={translate("选择思考深度", "ModelPicker Choose depth of thought")}
             disabled={disabled}
             value={session?.reasoningEffort || ""}
             options={[
@@ -559,7 +559,7 @@ function LocalModelPicker({
                       "Follow global settings {0}",
                       effortLabel(inherited.reasoningEffort),
                     )
-                  : translate("自动（模型默认）", "Auto (model default)"),
+                  : translate("自动（模型默认）", "Model Picker · Automatic (Model Default)"),
               },
               ...(session?.reasoningEffort && currentEffortIndex < 0
                 ? [
@@ -568,10 +568,10 @@ function LocalModelPicker({
                       label: hiddenEffort
                         ? translate(
                             "{0}（已保存）",
-                            "{0} (saved)",
+                            "Model Picker · {0} (Saved)",
                             effortLabel(session.reasoningEffort),
                           )
-                        : translate("自定义 · {0}", "Custom {0}", session.reasoningEffort),
+                        : translate("自定义 · {0}", "Model Picker · Customized · {0}", session.reasoningEffort),
                       disabled: hiddenEffort,
                     },
                   ]

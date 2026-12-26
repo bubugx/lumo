@@ -403,7 +403,7 @@ export function Browser({
       let file: { path: string; content: string; paged?: boolean } | null = null;
       if (target.startsWith("file:")) {
         if (!desktop)
-          throw Error(translate("本地文件请在客户端中打开", "Local files can be opened in client"));
+          throw Error(translate("本地文件请在客户端中打开", "Local files should be opened in the client."));
         const fileUrl = new URL(target);
         let path = decodeURIComponent(fileUrl.pathname);
         if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
@@ -626,13 +626,13 @@ export function Browser({
           className={`icon-button browser-pick ${picking ? "selected" : ""}`}
           tooltip={
             desktop
-              ? translate("选择并标注节点", "Select and label nodes")
+              ? translate("选择并标注节点", "Select and annotate nodes")
               : translate(
                   "节点选择请在桌面应用中使用",
-                  "Node selection please use in desktop application",
+                  "Node selection should be done in the desktop application.",
                 )
           }
-          aria-label={translate("选择并标注节点", "Select and label nodes")}
+          aria-label={translate("选择并标注节点", "Select and annotate nodes")}
           aria-pressed={picking}
           disabled={!desktop || !current || !!localFile || !!annotation || capturing}
           onClick={() => void action("pick")}
@@ -645,13 +645,13 @@ export function Browser({
           className={`icon-button browser-pick ${annotation ? "selected" : ""}`}
           tooltip={
             captureSupported
-              ? translate("圈画网页并提问", "Question and paint web pages.")
+              ? translate("圈画网页并提问", "Highlight web pages and ask questions")
               : translate(
                   "网页圈画目前支持 macOS 桌面端",
-                  "Web circle painting currently supports macos desktop end",
+                  "Browser · Web annotation currently supports macOS desktop.",
                 )
           }
-          aria-label={translate("圈画网页并提问", "Question and paint web pages.")}
+          aria-label={translate("圈画网页并提问", "Highlight web pages and ask questions")}
           aria-pressed={!!annotation}
           disabled={
             !captureSupported || !current || !!localFile || loading || capturing || !activeSession
@@ -694,7 +694,7 @@ export function Browser({
         <div className="browser-picker-hint">
           {translate(
             "点击元素后就地标注，再添加到会话 · Esc 取消",
-            "Click on the element to mark the place and then add to session. Esc Cancel",
+            "Click on an element to annotate it in place, then add to the session. Esc to cancel.",
           )}
         </div>
       )}

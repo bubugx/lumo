@@ -33,7 +33,7 @@ export function ManagementSearch({
         <UiButton
           type="button"
           className="icon-button"
-          aria-label={translate("清除搜索", "Clear Search")}
+          aria-label={translate("清除搜索", "Management Search")}
           onClick={() => onChange("")}
         >
           <X size={14} />

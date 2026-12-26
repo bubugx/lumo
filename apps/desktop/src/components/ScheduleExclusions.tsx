@@ -77,14 +77,14 @@ export function ScheduleExclusions({
             </span>
             <p id={summaryId} className="form-hint">
               {value.length
-                ? translate("已设置 {0} 条规则", "{0} rule set", value.length)
-                : translate("未设置，按原计划执行。", "Not set, as planned.")}
+                ? translate("已设置 {0} 条规则", "{0} rules set", value.length)
+                : translate("未设置，按原计划执行。", "ScheduleExclusions Not set, run as planned.")}
             </p>
           </div>
           <Button
             type="button"
             className="secondary"
-            aria-label={translate("配置禁用时间", "Configure Disable Time")}
+            aria-label={translate("配置禁用时间", "Configure disable time")}
             aria-haspopup="dialog"
             aria-expanded={open}
             aria-describedby={summaryId}
@@ -149,7 +149,7 @@ function ScheduleExclusionsEditor({ value = [], onChange, disabled }: ScheduleEx
       <div
         className="plugin-view-tabs schedule-exclusion-tabs"
         role="tablist"
-        aria-label={translate("禁用规则类型", "Disable Rule Type")}
+        aria-label={translate("禁用规则类型", "Disable rule type")}
       >
         {ruleTabs.map((item, index) => {
           const count = value.filter((rule) => tabForRule(rule) === item.value).length;
@@ -161,7 +161,7 @@ function ScheduleExclusionsEditor({ value = [], onChange, disabled }: ScheduleEx
               role="tab"
               aria-label={
                 count > 0
-                  ? translate("{0}，{1} 条规则", "{0}, rule {1}", item.label, count)
+                  ? translate("{0}，{1} 条规则", "{0}, {1} rules", item.label, count)
                   : undefined
               }
               aria-selected={tab === item.value}
@@ -187,7 +187,7 @@ function ScheduleExclusionsEditor({ value = [], onChange, disabled }: ScheduleEx
               {count > 0 && (
                 <span className="schedule-exclusion-count" aria-hidden="true">
                   {count}
-                  {translate(" 条", " Article")}
+                  {translate(" 条", " Threads")}
                 </span>
               )}
             </Button>
@@ -198,10 +198,10 @@ function ScheduleExclusionsEditor({ value = [], onChange, disabled }: ScheduleEx
         {!value.some((rule) => tabForRule(rule) === tab) && (
           <p className="schedule-exclusions-empty">
             {value.length === 0
-              ? translate("未设置，按原计划执行。", "Not set, as planned.")
+              ? translate("未设置，按原计划执行。", "ScheduleExclusions Not set, run as planned.")
               : translate(
                   "尚未添加{0}规则。",
-                  "The {0} rule has not been added.",
+                  "No {0} rules added yet",
                   selectedTab.label,
                 )}
           </p>
@@ -210,7 +210,7 @@ function ScheduleExclusionsEditor({ value = [], onChange, disabled }: ScheduleEx
           {value.map((rule, index) => {
             if (tabForRule(rule) !== tab) return null;
             const recurring = rule.kind === "daily" || rule.kind === "weekly";
-            const prefix = translate("禁用规则 {0}", "Disable Rule {0}", index + 1);
+            const prefix = translate("禁用规则 {0}", "Disable rule {0}", index + 1);
             const remove = (
               <Button
                 type="button"
@@ -324,7 +324,7 @@ function ScheduleExclusionsEditor({ value = [], onChange, disabled }: ScheduleEx
                         {translate(
                           "周{0}",
                           "Week {0}",
-                          translate("日一二三四五六", "One, two, three, four, five, six days")[day],
+                          translate("日一二三四五六", "Schedule Exclusions · Monday to Friday")[day],
                         )}
                       </Button>
                     ))}
@@ -334,7 +334,7 @@ function ScheduleExclusionsEditor({ value = [], onChange, disabled }: ScheduleEx
                   <label>
                     {translate("跳过时间", "Skip Time")}
                     <DateTimePicker
-                      label={translate("{0}时间点", "{0} Timepoint", prefix)}
+                      label={translate("{0}时间点", "{0} time point", prefix)}
                       value={rule.at}
                       disabled={disabled}
                       onChange={(at) => change(index, { ...rule, at })}
@@ -392,7 +392,7 @@ function ScheduleExclusionsEditor({ value = [], onChange, disabled }: ScheduleEx
                         : rule.start > rule.end
                           ? translate(
                               "跨午夜时段，结束时间为次日；每周规则按开始日计算。",
-                              "Over midnight, the end is the next day; the weekly rule is calculated on the start date.",
+                              "Cross midnight, end time is the next day; weekly rules are calculated based on the start day.",
                             )
                           : translate(
                               "含开始时间，不含结束时间。",
@@ -400,7 +400,7 @@ function ScheduleExclusionsEditor({ value = [], onChange, disabled }: ScheduleEx
                             )
                       : translate(
                           "含开始时间，不含结束时间；跳过整天可设为当天 00:00 至次日 00:00。",
-                          "Include start time and not end time; skipping a full day can be set from 00:00 to 00:00 on the following day.",
+                          "Starts with a time, does not end with a time. Skipping the entire day can be set to 00:00 to 00:00 the next day.",
                         )}
                 </p>
               </div>
@@ -410,7 +410,7 @@ function ScheduleExclusionsEditor({ value = [], onChange, disabled }: ScheduleEx
         <Button
           type="button"
           className="secondary schedule-exclusion-add"
-          aria-label={translate("添加{0}规则", "Add {0} Rule", selectedTab.label)}
+          aria-label={translate("添加{0}规则", "Add {0} rule", selectedTab.label)}
           data-add-exclusion
           disabled={disabled || value.length >= 20}
           onClick={() => {
@@ -447,7 +447,7 @@ function ScheduleExclusionsEditor({ value = [], onChange, disabled }: ScheduleEx
       <p className="form-hint">
         {translate(
           "修改随“保存任务”生效。时间使用执行电脑的时区，最多 20 条规则；手动“立即运行”仍可使用。",
-          'Changes take effect with the Save Task. Time uses the time zone to execute a computer, up to 20 rules; manual "Run Now" is still available.',
+          "Changes take effect with saving tasks. Time uses the execution computer's time zone, up to 20 rules; manual \"run now\" can still be used.",
         )}
       </p>
     </fieldset>

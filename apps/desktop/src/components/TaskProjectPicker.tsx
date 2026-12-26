@@ -67,10 +67,10 @@ export function TaskProjectPicker({
           }
         >
           <SearchInput
-            aria-label={translate("搜索执行项目", "Search execution project")}
+            aria-label={translate("搜索执行项目", "Search execution projects")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder={translate("搜索项目名称或路径…", "Search for Item Name or Path...")}
+            placeholder={translate("搜索项目名称或路径…", "Search project name or path…")}
           />
           {onBrowse && (
             <Button
@@ -139,7 +139,7 @@ export function TaskProjectPicker({
               {translate("清除选择", "Clear Selection")}
             </Button>
             <Button type="button" className="secondary" onClick={() => setOpen(false)}>
-              {translate("完成", "Completed")}
+              {translate("完成", "Client Updates Completed")}
             </Button>
           </div>
         </Popover>
@@ -147,7 +147,7 @@ export function TaskProjectPicker({
       {value.length > 1 && (
         <div
           className="inbox-selected-projects"
-          aria-label={translate("已选执行项目", "Projects selected for implementation")}
+          aria-label={translate("已选执行项目", "Selected execution projects")}
         >
           {value.map((id) => (
             <span key={id}>
@@ -155,7 +155,7 @@ export function TaskProjectPicker({
               <Button
                 type="button"
                 className="icon-button"
-                aria-label={translate("移除执行项目：{0}", "Remove Executing Item: {0}", name(id))}
+                aria-label={translate("移除执行项目：{0}", "Remove execution project: {0}", name(id))}
                 disabled={disabled || choosing}
                 onClick={() => onChange(value.filter((other) => other !== id))}
               >

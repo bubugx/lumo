@@ -26,7 +26,7 @@ export function Pet() {
   const [state, setState] = useState<PetState>({
     status: "idle",
     count: 0,
-    title: translate("Lumo 陪着你", "Lumo, stay with you."),
+    title: translate("Lumo 陪着你", "Lumo is by your side"),
     tasks: [],
   });
   const [expanded, setExpanded] = useState(false);
@@ -193,11 +193,11 @@ export function Pet() {
     thinking: translate("执行中", "Running"),
     approval: translate("待确认", "Awaiting confirmation"),
     completed: translate("已完成", "Done"),
-    error: translate("执行失败", "Implementation Failed"),
+    error: translate("执行失败", "Execution Failed"),
     cancelled: translate("已停止", "Stopped"),
     idle: translate("待执行", "Ready to run"),
     queued: translate("排队中", "Queue"),
-    paused: translate("已暂停", "Paused"),
+    paused: translate("已暂停", "Execution Paused"),
     stopping: translate("停止中", "Stopping"),
     running: translate("执行中", "Running"),
   };
@@ -226,8 +226,8 @@ export function Pet() {
         <UiButton
           type="button"
           className="pet-resize"
-          title={translate("调整宠物大小 · 拖动或点击", "Resize pets. Drag or click")}
-          aria-label={translate("调整宠物大小", "Resize Pets")}
+          title={translate("调整宠物大小 · 拖动或点击", "Pet Adjust pet size · Drag or click")}
+          aria-label={translate("调整宠物大小", "Adjust pet size")}
           aria-expanded={sizeControls}
           onPointerDown={(e) => {
             if (e.button !== 0) return;
@@ -362,7 +362,7 @@ export function Pet() {
             className={`pet-progress-button ${state.status}`}
             aria-label={translate(
               "{0} 个进行中任务，{1}任务列表",
-              "{0} in progress, {1} task list",
+              "Pet {0} in-progress tasks, {1} task list",
               count,
               expanded ? translate("收起", "Collapse") : translate("展开", "Expand"),
             )}

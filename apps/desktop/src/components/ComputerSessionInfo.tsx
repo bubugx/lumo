@@ -66,9 +66,9 @@ export function ComputerSessionInfo({
     environment?.permissionMode === "full"
       ? translate("完全访问", "Full access")
       : environment?.permissionMode === "auto"
-        ? translate("自动审批", "Automatic approval")
+        ? translate("自动审批", "Auto-approve")
         : environment
-          ? translate("请求批准", "Permission granted.")
+          ? translate("请求批准", "Composer Controls")
           : translate("尚未取回", "Not yet retrieved");
   return (
     <Popover
@@ -147,7 +147,7 @@ export function ComputerSessionInfo({
                 {environment.project.name ||
                   (environment.project.id
                     ? translate("项目名称未取回", "Item name not retrieved")
-                    : translate("独立会话", "Independent Session"))}
+                    : translate("独立会话", "Computer Conversation"))}
               </dd>
               <dt>{translate("完整目录", "Full Directory")}</dt>
               <dd>
@@ -160,7 +160,7 @@ export function ComputerSessionInfo({
                   environment.executor.id ||
                   translate("执行器暂不可用", "Executor is not available")}
               </dd>
-              <dt>{translate("模型", "Model")}</dt>
+              <dt>{translate("模型", "Model Information")}</dt>
               <dd>
                 {environment.executor.model ||
                   translate(

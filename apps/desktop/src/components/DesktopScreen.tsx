@@ -267,7 +267,7 @@ export function DesktopScreen({
           {error ||
             translate(
               "输入已中断，请核对画面后重新点击",
-              "The input has been interrupted. Please reclick after checking the image.",
+              "DesktopScreen · Input has been interrupted, please verify the screen and click again.",
             )}
         </p>
       )}

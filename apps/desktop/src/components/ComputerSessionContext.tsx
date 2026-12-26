@@ -31,8 +31,8 @@ export function ComputerSessionContext({
             session.name,
           ),
           {
-            title: translate("永久删除会话", "Delete Sessions Forever"),
-            confirmText: translate("永久删除", "Delete permanently"),
+            title: translate("永久删除会话", "Computer Session Context · Permanently Delete Session"),
+            confirmText: translate("永久删除", "Permanently delete"),
             danger: true,
           },
         ))
@@ -85,7 +85,7 @@ export function ComputerSessionContext({
               onSelect={() => run("delete")}
             >
               <Trash2 size={15} />
-              <span>{translate("永久删除", "Delete permanently")}</span>
+              <span>{translate("永久删除", "Permanently delete")}</span>
             </Context.Item>
           </Context.Content>
         </Context.Portal>

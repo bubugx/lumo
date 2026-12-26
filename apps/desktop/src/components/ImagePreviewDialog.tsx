@@ -660,12 +660,12 @@ function ImageViewer({
           </ToolIconButton>
           <ToolIconButton
             className="image-viewer-fit"
-            tooltip={translate("适合窗口", "Fit to Window")}
+            tooltip={translate("适合窗口", "Fit Window")}
             onClick={() => zoom(1)}
           >
             {Math.abs(scale - 1) > 0.001
               ? `${Math.round(scale * 100)}%`
-              : translate("适合窗口", "Fit to Window")}
+              : translate("适合窗口", "Fit Window")}
           </ToolIconButton>
           <ToolIconButton
             className="icon-button"
@@ -680,7 +680,7 @@ function ImageViewer({
               className="image-viewer-open"
               tooltip={translate(
                 "在系统图片查看器中打开原图",
-                "Open the original image in the System Picture Viewer",
+                "ImagePreviewDialog · Open the original image in the system image viewer.",
               )}
               disabled={busy}
               onClick={() => void run(openInSystem)}
@@ -691,7 +691,7 @@ function ImageViewer({
           )}
           <ToolIconButton
             className="icon-button"
-            tooltip={translate("复制图片", "Copy Pictures")}
+            tooltip={translate("复制图片", "Copy Image")}
             disabled={busy || !image || tool === "draw"}
             onClick={() =>
               void run(async () => {
@@ -920,9 +920,9 @@ function ImageViewer({
           <div className="image-viewer-options">
             {tool === "erase" && (
               <label>
-                {translate("橡皮大小", "Rubber size ")}{" "}
+                {translate("橡皮大小", "Rubber Size ")}{" "}
                 <input
-                  aria-label={translate("橡皮大小", "Rubber size")}
+                  aria-label={translate("橡皮大小", "Rubber Size")}
                   type="range"
                   min={8}
                   max={80}
@@ -936,7 +936,7 @@ function ImageViewer({
                 <span>
                   {translate(
                     "点击图片中要移除的背景色",
-                    "Click the background color to remove from the picture",
+                    "ImagePreviewDialog · Click the background color you want to remove in the image.",
                   )}
                 </span>
                 <label>
@@ -966,7 +966,7 @@ function ImageViewer({
                 }}
               >
                 <label>
-                  {translate("宽", "Kuan ")}{" "}
+                  {translate("宽", "Width ")}{" "}
                   <input
                     type="number"
                     min={1}
@@ -1020,7 +1020,7 @@ function ImageViewer({
               >
                 <span>{translate("拖动选择裁切区域", "Drag Selection")}</span>
                 <label>
-                  {translate("宽", "Kuan ")}{" "}
+                  {translate("宽", "Width ")}{" "}
                   <input
                     type="number"
                     min={1}
@@ -1064,7 +1064,7 @@ function ImageViewer({
               </form>
             )}
             <button type="button" onClick={() => selectTool()}>
-              {translate("完成", "Completed")}
+              {translate("完成", "Client Updates Completed")}
             </button>
           </div>
         )}

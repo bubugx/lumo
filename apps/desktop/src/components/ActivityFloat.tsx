@@ -42,28 +42,23 @@ export function useExecutionFloatVisibility() {
   );
 }
 
-function createArtifact(kind: string) {
+const artifactKinds = {
+  document: { label: ["文档", "document"], names: /document|文档/i },
+  spreadsheet: { label: ["表格", "spreadsheet"], names: /spreadsheet|表格/i },
+  presentation: { label: ["演示文稿", "presentation"], names: /presentation|slide|幻灯|演示/i },
+  website: { label: ["网站", "website"], names: /website|网页|前端/i },
+} as const;
+
+function createArtifact(kindId: keyof typeof artifactKinds) {
   const hub = useHub.getState();
+  const kind = artifactKinds[kindId];
   // Compose a task in the existing chat; preserve the user's draft and let them send it.
-  const resource = hub.resources.find(
-    (r) =>
-      r.enabled &&
-      new RegExp(
-        kind === "文档"
-          ? "document|文档"
-          : kind === "表格"
-            ? "spreadsheet|表格"
-            : kind === "演示文稿"
-              ? "presentation|slide|幻灯|演示"
-              : "website|网页|前端",
-        "i",
-      ).test(r.name),
-  );
+  const resource = hub.resources.find((r) => r.enabled && kind.names.test(r.name));
   const text = translate(
     "请{0}创建一个{1}，先和我确认具体内容与要求。",
     "Please {0}create a {1}. Confirm the content and requirements with me first.",
     resource ? translate("使用 @{0} ", "use @{0} to ", resource.name) : "",
-    kind,
+    translate(...kind.label),
   );
   window.dispatchEvent(
     new CustomEvent("lumo:compose", {
@@ -182,9 +177,9 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
       ) : (
         <>
           {session && !session.archivedAt && (
-            <section aria-label={translate("关联任务", "Associated tasks")}>
+            <section aria-label={translate("关联任务", "Associated Tasks")}>
               <header>
-                <span>{translate("关联任务", "Associated tasks")}</span>
+                <span>{translate("关联任务", "Associated Tasks")}</span>
               </header>
               <ConversationTask session={session} />
             </section>
@@ -194,11 +189,11 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
               <span>{translate("输出内容", "Output Contents")}</span>
               {visible && (
                 <Menu
-                  label={translate("创建文件或站点", "Create File or Site")}
+                  label={translate("创建文件或站点", "Create file or site")}
                   trigger={
                     <UiButton
                       className="icon-button"
-                      aria-label={translate("创建文件或站点", "Create File or Site")}
+                      aria-label={translate("创建文件或站点", "Create file or site")}
                     >
                       <Plus size={15} />
                     </UiButton>
@@ -234,9 +229,9 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
                 </UiButton>
               ))
             ) : (
-              <UiButton className="execution-empty-action" onClick={() => createArtifact("文档")}>
+              <UiButton className="execution-empty-action" onClick={() => createArtifact("document")}>
                 <FilePlus2 size={14} />
-                {translate("创建文件或站点", "Create File or Site")}
+                {translate("创建文件或站点", "Create file or site")}
               </UiButton>
             )}
             {outputFiles.length > 3 && (
@@ -244,7 +239,7 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
                 className="execution-see-all"
                 onClick={() => openArtifact(outputFiles.at(-1)!.path, true)}
               >
-                {translate("查看全部 ", "View All ")}
+                {translate("查看全部 ", "Show All ")}
                 {outputFiles.length}
                 {translate(" 个变更", " Change")}
               </UiButton>
@@ -281,7 +276,7 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
       </section>
       <section>
         <header>
-          <span>{translate("来源", "Source")}</span>
+          <span>{translate("来源", "Activity Float")}</span>
           <UiButton
             className="icon-button"
             aria-label={translate("添加来源", "Add Source")}
@@ -317,7 +312,7 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
             <ListTree size={13} />
             {translate("查看全部", "View All ")}
             {overview.sources.length > 2
-              ? translate(" {0} 项", " {0} entry", overview.sources.length)
+              ? translate(" {0} 项", " {0} item", overview.sources.length)
               : ""}
           </UiButton>
         )}
@@ -340,7 +335,7 @@ export function ChangesSummary({ sessionId }: { sessionId?: string }) {
       onClick={() => openArtifact(outputFiles.at(-1)!.path, true, session.id)}
       aria-label={translate(
         "查看 {0} 个文件的变更",
-        "View changes in {0} files",
+        "Viewing {0} file changes",
         outputFiles.length,
       )}
     >

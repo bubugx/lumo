@@ -183,10 +183,10 @@ export function TaskInboxSources({
               value={agent}
               placeholder={
                 agent
-                  ? translate("原执行器不可用", "Original executor not available")
+                  ? translate("原执行器不可用", "Auto-dispatch settings")
                   : agentOptions.length
-                    ? translate("请选择执行器", "Please select the executor")
-                    : translate("暂无已安装的执行器", "There are currently no installed executors")
+                    ? translate("请选择执行器", "Select executor in Task Inbox Fields.")
+                    : translate("暂无已安装的执行器", "No installed executors available in Task Inbox Fields.")
               }
               onValueChange={setAgent}
               disabled={!!busy}
@@ -517,7 +517,7 @@ export function TaskInboxSources({
           <p>
             {translate(
               "已授权的微信、飞书、钉钉、Slack 等聊天渠道发送 ",
-              "Authorized micro-mails, flybooks, nails, slacks, etc. ",
+              "Send from an authorized channel such as WeChat, Feishu, DingTalk, or Slack: ",
             )}
             <code>{translate("/propose 任务内容", "/propose job content")}</code>
             {translate(

@@ -150,7 +150,7 @@ export function CheckpointRestore({
   return (
     <section
       className="checkpoint-restore"
-      aria-label={translate("恢复文件与会话", "Restoring paper participation")}
+      aria-label={translate("恢复文件与会话", "Restore files and session")}
     >
       <div className="checkpoint-restore-heading">
         {check ? (
@@ -165,7 +165,7 @@ export function CheckpointRestore({
         ) : (
           <>
             <ShieldCheck size={15} aria-hidden="true" />
-            <strong>{translate("恢复文件与会话", "Restoring paper participation")}</strong>
+            <strong>{translate("恢复文件与会话", "Restore files and session")}</strong>
           </>
         )}
         <UiButton
@@ -183,7 +183,7 @@ export function CheckpointRestore({
         <p>
           {translate(
             "先检查恢复条件；需结束同一工作区的任务和终端，并处理待执行消息。",
-            "The conditions for restoration are checked first; tasks and terminals in the same area of work need to be terminated and pending information processed.",
+            "CheckpointRestore Check the recovery conditions first; you need to end the tasks and terminals in the same workspace and handle the pending execution messages.",
           )}
         </p>
       )}
@@ -218,11 +218,11 @@ export function CheckpointRestore({
             {confirm.action === "restore"
               ? translate(
                   "将本轮修改的文件和暂存区恢复到执行前，并新建对应的 Agent 会话分支。原会话保留，当前工作区会先保存救援快照。",
-                  "Restores the modified files and storage areas of this round to pre-execution, and creates a new adient session. The original session is reserved and the rescue snapshot will be saved in the current workspace.",
+                  "Restore the files and staging area to the state before execution, and create a corresponding Agent session branch. The original session will be retained, and the current workspace will save a rescue snapshot before saving.",
                 )
               : translate(
                   "按持久记录撤销本次尚未发布的文件恢复，回到恢复操作前的状态。遇到后续编辑会停止，不会覆盖你的修改。",
-                  "Revert this unpublished document as a permanent record and return to the status quo ante.",
+                  "Undo the recovery of files not yet published, returning to the state before the recovery operation. Subsequent edits will stop, and your modifications will not be overwritten.",
                 )}
           </p>
           <div>
@@ -235,7 +235,7 @@ export function CheckpointRestore({
             >
               {translate("确认", "Confirm ")}
               {confirm.action === "restore"
-                ? translate("恢复", "Restore")
+                ? translate("恢复", "Archived Sessions")
                 : translate("补偿", "Compensation")}
             </UiButton>
           </div>

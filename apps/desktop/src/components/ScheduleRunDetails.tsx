@@ -124,7 +124,7 @@ function LocalScheduleRunDetails({
     .flatMap((m) => m.blocks.filter((b) => b.type !== "text"));
   return (
     <Modal
-      title={translate("{0} · 执行详情", "{0} Implementation Details", task.name)}
+      title={translate("{0} · 执行详情", "Computer Schedule Run Details · {0} · Execution Details", task.name)}
       onClose={onClose}
     >
       <div className="schedule-detail">
@@ -132,17 +132,17 @@ function LocalScheduleRunDetails({
           <time>{new Date(run.started).toLocaleString(getLocale())}</time>
           <span>
             {state.dispatchState === "unknown"
-              ? translate("派发待核对", "Send to check")
+              ? translate("派发待核对", "Schedule Run Details")
               : state.dispatchState === "not-started"
-                ? translate("未启动", "Not started")
+                ? translate("未启动", "Schedule Run Details")
                 : busy
                   ? state.status === "approval"
-                    ? translate("等待批准", "Pending approval")
+                    ? translate("等待批准", "Computer Schedule Run Details")
                     : translate("后台执行中", "Backstage execution in progress")
                   : state.status === "completed"
                     ? translate("已完成", "Done")
                     : state.status === "error"
-                      ? translate("执行失败", "Implementation Failed")
+                      ? translate("执行失败", "Execution Failed")
                       : state.status === "cancelled"
                         ? translate("已停止", "Stopped")
                         : translate("待执行", "Ready to run")}
@@ -152,17 +152,17 @@ function LocalScheduleRunDetails({
         {run.notification && (
           <section
             className="notification-receipts"
-            aria-label={translate("通知发送状态", "Notification Status")}
+            aria-label={translate("通知发送状态", "Notify status")}
           >
             <h3>
-              {translate("消息通知 ·", "Information circulars.")}{" "}
+              {translate("消息通知 ·", "Message notification ·")}{" "}
               {
                 {
-                  pending: translate("等待任务结束", "Waiting for the mission to end."),
+                  pending: translate("等待任务结束", "Waiting for task completion"),
                   sending: translate("发送中", "Sending"),
                   sent: translate("已提交发送", "Submitted for transmittal"),
-                  error: translate("发送失败或未确认", "Sending failed or not confirmed"),
-                  unknown: translate("发送结果待核对", "Send results to be verified"),
+                  error: translate("发送失败或未确认", "Notify failure or unconfirmed"),
+                  unknown: translate("发送结果待核对", "Notify results for review"),
                 }[run.notification.state]
               }
             </h3>
@@ -208,7 +208,7 @@ function LocalScheduleRunDetails({
           .map((m) => (
             <ApprovalCard key={m.id} message={m} />
           ))}
-        <section aria-label={translate("任务交付", "Task delivery")} className="schedule-delivery">
+        <section aria-label={translate("任务交付", "ScheduleRunDetails task delivery")} className="schedule-delivery">
           <div className="schedule-delivery-heading">
             <h3>{translate("交付内容", "Delivery")}</h3>
             {delivery?.text && (
@@ -321,11 +321,11 @@ function LocalScheduleRunDetails({
               </Button>
             </div>
             {loading ? (
-              <p role="status">{translate("正在读取文件…", "Reading file...")}</p>
+              <p role="status">{translate("正在读取文件…", "Paged File Preview · Reading File…")}</p>
             ) : previewError ? (
               <ErrorState
                 error={previewError}
-                title={translate("无法打开文件", "Could not open file")}
+                title={translate("无法打开文件", "File Workbench · Unable to Open File")}
               />
             ) : paged ? (
               <PagedFilePreview key={preview} cwd={cwd} path={preview} />
@@ -368,7 +368,7 @@ function LocalScheduleRunDetails({
           </Button>
         )}
         <Button className="primary" onClick={onClose}>
-          {translate("关闭", "Close")}
+          {translate("关闭", "Preview Artifact")}
         </Button>
       </div>
     </Modal>

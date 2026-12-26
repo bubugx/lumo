@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { remoteMessage } from "../../packages/i18n/remote-messages.ts";
 import {
   createLocaleStore,
   parseLanguagePreference,
@@ -52,4 +53,12 @@ test("explicit locale is persistent and system changes are applied only in syste
     ["system", "en"],
     ["system", "zh-CN"],
   ]);
+});
+
+test("known remote errors follow the receiving interface locale", () => {
+  const failure = "Error: 远程桌面已关闭，请重新连接";
+  assert.equal(remoteMessage("en", failure), "The remote desktop closed. Reconnect to continue.");
+  assert.equal(remoteMessage("zh-CN", failure), failure);
+  assert.equal(remoteMessage("en", "Agent: 远程桌面已关闭，请重新连接"), "Agent: 远程桌面已关闭，请重新连接");
+  assert.equal(remoteMessage("en", undefined), "");
 });

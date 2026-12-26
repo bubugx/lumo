@@ -110,7 +110,7 @@ export function SkydiveWindow() {
       : state.text ||
         (state.submitting ? translate("正在提交", "Submitting…") : "") ||
         (state.phase === "processing" ? listening : state.execution.label) ||
-        (recording ? listening : translate("已暂停", "Paused")));
+        (recording ? listening : translate("已暂停", "Execution Paused")));
 
   if (!state.active && !error) return null;
   const resume = (
@@ -230,8 +230,8 @@ export function SkydiveWindow() {
       <Button
         className="skydive-cloud__close"
         type="button"
-        aria-label={translate("收起 Skydive", "Close SkyDive")}
-        title={translate("收起 Skydive", "Close SkyDive")}
+        aria-label={translate("收起 Skydive", "Collapse Skydive")}
+        title={translate("收起 Skydive", "Collapse Skydive")}
         onClick={close}
       >
         <X size={14} aria-hidden="true" />
@@ -255,7 +255,7 @@ export function SkydiveWindow() {
           <>
             <Input
               ref={field}
-              aria-label={translate("Skydive 指令", "SkyDive Command")}
+              aria-label={translate("Skydive 指令", "Skydive History · Skydive Command")}
               autoComplete="off"
               placeholder={translate("输入指令", "Enter Command")}
               value={draft}
@@ -295,7 +295,7 @@ export function SkydiveWindow() {
                 >
                   {voice?.label ||
                     (issue?.permission
-                      ? translate("打开系统设置", "Open System Settings")
+                      ? translate("打开系统设置", "Skydive History · Open System Settings")
                       : translate("查看历史", "View History"))}
                 </Button>
                 {!voice && !recording && !state.running && resume}

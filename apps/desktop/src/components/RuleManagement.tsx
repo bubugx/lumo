@@ -20,10 +20,10 @@ type RuleEntry = { resource: Resource; scope: ResourceScope };
 const unassignedProject = "__unassigned__";
 const scopeName = (scope: ResourceScope) =>
   scope.kind === "global"
-    ? translate("全局规则", "Global rules")
+    ? translate("全局规则", "Rule Management")
     : scope.workspace
-      ? translate("项目规则 · {0}", "Project rules {0}", scope.workspace.name)
-      : translate("未关联项目", "Unconnected Items");
+      ? translate("项目规则 · {0}", "Project Rules · {0}", scope.workspace.name)
+      : translate("未关联项目", "Archived Sessions");
 
 export function RuleManagement({ target }: { target?: SettingsTarget }) {
   const s = useHub(
@@ -120,7 +120,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
       await call("write_workspace_file", { cwd: scope.root, path: resource.path, content });
     } else {
       if (scope.kind === "project" && !scope.root)
-        throw Error(translate("请选择所属项目", "Select the items to belong to"));
+        throw Error(translate("请选择所属项目", "Select project to belong to"));
       await call("create_resource", {
         kind: "rule",
         name,
@@ -144,7 +144,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
         title: translate("导入{0}", "Import {0}", scopeName(destination)),
         multiple: true,
         filters: [
-          { name: translate("Markdown 文档", "Markdown Document"), extensions: ["md", "txt"] },
+          { name: translate("Markdown 文档", "Markdown document"), extensions: ["md", "txt"] },
         ],
       });
       const paths = selected ? (Array.isArray(selected) ? selected : [selected]) : [];
@@ -206,7 +206,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
           <p>
             {translate(
               "全局规则适用于所有会话，项目规则仅在关联项目中加载。",
-              "The global rules apply to all sessions, and the project rules are only included in related items.",
+              "Global rules apply to all sessions, project rules are only loaded in associated projects.",
             )}
           </p>
         </div>
@@ -232,7 +232,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
           onClick={() => setEditor({ scope })}
         >
           <Plus size={15} />
-          {translate("添加", "Add")}
+          {translate("添加", "Composer Controls")}
         </Button>
       </div>
       <div
@@ -265,7 +265,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
             }}
           >
             {value === "global"
-              ? translate("全局规则", "Global rules")
+              ? translate("全局规则", "Rule Management")
               : translate("项目规则", "Project rules")}
           </Button>
         ))}
@@ -298,10 +298,10 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
                     ? [
                         {
                           value: unassignedProject,
-                          label: translate("未关联项目", "Unconnected Items"),
+                          label: translate("未关联项目", "Archived Sessions"),
                           description: translate(
                             "目录尚未添加为项目",
-                            "Directory not added as item",
+                            "ResourceScopeControls Project directory not added yet.",
                           ),
                         },
                       ]
@@ -317,13 +317,13 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
             onChange={setQuery}
             label={
               view === "global"
-                ? translate("搜索全局规则", "Search for global rules")
+                ? translate("搜索全局规则", "Search global rules")
                 : translate("搜索项目规则", "Search project rules")
             }
           />
           <span className="management-result-count">
             {visible.length}
-            {translate(" 项", " Item")}
+            {translate(" 项", " Items")}
           </span>
         </div>
         <div className="resource-list">
@@ -360,7 +360,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
                   disabled={!scope.root}
                   onClick={() => setEditor({ resource, scope })}
                 >
-                  {translate("编辑", "Edit")}
+                  {translate("编辑", "Edit Knowledge Library")}
                 </Button>
                 <Button
                   className="secondary"
@@ -380,14 +380,14 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
             size="compact"
             title={
               scanning
-                ? translate("正在读取规则…", "Reading Rule...")
+                ? translate("正在读取规则…", "Reading rules…")
                 : query
-                  ? translate("没有匹配的规则", "There are no matching rules.")
+                  ? translate("没有匹配的规则", "No matching rules")
                   : view === "global"
-                    ? translate("还没有全局规则", "There are no global rules.")
+                    ? translate("还没有全局规则", "No global rules")
                     : !selectedProject
                       ? translate("还没有项目", "There's no project.")
-                      : translate("该项目还没有规则", "There are no rules on this project.")
+                      : translate("该项目还没有规则", "No rules for this project")
             }
           >
             {!scanning && (query || canCreate) && (
@@ -396,10 +396,10 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
                 onClick={() => (query ? setQuery("") : setEditor({ scope }))}
               >
                 {query
-                  ? translate("清除搜索", "Clear Search")
+                  ? translate("清除搜索", "Management Search")
                   : view === "global"
-                    ? translate("添加全局规则", "Add global rules")
-                    : translate("添加项目规则", "Add Item Rule")}
+                    ? translate("添加全局规则", "Add global rule")
+                    : translate("添加项目规则", "Add project rule")}
               </Button>
             )}
           </Empty>
@@ -407,7 +407,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
       </section>
       {editor && (
         <Modal
-          title={`${editor.resource ? translate("编辑", "Edit") : translate("添加", "Add")}${editor.scope.kind === "global" ? translate("全局规则", "Global rules") : translate("项目规则", "Project rules")}`}
+          title={`${editor.resource ? translate("编辑", "Edit Knowledge Library") : translate("添加", "Composer Controls")}${editor.scope.kind === "global" ? translate("全局规则", "Rule Management") : translate("项目规则", "Project rules")}`}
           onClose={() => setEditor(null)}
         >
           <ResourceForm
@@ -418,7 +418,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
           >
             <div className="rule-form-scope">
               <strong>{scopeName(editor.scope)}</strong>
-              <span>{editor.scope.root || translate("适用于所有会话", "All Sessions")}</span>
+              <span>{editor.scope.root || translate("适用于所有会话", "ResourceScopeControls Applies to all sessions.")}</span>
             </div>
           </ResourceForm>
         </Modal>
@@ -435,7 +435,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
             {scopeName(removing.scope)}
             {translate(
               "中移除此规则。完整文件会移至所在空间的 .lumo 回收目录，可手动恢复。",
-              ". The complete file will be moved to the.lumo recovery directory of the space in which it is located and can be restored manually.",
+              "Removes this rule. Complete files will be moved to the .lumo recycle directory of the space, manually recoverable.",
             )}
           </p>
           <p className="rule-remove-path">{removing.resource.path}</p>

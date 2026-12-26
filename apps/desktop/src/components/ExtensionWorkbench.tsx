@@ -1078,11 +1078,11 @@ export function ExtensionWorkbench({
             <p className="extension-preparation-time" aria-live="off">
               {translate("已用时 ", "Used ")}
               {elapsed}
-              {translate(" 秒", " sec ")}
+              {translate(" 秒", " Seconds ")}
               {preparing && elapsed >= 10
                 ? translate(
                     " · 仍在等待当前阶段完成",
-                    " :: Still awaiting completion of the current phase",
+                    " ExtensionWorkbench · Still waiting for current stage to complete.",
                   )
                 : ""}
             </p>
@@ -1093,7 +1093,7 @@ export function ExtensionWorkbench({
               <progress
                 aria-label={translate(
                   "编辑器环境下载进度",
-                  "Download progress in editor environment",
+                  "ExtensionPreparationTooltip Editor environment download progress",
                 )}
                 max={download.total}
                 value={download.bytes}

@@ -33,23 +33,23 @@ export function DevicePicker({
     });
   return (
     <Popover
-      label={translate("协作电脑", "Collaborative computers")}
+      label={translate("协作电脑", "Collaboration computers")}
       open={open}
       onOpenChange={setOpen}
       trigger={
         <UiButton className="plain" disabled={disabled}>
           <Monitor size={14} />
-          {translate("协作电脑", "Collaborative computers ")}
+          {translate("协作电脑", "Collaboration computers ")}
           {session.deviceTargets?.length ? ` ${session.deviceTargets.length}` : ""}
         </UiButton>
       }
     >
       <div className="device-picker">
-        <strong>{translate("当前会话可调度的电脑", "Computer for current session")}</strong>
+        <strong>{translate("当前会话可调度的电脑", "Computers available to this session")}</strong>
         <p className="muted">
           {translate(
             "勾选后，Agent 可分配子任务，你也可以在当前会话中 @ 这台电脑。",
-            "After ticking, Agent assigns sub-tasks and you can also do this computer in the current session @.",
+            "Select a computer to let the agent assign subtasks to it. You can also mention it with @ in this session.",
           )}
         </p>
         {targets.map((t) => (
@@ -67,12 +67,12 @@ export function DevicePicker({
             {t.enabled && (
               <>
                 <Select
-                  label={translate("{0} 执行项目", "{0} Implementation Project", t.deviceName)}
+                  label={translate("{0} 执行项目", "Project for {0}", t.deviceName)}
                   value={t.workspaceId}
                   options={[
                     {
                       value: "",
-                      label: translate("选择目标电脑的项目", "Project to select a target computer"),
+                      label: translate("选择目标电脑的项目", "Choose a project on the target computer"),
                     },
                     ...(t.state?.snapshot.workspaces || []).map((w) => ({
                       value: w.id,
@@ -82,12 +82,12 @@ export function DevicePicker({
                   onValueChange={(value) => update(t.deviceId, value, t.agentId)}
                 />
                 <Select
-                  label={translate("{0} 执行器", "{0} executor", t.deviceName)}
+                  label={translate("{0} 执行器", "Agent for {0}", t.deviceName)}
                   value={t.agentId}
                   options={[
                     {
                       value: "",
-                      label: translate("选择目标电脑的执行器", "Select target computer executor"),
+                      label: translate("选择目标电脑的执行器", "Choose an agent on the target computer"),
                     },
                     ...(t.state?.snapshot.agents || []).map((a) => ({
                       value: a.id,

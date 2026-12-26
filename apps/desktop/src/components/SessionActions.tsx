@@ -123,7 +123,7 @@ function Actions({
               {apps.loading && (
                 <div className="project-menu-hint">
                   <Loader2 size={14} className="spin" />
-                  {translate("检测本机应用…", "Test the mainframe application...")}
+                  {translate("检测本机应用…", "Detect local apps…")}
                 </div>
               )}
               {apps.apps.map((app) => (
@@ -180,7 +180,7 @@ function Actions({
         }
       >
         <Trash2 size={15} />
-        <span>{translate("永久删除", "Delete permanently")}</span>
+        <span>{translate("永久删除", "Permanently delete")}</span>
       </M.Item>
     </>
   );

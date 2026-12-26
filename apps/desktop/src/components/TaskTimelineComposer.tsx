@@ -77,7 +77,7 @@ export function TaskTimelineComposer({
     reply: translate("回复内容", "Contents of response"),
   }[mode];
   const submitLabel = {
-    edit: translate("保存记录", "Record-keeping"),
+    edit: translate("保存记录", "TaskTimelineComposer save record"),
     record: translate("提交记录", "Submission of records"),
     comment: translate("发送评论", "Send Comments"),
     reply: translate("发送回复", "Sending Response"),
@@ -123,7 +123,7 @@ export function TaskTimelineComposer({
             <div className="composer-drop-hint">
               {translate(
                 "松开即可添加文件或图片",
-                "You can add files or pictures if you release them.",
+                "Drag and drop files or images to add in Task Inbox Composer.",
               )}
             </div>
           )}
@@ -206,7 +206,7 @@ export function TaskTimelineComposer({
                 onClick={onClose}
                 aria-label={
                   recording
-                    ? translate("收起补充记录", "Collection of supplementary records")
+                    ? translate("收起补充记录", "Collapse supplementary notes")
                     : undefined
                 }
               >
@@ -237,7 +237,7 @@ export function TaskTimelineComposer({
             {translate("取消", "Cancel")}
           </Button>
           <Button type="submit" className="primary" disabled={!ready} loading={busy}>
-            {translate("保存记录", "Record-keeping")}
+            {translate("保存记录", "TaskTimelineComposer save record")}
           </Button>
         </div>
       )}
@@ -245,7 +245,7 @@ export function TaskTimelineComposer({
   );
   return editing ? (
     <Modal
-      title={translate("编辑记录", "Edit Records")}
+      title={translate("编辑记录", "Task Inbox Timeline")}
       className="task-timeline-edit-modal"
       onClose={() => {
         if (!pending.current) onClose?.();

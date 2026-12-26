@@ -33,7 +33,7 @@ export function WorkflowQuestion({
   return (
     <form
       className="team-decision workflow-question"
-      aria-label={translate("工作流询问用户", "Workstream Query User")}
+      aria-label={translate("工作流询问用户", "VoiceInput language")}
       onSubmit={(event) => {
         event.preventDefault();
         respond(confirm ? true : undefined);
@@ -50,7 +50,7 @@ export function WorkflowQuestion({
         <span className="decision-status" role="status">
           {confirm
             ? translate("等待确认", "Waiting for confirmation")
-            : translate("等待回答", "Waiting for an answer.")}
+            : translate("等待回答", "Waiting for answer")}
         </span>
       </header>
       <div className="decision-body">
@@ -59,7 +59,7 @@ export function WorkflowQuestion({
           <fieldset className="workflow-answer-options">
             <legend>
               {multiple
-                ? translate("选择一项或多项", "Select one or more")
+                ? translate("选择一项或多项", "WorkflowQuestion asking user")
                 : translate("选择一项", "Select One")}
             </legend>
             {question.choices.map((option) => (
@@ -87,8 +87,8 @@ export function WorkflowQuestion({
         ) : (
           <label className="decision-note" htmlFor={field}>
             {confirm
-              ? translate("补充说明（可选）", "Additional notes (optional)")
-              : translate("你的回答", "Your answer.")}
+              ? translate("补充说明（可选）", "Optional explanation")
+              : translate("你的回答", "Your answer")}
             <Textarea
               id={field}
               value={text}
@@ -117,7 +117,7 @@ export function WorkflowQuestion({
         <Button type="submit" className="primary" disabled={!ready}>
           {confirm
             ? translate("确认执行", "Confirmation of implementation")
-            : translate("提交回答", "Submission of responses")}
+            : translate("提交回答", "Submit answer")}
         </Button>
       </footer>
     </form>

@@ -325,7 +325,7 @@ export function SessionTaskDialog() {
                 {generating
                   ? translate(
                       "由 {0} 整理，可以关闭窗口继续其他工作，完成后会提醒你审查。",
-                      "By {0}, you can close the window and continue your other work, which will alert you to review.",
+                      "ConversationTask {0} will organize it, allowing you to close the window to continue other work. You will be reminded to review after completion.",
                       job.agentName,
                     )
                   : job.phase === "ready"
@@ -427,7 +427,7 @@ export function SessionTaskDialog() {
               <p className="task-connection-hint">
                 {translate(
                   "执行时使用任务全局设置中的默认操作权限，来源会话会保留在任务记录中。",
-                  "Use the default operating privileges in the global setup of tasks for execution, and the source session is kept in the task record.",
+                  "ConversationTask Default operation permissions in task global settings will be used when executing, and the source session will be retained in the task record.",
                 )}
               </p>
             )}

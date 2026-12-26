@@ -98,7 +98,7 @@ export function ModelProfileForm({
         }}
       >
         <label>
-          {translate("配置名称", "Configure Name")}
+          {translate("配置名称", "Configuration Name")}
           <UiInput
             required
             value={form.name}

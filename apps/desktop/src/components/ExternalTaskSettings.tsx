@@ -30,7 +30,7 @@ const taskPermissions = {
     get description() {
       return translate(
         "可将外部执行的工作登记为执行中、待审核或已完成，并附上依据。",
-        "Externally executed work can be registered as being ongoing, pending audit or completed, with a basis attached.",
+        "External execution tasks can be registered as in progress, awaiting review, or completed, with justification provided.",
       );
     },
   },
@@ -128,7 +128,7 @@ export function ExternalTaskSettings({
         throw Error(
           translate(
             "授权申请已过期或已处理。",
-            "Requests for authorization have expired or been processed.",
+            "ExternalTaskSettings · Authorization request has expired or has been processed.",
           ),
         );
       returnFocus.current = "request";
@@ -236,7 +236,7 @@ export function ExternalTaskSettings({
             {status && !resource && (
               <details className="inbox-source-disclosure">
                 <summary>
-                  {translate("端口与 HTTPS 入口", "Port and HTTPS entrance")}
+                  {translate("端口与 HTTPS 入口", "ExternalTaskSettings · Port and HTTPS entry.")}
                   <ChevronDown size={14} aria-hidden="true" />
                 </summary>
                 <div className="inbox-source-detail-body">
@@ -254,7 +254,7 @@ export function ExternalTaskSettings({
                     </label>
                     <label>
                       <span>
-                        {translate("外部 HTTPS 入口（可选）", "External HTTPS portal (optional)")}
+                        {translate("外部 HTTPS 入口（可选）", "ExternalTaskSettings · Optional external HTTPS entry.")}
                       </span>
                       <Input
                         type="url"
@@ -267,7 +267,7 @@ export function ExternalTaskSettings({
                   <p>
                     {translate(
                       "同一台电脑直接使用本机地址。跨设备调用时可填写已配置的 HTTPS 反向代理入口。",
-                      "The same computer uses its home address directly.",
+                      "Use the local address for direct use on the same computer. For cross-device calls, fill in the configured HTTPS reverse proxy entry.",
                     )}
                   </p>
                 </div>
@@ -277,7 +277,7 @@ export function ExternalTaskSettings({
               <p role="alert" className="external-task-error">
                 {translate(
                   "请在「端口与 HTTPS 入口」中填写 1024–65535 之间的端口。",
-                  "Please fill in the port between 1024–65535 on the Port and HTTPS portal.",
+                  "Fill in a port between 1024 and 65535 in the \"Ports and HTTPS Entry\" section.",
                 )}
               </p>
             )}
@@ -295,7 +295,7 @@ export function ExternalTaskSettings({
                   <p>
                     {translate(
                       "为调用方登记 OAuth 回调地址，再用客户端 ID 和接口地址发起连接。",
-                      "To register OAuth return addresses for the caller, the connection is initiated using client ID and interface address.",
+                      "Register OAuth callback addresses for the caller, then use client ID and interface addresses to initiate connections.",
                     )}
                   </p>
                 </div>
@@ -339,7 +339,7 @@ export function ExternalTaskSettings({
                 <p>
                   {translate(
                     "客户端发起 OAuth 连接后，返回这里选择允许的项目和操作。",
-                    "After the client initiates the OAuth connection, returns here to select the permitted items and operations.",
+                    "After the client initiates OAuth connection, choose projects and operations here.",
                   )}
                 </p>
               )}
@@ -431,7 +431,7 @@ export function ExternalTaskSettings({
           <p>
             {translate(
               "回调地址由调用方提供，用于在你批准后将 OAuth 授权结果交还给它。",
-              "The callback address is provided by the caller to return the OAuth authorization to it after your approval.",
+              "Callback address provided by the caller, used to return OAuth authorization results to them after approval.",
             )}
           </p>
           <div className="external-task-fields">
@@ -443,7 +443,7 @@ export function ExternalTaskSettings({
               <span>
                 {translate(
                   "OAuth 回调地址，每行一个",
-                  "O'Auth, call back to the address, one in every row.",
+                  "ExternalTaskSettings · OAuth callback address, one per line.",
                 )}
               </span>
               <Textarea value={callbacks} onChange={(event) => setCallbacks(event.target.value)} />

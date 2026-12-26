@@ -242,7 +242,7 @@ export function ShareSelectionFooter() {
     <footer className="share-toolbar share-footer share-selection-controls">
       <span aria-live="polite">
         {draft.included.length
-          ? translate("已选 {0} 条", "Selected {0} bar", draft.included.length)
+          ? translate("已选 {0} 条", "Conversation Share · Selected {0} Items", draft.included.length)
           : translate("勾选消息，或选中文字进行遮盖", "Check messages, or select text to mask")}
       </span>
       {(draft.error || (draft.included.length > 0 && draft.validation)) && (
@@ -296,7 +296,7 @@ function SharePreview() {
         </div>
         <div className="modal-actions">
           <Button className="secondary" onClick={onClose}>
-            {translate("完成", "Completed")}
+            {translate("完成", "Client Updates Completed")}
           </Button>
           <Button className="primary" onClick={() => copyLink(draft.published!.url)}>
             {translate("复制链接", "Copy Links")}
@@ -393,9 +393,9 @@ function SharePreview() {
       </div>
       <footer className="share-toolbar share-footer">
         <span>
-          {translate("已选 ", "Selected ")}
+          {translate("已选 ", "Archived Sessions ")}
           {draft.included.length}
-          {translate(" 条", " Article")}
+          {translate(" 条", " Threads")}
         </span>
         {(draft.error || (draft.included.length > 0 && draft.validation)) && (
           <span role="alert">{draft.error || draft.validation}</span>
@@ -507,7 +507,7 @@ export function ConversationShareManager() {
     <section className="share-settings-content">
       <header className="settings-heading share-settings-heading">
         <div>
-          <h1>{translate("分享管理", "Sharing management")}</h1>
+          <h1>{translate("分享管理", "Conversation Share Management")}</h1>
         </div>
         {!!availableComputers.length && (
           <Select

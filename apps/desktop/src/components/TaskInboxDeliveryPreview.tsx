@@ -49,16 +49,16 @@ export function TaskInboxDeliveryPreview({
         <Empty
           size="compact"
           image={<Layers />}
-          title={translate("成果插件不可用", "Results plugin not available")}
+          title={translate("成果插件不可用", "Plugin for deliverable unavailable")}
           description={translate(
             "请检查对应插件是否已启用，任务审核记录仍然保留。",
-            "Please check if the corresponding plugins have been activated and mission clearance records are still maintained.",
+            "TaskInboxDeliveryPreview Check if the corresponding plugin is enabled. Task review records will still be retained.",
           )}
         />
       )}
       <div className="modal-actions">
         <Button className="secondary" onClick={close}>
-          {translate("返回任务", "Back to Task")}
+          {translate("返回任务", "TaskInboxArtifactPreview return task")}
         </Button>
       </div>
     </Modal>

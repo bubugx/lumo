@@ -11,15 +11,15 @@ export function CollaborationSummary({ session }: { session: Session }) {
   return (
     <section
       className="collaboration-summary"
-      aria-label={translate("协作摘要", "Summary of collaboration")}
+      aria-label={translate("协作摘要", "CollaborationSummary collaboration summary")}
     >
       {!tasks.length && (
         <Empty
           size="compact"
-          title={translate("尚未派工", "I haven't sent them yet.")}
+          title={translate("尚未派工", "CollaborationSummary no task assigned")}
           description={translate(
             "任务和公开结论会随真实执行更新。",
-            "Mandates and public conclusions will be updated with real implementation.",
+            "CollaborationSummary Task and public conclusions will be updated based on the actual execution.",
           )}
         />
       )}

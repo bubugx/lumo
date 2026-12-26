@@ -63,7 +63,7 @@ function closeToolTab(tab?: ToolTab) {
     !window.confirm(
       translate(
         "有未保存的文件，确定关闭文件查看器？",
-        "There are unsaved files, OK close file viewer?",
+        "There are unsaved files. Are you sure you want to close the file viewer?",
       ),
     )
   )
@@ -310,12 +310,12 @@ export function ToolPanel({
     { kind: "browser", label: translate("浏览器", "Browser"), icon: Globe },
     { kind: "files", label: translate("文件与变更", "Documentation and changes"), icon: Folder },
     { kind: "terminal", label: translate("终端", "Terminal"), icon: Terminal },
-    { kind: "activity", label: translate("执行记录", "Execute records"), icon: File },
-    { kind: "sources", label: translate("来源", "Source"), icon: File },
+    { kind: "activity", label: translate("执行记录", "Execution Trace"), icon: File },
+    { kind: "sources", label: translate("来源", "Activity Float"), icon: File },
   ];
   const launcher = (tab: ToolTab) => (
-    <section className="browser-tools" aria-label={translate("工具", "Tools")}>
-      <h3>{translate("工具", "Tools")}</h3>
+    <section className="browser-tools" aria-label={translate("工具", "Tool History")}>
+      <h3>{translate("工具", "Tool History")}</h3>
       <div className="browser-tool-grid">
         {quickTools
           .filter((t) => t.kind !== "browser")
@@ -466,14 +466,14 @@ export function ToolPanel({
             className={`icon-button dock-maximize${maximized ? " is-maximized" : ""}`}
             tooltip={
               maximized
-                ? translate("退出最大化", "Exit Maximise")
+                ? translate("退出最大化", "Maximize exit")
                 : translate("最大化工具面板", "Maximize Tool Panel")
             }
             aria-pressed={maximized}
             onClick={onToggleMaximize}
           >
             {maximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-            {maximized && <span>{translate("退出最大化", "Exit Maximise")}</span>}
+            {maximized && <span>{translate("退出最大化", "Maximize exit")}</span>}
           </ToolIconButton>
           <ToolIconButton
             className="icon-button"
@@ -591,7 +591,7 @@ export function ToolPanel({
                       {error ||
                         translate(
                           "请先关联项目，再打开文件或终端",
-                          "Please connect to the item and open the file or terminal.",
+                          "Tools · Please associate the project first, then open files or terminal.",
                         )}
                     </div>
                   )}
@@ -640,7 +640,7 @@ function TerminalTool({
             setView("shell");
           }}
         >
-          {translate("交互终端", "Interactive Terminal")}
+          {translate("交互终端", "Interactive terminal")}
         </UiButton>
       </div>
       <div hidden={view !== "history"} className="terminal-subview">

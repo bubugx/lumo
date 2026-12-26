@@ -58,7 +58,7 @@ function Decision({ session, request }: { session: Session; request: Request }) 
           throw Error(
             translate(
               "请完善角色身份并选择可用的执行 Agent",
-              "Please refine the character identity and select available execution, Agent",
+              "Please complete the role identity and select available execution agents.",
             ),
           );
       }
@@ -80,7 +80,7 @@ function Decision({ session, request }: { session: Session; request: Request }) 
   return (
     <section
       className="team-decision"
-      aria-label={translate("团队需要你的确认", "The team needs your confirmation.")}
+      aria-label={translate("团队需要你的确认", "Team interaction, team needs confirmation.")}
     >
       <header className="decision-header">
         <span className="decision-icon" aria-hidden="true">
@@ -90,7 +90,7 @@ function Decision({ session, request }: { session: Session; request: Request }) 
           <strong>
             {question
               ? translate("需要你确认", "I need your confirmation.")
-              : translate("补充团队角色", "Additional team roles")}
+              : translate("补充团队角色", "Team interaction, supplement team roles.")}
           </strong>
           <span>
             {roles.find((r) => r.id === request.requestedBy)?.name ||
@@ -99,7 +99,7 @@ function Decision({ session, request }: { session: Session; request: Request }) 
         </div>
         <span className="decision-status">
           {question
-            ? translate("等待回答", "Waiting for an answer.")
+            ? translate("等待回答", "Waiting for answer")
             : translate("等待确认", "Waiting for confirmation")}
         </span>
       </header>
@@ -117,7 +117,7 @@ function Decision({ session, request }: { session: Session; request: Request }) 
         )}
         {!question && !creating && (
           <Select
-            label={translate("选择加入的角色", "Could not initialise Bonobo")}
+            label={translate("选择加入的角色", "Team interaction, choose role to join.")}
             value={selected}
             onValueChange={setSelected}
             options={request.roleIds.map((id) => ({
@@ -157,9 +157,9 @@ function Decision({ session, request }: { session: Session; request: Request }) 
         )}
         {!question && (
           <label className="decision-note">
-            {translate("补充说明（可选）", "Additional notes (optional)")}
+            {translate("补充说明（可选）", "Optional explanation")}
             <UiTextarea
-              aria-label={translate("团队确认回答", "Team confirm response.")}
+              aria-label={translate("团队确认回答", "Team interaction, team confirms answer.")}
               value={answer}
               onChange={(e) => setAnswer(e.target.value)}
               maxLength={12000}
@@ -177,12 +177,12 @@ function Decision({ session, request }: { session: Session; request: Request }) 
       <footer className="decision-footer">
         <span className="decision-footer-hint">
           {question
-            ? translate("提交后团队将继续执行", "Team will continue after submission")
-            : translate("确认后更新团队分工", "Update team division of labour after confirmation")}
+            ? translate("提交后团队将继续执行", "Team interaction, submit after team continues.")
+            : translate("确认后更新团队分工", "Team interaction, confirm after team continues.")}
         </span>
         {!question && (
           <UiButton className="secondary" disabled={busy} onClick={() => void submit(false)}>
-            {translate("暂不加入，调整方案", "Adjournment, adjustment programme")}
+            {translate("暂不加入，调整方案", "Team interaction, not join for now, adjust plan.")}
           </UiButton>
         )}
         <UiButton
@@ -196,12 +196,12 @@ function Decision({ session, request }: { session: Session; request: Request }) 
           onClick={() => void submit(true)}
         >
           {busy
-            ? translate("正在提交…", "Submiting...")
+            ? translate("正在提交…", "Approval Card")
             : question
-              ? translate("提交并继续", "Submitted and continued")
+              ? translate("提交并继续", "ConversationTaskReview submit and continue")
               : creating
-                ? translate("创建并启用角色", "Create and Enable Roles")
-                : translate("确认加入群聊", "Confirm joining the group.")}
+                ? translate("创建并启用角色", "Team interaction, create and enable role.")
+                : translate("确认加入群聊", "Team interaction, confirm joining group chat.")}
         </UiButton>
       </footer>
     </section>

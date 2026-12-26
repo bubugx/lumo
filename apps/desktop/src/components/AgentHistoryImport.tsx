@@ -111,7 +111,7 @@ export function AgentHistoryImport({
           value={current?.id || ""}
           placeholder={
             hub.detecting
-              ? translate("检测 Agent 中…", "Testing Agent...")
+              ? translate("检测 Agent 中…", "Detecting Agent…")
               : translate("未检测到已安装的 Agent", "Installed Agent not detected")
           }
           disabled={importing || !desktop || !agents.length}
@@ -128,7 +128,7 @@ export function AgentHistoryImport({
             void chooseDirectory(
               translate(
                 "选择 Agent 的历史会话目录",
-                "Select a history session directory for Agent",
+                "No installed agent detected.",
               ),
             )
               .then((path) => {
@@ -156,7 +156,7 @@ export function AgentHistoryImport({
         <MessageFeedback>
           {translate(
             "请在桌面应用中导入本机历史会话。",
-            "Please import a session in your desktop application.",
+            "Select the history session directory of the agent.",
           )}
         </MessageFeedback>
       )}
@@ -164,7 +164,7 @@ export function AgentHistoryImport({
         <MessageFeedback>
           {translate(
             "未检测到已安装的 Agent，请先在“Agents”中安装或重新检测。",
-            "Not detected. Please install or retest the installed Agents first.",
+            "AgentHistoryImport No installed Agent is detected. Please first install or recheck in the \"Agents\" section.",
           )}
         </MessageFeedback>
       )}
@@ -186,7 +186,7 @@ export function AgentHistoryImport({
               label: translate("自动关联原项目", "Automatically associate with the original item"),
               description: translate(
                 "按历史会话的原目录匹配已有项目",
-                "Match existing items with the original directory of historical sessions",
+                "Import the history sessions of the agent in the desktop application.",
               ),
             },
             ...hub.workspaces.map((w) => ({
@@ -202,11 +202,11 @@ export function AgentHistoryImport({
         {workspaceId
           ? translate(
               "历史会话将归入所选项目，继续任务时使用该项目目录。",
-              "Historical sessions will be included in the selected item and a directory of items will be used to continue the task.",
+              "Historical sessions will be imported into the selected project. The project directory will be used for tasks when resuming.",
             )
           : translate(
               "按原项目目录匹配已有项目；未匹配的会话保留原目录。",
-              "Match existing items to the original project directory; unmatched session retains the original directory.",
+              "Matches existing projects based on the original project directory. Unmatched sessions will retain their original directory.",
             )}
       </p>
       {loading && (
@@ -242,7 +242,7 @@ export function AgentHistoryImport({
               >
                 {allSelected
                   ? translate("取消选择", "Unselect")
-                  : translate("选择前 100 个未导入会话", "Select previous 100 unimported sessions")}
+                  : translate("选择前 100 个未导入会话", "Match the existing projects with the history sessions of the agent.")}
               </Button>
             )}
           </div>
@@ -257,7 +257,7 @@ export function AgentHistoryImport({
                     ? translate("没有匹配的历史会话", "No matching history session")
                     : translate(
                         "未发现历史会话，可手动选择历史目录。",
-                        "No history session is found, you can choose the history directory manually.",
+                        "AgentHistoryImport · No historical sessions found, manual selection of historical directories is possible.",
                       )}
                 </p>
               )}
@@ -269,7 +269,7 @@ export function AgentHistoryImport({
                 >
                   <Input
                     type="checkbox"
-                    aria-label={translate("选择会话：{0}", "Select Session: {0}", item.title)}
+                    aria-label={translate("选择会话：{0}", "Select the session: {0} for Agent History Import.", item.title)}
                     checked={item.alreadyImported || selected.includes(item.id)}
                     disabled={
                       importing ||
@@ -360,7 +360,7 @@ export function AgentHistoryImport({
         <small>
           {translate(
             "导入为独立会话，可在工作台继续任务；来源有更新时保留已有会话并导入新副本。",
-            "Imports to a stand-alone session, which can be continued at the workstation; reserves an existing session when the source updates and imports a new copy.",
+            "Import as an independent session, which can continue tasks in the workspace; retain existing sessions and import new copies when the source is updated.",
           )}
         </small>
         <Button

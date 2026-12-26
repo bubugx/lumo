@@ -28,7 +28,7 @@ const terminal = (phase: Phase) =>
 const duration = (seconds: number) =>
   seconds < 60
     ? translate("{0} 秒", "{0} seconds", seconds)
-    : translate("{0} 分 {1} 秒", "{0} minutes {1} seconds", Math.floor(seconds / 60), seconds % 60);
+    : translate("{0} 分 {1} 秒", "Installation Progress · {0} Minutes {1} Seconds", Math.floor(seconds / 60), seconds % 60);
 function installationLabel(phase: Phase, operation: "install" | "update") {
   const updating = operation === "update";
   switch (phase) {
@@ -134,7 +134,7 @@ export function InstallationProgress({
   const log = task?.logs && (
     <pre
       ref={logView}
-      aria-label={translate("安装日志", "Install Log")}
+      aria-label={translate("安装日志", "Installation Log")}
       tabIndex={0}
       onScroll={(event) => {
         const view = event.currentTarget;
@@ -191,14 +191,14 @@ export function InstallationProgress({
           {translate("已用时 ", "Used ")}
           {duration(elapsed)}
           {quiet >= 15 &&
-            translate(" · {0}未收到新日志", " {0} No new logs received", duration(quiet))}
+            translate(" · {0}未收到新日志", " InstallationProgress · {0} did not receive new logs.", duration(quiet))}
         </p>
       )}
       {inline
         ? log
         : log && (
             <details onToggle={scrollToLatest}>
-              <summary>{translate("安装日志", "Install Log")}</summary>
+              <summary>{translate("安装日志", "Installation Log")}</summary>
               {log}
             </details>
           )}

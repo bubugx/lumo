@@ -63,7 +63,7 @@ const taskStates: Record<string, string> = {
     return translate("已完成", "Done");
   },
   get error() {
-    return translate("失败", "Failed");
+    return translate("失败", "Failure");
   },
   get cancelled() {
     return translate("已取消", "Canceled");
@@ -196,7 +196,7 @@ export function RoleRecords({
   return (
     <section
       className="role-records"
-      aria-label={translate("{0}的工作与资料", "Work and information for {0}", role.name)}
+      aria-label={translate("{0}的工作与资料", "{0}'s Work and Documents", role.name)}
     >
       <div className="role-records-back">
         <Button className="plain" onClick={onClose}>
@@ -225,7 +225,7 @@ export function RoleRecords({
             loading={busy === "chat"}
             disabled={!!busy || !workspaceId || !available || !!role.archivedAt}
             title={
-              !workspaceId ? translate("请先选择项目", "Please select the item first.") : undefined
+              !workspaceId ? translate("请先选择项目", "Please select the project first") : undefined
             }
             onClick={() => void run("chat", () => openRoleConversation(role, workspaceId))}
           >
@@ -261,18 +261,18 @@ export function RoleRecords({
           >
             <BookOpen size={14} />
             {translate("资料", "Material ")}
-            {pending > 0 ? translate(" · {0} 待采纳", " {0} to be adopted", pending) : ""}
+            {pending > 0 ? translate(" · {0} 待采纳", " · {0} Pending Adoption", pending) : ""}
           </Button>
         </div>
         <SelectField
-          aria-label={translate("记录所属项目", "Record items belonging to")}
+          aria-label={translate("记录所属项目", "Project Affiliated")}
           value={workspaceId}
           onChange={(event) => {
             setWorkspaceId(event.target.value);
             setDraft(undefined);
           }}
         >
-          <option value="">{translate("全部本机项目", "All local items")}</option>
+          <option value="">{translate("全部本机项目", "All Local Projects")}</option>
           {s.workspaces.map((workspace) => (
             <option key={workspace.id} value={workspace.id}>
               {workspace.name}
@@ -295,7 +295,7 @@ export function RoleRecords({
         <>
           <div className="role-records-search">
             <Input
-              aria-label={translate("搜索工作记录", "Search Job Records")}
+              aria-label={translate("搜索工作记录", "Search Records")}
               placeholder={translate("搜索任务或会话", "Search Tasks or Sessions")}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -304,7 +304,7 @@ export function RoleRecords({
           <p className="form-hint">
             {translate(
               "查看当前已载入的团队任务。任务执行各自保留上下文，工作历史不会全部加入新对话。",
-              "Views the team tasks that are currently included. Tasks are carried out in their context, and work histories do not all add to the new dialogue.",
+              "View the current team tasks loaded. Tasks retain their own context, and work history is not added to new conversations.",
             )}
           </p>
           <div className="role-records-list">
@@ -343,14 +343,14 @@ export function RoleRecords({
                 title={
                   query
                     ? translate("没有匹配的任务", "No matching tasks")
-                    : translate("还没有团队工作记录", "No team work records yet.")
+                    : translate("还没有团队工作记录", "No team work records")
                 }
                 description={
                   query
-                    ? translate("试试其他任务关键词。", "Try other mission keywords.")
+                    ? translate("试试其他任务关键词。", "Try other task keywords.")
                     : translate(
                         "角色参与团队任务后，可在这里查看真实执行和验收来源。",
-                        "When the role is involved in a team task, the real execution and acceptance source can be seen here.",
+                        "After a role participates in a team task, you can view the true sources of execution and acceptance here.",
                       )
                 }
               />
@@ -361,7 +361,7 @@ export function RoleRecords({
         <>
           <div className="role-records-toolbar role-records-memory-tools">
             <Input
-              aria-label={translate("搜索角色资料", "Search for role information")}
+              aria-label={translate("搜索角色资料", "Search Role Documents")}
               placeholder={translate("搜索资料", "Search for information")}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -372,7 +372,7 @@ export function RoleRecords({
               onChange={(event) => setFilter(event.target.value)}
             >
               <option value="current">
-                {translate("提议与生效资料", "Information on proposals and entry into force")}
+                {translate("提议与生效资料", "Proposed and Effective Documents")}
               </option>
               <option value="proposed">{translate("待采纳", "To be adopted")}</option>
               <option value="active">{translate("已生效", "In force")}</option>
@@ -395,7 +395,7 @@ export function RoleRecords({
           <p className="form-hint">
             {translate(
               "已验收成果会形成提议，采纳后才可按任务相关性读取。撤回的资料不再用于新对话上下文或新一轮协作；当前团队已固定的资料与历史来源记录保留。",
-              "The results of the acceptance and inspection will form a proposal that can be adopted for reading according to mission relevance. The information withdrawn is no longer used in the context of the new dialogue or in a new round of collaboration; the current team has fixed data and historical source records kept.",
+              "RoleRecords Approved deliverables form proposals, after approval can be read by task relevance. Revoked materials are not used in new session context or new round of collaboration; current team-fixed materials and historical source records are retained.",
             )}
           </p>
           {draft && (
@@ -424,7 +424,7 @@ export function RoleRecords({
                   message(
                     translate(
                       "资料已加入待采纳列表",
-                      "Information has been added to the pending list",
+                      "Document has been added to the pending adoption list",
                     ),
                     "success",
                   );
@@ -448,12 +448,12 @@ export function RoleRecords({
                 {draft.replacesId || draft.proposalId ? (
                   <span className="role-memory-fixed-scope">
                     {draft.scope.kind === "global"
-                      ? translate("所有本机项目", "All local items")
+                      ? translate("所有本机项目", "All local projects")
                       : translate("仅所属项目", "Items to which only")}
                   </span>
                 ) : (
                   <SelectField
-                    aria-label={translate("资料适用范围", "Application of the information")}
+                    aria-label={translate("资料适用范围", "Scope of the Document")}
                     value={roleMemoryScopeKey(draft.scope)}
                     onChange={(event) =>
                       setDraft({
@@ -470,7 +470,7 @@ export function RoleRecords({
                         {translate("仅当前项目", "Current items only")}
                       </option>
                     )}
-                    <option value="global">{translate("所有本机项目", "All local items")}</option>
+                    <option value="global">{translate("所有本机项目", "All local projects")}</option>
                   </SelectField>
                 )}
                 <Button
@@ -498,14 +498,14 @@ export function RoleRecords({
                   <strong>{memoryStates[item.state]}</strong>
                   <span>
                     {item.scope.kind === "global"
-                      ? translate("所有本机项目", "All local items")
+                      ? translate("所有本机项目", "All local projects")
                       : s.workspaces.find(
                           (workspace) =>
                             workspace.id ===
                             (item.scope.kind === "project" ? item.scope.workspaceId : ""),
-                        )?.name || translate("原项目", "Original item")}{" "}
+                        )?.name || translate("原项目", "RoleRecords original project")}{" "}
                     · v{item.version}
-                    {item.editedByUser ? translate(" · 已修改", " • Modified") : ""} ·{" "}
+                    {item.editedByUser ? translate(" · 已修改", " · Modified") : ""} ·{" "}
                     {date(item.updatedAt)}
                   </span>
                 </div>
@@ -519,7 +519,7 @@ export function RoleRecords({
                         item.source.reviewSnapshot
                           ? translate(
                               "复核版本：{0}",
-                              "Review version: {0}",
+                              "Reviewed Version: {0}",
                               item.source.reviewSnapshot,
                             )
                           : item.source.title
@@ -615,12 +615,12 @@ export function RoleRecords({
                 image={<BookOpen />}
                 title={
                   query
-                    ? translate("没有匹配的资料", "No match.")
+                    ? translate("没有匹配的资料", "No matching records")
                     : translate("暂无资料", "No information available")
                 }
                 description={translate(
                   "可以添加项目约定；已验收的角色成果也会形成待采纳提议。",
-                  "Project engagements could be added; the results of accepted and accepted roles would also result in proposals to be adopted.",
+                  "Project agreements can be added; accepted role deliverables will also form proposals for adoption.",
                 )}
               />
             )}

@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./index.ts",
-    "./official-plugins": "./official-plugins.ts"
+    "./official-plugins": "./official-plugins.ts",
+    "./remote-messages": "./remote-messages.ts"
   }
 }

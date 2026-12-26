@@ -107,7 +107,7 @@ export function FileWorkbenchLayoutEditor({
   return (
     <section
       className="file-layout-customizer"
-      aria-label={translate("调整查看器布局", "Adjust Viewer Layout")}
+      aria-label={translate("调整查看器布局", "FileWorkbench Adjust viewer layout")}
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         if (selected) {
@@ -185,11 +185,11 @@ export function FileWorkbenchLayoutEditor({
           {notice ||
             translate(
               "也可以点击模块，再选择目标区域",
-              "You can also click on the module and select the target area",
+              "FileWorkbenchLayout · You can also click the module and then select the target area.",
             )}
         </span>
         <Button className="primary" onClick={onClose}>
-          {translate("完成", "Completed")}
+          {translate("完成", "Client Updates Completed")}
         </Button>
       </footer>
     </section>

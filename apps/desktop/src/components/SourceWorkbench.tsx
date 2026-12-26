@@ -96,11 +96,11 @@ export function SourcePreview({
             {error ? (
               <ErrorState
                 error={error}
-                title={translate("无法读取来源", "Could not read source")}
+                title={translate("无法读取来源", "Source Workbench cannot read the source")}
               />
             ) : loading ? (
               <p className="tool-empty" role="status">
-                {translate("正在读取来源…", "Reading source...")}
+                {translate("正在读取来源…", "Source Workbench is reading the source…")}
               </p>
             ) : kind === "code" ? (
               <WorkspaceCode
@@ -143,10 +143,10 @@ export function SourcePreview({
           <Empty
             image={<Files />}
             size="compact"
-            title={translate("暂无图片或文件", "No pictures or files available")}
+            title={translate("暂无图片或文件", "Source Workbench shows no images or files")}
             description={translate(
               "本会话使用的资料会显示在这里。",
-              "The information used in this session will be displayed here.",
+              "The source workbench will display the materials used in this session.",
             )}
           />
         )}

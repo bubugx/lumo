@@ -29,8 +29,8 @@ function ScreenKeyboard({ input, busy }: { input: ScreenInput; busy: boolean }) 
       }}
     >
       <UiInput
-        aria-label={translate("发送到电脑的文字", "Text sent to computer")}
-        placeholder={translate("发送到电脑的文字", "Text sent to computer")}
+        aria-label={translate("发送到电脑的文字", "RemoteDesk Text sent to the computer")}
+        placeholder={translate("发送到电脑的文字", "RemoteDesk Text sent to the computer")}
         value={text}
         maxLength={256}
         autoComplete="off"
@@ -80,7 +80,7 @@ export function RemoteDesk({
         (method !== "remote_screen_close" && !canControlDesktop(connection))
       )
         return Promise.reject(
-          Error(translate("当前远程连接已变化", "The current remote connection has changed")),
+          Error(translate("当前远程连接已变化", "Current remote connection has changed")),
         );
       return devices.requestToDevice(device.id, method, args, remoteScreenTimeout(method));
     },
@@ -95,13 +95,13 @@ export function RemoteDesk({
   const live = online && !stale;
   const connected = online && !secureInput && (frame ? !stale : !error);
   const status = !online
-    ? translate("连接恢复中", "Connection recovery")
+    ? translate("连接恢复中", "Reconnecting")
     : secureInput
       ? translate("安全输入保护中", "Secure input is active")
       : !frame && error
-        ? translate("画面中断", "It's not working.")
+        ? translate("画面中断", "Screen connection interrupted")
         : frame && stale
-          ? translate("等待画面更新", "Waiting for image update")
+          ? translate("等待画面更新", "Waiting for a screen update")
           : translate("已连接", "Connected");
   const displays = frame?.displays ?? [];
   const currentDisplay = displays.findIndex(({ id }) => id === frame?.displayId);
@@ -118,7 +118,7 @@ export function RemoteDesk({
         <span className="remote-player-rule" aria-hidden="true" />
         <h2>
           {device.name}
-          {translate(" · 远程桌面", " :: Remote desktop")}
+          {translate(" · 远程桌面", " · Remote desktop")}
         </h2>
         {frame && (
           <span className="remote-player-status remote-player-keys">
@@ -155,7 +155,7 @@ export function RemoteDesk({
                 )
               : error ||
                 (playing
-                  ? translate("正在连接电脑桌面…", "Connecting computer desktops...")
+                  ? translate("正在连接电脑桌面…", "Connecting to remote desktop…")
                   : translate("画面已暂停", "The scene has been suspended."))}
           </div>
         )}

@@ -57,13 +57,13 @@ const taskRoleModes = [
   {
     value: "auto",
     get label() {
-      return translate("自动匹配", "Auto Match");
+      return translate("自动匹配", "TaskAutomation automatic matching");
     },
   },
   {
     value: "specified",
     get label() {
-      return translate("指定角色", "Assign a role");
+      return translate("指定角色", "TaskAutomation specified role");
     },
   },
   {
@@ -125,7 +125,7 @@ export function TaskRoleFields({
       policy={policy}
       deviceId={deviceId}
       modeLabel={
-        item ? translate("角色分配", "Role allocation") : translate("选择方式", "Organisation")
+        item ? translate("角色分配", "Role allocation") : translate("选择方式", "Selection method")
       }
       disabled={disabled}
       onChange={(value) => onChange("automation", { ...policy, ...value })}
@@ -174,14 +174,14 @@ function TaskRoleControls({
   const roleChoices = deviceId ? snapshot?.roles || [] : roles.filter((role) => !role.archivedAt);
   const roleLabel = global
     ? translate("默认负责角色", "Default responsible role")
-    : translate("负责角色", "Responsible roles");
+    : translate("负责角色", "Task Automation");
   return (
     <>
       <div className="inbox-field">
         <span>{modeLabel}</span>
         <div className="inbox-role-fields-row">
           <Select
-            label={global ? modeLabel : translate("角色选择方式", "Role Selection")}
+            label={global ? modeLabel : translate("角色选择方式", "Role selection method")}
             disabled={disabled}
             value={policy.roleMode}
             onValueChange={(roleMode) =>
@@ -199,7 +199,7 @@ function TaskRoleControls({
           <p className="inbox-muted">
             {translate(
               "系统按任务内容匹配角色。没有合适的角色时，使用所选执行器。",
-              "The system matches the role according to the content of the task. If you do not have a suitable character, use the selected implementer.",
+              "TaskAutomation System matches roles based on task content. If no suitable role is available, use the selected executor.",
             )}
           </p>
         )}
@@ -211,7 +211,7 @@ function TaskRoleControls({
             label={roleLabel}
             disabled={disabled || !canSpecify}
             value={policy.roleId || ""}
-            placeholder={translate("原角色不可用", "The original role is not available")}
+            placeholder={translate("原角色不可用", "Original role is unavailable")}
             onValueChange={(roleId) =>
               onChange({ roleMode: "specified", roleId: roleId || undefined })
             }
@@ -396,7 +396,7 @@ export function TaskAutomationToolbar({
         aria-label={
           settings?.enabled
             ? translate("暂停自动调度", "Pause automatic dispatch")
-            : translate("开启自动调度", "Turn on the auto schedule.")
+            : translate("开启自动调度", "Enable auto-scheduling")
         }
         aria-pressed={!!settings?.enabled}
         disabled={!settings || busy}
@@ -416,19 +416,19 @@ export function TaskAutomationToolbar({
         </span>
       </Button>
       <Menu
-        label={translate("更多任务操作", "More Task Operations")}
+        label={translate("更多任务操作", "Task Automation · More Task Operations")}
         trigger={
           <Button
             ref={moreButton}
             className="inbox-header-button"
-            aria-label={translate("更多任务操作", "More Task Operations")}
+            aria-label={translate("更多任务操作", "Task Automation · More Task Operations")}
           >
             <MoreHorizontal size={17} />
           </Button>
         }
         items={[
           {
-            label: translate("自动调度设置", "AutoModing Settings"),
+            label: translate("自动调度设置", "Auto-dispatch settings"),
             onSelect: () => openDialog("settings"),
             disabled: busy,
           },
@@ -443,7 +443,7 @@ export function TaskAutomationToolbar({
             disabled: !settings || busy || settings.columns.length >= 20,
           },
           {
-            label: translate("管理任务队列", "Manage Task Queue"),
+            label: translate("管理任务队列", "Task Automation · Manage Task Queue"),
             onSelect: () => openDialog("queues"),
             disabled: !settings || busy || !settings.columns.length,
           },
@@ -508,11 +508,11 @@ export function TaskAutomationToolbar({
           )
         ) : (
           <Modal
-            title={translate("自动调度设置", "AutoModing Settings")}
+            title={translate("自动调度设置", "Auto-dispatch settings")}
             onClose={() => setOpen(undefined)}
           >
             <ErrorState
-              title={translate("无法读取调度设置", "Could not read schedule settings")}
+              title={translate("无法读取调度设置", "Unable to read scheduling settings")}
               error={
                 error || translate("正在读取执行电脑的设置…", "Reading executable settings...")
               }
@@ -575,7 +575,7 @@ function TaskAutomationSettingsDialog({
   const concurrencyErrorId = useId();
   return (
     <Modal
-      title={translate("自动调度设置", "AutoModing Settings")}
+      title={translate("自动调度设置", "Auto-dispatch settings")}
       className="task-automation-settings-modal"
       onClose={() => {
         if (!busy) onClose();
@@ -611,12 +611,12 @@ function TaskAutomationSettingsDialog({
         <div className="task-automation-settings-fields">
           <div>
             <div className="inbox-field">
-              <span>{translate("同时执行任务数", "Number of simultaneous missions")}</span>
+              <span>{translate("同时执行任务数", "Task Automation · Number of Concurrent Tasks")}</span>
               <div className="inbox-concurrency-controls">
                 <div
                   className="inbox-concurrency-options"
                   role="radiogroup"
-                  aria-label={translate("同时执行任务数", "Number of simultaneous missions")}
+                  aria-label={translate("同时执行任务数", "Task Automation · Number of Concurrent Tasks")}
                   onKeyDown={(event) => {
                     if (busy) return;
                     const index = concurrencyOptions.findIndex(
@@ -666,7 +666,7 @@ function TaskAutomationSettingsDialog({
                     ref={customConcurrencyInput}
                     aria-label={translate(
                       "自定义并发任务数",
-                      "Customally defined simultaneous tasks",
+                      "Customize concurrent task number",
                     )}
                     aria-describedby={concurrencyError ? concurrencyErrorId : undefined}
                     aria-invalid={!!concurrencyError}
@@ -719,7 +719,7 @@ function TaskAutomationSettingsDialog({
             </p>
           </div>
           <ScheduleNotificationPicker
-            label={translate("需要我处理时通知", "I'll be informed when you need me to handle it.")}
+            label={translate("需要我处理时通知", "Notify me when needed")}
             help={translate(
               "默认系统通知，可同步到所选渠道",
               "Default system notification, synchronised to selected channel",
@@ -766,7 +766,7 @@ function TaskAutomationSettingsDialog({
             <p className="inbox-muted">
               {translate(
                 "保存成果后释放自动创建的空闲工作区，保留用户指定目录",
-                "Free workspace created automatically after saving the result, keeping user-assigned directory",
+                "TaskAutomation Release the automatically created idle workspace after saving the results, retaining the user-specified directory.",
               )}
             </p>
           </div>
@@ -847,7 +847,7 @@ function TaskDefaultsSettingsDialog({
           <p className="inbox-muted">
             {translate(
               "新建任务默认继承这里的执行器、模型、思考深度",
-              "New task by default inherits the executor, model, depth of thought here ",
+              "New tasks will default to inheriting the executor, model, and depth of thought from here. ",
             )}
             {supportsRoleDefaults
               ? translate("、操作权限和角色分配", "Operational competence and role allocation")
@@ -863,7 +863,7 @@ function TaskDefaultsSettingsDialog({
               <Select
                 label={translate("默认执行器", "Default Executor")}
                 value={agentId}
-                placeholder={translate("原执行器不可用", "Original executor not available")}
+                placeholder={translate("原执行器不可用", "Auto-dispatch settings")}
                 disabled={busy || (!!deviceId && !remoteOnline)}
                 options={[
                   { value: "", label: translate("跟随任务选择", "Follow Task Selection") },
@@ -881,9 +881,9 @@ function TaskDefaultsSettingsDialog({
               />
             </label>
             <label className="inbox-field">
-              <span>{translate("默认操作权限", "Default operating permissions")}</span>
+              <span>{translate("默认操作权限", "Task Automation · Default Operation Permissions")}</span>
               <Select
-                label={translate("默认操作权限", "Default operating permissions")}
+                label={translate("默认操作权限", "Task Automation · Default Operation Permissions")}
                 value={draft.permissionMode}
                 disabled={busy}
                 options={permissionModes.map((mode) => ({ value: mode.id, label: mode.name }))}
@@ -953,7 +953,7 @@ function TaskDefaultsSettingsDialog({
             <p className="inbox-muted">
               {translate(
                 "选择默认执行器后，可以指定默认模型。",
-                "After selecting the default executor, you can specify the default model.",
+                "Select a default executor to specify a default model.",
               )}
             </p>
           )}
@@ -1027,7 +1027,7 @@ function TaskWorkflowDialog({
       title={
         creating
           ? translate("创建任务队列", "Create task queue")
-          : translate("管理任务队列", "Manage Task Queue")
+          : translate("管理任务队列", "Task Automation · Manage Task Queue")
       }
       className="task-automation-settings-modal"
       onClose={() => {
@@ -1050,7 +1050,7 @@ function TaskWorkflowDialog({
               <p className="inbox-muted">
                 {translate(
                   "队列用于按业务归组，任务流转时保留所属队列。",
-                  "Queues are used to group operations and keep the queues when tasks flow.",
+                  "Queue for grouping by business. Tasks will retain their queue when being transferred.",
                 )}
               </p>
               {!!queues.length && (
@@ -1136,8 +1136,8 @@ function TaskWorkflowDialog({
               <Button
                 type="button"
                 className="inbox-workflow-add"
-                aria-label={translate("添加任务队列", "Add Task Queue")}
-                title={translate("添加任务队列", "Add Task Queue")}
+                aria-label={translate("添加任务队列", "Task Automation · Add to Task Queue")}
+                title={translate("添加任务队列", "Task Automation · Add to Task Queue")}
                 disabled={busy || draft.columns.length >= 20}
                 onClick={() =>
                   setDraft({
@@ -1187,14 +1187,14 @@ export function TaskWorkspaceDetails({ item }: { item: TaskInboxItem }) {
   return (
     <section
       className="inbox-workspace-details"
-      aria-label={translate("任务执行现场", "Mission performance site")}
+      aria-label={translate("任务执行现场", "Task Automation · Task Execution Site")}
     >
-      <h3>{translate("任务执行现场", "Mission performance site")}</h3>
+      <h3>{translate("任务执行现场", "Task Automation · Task Execution Site")}</h3>
       {management?.workspaceCleanupRequested && (
         <p role="status" className="inbox-muted">
           {translate(
             "已登记清理请求，等待执行和终端退出后保存成果并释放空间。可在任务更多操作中取消清理。",
-            "Clearing requests are registered, awaiting execution and terminal exit to save results and release space. Clean-up can be cancelled during more tasks.",
+            "A cleanup request has been registered, waiting for execution and terminal exit to save results and release space. Cleanup can be canceled in more tasks.",
           )}
         </p>
       )}
@@ -1203,22 +1203,22 @@ export function TaskWorkspaceDetails({ item }: { item: TaskInboxItem }) {
           {management?.waitingSuspended
             ? translate(
                 "已确认没有活动工具，等待期间释放执行槽位；进程仍保留。",
-                "No active tools have been identified and implementation slots are released while awaiting release; the process remains in place.",
+                "TaskAutomation No active tools detected. Slots will be released during the waiting period; the process will still be retained.",
               )
             : translate(
                 "等待请求期间仍有活动或尚未确认挂起，执行槽位继续保留。",
-                "The execution slots will continue to be maintained while activities are still pending or have not yet been confirmed.",
+                "TaskAutomation Slots will be retained during the request period if there is ongoing activity or unconfirmed suspended tasks.",
               )}
         </p>
       )}
       <dl>
-        <dt>{translate("全局调度", "Global schedule")}</dt>
+        <dt>{translate("全局调度", "TaskAutomation global scheduling")}</dt>
         <dd>
           {translate("已执行 ", "Implemented ")}
           {management?.attempt || 0}
           {translate(" 轮", " Wheel")}
         </dd>
-        <dt>{translate("负责角色", "Responsible roles")}</dt>
+        <dt>{translate("负责角色", "Task Automation")}</dt>
         <dd>
           {management?.role?.name ||
             translate("执行前按策略选择", "Select according to strategy before implementation")}
@@ -1228,7 +1228,7 @@ export function TaskWorkspaceDetails({ item }: { item: TaskInboxItem }) {
         </dd>
         {management?.role && (
           <>
-            <dt>{translate("选择依据", "Organisation")}</dt>
+            <dt>{translate("选择依据", "Selection criteria")}</dt>
             <dd>{management.role.reason}</dd>
           </>
         )}
@@ -1246,7 +1246,7 @@ export function TaskWorkspaceDetails({ item }: { item: TaskInboxItem }) {
                   : workspace.kind === "worktree"
                     ? translate(
                         "自动创建 · 独立 Git worktree",
-                        "Automatically create. Independent Git worktree",
+                        "Automatically create · Independent Git worktree",
                       )
                     : translate(
                         "自动创建 · 独立任务目录",
@@ -1259,22 +1259,22 @@ export function TaskWorkspaceDetails({ item }: { item: TaskInboxItem }) {
               {workspace.custom
                 ? translate(
                     "由你管理，自动回收、释放工作区和删除任务都不会删除此目录。",
-                    "This directory is not removed from your management by auto-recycling, releasing the workspace and deleting tasks.",
+                    "TaskAutomation Managed by you. Automatically recycle, release the workspace, and delete tasks without deleting this directory.",
                   )
                 : computerReference(item.id)
                   ? translate(
                       "按执行电脑的调度设置回收；也可手动释放。成果继续保留。",
-                      "The results are maintained.",
+                      "TaskAutomation Recycle based on the execution computer's scheduling settings. You can also manually release it. The results will still be retained.",
                     )
                   : retentionDays
                     ? translate(
                         "验收或归档 {0} 天后自动回收，也可手动释放。存在活动执行或未完成依赖时保留，成果继续保留。",
-                        "Receiving, inspection or archiving {0} automatically recovers after day, and can also be manually released.",
+                        "Automatically recycle {0} days after acceptance or archiving, or manually release. Retain activities or unfinished dependencies, and continue to retain results.",
                         retentionDays,
                       )
                     : translate(
                         "自动回收已关闭，完成和归档后保留；可手动释放。成果继续保留。",
-                        "Automatic recovery is closed and retained after completion and archiving; it can be released manually. The results continue to be maintained.",
+                        "Automatically recycles after closing, completing, and archiving; manually release if needed. Deliverables continue to be retained.",
                       )}
             </dd>
             <dt>{translate("持久成果", "Sustained results")}</dt>
@@ -1311,7 +1311,7 @@ export function TaskWorkspaceDetails({ item }: { item: TaskInboxItem }) {
         <p className="inbox-muted">
           {translate(
             "工作目录位于执行电脑，请在该电脑上通过编辑器、终端或文件夹打开。",
-            "The work directory is located on the executable computer. Open it on that computer via an editor, terminal or folder.",
+            "The work directory is on the execution computer. Open it with an editor, terminal, or folder on that computer.",
           )}
         </p>
       )}

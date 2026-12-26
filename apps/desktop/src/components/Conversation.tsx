@@ -617,7 +617,7 @@ export const Conversation = memo(function Conversation({
     }
     if (command === "/status") {
       s.notify(
-        `${agent?.name || translate("未选择 Agent", "Conversation no agent selected")} · ${session?.profileId ? s.profiles.find((p) => p.id === session.profileId)?.name : translate("原生模型", "Original model")} · ${session?.status || "idle"}`,
+        `${agent?.name || translate("未选择 Agent", "Conversation no agent selected")} · ${session?.profileId ? s.profiles.find((p) => p.id === session.profileId)?.name : translate("原生模型", "Native Model")} · ${session?.status || "idle"}`,
       );
       setText("");
       return;
@@ -874,7 +874,7 @@ export const Conversation = memo(function Conversation({
       )}
       {session?.deviceTask?.origin && (
         <div className="device-source-banner">
-          {translate("来自 ", "From ")}
+          {translate("来自 ", "From: ")}
           {session.deviceTask.origin.deviceName} · {session.deviceTask.origin.sessionName}{" "}
           {translate(
             "的协作任务，结果会回传到来源会话。",
@@ -948,7 +948,7 @@ export const Conversation = memo(function Conversation({
         {collaborationTarget && (
           <div className="collaboration-target" role="status">
             <span>
-              {translate("补充给：", "To:")}
+              {translate("补充给：", "Add to:")}
               {collaborationTarget.label}
             </span>
             <UiButton
@@ -1097,7 +1097,7 @@ export const Conversation = memo(function Conversation({
                       ? [
                           {
                             id: WORKFLOW_CAPTURE,
-                            name: translate("需求整理", "Needs Collapse"),
+                            name: translate("需求整理", "Requirement Organization"),
                             kind: "workflow",
                             description: translate(
                               "把当前会话中已完成的任务整理成可复用的工作流",
@@ -1157,7 +1157,7 @@ export const Conversation = memo(function Conversation({
                   onFiles={addAttachments}
                   placeholder={
                     session?.kind === "lumo"
-                      ? translate("告诉 Lumo 你的目标…", "Tell Lumo your target...")
+                      ? translate("告诉 Lumo 你的目标…", "Your goal is being told to Lumo.")
                       : session?.mode === "team"
                         ? canSteer
                           ? translate(

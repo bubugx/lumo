@@ -51,10 +51,10 @@ export function TaskRuleEditor({
   }, [deviceId, agentId, scan]);
   return (
     <div className="inbox-field inbox-supplementary-field">
-      <span>{translate("执行电脑规则", "Enforcement of computer rules")}</span>
+      <span>{translate("执行电脑规则", "Task rule editor for execution computer.")}</span>
       <ComposerSurface className="inbox-composer inbox-rules-composer">
         <RichEditor
-          label={translate("执行电脑规则", "Enforcement of computer rules")}
+          label={translate("执行电脑规则", "Task rule editor for execution computer.")}
           value={value}
           disabled={disabled}
           submitOnEnter={false}
@@ -63,7 +63,7 @@ export function TaskRuleEditor({
           resources={deviceId ? catalog : resourceMentions(resources, libraryRoot)}
           placeholder={translate(
             "每轮执行的要求，输入 @ 引用共享资源",
-            "Requirements per round, enter @reference shared resources",
+            "Requirements for each execution cycle. Input @ to reference shared resources.",
           )}
         />
       </ComposerSurface>

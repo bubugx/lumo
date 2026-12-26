@@ -24,7 +24,7 @@ export function RoleExecutionSettings({
   );
   const choices = [
     ...registered.map((device) => ({ id: device.id, name: device.name })),
-    ...missing.map((id) => ({ id, name: translate("已移除的电脑", "Removed Computers") })),
+    ...missing.map((id) => ({ id, name: translate("已移除的电脑", "Removed computers") })),
   ];
   const update = (patch: Partial<NonNullable<Role["execution"]>>) => {
     const next = { ...execution, ...patch };
@@ -42,11 +42,11 @@ export function RoleExecutionSettings({
       className="role-execution-settings"
       aria-label={translate(
         "角色执行位置与协作偏好",
-        "Role execution position and collaboration preferences",
+        "Execution Location and Collaboration Preferences for this role",
       )}
     >
       <strong>
-        {translate("执行位置与协作偏好", "Implementation position and collaboration preferences")}
+        {translate("执行位置与协作偏好", "Execution Location and Collaboration Preferences")}
       </strong>
       <p className="form-hint">
         {translate(
@@ -55,11 +55,11 @@ export function RoleExecutionSettings({
         )}
       </p>
       <label>
-        {translate("可用协作电脑", "Available collaborative computers")}
+        {translate("可用协作电脑", "Collaborative computers available")}
         <SelectField
           aria-label={translate(
             "角色可用协作电脑",
-            "Roles can be used in a collaborative computer",
+            "Collaborative computers available for this role",
           )}
           value={restricted ? "selected" : "session"}
           onChange={(event) =>
@@ -72,7 +72,7 @@ export function RoleExecutionSettings({
             {translate("沿用当前会话允许的电脑", "Use the computers allowed for this session")}
           </option>
           <option value="selected">
-            {translate("仅允许以下电脑", "Only the following computers are allowed:")}
+            {translate("仅允许以下电脑", "Only allow the following computers")}
           </option>
         </SelectField>
       </label>
@@ -82,9 +82,9 @@ export function RoleExecutionSettings({
             const state = devices.snapshotFor(device.id);
             const online = state?.status === "connected";
             const status = !registered.some((item) => item.id === device.id)
-              ? translate("已移除，无法派发", "Removed, unable to send")
+              ? translate("已移除，无法派发", "Removed, cannot dispatch")
               : !online
-                ? translate("离线，能力待核对", "Offline. Capability to be checked.")
+                ? translate("离线，能力待核对", "Offline, capabilities pending verification")
                 : !state?.snapshot.capabilities?.includes("device_tasks")
                   ? translate(
                       "已连接，暂不支持协作派发",
@@ -131,15 +131,15 @@ export function RoleExecutionSettings({
       <label>
         {translate("执行偏好", "Implementation Preferences")}
         <SelectField
-          aria-label={translate("角色执行偏好", "Role Implementation Preferences")}
+          aria-label={translate("角色执行偏好", "Role Execution Preferences")}
           value={execution?.preferredDeviceId || ""}
           onChange={(event) => update({ preferredDeviceId: event.target.value || undefined })}
         >
           <option value="">
-            {translate("按任务与实时环境选择", "Selection by task and real-time environment")}
+            {translate("按任务与实时环境选择", "Choose tasks and real-time environment")}
           </option>
           <option value="local">
-            {translate("优先在本机处理", "Priority processed on-board")}
+            {translate("优先在本机处理", "Prioritize processing on this computer")}
           </option>
           {choices
             .filter((device) => !restricted || execution?.allowedDeviceIds?.includes(device.id))
@@ -154,7 +154,7 @@ export function RoleExecutionSettings({
       <p className="form-hint">
         {translate(
           "明确指定的电脑优先；派发时仍需核对角色范围、项目与执行器授权。",
-          "Clear designation of computer priorities; roles, projects and executor authorizations still need to be checked when dispatched.",
+          "Prioritize computers with explicitly specified roles; verify role scope, project, and executor permissions when dispatching.",
         )}
       </p>
     </section>

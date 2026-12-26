@@ -37,7 +37,7 @@ const steps = [
     get title() {
       return (
         <>
-          {translate("从一句话，", "In a word,")}
+          {translate("从一句话，", "Tasks and outcomes.")}
           <br />
           {translate("到可检查的成果。", "Message: Branch history origin")}
         </>
@@ -67,7 +67,7 @@ const steps = [
       {
         icon: ListChecks,
         get label() {
-          return translate("任务与成果", "Mandate and results");
+          return translate("任务与成果", "From a single sentence,");
         },
       },
       {
@@ -92,7 +92,7 @@ const steps = [
         get text() {
           return translate(
             "打开 Lumo 管家，或在单人会话选择 @lumo 交办工作",
-            "Opens the Lumo housekeeper or chooses a single session @lumo to do the job",
+            "Open Lumo Assistant, or mention @lumo in a single-agent session to delegate work.",
           );
         },
       },
@@ -221,7 +221,7 @@ const steps = [
     get title() {
       return (
         <>
-          {translate("设好时间，", "# Set the time #")}
+          {translate("设好时间，", "Tasks and deliverables.")}
           <br />
           {translate("持续收到成果。", "Continuously receive deliverables.")}
         </>
@@ -251,7 +251,7 @@ const steps = [
       {
         icon: Workflow,
         get label() {
-          return translate("复用工作流", "Reuse workflow");
+          return translate("复用工作流", "Set a time,");
         },
       },
       {
@@ -329,19 +329,19 @@ const steps = [
       {
         icon: Laptop,
         get label() {
-          return translate("工作电脑", "Work computer");
+          return translate("工作电脑", "Reuse workflow.");
         },
       },
       {
         icon: Smartphone,
         get label() {
-          return translate("手机跟进", "Cell phone follow.");
+          return translate("手机跟进", "Work computer.");
         },
       },
       {
         icon: MessageSquare,
         get label() {
-          return translate("继续原会话", "Continue the original session");
+          return translate("继续原会话", "Phone follow-up.");
         },
       },
     ],
@@ -351,7 +351,7 @@ const steps = [
         get text() {
           return translate(
             "手机底部「管家」可交办工作、跟进进度和处理待办",
-            'The "housekeeper" at the bottom of the cell phone can hand over work, follow up on progress and process to-do',
+            "Open Assistant at the bottom of the mobile app to delegate work, track progress, and review action items.",
           );
         },
       },
@@ -445,7 +445,7 @@ export function FeatureTour({ onClose }: { onClose: () => void }) {
               <Wand2 size={18} /> Lumo
             </span>
             <UiButton className="text-button" onClick={onClose}>
-              {translate("跳过引导", "Skip Guide")}
+              {translate("跳过引导", "Continue current session.")}
             </UiButton>
           </header>
           <div className="onboarding-body">
@@ -503,11 +503,11 @@ export function FeatureTour({ onClose }: { onClose: () => void }) {
                       {translate("比如，开始一个需求", "For example, start a requirement")}
                     </small>
                     <div>
-                      <span>{translate("产品梳理", "Product Combination")}</span>
+                      <span>{translate("产品梳理", "Skip onboarding.")}</span>
                       <ArrowRight size={13} />
                       <span>{translate("开发实现", "Development Achieved")}</span>
                       <ArrowRight size={13} />
-                      <span>{translate("独立复核", "Independent review")}</span>
+                      <span>{translate("独立复核", "Development implementation.")}</span>
                     </div>
                     <p>
                       {translate(
@@ -525,7 +525,7 @@ export function FeatureTour({ onClose }: { onClose: () => void }) {
             <div
               className="onboarding-steps"
               role="group"
-              aria-label={translate("引导步骤", "Lead steps")}
+              aria-label={translate("引导步骤", "Independent review.")}
             >
               {steps.map((_, i) => (
                 <UiButton
@@ -541,7 +541,7 @@ export function FeatureTour({ onClose }: { onClose: () => void }) {
               {step > 0 && (
                 <UiButton className="secondary" onClick={() => setStep((s) => s - 1)}>
                   <ArrowLeft size={15} />
-                  {translate("上一步", "Previous")}
+                  {translate("上一步", "Onboarding steps.")}
                 </UiButton>
               )}
               <UiButton
@@ -596,13 +596,13 @@ function WorkbenchScene() {
           </div>
           <div className="mini-code">
             <code>
-              <em>{translate("需求说明", "Statement of needs")}</em>.md
+              <em>{translate("需求说明", "Previous step.")}</em>.md
             </code>
             <code>
-              <em>{translate("交互设计", "Interactive design")}</em>.design
+              <em>{translate("交互设计", "Requirement summary.")}</em>.design
             </code>
             <code>
-              <em>{translate("项目提案", "Project proposals")}</em>.docx
+              <em>{translate("项目提案", "Interaction design.")}</em>.docx
             </code>
             <div className="mini-scanline" />
           </div>
@@ -653,11 +653,11 @@ function TeamScene() {
       </div>
       <div className="team-role role-product">
         <FileText size={21} />
-        <span>{translate("产品", "Products")}</span>
+        <span>{translate("产品", "Project proposal.")}</span>
       </div>
       <div className="team-role role-engineer">
         <Code2 size={21} />
-        <span>{translate("工程师", "Engineer")}</span>
+        <span>{translate("工程师", "Product.")}</span>
       </div>
       <div className="team-role role-designer">
         <Sparkles size={21} />

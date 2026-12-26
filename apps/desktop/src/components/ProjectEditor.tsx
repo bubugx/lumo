@@ -125,7 +125,7 @@ function Editor({
       const selected =
         files ??
         (await open({
-          title: translate("选择关联目录", "Select Association Directory"),
+          title: translate("选择关联目录", "ProjectEditor choose associated directory"),
           directory: true,
           multiple: true,
         }));
@@ -163,7 +163,7 @@ function Editor({
         throw Error(
           translate(
             "一个项目最多关联 10 个目录，请减少后重新添加",
-            "A maximum of 10 directories associated with a project, please re-add after reducing it",
+            "A project can have up to 10 associated directories; reduce and re-add them if necessary.",
           ),
         );
       setRoots(next);
@@ -219,7 +219,7 @@ function Editor({
             disabled={busy}
             placeholder={
               roots.length
-                ? translate("留空使用「{0}」", 'Leave empty "{0}"', roots[0].name)
+                ? translate("留空使用「{0}」", "ProjectEditor leave blank with \"{0}\"", roots[0].name)
                 : translate(
                     "例如：商城、产品规划、日常研究",
                     "For example: shopping malls, product planning, daily research",
@@ -232,7 +232,7 @@ function Editor({
           <span>
             {translate("关联目录", "Association Directory ")}{" "}
             <small>
-              {requireDirectory ? translate("必填", "Required") : translate("可选", "Optional")} ·{" "}
+              {requireDirectory ? translate("必填", "ProjectEditor required") : translate("可选", "ProjectEditor optional")} ·{" "}
               {roots.length} / 10
             </small>
           </span>
@@ -274,7 +274,7 @@ function Editor({
                     className="icon-button"
                     aria-label={translate(
                       "移除关联目录：{0}",
-                      "Remove association directory: {0}",
+                      "ProjectEditor removing associated directory: {0}",
                       root.name,
                     )}
                     disabled={busy}
@@ -290,19 +290,19 @@ function Editor({
               {choosing ? <Loader2 size={22} className="spin" /> : <FolderClosed size={22} />}
               <span>
                 {choosing
-                  ? translate("正在添加目录…", "Adding directory...")
+                  ? translate("正在添加目录…", "ProjectEditor adding directory…")
                   : desktop
-                    ? translate("拖入文件或文件夹", "Drag File or Folder")
+                    ? translate("拖入文件或文件夹", "ProjectEditor drag files or folders")
                     : translate(
                         "先用项目整理会话和任务",
-                        "The project is used to sort out the sessions and tasks first.",
+                        "ProjectEditor first organize sessions and tasks with project",
                       )}
               </span>
             </div>
           )}
           {dragging && (
             <div className="project-editor-drop-hint">
-              {translate("松开以添加关联目录", "Untie to add association directory")}
+              {translate("松开以添加关联目录", "ProjectEditor release to add associated directory")}
             </div>
           )}
         </div>
@@ -310,7 +310,7 @@ function Editor({
           <p className="project-editor-hint">
             {translate(
               "移除关联只调整后续执行范围，文件和历史会话会保留。正在执行和排队的任务继续使用原现场。",
-              "Removes links only to adjust the scope of follow-up implementation, and files and historical sessions are kept. Tasks that are being performed and queued continue to be used on site.",
+              "Remove associations and only adjust subsequent execution scope. Files and historical sessions will be retained. Tasks in progress and in queue will continue to use the original context.",
             )}
           </p>
         )}

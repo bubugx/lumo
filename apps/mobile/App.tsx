@@ -2275,7 +2275,9 @@ function Mobile({ locale }: { locale: Locale }) {
       }}
     />
   );
-  const deviceNameLabel = mobileDeviceLabel(state.devices?.find((device) => device.id === deviceId));
+  const deviceNameLabel = mobileDeviceLabel(
+    state.devices?.find((device) => device.id === deviceId),
+  );
   const shareDeviceId =
     contentTab === "shares" &&
     connected &&

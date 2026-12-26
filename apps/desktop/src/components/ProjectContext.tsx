@@ -85,8 +85,8 @@ export function ProjectContext({ project, children }: { project: Workspace; chil
             {project.pinnedAt ? <PinOff size={15} /> : <Pin size={15} />}
             <span>
               {project.pinnedAt
-                ? translate("取消固定项目", "Cancel Fixed Items")
-                : translate("固定项目到顶部", "Fixed item to top")}
+                ? translate("取消固定项目", "ProjectContext unpin project")
+                : translate("固定项目到顶部", "ProjectContext pin project to top")}
             </span>
           </Context.Item>
           <Context.Item
@@ -96,7 +96,7 @@ export function ProjectContext({ project, children }: { project: Workspace; chil
             }
           >
             <Pencil size={15} />
-            <span>{translate("重命名项目…", "Rename Item...")}</span>
+            <span>{translate("重命名项目…", "ProjectContext rename project…")}</span>
           </Context.Item>
           <Context.Item
             className="menu-item session-menu-item"
@@ -114,7 +114,7 @@ export function ProjectContext({ project, children }: { project: Workspace; chil
             onSelect={() => action(() => void openProject(project.path, "folder"))}
           >
             <FolderOpen size={15} />
-            <span>{translate("在文件夹中打开", "Open in Folder")}</span>
+            <span>{translate("在文件夹中打开", "Open in folder")}</span>
           </Context.Item>
           <Context.Item
             className="menu-item session-menu-item"
@@ -125,7 +125,7 @@ export function ProjectContext({ project, children }: { project: Workspace; chil
             }
           >
             <Archive size={15} />
-            <span>{translate("查看项目归档会话", "View Project Archive Session")}</span>
+            <span>{translate("查看项目归档会话", "ProjectContext view archived project sessions")}</span>
           </Context.Item>
           <Context.Separator className="menu-separator" />
           <Context.Item
@@ -145,7 +145,7 @@ export function ProjectContext({ project, children }: { project: Workspace; chil
             }
           >
             <Trash2 size={15} />
-            <span>{translate("从列表移除项目", "Remove items from the list")}</span>
+            <span>{translate("从列表移除项目", "ProjectContext remove project from list")}</span>
           </Context.Item>
         </Context.Content>
       </Context.Portal>

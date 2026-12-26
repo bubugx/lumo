@@ -46,17 +46,17 @@ export function Subagents({ session }: { session?: Session }) {
   const failed = agents.filter((a) => a.state === "error").length;
   if (!session || !agents.length) return null;
   const summary = active.length
-    ? translate("{0} 个 · {1} 执行中", "{0} 1 {1} in progress", agents.length, active.length)
+    ? translate("{0} 个 · {1} 执行中", "{0} · {1} tasks are running.", agents.length, active.length)
     : agents.every((a) => a.state === "completed")
-      ? translate("{0} 已完成", "{0} finished", agents.length)
+      ? translate("{0} 已完成", "{0} tasks", agents.length)
       : translate(
           "{0} 个{1}",
           "{0} {1}",
           agents.length,
           failed
-            ? translate(" · {0} 失败", " {0} failed", failed)
+            ? translate(" · {0} 失败", " · {0} failed", failed)
             : unknown.length
-              ? translate(" · {0} 状态未确认", " • {0} status not confirmed", unknown.length)
+              ? translate(" · {0} 状态未确认", " · {0} status is not confirmed.", unknown.length)
               : "",
         );
   return (
@@ -66,7 +66,7 @@ export function Subagents({ session }: { session?: Session }) {
       </header>
       <UiButton
         className="execution-resource subagents-trigger"
-        aria-label={translate("查看子智能体：{0}", "View sub-intelligent: {0}", summary)}
+        aria-label={translate("查看子智能体：{0}", "View sub-agent: {0}", summary)}
         onClick={() => openSubagents(session.id)}
       >
         <Bot size={16} />
@@ -164,7 +164,7 @@ export function SubagentsPanel({ sessionId, visible }: { sessionId?: string; vis
                     <strong>{agent.name}</strong>
                     <small>
                       {agent.task ||
-                        translate("任务内容未由 Agent 提供", "Task content not provided by Agent")}
+                        translate("任务内容未由 Agent 提供", "Task content has not been provided by the agent.")}
                     </small>
                   </span>
                   <span className={`subagent-state ${agent.state}`}>
@@ -228,12 +228,12 @@ function SubagentDetails({ agent }: { agent: Subagent }) {
           <span>{[detail.model, detail.reasoningEffort].filter(Boolean).join(" · ")}</span>
         )}
       </div>
-      <h3>{translate("任务", "Tasks")}</h3>
+      <h3>{translate("任务", "Task")}</h3>
       <p className="subagent-task">
         {detail.task ||
-          translate("Agent 未提供任务内容。", "Agent did not provide the content of the mission.")}
+          translate("Agent 未提供任务内容。", "Subagents have not provided task content.")}
       </p>
-      {loading && <p role="status">{translate("正在读取完整记录…", "Reading full records...")}</p>}
+      {loading && <p role="status">{translate("正在读取完整记录…", "Reading full record…")}</p>}
       {error && (
         <div role="alert">
           <p>
@@ -253,7 +253,7 @@ function SubagentDetails({ agent }: { agent: Subagent }) {
           {agent.state === "running"
             ? translate(
                 "正在执行，返回结果后会实时更新。",
-                "Implementation is ongoing and will be updated in real time upon return.",
+                "Subagents are currently running and will be updated in real-time with the results.",
               )
             : agent.state === "unknown"
               ? translate(

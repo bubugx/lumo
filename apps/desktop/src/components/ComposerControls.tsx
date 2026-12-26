@@ -34,7 +34,7 @@ export const permissionModes = [
   {
     id: "ask" as const,
     get name() {
-      return translate("请求批准", "Permission granted.");
+      return translate("请求批准", "Composer Controls");
     },
     get description() {
       return translate(
@@ -47,7 +47,7 @@ export const permissionModes = [
   {
     id: "auto" as const,
     get name() {
-      return translate("自动审批", "Automatic approval");
+      return translate("自动审批", "Auto-approve");
     },
     get description() {
       return translate(
@@ -102,7 +102,7 @@ export function PermissionPicker({
       }
     >
       <div className="popover-heading">
-        {translate("Agent 应如何执行操作？", "How does Agent do it?")}
+        {translate("Agent 应如何执行操作？", "ComposerControls How should the Agent execute the operation?")}
       </div>
       {permissionModes.map((m) => (
         <UiButton
@@ -130,11 +130,11 @@ export function PermissionPicker({
             )
           : translate(
               "按当前 Agent 协议生效。",
-              "Entered into force on the current Agent protocol.",
+              "ComposerControls This will take effect based on the current Agent protocol.",
             )}
         {translate(
           "人工问答仍会等待你的回复。",
-          " The manual question and answer will still await your response.",
+          " ComposerControls Manual questions will still wait for your response.",
         )}
       </p>
     </Popover>
@@ -239,7 +239,7 @@ export function RoleDirectory({
         <UiButton
           className="plain"
           type="button"
-          aria-label={translate("当前会话并发设置", "Current session with settings")}
+          aria-label={translate("当前会话并发设置", "Current session concurrency settings in Composer Controls.")}
           onClick={() => {
             setOpen(false);
             setShowConcurrency(true);
@@ -279,12 +279,12 @@ export function RoleDirectory({
                 {session.teamRun?.tasks.filter(
                   (task) => task.roleId === r.id && task.status === "running",
                 ).length || 0}{" "}
-                {translate("项执行中 ·", " Under implementation.")}{" "}
+                {translate("项执行中 ·", " running ·")}{" "}
                 {r.execution?.allowedDeviceIds === undefined
                   ? translate("沿用会话电脑", "Continue Session Computer")
                   : translate(
                       "允许 {0} 台协作电脑",
-                      "Allow {0} co-operative computer",
+                      "ComposerControls {0} computers are allowed to collaborate.",
                       r.execution.allowedDeviceIds.length,
                     )}
               </small>
@@ -295,8 +295,8 @@ export function RoleDirectory({
             <UiButton
               type="button"
               className="icon-button"
-              title={translate("与 {0} 对话", "Dialogue with {0}", r.name)}
-              aria-label={translate("与 {0} 对话", "Dialogue with {0}", r.name)}
+              title={translate("与 {0} 对话", "Chat with {0}", r.name)}
+              aria-label={translate("与 {0} 对话", "Chat with {0}", r.name)}
               disabled={
                 disabled ||
                 !session.workspaceId ||
@@ -316,12 +316,12 @@ export function RoleDirectory({
               className="icon-button"
               title={translate(
                 "查看 {0} 的工作记录与资料",
-                "View work records and information on {0}",
+                "View the work record and data of {0} in Composer Controls.",
                 r.name,
               )}
               aria-label={translate(
                 "查看 {0} 的工作记录与资料",
-                "View work records and information on {0}",
+                "View the work record and data of {0} in Composer Controls.",
                 r.name,
               )}
               onClick={() => {
@@ -336,8 +336,8 @@ export function RoleDirectory({
             <UiButton
               type="button"
               className="icon-button"
-              title={translate("编辑角色 {0}", "Edit Role {0}", r.name)}
-              aria-label={translate("编辑角色 {0}", "Edit Role {0}", r.name)}
+              title={translate("编辑角色 {0}", "Edit role {0}", r.name)}
+              aria-label={translate("编辑角色 {0}", "Edit role {0}", r.name)}
               disabled={disabled}
               onClick={() => {
                 setOpen(false);
@@ -400,10 +400,10 @@ export function ComposerContexts({
         const resource = resources.find((item) => item.id === id);
         return (
           <span className="context-chip" key={id} title={resource?.path}>
-            {resource?.name || translate("资源已移除", "Resource Removed")}
+            {resource?.name || translate("资源已移除", "Composer Controls")}
             <UiButton
               type="button"
-              title={translate("移除引用 {0}", "Remove Reference {0}", resource?.name || id)}
+              title={translate("移除引用 {0}", "Remove reference to {0} in Composer Controls.", resource?.name || id)}
               disabled={disabled}
               onClick={() => onRemove(id)}
             >
@@ -514,7 +514,7 @@ export function ContextPicker({
       }
     >
       <div className="popover-heading">
-        {translate("添加", "Add ")}
+        {translate("添加", "Composer Controls ")}
         {contextLabels[kind]}
       </div>
       {searchable && (

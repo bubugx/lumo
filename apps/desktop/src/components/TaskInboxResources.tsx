@@ -106,7 +106,7 @@ function LocalTaskInboxResources({
   return (
     <section
       className="task-resources"
-      aria-label={translate("任务关联资源", "Mission-related resources")}
+      aria-label={translate("任务关联资源", "Computer Task Details · Task Association Resources")}
     >
       <header>
         <h3>
@@ -115,7 +115,7 @@ function LocalTaskInboxResources({
         </h3>
         <div>
           <RefreshButton
-            aria-label={translate("刷新任务资源", "Refresh Task Resources")}
+            aria-label={translate("刷新任务资源", "Refresh task resources")}
             onRefresh={async () => {
               const value = await call<{ resources: Resource[] }>("task_inbox_resources", {
                 id: item.id,
@@ -131,14 +131,14 @@ function LocalTaskInboxResources({
             onClick={() => setPicker(!picker)}
           >
             <Plus size={14} />
-            {translate("挂载资源", "Mount Resource")}
+            {translate("挂载资源", "Computer Task Details")}
           </Button>
         </div>
       </header>
       <p className="task-connection-hint">
         {translate(
           "把需求文档、设计稿和部署记录放在任务旁，打开时查看最新内容。开始执行或提交补充说明时，关联资源会提供给执行器。",
-          "Places the need documents, drafts and deployment records next to the task and check for updates when open. The associated resources are provided to the executor when starting or submitting additional instructions.",
+          "Place requirements documents, design drafts, and deployment records next to tasks, opening them to view the latest content. Resources will be provided to the executor when starting execution or submitting supplementary information.",
         )}
       </p>
       {error && (
@@ -148,23 +148,23 @@ function LocalTaskInboxResources({
           description={error}
         >
           <Button className="secondary" onClick={() => setRefresh((v) => v + 1)}>
-            {translate("重新读取", "Reread")}
+            {translate("重新读取", "Re-read")}
           </Button>
         </ErrorState>
       )}
       {!resources && !error && (
         <p role="status" className="task-connection-hint">
-          {translate("正在读取关联资源…", "Reading association resources...")}
+          {translate("正在读取关联资源…", "Reading associated resources…")}
         </p>
       )}
       {resources?.length === 0 && !picker && (
         <Empty
           size="compact"
           image={<Layers />}
-          title={translate("把工作资料放到任务里", "Put your work in the mission.")}
+          title={translate("把工作资料放到任务里", "Computer Task Details · Move Project Files to Task")}
           description={translate(
             "点击“挂载资源”，从会话中选择插件已有的需求文档、设计稿或部署记录。",
-            "Click the Mounting Resource to select from a session the required document, design script or deployment record that already exists for the plugin.",
+            "Click \"Mount Resources\" to select plugins in the session that have existing requirements documents, design sketches, or deployment records.",
           )}
         />
       )}
@@ -178,7 +178,7 @@ function LocalTaskInboxResources({
                   {resource.pluginName}
                   {translate(
                     " · 暂不可用，请检查插件、来源会话或刷新重试。",
-                    " • Not available for the time being, check plugins, source sessions or refresher tests.",
+                    " TaskInboxResources · Currently unavailable. Please check the plugins, source session, or refresh and retry.",
                   )}
                 </small>
               </div>
@@ -187,10 +187,10 @@ function LocalTaskInboxResources({
             )}
             <Button
               className="icon-button"
-              aria-label={translate("移除关联：{0}", "Remove association: {0}", resource.title)}
+              aria-label={translate("移除关联：{0}", "Computer Task Details · Remove Association: {0}", resource.title)}
               title={translate(
                 "移除关联，保留原资源",
-                "Remove connection, retain original resource",
+                "Remove association, keep original resources",
               )}
               disabled={disabled || !!busy}
               loading={busy === resource.key}
@@ -204,32 +204,32 @@ function LocalTaskInboxResources({
       {picker && (
         <div className="task-resource-picker">
           <label>
-            <span>{translate("资源来源会话", "Source Session")}</span>
+            <span>{translate("资源来源会话", "Task Inbox Resources · Session Source Resources")}</span>
             <Select
-              label={translate("资源来源会话", "Source Session")}
+              label={translate("资源来源会话", "Task Inbox Resources · Session Source Resources")}
               value={source}
               disabled={!!busy}
               onValueChange={setSource}
               options={[
-                { value: "", label: translate("选择来源会话", "Select Source Session") },
+                { value: "", label: translate("选择来源会话", "Computer Task Details · Select Session Source") },
                 ...candidates.map((session) => ({ value: session.id, label: session.name })),
               ]}
             />
           </label>
           {sourceError && (
             <ErrorState
-              title={translate("来源资源读取失败", "Source Read Failed")}
+              title={translate("来源资源读取失败", "Failed to read source resources")}
               error={sourceError}
               description={sourceError}
             >
               <Button className="secondary" onClick={() => setRefresh((v) => v + 1)}>
-                {translate("重新读取", "Reread")}
+                {translate("重新读取", "Re-read")}
               </Button>
             </ErrorState>
           )}
           {source && !available && !sourceError && (
             <p className="task-connection-hint" role="status">
-              {translate("正在读取插件资源…", "Reading plugin resources...")}
+              {translate("正在读取插件资源…", "Reading plugin resources…")}
             </p>
           )}
           {available?.errors.map((e) => (
@@ -241,7 +241,7 @@ function LocalTaskInboxResources({
             <p className="task-connection-hint">
               {translate(
                 "此会话暂无可挂载资源。可先在需求、设计或部署插件中创建内容，再刷新。",
-                "This session has no resources to mount. You can create content in the plugin that you want, design or deploy before refreshing it.",
+                "No mounted resources available in this session. You can create content in the requirements, design, or deployment plugins first, then refresh.",
               )}
             </p>
           )}
@@ -261,7 +261,7 @@ function LocalTaskInboxResources({
                   <small>
                     {r.pluginName}
                     {r.documentRevision
-                      ? translate(" · 正文 v{0}", " • Text v {0}", r.documentRevision)
+                      ? translate(" · 正文 v{0}", " Session Deliveries · Main Content v{0}", r.documentRevision)
                       : ""}
                   </small>
                 </span>

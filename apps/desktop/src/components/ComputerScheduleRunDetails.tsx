@@ -69,7 +69,7 @@ export default function ComputerScheduleRunDetails({
   }, [reference.deviceId, sessionReference.id, runReference.id, online]);
   return (
     <Modal
-      title={translate("{0} · 执行详情", "{0} Implementation Details", task.name)}
+      title={translate("{0} · 执行详情", "Computer Schedule Run Details · {0} · Execution Details", task.name)}
       className="computer-schedule-run-modal"
       onClose={onClose}
     >
@@ -78,7 +78,7 @@ export default function ComputerScheduleRunDetails({
         <span>{computerName(reference.deviceId)}</span>
         <span>
           {run.status === "approval"
-            ? translate("等待批准", "Pending approval")
+            ? translate("等待批准", "Computer Schedule Run Details")
             : run.status === "thinking"
               ? translate("执行中", "Running")
               : run.status === "completed"
@@ -95,7 +95,7 @@ export default function ComputerScheduleRunDetails({
           {translate("交付结果", "Delivery results")}
         </Button>
         <Button className={tab === "session" ? "active" : ""} onClick={() => setTab("session")}>
-          {translate("执行会话", "Execute Session")}
+          {translate("执行会话", "Computer Schedule Run Details")}
         </Button>
       </div>
       {tab === "result" && (
@@ -143,7 +143,7 @@ export default function ComputerScheduleRunDetails({
                   setError(
                     translate(
                       "文件保存在执行电脑，原消息尚未取回。可打开原会话读取更早记录后查看。",
-                      "The file is being saved on the computer and the original message has not yet been retrieved. You can view it after you have read the original session earlier.",
+                      "ComputerScheduleRunDetails Files are saved on the execution computer. The original message has not been retrieved yet. You can open the original session to read earlier records and view them.",
                     ),
                   );
               }}
@@ -171,10 +171,10 @@ export default function ComputerScheduleRunDetails({
             openComputerSession(reference.deviceId, sessionReference.id);
           }}
         >
-          {translate("打开原会话", "Open original session")}
+          {translate("打开原会话", "Computer Conversation")}
         </Button>
         <Button className="primary" onClick={onClose}>
-          {translate("关闭", "Close")}
+          {translate("关闭", "Preview Artifact")}
         </Button>
       </div>
       {artifact && (

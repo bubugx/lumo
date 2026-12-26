@@ -120,11 +120,11 @@ export function ApprovalCard({
               {onRespond
                 ? translate(
                     "请在任务所在电脑关联工作目录。保存后，管家会接着处理本次请求。",
-                    "This request will be followed by the housekeeper when it is saved.",
+                    "Link a working directory on the computer running this task. Lumo Assistant will continue the request after you save.",
                   )
                 : translate(
                     "为项目选择工作目录。保存后，管家会接着处理本次请求。",
-                    "Select a work directory for the project. After saving it, the housekeeper will proceed with the request.",
+                    "Choose a working directory for the project. Lumo Assistant will continue after you save.",
                   )}
             </p>
           </div>
@@ -191,7 +191,7 @@ export function ApprovalCard({
       className={`approval-card ${approval.question ? "question-card" : ""}`}
       aria-label={
         approval.question
-          ? translate("Agent 需要你的回答", "Agent, I need your answer.")
+          ? translate("Agent 需要你的回答", "The agent needs your response.")
           : translate("操作审批", "Operation approval")
       }
     >
@@ -244,7 +244,7 @@ export function ApprovalCard({
       <footer className={approval.question ? "decision-footer" : "approval-actions"}>
         {approval.question && (
           <span className="decision-footer-hint">
-            {translate("提交后 Agent 将继续执行", "After submission, Agent will continue")}
+            {translate("提交后 Agent 将继续执行", "After submission, the agent will continue to run.")}
           </span>
         )}
         <UiButton
@@ -278,9 +278,9 @@ export function ApprovalCard({
         >
           <Check size={14} />
           {sending
-            ? translate("正在提交…", "Submiting...")
+            ? translate("正在提交…", "Approval Card")
             : approval.question
-              ? translate("提交回答", "Submission of responses")
+              ? translate("提交回答", "Submit answer")
               : translate("允许此次操作", "Allow this operation")}
         </UiButton>
       </footer>

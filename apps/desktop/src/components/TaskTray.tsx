@@ -80,7 +80,7 @@ export function TaskTray({ session, embedded = false }: { session?: Session; emb
         detail={session.queueDetail}
         disabled={!!busy}
         busyId={busy}
-        editTitle={translate("移回输入框编辑", "Move back into the input box edit")}
+        editTitle={translate("移回输入框编辑", "Move task back to the input box edit")}
         onEdit={edit}
         onSend={(message) => send(message, true)}
         onResume={(message) => send(message, false)}
@@ -146,7 +146,7 @@ export function QueueTray<T extends QueueMessage>({
     setDragged("");
   };
   return (
-    <section className="queue-tray" aria-label={translate("待执行任务队列", "Pending task queues")}>
+    <section className="queue-tray" aria-label={translate("待执行任务队列", "Task tray, tasks in queue.")}>
       {paused && onResume && (
         <div className="queue-pause-notice" role="status">
           <AlertCircle size={15} />
@@ -161,7 +161,7 @@ export function QueueTray<T extends QueueMessage>({
                 : detail ||
                   translate(
                     "待执行任务已保留，检查当前结果后可继续。",
-                    "The tasks to be carried out are retained and can continue after checking the current results.",
+                    "Pending tasks are retained. Check the current results before continuing.",
                   )}
             </p>
           </div>
@@ -229,7 +229,7 @@ export function QueueTray<T extends QueueMessage>({
                   {m.queuePreparing && (
                     <>
                       <small>
-                        {translate("已入队 · 待准备", "We're in. We'll be ready.")}
+                        {translate("已入队 · 待准备", "Task tray, queued tasks, preparing.")}
                       </small>{" "}
                     </>
                   )}
@@ -238,7 +238,7 @@ export function QueueTray<T extends QueueMessage>({
                       <small>
                         {translate(
                           "完成当前任务后启动团队",
-                          "Start team after completion of current task",
+                          "Task tray, start team after completing current task.",
                         )}
                       </small>{" "}
                     </>
@@ -291,8 +291,8 @@ export function QueueTray<T extends QueueMessage>({
                   aria-label={translate("立即发送", "Send immediately")}
                   title={
                     m.pluginPush
-                      ? translate("优先处理插件事件", "Give priority to plugin events")
-                      : translate("立即发送为引导消息", "Send as a guide now.")
+                      ? translate("优先处理插件事件", "Task tray, prioritize plugin events.")
+                      : translate("立即发送为引导消息", "Task tray, send as guide message immediately.")
                   }
                   disabled={disabled || !!m.queuePending}
                   onClick={() => void onSend(m)}

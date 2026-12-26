@@ -81,7 +81,7 @@ export function knowledgeInfo(resource: Resource): KnowledgeInfo {
 }
 export async function pickKnowledgeFiles() {
   const value = await open({
-    title: translate("导入知识文档", "Importing Knowledge Documents"),
+    title: translate("导入知识文档", "Import knowledge documents"),
     multiple: true,
     filters: [
       { name: translate("知识文档", "Knowledge Document"), extensions: knowledgeExtensions },
@@ -173,7 +173,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
       const name = knowledgeImportName(paths);
       const result = await persist(name, [{ kind: "files", paths }], undefined, destination);
       s.notify(
-        translate("已解析 {0} 份文档", "Parsed {0} document", knowledgeInfo(result).documents),
+        translate("已解析 {0} 份文档", "{0} documents parsed", knowledgeInfo(result).documents),
       );
     } catch (e) {
       setError(errorText(e));
@@ -194,7 +194,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
         const cwd = scope.root;
         if (!cwd)
           throw new Error(
-            translate("知识库 {0} 的项目不可用", "The {0} project is not available", resource.name),
+            translate("知识库 {0} 的项目不可用", "KnowledgeLibrary · Knowledge library {0} is unavailable for project.", resource.name),
           );
         scopes.set(cwd, [...(scopes.get(cwd) || []), resource.path]);
       }
@@ -208,7 +208,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
       recordFeatureUsage("feature_knowledge");
       setRetrieval(
         results.some((result) => result.mode === "hybrid")
-          ? translate("全文 + 本地语义检索", "Full text + local syntax search")
+          ? translate("全文 + 本地语义检索", "Full text + local semantic search")
           : translate("全文检索", "Full-text search"),
       );
       const notices = [...new Set(results.map((result) => result.notice).filter(Boolean))];
@@ -246,7 +246,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
             onClick={() => beginEdit()}
           >
             <Plus size={14} />
-            {translate("添加", "Add")}
+            {translate("添加", "Composer Controls")}
           </UiButton>
         </div>
       </div>
@@ -269,9 +269,9 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
             onChange={changeQuery}
             label={translate(
               "搜索{0}知识库",
-              "Search for {0} knowledge base",
+              "Search {0} knowledge library",
               scopeState.view === "global"
-                ? translate("全局", "Global")
+                ? translate("全局", "Global Knowledge Library")
                 : translate("项目", "Project"),
             )}
           />
@@ -288,16 +288,16 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
         {hits && (
           <section
             className="knowledge-results"
-            aria-label={translate("知识库检索结果", "Retrieval of knowledge base")}
+            aria-label={translate("知识库检索结果", "Knowledge library search results")}
           >
             <p className="knowledge-retrieval-note">{retrieval}</p>
             <div className="knowledge-results-heading">
               <strong>
                 {hits.length
-                  ? translate("{0} 个相关片段", "{0} associated clips", hits.length)
+                  ? translate("{0} 个相关片段", "{0} related fragments", hits.length)
                   : translate(
                       "没有匹配的片段，试试其他关键词",
-                      "There are no matches. Try some other keywords.",
+                      "KnowledgeLibrary · No matching fragment, try other keywords.",
                     )}
               </strong>
               <UiButton
@@ -340,7 +340,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
                     {info.documents}
                     {translate(" 份文档", " Documents ")}
                     {info.chunks
-                      ? translate(" · {0} 个片段", " {0} Snippets", info.chunks)
+                      ? translate(" · {0} 个片段", " · {0} fragments", info.chunks)
                       : ""} ·{" "}
                     {info.indexedAt
                       ? translate(
@@ -348,7 +348,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
                           "Updated on {0}",
                           new Date(info.indexedAt * 1000).toLocaleString(getLocale()),
                         )
-                      : translate("首次使用时建立索引", "Indexing when first used")}
+                      : translate("首次使用时建立索引", "Create index on first use")}
                   </p>
                 </div>
                 <UiButton
@@ -367,7 +367,7 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
                 <UiButton
                   loading={busy === resource.id}
                   className="secondary"
-                  title={translate("更新 {0} 索引", "Update {0} Index", resource.name)}
+                  title={translate("更新 {0} 索引", "Updating {0} index", resource.name)}
                   disabled={!!busy || !rootFor(resource)}
                   onClick={() => {
                     setBusy(resource.id);
@@ -385,14 +385,14 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
                   disabled={!!busy || !rootFor(resource)}
                   onClick={() => beginEdit(resource)}
                 >
-                  {translate("编辑", "Edit")}
+                  {translate("编辑", "Edit Knowledge Library")}
                 </UiButton>
               </article>
               {!!info.warnings?.length && (
                 <details className="knowledge-warnings">
                   <summary>
                     {info.warnings.length}
-                    {translate(" 项导入提示", " Item Import Tips")}
+                    {translate(" 项导入提示", " Importing items prompt")}
                   </summary>
                   {info.warnings.map((warning, i) => (
                     <p key={i}>{warning}</p>
@@ -408,28 +408,28 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
             size="compact"
             title={
               scopeState.scanning
-                ? translate("正在读取知识库…", "Reading knowledge base...")
+                ? translate("正在读取知识库…", "Reading knowledge library…")
                 : resources.length
                   ? translate(
                       "没有匹配名称或路径的知识库",
-                      "No knowledge base matching name or path",
+                      "KnowledgeLibrary · No matching knowledge library with name or path.",
                     )
                   : scopeState.view === "global"
-                    ? translate("还没有全局知识库", "No global knowledge base yet.")
+                    ? translate("还没有全局知识库", "There is no global knowledge library")
                     : !scopeState.projectId
                       ? translate("还没有项目", "There's no project.")
-                      : translate("该项目还没有知识库", "The project has no knowledge base.")
+                      : translate("该项目还没有知识库", "This project does not have a knowledge library")
             }
             description={
               resources.length
                 ? translate(
                     "按回车检索文档内容。",
-                    "Press the return vehicle to retrieve the contents of the document.",
+                    "Press Enter to search document content.",
                   )
                 : scopeState.canCreate
                   ? translate(
                       "添加文档，随时检索与引用。",
-                      "Adds a document that can be retrieved and quoted at any time.",
+                      "KnowledgeLibrary · Add document, search and cite anytime.",
                     )
                   : undefined
             }
@@ -442,9 +442,9 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
               >
                 {translate(
                   "添加{0}知识库",
-                  "Add {0} Knowledge Base",
+                  "Add {0} knowledge library",
                   scopeState.view === "global"
-                    ? translate("全局", "Global")
+                    ? translate("全局", "Global Knowledge Library")
                     : translate("项目", "Project"),
                 )}
               </UiButton>
@@ -456,10 +456,10 @@ export function KnowledgeLibrary({ target }: { target?: SettingsTarget }) {
         <Modal
           title={translate(
             "{0}{1}知识库",
-            "{0} {1} Knowledge Base",
-            editing ? translate("编辑", "Edit") : translate("添加", "Add"),
+            "{0}{1} knowledge library",
+            editing ? translate("编辑", "Edit Knowledge Library") : translate("添加", "Composer Controls"),
             editorScope?.kind === "global"
-              ? translate("全局", "Global")
+              ? translate("全局", "Global Knowledge Library")
               : translate("项目", "Project"),
           )}
           onClose={() => setEditing(undefined)}
@@ -500,7 +500,7 @@ function KnowledgeForm({
     setSources((all) => all.map((source, j) => (i === j ? { ...source, ...change } : source)));
   const sourceType = (i: number) => (
     <Select
-      label={translate("来源 {0} 类型", "Source {0} Type", i + 1)}
+      label={translate("来源 {0} 类型", "Source {0} type", i + 1)}
       value={sources[i].kind}
       disabled={busy}
       options={[
@@ -516,7 +516,7 @@ function KnowledgeForm({
     <UiButton
       type="button"
       className="icon-button"
-      title={translate("移除来源 {0}", "Remove Source {0}", i + 1)}
+      title={translate("移除来源 {0}", "Remove source {0}", i + 1)}
       disabled={busy || sources.length === 1}
       onClick={() => setSources((all) => all.filter((_, j) => j !== i))}
     >
@@ -545,7 +545,7 @@ function KnowledgeForm({
             maxLength={100}
             value={name}
             disabled={busy}
-            placeholder={translate("例如：产品文档", "For example, product documents")}
+            placeholder={translate("例如：产品文档", "For example: product documentation")}
             onChange={(e) => setName(e.target.value)}
           />
         </label>
@@ -575,7 +575,7 @@ function KnowledgeForm({
                       source.kind === "files"
                         ? pickKnowledgeFiles()
                         : chooseDirectory(
-                            translate("选择知识文档目录", "Select Knowledge Document Directory"),
+                            translate("选择知识文档目录", "Choose knowledge library directory"),
                           ).then((p) => (p ? [p] : []))
                     )
                       .then((paths) => {
@@ -591,7 +591,7 @@ function KnowledgeForm({
                   {source.kind === "files" ? <FileText size={14} /> : <FolderOpen size={14} />}
                   {translate("选择", " Selection ")}
                   {source.kind === "files"
-                    ? translate("文档（可多选）", "Document (multiple options)")
+                    ? translate("文档（可多选）", "Select knowledge library documents")
                     : translate("目录", "Folder")}
                 </UiButton>
                 <ul className="knowledge-paths">
@@ -610,7 +610,7 @@ function KnowledgeForm({
                     {translate("文档地址", "Document Address")}
                   </span>
                   <UiInput
-                    aria-label={translate("来源 {0} 网页地址", "Source {0} web address", i + 1)}
+                    aria-label={translate("来源 {0} 网页地址", "Knowledge library source {0} URL", i + 1)}
                     required
                     disabled={busy}
                     value={source.url || ""}
@@ -637,7 +637,7 @@ function KnowledgeForm({
                 <small>
                   {translate(
                     "仅抓取同站点、同目录下的文档链接。登录后页面或依赖脚本的内容请导出文档后导入。",
-                    "Only captures the same site, links to documents under a directory. After login, the page or the content that depends on the script is imported after export of the document.",
+                    "Only grabs document links within the same site and directory. Content on pages or scripts that require export and import after login.",
                   )}
                 </small>
               </div>
@@ -653,7 +653,7 @@ function KnowledgeForm({
                   onChange={(e) => patch(i, { text: e.target.value })}
                   placeholder={translate(
                     "粘贴知识内容，保存后按片段检索…",
-                    "Paste knowledge content and retrieve by snippet...",
+                    "KnowledgeLibrary · Paste knowledge content, save and search by fragment…",
                   )}
                 />
               </label>
@@ -673,7 +673,7 @@ function KnowledgeForm({
       <p className="form-hint">
         {translate(
           "保存时解析并建立本地索引；Agent 只读取查询命中的片段。源文档保持原样，内容更新后可手动刷新索引。",
-          "parsing and creating local indexes when saving;Agent only reads segments of the query life. The source document remains as it is, and the contents are updated so that you can manually refresh the index.",
+          "Parse and establish local indexes when saving; Agents only read fragments matching queries. Source documents remain unchanged, and content updates can be manually refreshed.",
         )}
       </p>
       {error && <MessageFeedback>{error}</MessageFeedback>}

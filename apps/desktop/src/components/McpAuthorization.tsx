@@ -84,7 +84,7 @@ export function McpAuthorization({
               : inventory
                 ? translate("{0} 个可用工具", "{0} available tools", inventory.tools)
                 : error
-                  ? translate("工具暂不可用", "Tools not available")
+                  ? translate("工具暂不可用", "Tools are not available")
                   : translate("尚未检测", "Not tested yet")}
         </span>
       </div>
@@ -102,8 +102,8 @@ export function McpAuthorization({
           {inventory && (
             <UiButton
               className="icon-button"
-              title={translate("查看工具列表", "View Tool List")}
-              aria-label={translate("{0} 查看工具列表", "{0} View Tool List", name)}
+              title={translate("查看工具列表", "Tool list view")}
+              aria-label={translate("{0} 查看工具列表", "{0} tool list view", name)}
               onClick={() => setShowTools(true)}
             >
               <List size={15} />
@@ -112,7 +112,7 @@ export function McpAuthorization({
           <UiButton
             className="icon-button"
             title={translate("刷新工具", "Refresh Tool")}
-            aria-label={translate("{0} 刷新工具", "{0} Refresher", name)}
+            aria-label={translate("{0} 刷新工具", "{0} refresh tool", name)}
             disabled={busy || !desktop}
             loading={busy}
             onClick={() => void refresh()}
@@ -123,7 +123,7 @@ export function McpAuthorization({
       )}
       {showTools && inventory && (
         <Modal
-          title={translate("{0} · {1} 个工具", "{0} - {1}", name, inventory.tools)}
+          title={translate("{0} · {1} 个工具", "{0} · {1} tools", name, inventory.tools)}
           onClose={() => setShowTools(false)}
         >
           <div className="mcp-tool-list">
@@ -137,7 +137,7 @@ export function McpAuthorization({
               <p>
                 {translate(
                   "此服务未提供可调用工具。",
-                  "This service does not provide a callable tool.",
+                  "McpAuthorization This service does not provide callable tools.",
                 )}
               </p>
             )}

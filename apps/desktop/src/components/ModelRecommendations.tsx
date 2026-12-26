@@ -172,7 +172,7 @@ export function ModelRecommendations({
                 <Button
                   type="button"
                   className="secondary model-offer-setup"
-                  aria-label={translate("接入模型：{0}", "Access model: {0}", item.title)}
+                  aria-label={translate("接入模型：{0}", "Model Recommendations · Connect Model: {0}", item.title)}
                   title={translate("接入模型", "Access Model")}
                   onClick={() => setupModel(item, setup)}
                 >
@@ -182,7 +182,7 @@ export function ModelRecommendations({
                 <Button
                   type="button"
                   className="text-button model-offer-link"
-                  aria-label={translate("访问网站：{0}", "Website: {0}", item.title)}
+                  aria-label={translate("访问网站：{0}", "Model Recommendations · Visit Website: {0}", item.title)}
                   title={translate("访问官网", "Visit the network of officials")}
                   onClick={() => void visit(item, "website", item.url)}
                 >
@@ -192,7 +192,7 @@ export function ModelRecommendations({
                   <Button
                     type="button"
                     className="text-button model-offer-link"
-                    aria-label={translate("接入文档：{0}", "Access to document: {0}", item.title)}
+                    aria-label={translate("接入文档：{0}", "Model Recommendations · Connect Document: {0}", item.title)}
                     title={translate("接入文档", "Accessing documents")}
                     onClick={() => void visit(item, "docs", docsUrl)}
                   >
@@ -221,7 +221,7 @@ export function ModelRecommendations({
               {translate(" 家供应商", " Vendors")}
             </span>
             <span className="model-offer-collapse">
-              {translate("收起其他供应商", "Collection of other vendors")}
+              {translate("收起其他供应商", "Model Recommendations · Hide Other Suppliers")}
             </span>
           </summary>
           {cards(more)}

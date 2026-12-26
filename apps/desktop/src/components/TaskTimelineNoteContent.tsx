@@ -53,7 +53,7 @@ export function TaskTimelineNoteContent({
                 key={id}
                 className="secondary"
                 title={name}
-                aria-label={translate("打开引用会话 {0}", "Open reference session {0}", name)}
+                aria-label={translate("打开引用会话 {0}", "Open referenced session {0}", name)}
                 onClick={() => {
                   try {
                     openTaskTimelineSession(
@@ -209,7 +209,7 @@ function TimelineAttachmentImage({
       {error ? (
         <MessageFeedback>{error}</MessageFeedback>
       ) : (
-        !url && <p role="status">{translate("正在加载图片…", "Loading pictures...")}</p>
+        !url && <p role="status">{translate("正在加载图片…", "Loading Image…")}</p>
       )}
     </>
   );

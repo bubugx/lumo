@@ -38,10 +38,10 @@ export function ExecutionBar({ session }: { session?: Session }) {
       task.kind === "goal"
         ? translate("进行中的目标", "Ongoing objectives")
         : translate("循环任务", "Loop Tasks"),
-    paused: translate("已暂停", "Paused"),
+    paused: translate("已暂停", "Execution Paused"),
     complete: translate("目标已完成", "Target completed"),
     blocked: translate("等待处理", "Pending processing"),
-    error: translate("执行失败", "Implementation Failed"),
+    error: translate("执行失败", "Execution Failed"),
   };
   const Icon =
     task.status === "complete"
@@ -160,7 +160,7 @@ export function ExecutionForm({
       >
         <label>
           {kind === "goal"
-            ? translate("希望 Agent 完成什么？", "Hope Agent finishes what?")
+            ? translate("希望 Agent 完成什么？", "ExecutionBar · What do you want the agent to complete?")
             : translate("每次需要执行什么？", "What do you need to do every time?")}
           <UiTextarea
             autoFocus
@@ -172,7 +172,7 @@ export function ExecutionForm({
               kind === "goal"
                 ? translate(
                     "例如：完成登录模块并运行相关测试",
-                    "For example, complete login modules and run relevant tests",
+                    "ExecutionBar · For example: complete the login module and run related tests.",
                   )
                 : translate(
                     "例如：检查构建状态，有变化时整理结果",

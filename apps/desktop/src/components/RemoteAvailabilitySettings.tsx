@@ -55,7 +55,7 @@ export function RemoteAvailabilitySettings() {
   const toggles = [
     [
       "onPower",
-      translate("接电时保持远程可用", "Maintain remote access to electrical connection"),
+      translate("接电时保持远程可用", "Remote Availability Settings Keep Remote Availability When Plugging In"),
       translate(
         "拔电后恢复系统睡眠策略。",
         "The system's sleep strategy is restored after the power has been lifted.",
@@ -63,7 +63,7 @@ export function RemoteAvailabilitySettings() {
     ],
     [
       "duringTasks",
-      translate("执行任务时防止自动睡眠", "Prevent automatic sleep while on mission"),
+      translate("执行任务时防止自动睡眠", "Remote Availability Settings Prevent Automatic Sleep When Running Tasks"),
       translate(
         "低电量、合盖和手动睡眠仍受系统限制。",
         "Low electricity, combined caps and manual sleep continue to be systematically restricted.",
@@ -107,7 +107,7 @@ export function RemoteAvailabilitySettings() {
       ))}
       <details className="remote-wake-settings remote-disclosure">
         <summary>
-          {translate("睡眠唤醒设置", "Sleep awakening settings")}
+          {translate("睡眠唤醒设置", "Remote Availability Settings Sleep and Wake Settings")}
           <ChevronDown className="remote-disclosure-chevron" size={14} aria-hidden="true" />
         </summary>
         <form
@@ -121,16 +121,16 @@ export function RemoteAvailabilitySettings() {
           <p className="remote-wake-hint" id={`${formId}-hint`}>
             {translate(
               "需要支持网络唤醒的网卡，以及同一局域网内在线的唤醒桥。",
-              "Network awakening web cards need to be supported, as well as online awakening bridges within the same local area network.",
+              "Requires network wake-up capable NICs and a bridge online in the same local network.",
             )}
           </p>
           <div className="remote-wake-field">
             <label htmlFor={`${formId}-mac`}>
-              {translate("网卡 MAC 地址", "Netcard MAC Address")}
+              {translate("网卡 MAC 地址", "Network card MAC address")}
             </label>
             <Input
               id={`${formId}-mac`}
-              aria-label={translate("唤醒网卡地址", "Wake up webcard address")}
+              aria-label={translate("唤醒网卡地址", "Wake-up network card address")}
               aria-describedby={`${formId}-hint`}
               value={mac}
               placeholder="00:11:22:33:44:55"
@@ -142,11 +142,11 @@ export function RemoteAvailabilitySettings() {
           </div>
           <div className="remote-wake-field">
             <label htmlFor={`${formId}-broadcast`}>
-              {translate("局域网广播地址", "LAN broadcasting address")}
+              {translate("局域网广播地址", "Local network broadcast address")}
             </label>
             <Input
               id={`${formId}-broadcast`}
-              aria-label={translate("唤醒广播地址", "Wake up the radio address")}
+              aria-label={translate("唤醒广播地址", "Wake-up broadcast address")}
               value={broadcast}
               spellCheck={false}
               disabled={!status?.supported}
@@ -160,20 +160,20 @@ export function RemoteAvailabilitySettings() {
               disabled={busy || !status?.supported}
               aria-busy={busy}
             >
-              {translate("保存唤醒地址", "Save Awakening Address")}
+              {translate("保存唤醒地址", "Save wake-up broadcast address")}
             </Button>
           </div>
         </form>
       </details>
       {!desktop && (
         <p className="muted">
-          {translate("请在桌面应用中设置。", "Set it in the desktop application.")}
+          {translate("请在桌面应用中设置。", "Set wake-up address in desktop applications")}
         </p>
       )}
       <p className="muted">
         {translate(
           "关闭窗口继续运行；退出 Lumo 或注销会断开连接。",
-          "Closes the window and continues to run; exits Lumo or cancels connections.",
+          "After closing the window, continue running; disconnecting from Lumo or logging out will break the connection.",
         )}
       </p>
       {!!(error || status?.error) && <MessageFeedback>{error || status?.error}</MessageFeedback>}
