@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useConversationSource } from "../lib/conversation-source";
 import { useEffect, useRef, useState } from "react";
 import { MessageFeedback, Button } from "@lumo/ui";
@@ -32,8 +33,8 @@ export function MessageAttachment({
     <Button
       ref={previewButton}
       className="attachment-card attachment-preview"
-      title={`预览 ${name}`}
-      aria-label={`预览附件 ${name}`}
+      title={translate("预览 {0}", "Preview {0}", name)}
+      aria-label={translate("预览附件 {0}", "Preview attachment {0}", name)}
       disabled={!sessionId}
       data-message-file={!image && sessionId ? name : undefined}
       data-message-attachment={!image && sessionId ? id : undefined}
@@ -112,7 +113,10 @@ function readRemoteAttachment(
   messageId: string | undefined,
   id: string,
 ) {
-  if (!messageId) throw Error("附件所属消息不存在");
+  if (!messageId)
+    throw Error(
+      translate("附件所属消息不存在", "Attachment associated with the message does not exist"),
+    );
   return read(messageId, id, true);
 }
 
@@ -190,7 +194,7 @@ function AttachmentImage({
           crossOrigin="anonymous"
           src={url}
           alt={name}
-          onError={() => setError("无法读取图片")}
+          onError={() => setError(translate("无法读取图片", "Could not read image"))}
         />
       ) : (
         preview && <img src={preview} alt="" data-thumbnail />
@@ -198,7 +202,7 @@ function AttachmentImage({
       {error ? (
         <MessageFeedback>{error}</MessageFeedback>
       ) : (
-        !url && <p role="status">正在加载图片…</p>
+        !url && <p role="status">{translate("正在加载图片…", "Loading pictures...")}</p>
       )}
     </>
   );

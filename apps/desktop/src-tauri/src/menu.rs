@@ -1,3 +1,4 @@
+use crate::language::Locale;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 use tauri::{
@@ -7,9 +8,17 @@ use tauri::{
 use tauri_plugin_global_shortcut::{Modifiers, Shortcut};
 
 type Bindings = BTreeMap<String, String>;
+#[cfg(not(target_os = "linux"))]
+type Localize = Box<dyn Fn(Locale) -> tauri::Result<()> + Send + Sync>;
+
+struct MenuItems {
+    shortcuts: BTreeMap<String, MenuItem<tauri::Wry>>,
+    #[cfg(not(target_os = "linux"))]
+    labels: Vec<Localize>,
+}
 
 pub struct ShortcutMenu {
-    items: BTreeMap<String, MenuItem<tauri::Wry>>,
+    items: Mutex<MenuItems>,
     bindings: Mutex<Bindings>,
     #[cfg(target_os = "macos")]
     pub recording: std::sync::atomic::AtomicBool,
@@ -19,7 +28,9 @@ pub struct ShortcutMenu {
 impl ShortcutMenu {
     pub fn window_shortcut(&self, binding: &str) -> Option<&'static str> {
         let bindings = self.bindings.lock().unwrap();
-        ["search", "close"].into_iter().find(|id| bindings[*id] == binding)
+        ["search", "close"]
+            .into_iter()
+            .find(|id| bindings[*id] == binding)
     }
 }
 
@@ -29,7 +40,8 @@ pub fn set_app_shortcuts(app: AppHandle, view: Webview, bindings: Bindings) -> R
         return Err("快捷键设置来源无效".into());
     }
     let menu = app.state::<ShortcutMenu>();
-    if bindings.len() != menu.items.len() || bindings.keys().ne(menu.items.keys()) {
+    let items = menu.items.lock().unwrap();
+    if bindings.len() != items.shortcuts.len() || bindings.keys().ne(items.shortcuts.keys()) {
         return Err("快捷键命令无效".into());
     }
     let mut unique = HashSet::new();
@@ -49,9 +61,9 @@ pub fn set_app_shortcuts(app: AppHandle, view: Webview, bindings: Bindings) -> R
         // The renderer routes Find according to focus, so Monaco keeps its shortcut.
         .filter(|(id, binding)| id.as_str() != "findMessage" && previous[*id] != **binding);
     for (id, binding) in changed.clone() {
-        if let Err(error) = menu.items[id].set_accelerator(Some(binding.as_str())) {
+        if let Err(error) = items.shortcuts[id].set_accelerator(Some(binding.as_str())) {
             for (id, _) in changed {
-                let _ = menu.items[id].set_accelerator(Some(previous[id].as_str()));
+                let _ = items.shortcuts[id].set_accelerator(Some(previous[id].as_str()));
             }
             return Err(error.to_string());
         }
@@ -78,7 +90,24 @@ pub fn set_app_shortcut_recording(
     Ok(())
 }
 
-pub fn install(app: &AppHandle) -> tauri::Result<()> {
+pub fn set_locale(app: &AppHandle, locale: Locale) -> tauri::Result<()> {
+    let menu = app.state::<ShortcutMenu>();
+    #[cfg(target_os = "linux")]
+    {
+        let mut items = menu.items.lock().unwrap();
+        let bindings = menu.bindings.lock().unwrap().clone();
+        // Muda builds GTK submenu labels inside a custom child widget. Updating the
+        // GtkMenuItem label does not update that child, so rebuild from the current bindings.
+        *items = install_items(app, locale, &bindings)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    for set_text in &menu.items.lock().unwrap().labels {
+        set_text(locale)?;
+    }
+    Ok(())
+}
+
+pub fn install(app: &AppHandle, locale: Locale) -> tauri::Result<()> {
     let primary = if cfg!(target_os = "macos") {
         "Cmd"
     } else {
@@ -90,6 +119,33 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     for binding in bindings.values_mut() {
         *binding = binding.replace("CmdOrCtrl", primary);
     }
+    let items = install_items(app, locale, &bindings)?;
+    app.manage(ShortcutMenu {
+        items: Mutex::new(items),
+        bindings: Mutex::new(bindings),
+        #[cfg(target_os = "macos")]
+        recording: Default::default(),
+    });
+    Ok(())
+}
+
+fn install_items(app: &AppHandle, locale: Locale, bindings: &Bindings) -> tauri::Result<MenuItems> {
+    #[cfg(not(target_os = "linux"))]
+    let mut labels: Vec<Localize> = Vec::new();
+    macro_rules! localized {
+        ($chinese:literal, $english:literal, |$text:ident| $create:expr) => {{
+            let $text = locale.text($chinese, $english);
+            let item = $create?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                let handle = item.clone();
+                labels.push(Box::new(move |locale| {
+                    handle.set_text(locale.text($chinese, $english))
+                }));
+            }
+            item
+        }};
+    }
     let item = |id: &str, text: &str, shortcut: Option<&str>| {
         MenuItem::with_id(app, id, text, true, shortcut)
     };
@@ -99,107 +155,185 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         "Lumo",
         true,
         &[
-            &Native::about(
+            &localized!("关于 Lumo", "About Lumo", |text| Native::about(
                 app,
-                Some("关于 Lumo"),
+                Some(text),
                 Some(AboutMetadata {
                     name: Some("Lumo".into()),
                     version: Some(app.package_info().version.to_string()),
                     ..Default::default()
                 }),
-            )?,
-            &item("settings", "设置…", Some(&bindings["settings"]))?,
-            &item("updates", "检查更新…", None)?,
+            )),
+            &localized!("设置…", "Settings…", |text| item(
+                "settings",
+                text,
+                Some(&bindings["settings"])
+            )),
+            &localized!("检查更新…", "Check for Updates…", |text| item(
+                "updates", text, None
+            )),
             &separator()?,
             #[cfg(not(windows))]
-            &Native::services(app, Some("服务"))?,
+            &localized!("服务", "Services", |text| Native::services(
+                app,
+                Some(text)
+            )),
             #[cfg(not(windows))]
             &separator()?,
-            &Native::hide(app, Some("隐藏 Lumo"))?,
+            &localized!("隐藏 Lumo", "Hide Lumo", |text| Native::hide(
+                app,
+                Some(text)
+            )),
             #[cfg(not(windows))]
-            &Native::hide_others(app, Some("隐藏其他应用"))?,
+            &localized!("隐藏其他应用", "Hide Others", |text| {
+                Native::hide_others(app, Some(text))
+            }),
             #[cfg(not(windows))]
-            &Native::show_all(app, Some("显示全部"))?,
+            &localized!("显示全部", "Show All", |text| Native::show_all(
+                app,
+                Some(text)
+            )),
             &separator()?,
-            &Native::quit(app, Some("退出 Lumo"))?,
+            &localized!("退出 Lumo", "Quit Lumo", |text| Native::quit(
+                app,
+                Some(text)
+            )),
         ],
     )?;
-    let file = Submenu::with_items(
+    let file = localized!("文件", "File", |text| Submenu::with_items(
         app,
-        "文件",
+        text,
         true,
         &[
-            &item("new", "新建会话", Some(&bindings["new"]))?,
-            &item("project", "添加项目…", Some(&bindings["project"]))?,
-            &item("search", "全局搜索…", Some(&bindings["search"]))?,
+            &localized!("新建会话", "New Chat", |text| item(
+                "new",
+                text,
+                Some(&bindings["new"])
+            )),
+            &localized!("添加项目…", "Add Project…", |text| item(
+                "project",
+                text,
+                Some(&bindings["project"])
+            )),
+            &localized!("全局搜索…", "Search Everywhere…", |text| item(
+                "search",
+                text,
+                Some(&bindings["search"])
+            )),
             &separator()?,
-            &item("close", "关闭当前工具、会话或窗口", Some(&bindings["close"]))?,
+            &localized!(
+                "关闭当前工具、会话或窗口",
+                "Close Active Tool, Chat, or Window",
+                |text| item("close", text, Some(&bindings["close"]))
+            ),
         ],
-    )?;
+    ));
     #[cfg(target_os = "macos")]
     let (undo, redo, select_all) = (
-        item("edit-undo", "撤销", Some("CmdOrCtrl+Z"))?,
-        item("edit-redo", "重做", Some("CmdOrCtrl+Shift+Z"))?,
-        item("edit-select-all", "全选", Some("CmdOrCtrl+A"))?,
+        localized!("撤销", "Undo", |text| item(
+            "edit-undo",
+            text,
+            Some("CmdOrCtrl+Z")
+        )),
+        localized!("重做", "Redo", |text| item(
+            "edit-redo",
+            text,
+            Some("CmdOrCtrl+Shift+Z")
+        )),
+        localized!("全选", "Select All", |text| item(
+            "edit-select-all",
+            text,
+            Some("CmdOrCtrl+A")
+        )),
     );
     #[cfg(not(target_os = "macos"))]
     let (undo, redo, select_all) = (
-        Native::undo(app, Some("撤销"))?,
-        Native::redo(app, Some("重做"))?,
-        Native::select_all(app, Some("全选"))?,
+        localized!("撤销", "Undo", |text| Native::undo(app, Some(text))),
+        localized!("重做", "Redo", |text| Native::redo(app, Some(text))),
+        localized!("全选", "Select All", |text| Native::select_all(
+            app,
+            Some(text)
+        )),
     );
-    let edit = Submenu::with_items(
+    let edit = localized!("编辑", "Edit", |text| Submenu::with_items(
         app,
-        "编辑",
+        text,
         true,
         &[
             &undo,
             &redo,
             &separator()?,
-            &Native::cut(app, Some("剪切"))?,
-            &Native::copy(app, Some("复制"))?,
-            &Native::paste(app, Some("粘贴"))?,
+            &localized!("剪切", "Cut", |text| Native::cut(app, Some(text))),
+            &localized!("复制", "Copy", |text| Native::copy(app, Some(text))),
+            &localized!("粘贴", "Paste", |text| Native::paste(app, Some(text))),
             &select_all,
             &separator()?,
-            &item("findMessage", "在当前会话查找消息…", None)?,
+            &localized!(
+                "在当前会话查找消息…",
+                "Find in Current Chat…",
+                |text| item("findMessage", text, None)
+            ),
         ],
-    )?;
-    let view = Submenu::with_items(
+    ));
+    let view = localized!("视图", "View", |text| Submenu::with_items(
         app,
-        "视图",
+        text,
         true,
         &[
-            &item("sidebar", "展开 / 收起会话列表", Some(&bindings["sidebar"]))?,
-            &item("tools", "展开 / 收起工具面板", Some(&bindings["tools"]))?,
-            &item("pet", "显示桌面 Lumo", None)?,
+            &localized!(
+                "展开 / 收起会话列表",
+                "Toggle Chat Sidebar",
+                |text| item("sidebar", text, Some(&bindings["sidebar"]))
+            ),
+            &localized!("展开 / 收起工具面板", "Toggle Tools Panel", |text| {
+                item("tools", text, Some(&bindings["tools"]))
+            }),
+            &localized!("显示桌面 Lumo", "Show Desktop Lumo", |text| item(
+                "pet", text, None
+            )),
             &separator()?,
             // The predefined fullscreen item is disabled on Windows.
             #[cfg(windows)]
-            &item("toggle-fullscreen", "切换全屏", None)?,
+            &localized!("切换全屏", "Toggle Full Screen", |text| item(
+                "toggle-fullscreen", text, None
+            )),
             #[cfg(not(windows))]
-            &Native::fullscreen(app, Some("进入全屏"))?,
+            &localized!("进入全屏", "Enter Full Screen", |text| {
+                Native::fullscreen(app, Some(text))
+            }),
         ],
-    )?;
-    let window = Submenu::with_items(
+    ));
+    let window = localized!("窗口", "Window", |text| Submenu::with_items(
         app,
-        "窗口",
+        text,
         true,
         &[
-            &Native::minimize(app, Some("最小化"))?,
-            &Native::maximize(app, Some("缩放"))?,
+            &localized!("最小化", "Minimize", |text| Native::minimize(
+                app,
+                Some(text)
+            )),
+            &localized!("缩放", "Zoom", |text| Native::maximize(app, Some(text))),
             &separator()?,
-            &item("main", "显示主窗口", None)?,
+            &localized!("显示主窗口", "Show Main Window", |text| item(
+                "main", text, None
+            )),
         ],
-    )?;
-    let help = Submenu::with_items(
+    ));
+    let help = localized!("帮助", "Help", |text| Submenu::with_items(
         app,
-        "帮助",
+        text,
         true,
         &[
-            &item("shortcuts", "键盘快捷键", None)?,
-            &item("help", "使用说明", None)?,
+            &localized!("键盘快捷键", "Keyboard Shortcuts", |text| item(
+                "shortcuts",
+                text,
+                None
+            )),
+            &localized!("使用说明", "User Guide", |text| item(
+                "help", text, None
+            )),
         ],
-    )?;
+    ));
     let mut items = BTreeMap::new();
     for submenu in [&application, &file, &edit, &view] {
         for item in submenu.items()? {
@@ -211,12 +345,6 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             }
         }
     }
-    app.manage(ShortcutMenu {
-        items,
-        bindings: Mutex::new(bindings),
-        #[cfg(target_os = "macos")]
-        recording: Default::default(),
-    });
     app.set_menu(Menu::with_items(
         app,
         &[&application, &file, &edit, &view, &window, &help],
@@ -226,7 +354,11 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         window.set_as_windows_menu_for_nsapp()?;
         help.set_as_help_menu_for_nsapp()?;
     }
-    Ok(())
+    Ok(MenuItems {
+        shortcuts: items,
+        #[cfg(not(target_os = "linux"))]
+        labels,
+    })
 }
 pub fn action(app: &AppHandle, id: &str) {
     if id == "close" {

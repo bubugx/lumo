@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { rememberAgentSelection } from "../src/lib/agent-selection";
-import { inspectLaunchSelection, recommendedLaunchSelection } from "../src/lib/launch-selection";
+import {
+  applyLaunchModelPatch,
+  inspectLaunchSelection,
+  recommendedLaunchSelection,
+} from "../src/lib/launch-selection";
+import { setLanguagePreference } from "../src/lib/i18n";
 import type { Agent, Detection, Profile, ProviderInstance } from "../src/lib/types";
 import type { Hub } from "../src/lib/hub-types";
 import { sessionActions } from "../src/lib/hub-sessions";
@@ -29,6 +34,24 @@ const detected = (id: string, readiness: Detection["readiness"]): Detection => (
 afterEach(() => vi.unstubAllGlobals());
 
 describe("new user launch selection", () => {
+  it("keeps session-only fields out of onboarding when a native model changes", () => {
+    const choice = { agentId: "codex", profileId: "", providerInstanceId: "work" };
+    const next = applyLaunchModelPatch(
+      { ...choice, nativeModel: "old", reasoningEffort: "high" },
+      { profileId: "", nativeModel: "new", nativeIds: {}, reasoningEffort: undefined },
+    );
+    expect(next).toStrictEqual({ ...choice, nativeModel: "new", reasoningEffort: undefined });
+    expect(applyLaunchModelPatch(next, { reasoningEffort: "low" })).toStrictEqual({
+      ...next,
+      reasoningEffort: "low",
+    });
+    expect(applyLaunchModelPatch(next, { nativeModel: undefined, nativeIds: {} })).toStrictEqual({
+      ...choice,
+      nativeModel: undefined,
+      reasoningEffort: undefined,
+    });
+  });
+
   it("keeps the explicitly selected native account when login expires despite a saved API profile", () => {
     const storage = new Map<string, string>();
     vi.stubGlobal("localStorage", {
@@ -127,6 +150,21 @@ describe("new user launch selection", () => {
     expect(inspectLaunchSelection(s, { agentId: "claude", profileId: "company" }).state).toBe(
       "unverified",
     );
+  });
+  it("shows connection requirements in the manually selected app language", async () => {
+    vi.stubGlobal("localStorage", { setItem() {} });
+    await setLanguagePreference("en");
+    try {
+      const s = state([detected("codex", "login_required"), detected("claude", "ready")]);
+      expect(inspectLaunchSelection(s, { agentId: "codex", profileId: "" }).reason).toBe(
+        "Sign in to the selected agent.",
+      );
+      expect(inspectLaunchSelection(s, { agentId: "claude", profileId: "deleted" }).reason).toBe(
+        "Enter the base URL, model ID, and API key for the custom model.",
+      );
+    } finally {
+      await setLanguagePreference("system");
+    }
   });
   it("keeps unknown CLI auth usable without claiming it has completed a task", () => {
     const s = state([detected("cursor", "unknown")]);

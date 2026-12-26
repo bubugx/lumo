@@ -47,3 +47,9 @@ it("skips an oversized entry without losing later entries", () => {
   expect(data.resources.map((r) => r.name)).toEqual(["next"]);
   expect(data.omitted.resources).toBe(1);
 });
+it("keeps a child workflow when one resource would consume almost the whole budget", () => {
+  const data = render(["x".repeat(17_743), "tiny", "small"]);
+  expect(data.workflows).toEqual([{ id: "child", name: "Child" }]);
+  expect(data.resources.map((r) => r.name)).toEqual(["tiny", "small"]);
+  expect(data.omitted.resources).toBe(1);
+});

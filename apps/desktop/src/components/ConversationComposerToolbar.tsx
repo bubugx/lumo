@@ -1,6 +1,7 @@
+import { t as translate } from "../lib/i18n";
 import type { ReactNode } from "react";
 import { Plus } from "lucide-react";
-import type { initialAgentDiscovery } from "../lib/agent-detection";
+import { agentDiscoveryLabel, type AgentDiscovery } from "../lib/agent-detection";
 import { useHub } from "../lib/store";
 import { agentSelection } from "../lib/agent-selection";
 import type { Agent, PermissionMode, Session } from "../lib/types";
@@ -23,13 +24,16 @@ export function ComposerAddMenu({
 }) {
   return (
     <Menu
-      label="添加内容"
+      label={translate("添加内容", "Add content")}
       trigger={<Plus size={19} />}
       items={[
-        { label: "添加文件或图片", onSelect: onPickFiles },
+        { label: translate("添加文件或图片", "Add files or images"), onSelect: onPickFiles },
         ...(onPickContext
           ? (Object.keys(contextLabels) as ContextKind[]).map((kind) => ({
-              label: kind === "skill" ? "添加 Skill" : `添加${contextLabels[kind]}`,
+              label:
+                kind === "skill"
+                  ? translate("添加 Skill", "Add Skill")
+                  : translate("添加{0}", "Add {0}", contextLabels[kind]),
               onSelect: () => onPickContext(kind),
             }))
           : []),
@@ -95,7 +99,7 @@ export function ConversationComposerToolbar({
   >;
   agent?: Agent;
   installed: Agent[];
-  discovery?: ReturnType<typeof initialAgentDiscovery>;
+  discovery?: AgentDiscovery;
   permission: PermissionMode;
   onPermissionChange: (mode: PermissionMode) => void;
   onPickFiles: () => void;
@@ -132,23 +136,27 @@ export function ConversationComposerToolbar({
         team ?? (
           <>
             <Select
-              label="选择 Agent"
+              label={translate("选择 Agent", "Choose an agent")}
               value={agent?.id || ""}
               disabled={disabled}
               options={installed.map(({ id, name }) => ({ value: id, label: name }))}
               placeholder={
-                discovery?.label ??
-                (agent ? "当前 Agent 不可用" : installed.length ? "请选择 Agent" : "无可用 Agent")
+                agentDiscoveryLabel(discovery) ??
+                (agent
+                  ? translate("当前 Agent 不可用", "Current agent unavailable")
+                  : installed.length
+                    ? translate("请选择 Agent", "Choose an agent")
+                    : translate("无可用 Agent", "No agent available"))
               }
               onValueChange={(agentId) => {
                 onLeaveAgent?.();
                 patch({ agentId, ...agentSelection(agentId), nativeIds: {} });
               }}
             />
-            {discovery?.retry && (
+            {discovery === "failed" && (
               <RefreshButton
-                title="重新检测 Agent"
-                aria-label="重新检测 Agent"
+                title={translate("重新检测 Agent", "Recheck agents")}
+                aria-label={translate("重新检测 Agent", "Recheck agents")}
                 onRefresh={() => useHub.getState().detect()}
               />
             )}

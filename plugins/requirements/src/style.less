@@ -2092,6 +2092,7 @@ button svg {
   padding: 12px 14px;
 }
 .gantt-axis > div {
+  container: gantt-axis / inline-size;
   position: relative;
   margin-right: 20px;
 }
@@ -2105,6 +2106,16 @@ button svg {
 }
 .gantt-axis time:last-child {
   transform: translateX(-100%);
+}
+@container gantt-axis (max-width: 320px) {
+  .gantt-axis time:not(:first-child):not(:nth-child(4)):not(:last-child) {
+    display: none;
+  }
+}
+@container gantt-axis (max-width: 170px) {
+  .gantt-axis time:nth-child(4) {
+    display: none;
+  }
 }
 .gantt-row {
   min-height: 54px;

@@ -1,3 +1,4 @@
+import { getLocale, t as translate } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
 import { ChevronRight, Gauge, Info, X } from "lucide-react";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
@@ -21,7 +22,7 @@ import {
   type UsageRecord,
   type UsageTrendPoint,
 } from "../lib/agent-usage";
-import { initialAgentDiscovery } from "../lib/agent-detection";
+import { agentDiscoveryLabel, initialAgentDiscovery } from "../lib/agent-detection";
 import { agentSelection, rememberAgentSelection } from "../lib/agent-selection";
 import {
   useComputerConnection,
@@ -40,13 +41,15 @@ import { RefreshButton } from "./RefreshButton";
 import { ToolIconButton } from "./Tooltip";
 import "../agent-usage.less";
 
-const cachePercent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
-const trendDate = new Intl.DateTimeFormat("zh-CN", {
-  month: "numeric",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
+const cachePercent = () =>
+  new Intl.NumberFormat(getLocale(), { style: "percent", maximumFractionDigits: 1 });
+const trendDate = () =>
+  new Intl.DateTimeFormat(getLocale(), {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 
 export function UsageViewer({
   showCurrentAgent = true,
@@ -152,31 +155,45 @@ export function UsageViewer({
     };
   }, [agentId, canReadActive, instanceId, open, quota?.updatedAt]);
 
-  let status = "暂无额度数据";
-  if (remote) status = "远程会话额度暂不可查看";
-  else if (profileId) status = "自定义模型配置的额度由服务商提供";
-  else if (instanceId && !instance) status = "账号已移除";
-  else if (!agent || !supportsQuota(agent, instanceId)) status = "暂不支持查询订阅额度";
-  else if (!installed) status = discovery?.label ?? "未检测到 CLI，暂无法查询额度";
+  let status = translate("暂无额度数据", "No quota data available.");
+  if (remote)
+    status = translate("远程会话额度暂不可查看", "Remote session amount is not yet visible");
+  else if (profileId)
+    status = translate(
+      "自定义模型配置的额度由服务商提供",
+      "The amount of the custom model configuration is provided by the service provider",
+    );
+  else if (instanceId && !instance) status = translate("账号已移除", "Account removed");
+  else if (!agent || !supportsQuota(agent, instanceId))
+    status = translate("暂不支持查询订阅额度", "Subscription quota checks are unavailable");
+  else if (!installed)
+    status =
+      agentDiscoveryLabel(discovery) ??
+      translate("未检测到 CLI，暂无法查询额度", "CLI not detected, cannot query amount");
   else if (summary)
-    status = `${summary.name} ${read?.error ? "上次剩余" : "剩余"} ${quotaRemaining(summary.window.usedPercent)}`;
+    status = `${summary.name} ${read?.error ? translate("上次剩余", "Tasks remaining from last round") : translate("剩余", "Remaining")} ${quotaRemaining(summary.window.usedPercent)}`;
   else if (read?.error) status = read.error;
-  else if (read?.reading) status = "正在查询额度…";
-  else if (quota?.ordinaryUsageAllowed === false) status = "订阅额度当前不可用";
-  else if (windows.length) status = "额度待刷新";
-  else if (hasCredits) status = "查看账号点数";
-  else if (quota) status = quota.reason || "当前账号未返回订阅额度";
+  else if (read?.reading) status = translate("正在查询额度…", "Querying amount...");
+  else if (quota?.ordinaryUsageAllowed === false)
+    status = translate("订阅额度当前不可用", "Current subscription quota is unavailable");
+  else if (windows.length) status = translate("额度待刷新", "Amount to be refreshed");
+  else if (hasCredits) status = translate("查看账号点数", "View account points");
+  else if (quota)
+    status =
+      quota.reason ||
+      translate("当前账号未返回订阅额度", "Current account has not returned subscription quota.");
   const hint = activeAgent
     ? [
         activeAgent.name,
-        instance?.name || (!instanceId && !profileId ? "默认账号" : undefined),
+        instance?.name ||
+          (!instanceId && !profileId ? translate("默认账号", "Default account") : undefined),
         status,
       ]
         .filter(Boolean)
         .join(" · ")
     : remote
       ? status
-      : "用量统计";
+      : translate("用量统计", "Usage statistics");
 
   const refreshAccounts = (refresh?: typeof refreshStaleAccountQuota) => {
     const accounts = agents.flatMap((item) => {
@@ -195,7 +212,7 @@ export function UsageViewer({
   return (
     <>
       <Popover
-        label="用量统计"
+        label={translate("用量统计", "Usage statistics")}
         side="bottom"
         align="end"
         className="usage-overview-popover"
@@ -212,8 +229,8 @@ export function UsageViewer({
             type="button"
             className="icon-button usage-overview-trigger"
             title={hint}
-            aria-label="用量统计"
-            aria-description={hint === "用量统计" ? undefined : hint}
+            aria-label={translate("用量统计", "Usage statistics")}
+            aria-description={hint === translate("用量统计", "Usage statistics") ? undefined : hint}
           >
             {activeAgent ? (
               <span
@@ -331,10 +348,11 @@ function UsageOverview({
       const canQuery = !!(supported && detection?.installed && (!row.instanceId || instance));
       const unavailable =
         row.instanceId && !instance
-          ? "账号已移除"
+          ? translate("账号已移除", "Account removed")
           : !supported
-            ? "暂不支持查询订阅额度"
-            : (state.discovery?.label ?? "未检测到 CLI");
+            ? translate("暂不支持查询订阅额度", "Subscription quota checks are unavailable")
+            : (agentDiscoveryLabel(state.discovery) ??
+              translate("未检测到 CLI", "CLI not detected"));
       return {
         ...row,
         key,
@@ -342,16 +360,18 @@ function UsageOverview({
         canQuery,
         unavailable,
         agentName: agent?.name || row.agentId,
-        accountName: row.instanceId ? instance?.name || "已移除账号" : "默认账号",
+        accountName: row.instanceId
+          ? instance?.name || translate("已移除账号", "Removed Account")
+          : translate("默认账号", "Default account"),
       };
     })
     .sort(
       (a, b) =>
         Number(b.key === activeKey) - Number(a.key === activeKey) ||
         Number(b.canQuery) - Number(a.canQuery) ||
-        a.agentName.localeCompare(b.agentName, "zh-CN") ||
+        a.agentName.localeCompare(b.agentName, getLocale()) ||
         Number(!!a.instanceId) - Number(!!b.instanceId) ||
-        a.accountName.localeCompare(b.accountName, "zh-CN"),
+        a.accountName.localeCompare(b.accountName, getLocale()),
     );
   const accountsByAgent = new Map<string, typeof accounts>();
   for (const account of accounts) {
@@ -365,22 +385,29 @@ function UsageOverview({
     <>
       <header className="usage-overview-header">
         <div>
-          <h2>订阅额度</h2>
-          {remote && <p>以下为本机 Agent 账号的额度</p>}
+          <h2>{translate("订阅额度", "Subscription quota")}</h2>
+          {remote && (
+            <p>
+              {translate(
+                "以下为本机 Agent 账号的额度",
+                "Below are the quotas for the local Agent accounts.",
+              )}
+            </p>
+          )}
         </div>
         <div className="usage-overview-actions">
-          {state.discovery?.retry && (
+          {state.discovery === "failed" && (
             <RefreshButton
               className="text-button"
-              aria-label="重新检测 Agent"
+              aria-label={translate("重新检测 Agent", "Recheck agents")}
               onRefresh={() => useHub.getState().detect()}
             >
-              重新检测
+              {translate("重新检测", "Recheck")}
             </RefreshButton>
           )}
           {someQueryable && (
             <RefreshButton className="text-button" onRefresh={refreshAccounts}>
-              刷新全部
+              {translate("刷新全部", "Refresh All")}
             </RefreshButton>
           )}
         </div>
@@ -388,10 +415,14 @@ function UsageOverview({
       <div
         className="usage-overview-scroll"
         role="region"
-        aria-label="各 Agent 订阅额度"
+        aria-label={translate("各 Agent 订阅额度", "Quotas for each Agent subscription.")}
         tabIndex={0}
       >
-        {accounts.length === 0 && <p className="usage-empty">暂无 Agent 额度或用量记录</p>}
+        {accounts.length === 0 && (
+          <p className="usage-empty">
+            {translate("暂无 Agent 额度或用量记录", "No Agent quota or usage records.")}
+          </p>
+        )}
         {[...accountsByAgent].map(([agentId, group]) => {
           const [{ agent, agentName }] = group;
           const canSwitch =
@@ -420,7 +451,7 @@ function UsageOverview({
                   )}
                   {queryableAccounts.length > 0 && (
                     <RefreshButton
-                      title={`刷新 ${agentName} 额度`}
+                      title={translate("刷新 {0} 额度", "Refresh {0}", agentName)}
                       loading={queryableAccounts.some((account) => reads[account.key]?.reading)}
                       onRefresh={() =>
                         refreshAccountQuotas(
@@ -445,7 +476,7 @@ function UsageOverview({
                     <div className="usage-overview-row-heading">
                       <span title={accountName}>{accountName}</span>
                       {key === activeKey && !usingProfile && (
-                        <b className="usage-current-account">当前</b>
+                        <b className="usage-current-account">{translate("当前", "This device")}</b>
                       )}
                     </div>
                     {canQuery ? (
@@ -483,7 +514,7 @@ function UsageAccountPicker({
     <ProviderInstancePicker
       agent={agent}
       value={instanceId}
-      label={`切换 ${agent.name} 账号`}
+      label={translate("切换 {0} 账号", "Toggle account {0}", agent.name)}
       className="usage-account-picker"
       disabled={false}
       onManage={() => onManage(agent, instanceId)}
@@ -499,7 +530,15 @@ function UsageAccountPicker({
               nativeModel: undefined,
               reasoningEffort: undefined,
             });
-            useHub.getState().notify(`已更新 ${agent.name} 新会话使用的账号`);
+            useHub
+              .getState()
+              .notify(
+                translate(
+                  "已更新 {0} 新会话使用的账号",
+                  "{0} new accounts using the session have been updated.",
+                  agent.name,
+                ),
+              );
           }
           setPreferredInstanceId(next);
         } catch (cause) {
@@ -514,7 +553,7 @@ function UsageDetails({ name, records }: { name: string; records: UsageRecord[] 
   const [open, setOpen] = useState(false);
   return (
     <Popover
-      label={`${name} 用量明细`}
+      label={translate("{0} 用量明细", "Usage details for {0}", name)}
       className="usage-metrics-popover"
       side="bottom"
       sideOffset={6}
@@ -524,16 +563,21 @@ function UsageDetails({ name, records }: { name: string; records: UsageRecord[] 
       onOpenChange={setOpen}
       trigger={
         <UiButton className="text-button usage-details-trigger">
-          用量明细 <ChevronRight size={12} aria-hidden="true" />
+          {translate("用量明细 ", "Use the volume details. ")}
+          <ChevronRight size={12} aria-hidden="true" />
         </UiButton>
       }
     >
       <header className="usage-overview-header">
         <div>
-          <h2>用量明细</h2>
+          <h2>{translate("用量明细", "Use the volume details.")}</h2>
           <p>{name}</p>
         </div>
-        <UiButton className="icon-button" aria-label="关闭用量明细" onClick={() => setOpen(false)}>
+        <UiButton
+          className="icon-button"
+          aria-label={translate("关闭用量明细", "Close Use Details")}
+          onClick={() => setOpen(false)}
+        >
           <X size={16} />
         </UiButton>
       </header>
@@ -550,27 +594,49 @@ function UsageMetrics({ records }: { records: UsageRecord[] }) {
   return (
     <div className="usage-metrics">
       <UsageMetric
-        label="累计 Token"
+        label={translate("累计 Token", "Total tokens")}
         value={total.known ? total.total : undefined}
-        detail={total.cost === undefined ? undefined : `已报告费用 $${total.cost.toFixed(4)}`}
+        detail={
+          total.cost === undefined
+            ? undefined
+            : translate("已报告费用 ${0}", "Reported cost $ {0}", total.cost.toFixed(4))
+        }
         trend={<UsageSparkline points={trend} kind="tokens" />}
       />
-      <UsageMetric label="输入（含缓存）" value={total.known ? total.input : undefined} />
-      <UsageMetric label="输出（含推理）" value={total.known ? total.output : undefined} />
+      <UsageMetric
+        label={translate("输入（含缓存）", "Input (including cached tokens)")}
+        value={total.known ? total.input : undefined}
+      />
+      <UsageMetric
+        label={translate("输出（含推理）", "Output (including reasoning)")}
+        value={total.known ? total.output : undefined}
+      />
       <div className="usage-metric">
         <div className="usage-metric-label">
-          <small>缓存命中率</small>
+          <small>{translate("缓存命中率", "Cache Hit Rate")}</small>
           <ToolIconButton
             className="icon-button usage-cache-info"
-            tooltip="缓存命中率说明"
+            tooltip={translate("缓存命中率说明", "About cache hit rates")}
             tooltipSide="top"
             tooltipOpenOnClick
             tooltipContent={
               <>
                 {cache
-                  ? `读取 ${cache.read.toLocaleString("zh-CN")} / ${cache.input.toLocaleString("zh-CN")} Token`
-                  : "未报告缓存"}
-                {cache && cache.input < total.input && <div>仅含已报告缓存的输入</div>}
+                  ? translate(
+                      "读取 {0} / {1} Token",
+                      "Reading {0} / {1} Token",
+                      cache.read.toLocaleString(getLocale()),
+                      cache.input.toLocaleString(getLocale()),
+                    )
+                  : translate("未报告缓存", "Unreported Cache")}
+                {cache && cache.input < total.input && (
+                  <div>
+                    {translate(
+                      "仅含已报告缓存的输入",
+                      "Includes only inputs with a reported cache count",
+                    )}
+                  </div>
+                )}
               </>
             }
           >
@@ -578,24 +644,25 @@ function UsageMetrics({ records }: { records: UsageRecord[] }) {
           </ToolIconButton>
         </div>
         <div className="usage-metric-main">
-          <strong>{cache ? cachePercent.format(cache.ratio) : "—"}</strong>
+          <strong>{cache ? cachePercent().format(cache.ratio) : "—"}</strong>
           <UsageSparkline points={trend} kind="cacheRatio" />
         </div>
       </div>
       {cache && total.cacheByProfile.length > 1 && (
         <div className="usage-cache-profiles">
-          <h4>各模型配置的缓存命中率</h4>
+          <h4>{translate("各模型配置的缓存命中率", "Cache hit rate by model configuration")}</h4>
           {total.cacheByProfile.map(({ profileId, read, input, total: all }) => (
             <div key={profileId}>
               <span>
                 {profileId
-                  ? profiles.find((profile) => profile.id === profileId)?.name || "已移除的配置"
-                  : "CLI 默认配置"}
+                  ? profiles.find((profile) => profile.id === profileId)?.name ||
+                    translate("已移除的配置", "Removed configuration")
+                  : translate("CLI 默认配置", "CLI default configuration")}
               </span>
               <span>
                 {input
-                  ? `${cachePercent.format(read / input)} · ${formatUsageNumber(read)} / ${formatUsageNumber(input)}${input < all ? "（部分输入）" : ""}`
-                  : "未报告缓存读取量"}
+                  ? `${cachePercent().format(read / input)} · ${formatUsageNumber(read)} / ${formatUsageNumber(input)}${input < all ? translate("（部分输入）", " (partial input)") : ""}`
+                  : translate("未报告缓存读取量", "Cache reads were not reported")}
               </span>
             </div>
           ))}
@@ -617,7 +684,9 @@ function UsageMetric({
   trend?: ReactNode;
 }) {
   const full =
-    value === undefined ? "暂无任务返回的 Token 用量" : `${value.toLocaleString("zh-CN")} Token`;
+    value === undefined
+      ? translate("暂无任务返回的 Token 用量", "No token usage reported")
+      : `${value.toLocaleString(getLocale())} Token`;
   return (
     <div className="usage-metric">
       <small>{label}</small>
@@ -669,7 +738,10 @@ function UsageSparkline({
       return command;
     })
     .join(" ");
-  const label = kind === "tokens" ? "近期用量趋势" : "缓存命中率趋势";
+  const label =
+    kind === "tokens"
+      ? translate("近期用量趋势", "Recent usage")
+      : translate("缓存命中率趋势", "Cache hit rate");
   const last = values.reduce<number>(
     (latest, value, index) => (value === undefined ? latest : index),
     -1,
@@ -679,9 +751,12 @@ function UsageSparkline({
       className={`usage-sparkline usage-sparkline-${kind}`}
       viewBox={`0 0 ${width} ${height}`}
       role="img"
-      aria-label={`${label}，${measured.length} 条记录`}
+      aria-label={translate("{0}，{1} 条记录", "{0}, {1} records", label, measured.length)}
     >
-      <title>{label} · 按更新时间排列</title>
+      <title>
+        {label}
+        {translate(" · 按更新时间排列", " • By date of update")}
+      </title>
       <path className="usage-sparkline-baseline" d={`M3,${height - padding} H${width - padding}`} />
       <path d={path} />
       {coordinates.map(
@@ -695,10 +770,10 @@ function UsageSparkline({
               />
               <circle className="usage-sparkline-hit" cx={point.x} cy={point.y} r={5}>
                 <title>
-                  {trendDate.format(points[index].at)} ·{" "}
+                  {trendDate().format(points[index].at)} ·{" "}
                   {kind === "tokens"
-                    ? `${values[index]!.toLocaleString("zh-CN")} Token`
-                    : cachePercent.format(values[index]!)}
+                    ? `${values[index]!.toLocaleString(getLocale())} Token`
+                    : cachePercent().format(values[index]!)}
                 </title>
               </circle>
             </g>

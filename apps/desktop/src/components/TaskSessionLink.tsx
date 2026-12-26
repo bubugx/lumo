@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useId, useRef, useState } from "react";
 import { Button, SearchInput } from "@lumo/ui";
 import { Check, Link2, Lock, MessageSquare } from "lucide-react";
@@ -45,7 +46,9 @@ export function TaskSessionLink({
     const catalog = source ? connection?.snapshot[kind] : hub[kind];
     return (
       catalog?.find((entry) => entry.id === (source?.id || id))?.name ||
-      (kind === "workspaces" ? "独立会话" : "执行助手")
+      (kind === "workspaces"
+        ? translate("独立会话", "Independent Session")
+        : translate("执行助手", "Executive Assistant"))
     );
   };
   const sessions = owner
@@ -84,7 +87,7 @@ export function TaskSessionLink({
   };
   return (
     <Popover
-      label="关联已有会话"
+      label={translate("关联已有会话", "Link existing session")}
       side="bottom"
       align="start"
       className="inbox-session-picker"
@@ -93,19 +96,23 @@ export function TaskSessionLink({
       trigger={
         <Button type="button" className="secondary" disabled={disabled || !online}>
           <Link2 size={14} aria-hidden="true" />
-          关联已有会话
+          {translate("关联已有会话", "Link existing session")}
         </Button>
       }
     >
       <div className="inbox-session-picker-heading">
-        <strong>选择跟进会话</strong>
+        <strong>{translate("选择跟进会话", "Choose follow-up session")}</strong>
         <p>
-          {owner ? `来自 ${computerName(owner)}。` : ""}关联时保存任务内容，执行设置沿用所选会话。
+          {owner ? translate("来自 {0}。", "From {0}.", computerName(owner)) : ""}
+          {translate(
+            "关联时保存任务内容，执行设置沿用所选会话。",
+            "Save task content when linking. Execution settings will be inherited from the selected session.",
+          )}
         </p>
       </div>
       <SearchInput
-        aria-label="搜索可关联会话"
-        placeholder="搜索会话名称或项目…"
+        aria-label={translate("搜索可关联会话", "Search associated sessions")}
+        placeholder={translate("搜索会话名称或项目…", "Search Session Name or Item...")}
         value={query}
         disabled={disabled}
         onChange={(event) => setQuery(event.target.value)}
@@ -113,31 +120,31 @@ export function TaskSessionLink({
       <div
         className="inbox-session-options"
         role="group"
-        aria-label="可关联的独立会话"
+        aria-label={translate("可关联的独立会话", "Linkable Independent Sessions")}
         aria-busy={loading}
       >
         {loading && (
           <p className="inbox-session-picker-hint" role="status">
-            正在刷新会话…
+            {translate("正在刷新会话…", "Refreshing sessions…")}
           </p>
         )}
         {candidates.map((session) => {
-          const title = session.name || "未命名会话";
+          const title = session.name || translate("未命名会话", "Unnamed Session");
           const details = `${name(session.workspaceId, "workspaces")} · ${name(session.agentId, "agents")}`;
           const descriptionId = `${optionsId}-${session.id}`;
           const pressed = !session.unavailable && selected === session.id;
           const status =
             session.status === "approval"
-              ? "待处理"
+              ? translate("待处理", "To be handled")
               : session.busy || session.status === "thinking"
-                ? "进行中"
+                ? translate("进行中", "In progress")
                 : "";
           return (
             <Button
               type="button"
               key={session.id}
               className="inbox-session-option"
-              aria-label={`选择会话：${title}`}
+              aria-label={translate("选择会话：{0}", "Select Session: {0}", title)}
               aria-describedby={
                 session.unavailable || status
                   ? `${descriptionId} ${descriptionId}-state`
@@ -183,7 +190,9 @@ export function TaskSessionLink({
         })}
         {!candidates.length && !loading && (
           <p className="inbox-session-picker-hint">
-            {query ? "没有匹配的会话" : "暂无可关联的独立会话"}
+            {query
+              ? translate("没有匹配的会话", "No match session")
+              : translate("暂无可关联的独立会话", "Unconnected Independent Sessions")}
           </p>
         )}
       </div>
@@ -199,7 +208,7 @@ export function TaskSessionLink({
           disabled={disabled}
           onClick={() => void changeOpen(false)}
         >
-          取消
+          {translate("取消", "Cancel")}
         </Button>
         <Button
           type="button"
@@ -218,7 +227,7 @@ export function TaskSessionLink({
               });
           }}
         >
-          关联并跟进
+          {translate("关联并跟进", "Link and follow up")}
         </Button>
       </div>
     </Popover>

@@ -1,3 +1,4 @@
+import { getUiLocale, uiText } from "@lumo/ui/locale";
 import {
   MessageFeedback,
   Button as UiButton,
@@ -72,11 +73,16 @@ export function Loading({ result }: any) {
       <div className="git-read-error" role="alert">
         <MessageFeedback>{result.error}</MessageFeedback>
         <span>
-          {result.value !== undefined ? "刷新失败，正在显示上次读取的内容。" : "读取失败。"}
+          {result.value !== undefined
+            ? uiText(
+                "刷新失败，正在显示上次读取的内容。",
+                "Refresh failed. Showing the previously loaded content.",
+              )
+            : uiText("读取失败。", "Could not load content.")}
         </span>
         {result.retry && (
           <UiButton type="button" onClick={result.retry}>
-            重试
+            {uiText("重试", "Retry")}
           </UiButton>
         )}
       </div>
@@ -84,15 +90,18 @@ export function Loading({ result }: any) {
   if (result.busy && result.value === undefined && !result.commits?.length)
     return (
       <p className="git-read-loading" role="status">
-        正在读取 Git…
+        {uiText("正在读取 Git…", "Loading Git…")}
       </p>
     );
   return null;
 }
 
-const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+const date = {
+  "zh-CN": new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }),
+  en: new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }),
+};
 const formatDate = (value) =>
-  Number.isNaN(new Date(value).getTime()) ? "" : date.format(new Date(value));
+  Number.isNaN(new Date(value).getTime()) ? "" : date[getUiLocale()].format(new Date(value));
 
 function Lanes({ row, width }: any) {
   const x = (column) => 9 + 14 * column;
@@ -240,12 +249,12 @@ export function Graph({
   return (
     <div className="git-graph-view" data-step={step} data-detail-closed={closed}>
       <header className="git-view-toolbar">
-        <h2>提交图</h2>
+        <h2>{uiText("提交图", "Commit graph")}</h2>
         <Select
-          label="筛选分支"
+          label={uiText("筛选分支", "Filter branches")}
           value={target}
           options={[
-            { value: "", label: "全部分支" },
+            { value: "", label: uiText("全部分支", "All branches") },
             ...refs
               .filter((ref) => !ref.ref.endsWith("/HEAD"))
               .map((ref) => ({ value: ref.ref, label: ref.name })),
@@ -261,8 +270,8 @@ export function Graph({
           <Search size={14} aria-hidden="true" />
           <UiInput
             className="lumo-composite-input"
-            aria-label="搜索已加载提交"
-            placeholder="搜索提交、SHA 或作者"
+            aria-label={uiText("搜索已加载提交", "Search loaded commits")}
+            placeholder={uiText("搜索提交、SHA 或作者", "Search commits, SHA, or author")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
@@ -272,29 +281,46 @@ export function Graph({
           onClick={() => onCompare(repo.upstream || "HEAD", target || "HEAD")}
         >
           <ArrowLeftRight size={14} />
-          比较
+          {uiText("比较", "Compare")}
         </UiButton>
       </header>
       <div className="git-graph-context">
         <span>
-          {rows.length} 个已加载提交
+          {uiText(
+            "已加载 {0} 个提交",
+            rows.length === 1 ? "{0} loaded commit" : "{0} loaded commits",
+            rows.length,
+          )}
           {term &&
-            ` · ${rows.filter((row) => (row.subject + row.sha + row.author).toLowerCase().includes(term)).length} 个匹配`}
+            uiText(
+              " · {0} 个匹配",
+              " · Matches: {0}",
+              rows.filter((row) =>
+                (row.subject + row.sha + row.author).toLowerCase().includes(term),
+              ).length,
+            )}
         </span>
-        <span>{term ? "未匹配提交已淡化，分支关系保持完整" : "按拓扑顺序 · 分叉与合并关系"}</span>
+        <span>
+          {term
+            ? uiText(
+                "未匹配提交已淡化，分支关系保持完整",
+                "Unmatched commits are dimmed. Branch connections remain visible.",
+              )
+            : uiText("按拓扑顺序 · 分叉与合并关系", "Topological order · Branches and merges")}
+        </span>
       </div>
       <div className="git-graph-layout">
-        <section className="git-graph-history" aria-label="提交关系图">
+        <section className="git-graph-history" aria-label={uiText("提交关系图", "Commit graph")}>
           <Loading result={graph} />
           <div className="git-graph-columns">
-            <span style={{ width: width * 14 + 6 }}>关系</span>
-            <span>提交与分支</span>
-            <span>提交</span>
+            <span style={{ width: width * 14 + 6 }}>{uiText("关系", "Graph")}</span>
+            <span>{uiText("提交与分支", "Commits and branches")}</span>
+            <span>{uiText("提交", "Commit")}</span>
           </div>
           <div
             className="git-commit-list git-pane-scroll"
             role="region"
-            aria-label="提交列表"
+            aria-label={uiText("提交列表", "Commit list")}
             tabIndex={0}
             onKeyDown={(event) => {
               if (!(event.target as Element).matches(".git-commit-row")) return;
@@ -316,7 +342,9 @@ export function Graph({
             }}
           >
             {!rows.length && !graph.busy && !graph.error && (
-              <p className="git-empty">此仓库还没有提交</p>
+              <p className="git-empty">
+                {uiText("此仓库还没有提交", "This repository has no commits yet")}
+              </p>
             )}
             {rows.map((row) => (
               <div
@@ -335,7 +363,7 @@ export function Graph({
                 >
                   <Lanes row={row} width={width} />
                   <span className="git-commit-copy">
-                    <strong>{row.subject || "无提交说明"}</strong>
+                    <strong>{row.subject || uiText("无提交说明", "No commit message")}</strong>
                     <small>
                       {row.author} · {formatDate(row.date)}
                     </small>
@@ -366,16 +394,27 @@ export function Graph({
                 disabled={graph.busy}
                 onClick={graph.more}
               >
-                {graph.busy ? "正在加载…" : "载入更早提交"}
+                {graph.busy
+                  ? uiText("正在加载…", "Loading…")
+                  : uiText("载入更早提交", "Load earlier commits")}
               </UiButton>
             )}
             {!!rows.length && !graph.hasMore && !graph.busy && (
-              <p className="git-empty">已到达此范围的历史起点</p>
+              <p className="git-empty">
+                {uiText("已到达此范围的历史起点", "Beginning of history for this range")}
+              </p>
             )}
           </div>
         </section>
-        <SplitHandle label="调整提交图和提交详情列宽" minimumLeft={260} minimumRight={280} />
-        <section className="git-graph-details" aria-label="所选提交详情">
+        <SplitHandle
+          label={uiText("调整提交图和提交详情列宽", "Resize the commit graph and details")}
+          minimumLeft={260}
+          minimumRight={280}
+        />
+        <section
+          className="git-graph-details"
+          aria-label={uiText("所选提交详情", "Selected commit details")}
+        >
           {commit ? (
             <>
               <header className="git-selected-commit">
@@ -386,7 +425,7 @@ export function Graph({
                     onClick={() => setStep("list")}
                   >
                     <ArrowLeft size={14} />
-                    返回提交图
+                    {uiText("返回提交图", "Back to commit graph")}
                   </UiButton>
                   <span className="git-state-label">
                     {commit.parents.length > 1 ? (
@@ -394,11 +433,13 @@ export function Graph({
                     ) : (
                       <GitCommitHorizontal size={14} />
                     )}{" "}
-                    {commit.parents.length > 1 ? "合并提交" : "提交详情"}
+                    {commit.parents.length > 1
+                      ? uiText("合并提交", "Merge commit")
+                      : uiText("提交详情", "Commit details")}
                   </span>
                   <ToolIconButton
                     className="git-icon git-quiet git-close-detail"
-                    tooltip="关闭提交详情"
+                    tooltip={uiText("关闭提交详情", "Close commit details")}
                     onClick={() => {
                       setClosed(true);
                       setStep("list");
@@ -407,7 +448,7 @@ export function Graph({
                     <X size={14} />
                   </ToolIconButton>
                 </div>
-                <h2>{commit.subject || "无提交说明"}</h2>
+                <h2>{commit.subject || uiText("无提交说明", "No commit message")}</h2>
                 <p>
                   {commit.author} · {formatDate(commit.date)}
                 </p>
@@ -415,13 +456,18 @@ export function Graph({
                   <code>{commit.sha}</code>
                   <ToolIconButton
                     className="git-icon git-quiet"
-                    tooltip="复制完整提交 SHA"
+                    tooltip={uiText("复制完整提交 SHA", "Copy full commit SHA")}
                     onClick={async () => {
                       try {
                         await navigator.clipboard.writeText(commit.sha);
                         setCopyError("");
                       } catch {
-                        setCopyError("无法访问剪贴板，请选择 SHA 手动复制。");
+                        setCopyError(
+                          uiText(
+                            "无法访问剪贴板，请选择 SHA 手动复制。",
+                            "Clipboard access failed. Select the SHA and copy it manually.",
+                          ),
+                        );
                       }
                     }}
                   >
@@ -431,7 +477,7 @@ export function Graph({
                 {copyError && <p role="status">{copyError}</p>}
                 {!!commit.parents.length && (
                   <div className="git-parent-links">
-                    <span>父提交</span>
+                    <span>{uiText("父提交", "Parent commits")}</span>
                     {commit.parents.map((parent, i) => (
                       <UiButton
                         type="button"
@@ -440,7 +486,9 @@ export function Graph({
                         onClick={() => choose(parent)}
                       >
                         {shortHash(parent)}
-                        {commit.parents.length > 1 && i === 0 && <small>第一父提交</small>}
+                        {commit.parents.length > 1 && i === 0 && (
+                          <small>{uiText("第一父提交", "First parent")}</small>
+                        )}
                       </UiButton>
                     ))}
                   </div>
@@ -452,18 +500,23 @@ export function Graph({
                       onClick={() => onCompare(commit.parents[0], commit.sha)}
                     >
                       <ArrowLeftRight size={14} />
-                      与父提交比较
+                      {uiText("与父提交比较", "Compare with parent commit")}
                     </UiButton>
                   )}
                   {onReview && (
                     <UiButton type="button" onClick={() => onReview(repo.branch)}>
                       <GitBranch size={14} />
-                      当前分支请求
+                      {uiText("当前分支请求", "Current branch request")}
                     </UiButton>
                   )}
                 </div>
                 {commit.parents.length > 1 && (
-                  <p className="git-first-parent-note">合并提交的文件变化，相对第一父提交显示。</p>
+                  <p className="git-first-parent-note">
+                    {uiText(
+                      "合并提交的文件变化，相对第一父提交显示。",
+                      "Merge commit changes are shown relative to the first parent.",
+                    )}
+                  </p>
                 )}
               </header>
               <FileChanges
@@ -480,7 +533,12 @@ export function Graph({
             <div className="git-pane-empty">
               <Loading result={extra} />
               <GitGraph size={20} />
-              <p>选择提交查看详情与变更文件</p>
+              <p>
+                {uiText(
+                  "选择提交查看详情与变更文件",
+                  "Select a commit to view its details and changed files",
+                )}
+              </p>
             </div>
           )}
         </section>
@@ -512,7 +570,9 @@ export function OpenDiffButton({ read, action, args }: any) {
         }}
       >
         <FileDiff size={15} aria-hidden="true" />
-        {pending ? "正在打开差异…" : "在编辑器中查看差异"}
+        {pending
+          ? uiText("正在打开差异…", "Opening diff…")
+          : uiText("在编辑器中查看差异", "View diff in editor")}
       </UiButton>
       {error && <MessageFeedback>{error}</MessageFeedback>}
     </span>
@@ -559,13 +619,19 @@ export function FileChanges({ read, action, args, revision, drilldown = false, o
       {result.value && (
         <>
           <div className="git-diff-count">
-            <span>{files.length} 个变更文件</span>
+            <span>
+              {uiText(
+                "{0} 个变更文件",
+                files.length === 1 ? "{0} changed file" : "{0} changed files",
+                files.length,
+              )}
+            </span>
             {isCompare && (
               <span className="git-diff-range">
                 {result.value.base && (
                   <>
                     <code title={result.value.base}>{shortHash(result.value.base)}</code>
-                    <ArrowRight size={13} aria-label="至" />
+                    <ArrowRight size={13} aria-label={uiText("至", "to")} />
                   </>
                 )}
                 <code title={result.value.target}>{shortHash(result.value.target)}</code>
@@ -581,7 +647,7 @@ export function FileChanges({ read, action, args, revision, drilldown = false, o
                 }}
               >
                 <ArrowLeft size={14} aria-hidden="true" />
-                返回变更文件
+                {uiText("返回变更文件", "Back to changed files")}
               </UiButton>
             )}
           </div>
@@ -590,7 +656,7 @@ export function FileChanges({ read, action, args, revision, drilldown = false, o
               <div
                 className="git-diff-list git-pane-scroll"
                 role="region"
-                aria-label="变更文件"
+                aria-label={uiText("变更文件", "Changed files")}
                 tabIndex={0}
               >
                 {files.map((item) => (
@@ -616,14 +682,17 @@ export function FileChanges({ read, action, args, revision, drilldown = false, o
                         {item.previous ? item.previous + " → " : ""}
                         {item.path.includes("/")
                           ? item.path.slice(0, item.path.lastIndexOf("/"))
-                          : "项目根目录"}
+                          : uiText("项目根目录", "Project root")}
                       </small>
                     </span>
                   </UiButton>
                 ))}
               </div>
               <SplitHandle
-                label="调整变更文件和比较结果列宽"
+                label={uiText(
+                  "调整变更文件和比较结果列宽",
+                  "Resize the changed file list and comparison",
+                )}
                 minimumLeft={140}
                 minimumRight={220}
               />
@@ -648,7 +717,7 @@ export function FileChanges({ read, action, args, revision, drilldown = false, o
               )}
             </div>
           ) : (
-            <CompareState icon={Check} title="没有文件差异" />
+            <CompareState icon={Check} title={uiText("没有文件差异", "No file differences")} />
           )}
         </>
       )}
@@ -671,27 +740,43 @@ function CompareState({ icon: Icon, title, children }: any) {
 }
 
 const compareModes: any[] = [
-  { value: "direct", label: "直接比较" },
-  { value: "mergeBase", label: "从合并基点" },
+  {
+    value: "direct",
+    get label() {
+      return uiText("直接比较", "Direct comparison");
+    },
+  },
+  {
+    value: "mergeBase",
+    get label() {
+      return uiText("从合并基点", "From merge base");
+    },
+  },
 ];
 
 function RefField({ label, value, onChange, refs, head, disabled }: any) {
   const [manual, setManual] = useState(false);
   const options: any[] = [
-    ...(head ? [{ value: "HEAD", label: "HEAD", group: "当前提交" }] : []),
+    ...(head
+      ? [{ value: "HEAD", label: "HEAD", group: uiText("当前提交", "Current commit") }]
+      : []),
     ...refs.map((ref) => ({
       value: ref.name,
       label: ref.name,
       group: ref.ref.startsWith("refs/heads/")
-        ? "本地分支"
+        ? uiText("本地分支", "Local branch")
         : ref.ref.startsWith("refs/remotes/")
-          ? "远程分支"
-          : "标签",
+          ? uiText("远程分支", "Remote branch")
+          : uiText("标签", "Tags"),
     })),
   ];
   if (value && !options.some((option) => option.value === value))
-    options.unshift({ value, label: value, group: "当前引用" });
-  options.push({ value: "lumo:custom", label: "输入引用或提交哈希…", group: "其他" });
+    options.unshift({ value, label: value, group: uiText("当前引用", "Current ref") });
+  options.push({
+    value: "lumo:custom",
+    label: uiText("输入引用或提交哈希…", "Enter a ref or commit hash…"),
+    group: uiText("其他", "Custom"),
+  });
 
   return (
     <div className="git-ref-field">
@@ -705,14 +790,14 @@ function RefField({ label, value, onChange, refs, head, disabled }: any) {
             onChange={(event) => onChange(event.target.value)}
           />
           <UiButton type="button" onClick={() => setManual(false)}>
-            选择
+            {uiText("选择", "Select")}
           </UiButton>
         </div>
       ) : (
         <Select
           label={label}
           value={value}
-          placeholder="选择引用"
+          placeholder={uiText("选择引用", "Choose ref")}
           options={options}
           disabled={disabled}
           onValueChange={(next) => {
@@ -736,9 +821,9 @@ export function Compare({ read, revision, initial, repo }: any) {
     return base && target ? { args: { base, target, mode: "direct" }, attempt: 0 } : null;
   });
   return (
-    <section className="git-card git-compare" aria-label="比较">
+    <section className="git-card git-compare" aria-label={uiText("比较", "Compare")}>
       <header className="git-card-title git-compare-title">
-        <h2>比较引用</h2>
+        <h2>{uiText("比较引用", "Refs to compare")}</h2>
       </header>
       <form
         className="git-compare-form"
@@ -751,7 +836,7 @@ export function Compare({ read, revision, initial, repo }: any) {
         }}
       >
         <RefField
-          label="基准"
+          label={uiText("基准", "Base")}
           value={base}
           onChange={setBase}
           refs={refs.value ?? []}
@@ -759,7 +844,7 @@ export function Compare({ read, revision, initial, repo }: any) {
         />
         <ToolIconButton
           className="git-swap"
-          tooltip="交换基准与目标"
+          tooltip={uiText("交换基准与目标", "Swap base and target")}
           onClick={() => {
             setBase(target);
             setTarget(base);
@@ -768,18 +853,23 @@ export function Compare({ read, revision, initial, repo }: any) {
           <ArrowLeftRight size={16} aria-hidden="true" />
         </ToolIconButton>
         <RefField
-          label="目标"
+          label={uiText("目标", "Target")}
           value={target}
           onChange={setTarget}
           refs={refs.value ?? []}
           head={repo.head}
         />
         <div className="git-mode-field">
-          <span>范围</span>
-          <Select label="范围" value={mode} onValueChange={setMode} options={compareModes} />
+          <span>{uiText("范围", "Range")}</span>
+          <Select
+            label={uiText("范围", "Range")}
+            value={mode}
+            onValueChange={setMode}
+            options={compareModes}
+          />
         </div>
         <UiButton type="submit" disabled={!base.trim() || !target.trim()} className="git-primary">
-          比较
+          {uiText("比较", "Compare")}
         </UiButton>
       </form>
       {submission ? (
@@ -791,8 +881,8 @@ export function Compare({ read, revision, initial, repo }: any) {
           revision={revision}
         />
       ) : (
-        <CompareState icon={FileDiff} title="选择两个引用">
-          可输入分支、标签或提交哈希
+        <CompareState icon={FileDiff} title={uiText("选择两个引用", "Choose two refs")}>
+          {uiText("可输入分支、标签或提交哈希", "Enter a branch, tag, or commit hash")}
         </CompareState>
       )}
     </section>
@@ -800,11 +890,21 @@ export function Compare({ read, revision, initial, repo }: any) {
 }
 
 const statuses: Record<string, any> = {
-  succeeded: "完成",
-  failed: "失败",
-  interrupted: "中断",
-  cancelled: "已取消",
-  running: "运行中",
+  get succeeded() {
+    return uiText("完成", "Complete");
+  },
+  get failed() {
+    return uiText("失败", "Failed");
+  },
+  get interrupted() {
+    return uiText("中断", "Interrupted");
+  },
+  get cancelled() {
+    return uiText("已取消", "Canceled");
+  },
+  get running() {
+    return uiText("运行中", "Running");
+  },
 };
 
 export function History({ read, revision, context, onCompare, run }: any) {
@@ -815,21 +915,36 @@ export function History({ read, revision, context, onCompare, run }: any) {
   const changed = entry?.before && entry?.after && entry.before !== entry.after;
   return (
     <div className="git-split git-history-layout" data-step={step}>
-      <section className="git-card git-agent-history" aria-label="Agent 历史">
+      <section
+        className="git-card git-agent-history"
+        aria-label={uiText("Agent 历史", "Agent history")}
+      >
         <header className="git-card-title">
-          <h2>Agent 历史</h2>
+          <h2>{uiText("Agent 历史", "Agent history")}</h2>
           <label className="git-check">
             <UiCheckbox
               checked={context.recording}
               disabled={!context.canWrite}
               onChange={(e) => run("recordingSet", { enabled: e.target.checked })}
             />
-            记录执行
+            {uiText("记录执行", "Record execution")}
           </label>
         </header>
-        <div className="git-pane-scroll" role="region" aria-label="执行记录" tabIndex={0}>
+        <div
+          className="git-pane-scroll"
+          role="region"
+          aria-label={uiText("执行记录", "Execution history")}
+          tabIndex={0}
+        >
           <Loading result={entries} />
-          {entries.value?.length === 0 && <p className="git-empty">此工作区暂无 Agent 执行记录</p>}
+          {entries.value?.length === 0 && (
+            <p className="git-empty">
+              {uiText(
+                "此工作区暂无 Agent 执行记录",
+                "No Agent execution records in this workspace",
+              )}
+            </p>
+          )}
           {entries.value?.map((row) => (
             <UiButton
               type="button"
@@ -855,8 +970,13 @@ export function History({ read, revision, context, onCompare, run }: any) {
           ))}
         </div>
       </section>
-      <SplitHandle label="调整 Agent 历史和执行详情列宽" />
-      <section className="git-card git-inspect git-activity-inspector" aria-label="执行详情">
+      <SplitHandle
+        label={uiText("调整 Agent 历史和执行详情列宽", "Resize Agent history and details")}
+      />
+      <section
+        className="git-card git-inspect git-activity-inspector"
+        aria-label={uiText("执行详情", "Execution details")}
+      >
         <header className="git-card-title">
           <UiButton
             type="button"
@@ -864,15 +984,18 @@ export function History({ read, revision, context, onCompare, run }: any) {
             onClick={() => setStep("list")}
           >
             <ArrowLeft size={14} />
-            执行记录
+            {uiText("执行记录", "Execution history")}
           </UiButton>
-          <h2>执行详情</h2>
+          <h2>{uiText("执行详情", "Execution details")}</h2>
         </header>
         {entry ? (
           <>
             <div className="git-detail">
               <p className="git-history-scope">
-                记录任务开始与结束时观测到的 HEAD。同一时段的其他提交也可能包含在比较中。
+                {uiText(
+                  "记录任务开始与结束时观测到的 HEAD。同一时段的其他提交也可能包含在比较中。",
+                  "Shows the HEAD observed before and after the task. The comparison may include other commits made during the same period.",
+                )}
               </p>
               <h3>{entry.agent}</h3>
               <p>
@@ -886,7 +1009,7 @@ export function History({ read, revision, context, onCompare, run }: any) {
               </div>
               {changed && (
                 <UiButton type="button" onClick={() => onCompare(entry.before, entry.after)}>
-                  比较前后提交
+                  {uiText("比较前后提交", "Compare before and after")}
                 </UiButton>
               )}
             </div>
@@ -899,11 +1022,18 @@ export function History({ read, revision, context, onCompare, run }: any) {
                 revision={revision}
               />
             ) : (
-              <p className="git-empty">执行前后没有可比较的提交</p>
+              <p className="git-empty">
+                {uiText(
+                  "执行前后没有可比较的提交",
+                  "There are no commits to compare before and after the run",
+                )}
+              </p>
             )}
           </>
         ) : (
-          <div className="git-pane-empty">选择一次执行查看详情</div>
+          <div className="git-pane-empty">
+            {uiText("选择一次执行查看详情", "Select a run to view its details")}
+          </div>
         )}
       </section>
     </div>

@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useRef, useState } from "react";
 import { Button, Empty } from "@lumo/ui";
 import { Check, GitMerge, X } from "lucide-react";
@@ -84,43 +85,69 @@ export function CollaborationDelivery({ session }: { session: Session }) {
     <>
       <div className="collaboration-delivery" role="status">
         {finalized ? <Check size={14} /> : <GitMerge size={14} />}
-        <span>{finalized ? "已验收成果已合入目标工作区" : "协作成果已形成，等待验收后合入"}</span>
+        <span>
+          {finalized
+            ? translate(
+                "已验收成果已合入目标工作区",
+                "Receiving and inspection results have been integrated into the target work area",
+              )
+            : translate(
+                "协作成果已形成，等待验收后合入",
+                "The results of the collaboration have been developed and are awaiting acceptance and integration",
+              )}
+        </span>
         {!finalized && (
           <Button
             className="plain"
             loading={busy === "prepare"}
             onClick={() => void action("prepare")}
           >
-            查看并合入
+            {translate("查看并合入", "View and merge")}
           </Button>
         )}
       </div>
       {open && (
-        <Modal title="查看协作成果并合入" onClose={() => !busy && setOpen(false)}>
-          <p>成果已在独立副本整合。最终合入会再次核对独立复核版本、目标分支与工作区状态。</p>
+        <Modal
+          title={translate("查看协作成果并合入", "View collaborative results and merge")}
+          onClose={() => !busy && setOpen(false)}
+        >
+          <p>
+            {translate(
+              "成果已在独立副本整合。最终合入会再次核对独立复核版本、目标分支与工作区状态。",
+              "Deliverables have been integrated into an independent copy. The final integration will again verify the independent review version, the target branch, and the workspace status.",
+            )}
+          </p>
           <div className="collaboration-delivery-evidence">
             <strong>
-              {run.review?.verdict === "pass" ? "独立复核已通过" : "尚缺有效的独立复核"}
+              {run.review?.verdict === "pass"
+                ? translate("独立复核已通过", "Independent re-review passed")
+                : translate("尚缺有效的独立复核", "Lack of effective independent review")}
             </strong>
             {run.review?.evidence.map((evidence, index) => (
               <p key={index}>{evidence}</p>
             ))}
-            <p className="muted">整合版本：{collaboration.integration?.commit || "尚未准备"}</p>
+            <p className="muted">
+              {translate("整合版本：", "Integrated version:")}
+              {collaboration.integration?.commit || translate("尚未准备", "Not yet prepared")}
+            </p>
             {checked?.summary?.finalizeBlockedReason && (
               <p role="status">{checked.summary.finalizeBlockedReason}</p>
             )}
             {representative ? (
               <Button className="secondary" onClick={() => setInspect(true)}>
-                查看成果差异
+                {translate("查看成果差异", "View Results Differences")}
               </Button>
             ) : (
-              <Empty size="compact" title="尚无可查看的成果快照" />
+              <Empty
+                size="compact"
+                title={translate("尚无可查看的成果快照", "No snapshots of deliverables to view.")}
+              />
             )}
           </div>
           <div className="modal-actions">
             <Button className="secondary" disabled={!!busy} onClick={() => setOpen(false)}>
               <X size={13} />
-              取消
+              {translate("取消", "Cancel")}
             </Button>
             {receipt.current && (
               <Button
@@ -129,7 +156,7 @@ export function CollaborationDelivery({ session }: { session: Session }) {
                 disabled={!!busy && busy !== "reconcile"}
                 onClick={() => void action("reconcile")}
               >
-                核对上次合入
+                {translate("核对上次合入", "Check Last Joined")}
               </Button>
             )}
             <Button
@@ -143,7 +170,7 @@ export function CollaborationDelivery({ session }: { session: Session }) {
               loading={busy === "finalize"}
               onClick={() => void action("finalize")}
             >
-              合入已验收版本
+              {translate("合入已验收版本", "Reintegrate Retained Deliverables")}
             </Button>
           </div>
         </Modal>
@@ -155,7 +182,7 @@ export function CollaborationDelivery({ session }: { session: Session }) {
             workflowId: run.id,
             taskId: representative.taskId,
             deviceId: "local",
-            deviceName: "本机",
+            deviceName: translate("本机", "Local"),
             manifestId: representative.id,
             view: "changes",
           }}

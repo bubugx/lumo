@@ -1,3 +1,4 @@
+import { uiText } from "./locale-source.ts";
 export { emptyMarkup } from "./empty.ts";
 const dismissMessages = new WeakMap<Element, () => void>();
 /** Framework independent feedback, shared by sandboxed plugins and React clients. */
@@ -30,7 +31,7 @@ export function message(
   if (!region) {
     region = document.createElement("div");
     region.className = "lumo-messages";
-    region.setAttribute("aria-label", "通知");
+    region.setAttribute("aria-label", uiText("通知", "Notifications"));
     owner.append(region);
   }
   // Coalesce identical errors during retries; keep separate operations visible.
@@ -60,7 +61,7 @@ export function message(
   if (details) {
     const disclosure = document.createElement("details");
     const summary = document.createElement("summary");
-    summary.textContent = "查看详细信息";
+    summary.textContent = uiText("查看详细信息", "Show details");
     const diagnostic = document.createElement("pre");
     diagnostic.textContent = details;
     disclosure.append(summary, diagnostic);
@@ -77,7 +78,7 @@ export function message(
   }
   close.type = "button";
   close.className = "lumo-message-close";
-  close.setAttribute("aria-label", "关闭提示");
+  close.setAttribute("aria-label", uiText("关闭提示", "Dismiss notification"));
   close.textContent = "×";
   let timer: ReturnType<typeof setTimeout> | undefined;
   let remaining = duration;
@@ -132,8 +133,8 @@ export function message(
 export function confirmAction(
   content: string,
   {
-    title = "请确认",
-    confirmText = "确认",
+    title = uiText("请确认", "Confirm action"),
+    confirmText = uiText("确认", "Confirm"),
     danger = false,
   }: { title?: string; confirmText?: string; danger?: boolean } = {},
 ): Promise<boolean> {
@@ -151,7 +152,7 @@ export function confirmAction(
     const cancel = document.createElement("button");
     cancel.className = "lumo-button secondary";
     cancel.type = "button";
-    cancel.textContent = "取消";
+    cancel.textContent = uiText("取消", "Cancel");
     const accept = document.createElement("button");
     accept.className = `lumo-button primary ${danger ? "danger" : ""}`;
     accept.type = "button";

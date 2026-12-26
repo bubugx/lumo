@@ -1,6 +1,6 @@
 //! Local design documents. The panel and MCP edit the same revisioned SQLite
 //! records; no iframe or Agent owns an independent authoritative copy.
-use crate::{plugin_api, Hub};
+use crate::{language, plugin_api, Hub};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -1101,6 +1101,132 @@ fn command_result(
         None => Ok(None),
     }
 }
+fn panel_error(locale: language::Locale, error: String) -> String {
+    if locale == language::Locale::Chinese {
+        return error;
+    }
+    if let Some(revision) = error
+        .strip_prefix("设计版本冲突：当前为 ")
+        .and_then(|detail| detail.strip_suffix("，请重新读取后编辑。你的操作尚未写入。"))
+    {
+        return format!("Design revision conflict: the current revision is {revision}. Load the latest version before editing. Your change was not saved.");
+    }
+    if let Some(id) = error
+        .strip_prefix("节点标识重复：")
+        .and_then(|detail| detail.strip_suffix("，请使用新的唯一 ID"))
+    {
+        return format!("Layer ID {id} is already in use. Choose a new unique ID.");
+    }
+    if let Some(kind) = error
+        .strip_prefix("节点类型无效：")
+        .and_then(|detail| detail.split_once("。支持 "))
+        .map(|(kind, _)| kind)
+    {
+        return format!("Invalid layer type {kind}. Supported types: {}. For SVG use VECTOR, put the path in props.path, and set its bounds using pathWidth and pathHeight.", TYPES.join(", "));
+    }
+    for (chinese, english) in [
+        ("缺少有效的 ", "Missing or invalid field: "),
+        ("节点不存在：", "Layer not found: "),
+        ("缺少数值属性 ", "Missing numeric property: "),
+        ("不支持的节点属性：", "Unsupported layer property: "),
+    ] {
+        if let Some(detail) = error.strip_prefix(chinese) {
+            return format!("{english}{detail}");
+        }
+    }
+    for (chinese, english) in [
+        (" 必须为布尔值", " must be true or false."),
+        (" 无效或过长", " is invalid or too long."),
+        (" 无效", " is invalid."),
+        (" 不能为负数", " cannot be negative."),
+    ] {
+        if let Some(property) = error.strip_suffix(chinese) {
+            return format!("{property}{english}");
+        }
+    }
+    match error.as_str() {
+        "不支持的设计文档版本" => "This design document version is unsupported.",
+        "设计令牌无效或超过 5,000 项" => {
+            "Design tokens are invalid or exceed the 5,000-token limit."
+        }
+        "令牌缺少值" => "A design token is missing its value.",
+        "导入报告格式无效" => "The import report has an invalid format.",
+        "设计资源无效" => "The design assets are invalid.",
+        "图片资源格式无效" => "The image asset has an invalid format.",
+        "设计文档缺少 nodes" => "The design document is missing its layers.",
+        "至少需要一个页面" => "A design needs at least one page.",
+        "设计文档超过 20,000 个节点或 32 MB 限制" => {
+            "The design exceeds the limit of 20,000 layers or 32 MB."
+        }
+        "页面标识无效" => "The page ID is invalid.",
+        "页面类型无效" => "The page type is invalid.",
+        "图层存在循环、重复引用或嵌套过深" => {
+            "Layers contain a cycle, duplicate references, or too many levels of nesting."
+        }
+        "节点标识无效" | "节点标识或类型无效" => "The layer ID or type is invalid.",
+        "颜色必须为字符串" => "A color must be a string.",
+        "颜色需要使用 #RRGGBB、#RRGGBBAA 或 none" => {
+            "Use #RRGGBB, #RRGGBBAA, or none for colors."
+        }
+        "最小尺寸不能超过最大尺寸" => {
+            "The minimum size cannot exceed the maximum size."
+        }
+        "节点父子关系不一致" | "图层关系无效" | "节点关系无效" => {
+            "The layer hierarchy is invalid."
+        }
+        "透明度应在 0 到 1 之间" => "Opacity must be between 0 and 1.",
+        "文本过长" => "The text is too long.",
+        "图层 children 无效" | "子节点无效" | "子节点标识无效" => {
+            "The child layers are invalid."
+        }
+        "只有页面、画框、分组或组件可以包含图层" => {
+            "Only pages, frames, groups, or components can contain layers."
+        }
+        "页面不能嵌套" => "Pages cannot be nested.",
+        "设计文档包含未连接的图层" => {
+            "The design contains layers that belong to no page."
+        }
+        "节点属性无效" => "The layer properties are invalid.",
+        "标识无效" => "The layer ID is invalid.",
+        "请选择父页面或画框" => "Select a parent page or frame.",
+        "父节点无效" => "The parent layer is invalid.",
+        "页面无效" => "The page is invalid.",
+        "页面不能移动至其他节点" => "Pages cannot be moved into other layers.",
+        "不能移入自身或子节点" => {
+            "A layer cannot be moved into itself or one of its children."
+        }
+        "请先选择画框或分组来创建组件" => {
+            "Select a frame or group to create a component."
+        }
+        "资源必须为对象" => "Assets must be an object.",
+        "资源不能超过 5,000 项" => "A design can have up to 5,000 assets.",
+        "资源标识已存在且内容不同，请使用新标识" => {
+            "An existing asset has the same ID but different content. Use a new ID."
+        }
+        "设计令牌必须是数组" => "Design tokens must be an array.",
+        "不支持的设计操作" => "This design operation is unsupported.",
+        "设计项目不存在" => "The design project was not found.",
+        "设计项目已存在" => "The design project already exists.",
+        "文档版本无效或已达到上限" => {
+            "The document revision is invalid or has reached its limit."
+        }
+        "一次需要 1–200 个操作" => "Submit 1 to 200 operations at a time.",
+        "没有可撤销的操作" => "There is nothing to undo.",
+        "没有可重做的操作" => "There is nothing to redo.",
+        "不支持的设计文档接口" => "This design document action is unsupported.",
+        "设计文档版本无效" => "The design document revision is invalid.",
+        "设计编辑历史已更新，请重新读取" => {
+            "The edit history changed. Load the latest version."
+        }
+        "设计命令 ID 已用于不同操作" => {
+            "The design command ID is already in use by another operation."
+        }
+        "应用目录不存在" => "The application directory was not found.",
+        _ => return error,
+    }
+    .into()
+}
+
 #[tauri::command]
 pub async fn plugin_design(
     app: AppHandle,
@@ -1109,6 +1235,7 @@ pub async fn plugin_design(
     action: String,
     args: Value,
 ) -> Result<Value, String> {
+    let locale = language::current_locale(&app);
     let permission = if ["list", "get"].contains(&action.as_str()) {
         "design.read"
     } else {
@@ -1117,31 +1244,66 @@ pub async fn plugin_design(
     plugin_api::authorize(&state, &plugin_id, permission)?;
     if action == "export" {
         use base64::Engine;
-        let name = text(&args, "name")?.to_owned();
+        let name = text(&args, "name")
+            .map_err(|error| panel_error(locale, error))?
+            .to_owned();
         if name.contains(['/', '\\']) {
-            return Err("导出名称无效".into());
+            return Err(locale
+                .text("导出名称无效", "The export filename is invalid.")
+                .into());
         }
         let data = base64::engine::general_purpose::STANDARD
-            .decode(args["data"].as_str().ok_or("缺少导出内容")?)
-            .map_err(|_| "导出内容无效")?;
+            .decode(
+                args["data"]
+                    .as_str()
+                    .ok_or(locale.text("缺少导出内容", "The export has no content."))?,
+            )
+            .map_err(|_| locale.text("导出内容无效", "The export content is invalid."))?;
         if data.len() > MAX_BYTES {
-            return Err("导出文件不能超过 32 MB".into());
+            return Err(locale
+                .text(
+                    "导出文件不能超过 32 MB",
+                    "The export file must be 32 MB or smaller.",
+                )
+                .into());
         }
         return tokio::task::spawn_blocking(move||{
             use tauri_plugin_dialog::DialogExt;
-            let path=app.dialog().file().set_title("导出设计稿").set_file_name(&name).blocking_save_file();
+            let path=app.dialog().file().set_title(locale.text("导出设计稿", "Export design")).set_file_name(&name).blocking_save_file();
             if let Some(path)=path {let path=path.into_path().map_err(|e|e.to_string())?;std::fs::write(&path,data).map_err(|e|e.to_string())?;Ok(json!({"saved":true,"name":path.file_name().map(|n|n.to_string_lossy().to_string())}))}else{Ok(json!({"saved":false}))}
         }).await.map_err(|e|e.to_string())?;
     }
-    let root = state.file.parent().ok_or("应用目录不存在")?.to_owned();
+    let root = state
+        .file
+        .parent()
+        .ok_or(locale.text("应用目录不存在", "The application directory was not found."))?
+        .to_owned();
     tokio::task::spawn_blocking(move || dispatch(&root, &plugin_id, &action, &args))
         .await
         .map_err(|e| e.to_string())?
+        .map_err(|error| panel_error(locale, error))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn design_panel_errors_follow_the_host_language() {
+        use language::Locale::{Chinese, English};
+        let conflict = "设计版本冲突：当前为 17，请重新读取后编辑。你的操作尚未写入。";
+        assert_eq!(panel_error(Chinese, conflict.into()), conflict);
+        assert!(panel_error(English, conflict.into())
+            .starts_with("Design revision conflict: the current revision is 17."));
+        assert_eq!(
+            panel_error(English, "没有可撤销的操作".into()),
+            "There is nothing to undo."
+        );
+        assert_eq!(
+            panel_error(English, "节点不存在：图层一".into()),
+            "Layer not found: 图层一"
+        );
+    }
     struct TestRoot(std::path::PathBuf);
     impl TestRoot {
         fn path(&self) -> &Path {

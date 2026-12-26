@@ -1,3 +1,4 @@
+import { getUiLocale, uiText, useUiLocale } from "@lumo/ui/locale";
 import {
   MessageFeedback,
   Button as UiButton,
@@ -44,21 +45,29 @@ import { ToolIconButton } from "@lumo/ui/tooltip";
 import { message as showMessage } from "@lumo/ui/dom";
 import { useRead } from "./resources.tsx";
 
-const navigation: any[] = [
-  ["worktree", "工作区", SquarePen],
-  ["graph", "提交图", GitGraph],
-  ["compare", "比较", ArrowRightLeft],
-  ["branches", "分支与 Stash", GitBranch],
-  ["hosting", "合并请求", GitPullRequest],
-  ["history", "Agent 历史", HistoryIcon],
-];
+const navigation = () =>
+  [
+    ["worktree", uiText("工作区", "Workspace"), SquarePen],
+    ["graph", uiText("提交图", "Commit graph"), GitGraph],
+    ["compare", uiText("比较", "Compare"), ArrowRightLeft],
+    ["branches", uiText("分支与 Stash", "Branches and stash"), GitBranch],
+    ["hosting", uiText("合并请求", "Merge requests"), GitPullRequest],
+    ["history", uiText("Agent 历史", "Agent history"), HistoryIcon],
+  ] as const;
 const remoteLabels: Record<string, any> = {
-  fetch: "获取远端更新",
-  pull: "拉取上游分支",
-  push: "推送当前分支",
+  get fetch() {
+    return uiText("获取远端更新", "Fetch remote updates");
+  },
+  get pull() {
+    return uiText("拉取上游分支", "Pull upstream branch");
+  },
+  get push() {
+    return uiText("推送当前分支", "Push current branch");
+  },
 };
 
 function App() {
+  useUiLocale();
   const [context, setContext] = useState<any>(null);
   const [commitDrafts, setCommitDrafts] = useState<any>({});
   const [error, setError] = useState("");
@@ -186,11 +195,17 @@ function App() {
         <div className="git-read-error" role="alert">
           <MessageFeedback>{error}</MessageFeedback>
           <span>
-            {hasContext.current ? "刷新失败，保留上次读取的仓库内容。" : ""}
-            {!hasContext.current && "暂时无法读取仓库，请重试。"}
+            {hasContext.current
+              ? uiText(
+                  "刷新失败，保留上次读取的仓库内容。",
+                  "Update failed. Showing the previously loaded repository data.",
+                )
+              : ""}
+            {!hasContext.current &&
+              uiText("暂时无法读取仓库，请重试。", "Could not read the repository. Try again.")}
           </span>
           <UiButton type="button" onClick={() => refresh(false, true)}>
-            重试
+            {uiText("重试", "Retry")}
           </UiButton>
         </div>
       )}
@@ -213,18 +228,31 @@ function App() {
           {detecting ? (
             <div className="git-detect-status" role="status">
               <LoaderCircle size={24} className="git-toolbar-spinner" aria-hidden="true" />
-              <h2>正在检测项目仓库</h2>
-              <p>正在查找可用的 Git 仓库并读取变更。</p>
+              <h2>{uiText("正在检测项目仓库", "Detecting project repositories")}</h2>
+              <p>
+                {uiText(
+                  "正在查找可用的 Git 仓库并读取变更。",
+                  "Looking for available Git repositories and reading changes.",
+                )}
+              </p>
             </div>
           ) : (
             <UiButton type="button" onClick={() => refresh(false, true)}>
-              重新检测
+              {uiText("重新检测", "Scan again")}
             </UiButton>
           )}
         </section>
       )}
     </main>
   );
+}
+
+interface Confirmation {
+  title: () => string;
+  summary: () => string;
+  action: () => Promise<unknown> | void;
+  confirmLabel?: () => string;
+  destructiveLabel?: () => string;
 }
 
 function Workspace({
@@ -248,7 +276,7 @@ function Workspace({
   const [commitRequest, setCommitRequest] = useState(false);
   const [compare, setCompare] = useState<any>(null);
   const [reviewBranch, setReviewBranch] = useState("");
-  const [dialog, setDialog] = useState<any>(null);
+  const [dialog, setDialog] = useState<Confirmation | null>(null);
   const [picker, setPicker] = useState(false);
   const [repositoryQuery, setRepositoryQuery] = useState("");
   const [remote, setRemote] = useState("");
@@ -288,7 +316,13 @@ function Workspace({
     try {
       const result = await read("commitDraft", { expectedVersion: version });
       if (latestVersion.current !== version) {
-        showMessage("暂存区已变化，请重新生成提交说明", "warning");
+        showMessage(
+          uiText(
+            "暂存区已变化，请重新生成提交说明",
+            "The index changed. Generate the commit message again.",
+          ),
+          "warning",
+        );
         return;
       }
       setCommitDrafts((drafts) =>
@@ -309,8 +343,12 @@ function Workspace({
     setCompare({ base, target });
     navigate("compare");
   };
-  const confirm = (title, summary, action, destructiveLabel?: string) =>
-    setDialog({ title, summary, action, destructiveLabel });
+  const confirm = (
+    title: Confirmation["title"],
+    summary: Confirmation["summary"],
+    action: Confirmation["action"],
+    destructiveLabel?: Confirmation["destructiveLabel"],
+  ) => setDialog({ title, summary, action, destructiveLabel });
   const refs = useRead(read, repo ? "refs" : "", {}, revision);
   function showGraph(target = "", sha) {
     setGraphSelection({ target, sha });
@@ -320,7 +358,13 @@ function Workspace({
     const clean = name.replace(/^tag: /, "");
     const ref = (refs.value || []).find((item) => item.name === clean || item.ref === clean);
     if (!ref) {
-      showMessage("该引用尚未加载，请刷新引用后重试", "warning");
+      showMessage(
+        uiText(
+          "该引用尚未加载，请刷新引用后重试",
+          "The ref has yet to load. Refresh the refs and try again.",
+        ),
+        "warning",
+      );
       return;
     }
     setBranchSelection({
@@ -344,17 +388,38 @@ function Workspace({
       return;
     }
     setDialog({
-      title: "切换分支前保存当前工作",
-      summary: `当前有 ${repo.files.length} 个未提交文件。保存为 Stash 后，从 ${repo.branch || "HEAD"} 切换到 ${branch}。Stash 可在分支管理中恢复。`,
-      confirmLabel: "保存为 Stash 并切换",
+      title: () => uiText("切换分支前保存当前工作", "Save current work before switching branches"),
+      summary: () =>
+        uiText(
+          "当前有 {0} 个未提交文件。保存为 Stash 后，从 {1} 切换到 {2}。Stash 可在分支管理中恢复。",
+          "There are {0} uncommitted files. Stash your changes and switch from {1} to {2}. You can restore the stash in Branches and stash.",
+          repo.files.length,
+          repo.branch || "HEAD",
+          branch,
+        ),
+      confirmLabel: () => uiText("保存为 Stash 并切换", "Stash and switch"),
       action: async () => {
-        if (!(await operate("stashSave", { message: "切换前保存：" + (repo.branch || "HEAD") })))
+        if (
+          !(await operate("stashSave", {
+            message: uiText(
+              "切换前保存：{0}",
+              "Stash before switching: {0}",
+              repo.branch || "HEAD",
+            ),
+          }))
+        )
           return;
         try {
           const latest = await read("context", { refresh: true });
           const next = latest.repository;
           if (!next || next.id !== repo.id || next.branch !== repo.branch) {
-            showMessage("仓库或分支已变化，工作已保存为 Stash，请重新选择目标分支", "warning");
+            showMessage(
+              uiText(
+                "仓库或分支已变化，工作已保存为 Stash，请重新选择目标分支",
+                "The repository or branch changed. Your work is stashed. Select the target branch again.",
+              ),
+              "warning",
+            );
             return;
           }
           await run("write", {
@@ -367,7 +432,13 @@ function Workspace({
             expectedVersion: next.version,
           });
         } catch (error) {
-          showMessage("工作已保存为 Stash，但未切换分支。" + errorText(error), "error");
+          showMessage(
+            uiText(
+              "工作已保存为 Stash，但未切换分支。",
+              "Your work was stashed. The branch switch did not complete.",
+            ) + errorText(error),
+            "error",
+          );
         }
       },
     });
@@ -382,7 +453,7 @@ function Workspace({
         <header className="git-header">
           <div className="git-context-pickers">
             <Select
-              label="当前项目仓库"
+              label={uiText("当前项目仓库", "Current project repository")}
               className="git-repository-select"
               value={repo?.id || ""}
               disabled={busy}
@@ -392,9 +463,19 @@ function Workspace({
                       value: item.id,
                       label: item.label || item.name,
                     }))
-                  : [{ value: repo?.id || "", label: repo?.name || "选择仓库" }]),
+                  : [
+                      {
+                        value: repo?.id || "",
+                        label: repo?.name || uiText("选择仓库", "Choose repository"),
+                      },
+                    ]),
                 ...(context.canWrite
-                  ? [{ value: "__pick_repository", label: "选择其他仓库…" }]
+                  ? [
+                      {
+                        value: "__pick_repository",
+                        label: uiText("选择其他仓库…", "Choose another repository…"),
+                      },
+                    ]
                   : []),
               ]}
               onValueChange={(value) =>
@@ -405,25 +486,34 @@ function Workspace({
             />
             {repo && (
               <Select
-                label="切换当前分支"
+                label={uiText("切换当前分支", "Switch current branch")}
                 className="git-branch-select"
                 value={repo.branch || ""}
                 disabled={busy}
-                placeholder={repo.branch || "分离的 HEAD"}
+                placeholder={repo.branch || uiText("分离的 HEAD", "Detached HEAD")}
                 options={[
-                  ...(!repo.branch ? [{ value: "", label: "分离的 HEAD", disabled: true }] : []),
+                  ...(!repo.branch
+                    ? [{ value: "", label: uiText("分离的 HEAD", "Detached HEAD"), disabled: true }]
+                    : []),
                   ...(refs.value || [])
                     .filter((ref) => ref.ref.startsWith("refs/heads/"))
                     .map((ref) => ({
                       value: ref.name,
                       label: ref.name,
-                      description: ref.name === repo.branch ? "当前分支" : undefined,
+                      description:
+                        ref.name === repo.branch ? uiText("当前分支", "Current branch") : undefined,
                     })),
                   ...(!refs.value?.some((ref) => ref.name === repo.branch) && repo.branch
                     ? [{ value: repo.branch, label: repo.branch }]
                     : []),
                   ...(context.canWrite
-                    ? [{ value: "__create_branch", label: "新建分支…", group: "操作" }]
+                    ? [
+                        {
+                          value: "__create_branch",
+                          label: uiText("新建分支…", "New branch…"),
+                          group: uiText("操作", "Actions"),
+                        },
+                      ]
                     : []),
                 ]}
                 onValueChange={(value) =>
@@ -447,7 +537,11 @@ function Workspace({
                 )}
                 <ToolIconButton
                   className="git-icon git-quiet"
-                  tooltip={pendingAction === "pull" ? "正在拉取上游更新…" : "拉取上游更新"}
+                  tooltip={
+                    pendingAction === "pull"
+                      ? uiText("正在拉取上游更新…", "Pulling upstream changes…")
+                      : uiText("拉取上游更新", "Pull upstream changes")
+                  }
                   loading={pendingAction === "pull"}
                   disabled={busy || !repo.upstream}
                   onClick={() => operate("pull")}
@@ -456,15 +550,20 @@ function Workspace({
                 </ToolIconButton>
                 <ToolIconButton
                   className="git-icon git-quiet"
-                  tooltip={pendingAction === "push" ? "正在推送当前分支…" : "推送当前分支"}
+                  tooltip={
+                    pendingAction === "push"
+                      ? uiText("正在推送当前分支…", "Pushing current branch…")
+                      : uiText("推送当前分支", "Push current branch")
+                  }
                   loading={pendingAction === "push"}
                   disabled={
                     busy || !repo.head || !repo.branch || (!repo.upstream && !selectedRemote)
                   }
                   onClick={() =>
                     confirm(
-                      "推送当前分支",
-                      repo.branch + " → " + (repo.upstream || selectedRemote + "/" + repo.branch),
+                      () => uiText("推送当前分支", "Push current branch"),
+                      () =>
+                        repo.branch + " → " + (repo.upstream || selectedRemote + "/" + repo.branch),
                       () => operate("push", repo.upstream ? {} : { remote: selectedRemote }),
                     )
                   }
@@ -474,9 +573,9 @@ function Workspace({
               </>
             )}
             <ToolIconButton
-              className="git-icon git-quiet"
-              tooltip="刷新 Git"
-              aria-label="刷新 Git"
+              className="git-icon git-quiet git-refresh-button"
+              tooltip={uiText("刷新 Git", "Refresh Git")}
+              aria-label={uiText("刷新 Git", "Refresh Git")}
               loading={detecting}
               disabled={detecting || busy}
               onClick={refresh}
@@ -484,7 +583,7 @@ function Workspace({
               <RefreshCw size={15} />
             </ToolIconButton>
             <details className="git-header-menu">
-              <summary aria-label="更多仓库操作">
+              <summary aria-label={uiText("更多仓库操作", "More repository actions")}>
                 <Ellipsis size={17} />
               </summary>
               <div>
@@ -498,11 +597,11 @@ function Workspace({
                         setCommitRequest(true);
                       }}
                     >
-                      填写提交说明
+                      {uiText("填写提交说明", "Enter a commit message")}
                     </UiButton>
                     {repo.remotes.length > 1 && (
                       <Select
-                        label="远程仓库"
+                        label={uiText("远程仓库", "Remote repository")}
                         value={selectedRemote}
                         options={repo.remotes.map((item) => ({
                           value: item.name,
@@ -517,13 +616,15 @@ function Workspace({
                       disabled={busy || !selectedRemote}
                       onClick={() => operate("fetch", { remote: selectedRemote })}
                     >
-                      {pendingAction === "fetch" ? "正在获取远端引用…" : "获取远端引用"}
+                      {pendingAction === "fetch"
+                        ? uiText("正在获取远端引用…", "Fetching remote refs…")
+                        : uiText("获取远端引用", "Fetch remote refs")}
                     </UiButton>
                   </>
                 )}
                 {context.canWrite && (
                   <UiButton type="button" onClick={() => setPicker(true)}>
-                    选择其他仓库…
+                    {uiText("选择其他仓库…", "Choose another repository…")}
                   </UiButton>
                 )}
               </div>
@@ -532,8 +633,8 @@ function Workspace({
         </header>
       </div>
       <div className="git-shell">
-        <nav className="git-navigation" aria-label="代码托管视图">
-          {navigation
+        <nav className="git-navigation" aria-label={uiText("代码托管视图", "Git workspace views")}>
+          {navigation()
             .filter(([id]) => repo || id === "hosting")
             .map(([id, label, Icon]) => (
               <UiButton
@@ -554,14 +655,14 @@ function Workspace({
         {repo && (
           <div className="git-context-status" role="status">
             {remotePending
-              ? `正在${remotePending}…`
+              ? uiText("正在{0}…", "Working on: {0}…", remotePending)
               : detecting
-                ? "正在刷新仓库…"
-                : "本地变更与远端引用已读取"}
+                ? uiText("正在刷新仓库…", "Refreshing repository…")
+                : uiText("本地变更与远端引用已读取", "Local changes and remote refs loaded")}
             {updatedAt && (
               <time dateTime={new Date(updatedAt).toISOString()}>
-                更新于{" "}
-                {new Date(updatedAt).toLocaleTimeString("zh-CN", {
+                {uiText("更新于", "Updated at")}{" "}
+                {new Date(updatedAt).toLocaleTimeString(getUiLocale(), {
                   hour: "2-digit",
                   minute: "2-digit",
                 })}
@@ -569,12 +670,23 @@ function Workspace({
             )}
           </div>
         )}
-        <div className="git-content" ref={content} role="region" aria-label="Git 内容" tabIndex={0}>
+        <div
+          className="git-content"
+          ref={content}
+          role="region"
+          aria-label={uiText("Git 内容", "Git content")}
+          tabIndex={0}
+        >
           {!repo && (
             <section className="git-discover">
               <FolderOpen size={24} aria-hidden="true" />
-              <h2>未检测到本地 Git 仓库</h2>
-              <p>打开含 Git 的 Lumo 项目，或选择本机仓库目录。</p>
+              <h2>{uiText("未检测到本地 Git 仓库", "No local Git repository found")}</h2>
+              <p>
+                {uiText(
+                  "打开含 Git 的 Lumo 项目，或选择本机仓库目录。",
+                  "Open a Lumo project containing a Git repository, or choose a directory on this computer.",
+                )}
+              </p>
               {context.canWrite && (
                 <UiButton
                   type="button"
@@ -582,7 +694,7 @@ function Workspace({
                   disabled={busy}
                   onClick={() => setPicker(true)}
                 >
-                  选择目录
+                  {uiText("选择目录", "Choose directory")}
                 </UiButton>
               )}
             </section>
@@ -691,7 +803,7 @@ function Workspace({
       )}
       {picker && (
         <Modal
-          title="选择仓库"
+          title={uiText("选择仓库", "Choose repository")}
           className="git-repository-picker"
           initialFocus='input[type="search"]'
           onClose={() => {
@@ -701,8 +813,8 @@ function Workspace({
         >
           <SearchInput
             autoFocus
-            aria-label="搜索仓库"
-            placeholder="搜索仓库名称或路径…"
+            aria-label={uiText("搜索仓库", "Search repositories")}
+            placeholder={uiText("搜索仓库名称或路径…", "Search repository names or paths…")}
             value={repositoryQuery}
             onChange={(event) => setRepositoryQuery(event.target.value)}
           />
@@ -733,7 +845,7 @@ function Workspace({
               `${project.name || ""} ${project.path || ""} ${project.id}`
                 .toLowerCase()
                 .includes(repositoryQuery.trim().toLowerCase()),
-            ) && <p role="status">没有匹配的仓库</p>}
+            ) && <p role="status">{uiText("没有匹配的仓库", "No matching repositories")}</p>}
           <footer>
             {context.source === "manual" && (
               <UiButton
@@ -745,22 +857,22 @@ function Workspace({
                   void run("unbind");
                 }}
               >
-                恢复自动识别
+                {uiText("恢复自动识别", "Restore automatic detection")}
               </UiButton>
             )}
             <UiButton type="button" disabled={busy} onClick={() => bind()}>
               <FolderOpen size={16} aria-hidden="true" />
-              浏览本机目录
+              {uiText("浏览本机目录", "Browse local directories")}
             </UiButton>
           </footer>
         </Modal>
       )}
       {dialog && (
-        <Modal title={dialog.title} onClose={() => setDialog(null)}>
-          <p>{dialog.summary}</p>
+        <Modal title={dialog.title()} onClose={() => setDialog(null)}>
+          <p>{dialog.summary()}</p>
           <footer>
             <UiButton type="button" autoFocus onClick={() => setDialog(null)}>
-              取消
+              {uiText("取消", "Cancel")}
             </UiButton>
             <UiButton
               className={dialog.destructiveLabel ? "git-danger" : "git-primary"}
@@ -771,7 +883,7 @@ function Workspace({
                 void dialog.action();
               }}
             >
-              {dialog.confirmLabel || dialog.destructiveLabel || "确认"}
+              {dialog.confirmLabel?.() || dialog.destructiveLabel?.() || uiText("确认", "Confirm")}
             </UiButton>
           </footer>
         </Modal>
@@ -794,13 +906,13 @@ function BranchDialog({
   const [start, setStart] = useState(initialStart || "HEAD");
   const [checkout, setCheckout] = useState(initialCheckout);
   const options: any[] = [
-    { value: "HEAD", label: repo.branch ? repo.branch + "（当前）" : "HEAD" },
+    { value: "HEAD", label: repo.branch ? repo.branch + uiText("（当前）", " (current)") : "HEAD" },
     ...refs
       .filter((ref) => !ref.ref.endsWith("/HEAD"))
       .map((ref) => ({ value: ref.ref, label: ref.name })),
   ];
   return (
-    <Modal initialFocus="input" title="新建分支" onClose={close}>
+    <Modal initialFocus="input" title={uiText("新建分支", "New branch")} onClose={close}>
       <form
         className="git-branch-form"
         onSubmit={async (event) => {
@@ -812,29 +924,34 @@ function BranchDialog({
         }}
       >
         <label>
-          分支名称
+          {uiText("分支名称", "Branch name")}
           <UiInput
             autoFocus
             required
             value={branch}
             onChange={(event) => setBranch(event.target.value)}
-            placeholder="例如 feature/search"
+            placeholder={uiText("例如 feature/search", "Example: feature/search")}
           />
         </label>
         <div>
-          <span>起始引用</span>
-          <Select label="起始引用" value={start} options={options} onValueChange={setStart} />
+          <span>{uiText("起始引用", "Starting ref")}</span>
+          <Select
+            label={uiText("起始引用", "Starting ref")}
+            value={start}
+            options={options}
+            onValueChange={setStart}
+          />
         </div>
         <label className="git-check">
           <UiCheckbox checked={checkout} onChange={(event) => setCheckout(event.target.checked)} />
-          创建后切换到新分支
+          {uiText("创建后切换到新分支", "Switch to the new branch after creating it")}
         </label>
         <footer>
           <UiButton type="button" onClick={close}>
-            取消
+            {uiText("取消", "Cancel")}
           </UiButton>
           <UiButton type="submit" className="git-primary" disabled={busy || !branch.trim()}>
-            创建分支
+            {uiText("创建分支", "Create branch")}
           </UiButton>
         </footer>
       </form>
@@ -843,7 +960,4 @@ function BranchDialog({
 }
 
 const root = document.getElementById("root");
-if (root) {
-  document.documentElement.lang = "zh-Hans";
-  createRoot(root).render(<App />);
-}
+if (root) createRoot(root).render(<App />);

@@ -37,9 +37,7 @@ pub(crate) fn skydive_window_visible(
     if !cfg!(target_os = "macos") {
         return Err("Skydive 浮层需要 macOS".into());
     }
-    if !crate::computer_tools::skydive::enabled_at(&app.state::<crate::Hub>().file) {
-        return Err("Skydive 插件已停用".into());
-    }
+    crate::computer_tools::skydive::require_voice(&app.state::<crate::Hub>().file)?;
     let window = match app.get_webview_window(LABEL) {
         Some(window) => window,
         None => {

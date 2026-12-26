@@ -1,3 +1,5 @@
+import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
+import { t as translate, useLocale } from "../lib/i18n";
 import { CatalogPluginIcon } from "@lumo/ui/plugin-icon";
 import { Empty, LoadingOverlay } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
@@ -20,11 +22,13 @@ import { useHub } from "../lib/store";
 import type { Plugin } from "../lib/types";
 import { preservePluginSettings } from "../lib/plugin-settings";
 import {
-  permissionNames,
+  permissionName,
   pluginCompatibilityIssue,
   skydivePermissionNotice,
+  skydiveVoiceSupported,
 } from "../lib/plugin-permissions";
 import { serviceAddress } from "../lib/service";
+import { matchesSearch } from "./ManagementSearch";
 type Release = {
   iconData?: string;
   id: string;
@@ -35,11 +39,15 @@ type Release = {
   author: string;
   notes: string;
 };
-export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => void } = {}) {
+export function Marketplace({
+  onInstalled,
+  pluginId,
+}: { onInstalled?: (id: string) => void; pluginId?: string } = {}) {
+  const locale = useLocale();
   const s = useHub();
   const server = serviceAddress();
   const [releases, setReleases] = useState<Release[]>();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(pluginId ?? "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("refresh");
   const [taskId, setTaskId] = useState("");
@@ -59,6 +67,27 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
   const fetching = useRef(false);
   const dialogTrigger = useRef<HTMLButtonElement | null>(null);
   const [review, setReview] = useState<Release>();
+  const metadata = (release: Release) =>
+    release.official
+      ? officialPluginMetadata(locale, release.id, release.manifest)
+      : release.manifest;
+  const matches = releases
+    ?.map((p) => ({ p, copy: metadata(p) }))
+    .filter(({ p, copy }) =>
+      matchesSearch(
+        query,
+        p.id,
+        p.packageName,
+        copy.name,
+        copy.description,
+        p.manifest.name,
+        p.manifest.description,
+      ),
+    );
+  const reviewMetadata = review ? metadata(review) : undefined;
+  useEffect(() => {
+    setQuery(pluginId ?? "");
+  }, [pluginId]);
   useEffect(() => {
     setDialogOpen(false);
   }, [s.page, setDialogOpen]);
@@ -123,9 +152,18 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
       s.notify(
         previous
           ? previous.enabled && !plugin.enabled
-            ? "插件已更新，新增权限需确认后启用。"
-            : "插件已更新，已保留启用状态。"
-          : "插件已安装，请检查权限后启用。",
+            ? translate(
+                "插件已更新，新增权限需确认后启用。",
+                "Marketplace · Plugin updated. New permissions need confirmation to enable.",
+              )
+            : translate(
+                "插件已更新，已保留启用状态。",
+                "Marketplace · Plugin updated. Retained enabled status.",
+              )
+          : translate(
+              "插件已安装，请检查权限后启用。",
+              "Plugins are installed. Please check permissions to enable them.",
+            ),
       );
     } catch (e) {
       if (mounted.current) {
@@ -138,10 +176,10 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
     }
   };
   return (
-    <section className="marketplace" aria-label="插件市场">
+    <section className="marketplace" aria-label={translate("插件市场", "Plugin market")}>
       <div className="marketplace-address">
         <Store size={16} />
-        <span>插件市场</span>
+        <span>{translate("插件市场", "Plugin market")}</span>
         <UiButton
           className="secondary"
           disabled={!!busy}
@@ -149,7 +187,7 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
           onClick={() => void refresh()}
         >
           <RefreshCw size={14} />
-          检查更新
+          {translate("检查更新", "Check Updates")}
         </UiButton>
       </div>
       <label className="marketplace-search">
@@ -157,98 +195,105 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
         <UiInput
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索插件"
-          aria-label="搜索插件"
+          placeholder={translate("搜索插件", "Search Plugins")}
+          aria-label={translate("搜索插件", "Search Plugins")}
         />
       </label>
-      <div className="marketplace-results" aria-busy={busy === "refresh"} aria-label="插件列表">
+      <div
+        className="marketplace-results"
+        aria-busy={busy === "refresh"}
+        aria-label={translate("插件列表", "Plugin List")}
+      >
         <div inert={busy === "refresh"}>
           {!releases && !!error && (
             <div className="marketplace-intro">
-              <strong>插件列表加载失败</strong>
+              <strong>{translate("插件列表加载失败", "Failed to load plugin list")}</strong>
               <UiButton className="secondary" onClick={() => void refresh()}>
-                重试
+                {translate("重试", "Try again")}
               </UiButton>
             </div>
           )}
-          {releases && (
+          {!!matches?.length && (
             <div className="marketplace-grid">
-              {releases
-                .filter((p) =>
-                  `${p.manifest.name} ${p.manifest.description}`
-                    .toLowerCase()
-                    .includes(query.toLowerCase()),
-                )
-                .map((p) => {
-                  const compatibilityIssue = pluginCompatibilityIssue(p.manifest);
-                  const installed = s.plugins.find((x) => x.id === p.id);
-                  const update =
-                    installed &&
-                    valid(installed.manifest.version) &&
-                    valid(p.version) &&
-                    gt(p.version, installed.manifest.version);
-                  return (
-                    <article key={p.id}>
-                      <span className="marketplace-icon">
-                        <CatalogPluginIcon plugin={p} size={30} />
-                      </span>
-                      <div>
-                        <strong>
-                          {p.manifest.name}
-                          {p.official && (
-                            <small>
-                              <ShieldCheck size={12} />
-                              官方
-                            </small>
-                          )}
-                        </strong>
-                        <p>{p.manifest.description}</p>
-                        {compatibilityIssue && <p>{compatibilityIssue}</p>}
-                        <small>
-                          {p.author} · v{p.version}
-                        </small>
-                      </div>
-                      <UiButton
-                        className="secondary"
-                        disabled={
-                          !!compatibilityIssue ||
-                          (!!busy && busy !== p.id) ||
-                          (busy !== p.id && !!installed && !update)
-                        }
-                        onClick={(event) => {
-                          dialogTrigger.current = event.currentTarget;
-                          if (busy !== p.id) {
-                            setReview(p);
-                            setPreviousVersion(installed?.manifest.version);
-                            setTaskId("");
-                            setInstallError("");
-                            setInstallStatus("review");
-                          }
-                          setDialogOpen(true);
-                        }}
-                      >
-                        {busy === p.id ? (
-                          <Loader2 size={14} className="spin" aria-hidden="true" />
-                        ) : (
-                          <Download size={14} />
+              {matches.map(({ p, copy }) => {
+                const compatibilityIssue = pluginCompatibilityIssue(p.manifest);
+                const installed = s.plugins.find((x) => x.id === p.id);
+                const update =
+                  installed &&
+                  valid(installed.manifest.version) &&
+                  valid(p.version) &&
+                  gt(p.version, installed.manifest.version);
+                return (
+                  <article key={p.id}>
+                    <span className="marketplace-icon">
+                      <CatalogPluginIcon plugin={p} size={30} />
+                    </span>
+                    <div>
+                      <strong>
+                        {copy.name}
+                        {p.official && (
+                          <small>
+                            <ShieldCheck size={12} />
+                            {translate("官方", "Official")}
+                          </small>
                         )}
-                        {compatibilityIssue
-                          ? "需更新客户端"
-                          : busy === p.id
-                            ? "查看进度"
-                            : installed
-                              ? update
-                                ? "更新"
-                                : "已安装"
-                              : "安装"}
-                      </UiButton>
-                    </article>
-                  );
-                })}
+                      </strong>
+                      <p>{copy.description}</p>
+                      {compatibilityIssue && <p>{compatibilityIssue}</p>}
+                      <small>
+                        {p.author} · v{p.version}
+                      </small>
+                    </div>
+                    <UiButton
+                      className="secondary"
+                      disabled={
+                        !!compatibilityIssue ||
+                        (!!busy && busy !== p.id) ||
+                        (busy !== p.id && !!installed && !update)
+                      }
+                      onClick={(event) => {
+                        dialogTrigger.current = event.currentTarget;
+                        if (busy !== p.id) {
+                          setReview(p);
+                          setPreviousVersion(installed?.manifest.version);
+                          setTaskId("");
+                          setInstallError("");
+                          setInstallStatus("review");
+                        }
+                        setDialogOpen(true);
+                      }}
+                    >
+                      {busy === p.id ? (
+                        <Loader2 size={14} className="spin" aria-hidden="true" />
+                      ) : (
+                        <Download size={14} />
+                      )}
+                      {compatibilityIssue
+                        ? translate("需更新客户端", "Client to update")
+                        : busy === p.id
+                          ? translate("查看进度", "View Progress")
+                          : installed
+                            ? update
+                              ? translate("更新", "Update")
+                              : translate("已安装", "Installed")
+                            : translate("安装", "Install")}
+                    </UiButton>
+                  </article>
+                );
+              })}
             </div>
           )}
           {releases?.length === 0 && (
-            <Empty title="暂无公开插件" description="发布并通过审核后会显示在这里。" />
+            <Empty
+              title={translate("暂无公开插件", "No public plugin for the time being")}
+              description={translate(
+                "发布并通过审核后会显示在这里。",
+                "It'll be published and cleared and shown here.",
+              )}
+            />
+          )}
+          {!!releases?.length && matches?.length === 0 && (
+            <Empty title={translate("没有匹配的插件", "No matching plugins")} />
           )}
         </div>
         {busy === "refresh" && (
@@ -256,7 +301,7 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
             className="marketplace-loading"
             indicator={<Loader2 size={20} className="spin" aria-hidden="true" />}
           >
-            正在加载插件…
+            {translate("正在加载插件…", "Loading plugins...")}
           </LoadingOverlay>
         )}
       </div>
@@ -273,38 +318,55 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
             >
               <header className="modal-header">
                 <div>
-                  <Dialog.Title>{previousVersion ? "更新插件" : "安装插件"}</Dialog.Title>
+                  <Dialog.Title>
+                    {previousVersion
+                      ? translate("更新插件", "Update Plugin")
+                      : translate("安装插件", "Install Plugins")}
+                  </Dialog.Title>
                   <Dialog.Description>
-                    {review.manifest.name} · {previousVersion ? `${previousVersion} → ` : ""}
+                    {reviewMetadata?.name} · {previousVersion ? `${previousVersion} → ` : ""}
                     {review.version}
                   </Dialog.Description>
                 </div>
-                <Dialog.Close className="icon-button" aria-label="关闭插件安装窗口">
+                <Dialog.Close
+                  className="icon-button"
+                  aria-label={translate("关闭插件安装窗口", "Close plugin installation window")}
+                >
                   <X size={18} />
                 </Dialog.Close>
               </header>
               <div className="plugin-install-body">
                 {installStatus === "review" && (
                   <>
-                    <p>安装完成后，可在“已安装”中查看权限并启用插件。</p>
-                    <p className="plugin-install-summary">{review.manifest.description}</p>
-                    {review.id === "lumo.skydive" && <p>{skydivePermissionNotice}</p>}
-                    <h3>所需权限</h3>
+                    <p>
+                      {translate(
+                        "安装完成后，可在“已安装”中查看权限并启用插件。",
+                        'After installation is complete, permissions can be viewed and plugins enabled in " installed ".',
+                      )}
+                    </p>
+                    <p className="plugin-install-summary">{reviewMetadata?.description}</p>
+                    {skydiveVoiceSupported(review.manifest) && <p>{skydivePermissionNotice()}</p>}
+                    <h3>{translate("所需权限", "Required Permissions")}</h3>
                     {review.manifest.permissions.length ? (
                       <ul className="plugin-install-permissions">
                         {review.manifest.permissions.map((p) => (
                           <li key={p}>
                             <ShieldCheck size={15} />
-                            <span>{permissionNames[p] || p}</span>
+                            <span>{permissionName(p)}</span>
                           </li>
                         ))}
                       </ul>
                     ) : (
-                      <p>此插件不申请额外权限。</p>
+                      <p>
+                        {translate(
+                          "此插件不申请额外权限。",
+                          "This plugin does not require additional privileges.",
+                        )}
+                      </p>
                     )}
                     {review.notes && (
                       <details className="plugin-install-notes">
-                        <summary>版本说明</summary>
+                        <summary>{translate("版本说明", "Version Description")}</summary>
                         <p>{review.notes}</p>
                       </details>
                     )}
@@ -313,11 +375,21 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                 {installStatus === "succeeded" ? (
                   <div className="plugin-install-success" role="status">
                     <CheckCircle2 size={30} />
-                    <strong>{previousVersion ? "更新完成" : "安装完成"}</strong>
+                    <strong>
+                      {previousVersion
+                        ? translate("更新完成", "Update completed")
+                        : translate("安装完成", "Installation Complete")}
+                    </strong>
                     <p>
                       {s.plugins.find((p) => p.id === review.id)?.enabled
-                        ? "已保留插件的启用状态与配置。"
-                        : "请确认插件权限后启用。"}
+                        ? translate(
+                            "已保留插件的启用状态与配置。",
+                            "The enabling state and configuration of the plugin are retained.",
+                          )
+                        : translate(
+                            "请确认插件权限后启用。",
+                            "Enables after confirming plugin privileges.",
+                          )}
                     </p>
                   </div>
                 ) : (
@@ -331,10 +403,19 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                 {installError && <MessageFeedback>{installError}</MessageFeedback>}
               </div>
               <footer className="plugin-install-footer">
-                {installStatus === "running" && <p>关闭窗口后下载继续，可从列表查看进度。</p>}
+                {installStatus === "running" && (
+                  <p>
+                    {translate(
+                      "关闭窗口后下载继续，可从列表查看进度。",
+                      "Continues to download after the window is closed, and progress can be seen from the list.",
+                    )}
+                  </p>
+                )}
                 {installStatus !== "succeeded" && (
                   <Dialog.Close className="secondary">
-                    {installStatus === "review" ? "取消" : "关闭"}
+                    {installStatus === "review"
+                      ? translate("取消", "Cancel")
+                      : translate("关闭", "Close")}
                   </Dialog.Close>
                 )}
                 {installStatus === "succeeded" ? (
@@ -348,10 +429,10 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                         onInstalled(review.id);
                       }}
                     >
-                      查看权限并启用
+                      {translate("查看权限并启用", "View permissions and enable")}
                     </UiButton>
                   ) : (
-                    <Dialog.Close className="primary">完成</Dialog.Close>
+                    <Dialog.Close className="primary">{translate("完成", "Done")}</Dialog.Close>
                   )
                 ) : (
                   <UiButton
@@ -361,11 +442,15 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                     onClick={() => void install(review)}
                   >
                     {installStatus === "running" ? (
-                      <>{previousVersion ? "正在更新" : "正在安装"}</>
+                      <>
+                        {previousVersion
+                          ? translate("正在更新", "Updating")
+                          : translate("正在安装", "Installing")}
+                      </>
                     ) : installStatus === "failed" ? (
-                      "重试下载"
+                      translate("重试下载", "Retry Download")
                     ) : (
-                      "确认下载"
+                      translate("确认下载", "Confirm Download")
                     )}
                   </UiButton>
                 )}

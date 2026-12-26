@@ -643,7 +643,7 @@ function SessionSummary({
           ["Cost", costLabel(summary.costKnown === false ? null : summary.cost)],
           ["Tokens", fmtTok(summary.usageKnown === false ? null : summary.tokens)],
           ["Agents", String(summary.agents.length)],
-          ["Files", `${files.edited} 个已修改 · ${files.read} 个已读取 · ${files.seen} 个已查看`],
+          ["Files", `${files.edited} edited · ${files.read} read · ${files.seen} seen`],
         ]}
       />
       {taskCount > 1 ? (

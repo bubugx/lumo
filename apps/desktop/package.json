@@ -1,6 +1,6 @@
 {
   "name": "@lumo/desktop",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "type": "module",
   "scripts": {
@@ -21,6 +21,7 @@
     "@codemirror/merge": "^6.12.3",
     "@codemirror/theme-one-dark": "^6.1.3",
     "@lezer/highlight": "^1.2.5",
+    "@lumo/i18n": "workspace:*",
     "@lumo/protocol": "workspace:*",
     "@lumo/ui": "workspace:*",
     "@lumo/usage": "workspace:*",

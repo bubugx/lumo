@@ -1,3 +1,4 @@
+import { uiText as t } from "@lumo/ui/locale";
 export const terminalStates = new Set([
   "succeeded",
   "failed",
@@ -6,22 +7,46 @@ export const terminalStates = new Set([
   "interrupted",
 ]);
 export const statusNames: Record<string, any> = {
-  queued: "等待中",
-  running: "执行中",
-  cancelling: "取消中",
-  succeeded: "已完成",
-  failed: "失败",
-  cancelled: "已取消",
-  timed_out: "已超时",
-  interrupted: "已中断",
+  get queued() {
+    return t("等待中", "Queued");
+  },
+  get running() {
+    return t("执行中", "Running");
+  },
+  get cancelling() {
+    return t("取消中", "Cancelling");
+  },
+  get succeeded() {
+    return t("已完成", "Completed");
+  },
+  get failed() {
+    return t("失败", "Failed");
+  },
+  get cancelled() {
+    return t("已取消", "Cancelled");
+  },
+  get timed_out() {
+    return t("已超时", "Timed out");
+  },
+  get interrupted() {
+    return t("已中断", "Interrupted");
+  },
 };
 export const stageNames: Record<string, any> = {
-  development: "开发",
-  staging: "预发布",
-  production: "生产",
+  get development() {
+    return t("开发", "Development");
+  },
+  get staging() {
+    return t("预发布", "Staging");
+  },
+  get production() {
+    return t("生产", "Production");
+  },
 };
 export function serverLabel(server) {
-  return server ? `${server.username}@${server.host}:${server.port}` : "已移除的服务器";
+  return server
+    ? `${server.username}@${server.host}:${server.port}`
+    : t("已移除的服务器", "Removed server");
 }
 export function canRetry(job) {
   return terminalStates.has(job.status);
@@ -33,10 +58,12 @@ export function environmentMembers(environment, servers) {
   }));
 }
 export function validateServer(s) {
-  if (!s.name.trim() || !s.host.trim() || !s.username.trim()) return "请填写名称、地址和账号";
+  if (!s.name.trim() || !s.host.trim() || !s.username.trim())
+    return t("请填写名称、地址和账号", "Enter a name, host, and username.");
   if (!Number.isInteger(Number(s.port)) || Number(s.port) < 1 || Number(s.port) > 65535)
-    return "SSH 端口需为 1–65535";
-  if (!s.fingerprint) return "请先获取并确认 SSH 主机指纹";
+    return t("SSH 端口需为 1–65535", "The SSH port must be between 1 and 65535.");
+  if (!s.fingerprint)
+    return t("请先获取并确认 SSH 主机指纹", "Fetch and verify the SSH host fingerprint first.");
   return "";
 }
 

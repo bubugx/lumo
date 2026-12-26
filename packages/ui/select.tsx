@@ -23,6 +23,7 @@ export interface SelectProps {
 import * as Primitive from "@radix-ui/react-select";
 import { Check, ChevronDown, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { uiText, useUiLocale } from "./locale.ts";
 export function Select({
   value,
   onValueChange,
@@ -30,12 +31,13 @@ export function Select({
   label,
   disabled,
   className = "",
-  placeholder = "选择",
+  placeholder,
   scopeKey,
   classes = {},
   searchable = shouldShowSelectSearch(options.length),
   onCloseAutoFocus,
 }: SelectProps) {
+  useUiLocale();
   const trigger = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
@@ -78,7 +80,10 @@ export function Select({
         className={`lumo-select-trigger ${classes.trigger || "select-trigger"} ${className}`}
         aria-label={label}
       >
-        <span>{options.find((option) => option.value === value)?.label || placeholder}</span>
+        <span>
+          {options.find((option) => option.value === value)?.label ||
+            (placeholder ?? uiText("选择", "Select"))}
+        </span>
         <Primitive.Icon className="lumo-select-icon">
           <ChevronDown size={14} />
         </Primitive.Icon>
@@ -99,8 +104,8 @@ export function Select({
               <input
                 ref={search}
                 type="search"
-                aria-label={`搜索${label}`}
-                placeholder="搜索…"
+                aria-label={uiText(`搜索${label}`, `Search ${label}`)}
+                placeholder={uiText("搜索…", "Search…")}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
@@ -119,7 +124,7 @@ export function Select({
           )}
           {!groups.length && (
             <p className="lumo-select-empty" role="status">
-              没有匹配的选项
+              {uiText("没有匹配的选项", "No matching options")}
             </p>
           )}
           <Primitive.Viewport>

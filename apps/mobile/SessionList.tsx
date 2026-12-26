@@ -1,11 +1,12 @@
+import { localize } from "./mobile-copy";
 import React, { useId } from "react";
 import { Platform, View, Text } from "react-native";
 import { projectGroups } from "@lumo/protocol/project-groups";
 import type { MobileSession, Snapshot } from "./connection-types";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { navigationColors as nav } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import {
   TaskIndicator,
   indicatorLabels,
@@ -32,7 +33,9 @@ export function filterSessions(
           ? !session.archivedAt && sessionActive(session)
           : includeArchived || !session.archivedAt) &&
       (session.name.toLocaleLowerCase().includes(search) ||
-        (projectNames.get(session.workspaceId) ?? "未关联项目").includes(search)),
+        (
+          projectNames.get(session.workspaceId) ?? localize("未关联项目", "No linked project")
+        ).includes(search)),
   );
 }
 export function SessionFilters({
@@ -42,13 +45,20 @@ export function SessionFilters({
   value: SessionFilter;
   onChange: (value: SessionFilter) => void;
 }) {
+  const styles = useMobileStyles();
   return (
     <View style={styles.sessionFilters}>
       {(["all", "active", "archived"] as const).map((filter) => (
         <Pressable
           key={filter}
           accessibilityRole="button"
-          accessibilityLabel={filter === "all" ? "全部" : filter === "active" ? "进行中" : "已归档"}
+          accessibilityLabel={
+            filter === "all"
+              ? localize("全部", "All")
+              : filter === "active"
+                ? localize("进行中", "In progress")
+                : localize("已归档", "Archived")
+          }
           accessibilityState={{ selected: value === filter }}
           onPress={() => onChange(filter)}
           style={styles.sessionFilter}
@@ -59,7 +69,11 @@ export function SessionFilters({
               value === filter && styles.sessionFilterLabelSelected,
             ]}
           >
-            {filter === "all" ? "全部" : filter === "active" ? "进行中" : "已归档"}
+            {filter === "all"
+              ? localize("全部", "All")
+              : filter === "active"
+                ? localize("进行中", "In progress")
+                : localize("已归档", "Archived")}
           </Text>
           {value === filter && <View style={styles.sessionFilterIndicator} />}
         </Pressable>
@@ -77,7 +91,7 @@ export function SessionList({
   onManage,
   onCreateInProject,
   showEmptyProjects = false,
-  empty = "还没有会话",
+  empty = localize("还没有会话", "No conversations yet"),
 }: {
   sessions: MobileSession[];
   indicators: TaskIndicators;
@@ -90,6 +104,8 @@ export function SessionList({
   showEmptyProjects?: boolean;
   empty?: string;
 }) {
+  const { nav } = useMobileTheme();
+  const styles = useMobileStyles();
   const listId = useId();
   const pinned = sessions
     .filter((session) => session.pinnedAt)
@@ -102,7 +118,15 @@ export function SessionList({
   );
   const all = [
     ...(pinned.length
-      ? [{ key: "pinned", name: "置顶会话", pinned: true, sessions: pinned, projectId: undefined }]
+      ? [
+          {
+            key: "pinned",
+            name: localize("置顶会话", "Pin conversation"),
+            pinned: true,
+            sessions: pinned,
+            projectId: undefined,
+          },
+        ]
       : []),
     ...groups
       .filter((group) => showEmptyProjects || group.sessions.length)
@@ -117,7 +141,7 @@ export function SessionList({
       ? [
           {
             key: "unassigned",
-            name: "未关联项目",
+            name: localize("未关联项目", "No linked project"),
             pinned: false,
             sessions: unassigned,
             projectId: undefined,
@@ -150,7 +174,11 @@ export function SessionList({
             {projectId && onCreateInProject && (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`在项目 ${group.name} 中新建会话`}
+                accessibilityLabel={localize(
+                  "在项目 {1} 中新建会话",
+                  "Start a conversation in {1}",
+                  group.name,
+                )}
                 disabled={!connected}
                 style={[styles.iconButton, styles.sessionProjectAction]}
                 onPress={() => onCreateInProject(projectId)}
@@ -164,9 +192,13 @@ export function SessionList({
             const status = indicators.isViewed(indicator) ? undefined : indicator;
             const team = session.mode === "team";
             const description = [
-              team ? "角色协作" : "普通会话",
-              session.pinnedAt ? "已置顶" : "",
-              status ? indicatorLabels[status.kind] : session.archivedAt ? "已归档" : "",
+              team ? localize("角色协作", "Team") : localize("普通会话", "Standard conversation"),
+              session.pinnedAt ? localize("已置顶", "Pinned") : "",
+              status
+                ? indicatorLabels[status.kind]
+                : session.archivedAt
+                  ? localize("已归档", "Archived")
+                  : "",
             ]
               .filter(Boolean)
               .join("，");
@@ -184,7 +216,11 @@ export function SessionList({
               >
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`打开会话：${session.name}`}
+                  accessibilityLabel={localize(
+                    "打开会话：{1}",
+                    "Open conversation: {1}",
+                    session.name,
+                  )}
                   accessibilityHint={description}
                   aria-describedby={Platform.OS === "web" ? descriptionId : undefined}
                   accessibilityState={{ selected: selectedSession }}
@@ -226,7 +262,11 @@ export function SessionList({
                 {onManage && (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={`管理会话：${session.name}`}
+                    accessibilityLabel={localize(
+                      "管理会话：{1}",
+                      "Manage conversation: {1}",
+                      session.name,
+                    )}
                     disabled={!connected}
                     style={styles.iconButton}
                     onPress={() => onManage(session)}

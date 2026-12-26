@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { Search, X } from "lucide-react";
 
@@ -32,7 +33,7 @@ export function ManagementSearch({
         <UiButton
           type="button"
           className="icon-button"
-          aria-label="清除搜索"
+          aria-label={translate("清除搜索", "Clear Search")}
           onClick={() => onChange("")}
         >
           <X size={14} />

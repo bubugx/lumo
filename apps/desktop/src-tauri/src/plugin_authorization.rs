@@ -20,6 +20,10 @@ struct Projection {
     active_workspace: Value,
     profiles: Vec<ModelProfile>,
     roles: Vec<EditorRole>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_event_cursor: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_session_revision: Option<u64>,
 }
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -163,7 +167,8 @@ pub(crate) fn remember(file: &Path, metadata: &std::fs::Metadata, snapshot: &Val
         "sessions":snapshot["sessions"].as_array().into_iter().flatten().map(|s|fields(s,&["id","name","directory","inboxId","archivedAt","workspaceId","profileId","permissionMode","pluginContexts","forge"])).collect::<Vec<_>>(),
         "profiles":snapshot["profiles"].as_array().into_iter().flatten().map(|p|fields(p,&["id","name","protocol","model","baseUrl"])).collect::<Vec<_>>(),
         "roles":snapshot["roles"].as_array().into_iter().flatten().map(|r|fields(r,&["id","name","identity"])).collect::<Vec<_>>(),
-        "workspaces":snapshot["workspaces"],"resources":snapshot["resources"],"activeWorkspace":snapshot["activeWorkspace"]
+        "workspaces":snapshot["workspaces"],"resources":snapshot["resources"],"activeWorkspace":snapshot["activeWorkspace"],
+        "hostEventCursor":snapshot["hostEventCursor"],"hostSessionRevision":snapshot["hostSessionRevision"]
     });
     let Ok(projection) = serde_json::from_value::<Projection>(selected) else {
         return;
@@ -236,7 +241,9 @@ mod tests {
         let revoked = original.replace("true ", "false");
         assert_eq!(original.len(), revoked.len());
         std::fs::write(&file, revoked).unwrap();
-        std::fs::File::open(&file)
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
             .unwrap()
             .set_times(std::fs::FileTimes::new().set_modified(modified))
             .unwrap();

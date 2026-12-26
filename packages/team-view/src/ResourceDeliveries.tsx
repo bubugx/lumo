@@ -1,8 +1,10 @@
+import { uiText, useUiLocale } from "@lumo/ui/locale";
 import React, { useState } from "react";
 import { MessageFeedback, Button } from "@lumo/ui";
 import { ArrowUpRight, FileText, Layers, Server } from "lucide-react";
 
 export function ResourceDeliveries({ resources = [] }) {
+  useUiLocale();
   const [error, setError] = useState("");
   if (!resources.length) return null;
   const open = async (resource) => {
@@ -14,11 +16,17 @@ export function ResourceDeliveries({ resources = [] }) {
     }
   };
   return (
-    <section className="resource-deliveries" aria-label="插件成果">
+    <section className="resource-deliveries" aria-label={uiText("插件成果", "Plugin deliverables")}>
       <h3>
-        插件成果 <small>当前最新内容</small>
+        {uiText("插件成果", "Plugin deliverables")}{" "}
+        <small>{uiText("当前最新内容", "Latest content")}</small>
       </h3>
-      <p>直接打开需求、设计稿与部署记录，查看正文、版本和处理过程。</p>
+      <p>
+        {uiText(
+          "直接打开需求、设计稿与部署记录，查看正文、版本和处理过程。",
+          "Open requirements, designs, and deployment records for content, versions, and activity.",
+        )}
+      </p>
       <div>
         {resources.map((r) => {
           const Icon = r.kind === "design" ? Layers : r.kind === "deployment" ? Server : FileText;
@@ -33,11 +41,11 @@ export function ResourceDeliveries({ resources = [] }) {
                 <small>
                   {r.pluginName}
                   {r.documentRevision
-                    ? ` · 正文 v${r.documentRevision}`
+                    ? uiText(" · 正文 v{0}", " · Content v{0}", r.documentRevision)
                     : r.revision
                       ? ` · v${r.revision}`
                       : ""}
-                  {r.association === "project" ? " · 项目关联" : ""}
+                  {r.association === "project" ? uiText(" · 项目关联", " · Linked project") : ""}
                 </small>
               </span>
               <ArrowUpRight size={13} />

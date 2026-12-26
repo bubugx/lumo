@@ -1,3 +1,4 @@
+import { getLocale, t as translate } from "../lib/i18n";
 import { Button, Input, MessageFeedback } from "@lumo/ui";
 import { Check, Download, FolderOpen, Loader2, MessageSquare } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -106,9 +107,13 @@ export function AgentHistoryImport({
     <div className="agent-import">
       <div className="import-source-row">
         <Select
-          label="历史来源 Agent"
+          label={translate("历史来源 Agent", "Historical source Agent")}
           value={current?.id || ""}
-          placeholder={hub.detecting ? "检测 Agent 中…" : "未检测到已安装的 Agent"}
+          placeholder={
+            hub.detecting
+              ? translate("检测 Agent 中…", "Detecting Agent…")
+              : translate("未检测到已安装的 Agent", "Installed Agent not detected")
+          }
           disabled={importing || !desktop || !agents.length}
           options={agents.map((a) => ({ value: a.id, label: a.name }))}
           onValueChange={(id) => {
@@ -120,7 +125,12 @@ export function AgentHistoryImport({
           className="secondary"
           disabled={importing || !desktop || !current}
           onClick={() =>
-            void chooseDirectory("选择 Agent 的历史会话目录")
+            void chooseDirectory(
+              translate(
+                "选择 Agent 的历史会话目录",
+                "Select a history session directory for Agent",
+              ),
+            )
               .then((path) => {
                 if (path) setDirectory(path);
               })
@@ -128,10 +138,10 @@ export function AgentHistoryImport({
           }
         >
           <FolderOpen size={14} />
-          选择历史目录
+          {translate("选择历史目录", "Select historical directory")}
         </Button>
         <RefreshButton
-          title="重新扫描历史"
+          title={translate("重新扫描历史", "Re-scan history")}
           loading={loading}
           disabled={importing || !desktop || !current}
           onRefresh={() => setRevision((n) => n + 1)}
@@ -142,27 +152,46 @@ export function AgentHistoryImport({
           {directory}
         </p>
       )}
-      {!desktop && <MessageFeedback>请在桌面应用中导入本机历史会话。</MessageFeedback>}
+      {!desktop && (
+        <MessageFeedback>
+          {translate(
+            "请在桌面应用中导入本机历史会话。",
+            "Please import a session in your desktop application.",
+          )}
+        </MessageFeedback>
+      )}
       {desktop && !current && !hub.detecting && (
-        <MessageFeedback>未检测到已安装的 Agent，请先在“Agents”中安装或重新检测。</MessageFeedback>
+        <MessageFeedback>
+          {translate(
+            "未检测到已安装的 Agent，请先在“Agents”中安装或重新检测。",
+            "Not detected. Please install or retest the installed Agents first.",
+          )}
+        </MessageFeedback>
       )}
       <div className="import-source-row">
         <Input
-          aria-label="搜索历史会话"
-          placeholder="搜索会话或项目…"
+          aria-label={translate("搜索历史会话", "Search for History Session")}
+          placeholder={translate("搜索会话或项目…", "Search sessions or projects…")}
           value={query}
           disabled={!current}
           onChange={(e) => setQuery(e.target.value)}
         />
         <Select
-          label="导入到项目"
+          label={translate("导入到项目", "Import to Project")}
           value={workspaceId}
           disabled={importing || !current}
           options={[
-            { value: "", label: "自动关联原项目", description: "按历史会话的原目录匹配已有项目" },
+            {
+              value: "",
+              label: translate("自动关联原项目", "Automatically associate with the original item"),
+              description: translate(
+                "按历史会话的原目录匹配已有项目",
+                "Match existing items with the original directory of historical sessions",
+              ),
+            },
             ...hub.workspaces.map((w) => ({
               value: w.id,
-              label: `导入到项目：${w.name}`,
+              label: translate("导入到项目：{0}", "Import to Item: {0}", w.name),
               description: w.path,
             })),
           ]}
@@ -171,20 +200,30 @@ export function AgentHistoryImport({
       </div>
       <p className="import-project-help">
         {workspaceId
-          ? "历史会话将归入所选项目，继续任务时使用该项目目录。"
-          : "按原项目目录匹配已有项目；未匹配的会话保留原目录。"}
+          ? translate(
+              "历史会话将归入所选项目，继续任务时使用该项目目录。",
+              "Historical sessions will be included in the selected item and a directory of items will be used to continue the task.",
+            )
+          : translate(
+              "按原项目目录匹配已有项目；未匹配的会话保留原目录。",
+              "Match existing items to the original project directory; unmatched session retains the original directory.",
+            )}
       </p>
       {loading && (
         <div className="import-empty" role="status">
           <Loader2 className="spin" size={22} />
-          <span>读取历史会话…</span>
+          <span>{translate("读取历史会话…", "Read History Sessions...")}</span>
         </div>
       )}
       {preview && !loading && (
         <>
           <div className="import-selection-bar">
             <span>
-              共 {preview.items.length} 个会话 · 已选 {selected.length} 个
+              {translate("共 ", "All ")}
+              {preview.items.length}
+              {translate(" 个会话 · 已选 ", " A session. Selected ")}
+              {selected.length}
+              {translate(" 个", " One.")}
             </span>
             {!!available.length && (
               <Button
@@ -201,17 +240,25 @@ export function AgentHistoryImport({
                   );
                 }}
               >
-                {allSelected ? "取消选择" : "选择前 100 个未导入会话"}
+                {allSelected
+                  ? translate("取消选择", "Unselect")
+                  : translate("选择前 100 个未导入会话", "Select previous 100 unimported sessions")}
               </Button>
             )}
           </div>
-          <div className="import-items" aria-label="历史会话列表">
+          <div
+            className="import-items"
+            aria-label={translate("历史会话列表", "History Sessions List")}
+          >
             <section className="import-group">
               {!items.length && (
                 <p className="import-group-empty">
                   {preview.items.length
-                    ? "没有匹配的历史会话"
-                    : "未发现历史会话，可手动选择历史目录。"}
+                    ? translate("没有匹配的历史会话", "No matching history session")
+                    : translate(
+                        "未发现历史会话，可手动选择历史目录。",
+                        "No history session is found, you can choose the history directory manually.",
+                      )}
                 </p>
               )}
               {items.map((item) => (
@@ -222,7 +269,7 @@ export function AgentHistoryImport({
                 >
                   <Input
                     type="checkbox"
-                    aria-label={`选择会话：${item.title}`}
+                    aria-label={translate("选择会话：{0}", "Select Session: {0}", item.title)}
                     checked={item.alreadyImported || selected.includes(item.id)}
                     disabled={
                       importing ||
@@ -241,8 +288,8 @@ export function AgentHistoryImport({
                     <strong>{item.title}</strong>
                     <small>
                       {[
-                        item.cwd || "未记录项目路径",
-                        item.created ? new Date(item.created).toLocaleString() : "",
+                        item.cwd || translate("未记录项目路径", "No recorded project path"),
+                        item.created ? new Date(item.created).toLocaleString(getLocale()) : "",
                       ]
                         .filter(Boolean)
                         .join(" · ")}
@@ -251,10 +298,12 @@ export function AgentHistoryImport({
                   {item.alreadyImported ? (
                     <small className="import-tag">
                       <Check size={11} />
-                      已导入
+                      {translate("已导入", "Imported")}
                     </small>
                   ) : item.hasUpdate ? (
-                    <small className="import-tag">有更新 · 导入新副本</small>
+                    <small className="import-tag">
+                      {translate("有更新 · 导入新副本", "New updates · Import new version")}
+                    </small>
                   ) : (
                     <MessageSquare size={14} />
                   )}
@@ -276,8 +325,12 @@ export function AgentHistoryImport({
         <div role="status" className="import-result">
           <p>
             <Check size={14} />
-            已导入 {result.imported.length} 个会话
-            {result.skipped ? `，略过 ${result.skipped} 个已有会话` : ""}
+            {translate("已导入 ", "Imported ")}
+            {result.imported.length}
+            {translate(" 个会话", " A session")}
+            {result.skipped
+              ? translate("，略过 {0} 个已有会话", "Skip {0} existing sessions", result.skipped)
+              : ""}
           </p>
           {result.errors.map((text, i) => (
             <MessageFeedback key={i}>{text}</MessageFeedback>
@@ -298,13 +351,18 @@ export function AgentHistoryImport({
                 }
               }}
             >
-              打开导入会话
+              {translate("打开导入会话", "Open import session")}
             </Button>
           )}
         </div>
       )}
       <div className="import-footer">
-        <small>导入为独立会话，可在工作台继续任务；来源有更新时保留已有会话并导入新副本。</small>
+        <small>
+          {translate(
+            "导入为独立会话，可在工作台继续任务；来源有更新时保留已有会话并导入新副本。",
+            "Import as an independent session, which can continue tasks in the workspace; retain existing sessions and import new copies when the source is updated.",
+          )}
+        </small>
         <Button
           className="primary"
           loading={importing}
@@ -312,7 +370,10 @@ export function AgentHistoryImport({
           onClick={() => void importSelected()}
         >
           <Download size={14} />
-          导入{selected.length ? ` ${selected.length} 个会话` : "历史会话"}
+          {translate("导入", "Import")}
+          {selected.length
+            ? translate(" {0} 个会话", " {0} sessions", selected.length)
+            : translate("历史会话", "History Session")}
         </Button>
       </div>
     </div>
