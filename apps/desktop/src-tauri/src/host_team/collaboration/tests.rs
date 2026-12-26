@@ -15,6 +15,7 @@ impl Fixture {
         fs::create_dir_all(&source).unwrap();
         for args in [
             vec!["init", "--quiet"],
+            vec!["config", "core.autocrlf", "false"],
             vec!["config", "user.name", "QA"],
             vec!["config", "user.email", "qa@local.invalid"],
         ] {
@@ -51,17 +52,22 @@ impl Fixture {
         (launch, prepared.target)
     }
     fn clone_from(source: &Path, tasks: Vec<Task>) -> Self {
+        Self::clone_into(source, tasks, "project")
+    }
+    fn clone_into(source: &Path, tasks: Vec<Task>, name: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
             "lumo-collaboration-remote-{}",
             uuid::Uuid::new_v4()
         ));
-        let project = root.join("project");
+        let project = root.join(name);
         fs::create_dir_all(&root).unwrap();
         assert!(Command::new("git")
             .args([
                 "clone",
                 "--quiet",
                 "--no-hardlinks",
+                "--config",
+                "core.autocrlf=false",
                 source.to_str().unwrap(),
                 project.to_str().unwrap()
             ])
@@ -304,13 +310,28 @@ fn final_merge_requires_a_current_independent_review_and_clean_unchanged_target(
 
 #[test]
 fn real_bundle_transfer_checks_remote_objects_and_combined_review_sees_the_import() {
+    check_bundle_transfer("project");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_long_source_exports_and_imports_a_real_bundle() {
+    use std::os::windows::ffi::OsStrExt;
+    // Even a short TEMP should put the original loose export ref beyond MAX_PATH.
+    let temp_len = std::env::temp_dir().as_os_str().encode_wide().count();
+    let project = format!("项目 & x{}", "x".repeat(51usize.saturating_sub(temp_len)));
+    check_bundle_transfer(&project);
+}
+
+fn check_bundle_transfer(project: &str) {
     let local_task = task("delegated", "role1", "read", &[], &[]);
     let mut reviewer = task("review", "role3", "read", &[], &["delegated"]);
     reviewer.phase = "review".into();
     let local = Fixture::new(vec![local_task, reviewer]);
-    let remote = Fixture::clone_from(
+    let remote = Fixture::clone_into(
         &local.source,
         vec![task("remote-code", "role1", "write", &[], &[])],
+        project,
     );
     let (local_launch, _) = local.dispatch();
     let (remote_launch, target) = remote.dispatch();
@@ -1038,5 +1059,24 @@ fn windows_workcopy_checks_out_deep_files_without_changing_source() {
     fs::write(copy, "changed").unwrap();
     assert!(workcopy::clean(cwd).is_err());
     assert_eq!(fs::read_to_string(file).unwrap(), "original");
+    workcopy::clean(&f.source).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_long_worktree_root_populates_index_and_preserves_local_edits() {
+    use std::os::windows::ffi::OsStrExt;
+    let f = Fixture::new(vec![task("code", "role1", "write", &[], &[])]);
+    let commit = workcopy::head(&f.source).unwrap();
+    let parent = f.root.join("项目 & long worktree");
+    let len = parent.as_os_str().encode_wide().count();
+    let path = parent.join("w".repeat(230usize.saturating_sub(len).max(1)));
+    workcopy::create(&f.source, &path, &commit).unwrap();
+    workcopy::clean(&path).unwrap();
+    let file = path.join("base.txt");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "baseline\n");
+    fs::write(&file, "local edit").unwrap();
+    assert!(workcopy::create(&f.source, &path, &commit).is_err());
+    assert_eq!(fs::read_to_string(file).unwrap(), "local edit");
     workcopy::clean(&f.source).unwrap();
 }
