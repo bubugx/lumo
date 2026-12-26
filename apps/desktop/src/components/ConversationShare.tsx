@@ -284,8 +284,11 @@ function SharePreview() {
       >
         <div className="share-link-result">
           <p>
-            {translate("链接有效期至 ", "Link valid until ")}
-            {shareExpiryLabel(draft.published.expiresAt, getLocale())}。
+            {translate(
+              "链接有效期至 {0}。",
+              "This link expires on {0}.",
+              shareExpiryLabel(draft.published.expiresAt, getLocale()),
+            )}
           </p>
           <Input
             aria-label={translate("分享链接", "Share Links")}
@@ -296,7 +299,7 @@ function SharePreview() {
         </div>
         <div className="modal-actions">
           <Button className="secondary" onClick={onClose}>
-            {translate("完成", "Client Updates Completed")}
+            {translate("完成", "Done")}
           </Button>
           <Button className="primary" onClick={() => copyLink(draft.published!.url)}>
             {translate("复制链接", "Copy Links")}

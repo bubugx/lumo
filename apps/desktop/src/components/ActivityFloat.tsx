@@ -58,7 +58,7 @@ function createArtifact(kindId: keyof typeof artifactKinds) {
     "请{0}创建一个{1}，先和我确认具体内容与要求。",
     "Please {0}create a {1}. Confirm the content and requirements with me first.",
     resource ? translate("使用 @{0} ", "use @{0} to ", resource.name) : "",
-    translate(...kind.label),
+    translate(kind.label[0], kind.label[1]),
   );
   window.dispatchEvent(
     new CustomEvent("lumo:compose", {

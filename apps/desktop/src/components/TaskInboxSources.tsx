@@ -267,10 +267,12 @@ export function TaskInboxSources({
                   const id = uid();
                   await saveScheduledTask({
                     id,
-                    name: translate("收件箱接入测试", "Inbox Access Test"),
+                    name: translate("收件箱接入测试", "Task inbox integration test"),
                     outputTarget: "task-inbox",
-                    prompt:
+                    prompt: translate(
                       "这是任务收件箱通道测试，不修改项目。请通过 lumo_tools 搜索并加载 task_inbox 模块，调用 task_inbox_propose，只提交一条待澄清测试项：requestId=inbox-channel-test，stage=clarify，clarificationNote=仅供核对来源，无需执行，title=定时检查通道测试，instruction=确认来源和任务内容后清理此测试项，evidence=来自定时检查执行会话的工具提交。提交成功后结束本次检查。",
+                      "This is a task inbox integration test. Do not modify the project. Use lumo_tools to find and load task_inbox, then call task_inbox_propose once with requestId=inbox-channel-test, stage=clarify, clarificationNote=For source verification only; no action needed, title=Scheduled check integration test, instruction=Remove this test item after verifying its source and contents, and evidence=Tool submission from the scheduled check session. End the check after a successful submission.",
+                    ),
                     agentId: agent,
                     workspaceId: workspace,
                     profileId: "",
