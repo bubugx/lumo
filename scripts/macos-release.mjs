@@ -58,26 +58,34 @@ async function sign(directory, platform) {
   assertTarget(app, platform);
   const [architecture, digest] = signers[process.arch];
   const prefix = `apple-codesign-${release}-${architecture}-apple-darwin`;
-  const archive = resolve(directory, "signer.tar.gz");
-  run(
-    "/usr/bin/curl",
-    [
-      "--fail",
-      "--silent",
-      "--show-error",
-      "--location",
-      "--proto",
-      "=https",
-      "--proto-redir",
-      "=https",
-      "--max-time",
-      "60",
-      "--output",
-      archive,
-      `https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${release}/${prefix}.tar.gz`,
-    ],
-    "Fetch the pinned macOS signer",
-  );
+  // A local cache is useful for offline builders; both paths must match the same pin.
+  const cachedSigner = process.env.LUMO_MACOS_SIGNER_ARCHIVE;
+  const archive = cachedSigner ? resolve(cachedSigner) : resolve(directory, "signer.tar.gz");
+  if (!cachedSigner)
+    run(
+      "/usr/bin/curl",
+      [
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        "180",
+        "--retry",
+        "2",
+        "--retry-max-time",
+        "175",
+        "--output",
+        archive,
+        `https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${release}/${prefix}.tar.gz`,
+      ],
+      "Fetch the pinned macOS signer",
+      190_000,
+    );
   if (
     createHash("sha256")
       .update(await readFile(archive))
