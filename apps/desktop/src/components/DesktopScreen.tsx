@@ -158,7 +158,7 @@ export function DesktopScreen({
         onError={({ currentTarget }) => {
           if (currentTarget.complete && !currentTarget.naturalWidth) onFrameError(frame);
         }}
-        alt={translate("远程电脑桌面", "Remote Computer Desktop")}
+        alt={translate("远程电脑桌面", "Remote computer desktop")}
         width={frame.width}
         height={frame.height}
         style={{ width, touchAction: "none", userSelect: "none" }}
@@ -267,7 +267,7 @@ export function DesktopScreen({
           {error ||
             translate(
               "输入已中断，请核对画面后重新点击",
-              "DesktopScreen · Input has been interrupted, please verify the screen and click again.",
+              "The input has been interrupted. Please reclick after checking the image.",
             )}
         </p>
       )}

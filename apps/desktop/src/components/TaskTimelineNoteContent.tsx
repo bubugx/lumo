@@ -73,7 +73,7 @@ export function TaskTimelineNoteContent({
       {!!entry.attachments?.length && (
         <div
           className="message-attachments task-timeline-attachments"
-          aria-label={translate("记录附件", "Log Attachments")}
+          aria-label={translate("记录附件", "Record attachment")}
         >
           {entry.attachments.map((attachment) => (
             <TimelineAttachment
@@ -209,7 +209,7 @@ function TimelineAttachmentImage({
       {error ? (
         <MessageFeedback>{error}</MessageFeedback>
       ) : (
-        !url && <p role="status">{translate("正在加载图片…", "Loading Image…")}</p>
+        !url && <p role="status">{translate("正在加载图片…", "Loading pictures...")}</p>
       )}
     </>
   );

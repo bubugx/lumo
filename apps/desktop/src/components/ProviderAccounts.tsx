@@ -43,7 +43,7 @@ export function ProviderInstancePicker({
   agent,
   value,
   disabled,
-  label = translate("选择账号实例", "ProviderAccounts choose account instance."),
+  label = translate("选择账号实例", "Choose account instance."),
   className,
   onChange,
   onManage,
@@ -74,7 +74,7 @@ export function ProviderInstancePicker({
             ? [
                 {
                   value,
-                  label: translate("账号已移除，请重新选择", "ProviderAccounts Account removed, please choose again"),
+                  label: translate("账号已移除，请重新选择", "Account removed. Please re-select"),
                 },
               ]
             : []),
@@ -234,7 +234,7 @@ export function ProviderAccounts({
       setDetailsOpen(false);
       if (cancel) {
         setError("");
-        setResultHint(translate("已取消认证。", "ProviderAccounts unauthenticated."));
+        setResultHint(translate("已取消认证。", "Authentication cancelled."));
       }
       return true;
     } catch (cause) {
@@ -313,8 +313,8 @@ export function ProviderAccounts({
         hub.update({ sessions: invalidateInstanceSessions(hub.sessions, agent.id, instance?.id) });
         setResultHint(
           login.signOut
-            ? translate("已退出登录。", "ProviderAccounts logged out.")
-            : translate("账号认证已完成。", "Provider Accounts Authentication for Account Completed."),
+            ? translate("已退出登录。", "Exiting login.")
+            : translate("账号认证已完成。", "Authentication for Account Completed."),
         );
       } else if (result) {
         setResultHint(
@@ -387,17 +387,17 @@ export function ProviderAccounts({
   const accountLabel = instance?.name || translate("本机默认账号", "Default account");
   const statusDetail =
     status?.detail ||
-    (status?.installed === false ? translate("未找到 CLI。", "Provider Accounts No CLI found.") : "");
+    (status?.installed === false ? translate("未找到 CLI。", "No CLI found.") : "");
   const activeLabel =
     instances.find((item) => item.id === activeAccount)?.name ||
     (activeAccount
-      ? translate("账号已移除，请重新选择", "ProviderAccounts Account removed, please choose again")
+      ? translate("账号已移除，请重新选择", "Account removed. Please re-select")
       : translate("本机默认账号", "Default account"));
   const canRetry = loggingIn && !login?.signOut && !auth?.interactive;
   const loginLabel = canRetry
-    ? translate("重新发起登录", "DevecoSetup Re-login initiated")
+    ? translate("重新发起登录", "Relaunch Login")
     : auth?.interactive
-      ? translate("打开认证设置", "Provider Accounts Open Authentication Settings")
+      ? translate("打开认证设置", "Open authentication settings")
       : status?.readiness === "ready"
         ? translate("重新登录", "Relog")
         : instance
@@ -414,7 +414,7 @@ export function ProviderAccounts({
         : !selected && auth
           ? translate(
               "可沿用现有 CLI 登录、API Key 或自定义模型配置。",
-              "Existing CLI login, API Key, or custom model configurations can be reused.",
+              "The existing CLI login, API Key or custom model configuration can be used.",
             )
           : "";
 
@@ -424,7 +424,7 @@ export function ProviderAccounts({
 
   return (
     <Modal
-      title={translate("{0} 账号管理", "Provider Accounts {0} Account Management", agent.name)}
+      title={translate("{0} 账号管理", "{0} Account Management", agent.name)}
       className={`provider-accounts-modal ${className}`}
       overlayClassName={overlayClassName}
       onClose={onClose}
@@ -437,7 +437,7 @@ export function ProviderAccounts({
             {accountHint && <p>{accountHint}</p>}
             {!auth && auth !== null && !authError && (
               <p role="status">
-                {translate("正在读取认证方式…", "Provider Accounts Reading Authentication Method…")}
+                {translate("正在读取认证方式…", "Reading authentication mode...")}
               </p>
             )}
           </div>
@@ -456,7 +456,7 @@ export function ProviderAccounts({
         {hasInstances && (
           <div className="provider-account-selection">
             <Select
-              label={translate("管理账号实例", "Provider Accounts Manage Account Instances")}
+              label={translate("管理账号实例", "Examples of managing accounts")}
               value={selected}
               options={[
                 { value: "", label: translate("本机默认账号", "Default account") },
@@ -536,7 +536,7 @@ export function ProviderAccounts({
                     disabled={busy}
                     onClick={() => void start(true)}
                   >
-                    {translate("确认退出登录", "Provider Accounts Confirming Exit Login")}
+                    {translate("确认退出登录", "Confirm exit login")}
                   </UiButton>
                 </>
               ) : (
@@ -573,32 +573,32 @@ export function ProviderAccounts({
               )}
             </div>
             {pending === "login" && (
-              <p role="status">{translate("正在启动登录命令…", "Provider Accounts Starting Login Command…")}</p>
+              <p role="status">{translate("正在启动登录命令…", "Starting login command...")}</p>
             )}
             {pending === "logout" && (
-              <p role="status">{translate("正在启动退出命令…", "Provider Accounts Starting Exit Command…")}</p>
+              <p role="status">{translate("正在启动退出命令…", "Starting exit command...")}</p>
             )}
             {pending === "check" && (
-              <p role="status">{translate("正在检查登录状态…", "Provider Accounts Checking Login Status…")}</p>
+              <p role="status">{translate("正在检查登录状态…", "Checking login status...")}</p>
             )}
             {resultHint && <p role="status">{resultHint}</p>}
             {statusDetail && !loggingIn && <p role="status">{statusDetail}</p>}
             {login && (
               <section
                 className="provider-login"
-                aria-label={translate("CLI 认证", "Provider Accounts CLI Authentication")}
+                aria-label={translate("CLI 认证", "CLI Authentication")}
               >
                 {loggingIn && pending !== "login" && (
                   <div className="provider-login-status">
                     <div>
                       <strong role="status">
                         {pending === "cancel"
-                          ? translate("正在取消认证…", "Provider Accounts Canceling Authentication…")
+                          ? translate("正在取消认证…", "Canceling Authentication…")
                           : login.signOut
-                            ? translate("正在退出登录", "Provider Accounts Exiting Login")
+                            ? translate("正在退出登录", "Exiting login")
                             : auth.interactive
-                              ? translate("认证设置已启动", "Provider Accounts Authentication Started")
-                              : translate("登录命令已启动", "Provider Accounts Login Command Started")}
+                              ? translate("认证设置已启动", "Authentication settings started")
+                              : translate("登录命令已启动", "Login command started")}
                       </strong>
                       {!login.signOut && pending !== "cancel" && (
                         <p>
@@ -619,7 +619,7 @@ export function ProviderAccounts({
                       disabled={busy}
                       onClick={() => void dismissLogin(true)}
                     >
-                      {translate("取消认证", "Uncertify")}
+                      {translate("取消认证", "Cancel authentication")}
                     </UiButton>
                   </div>
                 )}
@@ -630,12 +630,12 @@ export function ProviderAccounts({
                 >
                   <summary>
                     <ChevronRight size={14} aria-hidden="true" />
-                    {translate("认证详情", "Authentication Details")}
+                    {translate("认证详情", "Authentication details")}
                   </summary>
                   {detailsOpen && (
                     <div
                       className="provider-login-terminal"
-                      aria-label={translate("账号登录终端", "Provider Accounts Account Login Terminal")}
+                      aria-label={translate("账号登录终端", "Account Login Terminal")}
                     >
                       {auth.menu && loggingIn && (
                         <div className="provider-login-menu">
@@ -649,7 +649,7 @@ export function ProviderAccounts({
                               }).catch((cause) => setError(errorText(cause)))
                             }
                           >
-                            {translate("打开登录菜单", "Provider Accounts Open Login Menu")}
+                            {translate("打开登录菜单", "Open Login Menu")}
                           </UiButton>
                         </div>
                       )}
@@ -679,7 +679,7 @@ export function ProviderAccounts({
           <details className="provider-account-edit">
             <summary>
               <ChevronRight size={14} aria-hidden="true" />
-              {translate("新增或编辑账号", "Provider Accounts Add or Edit Account")}
+              {translate("新增或编辑账号", "Add or edit an account")}
             </summary>
             <div className="provider-account-edit-content">
               <p>
@@ -711,7 +711,7 @@ export function ProviderAccounts({
               >
                 <UiInput
                   aria-label={translate("新账号名称", "New Account Name")}
-                  placeholder={translate("例如：工作账号", "Provider Accounts For Example: Work Account")}
+                  placeholder={translate("例如：工作账号", "For example, working account number")}
                   value={newName}
                   maxLength={80}
                   disabled={busy || loggingIn}
@@ -719,7 +719,7 @@ export function ProviderAccounts({
                 />
                 <UiButton className="secondary" disabled={!newName.trim() || busy || loggingIn}>
                   <Plus size={14} aria-hidden="true" />
-                  {translate("新增账号", "Add Account")}
+                  {translate("新增账号", "Add new account")}
                 </UiButton>
               </form>
               {instance && (
@@ -738,7 +738,7 @@ export function ProviderAccounts({
                     }}
                   >
                     <UiInput
-                      aria-label={translate("账号实例名称", "Provider Accounts Account Instance Name")}
+                      aria-label={translate("账号实例名称", "Name of account instance")}
                       value={name}
                       disabled={busy || loggingIn}
                       maxLength={80}
@@ -749,7 +749,7 @@ export function ProviderAccounts({
                       disabled={!name.trim() || name.trim() === instance.name || busy || loggingIn}
                     >
                       <Save size={14} aria-hidden="true" />
-                      {translate("保存名称", "Save Name")}
+                      {translate("保存名称", "Save name")}
                     </UiButton>
                   </form>
                   <div className="provider-account-actions">
@@ -770,7 +770,7 @@ export function ProviderAccounts({
                           setError(
                             translate(
                               "该账号仍有任务执行中，请先停止任务再移除。",
-                              "The account number is still in the process of being performed and please stop the task before removing it.",
+                              "The account still has tasks running. Please stop the tasks first before removing.",
                             ),
                           );
                           return;

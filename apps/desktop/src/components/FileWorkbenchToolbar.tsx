@@ -66,7 +66,7 @@ export function FileToolbarHeader() {
     ? Children.toArray(modes.props.children)
         .filter(isValidElement<{ children?: ReactNode; disabled?: boolean }>)
         .map((mode, index) => ({
-          label: translate("查看{0}", "View {0}", mode.props.children),
+          label: translate("查看{0}", "Viewing {0}", mode.props.children),
           disabled: mode.props.disabled,
           onSelect: () =>
             actions.current
@@ -88,12 +88,12 @@ export function FileToolbarHeader() {
     },
     {
       key: "terminal",
-      label: translate("打开或收起项目终端", "Open or close the project terminal"),
+      label: translate("打开或收起项目终端", "Open or collapse project terminal"),
       node: desktop && terminal,
     },
     {
       key: "reference",
-      label: translate("将文件添加到会话", "Add file to session"),
+      label: translate("将文件添加到会话", "Add File to Session"),
       node: reference,
     },
     {
@@ -111,7 +111,7 @@ export function FileToolbarHeader() {
         <div
           className="workspace-view-modes"
           role="group"
-          aria-label={translate("文件显示方式", "File Display")}
+          aria-label={translate("文件显示方式", "File display mode")}
         >
           {modes}
         </div>
@@ -138,7 +138,7 @@ export function FileToolbarHeader() {
       {secondary.length > 0 && (
         <span className="workspace-toolbar-overflow">
           <Menu
-            label={translate("更多文件操作", "More File Operations")}
+            label={translate("更多文件操作", "More file operations")}
             items={[
               ...modeItems,
               ...secondary.map((action) => ({

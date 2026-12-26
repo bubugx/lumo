@@ -41,7 +41,7 @@ export function AvatarPicker({
       if (!path || Array.isArray(path)) return;
       const image = await call<Attachment>("import_attachment_path", { path });
       if (image.size > 5 * 1024 * 1024)
-        throw Error(translate("头像图片不能超过 5 MB", "Avatar image cannot exceed 5 MB."));
+        throw Error(translate("头像图片不能超过 5 MB", "The image can't exceed 5 MB."));
       if (!image.preview) throw Error(translate("无法读取头像图片", "Could not read image"));
       onChange(await avatarFromSource(image.preview));
     } catch (e) {
@@ -72,7 +72,7 @@ export function AvatarPicker({
             onClick={() => void upload()}
           >
             {busy
-              ? translate("正在处理…", "Processing...")
+              ? translate("正在处理…", "Processing…")
               : translate("上传头像", "Upload the header")}
           </UiButton>
           <p>{translate("也可以选择一个内置头像", "You can also select an internal header")}</p>

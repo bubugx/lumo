@@ -363,7 +363,7 @@ export const MessageHistory = memo(function MessageHistory({
               <Checkbox
                 aria-label={translate(
                   "选择这条{0}消息",
-                  "Message History · Select This {0} Message",
+                  "Select this {0} message",
                   shareRoleLabel(message.role, translate),
                 )}
                 checked={!!row?.included}
@@ -372,8 +372,8 @@ export const MessageHistory = memo(function MessageHistory({
               />
               {row?.kept && (
                 <span
-                  title={translate("仅分享选区", "Share Selection Only")}
-                  aria-label={translate("仅分享选区", "Share Selection Only")}
+                  title={translate("仅分享选区", "Shared only the selection")}
+                  aria-label={translate("仅分享选区", "Shared only the selection")}
                 />
               )}
             </div>
@@ -494,7 +494,7 @@ export function LumoDiscussionPanel({
       <div className="tool-empty">
         {translate(
           "这组相关对话已不可用",
-          "Message History · This Group of Related Conversations Is Unavailable",
+          "This set of related conversations is no longer available",
         )}
       </div>
     );

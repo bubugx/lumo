@@ -305,8 +305,8 @@ export function SessionMore({
         <UiButton
           ref={trigger}
           className="icon-button session-more"
-          aria-label={translate("会话操作 {0}", "Session Operation {0}", session.name)}
-          title={translate("会话操作", "Session Operation")}
+          aria-label={translate("会话操作 {0}", "Session operation {0}", session.name)}
+          title={translate("会话操作", "Session operations")}
         >
           <MoreHorizontal size={16} />
         </UiButton>

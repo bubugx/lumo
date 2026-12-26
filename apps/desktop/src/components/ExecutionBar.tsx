@@ -19,7 +19,7 @@ function duration(ms: number) {
   const seconds = Math.floor(ms / 1000);
   return translate(
     "{0}{1}{2}秒",
-    "{0} {1} {2} seconds",
+    "{0}{1}{2} seconds",
     seconds >= 3600 ? translate("{0}小时 ", "{0} hours ", Math.floor(seconds / 3600)) : "",
     seconds >= 60 ? translate("{0}分 ", "{0} minutes ", Math.floor(seconds / 60) % 60) : "",
     seconds % 60,
@@ -36,12 +36,12 @@ export function ExecutionBar({ session }: { session?: Session }) {
   const labels = {
     active:
       task.kind === "goal"
-        ? translate("进行中的目标", "Ongoing objectives")
+        ? translate("进行中的目标", "In-progress tasks")
         : translate("循环任务", "Loop Tasks"),
-    paused: translate("已暂停", "Execution Paused"),
-    complete: translate("目标已完成", "Target completed"),
-    blocked: translate("等待处理", "Pending processing"),
-    error: translate("执行失败", "Execution Failed"),
+    paused: translate("已暂停", "Paused"),
+    complete: translate("目标已完成", "Target Completed"),
+    blocked: translate("等待处理", "Waiting for Processing"),
+    error: translate("执行失败", "Run failed"),
   };
   const Icon =
     task.status === "complete"
@@ -56,12 +56,12 @@ export function ExecutionBar({ session }: { session?: Session }) {
       className={`execution-mode-bar ${task.status}`}
       aria-label={translate(
         "{0}执行状态",
-        "{0} Implementation Status",
-        task.kind === "goal" ? translate("目标", "Objective") : translate("循环", "Cycle"),
+        "Execution status of {0}.",
+        task.kind === "goal" ? translate("目标", "Target") : translate("循环", "Loop"),
       )}
     >
       <Popover
-        label={translate("持续任务详情", "Details of ongoing missions")}
+        label={translate("持续任务详情", "Details of a continuous task.")}
         trigger={
           <UiButton type="button" className="execution-mode-summary" title={task.objective}>
             <Icon size={15} />
@@ -72,7 +72,7 @@ export function ExecutionBar({ session }: { session?: Session }) {
       >
         <div className="popover-heading">
           {task.kind === "goal"
-            ? translate("当前目标", "Current objective")
+            ? translate("当前目标", "Current Target")
             : translate("循环任务", "Loop Tasks")}
         </div>
         <p className="execution-objective">{task.objective}</p>
@@ -82,7 +82,7 @@ export function ExecutionBar({ session }: { session?: Session }) {
           {translate(" 次 · 耗时 ", " :: Time-consuming ")}
           {duration(executionElapsed(task))}
           {task.tokensUsed
-            ? translate(" · 用量 {0}", " :: Usage {0}", task.tokensUsed.toLocaleString(getLocale()))
+            ? translate(" · 用量 {0}", " Usage {0}.", task.tokensUsed.toLocaleString(getLocale()))
             : ""}
         </p>
         {task.detail && <p className="popover-footnote">{task.detail}</p>}
@@ -91,7 +91,7 @@ export function ExecutionBar({ session }: { session?: Session }) {
         {task.nextRun
           ? translate(
               "{0}秒后执行",
-              "{0} second execution",
+              "Execute in {0} seconds.",
               Math.max(0, Math.ceil((task.nextRun - Date.now()) / 1000)),
             )
           : duration(executionElapsed(task))}
@@ -102,13 +102,13 @@ export function ExecutionBar({ session }: { session?: Session }) {
           className="icon-button"
           title={
             task.status === "active"
-              ? translate("暂停任务", "Pause the task")
-              : translate("继续任务", "Continue the mission.")
+              ? translate("暂停任务", "Pause Task")
+              : translate("继续任务", "Continue Task")
           }
           aria-label={
             task.status === "active"
-              ? translate("暂停持续任务", "Suspension of ongoing assignment")
-              : translate("继续持续任务", "Continue the mission.")
+              ? translate("暂停持续任务", "Pause a continuous task.")
+              : translate("继续持续任务", "Continue a continuous task.")
           }
           onClick={() =>
             void useHub
@@ -122,8 +122,8 @@ export function ExecutionBar({ session }: { session?: Session }) {
       <UiButton
         type="button"
         className="icon-button"
-        title={translate("结束并移除持续任务", "End & Remove Ongoing Task")}
-        aria-label={translate("结束持续任务", "End of ongoing mission")}
+        title={translate("结束并移除持续任务", "End and remove a continuous task.")}
+        aria-label={translate("结束持续任务", "End a continuous task.")}
         onClick={() => void useHub.getState().controlExecution(session.id, "clear")}
       >
         <X size={14} />
@@ -146,8 +146,8 @@ export function ExecutionForm({
     <Modal
       title={
         kind === "goal"
-          ? translate("设定一个目标", "Set a goal.")
-          : translate("创建循环任务", "Create Recycle Tasks")
+          ? translate("设定一个目标", "Set a target.")
+          : translate("创建循环任务", "Create recurring task")
       }
       onClose={onClose}
     >
@@ -160,8 +160,8 @@ export function ExecutionForm({
       >
         <label>
           {kind === "goal"
-            ? translate("希望 Agent 完成什么？", "ExecutionBar · What do you want the agent to complete?")
-            : translate("每次需要执行什么？", "What do you need to do every time?")}
+            ? translate("希望 Agent 完成什么？", "Hope Agent finishes what?")
+            : translate("每次需要执行什么？", "What needs to be executed each time?")}
           <UiTextarea
             autoFocus
             required
@@ -172,7 +172,7 @@ export function ExecutionForm({
               kind === "goal"
                 ? translate(
                     "例如：完成登录模块并运行相关测试",
-                    "ExecutionBar · For example: complete the login module and run related tests.",
+                    "For example: complete the login module and run related tests.",
                   )
                 : translate(
                     "例如：检查构建状态，有变化时整理结果",
@@ -183,7 +183,7 @@ export function ExecutionForm({
         </label>
         {kind === "loop" && (
           <label>
-            {translate("执行间隔（分钟）", "Implementation interval (minutes)")}
+            {translate("执行间隔（分钟）", "Run interval (minutes)")}
             <UiInput
               type="number"
               min={1}
@@ -210,8 +210,8 @@ export function ExecutionForm({
             {translate("取消", "Cancel")}
           </UiButton>
           <UiButton type="submit" className="primary" disabled={!objective.trim()}>
-            {translate("开始", "Start ")}
-            {kind === "goal" ? translate("目标", "Objective") : translate("循环", "Cycle")}
+            {translate("开始", "Start")}
+            {kind === "goal" ? translate("目标", "Target") : translate("循环", "Loop")}
           </UiButton>
         </div>
       </form>

@@ -403,7 +403,9 @@ export function Browser({
       let file: { path: string; content: string; paged?: boolean } | null = null;
       if (target.startsWith("file:")) {
         if (!desktop)
-          throw Error(translate("本地文件请在客户端中打开", "Local files should be opened in the client."));
+          throw Error(
+            translate("本地文件请在客户端中打开", "Local files should be opened in the client."),
+          );
         const fileUrl = new URL(target);
         let path = decodeURIComponent(fileUrl.pathname);
         if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
@@ -629,7 +631,7 @@ export function Browser({
               ? translate("选择并标注节点", "Select and annotate nodes")
               : translate(
                   "节点选择请在桌面应用中使用",
-                  "Node selection should be done in the desktop application.",
+                  "Node selection please use in desktop application",
                 )
           }
           aria-label={translate("选择并标注节点", "Select and annotate nodes")}
@@ -645,13 +647,13 @@ export function Browser({
           className={`icon-button browser-pick ${annotation ? "selected" : ""}`}
           tooltip={
             captureSupported
-              ? translate("圈画网页并提问", "Highlight web pages and ask questions")
+              ? translate("圈画网页并提问", "Sketch a webpage and ask a question")
               : translate(
                   "网页圈画目前支持 macOS 桌面端",
-                  "Browser · Web annotation currently supports macOS desktop.",
+                  "Web circle painting currently supports macos desktop end",
                 )
           }
-          aria-label={translate("圈画网页并提问", "Highlight web pages and ask questions")}
+          aria-label={translate("圈画网页并提问", "Sketch a webpage and ask a question")}
           aria-pressed={!!annotation}
           disabled={
             !captureSupported || !current || !!localFile || loading || capturing || !activeSession
@@ -676,7 +678,7 @@ export function Browser({
         <ToolIconButton
           tooltipSide="top"
           className="icon-button"
-          tooltip={translate("在系统浏览器中打开", "Open in System Browser")}
+          tooltip={translate("在系统浏览器中打开", "Open in system browser")}
           disabled={!current}
           onClick={() => {
             if (desktop)
@@ -694,7 +696,7 @@ export function Browser({
         <div className="browser-picker-hint">
           {translate(
             "点击元素后就地标注，再添加到会话 · Esc 取消",
-            "Click on an element to annotate it in place, then add to the session. Esc to cancel.",
+            "Click on the element to mark the place and then add to session. Esc Cancel",
           )}
         </div>
       )}
@@ -706,7 +708,7 @@ export function Browser({
             onAttach={async (data) => {
               await attachVisualAnnotation(
                 annotation.sessionId,
-                translate("网页标注.png", "Website notation.png"),
+                translate("网页标注.png", "Web page annotation.png"),
                 data,
               );
               setAnnotation(null);
@@ -743,7 +745,7 @@ export function Browser({
           <img
             ref={mirrorImage}
             className="browser-pixel-mirror"
-            alt={translate("网页实时镜像", "Web real-time mirrors")}
+            alt={translate("网页实时镜像", "Real-time mirror of web pages")}
             draggable={false}
           />
         )}
@@ -762,7 +764,7 @@ export function Browser({
             {recentSites.length > 0 && (
               <section
                 className={`browser-recent ${showAllSites ? "expanded" : ""}`}
-                aria-label={translate("最近打开的网站", "Website recently opened")}
+                aria-label={translate("最近打开的网站", "Recently opened websites")}
               >
                 <div className="browser-recent-title">
                   {translate("最近打开", "Recently Opened")}
@@ -801,7 +803,7 @@ export function Browser({
           <iframe
             key={revision}
             src={current}
-            title={translate("工作区浏览器", "Workspace Browser")}
+            title={translate("工作区浏览器", "Workspace browser")}
             sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
             referrerPolicy="no-referrer"
           />

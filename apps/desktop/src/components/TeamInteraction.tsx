@@ -80,7 +80,7 @@ function Decision({ session, request }: { session: Session; request: Request }) 
   return (
     <section
       className="team-decision"
-      aria-label={translate("团队需要你的确认", "Team interaction, team needs confirmation.")}
+      aria-label={translate("团队需要你的确认", "The team needs your confirmation.")}
     >
       <header className="decision-header">
         <span className="decision-icon" aria-hidden="true">
@@ -89,7 +89,7 @@ function Decision({ session, request }: { session: Session; request: Request }) 
         <div className="decision-heading">
           <strong>
             {question
-              ? translate("需要你确认", "I need your confirmation.")
+              ? translate("需要你确认", "Confirmation needed")
               : translate("补充团队角色", "Team interaction, supplement team roles.")}
           </strong>
           <span>
@@ -123,7 +123,7 @@ function Decision({ session, request }: { session: Session; request: Request }) 
             options={request.roleIds.map((id) => ({
               value: id,
               label:
-                roles.find((r) => r.id === id)?.name || translate("角色已移除", "Role Removed"),
+                roles.find((r) => r.id === id)?.name || translate("角色已移除", "Role removed"),
             }))}
           />
         )}
@@ -148,7 +148,7 @@ function Decision({ session, request }: { session: Session; request: Request }) 
               />
             </label>
             <Select
-              label={translate("新角色的执行 Agent", "Implementation of a new role")}
+              label={translate("新角色的执行 Agent", "Agent for the new role")}
               value={agentId}
               onValueChange={setAgentId}
               options={installed.map((a) => ({ value: a.id, label: a.name }))}
@@ -157,7 +157,7 @@ function Decision({ session, request }: { session: Session; request: Request }) 
         )}
         {!question && (
           <label className="decision-note">
-            {translate("补充说明（可选）", "Optional explanation")}
+            {translate("补充说明（可选）", "Additional notes (optional)")}
             <UiTextarea
               aria-label={translate("团队确认回答", "Team interaction, team confirms answer.")}
               value={answer}
@@ -178,11 +178,11 @@ function Decision({ session, request }: { session: Session; request: Request }) 
         <span className="decision-footer-hint">
           {question
             ? translate("提交后团队将继续执行", "Team interaction, submit after team continues.")
-            : translate("确认后更新团队分工", "Team interaction, confirm after team continues.")}
+            : translate("确认后更新团队分工", "Update team division of labour after confirmation")}
         </span>
         {!question && (
           <UiButton className="secondary" disabled={busy} onClick={() => void submit(false)}>
-            {translate("暂不加入，调整方案", "Team interaction, not join for now, adjust plan.")}
+            {translate("暂不加入，调整方案", "Adjournment, adjustment programme")}
           </UiButton>
         )}
         <UiButton
@@ -196,12 +196,12 @@ function Decision({ session, request }: { session: Session; request: Request }) 
           onClick={() => void submit(true)}
         >
           {busy
-            ? translate("正在提交…", "Approval Card")
+            ? translate("正在提交…", "Submiting...")
             : question
-              ? translate("提交并继续", "ConversationTaskReview submit and continue")
+              ? translate("提交并继续", "Submit and continue")
               : creating
-                ? translate("创建并启用角色", "Team interaction, create and enable role.")
-                : translate("确认加入群聊", "Team interaction, confirm joining group chat.")}
+                ? translate("创建并启用角色", "Create and Enable Roles")
+                : translate("确认加入群聊", "Confirm joining the group.")}
         </UiButton>
       </footer>
     </section>

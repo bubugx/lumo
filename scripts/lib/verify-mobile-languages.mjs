@@ -162,7 +162,7 @@ export async function verifyMobileLanguages({
     await paired.setViewportSize(narrow);
     await paired.getByRole("tab", { name: "Tasks", exact: true }).click();
     await paired.getByText("Schedules", { exact: true }).click();
-    await paired.getByText(/schedules · Managed by the connected computer/).waitFor();
+    await paired.getByText(/Schedules: \d+ · Managed by the connected computer/).waitFor();
     await capture(paired, "en-schedules-320");
     await paired.getByRole("button", { name: "New", exact: true }).click();
     await paired.getByText("Schedule name", { exact: true }).waitFor();

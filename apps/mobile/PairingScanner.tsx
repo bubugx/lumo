@@ -45,7 +45,7 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
           }}
         />
       )}
-      <ScannerGuide />
+      {permission?.granted && !error && <ScannerGuide />}
       <View style={styles.guide}>
         <Text style={styles.title}>
           {localize("扫描电脑端二维码", "Scan the computer's QR code")}
@@ -64,6 +64,7 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
         </Text>
         {(error || (permission && !permission.granted)) && (
           <Pressable
+            accessibilityRole="button"
             style={styles.button}
             onPress={() => {
               setError("");

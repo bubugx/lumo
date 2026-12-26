@@ -34,7 +34,7 @@ function RemotePreviewProgress({ received, total }: PreviewProgress) {
   return (
     <div className="tool-empty remote-preview-progress">
       <p role="status">
-        {translate("正在从远程电脑加载文件…", "Loading files from the remote computer is in progress.")}
+        {translate("正在从远程电脑加载文件…", "Loading files from remote computer...")}
       </p>
       <progress
         aria-label={translate("远程文件加载进度", "Remote file loading progress")}
@@ -66,7 +66,7 @@ function VideoPreview({
           "当前系统无法播放这个视频文件。",
           "This system cannot play this video file.",
         )}
-        title={translate("视频暂时无法预览", "Video cannot be previewed for the moment")}
+        title={translate("视频暂时无法预览", "Video preview temporarily unavailable")}
         description={
           errorCode === 4
             ? translate(
@@ -75,7 +75,7 @@ function VideoPreview({
               )
             : translate(
                 "可以使用系统应用打开，或将视频导出为 MP4（H.264）后预览。",
-                "ArtifactPreview You can use the system application to open it. Or, after exporting the video as MP4 (H.264), you can preview it.",
+                "You can use the system application to open it. Or, after exporting the video as MP4 (H.264), you can preview it.",
               )
         }
       >
@@ -95,7 +95,7 @@ function VideoPreview({
               void openInSystem().catch((reason) => useHub.getState().notify(errorText(reason)))
             }
           >
-            {translate("使用系统应用打开", "Open with system app")}
+            {translate("使用系统应用打开", "Open using system application")}
           </UiButton>
         )}
       </ErrorState>
@@ -231,7 +231,7 @@ function PDFPreview({
       const text = document.createElement("div");
       text.className = "pdf-text-layer";
       canvas.setAttribute("aria-hidden", "true");
-      sheet.setAttribute("aria-label", translate("PDF 第 {0} 页", "PDF page {0}", page));
+      sheet.setAttribute("aria-label", translate("PDF 第 {0} 页", "PDF Page {0}", page));
       sheet.append(canvas, text);
       host.current.replaceChildren(sheet);
       task = source.render({ canvas, viewport, transform: [scale, 0, 0, scale, 0, 0] });
@@ -273,7 +273,7 @@ function PDFPreview({
               void openInSystem().catch((reason) => useHub.getState().notify(errorText(reason)))
             }
           >
-            {translate("使用系统应用打开", "Open with system app")}
+            {translate("使用系统应用打开", "Open using system application")}
           </UiButton>
         )}
       </ErrorState>
@@ -282,7 +282,7 @@ function PDFPreview({
     <div className="pdf-preview">
       <div className="preview-pagination">
         <UiButton disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-          {translate("上一页", "Previous page")}
+          {translate("上一页", "Previous Page")}
         </UiButton>
         <span>
           {page} / {count || "…"}
@@ -293,7 +293,7 @@ function PDFPreview({
       </div>
       {!count && (
         <div className="tool-empty" role="status">
-          {translate("正在加载 PDF…", "Loading PDF...")}
+          {translate("正在加载 PDF…", "Loading PDF…")}
         </div>
       )}
       <div className="pdf-page" ref={host} />
@@ -644,30 +644,30 @@ function HTMLPreview({
     return (
       <ErrorState
         error={remoteError}
-        title={translate("无法加载网页预览", "Unable to load webpage preview")}
+        title={translate("无法加载网页预览", "Could not load page preview")}
       />
     );
   if (source && remoteHtml === undefined)
     return (
       <div className="tool-empty" role="status">
-        {translate("正在加载网页预览…", "Loading webpage preview…")}
+        {translate("正在加载网页预览…", "Loading page previews...")}
       </div>
     );
   if (error)
     return (
       <ErrorState
         error={error}
-        title={translate("无法加载网页预览", "Unable to load webpage preview")}
+        title={translate("无法加载网页预览", "Could not load page preview")}
       >
         <UiButton className="secondary" onClick={() => setAttempt((value) => value + 1)}>
-          {translate("重新加载预览", "Reload Preview")}
+          {translate("重新加载预览", "Reload preview")}
         </UiButton>
       </ErrorState>
     );
   if (localSite && !preview)
     return (
       <div className="tool-empty" role="status">
-        {translate("正在加载网页预览…", "Loading webpage preview…")}
+        {translate("正在加载网页预览…", "Loading page previews...")}
       </div>
     );
   return (
@@ -678,13 +678,19 @@ function HTMLPreview({
             className={"icon-button" + (pickerActive ? " selected" : "")}
             tooltip={
               pickerActive
-                ? translate("取消选择网页节点", "Cancel selection of web nodes")
-                : translate("选择网页节点并添加到会话", "Select a webpage node and add it to the session.")
+                ? translate("取消选择网页节点", "Unselect Web Node")
+                : translate(
+                    "选择网页节点并添加到会话",
+                    "Select a webpage node and add it to the session.",
+                  )
             }
             aria-label={
               pickerActive
-                ? translate("取消选择网页节点", "Cancel selection of web nodes")
-                : translate("选择网页节点并添加到会话", "Select a webpage node and add it to the session.")
+                ? translate("取消选择网页节点", "Unselect Web Node")
+                : translate(
+                    "选择网页节点并添加到会话",
+                    "Select a webpage node and add it to the session.",
+                  )
             }
             aria-pressed={pickerActive}
             onClick={() => {
@@ -694,13 +700,13 @@ function HTMLPreview({
             }}
           >
             <MousePointer2 size={14} aria-hidden="true" />
-            <span>{translate("选择网页节点", "Select Web Node")}</span>
+            <span>{translate("选择网页节点", "Select a web page node")}</span>
           </ToolIconButton>
           {pickerActive && (
             <span>
               {translate(
                 "点击页面中的元素，再添加到会话",
-                "Click the element on the page, then add to the session.",
+                "Click on the elements in the page and add them to the session",
               )}
             </span>
           )}
@@ -757,7 +763,7 @@ export function ArtifactPreview({
   const suppliedAsset = !!readAsset;
   const readRemote = useCallback(
     (transfer: PreviewTransfer) => {
-      if (!source) throw Error(translate("文件来源已失效", "File source expired"));
+      if (!source) throw Error(translate("文件来源已失效", "File source has expired"));
       return source.readPreview(path, transfer, artifactMessageId);
     },
     [source?.readPreview, path, artifactMessageId],
@@ -858,7 +864,7 @@ export function ArtifactPreview({
               )
             }
           >
-            {translate("使用系统应用打开", "Open with system app")}
+            {translate("使用系统应用打开", "Open using system application")}
           </UiButton>
         )}
       </ErrorState>
@@ -926,7 +932,7 @@ export function ArtifactPreview({
               )
             }
           >
-            {translate("使用系统应用打开", "Open with system app")}
+            {translate("使用系统应用打开", "Open using system application")}
           </UiButton>
         )}
       </div>
@@ -957,7 +963,7 @@ export function ArtifactPreview({
       <Suspense
         fallback={
           <div className="tool-empty">
-            {translate("正在加载表格查看器…", "Loading table viewer...")}
+            {translate("正在加载表格查看器…", "Loading table viewer…")}
           </div>
         }
       >
@@ -971,7 +977,7 @@ export function ArtifactPreview({
   if (!data && !url)
     return (
       <div className="tool-empty" role="status">
-        {translate("正在加载文件预览…", "Loading file preview...")}
+        {translate("正在加载文件预览…", "Loading file preview…")}
       </div>
     );
   if (kind === "pdf")

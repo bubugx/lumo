@@ -45,9 +45,10 @@ export default function ScannerGuide() {
           backgroundColor: "#0008",
           alignItems: "center",
           paddingTop: 20,
+          paddingHorizontal: 16,
         }}
       >
-        <Text style={{ color: "white", fontSize: 15 }}>
+        <Text style={{ color: "white", fontSize: 15, textAlign: "center" }}>
           {localize("将电脑上的二维码放入框内", "Fit the computer's QR code inside the frame")}
         </Text>
       </View>

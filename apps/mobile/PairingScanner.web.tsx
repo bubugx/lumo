@@ -4,6 +4,16 @@ import jsQR from "jsqr";
 import type { ScannerProps } from "./PairingScanner";
 import ScannerGuide from "./ScannerGuide";
 
+const buttonStyle: React.CSSProperties = {
+  minHeight: 44,
+  padding: "0 14px",
+  border: "1px solid #ffffff60",
+  borderRadius: 12,
+  background: "transparent",
+  color: "inherit",
+  font: "inherit",
+};
+
 export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
   const video = useRef<HTMLVideoElement>(null);
   const callback = useRef(onScan);
@@ -81,9 +91,10 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
         height: "100%",
         background: "#18131d",
         color: "#fff",
+        fontFamily: "system-ui, sans-serif",
         display: "flex",
         flexDirection: "column",
-        justifyContent: "flex-end",
+        justifyContent: error ? "center" : "flex-end",
       }}
     >
       <video
@@ -103,7 +114,7 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
           objectFit: "cover",
         }}
       />
-      <ScannerGuide />
+      {!error && <ScannerGuide />}
       <div
         style={{
           position: "relative",
@@ -113,28 +124,32 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
           background: "#18131ddd",
         }}
       >
-        <h2>{localize("扫描电脑端二维码", "Scan the computer's QR code")}</h2>
-        <p role={error ? "alert" : undefined}>
+        <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>
+          {localize("扫描电脑端二维码", "Scan the computer's QR code")}
+        </h2>
+        <p role={error ? "alert" : undefined} style={{ fontSize: 15, lineHeight: 1.5 }}>
           {error ||
             localize(
               "打开电脑端 Lumo → 设置 → 移动连接，将二维码放入画面。",
               "On your computer, open Lumo → Settings → Mobile connection, then align the QR code in the frame.",
             )}
         </p>
-        {error && (
-          <button
-            onClick={() => {
-              setError("");
-              setAttempt((value) => value + 1);
-            }}
-            style={{ padding: 14, marginRight: 12 }}
-          >
-            {localize("重试相机", "Retry camera")}
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {error && (
+            <button
+              onClick={() => {
+                setError("");
+                setAttempt((value) => value + 1);
+              }}
+              style={buttonStyle}
+            >
+              {localize("重试相机", "Retry camera")}
+            </button>
+          )}
+          <button onClick={onCancel} style={buttonStyle}>
+            {localize("取消扫描", "Cancel scan")}
           </button>
-        )}
-        <button onClick={onCancel} style={{ padding: 14 }}>
-          {localize("取消扫描", "Cancel scan")}
-        </button>
+        </div>
       </div>
     </div>
   );

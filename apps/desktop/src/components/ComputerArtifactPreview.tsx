@@ -169,7 +169,7 @@ export function ComputerArtifactPreview({
       if (!active()) throw Error(translate("预览已关闭", "Preview closed"));
       if (!Number.isSafeInteger(page.bytes) || page.bytes < 0)
         throw Error(
-          translate("文件大小无效，请重新读取。", "ComputerArtifactPreview The file size is invalid. Please re-read."),
+          translate("文件大小无效，请重新读取。", "The file size is invalid. Please re-read."),
         );
       if (page.bytes > limit)
         throw Error(
@@ -196,7 +196,7 @@ export function ComputerArtifactPreview({
         throw Error(
           translate(
             "文件传输未完成，请重新读取。",
-            "ComputerArtifactPreview The file transfer has not completed. Please re-read.",
+            "File transfer is not complete. Read it again.",
           ),
         );
       for (let index = 0; index < chunk.length; index++)
@@ -222,7 +222,7 @@ export function ComputerArtifactPreview({
           throw Error(
             translate(
               "工作区差异已变化，请重新读取。",
-              "ComputerArtifactPreview The workspace differences have changed. Please re-read.",
+              "The workspace differences have changed. Please re-read.",
             ),
           );
         const page = await computerRequest<{ text: string; nextOffset: number | null }>(
@@ -259,7 +259,7 @@ export function ComputerArtifactPreview({
         throw Error(
           translate(
             "后续内容未读取完整，请重试。",
-            "ComputerArtifactPreview The preview of the file has not been fully read. Please try again.",
+            "The preview of the file has not been fully read. Please try again.",
           ),
         );
       const value = { ...preview, text: (preview.text || "") + text, nextOffset, at: Date.now() };
@@ -343,7 +343,7 @@ export function ComputerArtifactPreview({
             ))}
           {preview.nextOffset !== undefined && preview.nextOffset !== null && (
             <Button className="secondary" disabled={loading} onClick={() => void more()}>
-              {translate("加载后续内容", "Loading of follow-up")}
+              {translate("加载后续内容", "Loading subsequent content.")}
             </Button>
           )}
           {url && (
@@ -355,7 +355,7 @@ export function ComputerArtifactPreview({
             <p>
               {translate(
                 "此文件可取回到当前电脑查看。",
-                "ComputerArtifactPreview This file can be retrieved and viewed on the current computer.",
+                "This file can be retrieved and viewed on the current computer.",
               )}
             </p>
           )}
@@ -363,7 +363,7 @@ export function ComputerArtifactPreview({
       )}
       <div className="modal-actions">
         <Button className="secondary" onClick={onClose}>
-          {translate("关闭", "Preview Artifact")}
+          {translate("关闭", "Close")}
         </Button>
         <Button
           className="secondary"

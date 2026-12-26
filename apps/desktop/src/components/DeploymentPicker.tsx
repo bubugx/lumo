@@ -37,22 +37,15 @@ export function DeploymentContext({ sessionId }: { sessionId: string }) {
     };
   }, [plugin?.id, sessionId]);
   if (!plugin)
-    return (
-      <p>
-        {translate(
-          "尚未启用部署空间插件。",
-          "The deployment space plugin has not yet been enabled.",
-        )}
-      </p>
-    );
+    return <p>{translate("尚未启用部署空间插件。", "Deployment space plugin is not enabled.")}</p>;
   if (error) return <MessageFeedback>{error}</MessageFeedback>;
   return (
     <div className="session-deployment-context">
       <p>
         {environment === undefined
-          ? translate("正在读取关联环境…", "Reading association environment...")
+          ? translate("正在读取关联环境…", "Reading associated environment…")
           : environment
-            ? translate("当前关联：{0}", "Current association: {0}", environment.name)
+            ? translate("当前关联：{0}", "Currently linked: {0}", environment.name)
             : translate(
                 "此会话尚未关联部署环境。",
                 "This session has not been linked to the deployment environment.",

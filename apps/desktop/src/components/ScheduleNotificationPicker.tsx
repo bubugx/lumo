@@ -82,7 +82,7 @@ export function ScheduleNotificationPicker({
           (value.length
             ? translate(
                 "任务结束后发送到所选渠道；发送失败时通过系统通知提醒。",
-                "After task completion, it will be sent to the selected channel; if sending fails, a system notification will remind you.",
+                "Sends after the task is over to the selected channel; alerts are notified through the system when sending failed.",
               )
             : translate(
                 "默认使用客户端系统通知，也可以绑定下面的接收渠道。",
@@ -90,7 +90,7 @@ export function ScheduleNotificationPicker({
               ))}
       </p>
       {loading ? (
-        <p role="status">{translate("正在加载通知渠道…", "Notification Settings · Loading Notification Channels…")}</p>
+        <p role="status">{translate("正在加载通知渠道…", "Loading notification channel...")}</p>
       ) : (
         <div className="notification-picker-options">
           {channels.map((channel) => (
@@ -124,7 +124,7 @@ export function ScheduleNotificationPicker({
                 onChange={() => onChange(value.filter((v) => v !== id))}
               />
               <span>
-                {translate("渠道已删除或不可用", "Channel deleted or unavailable")}
+                {translate("渠道已删除或不可用", "Channel deleted or not available")}
                 <small>{id}</small>
               </span>
             </label>
@@ -151,7 +151,7 @@ export function ScheduleNotificationPicker({
         }
         onClick={() => setManaging(true)}
       >
-        {translate("管理通知渠道", "Schedule Notification Picker · Manage Notification Channels")}
+        {translate("管理通知渠道", "Manage the channels for notification")}
       </Button>
       {computerId && (
         <p className="notification-help">
@@ -166,7 +166,7 @@ export function ScheduleNotificationPicker({
       {error && <MessageFeedback>{error}</MessageFeedback>}
       {managing && (
         <Modal
-          title={translate("管理通知渠道", "Schedule Notification Picker · Manage Notification Channels")}
+          title={translate("管理通知渠道", "Manage the channels for notification")}
           onClose={() => {
             setManaging(false);
             refresh();

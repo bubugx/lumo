@@ -69,7 +69,7 @@ export function useComposerAttachments(
           } else {
             if (input.size > 20 * 1024 * 1024)
               throw new Error(
-                translate("单个附件不能超过 20 MB", "ComposerAttachments Each attachment cannot exceed 20 MB."),
+                translate("单个附件不能超过 20 MB", "Each attachment cannot exceed 20 MB."),
               );
             const data = await new Promise<string>((resolve, reject) => {
               const reader = new FileReader();

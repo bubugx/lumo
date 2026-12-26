@@ -30,7 +30,7 @@ export function FirstTaskCard() {
         model:
           s.profiles.find((item) => item.id === choice?.profileId)?.name ||
           choice?.nativeModel ||
-          translate("Agent 默认模型", "Schedules Agent default model"),
+          translate("Agent 默认模型", "Agent Default Model"),
         remote: agent?.protocol === "a2a",
       };
     }),

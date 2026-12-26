@@ -83,9 +83,9 @@ export function TaskExecutionRoles({
               <span>{item.title}</span>
               <small>
                 {item.management?.rolePolicy?.startsWith("specified:")
-                  ? translate("指定角色", "TaskAutomation specified role")
-                  : translate("自动匹配", "TaskAutomation automatic matching")}
-                {translate(" · 配置 v", " · Configure v ")}
+                  ? translate("指定角色", "Specified role")
+                  : translate("自动匹配", "Automatic matching")}
+                {translate(" · 配置 v", " · Configure v")}
                 {item.management!.role!.version}
               </small>
               <small>{item.management!.role!.reason}</small>

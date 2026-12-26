@@ -164,7 +164,7 @@ function ConversationDraftAction({
     : busy
       ? canSteer
         ? translate("发送补充要求", "Conversation send supplementary request")
-        : translate("加入等待队列", "Conversation join queue")
+        : translate("加入等待队列", "Add a Waiting Queue")
       : translate("发送任务", "Send task");
   return (
     <ComposerSendButton
@@ -462,7 +462,7 @@ export const Conversation = memo(function Conversation({
         ? [
             {
               id: "workspace-files",
-              label: translate("项目文件与目录", "Conversation project files and directories"),
+              label: translate("项目文件与目录", "Project file and directory"),
               search: (query: string, offset: number, limit: number) =>
                 call<MentionCandidate[]>("search_project_files", {
                   cwd: searchDirectory,
@@ -533,7 +533,7 @@ export const Conversation = memo(function Conversation({
           .notify(
             translate(
               "设计引用关联失败，请重新选择节点",
-              "Design reference association failed, please re-select the node.",
+              "Design reference association failed. Please re-select the node",
             ),
           );
       }
@@ -617,7 +617,7 @@ export const Conversation = memo(function Conversation({
     }
     if (command === "/status") {
       s.notify(
-        `${agent?.name || translate("未选择 Agent", "Conversation no agent selected")} · ${session?.profileId ? s.profiles.find((p) => p.id === session.profileId)?.name : translate("原生模型", "Native Model")} · ${session?.status || "idle"}`,
+        `${agent?.name || translate("未选择 Agent", "No Agent selected")} · ${session?.profileId ? s.profiles.find((p) => p.id === session.profileId)?.name : translate("原生模型", "Original model")} · ${session?.status || "idle"}`,
       );
       setText("");
       return;
@@ -626,7 +626,7 @@ export const Conversation = memo(function Conversation({
       s.notify(
         translate(
           "未检测到可用 Agent，请到设置中配置 CLI",
-          "No available agent detected, please configure CLI in settings.",
+          "Available Agent not detected, configure CLI in settings",
         ),
       );
       return;
@@ -695,7 +695,7 @@ export const Conversation = memo(function Conversation({
           throw Error(
             translate(
               "远端补充请先使用文字；本机附件和引用仍保留在草稿中",
-              "Remote supplements should first use text; local attachments and references will remain in the draft.",
+              "For remote additions please use text first; attachments and references to this machine remain in the draft",
             ),
           );
         if (
@@ -874,11 +874,11 @@ export const Conversation = memo(function Conversation({
       )}
       {session?.deviceTask?.origin && (
         <div className="device-source-banner">
-          {translate("来自 ", "From: ")}
+          {translate("来自 ", "Collaboration task from ")}
           {session.deviceTask.origin.deviceName} · {session.deviceTask.origin.sessionName}{" "}
           {translate(
             "的协作任务，结果会回传到来源会话。",
-            " The collaborative task results will be transmitted back to the source session.",
+            " returns results to the source session.",
           )}
         </div>
       )}
@@ -929,7 +929,7 @@ export const Conversation = memo(function Conversation({
           <p className="collaboration-context-note">
             {translate(
               "本轮已在新上下文继续，完整历史仍可查看；只读取当前任务相关的已采纳资料。",
-              "This round has been continued in new contexts and the entire history is still accessible; only information relevant to the current task is read.",
+              "This round continues in a new context; full history is still accessible; only reads relevant adopted data.",
             )}
           </p>
         )}
@@ -948,12 +948,12 @@ export const Conversation = memo(function Conversation({
         {collaborationTarget && (
           <div className="collaboration-target" role="status">
             <span>
-              {translate("补充给：", "Add to:")}
+              {translate("补充给：", "Adding to:")}
               {collaborationTarget.label}
             </span>
             <UiButton
               className="plain"
-              aria-label={translate("移除协作补充目标", "Conversation remove collaboration target")}
+              aria-label={translate("移除协作补充目标", "Removing collaboration supplement target")}
               onClick={() => clearCollaborationTarget(collaborationTarget.sessionId)}
             >
               <X size={13} />
@@ -1008,7 +1008,7 @@ export const Conversation = memo(function Conversation({
                       disabled={busy || embedded}
                       onClick={() => void s.addWorkspace("file", true)}
                     >
-                      {translate("选择或创建项目", "Conversation select or create project")}
+                      {translate("选择或创建项目", "Select or create a project")}
                     </UiButton>
                   )}
                   {project && projectRoots(project).length > 0 && (
@@ -1028,7 +1028,7 @@ export const Conversation = memo(function Conversation({
                     <ToolIconButton
                       className="icon-button"
                       disabled={busy || embedded}
-                      tooltip={translate("移除项目关联", "Conversation remove project association")}
+                      tooltip={translate("移除项目关联", "Remove project association")}
                       onClick={() => {
                         patch({
                           workspaceId: "",
@@ -1113,10 +1113,7 @@ export const Conversation = memo(function Conversation({
                           kind: "workflow",
                           description:
                             workflow.description ||
-                            translate(
-                              "按已配置的步骤执行",
-                              "Conversation execute according to configured steps",
-                            ),
+                            translate("按已配置的步骤执行", "Execute on configured steps"),
                         }))
                       : []),
                     {
@@ -1125,7 +1122,7 @@ export const Conversation = memo(function Conversation({
                       kind: "team",
                       description: translate(
                         "启动团队协作，自动分配已有角色",
-                        "Collaborate with the team, automatically assigning roles.",
+                        "Start team collaboration and automatically assign existing roles",
                       ),
                     },
                     ...computers
@@ -1135,7 +1132,7 @@ export const Conversation = memo(function Conversation({
                         name: t.deviceName,
                         kind: "device",
                         description:
-                          translate("派发到电脑 · ", "Conversation dispatch to computer · ") +
+                          translate("派发到电脑 · ", "Send it to the computer. ") +
                           (t.state?.snapshot.workspaces.find((w) => w.id === t.workspaceId)?.name ||
                             translate(
                               "请先配置执行项目",

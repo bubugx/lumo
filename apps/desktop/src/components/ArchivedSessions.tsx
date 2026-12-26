@@ -68,7 +68,7 @@ export function ArchivedSessions() {
           <p>
             {translate(
               "恢复后会重新出现在会话列表中。可按项目筛选并批量管理。",
-              "After restoring, they will reappear in the session list. Projects can be filtered and managed in bulk.",
+              "Restores to the session list. You can filter and batch manage by item.",
             )}
           </p>
         </div>
@@ -77,8 +77,8 @@ export function ArchivedSessions() {
         <ComputerScopePicker section="sessions" />
         <SearchInput
           className="archive-search"
-          aria-label={translate("搜索归档会话", "Search archived sessions")}
-          placeholder={translate("搜索归档会话", "Search archived sessions")}
+          aria-label={translate("搜索归档会话", "Search archive session")}
+          placeholder={translate("搜索归档会话", "Search archive session")}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -114,7 +114,7 @@ export function ArchivedSessions() {
             {translate("全选", "Select all")}
           </label>
           <span>
-            {translate("已选 ", "Archived Sessions ")}
+            {translate("已选 ", "Selected ")}
             {chosen.length}
             {translate(" 项", " Items")}
           </span>
@@ -164,7 +164,7 @@ export function ArchivedSessions() {
               <strong>{t.name}</strong>
               <p>
                 {navigation.workspaces.find((w) => w.id === t.workspaceId)?.name ||
-                  translate("未关联项目", "Archived Sessions")}{" "}
+                  translate("未关联项目", "Unbound projects")}{" "}
                 · {new Date(t.archivedAt!).toLocaleDateString(getLocale())}
                 {t.busy && translate(" · 任务执行中", " :: Ongoing mandate implementation")}
               </p>
@@ -182,7 +182,7 @@ export function ArchivedSessions() {
               onClick={() => void mutate([t.id], "restore")}
             >
               <ArchiveRestore size={14} />
-              {translate("恢复", "Archived Sessions")}
+              {translate("恢复", "Restore")}
             </UiButton>
             {!computerReference(t.id) && (
               <SessionMore
@@ -209,17 +209,14 @@ export function ArchivedSessions() {
           }
           description={
             query || s.archiveWorkspaceId
-              ? translate("试试调整筛选条件。", "ArchivedSessions Try adjusting filter conditions.")
-              : translate(
-                  "归档后的会话会保留在这里。",
-                  "Archived sessions will be retained here.",
-                )
+              ? translate("试试调整筛选条件。", "Try adjusting filter conditions.")
+              : translate("归档后的会话会保留在这里。", "Will be retained here.")
           }
         />
       )}
       {deleting && (
         <Modal
-          title={translate("永久删除所选会话", "Delete the selected session permanently")}
+          title={translate("永久删除所选会话", "Permanently delete selected sessions")}
           onClose={() => setDeleting(false)}
         >
           <p>

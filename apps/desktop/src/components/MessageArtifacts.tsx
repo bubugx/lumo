@@ -108,7 +108,7 @@ export function MessageArtifacts({ message, sessionId }: { message: Message; ses
             ? translate("收起产物", "Put the product away.")
             : translate(
                 "展开其余 {0} 个产物",
-                "MessageArtifacts Expand other {0} deliverables",
+                "Expand the remaining {0} products",
                 artifacts.length - 5,
               )}
         </Button>

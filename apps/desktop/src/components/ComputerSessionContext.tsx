@@ -31,7 +31,7 @@ export function ComputerSessionContext({
             session.name,
           ),
           {
-            title: translate("永久删除会话", "Computer Session Context · Permanently Delete Session"),
+            title: translate("永久删除会话", "Delete Sessions Forever"),
             confirmText: translate("永久删除", "Permanently delete"),
             danger: true,
           },
@@ -64,7 +64,7 @@ export function ComputerSessionContext({
               }}
             >
               <Pencil size={15} />
-              <span>{translate("重命名会话…", "Rename Session...")}</span>
+              <span>{translate("重命名会话…", "Rename the session…")}</span>
             </Context.Item>
             <Context.Item
               className="menu-item session-menu-item"

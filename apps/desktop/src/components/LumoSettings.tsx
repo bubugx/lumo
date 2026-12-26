@@ -94,7 +94,9 @@ export function LumoSettingsPanel() {
       <div className="settings-heading">
         <div className="lumo-settings-title">
           <h1>{translate("Lumo 管家", "Lumo Assistant")}</h1>
-          <SettingsHelp label={translate("管家工作方式说明", "Lumo settings explanation")}>
+          <SettingsHelp
+            label={translate("管家工作方式说明", "Description of how the housekeeper works")}
+          >
             {translate(
               "管家直接处理问答和简单操作；需要独立执行时，按目标安排会话或任务。",
               "Lumo Assistant handles questions and simple actions directly. It starts a session or task when work needs a separate run.",
@@ -103,7 +105,7 @@ export function LumoSettingsPanel() {
         </div>
         <div className="heading-actions lumo-settings-save">
           <Button className="primary" type="submit" form={formId} disabled={!canSave}>
-            {translate("保存管家设置", "Save manager settings")}
+            {translate("保存管家设置", "Save housekeeper settings")}
           </Button>
         </div>
       </div>
@@ -186,7 +188,7 @@ export function LumoSettingsPanel() {
                 <img
                   className="lumo-appearance-custom-preview"
                   src={appearance}
-                  alt={translate("自定义形象预览", "Custom avatar preview")}
+                  alt={translate("自定义形象预览", "Custom Image Preview")}
                 />
               )}
               <div className="lumo-appearance-upload-details">
@@ -199,14 +201,14 @@ export function LumoSettingsPanel() {
                   >
                     <Upload size={14} aria-hidden="true" />
                     {customAppearance
-                      ? translate("更换图片", "LumoSettings is changing image")
-                      : translate("上传图片", "LumoSettings is uploading image")}
+                      ? translate("更换图片", "Replace Pictures")
+                      : translate("上传图片", "Upload pictures")}
                   </Button>
                   {customAppearance && (
                     <span className="form-hint" role="status">
                       {appearanceChanged
-                        ? translate("保存后生效", "LumoSettings takes effect after saving")
-                        : translate("当前使用", "LumoSettings is currently in use")}
+                        ? translate("保存后生效", "Takes effect after saving")
+                        : translate("当前使用", "Current Use")}
                     </span>
                   )}
                 </div>
@@ -234,14 +236,14 @@ export function LumoSettingsPanel() {
           {uploadError && <MessageFeedback>{uploadError}</MessageFeedback>}
         </fieldset>
         <label>
-          {translate("管家使用的 Agent", "Agent used by the manager")}
+          {translate("管家使用的 Agent", "Agent Used by Manager.")}
           <Select
-            label={translate("管家 Agent", "Manager Agent")}
+            label={translate("管家 Agent", "Lumo Assistant")}
             value={selected}
             placeholder={
               installedAgents.length
                 ? translate("选择已安装的 Agent", "Choose an installed Agent.")
-                : translate("暂无已安装的 Agent", "No installed Agent found.")
+                : translate("暂无已安装的 Agent", "No Agent installed")
             }
             options={installedAgents.map((a) => ({ value: a.id, label: a.name }))}
             onValueChange={(agentId) =>
@@ -269,7 +271,7 @@ export function LumoSettingsPanel() {
           patch={(data) => patch(data)}
         />
         <label>
-          {translate("执行权限", "Execution permissions")}
+          {translate("执行权限", "Execute Permissions")}
           <SelectField
             aria-label={translate("管家执行权限", "Assistant permissions")}
             value={form.permissionMode || hub.defaultPermissionMode || "auto"}
@@ -278,7 +280,7 @@ export function LumoSettingsPanel() {
             }
           >
             <option value="auto">{translate("自动审批", "Auto-approve")}</option>
-            <option value="ask">{translate("逐次询问", "LumoSettings is sequentially asking")}</option>
+            <option value="ask">{translate("逐次询问", "Is sequentially asking")}</option>
             <option value="full">{translate("完全访问", "Full access")}</option>
           </SelectField>
         </label>
@@ -295,7 +297,7 @@ export function LumoSettingsPanel() {
           >
             {translate(
               "开启后，创建并启动任务或独立执行会话前会请你确认。执行权限为「逐次询问」时，派发和继续工作也会按权限弹出审批。",
-              "When you start a mission or an independent executive session, you will be asked to confirm it.",
+              'After enabling, you will be prompted to confirm creating and starting tasks or independent sessions. Execution permissions of "ask sequentially" will also prompt for approval when dispatching and continuing work.',
             )}
           </SettingsHelp>
         </div>
@@ -321,7 +323,7 @@ export function LumoSettingsPanel() {
           </div>
           {pushPlugins.length > 0 && (
             <p className="lumo-settings-hint">
-              {translate("已授权插件：", "Authorized plugins: ")}
+              {translate("已授权插件：", "Authorized plugins:")}
               {pushPlugins
                 .map(
                   (plugin) =>
@@ -347,7 +349,7 @@ export function LumoSettingsPanel() {
         </label>
         <div className="lumo-settings-label lumo-settings-section-heading">
           <h3>{translate("可自动选派的角色", "Roles available for automatic assignment")}</h3>
-          <SettingsHelp label={translate("角色选派说明", "Role selection instructions")}>
+          <SettingsHelp label={translate("角色选派说明", "Role Selection Description")}>
             {translate(
               "复用角色的职责、Agent、模型与思考深度。在左侧「团队角色」中管理角色职责与模型，说明擅长的任务与复杂度，管家据此选派。",
               "Reuse the roles' responsibilities, agents, models, and depth of thought. Manage roles' responsibilities and models on the left side, specifying tasks and complexity. The assistant selects based on this.",
@@ -382,7 +384,7 @@ export function LumoSettingsPanel() {
                     {hub.agents.find((a) => a.id === r.agentId)?.name} ·{" "}
                     {r.nativeModel ||
                       hub.profiles.find((p) => p.id === r.profileId)?.name ||
-                      translate("默认模型", "LumoSettings is default model")}
+                      translate("默认模型", "Default Model")}
                     {r.automaticPaused
                       ? translate(" · 自动调用已暂停", " · Auto-call is paused")
                       : ""}

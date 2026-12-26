@@ -107,11 +107,11 @@ export function ComputerTaskResources({
   return (
     <section
       className="task-resources"
-      aria-label={translate("任务关联资源", "Computer Task Details · Task Association Resources")}
+      aria-label={translate("任务关联资源", "Task Association Resources")}
     >
       <header>
         <h3>
-          {translate("关联资源", "Associated resources ")}
+          {translate("关联资源", "Associated resources")}
           {item.resources?.length ? ` · ${item.resources.length}` : ""}
         </h3>
         <div>
@@ -128,16 +128,16 @@ export function ComputerTaskResources({
             onClick={() => setPicker((value) => !value)}
           >
             <Plus size={14} />
-            {translate("挂载资源", "Computer Task Details")}
+            {translate("挂载资源", "Mount Resource")}
           </Button>
         </div>
       </header>
       <p className="task-connection-hint">
-        {translate("资源保存在 ", "Save Resource In ")}
+        {translate("资源保存在 ", "Saved in ")}
         {computerName(deviceId)}
         {translate(
           "，可打开来源会话继续处理。开始执行或提交补充说明时，关联资源会提供给执行器。",
-          "Continue processing from the source session. Provide associated resources when starting execution or submitting additional explanations.",
+          ", you can open the source session to continue processing. The associated resources will be made available to the executor when starting or submitting additional instructions.",
         )}
       </p>
       {error && <MessageFeedback>{error}</MessageFeedback>}
@@ -174,7 +174,7 @@ export function ComputerTaskResources({
             </Button>
             <Button
               className="icon-button"
-              aria-label={translate("移除关联：{0}", "Computer Task Details · Remove Association: {0}", resource.title)}
+              aria-label={translate("移除关联：{0}", "Remove association: {0}", resource.title)}
               disabled={disabled || !online || pending}
               onClick={() => void update(resource, true)}
             >
@@ -190,7 +190,7 @@ export function ComputerTaskResources({
             value={source}
             onValueChange={setSource}
             options={[
-              { value: "", label: translate("选择来源会话", "Computer Task Details · Select Session Source") },
+              { value: "", label: translate("选择来源会话", "Select Session Source") },
               ...candidates.map((session) => ({ value: session.id, label: session.name })),
             ]}
           />
@@ -206,7 +206,7 @@ export function ComputerTaskResources({
                 }
                 onClick={() => void update({ ...resource, sessionId: source })}
               >
-                {translate("挂载资源", "Computer Task Details")}
+                {translate("挂载资源", "Mount Resource")}
               </Button>
             </div>
           ))}
@@ -215,7 +215,7 @@ export function ComputerTaskResources({
       {resources?.length === 0 && !picker && (
         <Empty
           size="compact"
-          title={translate("把工作资料放到任务里", "Computer Task Details · Move Project Files to Task")}
+          title={translate("把工作资料放到任务里", "Put your work in the mission.")}
           description={translate(
             "从执行电脑的来源会话选择已有资源。",
             "Resources are selected from the source session of an executing computer.",

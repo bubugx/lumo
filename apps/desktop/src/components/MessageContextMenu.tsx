@@ -274,7 +274,7 @@ export function MessageContextMenu({
         <Context.Portal>
           <Context.Content
             className="menu-content message-context-menu"
-            aria-label={translate("消息右键菜单", "MessageContextMenu Message context menu")}
+            aria-label={translate("消息右键菜单", "Message Right Key Menu")}
             collisionPadding={10}
             onCloseAutoFocus={(event) => {
               if (movingFocus.current) event.preventDefault();
@@ -282,7 +282,7 @@ export function MessageContextMenu({
             onContextMenu={(event) => event.preventDefault()}
           >
             {target?.text && (
-              <Context.Group aria-label={translate("消息操作", "Message Operation")}>
+              <Context.Group aria-label={translate("消息操作", "Message operations")}>
                 <Context.Item className="menu-item" onSelect={() => copy(target.text!)}>
                   <Copy size={15} />{" "}
                   {target.selectionRange
@@ -294,13 +294,13 @@ export function MessageContextMenu({
                 {onReference && (
                   <Context.Item className="menu-item" onSelect={() => quote(onReference)}>
                     <Quote size={15} />
-                    {translate(" 添加到对话", " MessageContextMenu Add to session")}
+                    {translate(" 添加到对话", " Add to Dialogue")}
                   </Context.Item>
                 )}
                 {onReference && !sideDisabled && (
                   <Context.Item className="menu-item" onSelect={() => quote(onSideReference)}>
                     <MessagesSquare size={15} />
-                    {translate(" 在侧边聊天中提问", " MessageContextMenu Ask in side chat")}
+                    {translate(" 在侧边聊天中提问", " Ask in side chat")}
                   </Context.Item>
                 )}
               </Context.Group>
@@ -317,11 +317,11 @@ export function MessageContextMenu({
                   }
                 >
                   <Globe size={15} />
-                  {translate(" 在浏览器中预览", " MessageContextMenu Preview in browser")}
+                  {translate(" 在浏览器中预览", " Preview in browser")}
                 </Context.Item>
                 <Context.Item className="menu-item" onSelect={() => copy(target.url!)}>
                   <Link2 size={15} />
-                  {translate(" 复制链接", " Copy Links")}
+                  {translate(" 复制链接", " Copy link")}
                 </Context.Item>
               </Context.Group>
             )}
@@ -346,7 +346,7 @@ export function MessageContextMenu({
                     }
                   >
                     <FileText size={15} />
-                    {translate(" 在文件查看器中预览", " MessageContextMenu Preview in viewer")}
+                    {translate(" 在文件查看器中预览", " Preview in File Viewer")}
                   </Context.Item>
                 )}
                 {canAddFile && (
@@ -357,7 +357,7 @@ export function MessageContextMenu({
                     onSelect={() => perform(addFile, true)}
                   >
                     <FilePlus2 size={15} />
-                    {translate(" 将文件添加到会话", " MessageContextMenu Add file to session")}
+                    {translate(" 将文件添加到会话", " Add File to Session")}
                   </Context.Item>
                 )}
                 {localFile && (
@@ -381,7 +381,7 @@ export function MessageContextMenu({
                       }
                     >
                       <FolderOpen size={15} />
-                      {translate(" 在文件夹中显示", " Message Context Menu · Show in Folder")}
+                      {translate(" 在文件夹中显示", " Show in Folder")}
                     </Context.Item>
                     <Context.Item
                       className="menu-item"
@@ -399,7 +399,7 @@ export function MessageContextMenu({
                       }
                     >
                       <Terminal size={15} />
-                      {translate(" 在终端中打开", " Message Context Menu · Open in Terminal")}
+                      {translate(" 在终端中打开", " Open in Terminal")}
                     </Context.Item>
                   </>
                 )}
@@ -431,7 +431,7 @@ export function MessageContextMenu({
                   <Link2 size={15} />{" "}
                   {file.attachmentId
                     ? translate("复制文件名", "Copy File Name")
-                    : translate("复制文件路径", "Message Context Menu · Copy File Path")}
+                    : translate("复制文件路径", "Copy File Path")}
                 </Context.Item>
               </Context.Group>
             )}

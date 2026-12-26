@@ -179,7 +179,7 @@ export const PluginHost = memo(function PluginHost({
           const source = await native.snapshot(true);
           if (!source || disposed) return;
           const image = new Image();
-          image.alt = translate("工具实时画面", "Real-time display of tool");
+          image.alt = translate("工具实时画面", "Tool real-time images");
           image.draggable = false;
           image.src = source;
           await image.decode();
@@ -584,6 +584,7 @@ export const PluginHost = memo(function PluginHost({
     const requirementsChanged = () => connection.send({ event: "requirements.changed" });
     window.addEventListener("lumo:requirements-change", requirementsChanged);
     window.addEventListener("lumo:theme-change", syncTheme);
+    window.addEventListener("lumo:language-change", syncTheme);
     return () => {
       disposed = true;
       connection.dispose();
@@ -597,6 +598,7 @@ export const PluginHost = memo(function PluginHost({
       unsubscribeDesignFocus();
       window.removeEventListener("lumo:requirements-change", requirementsChanged);
       window.removeEventListener("lumo:theme-change", syncTheme);
+      window.removeEventListener("lumo:language-change", syncTheme);
     };
   }, [
     plugin.id,
@@ -625,7 +627,7 @@ export const PluginHost = memo(function PluginHost({
         <div
           className="plugin-runtime-loading"
           role={phase === "error" ? "alert" : "status"}
-          aria-label={translate("正在加载插件", "PluginHost loading plugin")}
+          aria-label={translate("正在加载插件", "Loading plugin")}
         >
           <div className="plugin-runtime-status">
             {phase !== "error" && (
@@ -633,10 +635,10 @@ export const PluginHost = memo(function PluginHost({
             )}
             <strong>
               {phase === "error"
-                ? translate("{0}未能打开", "PluginHost {0} failed to open", name)
+                ? translate("{0}未能打开", "{0} failed to open", name)
                 : phase === "data"
-                  ? translate("正在读取插件数据…", "PluginHost reading plugin data…")
-                  : translate("正在打开{0}…", "PluginHost opening {0}…", name)}
+                  ? translate("正在读取插件数据…", "Reading plugin data…")
+                  : translate("正在打开{0}…", "Opening {0}…", name)}
             </strong>
             {(loadError || slow) && (
               <p>
@@ -657,7 +659,7 @@ export const PluginHost = memo(function PluginHost({
                   setRuntimeGeneration((g) => g + 1);
                 }}
               >
-                {translate("重新加载插件", "PluginHost reload plugin")}
+                {translate("重新加载插件", "Reload Plugins")}
               </button>
             )}
           </div>

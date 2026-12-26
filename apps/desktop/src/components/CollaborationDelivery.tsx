@@ -89,11 +89,11 @@ export function CollaborationDelivery({ session }: { session: Session }) {
           {finalized
             ? translate(
                 "已验收成果已合入目标工作区",
-                "CollaborationDelivery Accepted outcomes have been merged into the target workspace.",
+                "Receiving and inspection results have been integrated into the target work area",
               )
             : translate(
                 "协作成果已形成，等待验收后合入",
-                "CollaborationDelivery Collaborative outcomes have been formed. Waiting for acceptance before merging into the target workspace.",
+                "The results of the collaboration have been developed and are awaiting acceptance and integration",
               )}
         </span>
         {!finalized && (
@@ -120,14 +120,14 @@ export function CollaborationDelivery({ session }: { session: Session }) {
           <div className="collaboration-delivery-evidence">
             <strong>
               {run.review?.verdict === "pass"
-                ? translate("独立复核已通过", "Independent review has been carried out")
+                ? translate("独立复核已通过", "Independent re-review passed")
                 : translate("尚缺有效的独立复核", "Lack of effective independent review")}
             </strong>
             {run.review?.evidence.map((evidence, index) => (
               <p key={index}>{evidence}</p>
             ))}
             <p className="muted">
-              {translate("整合版本：", "Integration version:")}
+              {translate("整合版本：", "Integrated version:")}
               {collaboration.integration?.commit || translate("尚未准备", "Not yet prepared")}
             </p>
             {checked?.summary?.finalizeBlockedReason && (
@@ -140,7 +140,7 @@ export function CollaborationDelivery({ session }: { session: Session }) {
             ) : (
               <Empty
                 size="compact"
-                title={translate("尚无可查看的成果快照", "No snapshot of results to view")}
+                title={translate("尚无可查看的成果快照", "No snapshots of deliverables to view.")}
               />
             )}
           </div>
@@ -170,7 +170,7 @@ export function CollaborationDelivery({ session }: { session: Session }) {
               loading={busy === "finalize"}
               onClick={() => void action("finalize")}
             >
-              {translate("合入已验收版本", "Join accepted version")}
+              {translate("合入已验收版本", "Reintegrate Retained Deliverables")}
             </Button>
           </div>
         </Modal>

@@ -68,7 +68,9 @@ let initialized: Promise<void> | undefined;
 export function initializeLocale() {
   return (initialized ??= (async () => {
     const updateDocument = () => {
+      if (document.documentElement.lang === getLocale()) return;
       document.documentElement.lang = getLocale();
+      window.dispatchEvent(new Event("lumo:language-change"));
     };
     subscribeLocale(updateDocument);
     updateDocument();

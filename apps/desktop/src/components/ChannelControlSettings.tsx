@@ -15,7 +15,7 @@ const app: Field[] = [
   {
     key: "appId",
     get label() {
-      return translate("应用 App ID / Client ID", "ChannelControlSettings · Application App ID / Client ID");
+      return translate("应用 App ID / Client ID", "Apply App ID / Client ID");
     },
   },
   {
@@ -43,7 +43,7 @@ const fields: Partial<Record<NotificationKind, Field[]>> = {
     {
       key: "botSecret",
       get label() {
-        return translate("智能机器人 Secret", "Smart robot Secret.");
+        return translate("智能机器人 Secret", "Smart RobotsSecret");
       },
       secret: true,
     },
@@ -76,7 +76,7 @@ const guides: Partial<Record<NotificationKind, string>> = {
   get wecom() {
     return translate(
       "创建企业微信智能机器人，选择 API 模式并启用长连接。会话 ID 填群 chatid，私聊填用户 userid；授权用户也使用 userid。",
-      "Create an intelligent robot for WeCom, choose API mode and enable long connection. Enter chatid for group chat and userid for private chat; also authorize users with userid.",
+      "Creates an enterprise micro-credit smart robot, selects the API mode and enables long connections. Session ID fillup groupchatid, private chat fill user userid; authorized users also use use userid.",
     );
   },
   get dingtalk() {
@@ -161,13 +161,13 @@ export function ChannelControlSettings({
           checked={on}
           onChange={(e) => patch("controlEnabled", String(e.target.checked))}
         />
-        {translate("允许从此客户端派发任务", "Allow sending tasks from this client")}
+        {translate("允许从此客户端派发任务", "Allow dispatch tasks from this client")}
       </label>
       {on && (
         <>
           <p className="notification-help">{guides[value.kind]}</p>
           <label>
-            {translate("执行 Agent", "Execute Agent")}
+            {translate("执行 Agent", "Run Agent")}
             <Select
               label={translate("聊天任务 Agent", "Chat Task")}
               value={value.config.controlAgentId || ""}
@@ -178,7 +178,7 @@ export function ChannelControlSettings({
             />
           </label>
           <label>
-            {translate("执行工作区", "Implementation area")}
+            {translate("执行工作区", "Execution workspace")}
             <Select
               label={translate("聊天任务工作区", "Chat Tasks Working Area")}
               value={value.config.controlWorkspaceId || ""}
@@ -189,7 +189,7 @@ export function ChannelControlSettings({
             />
           </label>
           <label>
-            {translate("执行权限", "Execution permissions")}
+            {translate("执行权限", "Execute Permissions")}
             <Select
               label={translate("聊天任务权限", "Chat task permissions")}
               value={value.config.controlPermissionMode || "ask"}
@@ -203,7 +203,7 @@ export function ChannelControlSettings({
                 },
                 {
                   value: "auto",
-                  label: translate("自动批准常规操作", "Automatically authorize normal operations"),
+                  label: translate("自动批准常规操作", "Automatically approve routine operations"),
                 },
                 { value: "full", label: translate("完全访问", "Full access") },
               ]}
@@ -252,15 +252,15 @@ export function ChannelControlSettings({
           )}
           {value.kind !== "wechat" && (
             <label>
-              {translate("允许派发任务的用户 ID", "The user ID of the users allowed to dispatch tasks.")}
+              {translate("允许派发任务的用户 ID", "User ID allowed to send tasks")}
               <textarea
-                aria-label={translate("允许派发任务的用户 ID", "The user ID of the users allowed to dispatch tasks.")}
+                aria-label={translate("允许派发任务的用户 ID", "User ID allowed to send tasks")}
                 required
                 rows={3}
                 value={value.config.allowedSenders || ""}
                 placeholder={translate(
                   "每行一个用户 ID，或用逗号分隔",
-                  "Each line is a user ID, or separated by commas.",
+                  "One user ID per row, or comma separated",
                 )}
                 onChange={(e) => patch("allowedSenders", e.target.value)}
               />

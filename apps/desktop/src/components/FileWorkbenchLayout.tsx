@@ -107,7 +107,7 @@ export function FileWorkbenchLayoutEditor({
   return (
     <section
       className="file-layout-customizer"
-      aria-label={translate("调整查看器布局", "FileWorkbench Adjust viewer layout")}
+      aria-label={translate("调整查看器布局", "Adjust viewer layout")}
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         if (selected) {
@@ -138,7 +138,7 @@ export function FileWorkbenchLayoutEditor({
         </ToolIconButton>
         <ToolIconButton
           className="icon-button"
-          tooltip={translate("完成布局调整", "The layout adjustment is complete.")}
+          tooltip={translate("完成布局调整", "Layout adjustment completed")}
           onClick={onClose}
         >
           <X size={16} />
@@ -159,7 +159,7 @@ export function FileWorkbenchLayoutEditor({
         {selected && (
           <div
             className="file-layout-destinations"
-            aria-label={translate("选择{0}的位置", "Select the location of {0}", names[selected])}
+            aria-label={translate("选择{0}的位置", "Choose the position of {0}", names[selected])}
           >
             {(["left", "right", "bottom"] as const)
               .filter((position) => selected !== "files" || position !== "bottom")
@@ -172,7 +172,7 @@ export function FileWorkbenchLayoutEditor({
                   onClick={() => place(selected, position)}
                 >
                   <span>
-                    {translate("放到", "Place ")}
+                    {translate("放到", "Put")}
                     {positions[position]}
                   </span>
                 </Button>
@@ -185,11 +185,11 @@ export function FileWorkbenchLayoutEditor({
           {notice ||
             translate(
               "也可以点击模块，再选择目标区域",
-              "FileWorkbenchLayout · You can also click the module and then select the target area.",
+              "You can also click the module and then select the target area.",
             )}
         </span>
         <Button className="primary" onClick={onClose}>
-          {translate("完成", "Client Updates Completed")}
+          {translate("完成", "Done")}
         </Button>
       </footer>
     </section>

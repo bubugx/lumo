@@ -107,7 +107,7 @@ export function ImageCopyMenu({
             onSelect={() => copy(() => copyImage(readPng || pixels), translate("图片", "Image"))}
           >
             <Copy size={14} aria-hidden="true" />
-            {translate("复制图片", "Copy Image")}
+            {translate("复制图片", "Copy Pictures")}
           </Context.Item>
           {link && (
             <Context.Item

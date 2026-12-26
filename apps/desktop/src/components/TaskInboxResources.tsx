@@ -106,11 +106,11 @@ function LocalTaskInboxResources({
   return (
     <section
       className="task-resources"
-      aria-label={translate("任务关联资源", "Computer Task Details · Task Association Resources")}
+      aria-label={translate("任务关联资源", "Task Association Resources")}
     >
       <header>
         <h3>
-          {translate("关联资源", "Associated resources ")}
+          {translate("关联资源", "Associated resources")}
           {item.resources?.length ? ` · ${item.resources.length}` : ""}
         </h3>
         <div>
@@ -131,7 +131,7 @@ function LocalTaskInboxResources({
             onClick={() => setPicker(!picker)}
           >
             <Plus size={14} />
-            {translate("挂载资源", "Computer Task Details")}
+            {translate("挂载资源", "Mount Resource")}
           </Button>
         </div>
       </header>
@@ -161,10 +161,10 @@ function LocalTaskInboxResources({
         <Empty
           size="compact"
           image={<Layers />}
-          title={translate("把工作资料放到任务里", "Computer Task Details · Move Project Files to Task")}
+          title={translate("把工作资料放到任务里", "Put your work in the mission.")}
           description={translate(
             "点击“挂载资源”，从会话中选择插件已有的需求文档、设计稿或部署记录。",
-            "Click \"Mount Resources\" to select plugins in the session that have existing requirements documents, design sketches, or deployment records.",
+            "Click the Mounting Resource to select from a session the required document, design script or deployment record that already exists for the plugin.",
           )}
         />
       )}
@@ -178,7 +178,7 @@ function LocalTaskInboxResources({
                   {resource.pluginName}
                   {translate(
                     " · 暂不可用，请检查插件、来源会话或刷新重试。",
-                    " TaskInboxResources · Currently unavailable. Please check the plugins, source session, or refresh and retry.",
+                    " Currently unavailable. Please check the plugins, source session, or refresh and retry.",
                   )}
                 </small>
               </div>
@@ -187,7 +187,7 @@ function LocalTaskInboxResources({
             )}
             <Button
               className="icon-button"
-              aria-label={translate("移除关联：{0}", "Computer Task Details · Remove Association: {0}", resource.title)}
+              aria-label={translate("移除关联：{0}", "Remove association: {0}", resource.title)}
               title={translate(
                 "移除关联，保留原资源",
                 "Remove association, keep original resources",
@@ -204,14 +204,14 @@ function LocalTaskInboxResources({
       {picker && (
         <div className="task-resource-picker">
           <label>
-            <span>{translate("资源来源会话", "Task Inbox Resources · Session Source Resources")}</span>
+            <span>{translate("资源来源会话", "Source Session")}</span>
             <Select
-              label={translate("资源来源会话", "Task Inbox Resources · Session Source Resources")}
+              label={translate("资源来源会话", "Source Session")}
               value={source}
               disabled={!!busy}
               onValueChange={setSource}
               options={[
-                { value: "", label: translate("选择来源会话", "Computer Task Details · Select Session Source") },
+                { value: "", label: translate("选择来源会话", "Select Session Source") },
                 ...candidates.map((session) => ({ value: session.id, label: session.name })),
               ]}
             />
@@ -261,7 +261,7 @@ function LocalTaskInboxResources({
                   <small>
                     {r.pluginName}
                     {r.documentRevision
-                      ? translate(" · 正文 v{0}", " Session Deliveries · Main Content v{0}", r.documentRevision)
+                      ? translate(" · 正文 v{0}", " • Text v {0}", r.documentRevision)
                       : ""}
                   </small>
                 </span>

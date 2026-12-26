@@ -25,7 +25,7 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
       ...session,
       name: translate(
         "侧边聊天 · {0}",
-        "Side Chat {0}",
+        "{0}",
         source?.name || translate("对话引用", "Dialogue quotes"),
       ).slice(0, 120),
       renamed: true,
@@ -67,7 +67,7 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
   );
 
   return (
-    <section className="side-chat" aria-label={translate("侧边聊天", "Side chat.")} ref={host}>
+    <section className="side-chat" aria-label={translate("侧边聊天", "Side chat")} ref={host}>
       {remote && visible ? (
         <ComputerConversation
           key={tab.sideSessionId}

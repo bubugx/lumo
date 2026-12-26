@@ -21,7 +21,7 @@ export function ProjectOpenMenu({
   const roots = projectRoots(project);
   return (
     <Popover
-      label={translate("项目打开方式", "ProjectOpenMenu project open options")}
+      label={translate("项目打开方式", "Project open options")}
       tooltip={`${project.name} · ${projectDirectoryLabel(project)}`}
       open={open}
       onOpenChange={(value) => {
@@ -31,7 +31,7 @@ export function ProjectOpenMenu({
       trigger={
         <UiButton
           className="project-button project-actions"
-          aria-label={translate("项目：{0}", "ProjectOpenMenu project: {0}", project.name)}
+          aria-label={translate("项目：{0}", "Project: {0}", project.name)}
         >
           {project.filePath ? <FileText size={15} /> : <FolderOpen size={15} />}
           <span>{project.name}</span>
@@ -50,7 +50,7 @@ export function ProjectOpenMenu({
         }}
       >
         <FolderOpen size={16} />
-        <span>{translate("编辑名称与关联目录…", "ProjectOpenMenu editing name and associated directory…")}</span>
+        <span>{translate("编辑名称与关联目录…", "Editing name and associated directory…")}</span>
       </UiButton>
       {roots.length > 1 &&
         roots.map((root) => (
@@ -149,9 +149,7 @@ export function DirectoryOpenMenu({ path, disabled }: { path: string; disabled?:
       }
     >
       {apps.loading && (
-        <p className="project-menu-hint">
-          {translate("检测本机应用…", "Detect local apps…")}
-        </p>
+        <p className="project-menu-hint">{translate("检测本机应用…", "Detect local apps…")}</p>
       )}
       {apps.apps.map((app) => (
         <UiButton

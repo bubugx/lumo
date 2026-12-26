@@ -562,7 +562,7 @@ export function TaskCenter({
         onPress={() => choose(label, value, options, select)}
         style={s.picker}
       >
-        <Text numberOfLines={1} style={s.pickerText}>
+        <Text numberOfLines={2} style={s.pickerText}>
           {options.find((o) => o.value === value)?.label || localize("请选择", "Choose an option")}
         </Text>
         <Ionicons name="chevron-down" size={13} color={colors.muted} />
@@ -1712,10 +1712,10 @@ export function TaskCenter({
               <>
                 <View style={s.listHeader}>
                   <Text style={s.description}>
-                    {scheduleTotal}{" "}
                     {localize(
-                      "个计划 · 由连接的电脑调度",
-                      "schedules · Managed by the connected computer",
+                      "{1} 个计划 · 由连接的电脑调度",
+                      "Schedules: {1} · Managed by the connected computer",
+                      scheduleTotal,
                     )}
                   </Text>
                   <Action

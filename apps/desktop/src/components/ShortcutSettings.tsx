@@ -98,7 +98,7 @@ function ShortcutEditor({ id, onClose }: { id: ShortcutId; onClose: () => void }
     >
       <p className="shortcut-instruction">
         {translate("按下新的组合键，需包含 ", "Press a new combination key, it must include. ")}
-        {macShortcuts ? translate("⌘ 或 Control", "⁇  or Control") : "Ctrl"}。
+        {macShortcuts ? translate("⌘ 或 Control", "⌘ or Control") : "Ctrl"}。
       </p>
       <div className="shortcut-recording" aria-live="polite">
         <Keys binding={candidate} />
@@ -109,7 +109,7 @@ function ShortcutEditor({ id, onClose }: { id: ShortcutId; onClose: () => void }
             {conflict
               ? translate(
                   "此组合键已用于「{0}」。",
-                  "This combination key is used for {0}.",
+                  "This shortcut is already assigned to “{0}”.",
                   conflict,
                 )
               : error}
@@ -163,7 +163,7 @@ export function ShortcutSettings() {
   }));
   const showGesture = matchesSearch(
     query,
-    translate("双击 Shift 全局搜索", "Double-click Shift for global search."),
+    translate("双击 Shift 全局搜索", "Double-click Shift Global Search"),
   );
   const hasResults = showGesture || results.some(({ ids }) => ids.length > 0);
 
@@ -182,7 +182,7 @@ export function ShortcutSettings() {
         <ManagementSearch
           value={query}
           onChange={setQuery}
-          label={translate("搜索快捷键", "Search Shortcuts")}
+          label={translate("搜索快捷键", "Search shortcuts")}
         />
         <Button
           className="secondary"
@@ -237,7 +237,7 @@ export function ShortcutSettings() {
       )}
       {showGesture && (
         <section className="shortcut-group">
-          <h2>{translate("内置快捷键", "Internal Shortcuts")}</h2>
+          <h2>{translate("内置快捷键", "Built-in shortcuts")}</h2>
           <ul>
             {showGesture && (
               <li className="shortcut-row shortcut-fixed">

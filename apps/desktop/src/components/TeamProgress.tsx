@@ -61,18 +61,18 @@ export function TeamProgress({ session }: { session?: Session }) {
             run.concurrency?.mode === "custom"
               ? translate(
                   "本轮并发上限为 {0} 项",
-                  "{0} entry for this cycle",
+                  "This run allows up to {0} concurrent tasks",
                   run.concurrency.limit,
                 )
               : undefined
           }
         >
           {tasks.length
-            ? translate("已完成 {0} / {1}", "{0} / {1}", completed, tasks.length)
-            : translate("尚未派工", "CollaborationSummary no task assigned")}
+            ? translate("已完成 {0} / {1}", "{0} of {1} complete", completed, tasks.length)
+            : translate("尚未派工", "No tasks assigned yet")}
           {active &&
             running > 0 &&
-            translate(" · {0} 项执行中", " {0} tasks running.", running)}
+            translate(" · {0} 项执行中", " • {0} under implementation", running)}
         </span>
       </div>
       <UiButton
@@ -94,7 +94,7 @@ export function TeamProgress({ session }: { session?: Session }) {
       >
         {session.collaborationView === "summary"
           ? translate("完整记录", "Full Record")
-          : translate("协作摘要", "CollaborationSummary collaboration summary")}
+          : translate("协作摘要", "Summary of collaboration")}
       </UiButton>
       {run.status !== "complete" && (
         <UiButton
@@ -102,7 +102,7 @@ export function TeamProgress({ session }: { session?: Session }) {
           className="team-progress-control"
           aria-label={
             run.status === "active"
-              ? translate("暂停协作", "Suspend collaboration")
+              ? translate("暂停协作", "Pause Collaboration")
               : translate("重新执行协作", "Re-run collaborative progress.")
           }
           onClick={() =>
@@ -162,10 +162,10 @@ function TeamLiveStatus({
                 {" "}
                 ·{" "}
                 {message?.agentVisibleProgressAt !== undefined
-                  ? translate("距上次可见进展", "Team progress, since last visible progress.")
-                  : translate("本轮已运行", "This round is running")}{" "}
+                  ? translate("距上次可见进展", "Since last visible progress")
+                  : translate("本轮已运行", "Tasks run this round")}{" "}
                 {Math.max(0, Math.floor((now - at) / 1000))}
-                {translate(" 秒", " Seconds")}
+                {translate(" 秒", " sec")}
               </span>
             )}
           </div>
@@ -227,19 +227,19 @@ export function TeamPreparation({ session }: { session?: Session }) {
             run.detail ||
             translate(
               "正在检查成员配置并准备分派任务",
-              "TeamProgress · Checking member configurations and preparing to dispatch tasks.",
+              "Checking member configurations and preparing to dispatch tasks.",
             )}
         </p>
         <small>
           {translate(
             "尚未收到 Agent 输出，返回内容后会实时展示。",
-            "TeamProgress No Agent output has been received yet. After returning the content, it will be displayed in real-time.",
+            "No Agent output has been received yet. After returning the content, it will be displayed in real-time.",
           )}
         </small>
       </div>
       <time aria-live="off">
         {Math.max(0, Math.floor((now - since) / 1000))}
-        {translate(" 秒", " Seconds")}
+        {translate(" 秒", " sec")}
       </time>
     </div>
   );

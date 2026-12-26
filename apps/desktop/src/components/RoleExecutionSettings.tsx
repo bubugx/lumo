@@ -42,25 +42,22 @@ export function RoleExecutionSettings({
       className="role-execution-settings"
       aria-label={translate(
         "角色执行位置与协作偏好",
-        "Execution Location and Collaboration Preferences for this role",
+        "Role execution position and collaboration preferences",
       )}
     >
       <strong>
-        {translate("执行位置与协作偏好", "Execution Location and Collaboration Preferences")}
+        {translate("执行位置与协作偏好", "Execution location and collaboration preferences")}
       </strong>
       <p className="form-hint">
         {translate(
           "以下偏好用于远端子任务，角色本身仍在本机执行。",
-          "The following preferences are used for remote-end missions and the role itself is still being performed on its own.",
+          "The following preferences are for remote subtasks, the role is still executed locally.",
         )}
       </p>
       <label>
         {translate("可用协作电脑", "Collaborative computers available")}
         <SelectField
-          aria-label={translate(
-            "角色可用协作电脑",
-            "Collaborative computers available for this role",
-          )}
+          aria-label={translate("角色可用协作电脑", "Role has available collaboration computers")}
           value={restricted ? "selected" : "session"}
           onChange={(event) =>
             update({
@@ -72,7 +69,7 @@ export function RoleExecutionSettings({
             {translate("沿用当前会话允许的电脑", "Use the computers allowed for this session")}
           </option>
           <option value="selected">
-            {translate("仅允许以下电脑", "Only allow the following computers")}
+            {translate("仅允许以下电脑", "Only allowed on these computers")}
           </option>
         </SelectField>
       </label>
@@ -82,7 +79,7 @@ export function RoleExecutionSettings({
             const state = devices.snapshotFor(device.id);
             const online = state?.status === "connected";
             const status = !registered.some((item) => item.id === device.id)
-              ? translate("已移除，无法派发", "Removed, cannot dispatch")
+              ? translate("已移除，无法派发", "Removed, unable to send")
               : !online
                 ? translate("离线，能力待核对", "Offline, capabilities pending verification")
                 : !state?.snapshot.capabilities?.includes("device_tasks")
@@ -119,27 +116,27 @@ export function RoleExecutionSettings({
             {choices.length
               ? translate(
                   "未勾选电脑时，此角色不向远端派发。",
-                  "This role is not sent to the remote when computers are not ticked.",
+                  "When a computer is not selected, this role does not dispatch to the remote.",
                 )
               : translate(
                   "尚未添加协作电脑；可在设备与协作中添加。",
-                  "Collaborative computers have not been added; they can be added to equipment and collaboration.",
+                  "No collaborative computers added yet. Add them in the devices and collaborations section.",
                 )}
           </p>
         </div>
       )}
       <label>
-        {translate("执行偏好", "Implementation Preferences")}
+        {translate("执行偏好", "Execution preferences")}
         <SelectField
           aria-label={translate("角色执行偏好", "Role Execution Preferences")}
           value={execution?.preferredDeviceId || ""}
           onChange={(event) => update({ preferredDeviceId: event.target.value || undefined })}
         >
           <option value="">
-            {translate("按任务与实时环境选择", "Choose tasks and real-time environment")}
+            {translate("按任务与实时环境选择", "Selection by task and real-time environment")}
           </option>
           <option value="local">
-            {translate("优先在本机处理", "Prioritize processing on this computer")}
+            {translate("优先在本机处理", "Priority processed on-board")}
           </option>
           {choices
             .filter((device) => !restricted || execution?.allowedDeviceIds?.includes(device.id))
@@ -154,7 +151,7 @@ export function RoleExecutionSettings({
       <p className="form-hint">
         {translate(
           "明确指定的电脑优先；派发时仍需核对角色范围、项目与执行器授权。",
-          "Prioritize computers with explicitly specified roles; verify role scope, project, and executor permissions when dispatching.",
+          "Clear designation of computer priorities; roles, projects and executor authorizations still need to be checked when dispatched.",
         )}
       </p>
     </section>

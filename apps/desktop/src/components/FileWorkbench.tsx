@@ -104,7 +104,7 @@ export function FileWorkbench({
     <ToolIconButton
       ref={layoutToggle}
       className="icon-button"
-      tooltip={translate("调整查看器布局", "FileWorkbench Adjust viewer layout")}
+      tooltip={translate("调整查看器布局", "Adjust viewer layout")}
       aria-pressed={editingLayout}
       onClick={() => setEditingLayout((value) => !value)}
     >
@@ -330,9 +330,9 @@ export function FileWorkbench({
   }, [tab.sourceRevision]);
   const listModes = [
     { id: "artifacts", label: translate("产物", "Artifact") },
-    { id: "sources", label: translate("来源", "Activity Float") },
+    { id: "sources", label: translate("来源", "Source") },
     { id: "files", label: translate("文件", "File") },
-    { id: "changes", label: translate("变更 {0}", "Change {0}", changes.length) },
+    { id: "changes", label: translate("变更 {0}", "Change {0}.", changes.length) },
   ] as const;
   const listPanel = useId();
   const [searchResults, setSearchResults] = useState<Entry[]>([]);
@@ -439,7 +439,7 @@ export function FileWorkbench({
         .notify(
           translate(
             "请先保存修改，再重新连接扩展",
-            "FileWorkbench · Please save your changes and reconnect the extension first.",
+            "Please save your changes and reconnect the extension first.",
           ),
         );
       return;
@@ -492,7 +492,7 @@ export function FileWorkbench({
                 "Connecting VS Code extension management, files can continue editing",
               )
             : toolsPanel === "extensions"
-              ? translate("收起扩展管理", "Close Extension Management")
+              ? translate("收起扩展管理", "Collapse extension management.")
               : translate("安装和管理 VS Code 扩展", "Install and manage VS Code extensions"))
         }
         onClick={() => togglePanel("extensions")}
@@ -519,7 +519,7 @@ export function FileWorkbench({
                 "Connecting to VS Code search, files can continue editing",
               )
             : toolsPanel === "search"
-              ? translate("收起项目搜索", "Close Project Search")
+              ? translate("收起项目搜索", "Collapse project search")
               : translate("搜索项目内容", "Search project content")
         }
         onClick={() => togglePanel("search")}
@@ -786,8 +786,8 @@ export function FileWorkbench({
         className="icon-button"
         tooltip={
           terminalVisible
-            ? translate("收起项目终端", "Collapse project terminal in File Workbench.")
-            : translate("打开项目终端", "Open Project Terminal")
+            ? translate("收起项目终端", "Collapse project terminal")
+            : translate("打开项目终端", "Open project terminal.")
         }
         aria-expanded={terminalVisible}
         aria-controls={terminalId ? terminalRegion : undefined}
@@ -954,7 +954,10 @@ export function FileWorkbench({
                         <i
                           className="workspace-file-dirty"
                           role="img"
-                          aria-label={translate("有未保存的修改", "Unsaved Changes")}
+                          aria-label={translate(
+                            "有未保存的修改",
+                            "There are unsaved modifications.",
+                          )}
                         />
                       )}
                       <X className="workspace-file-close-icon" size={13} aria-hidden="true" />
@@ -1133,11 +1136,11 @@ export function FileWorkbench({
                   />
                   <div className="tool-empty workspace-file-empty">
                     <Folder size={30} />
-                    <strong>{translate("选择文件查看", "Select File View")}</strong>
+                    <strong>{translate("选择文件查看", "Select file to view.")}</strong>
                     <span>
                       {translate(
                         "从文件列表打开代码、差异或任务产物",
-                        "FileWorkbench · Open code, differences, or task deliverables from the file list.",
+                        "Open code, discrepancy or task product from file list",
                       )}
                     </span>
                   </div>
@@ -1206,7 +1209,7 @@ export function FileWorkbench({
                 <div
                   className="workspace-list-modes"
                   role="tablist"
-                  aria-label={translate("文件列表范围", "File list range")}
+                  aria-label={translate("文件列表范围", "File list range.")}
                   onKeyDown={(event) => {
                     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
                     event.preventDefault();
@@ -1248,7 +1251,7 @@ export function FileWorkbench({
                 tooltip={
                   filesCollapsed
                     ? translate("展开文件列表", "Expand File List")
-                    : translate("折叠文件列表", "Collapse File List")
+                    : translate("折叠文件列表", "Collapse file list.")
                 }
                 aria-expanded={!filesCollapsed}
                 onClick={() => setFilesCollapsed((v) => !v)}
@@ -1263,8 +1266,8 @@ export function FileWorkbench({
                     list === "artifacts"
                       ? translate("搜索会话产物", "Search for Session Products")
                       : sourceMode
-                        ? translate("搜索来源", "Search source")
-                        : translate("筛选文件", "Filter File")
+                        ? translate("搜索来源", "Searching Sources")
+                        : translate("筛选文件", "Filtering Files")
                   }
                   placeholder={
                     list === "artifacts"
@@ -1301,7 +1304,7 @@ export function FileWorkbench({
                       <>
                         {searching && (
                           <p className="workspace-list-empty" role="status">
-                            {translate("正在搜索…", "Searching...")}
+                            {translate("正在搜索…", "Searching…")}
                           </p>
                         )}
                         {!searching && !searchResults.length && !listError && (
@@ -1363,13 +1366,13 @@ export function FileWorkbench({
                             key={group.id}
                             aria-label={translate(
                               "第 {0} 轮产物",
-                              "{0} Wheeled Product",
+                              "Deliverable for round {0}.",
                               group.round,
                             )}
                           >
                             <header title={group.title}>
                               <strong>
-                                {translate("第 ", "File Workbench ")}
+                                {translate("第 ", "Article ")}
                                 {group.round}
                                 {translate(" 轮", " Wheel")}
                               </strong>
@@ -1419,10 +1422,7 @@ export function FileWorkbench({
                           <p className="workspace-list-empty">
                             {filter
                               ? translate("没有匹配的产物", "There's no match.")
-                              : translate(
-                                  "本会话暂无交付产物",
-                                  "There is no delivery for this session.",
-                                )}
+                              : translate("本会话暂无交付产物", "No deliverables for this session")}
                           </p>
                         )}
                     </div>
@@ -1460,7 +1460,7 @@ export function FileWorkbench({
                         <p className="workspace-list-empty">
                           {filter
                             ? translate("没有匹配的来源", "No matching source")
-                            : translate("本会话暂无来源文件", "No source file for this session")}
+                            : translate("本会话暂无来源文件", "No source files for this session")}
                         </p>
                       )}
                     </div>
@@ -1886,20 +1886,20 @@ function FileEditor({
         {!visible && !dirty && !retainPreview && (view !== "code" || !editable) ? null : error &&
           !showingCheckpoint &&
           !tableView ? (
-          <ErrorState error={error} title={translate("无法打开文件", "File Workbench · Unable to Open File")} />
+          <ErrorState error={error} title={translate("无法打开文件", "Could not open file")} />
         ) : loading ? (
           <div className="tool-empty" role="status">
-            {translate("正在打开文件…", "Opening file...")}
+            {translate("正在打开文件…", "Opening file…")}
           </div>
         ) : showingCheckpoint && checkpointDiff.binary ? (
           <div className="tool-empty">
             {checkpointDiff.reason ||
-              translate("此文件没有可显示的文本差异", "FileWorkbench · This file has no visible text differences.")}
+              translate("此文件没有可显示的文本差异", "This file has no visible text differences.")}
           </div>
         ) : view === "diff" && !showingCheckpoint && diffError ? (
           <ErrorState
             error={diffError}
-            title={translate("无法读取文件差异", "File Workbench · Unable to Read File Differences")}
+            title={translate("无法读取文件差异", "Could not read file difference")}
           />
         ) : paged && !showingCheckpoint && !tableView ? (
           <FileReferenceMenu target={fileReference} key={selected}>

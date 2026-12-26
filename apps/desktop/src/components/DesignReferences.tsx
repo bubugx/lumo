@@ -25,7 +25,7 @@ export function DesignReferences({
   return (
     <div
       className="design-reference-chips"
-      aria-label={translate("设计节点引用", "Design Node Reference")}
+      aria-label={translate("设计节点引用", "Design node references")}
     >
       {nodes.map(({ mention, reference }) => (
         <div className="design-reference-chip" key={reference.id}>
@@ -46,7 +46,7 @@ export function DesignReferences({
               <Loader2
                 size={12}
                 className="spin"
-                aria-label={translate("正在关联设计节点", "Linking node design")}
+                aria-label={translate("正在关联设计节点", "Associating design nodes")}
               />
             )}
           </Button>

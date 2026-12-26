@@ -163,7 +163,7 @@ const viewNames: Record<View, string> = {
     return translate("需要我处理", "Need My Attention");
   },
   get running() {
-    return translate("执行中的任务", "Task Inbox Tasks in progress");
+    return translate("执行中的任务", "Ongoing tasks");
   },
   get review() {
     return translate("待审核", "In review");
@@ -417,10 +417,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     setDraft((previous) => ({ ...previous, [key]: value }));
   const projectName = (id: string) =>
     hub.workspaces.find((workspace) => workspace.id === id)?.name ||
-    (id ? translate("原项目", "RoleRecords original project") : translate("独立任务", "Independent task"));
+    (id ? translate("原项目", "Original project") : translate("独立任务", "Independent task"));
   const agentName = (id: string) =>
     hub.agents.find((agent) => agent.id === id)?.name ||
-    translate("未选择执行器", "Task Inbox No executor selected");
+    translate("未选择执行器", "No executor selected");
   const open = async (next: TaskInboxItem) => {
     if (pending.current) return;
     if (isComputerSessionExecution(next)) {
@@ -553,12 +553,12 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     const names = {
       start: translate("开始执行", "Start"),
       archive: translate("归档", "Archive"),
-      unarchive: translate("恢复", "Archived Sessions"),
+      unarchive: translate("恢复", "Restore"),
       release: translate("释放工作区", "Release workspace"),
     };
     const preview = entries.map((entry) => {
       let reason = isComputerSessionExecution(entry)
-        ? translate("请在原会话处理", "Task Inbox Tasks in progress")
+        ? translate("请在原会话处理", "Please handle in the original session")
         : "";
       if (entry.controlPending) reason = translate("等待停止回执", "Waiting for stop confirmation");
       if (
@@ -566,11 +566,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         taskInboxStage(entry) === "running" &&
         !entry.recordedStage
       )
-        reason = translate("执行仍在进行，请先停止", "Task is still running, please stop first");
+        reason = translate("执行仍在进行，请先停止", "Stop the running task first.");
       if (action === "archive" && entry.management?.archivedAt)
         reason = translate("已经归档", "Archived");
       if (action === "unarchive" && !entry.management?.archivedAt)
-        reason = translate("任务未归档", "Unarchived Tasks");
+        reason = translate("任务未归档", "Task not archived");
       if (action === "release" && !entry.management?.workspace)
         reason = translate("没有独立工作区", "No independent workspace");
       if (action === "release" && entry.management?.workspace?.custom)
@@ -583,7 +583,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
           taskInboxMissing(entry, translate) ||
           (action === "start" ? taskInboxExecutionUnavailable(entry, hub) : "");
       if (action === "release" && entry.management?.workspace?.status === "released")
-        reason = translate("现场已经释放", "Space has been released on-site");
+        reason = translate("现场已经释放", "Workspace already released");
       if (action === "release" && taskInboxStage(entry) !== "done" && !entry.management?.archivedAt)
         reason = translate(
           "请先验收或归档，以便保存成果后释放",
@@ -617,10 +617,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   "The results will first be preserved and the process of attribution, modification and operation of the work area checked. Tasks that cannot be safely released will remain on site.",
                 )
               : "",
-          skipped ? translate("\n\n跳过事项：\n{0}", "\n\nSkipped items:\n{0}", skipped) : "",
+          skipped ? translate("\n\n跳过事项：\n{0}", "Skipped items:\n{0}", skipped) : "",
         ),
         {
-          title: translate("批量操作预检", "Pre-check for batch operations"),
+          title: translate("批量操作预检", "Batch operation pre-check"),
           confirmText: names[action],
         },
       ))
@@ -722,7 +722,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       throw Error(
         translate(
           "任务正在更新，请稍后再关联。",
-          "The task is currently being updated, please wait before associating.",
+          "Wait for the task update to finish before linking it.",
         ),
       );
     pending.current = true;
@@ -755,7 +755,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       message(
         translate(
           "已关联原会话，可直接在这里继续跟进。",
-          "Linked to the original session, you can continue follow-up here.",
+          "Linked to the original session, continue follow-up directly here.",
         ),
         "success",
       );
@@ -767,7 +767,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   };
   const createTask = () =>
     void perform("create", async () => {
-      if (!draft.title.trim()) throw new Error(translate("请填写任务名称", "Enter task name"));
+      if (!draft.title.trim())
+        throw new Error(translate("请填写任务名称", "Please fill in the task name"));
       if (["ready", "running"].includes(createStage)) {
         const missing = taskInboxMissing(
           {
@@ -845,7 +846,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const taskSettings = item && !item.management?.archivedAt && (
     <TaskSettingSection
       key={`settings:${item.id}`}
-      label={translate("任务配置", "Task Configuration")}
+      label={translate("任务配置", "Task configuration")}
     >
       <TaskRoleFields
         draft={draft}
@@ -881,13 +882,13 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       ? (importingResources &&
           translate(
             "正在添加附件，请完成后保存或执行。",
-            "Adding attachments, please complete and save or run after.",
+            "Adding attachments, please save or execute after completion.",
           )) ||
         taskInboxMissing({ ...item, ...draft }, translate)
       : "";
   const executionHint = editExecutionHint || executionUnavailable;
   const createMissing = !draft.title.trim()
-    ? translate("请填写任务名称", "Enter task name")
+    ? translate("请填写任务名称", "Please fill in the task name")
     : createStage === "clarify"
       ? ""
       : createStage === "review" || createStage === "done"
@@ -916,7 +917,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const detail = item && (
     <section
       className={`inbox-task-detail${expanded ? " expanded" : ""}${tab === "session" ? " session-view" : ""}`}
-      aria-label={translate("任务详情", "Task Details")}
+      aria-label={translate("任务详情", "Task details")}
       style={{ "--inbox-detail-width": `${prefs.detailWidth}px` } as CSSProperties}
     >
       {!panel && !expanded && (
@@ -980,8 +981,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   : []),
                 {
                   label: item.management?.archivedAt
-                    ? translate("恢复归档任务", "Restore archived task")
-                    : translate("归档任务", "Archive Task"),
+                    ? translate("恢复归档任务", "Resume archiving task")
+                    : translate("归档任务", "Archive task"),
                   disabled: !!busy || (taskInboxStage(item) === "running" && !item.recordedStage),
                   onSelect: () =>
                     manage(item, item.management?.archivedAt ? "unarchive" : "archive"),
@@ -1007,7 +1008,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                       ),
                       {
                         title: translate("释放任务工作区", "Release task workspace"),
-                        confirmText: translate("检查并释放", "Check and Release"),
+                        confirmText: translate("检查并释放", "Check and release."),
                       },
                     ).then((confirmed) => {
                       if (confirmed) manage(item, "release");
@@ -1053,9 +1054,9 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         {(
           [
             ["task", translate("任务", "Task")],
-            ["session", translate("执行会话", "Computer Schedule Run Details")],
+            ["session", translate("执行会话", "Execution session")],
             ["resources", translate("关联资源", "Associated resources")],
-            ["source", translate("任务记录", "Task record")],
+            ["source", translate("任务记录", "Task Record")],
           ] as const
         ).map(([id, label]) => (
           <Button
@@ -1074,7 +1075,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             {(canLinkSession || (item.sessionId && item.executionLinked)) && (
               <section
                 className="inbox-session-binding"
-                aria-label={translate("执行会话关联", "Associate session with task")}
+                aria-label={translate("执行会话关联", "Execute Session Association")}
               >
                 <MessageSquare size={17} aria-hidden="true" />
                 <div>
@@ -1082,17 +1083,17 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     {item.sessionId
                       ? session?.name ||
                         translate("已关联执行会话", "Associated with Executing Session")
-                      : translate("执行会话", "Computer Schedule Run Details")}
+                      : translate("执行会话", "Execution session")}
                   </strong>
                   <p>
                     {item.sessionId
                       ? translate(
                           "在原会话中查看进展、补充要求并继续跟进。",
-                          "View progress, add requirements, and continue follow-up in the original session.",
+                          "View progress, supplemental requirements, and continue follow-up in the original session.",
                         )
                       : translate(
                           "已有会话在跟进此任务，可直接关联。",
-                          "There are ongoing sessions following this task, which can be directly associated.",
+                          "There is an ongoing session for this task, directly link to it.",
                         )}
                   </p>
                 </div>
@@ -1140,7 +1141,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 />
                 {item.clarificationNote && itemStage === "clarify" && (
                   <p className="inbox-clarification-note">
-                    {translate("待澄清：", "To Clarify:")}
+                    {translate("待澄清：", "Needs clarification:")}
                     {item.clarificationNote}
                   </p>
                 )}
@@ -1148,7 +1149,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               </div>
             ) : (
               <>
-                <h3>{translate("任务目标", "Task Goals")}</h3>
+                <h3>{translate("任务目标", "Mission objective")}</h3>
                 <MessageMarkdown text={item.instruction} />
                 {item.note && (
                   <>
@@ -1158,7 +1159,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 )}
                 {!!item.attachments?.length && (
                   <>
-                    <h3>{translate("任务附件", "Task Attachments")}</h3>
+                    <h3>{translate("任务附件", "Task goal")}</h3>
                     {remoteComputer ? (
                       <ComposerAttachmentList attachments={item.attachments} />
                     ) : (
@@ -1220,10 +1221,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
           <Empty
             size="compact"
             image={<ListTodo />}
-            title={translate("执行会话已在左侧打开", "Session is already open on the left")}
+            title={translate("执行会话已在左侧打开", "Execution session is opened on the left")}
           >
             <Button className="secondary" onClick={panel.onClose}>
-              {translate("返回执行会话", "Return to session")}
+              {translate("返回执行会话", "Return to execution session")}
             </Button>
           </Empty>
         )}
@@ -1259,7 +1260,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             title={
               item.sessionId
                 ? translate("关联会话暂不可用", "Session association is not available")
-                : translate("任务尚无执行会话", "No active session for task")
+                : translate("任务尚无执行会话", "Task has not been executed")
             }
             description={
               item.sessionId
@@ -1288,7 +1289,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               />
             )}
             <Button className="secondary" onClick={() => void load()}>
-              {translate("刷新任务", "Refresh Tasks")}
+              {translate("刷新任务", "Task refresh failed:")}
             </Button>
           </Empty>
         )}
@@ -1328,7 +1329,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 loading={busy === "ready"}
                 onClick={confirmReady}
               >
-                {translate("确认待执行", "Confirm to execute")}
+                {translate("确认待执行", "Confirm pending execution")}
               </Button>
             )}
             <Button
@@ -1342,7 +1343,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 ? itemStage === "clarify"
                   ? translate("确认并执行", "Confirm and Execute")
                   : translate("开始执行", "Start")
-                : translate("继续执行", "SkydiveHistory continue execution")}
+                : translate("继续执行", "Continue execution")}
             </Button>
           </div>
           {executionHint && (
@@ -1361,7 +1362,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         <div className="task-inbox-page task-board-page task-inbox-panel">
           {panelLoading ? (
             <div className="inbox-board-loading" role="status">
-              {translate("正在读取任务详情…", "Reading task details…")}
+              {translate("正在读取任务详情…", "Reading task details...")}
             </div>
           ) : panelError ? (
             <ErrorState
@@ -1417,7 +1418,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       >
         <aside
           className="inbox-management-sidebar"
-          aria-label={translate("任务管理导航", "Task navigation")}
+          aria-label={translate("任务管理导航", "Task management navigation")}
           aria-hidden={!prefs.sidebar}
         >
           <div className="inbox-sidebar-content" inert={!prefs.sidebar}>
@@ -1440,8 +1441,8 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 <Plus size={15} />
                 {translate("新建任务", "New task")}
               </Button>
-              <div className="inbox-sidebar-label">{translate("任务视图", "Task View")}</div>
-              <nav aria-label={translate("任务视图", "Task View")}>
+              <div className="inbox-sidebar-label">{translate("任务视图", "Task view")}</div>
+              <nav aria-label={translate("任务视图", "Task view")}>
                 {views.map(({ id, icon: Icon }) => (
                   <Button
                     key={id}
@@ -1460,9 +1461,9 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   <div className="inbox-sidebar-label">
                     {computerPage.scope === "all"
                       ? translate("本机任务队列", "Local task queue")
-                      : translate("任务队列", "Task Queue")}
+                      : translate("任务队列", "Task queue")}
                   </div>
-                  <nav aria-label={translate("任务队列", "Task Queue")} ref={queueList}>
+                  <nav aria-label={translate("任务队列", "Task queue")} ref={queueList}>
                     {automationSettings.columns.map((column) => (
                       <Button
                         key={column.id}
@@ -1490,7 +1491,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               {!!projects.length && (
                 <div className="inbox-project-groups">
                   <div className="inbox-sidebar-label">
-                    {translate("项目任务", "Project Tasks")}
+                    {translate("项目任务", "Project tasks")}
                   </div>
                   {projects.map((id) => {
                     const entries = items.filter(
@@ -1508,7 +1509,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                             className="icon-button"
                             aria-label={translate(
                               "{0}项目任务：{1}",
-                              "Project tasks: {0} for {1}",
+                              "{0} Project Task: {1}",
                               folded ? translate("展开", "Expand") : translate("收起", "Collapse"),
                               projectName(id),
                             )}
@@ -1545,7 +1546,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                                 onClick={() => void open(entry)}
                                 aria-label={translate(
                                   "查看项目任务：{0}",
-                                  "View project tasks: {0}",
+                                  "View Item Task: {0}",
                                   entry.title,
                                 )}
                               >
@@ -1584,7 +1585,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               </Button>
             </footer>
             <ResizeHandle
-              label={translate("调整任务导航宽度", "Adjust width of task navigation")}
+              label={translate("调整任务导航宽度", "Adjust task navigation width")}
               value={prefs.sidebarWidth}
               min={180}
               max={420}
@@ -1625,7 +1626,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               }}
             />
             <Popover
-              label={translate("任务筛选", "Task Filters")}
+              label={translate("任务筛选", "Filter tasks")}
               className="inbox-filter-menu"
               open={filtersOpen}
               onOpenChange={setFiltersOpen}
@@ -1634,7 +1635,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               trigger={
                 <Button
                   className={`inbox-header-button${query || source || project || queue ? " active" : ""}`}
-                  aria-label={translate("任务筛选", "Task Filters")}
+                  aria-label={translate("任务筛选", "Filter tasks")}
                 >
                   <Filter size={15} />
                   <span>{translate("筛选", "Filter")}</span>
@@ -1645,11 +1646,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 <SearchInput
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  aria-label={translate("搜索任务", "StorageSettings search tasks")}
-                  placeholder={translate("搜索任务…", "Search Tasks…")}
+                  aria-label={translate("搜索任务", "Search tasks")}
+                  placeholder={translate("搜索任务…", "Search Task...")}
                 />
                 <Select
-                  label={translate("筛选来源", "Filter Sources")}
+                  label={translate("筛选来源", "Filter source")}
                   value={source}
                   onValueChange={setSource}
                   options={[
@@ -1668,11 +1669,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   ]}
                 />
                 <Select
-                  label={translate("筛选项目", "Filter Projects")}
+                  label={translate("筛选项目", "Filter project")}
                   value={project}
                   onValueChange={setProject}
                   options={[
-                    { value: "", label: translate("全部项目", "MemorySettings all projects") },
+                    { value: "", label: translate("全部项目", "All projects") },
                     ...hub.workspaces
                       .filter((workspace) =>
                         items.some((entry) => taskInboxWorkspaceIds(entry).includes(workspace.id)),
@@ -1703,12 +1704,12 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     setQueue("");
                   }}
                 >
-                  {translate("清除筛选", "Clear Filter")}
+                  {translate("清除筛选", "Clear filter")}
                 </Button>
               </div>
             </Popover>
             <Popover
-              label={translate("任务动态", "Task Dynamics")}
+              label={translate("任务动态", "Task dynamics")}
               className="inbox-activity-menu"
               open={activityOpen}
               onOpenChange={setActivityOpen}
@@ -1717,15 +1718,15 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               trigger={
                 <Button
                   className="inbox-header-button"
-                  aria-label={translate("任务动态", "Task Dynamics")}
+                  aria-label={translate("任务动态", "Task dynamics")}
                 >
                   <Activity size={15} />
-                  <span>{translate("动态", "Dynamic")}</span>
+                  <span>{translate("动态", "Dynamics")}</span>
                 </Button>
               }
             >
               <div className="inbox-activity-popover">
-                <strong>{translate("最近更新", "Latest Updates")}</strong>
+                <strong>{translate("最近更新", "Recently updated")}</strong>
                 {[...items]
                   .sort((a, b) => b.updatedAt - a.updatedAt)
                   .slice(0, 7)
@@ -1772,22 +1773,22 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               </div>
             </Popover>
             <Popover
-              label={translate("显示设置", "Settings")}
+              label={translate("显示设置", "Display settings")}
               className="inbox-display-menu"
               side="bottom"
               align="end"
               trigger={
                 <Button
                   className="inbox-header-button"
-                  aria-label={translate("显示设置", "Settings")}
+                  aria-label={translate("显示设置", "Display settings")}
                 >
                   <Settings2 size={15} />
-                  <span>{translate("显示", "TaskInbox show")}</span>
+                  <span>{translate("显示", "Display")}</span>
                 </Button>
               }
             >
               <div className="inbox-display-popover">
-                <strong>{translate("显示列", "TaskInbox show columns")}</strong>
+                <strong>{translate("显示列", "Display columns")}</strong>
                 {inboxStages.map((stage) => (
                   <label key={stage.id}>
                     <Checkbox
@@ -1831,7 +1832,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     )
                   }
                 />
-                {translate("已选 ", "Archived Sessions ")}
+                {translate("已选 ", "Selected ")}
                 {checked.length}
                 {translate(" 项", " Items")}
               </label>
@@ -1843,10 +1844,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   if (value) void batch(value as Parameters<typeof batch>[0]);
                 }}
                 options={[
-                  { value: "", label: translate("批量操作…", "TaskInbox batch operations…") },
+                  { value: "", label: translate("批量操作…", "Batch operations…") },
                   { value: "start", label: translate("开始执行", "Start") },
                   { value: "archive", label: translate("归档", "Archive") },
-                  { value: "unarchive", label: translate("恢复归档", "TaskInbox restore archive") },
+                  { value: "unarchive", label: translate("恢复归档", "Restore archive") },
                   { value: "release", label: translate("释放工作区", "Release workspace") },
                 ]}
               />
@@ -1857,7 +1858,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 onClick={() => void remove(items.filter((entry) => checked.includes(entry.id)))}
               >
                 <Trash2 size={14} />
-                {translate("永久删除所选", "Permanently delete selected tasks")}
+                {translate("永久删除所选", "Permanently delete selected")}
               </Button>
               <Button
                 className="plain"
@@ -1866,7 +1867,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   setChecked([]);
                 }}
               >
-                {translate("完成", "Client Updates Completed")}
+                {translate("完成", "Done")}
               </Button>
             </div>
           )}
@@ -1875,7 +1876,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             {!loaded && loadError ? (
               <ErrorState
                 error={loadError}
-                title={translate("无法读取任务", "Unable to read tasks")}
+                title={translate("无法读取任务", "Unable to read task")}
               >
                 <Button className="secondary" onClick={() => void load()}>
                   {translate("重试", "Try again")}
@@ -1888,7 +1889,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                       "连接执行电脑后可读取任务。",
                       "Connect to the execution computer to view this task.",
                     )
-                  : translate("正在读取任务…", "Reading tasks…")}
+                  : translate("正在读取任务…", "Reading Tasks...")}
               </div>
             ) : (
               <TaskInboxBoard
@@ -1966,9 +1967,9 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
           >
             <div>
               <div className="inbox-field">
-                <span>{translate("创建阶段", "Phase")}</span>
+                <span>{translate("创建阶段", "Starting stage")}</span>
                 <Select
-                  label={translate("创建阶段", "Phase")}
+                  label={translate("创建阶段", "Starting stage")}
                   value={createStage}
                   disabled={!!busy}
                   onValueChange={(value) => setCreateStage(value as InboxBoardStage)}
@@ -1978,7 +1979,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               {creationQueue && (
                 <p className="inbox-create-queue">
                   <ListTodo size={14} aria-hidden="true" />
-                  {translate("将归入「", "TaskInbox move into «")}
+                  {translate("将归入「", "Under")}
                   {creationQueue.name}」
                 </p>
               )}
@@ -1994,21 +1995,21 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               />
               {["review", "done"].includes(createStage) && (
                 <label className="inbox-field">
-                  <span>{translate("交付依据", "Basis of delivery")}</span>
+                  <span>{translate("交付依据", "Deliverables")}</span>
                   <Textarea
                     value={evidence}
                     onChange={(event) => setEvidence(event.target.value)}
-                    aria-label={translate("交付依据", "Basis of delivery")}
+                    aria-label={translate("交付依据", "Deliverables")}
                     disabled={!!busy}
                     placeholder={translate(
                       "说明已完成的工作、产出位置与验证结果…",
-                      "Explain completed work, output location, and validation results...",
+                      "Description of completed work, output location and validation results...",
                     )}
                   />
                   <small>
                     {translate(
                       "登记已有交付，不创建执行会话。",
-                      "Register delivery, no executive session created.",
+                      "Register existing deliverables without creating an execution session.",
                     )}
                   </small>
                 </label>

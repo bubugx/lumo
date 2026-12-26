@@ -110,7 +110,7 @@ export function ResourceForm({
                   "例如：{0}",
                   "For example: {0}",
                   kind === "rule"
-                    ? translate("项目编码规范", "Project coding guidelines")
+                    ? translate("项目编码规范", "Project coding specifications")
                     : translate("产品知识", "Product knowledge"),
                 )
           }
@@ -121,7 +121,7 @@ export function ResourceForm({
           {translate("说明", "Description")}
           <UiInput
             required
-            aria-label={translate("Skill 说明", "Skill description")}
+            aria-label={translate("Skill 说明", "Skill Description")}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder={translate(
@@ -134,14 +134,14 @@ export function ResourceForm({
       {kind === "rule" && (
         <>
           <label>
-            {translate("应用方式", "Application")}
+            {translate("应用方式", "Application method form")}
             <Select
               label={translate("规则应用方式", "Rule application method")}
               value={mode}
               onValueChange={(value) => setMode(value as RuleMode)}
               options={[
                 { value: "always", label: translate("始终遵循", "Always follow") },
-                { value: "manual", label: translate("按需引用", "Quote as required") },
+                { value: "manual", label: translate("按需引用", "On-demand citations") },
                 { value: "scenario", label: translate("特定场景", "Selected scenes") },
               ]}
             />
@@ -189,7 +189,7 @@ export function ResourceForm({
       )}
       <label>
         {kind === "skill"
-          ? translate("执行指引", "Implementation guidance")
+          ? translate("执行指引", "Run instructions")
           : translate("内容", "Content")}
         <UiTextarea
           required
@@ -202,9 +202,9 @@ export function ResourceForm({
             kind === "skill"
               ? translate(
                   "写下 Agent 应遵循的步骤、约束及参考资料…",
-                  "Write down the steps, constraints, and references that the agent should follow…",
+                  "Write down the steps, constraints and references that Agent should follow...",
                 )
-              : translate("支持 Markdown…", "Support Markdown...")
+              : translate("支持 Markdown…", "Supports Markdown…")
           }
         />
       </label>

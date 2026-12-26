@@ -106,7 +106,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
         throw new Error(
           translate(
             "请选择 2 MiB 以内的 PNG、JPEG 或 WebP 图片。",
-            "Select PNG, JPEG, or WebP images up to 2 MiB in size.",
+            "Please select a PNG, JPEG or WebP image within 2 MiB.",
           ),
         );
       if (
@@ -206,7 +206,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
   }
   return (
     <Modal
-      title={translate("问题反馈", "Question feedback")}
+      title={translate("问题反馈", "Issue Feedback")}
       onClose={() => {
         if (!busy && !reading) onClose();
       }}
@@ -214,7 +214,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
       {receipt ? (
         <div className="feedback-success" role="status">
           <CheckCircle2 size={38} />
-          <h3>{translate("反馈已收到", "Feedback received")}</h3>
+          <h3>{translate("反馈已收到", "Feedback Received")}</h3>
           <p>
             {translate(
               "管理员可以查看你提交的问题、诊断日志和图片。",
@@ -226,12 +226,15 @@ export function Feedback({ onClose }: { onClose: () => void }) {
             {receipt}
           </code>
           <UiButton className="primary" onClick={onClose}>
-            {translate("完成", "Client Updates Completed")}
+            {translate("完成", "Done")}
           </UiButton>
         </div>
       ) : (
         <div className="feedback-form">
-          <section className="feedback-log-card" aria-label={translate("客户端日志", "Client Log")}>
+          <section
+            className="feedback-log-card"
+            aria-label={translate("客户端日志", "Client Logs")}
+          >
             <div className="feedback-log-top">
               <FileText size={24} />
               <div>
@@ -260,13 +263,10 @@ export function Feedback({ onClose }: { onClose: () => void }) {
                             "Feedback {0} items · {1} KiB{2}",
                             logs.entries,
                             (logs.bytes / 1024).toFixed(1),
-                            logs.truncated ? translate(" · 不完整", " :: Incomplete") : "",
+                            logs.truncated ? translate(" · 不完整", " Incomplete") : "",
                           )
-                        : translate(
-                            "所选时间内暂无日志",
-                            "No log available during the selected time",
-                          )
-                      : translate("暂时无法读取", "CollaborationInspection Unable to read at the moment")}
+                        : translate("所选时间内暂无日志", "No logs within the selected time")
+                      : translate("暂时无法读取", "Unable to read at the moment")}
                 </small>
               </div>
               <Select
@@ -341,8 +341,8 @@ export function Feedback({ onClose }: { onClose: () => void }) {
               <div className="feedback-image" key={i}>
                 <img src={`data:${p.mime};base64,${p.data}`} alt={p.name} />
                 <UiButton
-                  title={translate("移除图片 {0}", "Feedback Remove image {0}", i + 1)}
-                  aria-label={translate("移除图片 {0}", "Feedback Remove image {0}", i + 1)}
+                  title={translate("移除图片 {0}", "Remove Image {0}", i + 1)}
+                  aria-label={translate("移除图片 {0}", "Remove Image {0}", i + 1)}
                   disabled={busy}
                   onClick={() => setPictures(pictures.filter((_, j) => i !== j))}
                 >
@@ -357,9 +357,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
             >
               <ImagePlus size={20} />
               <span>
-                {reading
-                  ? translate("读取中…", "Reading...")
-                  : translate("添加图片", "Add Picture")}
+                {reading ? translate("读取中…", "Reading…") : translate("添加图片", "Add Picture")}
               </span>
             </UiButton>
           </div>
@@ -389,8 +387,8 @@ export function Feedback({ onClose }: { onClose: () => void }) {
               onClick={() => void submit()}
             >
               {busy
-                ? translate("正在提交…", "Approval Card")
-                : translate("提交反馈", "Submission of feedback")}
+                ? translate("正在提交…", "Submiting...")
+                : translate("提交反馈", "Submit Feedback")}
             </UiButton>
           </footer>
         </div>

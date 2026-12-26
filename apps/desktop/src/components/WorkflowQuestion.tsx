@@ -33,7 +33,7 @@ export function WorkflowQuestion({
   return (
     <form
       className="team-decision workflow-question"
-      aria-label={translate("工作流询问用户", "VoiceInput language")}
+      aria-label={translate("工作流询问用户", "Workflow question")}
       onSubmit={(event) => {
         event.preventDefault();
         respond(confirm ? true : undefined);
@@ -59,7 +59,7 @@ export function WorkflowQuestion({
           <fieldset className="workflow-answer-options">
             <legend>
               {multiple
-                ? translate("选择一项或多项", "WorkflowQuestion asking user")
+                ? translate("选择一项或多项", "Select one or more options")
                 : translate("选择一项", "Select One")}
             </legend>
             {question.choices.map((option) => (
@@ -87,7 +87,7 @@ export function WorkflowQuestion({
         ) : (
           <label className="decision-note" htmlFor={field}>
             {confirm
-              ? translate("补充说明（可选）", "Optional explanation")
+              ? translate("补充说明（可选）", "Additional notes (optional)")
               : translate("你的回答", "Your answer")}
             <Textarea
               id={field}
@@ -107,16 +107,16 @@ export function WorkflowQuestion({
           className="secondary"
           onClick={() => void useHub.getState().stop(sessionId)}
         >
-          {translate("停止流程", "Stop Process")}
+          {translate("停止流程", "Stop Workflow")}
         </Button>
         {confirm && (
           <Button type="button" className="secondary" onClick={() => respond(false)}>
-            {translate("拒绝执行", "Denied execution")}
+            {translate("拒绝执行", "Reject Execution")}
           </Button>
         )}
         <Button type="submit" className="primary" disabled={!ready}>
           {confirm
-            ? translate("确认执行", "Confirmation of implementation")
+            ? translate("确认执行", "Confirm Execution")
             : translate("提交回答", "Submit answer")}
         </Button>
       </footer>

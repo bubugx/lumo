@@ -46,11 +46,11 @@ export function CheckpointSeedRecovery({
   return (
     <section
       className="checkpoint-restore checkpoint-seed-recovery"
-      aria-label={translate("中断任务处理", "Interrupt task processing")}
+      aria-label={translate("中断任务处理", "Interrupting task processing")}
     >
       <div className="checkpoint-restore-heading">
         <strong>
-          {translate("首次任务送达情况不确定", "Indeterminate arrival of initial assignment")}
+          {translate("首次任务送达情况不确定", "Uncertain delivery status of initial task")}
         </strong>
       </div>
       <p>
@@ -87,7 +87,10 @@ export function CheckpointSeedRecovery({
               <div
                 className="checkpoint-restore-confirm"
                 role="alertdialog"
-                aria-label={translate("确认停止使用原生上下文", "Confirm de-use of native context")}
+                aria-label={translate(
+                  "确认停止使用原生上下文",
+                  "Confirm stop using native context",
+                )}
               >
                 <p>
                   {translate(

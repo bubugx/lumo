@@ -49,7 +49,7 @@ export const avatarPresets = [
   {
     id: "sparkles",
     get label() {
-      return translate("助手", "Assistant");
+      return translate("助手", "Lumo Assistant");
     },
     icon: Sparkles,
     color: "#eeebf7",
@@ -80,7 +80,7 @@ export function Avatar({
       }}
     >
       {avatar && /^data:image\/(png|jpeg|webp);base64,/.test(avatar) ? (
-        <img src={avatar} alt={translate("{0}的头像", "The header of {0}", name)} />
+        <img src={avatar} alt={translate("{0}的头像", "{0}'s avatar", name)} />
       ) : (
         <Icon size={Math.round(size * 0.53)} strokeWidth={1.65} aria-hidden="true" />
       )}
@@ -89,12 +89,12 @@ export function Avatar({
 }
 export async function avatarFromFile(file: File): Promise<string> {
   if (file.size > 5 * 1024 * 1024)
-    throw Error(translate("头像图片不能超过 5 MB", "Avatar image cannot exceed 5 MB."));
+    throw Error(translate("头像图片不能超过 5 MB", "The image can't exceed 5 MB."));
   if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.type))
     throw Error(
       translate(
         "请选择 PNG、JPEG、WebP 或 GIF 图片",
-        "Select an image: PNG, JPEG, WebP, or GIF.",
+        "Please select PNG, JPEG, WebP or GIF pictures",
       ),
     );
   const url = URL.createObjectURL(file);

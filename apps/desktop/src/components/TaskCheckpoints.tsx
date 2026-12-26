@@ -40,7 +40,7 @@ type CheckpointView =
 
 const changeLabels = {
   get added() {
-    return translate("新增", "Add");
+    return translate("新增", "New");
   },
   get deleted() {
     return translate("删除", "Delete");
@@ -190,16 +190,16 @@ function CheckpointDialog({ sessionId, runId }: { sessionId: string; runId: stri
       const unavailable = records.filter((record) => record.state === "unavailable");
       if (unavailable.length) {
         const reason =
-          unavailable[0].reason || translate("快照未保存。", "Snapshot not saved");
+          unavailable[0].reason || translate("快照未保存。", "The snapshot is not saved.");
         const description = unavailable.every(
           (record) =>
-            (record.reason || translate("快照未保存。", "Snapshot not saved")) === reason,
+            (record.reason || translate("快照未保存。", "The snapshot is not saved.")) === reason,
         )
           ? reason
           : unavailable
               .map(
                 ({ phase, reason }) =>
-                  `${phase === "before" ? translate("执行前", "Before implementation") : translate("执行后", "After implementation")} · ${reason || translate("快照未保存。", "Snapshot not saved")}`,
+                  `${phase === "before" ? translate("执行前", "Before implementation") : translate("执行后", "After implementation")} · ${reason || translate("快照未保存。", "The snapshot is not saved.")}`,
               )
               .join("\n");
         setView({
@@ -307,7 +307,7 @@ function CheckpointDialog({ sessionId, runId }: { sessionId: string; runId: stri
           {!!preflight.conflicts.length && (
             <>
               <p>
-                {translate("发现 ", "Found ")}
+                {translate("发现 ", "Discover ")}
                 {preflight.conflicts.length}
                 {translate(
                   " 处文件或暂存区冲突。",
@@ -343,14 +343,14 @@ function CheckpointDialog({ sessionId, runId }: { sessionId: string; runId: stri
       <Dialog.Trigger asChild>
         <UiButton
           className="copy-response"
-          aria-label={translate("检查点", "TaskCheckpoints checkpoints")}
+          aria-label={translate("检查点", "Checkpoints")}
           title={translate(
             "查看本轮执行前后的文件检查点",
             "View the document check points before and after this round",
           )}
         >
           <History size={12} aria-hidden="true" />
-          <span>{translate("检查点", "TaskCheckpoints checkpoints")}</span>
+          <span>{translate("检查点", "Checkpoints")}</span>
         </UiButton>
       </Dialog.Trigger>
       <Dialog.Portal>
@@ -364,7 +364,7 @@ function CheckpointDialog({ sessionId, runId }: { sessionId: string; runId: stri
               <Dialog.Description className="checkpoint-description">
                 {translate(
                   "对比执行前后的文件，包含同期其他改动。",
-                  "Compare files before and after execution. Include other changes made at the same time.",
+                  "The comparison of documents before and after implementation includes other changes during the same period.",
                 )}
               </Dialog.Description>
             </div>
@@ -398,7 +398,7 @@ function CheckpointDialog({ sessionId, runId }: { sessionId: string; runId: stri
               image={view.kind === "error" ? <FileWarning /> : <History />}
               title={
                 view.kind === "error"
-                  ? translate("无法读取检查点", "Unable to read checkpoint")
+                  ? translate("无法读取检查点", "Could not read checkpoint")
                   : view.title
               }
               description={view.description}
@@ -433,7 +433,7 @@ function CheckpointDialog({ sessionId, runId }: { sessionId: string; runId: stri
                         image={currentFileError ? <FileWarning /> : <FileDiff />}
                         title={
                           currentFileError
-                            ? translate("无法读取文件差异", "File Workbench · Unable to Read File Differences")
+                            ? translate("无法读取文件差异", "Could not read file difference")
                             : translate("无法显示文本差异", "Unable to display text differences")
                         }
                         description={currentFileError || currentFile?.reason}

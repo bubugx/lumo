@@ -1024,7 +1024,7 @@ export function ExtensionWorkbench({
           <img
             ref={mirror}
             className="extension-editor-mirror"
-            alt={translate("代码编辑器画面", "Code Editor Image")}
+            alt={translate("代码编辑器画面", "Code editor interface.")}
             draggable={false}
           />
         </div>
@@ -1039,7 +1039,7 @@ export function ExtensionWorkbench({
               {preparing
                 ? stage === "prepare" && download
                   ? translate("正在准备扩展环境", "Preparing to expand the environment.")
-                  : translate("正在打开编辑器", "Opening editor")
+                  : translate("正在打开编辑器", "Opening editor in progress.")
                 : translate("扩展编辑器需要恢复", "Extension editor needs to be restored")}
             </strong>
             <ol
@@ -1078,11 +1078,11 @@ export function ExtensionWorkbench({
             <p className="extension-preparation-time" aria-live="off">
               {translate("已用时 ", "Used ")}
               {elapsed}
-              {translate(" 秒", " Seconds ")}
+              {translate(" 秒", " sec")}
               {preparing && elapsed >= 10
                 ? translate(
                     " · 仍在等待当前阶段完成",
-                    " ExtensionWorkbench · Still waiting for current stage to complete.",
+                    " Still waiting for current stage to complete.",
                   )
                 : ""}
             </p>
@@ -1091,10 +1091,7 @@ export function ExtensionWorkbench({
             download?.total &&
             download.phase === "download" ? (
               <progress
-                aria-label={translate(
-                  "编辑器环境下载进度",
-                  "ExtensionPreparationTooltip Editor environment download progress",
-                )}
+                aria-label={translate("编辑器环境下载进度", "Editor environment download progress")}
                 max={download.total}
                 value={download.bytes}
               />
@@ -1102,10 +1099,10 @@ export function ExtensionWorkbench({
             <div>
               {!preparing && (
                 <Button
-                  aria-label={translate("重启扩展编辑器", "Restart Extension Editor")}
+                  aria-label={translate("重启扩展编辑器", "Restart extension editor.")}
                   onClick={restart}
                 >
-                  {translate("重新连接扩展", "Reconnect Extension")}
+                  {translate("重新连接扩展", "Reconnect extension.")}
                 </Button>
               )}
               <Button
@@ -1117,7 +1114,7 @@ export function ExtensionWorkbench({
               >
                 {preparing
                   ? translate("取消", "Cancel")
-                  : translate("继续查看文件", "Continue Viewing File")}
+                  : translate("继续查看文件", "Continue viewing files.")}
               </Button>
             </div>
           </div>

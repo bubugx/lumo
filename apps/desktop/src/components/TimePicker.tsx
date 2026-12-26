@@ -12,7 +12,7 @@ const options = (n: number) =>
 export function TimePicker({
   value,
   onChange,
-  label = translate("执行时间", "Execution time"),
+  label = translate("执行时间", "Implementation time"),
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -39,14 +39,14 @@ export function TimePicker({
       <div className="date-time-clock">
         <Clock3 size={15} />
         <Select
-          label={translate("{0}小时", "DateTimePicker {0} hours", label)}
+          label={translate("{0}小时", "{0} hour", label)}
           value={hour}
           options={options(24)}
           onValueChange={(h) => onChange(`${h}:${minute}`)}
         />
         <span>:</span>
         <Select
-          label={translate("{0}分钟", "{0} minutes", label)}
+          label={translate("{0}分钟", "{0} minute", label)}
           value={minute}
           options={options(60)}
           onValueChange={(m) => onChange(`${hour}:${m}`)}

@@ -148,7 +148,7 @@ export function ProjectGitBranch({
   }
 
   if (!info) return null;
-  const name = info.branch || translate("分离的 HEAD", "ComputerConversation Separated HEAD");
+  const name = info.branch || translate("分离的 HEAD", "Detached HEAD");
   const label = plugin
     ? translate("当前分支 {0}，打开代码托管", "Current branch {0}, open code hosting", name)
     : translate("当前分支 {0}，切换分支", "Current branch {0}, toggle branch", name);
@@ -168,7 +168,7 @@ export function ProjectGitBranch({
   if (plugin) return <Tooltip label={label}>{trigger}</Tooltip>;
   return (
     <Popover
-      label={translate("Git 分支", "ProjectGitBranch Git branch")}
+      label={translate("Git 分支", "Git branch")}
       tooltip={label}
       open={open}
       onOpenChange={setOpen}
@@ -176,10 +176,8 @@ export function ProjectGitBranch({
       className="project-git-branches"
     >
       {error && <MessageFeedback>{error}</MessageFeedback>}
-      {!branches && !error && (
-        <p role="status">{translate("正在读取分支…", "ProjectGitBranch reading branch…")}</p>
-      )}
-      {branches?.length === 0 && <p>{translate("还没有本地分支", "ProjectGitBranch no local branch")}</p>}
+      {!branches && !error && <p role="status">{translate("正在读取分支…", "Reading branch…")}</p>}
+      {branches?.length === 0 && <p>{translate("还没有本地分支", "No local branch")}</p>}
       {branches?.map((branch) => (
         <Button
           key={branch}

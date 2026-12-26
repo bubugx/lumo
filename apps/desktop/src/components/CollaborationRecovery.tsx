@@ -115,7 +115,7 @@ export function CollaborationRecovery({
   };
   return (
     <Modal
-      title={translate("核对并安排接续", "Check and arrange for continuity")}
+      title={translate("核对并安排接续", "Verify and Schedule Continuation")}
       onClose={() => !busy && onClose()}
     >
       <p>
@@ -127,8 +127,8 @@ export function CollaborationRecovery({
       <p>
         <strong>{task?.deviceName || translate("原电脑", "Source computer")}</strong> ·{" "}
         {confirmation
-          ? translate("已收到终止回执", "Dismissal received")
-          : translate("尚未核对原执行", "Not yet reconciled with previous execution")}
+          ? translate("已收到终止回执", "Stop confirmed")
+          : translate("尚未核对原执行", "Original run status unverified")}
       </p>
       <Button
         className="secondary"
@@ -158,7 +158,7 @@ export function CollaborationRecovery({
               },
               {
                 value: "abandon",
-                label: translate("放弃此远端尝试", "Give up this remote attempt"),
+                label: translate("放弃此远端尝试", "Abandon this remote attempt"),
               },
             ]}
             onValueChange={(value) => {
@@ -169,7 +169,7 @@ export function CollaborationRecovery({
           {action === "reassign-local" && (
             <>
               <Select
-                label={translate("本机接续角色", "This is the next role.")}
+                label={translate("本机接续角色", "Host local role")}
                 value={roleId}
                 options={roles.map((r) => ({ value: r.id, label: r.name }))}
                 placeholder={translate("选择本机角色", "Select Host Role")}
@@ -179,7 +179,7 @@ export function CollaborationRecovery({
                 }}
               />
               <label>
-                {translate("接续任务", "Follow-up")}
+                {translate("接续任务", "Resume task")}
                 <Textarea
                   value={instruction}
                   onChange={(event) => {
@@ -188,13 +188,18 @@ export function CollaborationRecovery({
                   }}
                   placeholder={translate(
                     "明确本机接下来完成什么，以及如何验收",
-                    "Find out what's going to happen to this machine and how it will be accepted.",
+                    "Clarify what the local machine will do next and how it will be verified",
                   )}
                 />
               </label>
               {!!manifests.length && (
                 <div>
-                  <strong>{translate("复用已取回成果", "Reuse retrieved results")}</strong>
+                  <strong>
+                    {translate(
+                      "复用已取回成果",
+                      "CollaborationRecovery. Reuse recovered deliverables",
+                    )}
+                  </strong>
                   {manifests.map((item) => (
                     <label className="collaboration-recovery-checkbox" key={item.id}>
                       <Checkbox
@@ -209,7 +214,7 @@ export function CollaborationRecovery({
                         }}
                       />
                       {item.manifest.commit.slice(0, 12)} · {item.manifest.files.length}
-                      {translate(" 个文件", " File")}
+                      {translate(" 个文件", " 0 files")}
                     </label>
                   ))}
                 </div>
@@ -218,14 +223,14 @@ export function CollaborationRecovery({
                 <p className="muted">
                   {translate(
                     "未选择阶段成果，将从本轮已记录基线重新执行，不会自动复制远端未保存文件。",
-                    "If no stage deliverables are selected, reexecute from the baseline recorded in this round, and do not automatically copy unsaved files from remote ends.",
+                    "The outcome of the phase was not selected and will be re-executed from the baseline recorded in the current round, without automatically copying remote unsavory files.",
                   )}
                 </p>
               )}
             </>
           )}
           <label>
-            {translate("处理原因", "Dealing with reasons")}
+            {translate("处理原因", "Handle reason")}
             <Input
               value={reason}
               maxLength={1000}
@@ -260,7 +265,7 @@ export function CollaborationRecovery({
           }
           onClick={() => void perform("resolve")}
         >
-          {translate("确认安排", "Confirmation of arrangements")}
+          {translate("确认安排", "Confirm arrangement")}
         </Button>
       </div>
     </Modal>

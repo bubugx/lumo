@@ -124,12 +124,12 @@ export function PairedDeviceRow({
                 !(await confirmAction(
                   translate(
                     "永久解除与{0}的配对？旧配对码将失效。",
-                    "PairedDeviceRow permanently unpair from {0}? The old pairing code will expire.",
+                    "Permanently unpair from {0}? The old pairing code will expire.",
                     target,
                   ),
                   {
-                    title: translate("永久解除配对", "Permanently unpair devices"),
-                    confirmText: translate("永久解除配对", "Permanently unpair devices"),
+                    title: translate("永久解除配对", "Un pairing permanently"),
+                    confirmText: translate("永久解除配对", "Un pairing permanently"),
                     danger: true,
                   },
                 ))
@@ -140,8 +140,8 @@ export function PairedDeviceRow({
           }
         >
           {revokePending
-            ? translate("重试解除配对", "Retry to unpair device")
-            : translate("永久解除配对", "Permanently unpair devices")}
+            ? translate("重试解除配对", "Retry un pairing")
+            : translate("永久解除配对", "Un pairing permanently")}
         </Button>
         {!revokePending && rename && (
           <Menu
@@ -154,7 +154,7 @@ export function PairedDeviceRow({
         <p className="device-row-feedback">
           {translate(
             "设备访问已暂停，联网后可重试撤销。",
-            "PairedDeviceRow Device access has been paused. Retry after connecting.",
+            "Device access has been paused. Retry after connecting.",
           )}
         </p>
       )}

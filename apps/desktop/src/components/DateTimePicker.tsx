@@ -1,6 +1,13 @@
-import { t as translate } from "../lib/i18n";
+import { t as translate, useLocale } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
 import { Popover } from "./Popover";
 import { Select } from "./Select";
@@ -10,6 +17,10 @@ const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d
 const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const monthStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1);
 const localValue = (d: Date) => `${dayKey(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+function pickerDate(value: string) {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date : new Date();
+}
 const weekday = () => [
   translate("日", "Sun"),
   translate("一", "Mon"),
@@ -37,15 +48,31 @@ export function DateTimePicker({
   max?: Date;
   triggerIcon?: ReactNode;
 }) {
+  const locale = useLocale();
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(() => new Date(value));
-  const [month, setMonth] = useState(() => monthStart(new Date(value)));
-  const [focus, setFocus] = useState(() => dayKey(new Date(value)));
+  const [draft, setDraft] = useState(() => pickerDate(value));
+  const [month, setMonth] = useState(() => monthStart(draft));
+  const [focus, setFocus] = useState(() => dayKey(draft));
   const cells = useRef(new Map<string, HTMLButtonElement>());
+  const format = useMemo(
+    () => ({
+      month: new Intl.DateTimeFormat(locale, { year: "numeric", month: "long" }),
+      day: new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric" }),
+      dateTime: new Intl.DateTimeFormat(locale, {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+    }),
+    [locale],
+  );
+  const monthLabel = format.month.format(month);
+  const currentValue = new Date(value);
   function changeOpen(next: boolean) {
     if (next) {
-      const initial = new Date(value);
-      const date = Number.isFinite(initial.getTime()) ? initial : new Date();
+      const date = pickerDate(value);
       setDraft(date);
       setMonth(monthStart(date));
       setFocus(dayKey(date));
@@ -160,8 +187,9 @@ export function DateTimePicker({
             <>
               <CalendarDays size={15} />
               <span>
-                {value.replaceAll("-", "/").replace("T", " ") ||
-                  translate("选择日期和时间", "Select Date & Time")}
+                {Number.isFinite(currentValue.getTime())
+                  ? format.dateTime.format(currentValue)
+                  : translate("选择日期和时间", "Select date and time")}
               </span>
               <ChevronDown size={13} />
             </>
@@ -170,16 +198,11 @@ export function DateTimePicker({
       }
     >
       <div className="date-time-month">
-        <span aria-live="polite">
-          {month.getFullYear()}
-          {translate(" 年 ", " Year ")}
-          {month.getMonth() + 1}
-          {translate(" 月", " Month")}
-        </span>
+        <span aria-live="polite">{monthLabel}</span>
         <div>
           <UiButton
             type="button"
-            aria-label={translate("上个月", "Last month")}
+            aria-label={translate("上个月", "Previous month")}
             disabled={previousEnd.getTime() < minimum}
             onClick={() => moveMonth(-1)}
           >
@@ -187,7 +210,7 @@ export function DateTimePicker({
           </UiButton>
           <UiButton
             type="button"
-            aria-label={translate("下个月", "Next month")}
+            aria-label={translate("下个月", "Next Month")}
             disabled={nextStart.getTime() > maximum}
             onClick={() => moveMonth(1)}
           >
@@ -195,16 +218,7 @@ export function DateTimePicker({
           </UiButton>
         </div>
       </div>
-      <div
-        className="date-time-calendar"
-        role="grid"
-        aria-label={translate(
-          "{0} 年 {1} 月",
-          "{0} year {1} month",
-          month.getFullYear(),
-          month.getMonth() + 1,
-        )}
-      >
+      <div className="date-time-calendar" role="grid" aria-label={monthLabel}>
         <div className="date-time-weekdays" role="row">
           {weekday().map((day) => (
             <span role="columnheader" key={day}>
@@ -225,13 +239,7 @@ export function DateTimePicker({
                   }}
                   type="button"
                   role="gridcell"
-                  aria-label={translate(
-                    "{0}年{1}月{2}日",
-                    "{0} year {1} month {2} day",
-                    day.getFullYear(),
-                    day.getMonth() + 1,
-                    day.getDate(),
-                  )}
+                  aria-label={format.day.format(day)}
                   aria-selected={key === selected}
                   aria-current={key === today ? "date" : undefined}
                   className={`${day.getMonth() !== month.getMonth() ? "outside" : ""} ${key === today ? "today" : ""}`}
@@ -251,14 +259,14 @@ export function DateTimePicker({
         <Clock3 size={15} />
         <span>{translate("时间", "Time")}</span>
         <Select
-          label={translate("{0}小时", "DateTimePicker {0} hours", label)}
+          label={translate("{0}小时", "{0} hour", label)}
           value={String(draft.getHours())}
           onValueChange={(v) => timePart("hour", v)}
           options={timeOptions("hour", 24)}
         />
         <span>:</span>
         <Select
-          label={translate("{0}分钟", "{0} minutes", label)}
+          label={translate("{0}分钟", "{0} minute", label)}
           value={String(draft.getMinutes())}
           onValueChange={(v) => timePart("minute", v)}
           options={timeOptions("minute", 60)}

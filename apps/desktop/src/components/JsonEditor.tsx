@@ -105,8 +105,8 @@ export function JsonEditor({
       <div ref={host} />
       <div className="json-editor-status" role="status">
         {error
-          ? translate("JSON 格式待修正", "JSON format to be corrected")
-          : translate("JSON 格式有效", "JSON format valid")}
+          ? translate("JSON 格式待修正", "JSON format to be amended")
+          : translate("JSON 格式有效", "JSON format is valid")}
       </div>
     </div>
   );

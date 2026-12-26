@@ -124,7 +124,7 @@ function LocalScheduleRunDetails({
     .flatMap((m) => m.blocks.filter((b) => b.type !== "text"));
   return (
     <Modal
-      title={translate("{0} · 执行详情", "Computer Schedule Run Details · {0} · Execution Details", task.name)}
+      title={translate("{0} · 执行详情", "{0} Implementation Details", task.name)}
       onClose={onClose}
     >
       <div className="schedule-detail">
@@ -132,17 +132,17 @@ function LocalScheduleRunDetails({
           <time>{new Date(run.started).toLocaleString(getLocale())}</time>
           <span>
             {state.dispatchState === "unknown"
-              ? translate("派发待核对", "Schedule Run Details")
+              ? translate("派发待核对", "Dispatch for review")
               : state.dispatchState === "not-started"
-                ? translate("未启动", "Schedule Run Details")
+                ? translate("未启动", "Not started")
                 : busy
                   ? state.status === "approval"
-                    ? translate("等待批准", "Computer Schedule Run Details")
+                    ? translate("等待批准", "Pending approval")
                     : translate("后台执行中", "Backstage execution in progress")
                   : state.status === "completed"
                     ? translate("已完成", "Done")
                     : state.status === "error"
-                      ? translate("执行失败", "Execution Failed")
+                      ? translate("执行失败", "Run failed")
                       : state.status === "cancelled"
                         ? translate("已停止", "Stopped")
                         : translate("待执行", "Ready to run")}
@@ -158,11 +158,11 @@ function LocalScheduleRunDetails({
               {translate("消息通知 ·", "Message notification ·")}{" "}
               {
                 {
-                  pending: translate("等待任务结束", "Waiting for task completion"),
+                  pending: translate("等待任务结束", "Waiting for the mission to end."),
                   sending: translate("发送中", "Sending"),
-                  sent: translate("已提交发送", "Submitted for transmittal"),
-                  error: translate("发送失败或未确认", "Notify failure or unconfirmed"),
-                  unknown: translate("发送结果待核对", "Notify results for review"),
+                  sent: translate("已提交发送", "Submitted and sent"),
+                  error: translate("发送失败或未确认", "Sending failed or not confirmed"),
+                  unknown: translate("发送结果待核对", "Send results to be verified"),
                 }[run.notification.state]
               }
             </h3>
@@ -173,7 +173,7 @@ function LocalScheduleRunDetails({
                   <li key={receipt.channelId}>
                     {receipt.name} ·{" "}
                     {receipt.status === "sent"
-                      ? translate("已提交发送", "Submitted for transmittal")
+                      ? translate("已提交发送", "Submitted and sent")
                       : receipt.status === "unknown"
                         ? translate("结果待核对", "Results to be verified")
                         : translate("发送失败", "Send failed")}
@@ -192,7 +192,7 @@ function LocalScheduleRunDetails({
                 ? translate("宿主持续任务", "Hosts' ongoing assignment")
                 : run.resolution.source === "command"
                   ? translate("宿主命令回执", "The host's orders are returned.")
-                  : translate("宿主未接纳封存", "Hosts do not accept seals")}
+                  : translate("宿主未接纳封存", "Host not accepted sealed")}
               {" · "}
               {run.resolution.id}
               {" · "}
@@ -208,9 +208,9 @@ function LocalScheduleRunDetails({
           .map((m) => (
             <ApprovalCard key={m.id} message={m} />
           ))}
-        <section aria-label={translate("任务交付", "ScheduleRunDetails task delivery")} className="schedule-delivery">
+        <section aria-label={translate("任务交付", "Task delivery")} className="schedule-delivery">
           <div className="schedule-delivery-heading">
-            <h3>{translate("交付内容", "Delivery")}</h3>
+            <h3>{translate("交付内容", "Delivery content")}</h3>
             {delivery?.text && (
               <Button
                 className="text-button"
@@ -273,7 +273,7 @@ function LocalScheduleRunDetails({
               {busy
                 ? translate(
                     "Agent 正在后台执行，输出会在此持续更新。",
-                    "Agent is in the backstage and the output will be continuously updated here.",
+                    "The Agent is running in the background, and output will be updated continuously here.",
                   )
                 : translate(
                     "本次执行没有文本交付。",
@@ -285,7 +285,7 @@ function LocalScheduleRunDetails({
         {files.length > 0 && (
           <section
             className="schedule-delivery-file-list"
-            aria-label={translate("交付文件", "Delivery documents")}
+            aria-label={translate("交付文件", "Delivery content")}
           >
             <h3>
               {translate("交付文件 · ", "Delivery documents. ")}
@@ -321,11 +321,11 @@ function LocalScheduleRunDetails({
               </Button>
             </div>
             {loading ? (
-              <p role="status">{translate("正在读取文件…", "Paged File Preview · Reading File…")}</p>
+              <p role="status">{translate("正在读取文件…", "Reading file...")}</p>
             ) : previewError ? (
               <ErrorState
                 error={previewError}
-                title={translate("无法打开文件", "File Workbench · Unable to Open File")}
+                title={translate("无法打开文件", "Could not open file")}
               />
             ) : paged ? (
               <PagedFilePreview key={preview} cwd={cwd} path={preview} />
@@ -368,7 +368,7 @@ function LocalScheduleRunDetails({
           </Button>
         )}
         <Button className="primary" onClick={onClose}>
-          {translate("关闭", "Preview Artifact")}
+          {translate("关闭", "Close")}
         </Button>
       </div>
     </Modal>

@@ -45,7 +45,7 @@ const statuses: Record<string, string> = {
     return translate("已完成", "Done");
   },
   get queued() {
-    return translate("排队中", "Queue");
+    return translate("排队中", "In queue");
   },
   get running() {
     return translate("执行中", "Running");
@@ -99,7 +99,7 @@ export function DeliveryCard({
         <small>
           {resource.pluginName} · {kinds[resource.kind]}
           {resource.documentRevision
-            ? translate(" · 正文 v{0}", " Session Deliveries · Main Content v{0}", resource.documentRevision)
+            ? translate(" · 正文 v{0}", " • Text v {0}", resource.documentRevision)
             : resource.revision
               ? ` · v${resource.revision}`
               : ""}

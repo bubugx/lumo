@@ -34,7 +34,7 @@ export function MessageAttachment({
       ref={previewButton}
       className="attachment-card attachment-preview"
       title={translate("预览 {0}", "Preview {0}", name)}
-      aria-label={translate("预览附件 {0}", "MessageAttachment Preview attachment {0}", name)}
+      aria-label={translate("预览附件 {0}", "Preview attachment {0}", name)}
       disabled={!sessionId}
       data-message-file={!image && sessionId ? name : undefined}
       data-message-attachment={!image && sessionId ? id : undefined}
@@ -202,7 +202,7 @@ function AttachmentImage({
       {error ? (
         <MessageFeedback>{error}</MessageFeedback>
       ) : (
-        !url && <p role="status">{translate("正在加载图片…", "Loading Image…")}</p>
+        !url && <p role="status">{translate("正在加载图片…", "Loading pictures...")}</p>
       )}
     </>
   );

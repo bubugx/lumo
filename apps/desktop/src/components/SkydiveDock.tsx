@@ -21,7 +21,7 @@ export function SkydiveLauncher() {
   const active = useVoice((voice) => voice.state.continuous === true);
   if (!available || !supported) return null;
   const label = active
-    ? translate("收起 Skydive", "Collapse Skydive")
+    ? translate("收起 Skydive", "Close SkyDive")
     : translate("打开 Skydive", "Open SkyDive");
   return (
     <Tooltip label={label} side="right">

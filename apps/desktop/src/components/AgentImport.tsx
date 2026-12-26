@@ -22,7 +22,7 @@ type Preview = { directory: string; items: Item[]; warnings: string[] };
 type Result = { imported: Resource[]; skipped: number; errors: string[] };
 const labels: Record<string, string> = {
   get mcp() {
-    return translate("MCP 工具", "AgentImport MCP tool");
+    return translate("MCP 工具", "MCP tool");
   },
   skill: "Skills",
   get rule() {
@@ -52,7 +52,7 @@ const emptyLabels: Record<string, string> = {
   get skill() {
     return translate(
       "未发现 Skills，扫描 skills、共享 Skills 和 .system 内置目录。",
-      "No Skills found. Scan for Skills, share Skills, and .system internal directories.",
+      "No Skills found, scan Skills, share Skills, and .system internal directories.",
     );
   },
   get rule() {
@@ -199,7 +199,7 @@ function ResourceImport({
     <div className="agent-import">
       <div className="import-source-row">
         <Select
-          label={translate("导入来源 Agent", "Import Source")}
+          label={translate("导入来源 Agent", "Import from agent")}
           value={current?.id || ""}
           placeholder={
             hub.detecting
@@ -220,7 +220,7 @@ function ResourceImport({
             void chooseDirectory(
               translate(
                 "选择 Agent 配置目录或项目目录",
-                "AgentImport · Choose the Agent configuration directory or project directory.",
+                "Choose the Agent configuration directory or project directory.",
               ),
             )
               .then((path) => {
@@ -251,7 +251,7 @@ function ResourceImport({
             desktop
               ? translate(
                   "安装并登录 Agent 后读取已有配置。",
-                  "AgentImport · Install and log in the Agent to read existing configurations.",
+                  "Install and log in the Agent to read existing configurations.",
                 )
               : translate(
                   "请在桌面应用中导入本机配置。",
@@ -264,7 +264,7 @@ function ResourceImport({
             disabled={hub.detecting}
             onClick={() => void hub.detect()}
           >
-            {translate("检测本机 Agent", "Check your host, Agent.")}
+            {translate("检测本机 Agent", "Scanning local Agent")}
           </UiButton>
         </Empty>
       )}
@@ -323,7 +323,7 @@ function ResourceImport({
               {preview.items.length
                 ? translate(
                     "共 {0} 项配置 · 已选 {1} 项",
-                    "AgentImport · Total {0} items · Selected {1} items",
+                    "{0} Item Configuration. Selected {1} Item",
                     preview.items.length,
                     selected.length,
                   )
@@ -408,9 +408,13 @@ function ResourceImport({
             <Check size={14} />
             {translate("已导入 ", "Imported ")}
             {result.imported.length}
-            {translate(" 项配置", " Item Configuration ")}
+            {translate(" 项配置", " Item Configuration")}
             {result.skipped
-              ? translate("，略过 {0} 项已有资源", "Skip {0} items that already have resources.", result.skipped)
+              ? translate(
+                  "，略过 {0} 项已有资源",
+                  "Skip {0} items that already have resources.",
+                  result.skipped,
+                )
               : ""}
           </p>
           {result.errors.map((e, i) => (
@@ -432,10 +436,10 @@ function ResourceImport({
           onClick={() => void importSelected()}
         >
           <Download size={14} />
-          {translate("导入", "Import ")}
+          {translate("导入", "Import")}
           {selected.length
             ? translate(" {0} 项", " {0} item", selected.length)
-            : translate("配置", "Configure")}
+            : translate("配置", "Configuring")}
         </UiButton>
       </div>
     </div>

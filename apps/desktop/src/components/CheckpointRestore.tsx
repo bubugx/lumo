@@ -11,10 +11,10 @@ const phases: Record<string, string> = {
     return translate("准备原生会话", "Prepare the original session");
   },
   get "provider-ready"() {
-    return translate("原生分支已验证", "Original branch verified");
+    return translate("原生分支已验证", "Native branch has been validated");
   },
   get "rescue-capturing"() {
-    return translate("正在保存救援快照", "Saving rescue snapshots.");
+    return translate("正在保存救援快照", "Saving recovery snapshot");
   },
   get "rescue-ready"() {
     return translate("救援快照已保存", "Rescue snapshot saved.");
@@ -160,7 +160,7 @@ export function CheckpointRestore({
             disabled={!!busy || check.pending}
             onClick={check.onClick}
           >
-            {translate("检查恢复条件", "Check restoration conditions")}
+            {translate("检查恢复条件", "Checking recovery conditions")}
           </UiButton>
         ) : (
           <>
@@ -175,7 +175,7 @@ export function CheckpointRestore({
           onClick={() => setConfirm({ action: "restore" })}
         >
           <RotateCcw size={13} aria-hidden="true" />
-          {translate("恢复到本轮之前", "Back to the wheel.")}
+          {translate("恢复到本轮之前", "Resuming to the previous round")}
         </UiButton>
       </div>
       {check?.feedback}
@@ -183,7 +183,7 @@ export function CheckpointRestore({
         <p>
           {translate(
             "先检查恢复条件；需结束同一工作区的任务和终端，并处理待执行消息。",
-            "CheckpointRestore Check the recovery conditions first; you need to end the tasks and terminals in the same workspace and handle the pending execution messages.",
+            "Check the recovery conditions first; you need to end the tasks and terminals in the same workspace and handle the pending execution messages.",
           )}
         </p>
       )}
@@ -200,7 +200,7 @@ export function CheckpointRestore({
                   "正在核验并发布恢复会话…",
                   "Verifying and publishing the restored session…",
                 )
-              : translate("正在处理恢复记录…", "Processing recovery records...")}
+              : translate("正在处理恢复记录…", "Processing recovery record…")}
         </p>
       )}
       {error && <MessageFeedback>{error}</MessageFeedback>}
@@ -211,14 +211,14 @@ export function CheckpointRestore({
           aria-label={
             confirm.action === "restore"
               ? translate("确认联合恢复", "Confirmation of joint recovery")
-              : translate("确认救援补偿", "Confirm rescue compensation.")
+              : translate("确认救援补偿", "Confirm rescue compensation")
           }
         >
           <p>
             {confirm.action === "restore"
               ? translate(
                   "将本轮修改的文件和暂存区恢复到执行前，并新建对应的 Agent 会话分支。原会话保留，当前工作区会先保存救援快照。",
-                  "Restore the files and staging area to the state before execution, and create a corresponding Agent session branch. The original session will be retained, and the current workspace will save a rescue snapshot before saving.",
+                  "Restores the modified files and storage areas of this round to pre-execution, and creates a new adient session. The original session is reserved and the rescue snapshot will be saved in the current workspace.",
                 )
               : translate(
                   "按持久记录撤销本次尚未发布的文件恢复，回到恢复操作前的状态。遇到后续编辑会停止，不会覆盖你的修改。",
@@ -233,9 +233,9 @@ export function CheckpointRestore({
               className="checkpoint-check"
               onClick={() => void operate(confirm.action, confirm.id)}
             >
-              {translate("确认", "Confirm ")}
+              {translate("确认", "Confirm")}
               {confirm.action === "restore"
-                ? translate("恢复", "Archived Sessions")
+                ? translate("恢复", "Restore")
                 : translate("补偿", "Compensation")}
             </UiButton>
           </div>
@@ -248,11 +248,11 @@ export function CheckpointRestore({
               <div>
                 <strong>
                   {r.completed
-                    ? translate("恢复完成", "Restart finished")
+                    ? translate("恢复完成", "Rescue completed")
                     : phases[r.phase] || translate("未知恢复阶段", "Unknown recovery phase")}
                 </strong>
                 {r.rescueSaved && (
-                  <span>{translate("已保留救援快照", "Saved rescue snapshots")}</span>
+                  <span>{translate("已保留救援快照", "Rescue snapshot retained")}</span>
                 )}
               </div>
               {r.detail && <p>{r.detail}</p>}
@@ -263,7 +263,7 @@ export function CheckpointRestore({
                     disabled={!!busy}
                     onClick={() => void operate("publish", r.id)}
                   >
-                    {translate("继续核验并发布", "Continue verification and release")}
+                    {translate("继续核验并发布", "Continue verifying and publishing")}
                   </UiButton>
                 )}
                 {r.canCompensate && (
@@ -281,7 +281,7 @@ export function CheckpointRestore({
                     disabled={!!busy}
                     onClick={() => void operate("abandon", r.id)}
                   >
-                    {translate("停止此次恢复", "Stop this recovery.")}
+                    {translate("停止此次恢复", "Stop this recovery")}
                   </UiButton>
                 )}
                 {r.completed && r.branchSessionId && (

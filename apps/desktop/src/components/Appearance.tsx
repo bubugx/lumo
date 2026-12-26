@@ -28,7 +28,7 @@ const modes = [
   {
     id: "custom",
     get label() {
-      return translate("自定义", "Custom");
+      return translate("自定义", "Customize");
     },
     icon: Palette,
   },

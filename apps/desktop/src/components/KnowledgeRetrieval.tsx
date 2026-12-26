@@ -48,7 +48,7 @@ export function KnowledgeRetrieval({ resources }: { resources: Resource[] }) {
       <div>
         <strong>
           {ready
-            ? translate("混合检索", "Mixed Search")
+            ? translate("混合检索", "Hybrid Search")
             : translate("本地语义检索", "Local syntax search")}
         </strong>
         <p role="status">
@@ -99,9 +99,9 @@ export function KnowledgeRetrieval({ resources }: { resources: Resource[] }) {
           }}
         >
           {active ? (
-            translate("准备中…", "Ready...")
+            translate("准备中…", "Preparing…")
           ) : ready ? (
-            translate("补建索引", "Complementary Index")
+            translate("补建索引", "Rebuild index")
           ) : (
             <>
               <Download size={14} />

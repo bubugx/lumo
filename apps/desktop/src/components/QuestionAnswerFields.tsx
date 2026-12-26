@@ -35,7 +35,7 @@ export function QuestionAnswerFields({
     <div className="answer-fields">
       {options.length > 0 && (
         <fieldset className="answer-choices" disabled={disabled}>
-          <legend>{translate("选择答案", "Select the answer")}</legend>
+          <legend>{translate("选择答案", "Select Answer")}</legend>
           <div className="answer-choice-list">
             {options.map((option, index) => (
               <Button
@@ -64,7 +64,7 @@ export function QuestionAnswerFields({
       <div className="answer-details">
         <label htmlFor={id}>
           {choice
-            ? translate("补充说明（可选）", "Optional explanation")
+            ? translate("补充说明（可选）", "Additional notes (optional)")
             : translate("你的回答", "Your answer")}
         </label>
         <Textarea
@@ -80,7 +80,7 @@ export function QuestionAnswerFields({
                   "补充平台、范围或其他要求…",
                   "Additional platform, scope or other requirements...",
                 )
-              : translate("写下你的回答…", "Question Answer Fields Write Your Answer…")
+              : translate("写下你的回答…", "Write down your answer...")
           }
           disabled={disabled}
         />
@@ -92,7 +92,7 @@ export function QuestionAnswerFields({
               )
             : translate(
                 "填写后提交，Agent 将根据你的回答继续。",
-                "Fill it in, and Agent will continue according to your answer.",
+                "Fill and submit to continue, the Agent will continue based on your answers.",
               )}
         </span>
       </div>

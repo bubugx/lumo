@@ -173,8 +173,8 @@ export function TaskInboxComposer({
   return (
     <div className="inbox-field inbox-supplementary-field">
       <span>
-        {translate("补充说明", "Additional details")}
-        <small>{translate("可选", "ProjectEditor optional")}</small>
+        {translate("补充说明", "Supplementary explanation")}
+        <small>{translate("可选", "Optional")}</small>
       </span>
       <div ref={surface} aria-busy={importing || undefined}>
         <ComposerSurface
@@ -185,7 +185,7 @@ export function TaskInboxComposer({
             <div className="composer-drop-hint">
               {translate(
                 "松开即可添加文件或图片",
-                "Drag and drop files or images to add in Task Inbox Composer.",
+                "You can add files or pictures if you release them.",
               )}
             </div>
           )}
@@ -209,7 +209,7 @@ export function TaskInboxComposer({
           )}
           <RichEditor
             ref={editor}
-            label={translate("补充说明", "Additional details")}
+            label={translate("补充说明", "Supplementary explanation")}
             value={draft.note}
             disabled={disabled}
             submitOnEnter={false}
@@ -234,7 +234,7 @@ export function TaskInboxComposer({
             }
             placeholder={translate(
               "补充范围、验收要求，输入 @ 引用 Skill、MCP 等资源…",
-              "Add scope and acceptance requirements, input @ to reference Skills, MCP, etc.",
+              "Supplementary Scope, Receiving and Inspection Requirements, Enter @Reference Skill, MCP, etc....",
             )}
           />
           <div className="inbox-composer-toolbar">
@@ -256,7 +256,7 @@ export function TaskInboxComposer({
           {importing
             ? translate(
                 "正在添加附件，完成后即可保存或执行。",
-                "Adding attachments. Save or execute after completion.",
+                "An attachment is being added that can be saved or executed after completion.",
               )
             : translate(
                 "资源建议暂不可用：{0}",

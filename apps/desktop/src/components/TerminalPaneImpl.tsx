@@ -67,8 +67,8 @@ export function TerminalPane({
         {
           id: uid(),
           sessionId: target,
-          source: translate("终端 · {0}", "Terminal pane, {0} terminal.", cwd),
-          text: translate("终端输出（{0}）\n\n{1}", "TerminalPaneImpl · Terminal output ({0})\n\n{1}", cwd, selection),
+          source: translate("终端 · {0}", "Terminal {0}", cwd),
+          text: translate("终端输出（{0}）\n\n{1}", "Terminal output ({0})\n\n{1}", cwd, selection),
         },
       ],
     };
@@ -212,7 +212,7 @@ export function TerminalPane({
             term.writeln(
               translate(
                 "\r\n此终端进程已退出，请新建交互终端后输入。",
-                "Terminal pane: \r\nThe terminal process has exited. Please create a new interactive terminal and input.",
+                "\r\nThe terminal process has exited. Open a new terminal to continue.",
               ),
             );
         }
@@ -267,7 +267,7 @@ export function TerminalPane({
               <span>
                 {translate(
                   "进程已退出，执行输出已保留",
-                  "TerminalPaneImpl · Process exited, execution output retained.",
+                  "Process exited. Executing output reserved",
                 )}
               </span>
               <UiButton
@@ -278,7 +278,7 @@ export function TerminalPane({
                     .catch((e) => notify(errorText(e)));
                 }}
               >
-                {translate("重新打开终端", "Reopen terminal pane.")}
+                {translate("重新打开终端", "Reopen Terminal")}
               </UiButton>
             </div>
           )}
@@ -296,7 +296,7 @@ export function TerminalPane({
             onSelect={addSelection}
           >
             <Quote size={14} />
-            {translate("将所选内容添加到会话", "Add the selected content to the session in File Reference Menu.")}
+            {translate("将所选内容添加到会话", "Add selected content to session")}
           </Context.Item>
           <Context.Item
             className="menu-item"

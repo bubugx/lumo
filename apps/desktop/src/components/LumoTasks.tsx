@@ -107,7 +107,7 @@ export function LumoWorkList({
           state === "question"
             ? translate("回答问题", "Answer the question.")
             : state === "permission" || state === "approval"
-              ? translate("处理授权", "Process delegation")
+              ? translate("处理授权", "Authorize")
               : state === "review"
                 ? translate("查看执行结果", "View execution results")
                 : task
@@ -134,7 +134,7 @@ export function LumoWorkList({
               <strong>{item.title}</strong>
               <small>
                 {item.teamId ? (
-                  translate("团队会话", "Team Session")
+                  translate("团队会话", "Team session")
                 ) : (
                   <>
                     {task ? translate("任务", "Task") : translate("会话", "Session")} ·{" "}
@@ -156,14 +156,14 @@ export function LumoWorkList({
         className="lumo-message-work"
         aria-label={
           relatedWork
-            ? translate("关联工作进度", "LumoTasks Link progress to tasks")
-            : translate("本轮派发", "It's our turn.")
+            ? translate("关联工作进度", "Linked progress")
+            : translate("本轮派发", "Dispatched This Round")
         }
       >
         <small>
           {relatedWork
-            ? translate("关联工作进度", "LumoTasks Link progress to tasks")
-            : translate("已安排 {0} 项工作", "Scheduled {0} entry", shown.length)}
+            ? translate("关联工作进度", "Linked progress")
+            : translate("已安排 {0} 项工作", "Scheduled {0} tasks", shown.length)}
         </small>
         {rows}
       </section>
@@ -185,7 +185,7 @@ export function LumoWorkList({
       aria-label={translate("管家派发概览", "Assistant assignments")}
     >
       <header>
-        <strong>{translate("已安排的工作", "Programmed work")}</strong>
+        <strong>{translate("已安排的工作", "Scheduled tasks")}</strong>
         {onSettings && (
           <Button
             aria-label={translate("管家设置", "Assistant settings")}
@@ -206,7 +206,7 @@ export function LumoWorkList({
           <span className="lumo-work-attention">
             <CircleAlert size={13} />
             {attention}
-            {translate(" 待处理", " Pending")}
+            {translate(" 待处理", " To be handled")}
           </span>
         )}
         <span>

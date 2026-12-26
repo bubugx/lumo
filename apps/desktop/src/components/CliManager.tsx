@@ -322,7 +322,7 @@ export function CliManager({
             </div>
             <Dialog.Close
               className="icon-button"
-              aria-label={translate("关闭安装管理", "Close installation management")}
+              aria-label={translate("关闭安装管理", "Close Installation Management")}
             >
               <X size={18} />
             </Dialog.Close>
@@ -339,7 +339,7 @@ export function CliManager({
                 <div
                   className="cli-inventory-tabs"
                   role="group"
-                  aria-label={translate("安装列表筛选", "Install list filter")}
+                  aria-label={translate("安装列表筛选", "Installation List Filtering")}
                 >
                   {(
                     [
@@ -365,8 +365,8 @@ export function CliManager({
                 <label className="management-search">
                   <Search size={15} />
                   <UiInput
-                    aria-label={translate("搜索 Agent 安装列表", "Search the list of installed agents.")}
-                    placeholder={translate("搜索 Agent", "CliManager Search Agent")}
+                    aria-label={translate("搜索 Agent 安装列表", "Search Agent Install List")}
+                    placeholder={translate("搜索 Agent", "Searching for Agent")}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                   />
@@ -375,7 +375,7 @@ export function CliManager({
               <div className="cli-manager-body">
                 <div
                   className="cli-installer-list"
-                  aria-label={translate("官方 Agent 列表", "Official Agent List")}
+                  aria-label={translate("官方 Agent 列表", "Official Agent List.")}
                 >
                   {shown.map((a) => {
                     const old = installed.find((i) => i.agentId === a.id);
@@ -395,12 +395,12 @@ export function CliManager({
                               <Check size={12} />
                               {old?.version ||
                                 detections.find((d) => d.id === a.id)?.version ||
-                                translate("本机已安装", "This server is installed")}
+                                translate("本机已安装", "This computer is installed")}
                             </>
                           ) : supported ? (
                             translate("可安装", "Available")
                           ) : (
-                            translate("所选环境不支持", "The selected environment is not supported")
+                            translate("所选环境不支持", "Environment not supported")
                           )}
                         </small>
                       </UiButton>
@@ -411,11 +411,11 @@ export function CliManager({
                       size="compact"
                       title={
                         query.trim()
-                          ? translate("没有匹配的 Agent", "CliManager No matching Agent found")
+                          ? translate("没有匹配的 Agent", "No match, Agent.")
                           : view === "installed"
                             ? translate(
                                 "当前电脑暂无已安装的 Agent",
-                                "This execution computer has no installed agents.",
+                                "No installed Agents on current computer",
                               )
                             : translate(
                                 "当前列表中的 Agent 均已安装",
@@ -439,7 +439,7 @@ export function CliManager({
                           }
                         >
                           <ExternalLink size={14} />
-                          {translate("官方文档", "Official Documents")}
+                          {translate("官方文档", "Official documentation")}
                         </UiButton>
                       </div>
                       {record && (
@@ -447,7 +447,7 @@ export function CliManager({
                           {record.managed
                             ? translate("Lumo 隔离安装", "Lumo Isolated Install")
                             : agent.methods.find((item) => item.id === record.methodId)?.label ||
-                              translate("官方工具管理", "Official tool management")}{" "}
+                              translate("官方工具管理", "Official Tool Management")}{" "}
                           · {record.version}
                         </p>
                       )}
@@ -506,14 +506,14 @@ export function CliManager({
                           <p className="cli-install-current">
                             {translate(
                               "已在本机安装 · 由原安装方式维护",
-                              "CliManager Already installed on this computer · maintained by the original installation method.",
+                              "Already installed on this computer · maintained by the original installation method.",
                             )}
                           </p>
                           {localPath && <code className="cli-external-path">{localPath}</code>}
                           <p className="cli-install-current">
                             {translate(
                               "如需更新或卸载，请使用原包管理器或官方文档。",
-                              "CliManager · For updates or uninstallation, use the original package manager or official documentation.",
+                              "If you want to update or unmount, use the original package manager or official document.",
                             )}
                           </p>
                         </>
@@ -523,7 +523,7 @@ export function CliManager({
                             <div className="cli-method-action">
                               <Select
                                 value={method}
-                                label={translate("官方安装方式", "Official installation")}
+                                label={translate("官方安装方式", "Official Installation Method")}
                                 disabled={!!busy}
                                 options={methods.map((m) => ({ value: m.id, label: m.label }))}
                                 onValueChange={(v) => {
@@ -546,7 +546,7 @@ export function CliManager({
                             <p>
                               {translate(
                                 "此系统和架构暂没有已适配的官方安装方式。",
-                                "CliManager · This system and architecture do not have an officially adapted installation method yet.",
+                                "This system and architecture do not have an officially adapted installation method yet.",
                               )}
                             </p>
                           )}
@@ -555,7 +555,7 @@ export function CliManager({
                               {record.homebrew?.owned
                                 ? translate(
                                     "此包由 Lumo 通过 Homebrew 新安装，可在此更新或卸载；不自动移除依赖。",
-                                    "This package was newly installed by Lumo through Homebrew, which can be updated or uninstalled here; dependencies are not automatically removed.",
+                                    "This package is newly installed by Lumo via Homebrew and can be updated or unmounted here; no dependency is automatically removed.",
                                   )
                                 : record.winget?.owned
                                   ? translate(
@@ -564,7 +564,7 @@ export function CliManager({
                                     )
                                   : translate(
                                       "此版本由官方安装器或系统包管理器维护，卸载请按官方文档操作。",
-                                      "CliManager This version is maintained by the official installer or system package manager. Uninstalling requires following the official documentation.",
+                                      "This version is maintained by the official installer or system package manager. Uninstalling requires following the official documentation.",
                                     )}
                             </p>
                           )}
@@ -572,7 +572,10 @@ export function CliManager({
                             <div
                               className="cli-install-review"
                               role="region"
-                              aria-label={translate("CLI 安装确认", "CLI Install Confirmation")}
+                              aria-label={translate(
+                                "CLI 安装确认",
+                                "CLI Installation Confirmation",
+                              )}
                             >
                               <strong>
                                 {plan ? actions[plan.action] : translate("安装", "Install")}{" "}
@@ -584,7 +587,7 @@ export function CliManager({
                                     <div className="cli-plan-package" key={name}>
                                       <span>
                                         {name === "sourceRevision"
-                                          ? translate("源码提交", "Source Submission")
+                                          ? translate("源码提交", "Source code submission")
                                           : name}
                                       </span>
                                       <code>{version}</code>
@@ -594,24 +597,27 @@ export function CliManager({
                                     <p>
                                       {translate(
                                         "将自动安装私有 Node.js ",
-                                        "CliManager Private Node.js will be automatically installed. ",
+                                        "Private Node.js will be installed automatically ",
                                       )}
                                       {plan.nodeRuntime.version}
                                       {translate(
                                         " 和 npm，无需预装环境。",
-                                        " CliManager And npm, no need to pre-install the environment.",
+                                        " And npm, no need to pre-install the environment.",
                                       )}
                                     </p>
                                   )}
                                   <details className="cli-plan-details">
                                     <summary>
-                                      {translate("安装详情", "Installation Details")}
+                                      {translate("安装详情", "Installation details")}
                                     </summary>
                                     <p>{plan.notice}</p>
                                     {!!Object.keys(plan.dependencies).length && (
                                       <details>
                                         <summary>
-                                          {translate("已检查的运行依赖", "Run Dependence Checked")}
+                                          {translate(
+                                            "已检查的运行依赖",
+                                            "Checked run dependencies",
+                                          )}
                                         </summary>
                                         {Object.entries(plan.dependencies).map(([name, path]) => (
                                           <p key={name} title={path}>
@@ -624,7 +630,7 @@ export function CliManager({
                                     {plan.scriptHash && (
                                       <details>
                                         <summary>
-                                          {translate("官方脚本校验", "Official Script Check")}
+                                          {translate("官方脚本校验", "Official Script Validation")}
                                         </summary>
                                         <code>{plan.scriptHash}</code>
                                       </details>
@@ -644,7 +650,7 @@ export function CliManager({
                                       onClick={() => void execute()}
                                     >
                                       <Check size={14} />
-                                      {translate("确认", "Confirm ")}
+                                      {translate("确认", "Confirm")}
                                       {actions[plan.action]}
                                     </UiButton>
                                   )}
@@ -689,7 +695,7 @@ export function CliManager({
                       )}
                     </>
                   ) : (
-                    <Empty size="compact" title={translate("选择一个 Agent", "Select a Agent")} />
+                    <Empty size="compact" title={translate("选择一个 Agent", "Select an Agent")} />
                   )}
                 </section>
               </div>
@@ -702,7 +708,7 @@ export function CliManager({
               disabled={!!busy}
               onRefresh={() => refresh().catch((e) => setError(errorText(e)))}
             >
-              {translate("刷新安装状态", "Refresh installation status")}
+              {translate("刷新安装状态", "Refresh Installation Status")}
             </RefreshButton>
           </footer>
           {setup &&

@@ -37,7 +37,7 @@ export function AccountQuota({
           loading={read?.reading}
           onRefresh={() => refreshAccountQuota({ agentId, instanceId })}
         >
-          {translate("刷新额度", "Refresh Amount")}
+          {translate("刷新额度", "Refresh Quota")}
         </RefreshButton>
       </header>
       <QuotaReadings quota={quota} read={read} />
@@ -72,7 +72,7 @@ export function QuotaReadings({
       {read?.error && <p role="status">{read.error}</p>}
       {quota?.ordinaryUsageAllowed === false && (
         <p role="status">
-          {translate("订阅额度当前不可用", "Subscription quota is currently unavailable.")}
+          {translate("订阅额度当前不可用", "Current subscription quota is unavailable")}
         </p>
       )}
       {!windows.length && !credits && !read?.reading && !read?.error && (
@@ -97,7 +97,7 @@ export function QuotaReadings({
         <p>
           {read?.error
             ? translate("上次额外点数", "Last extra point")
-            : translate("额外点数", "Extra points")}{" "}
+            : translate("额外点数", "Extra Points")}{" "}
           {credits.unlimited ? translate("不限量", "Unlimited") : credits.balance}
         </p>
       )}
@@ -139,13 +139,13 @@ function QuotaMeter({
         <strong>
           {expired
             ? translate("待刷新", "Refresh needed")
-            : `${previous ? translate("上次剩余", "Last remaining quota") : translate("剩余", "Remaining")} ${quotaRemaining(used)}`}
+            : `${previous ? translate("上次剩余", "Tasks remaining from last round") : translate("剩余", "Remaining")} ${quotaRemaining(used)}`}
         </strong>
       </div>
       <div
         className="usage-quota-meter"
         role="progressbar"
-        aria-label={`${name}${expired || previous ? translate("上次剩余比例", "Last residual ratio") : translate("剩余比例", "Remaining ratio")}`}
+        aria-label={`${name}${expired || previous ? translate("上次剩余比例", "Last residual ratio") : translate("剩余比例", "Remaining Ratio")}`}
         aria-valuenow={remaining}
         aria-valuemin={0}
         aria-valuemax={100}
@@ -156,12 +156,14 @@ function QuotaMeter({
         {reset !== undefined && (
           <span>
             {expired
-              ? translate("已过重置时间", "Over-reset time")
+              ? translate("已过重置时间", "Quota exceeded, last reset time")
               : translate("{0} 重置", "Resets {0}", resetDate().format(reset))}
           </span>
         )}
         <span>
-          {expired ? translate("上次剩余", "Last remaining quota") : translate("已用", "Used")}{" "}
+          {expired
+            ? translate("上次剩余", "Tasks remaining from last round")
+            : translate("已用", "Used")}{" "}
           {expired ? quotaRemaining(used) : formatQuotaPercent(used)}
         </span>
       </div>

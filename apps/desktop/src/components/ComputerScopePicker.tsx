@@ -43,8 +43,8 @@ export function ComputerScopePicker({ section }: { section: ComputerSection }) {
       <Dropdown.Trigger asChild>
         <Button
           className="computer-scope-trigger plain"
-          title={translate("电脑范围：{0}", "{0}", selected)}
-          aria-label={translate("电脑范围：{0}", "{0}", selected)}
+          title={translate("电脑范围：{0}", "Computer Scope: {0}", selected)}
+          aria-label={translate("电脑范围：{0}", "Computer Scope: {0}", selected)}
         >
           <Monitor size={14} aria-hidden="true" />
           <span>{selected}</span>
@@ -61,9 +61,9 @@ export function ComputerScopePicker({ section }: { section: ComputerSection }) {
           {computers.length > 5 && (
             <div className="computer-scope-search">
               <SearchInput
-                aria-label={translate("搜索电脑", "Search for computers")}
+                aria-label={translate("搜索电脑", "Search computers")}
                 value={query}
-                placeholder={translate("搜索电脑…", "Search computer...")}
+                placeholder={translate("搜索电脑…", "Search computers…")}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key !== "Escape" && event.key !== "ArrowDown") event.stopPropagation();
@@ -128,10 +128,10 @@ export function ComputerScopePicker({ section }: { section: ComputerSection }) {
             )}
           <Dropdown.Separator className="menu-separator" />
           <Dropdown.Item className="menu-item" onSelect={() => openComputerSettings(true)}>
-            {translate("连接电脑…", "Connect to Computer...")}
+            {translate("连接电脑…", "Connect computers…")}
           </Dropdown.Item>
           <Dropdown.Item className="menu-item" onSelect={() => openComputerSettings()}>
-            {translate("管理电脑…", "Manage Computers...")}
+            {translate("管理电脑…", "Manage computers…")}
           </Dropdown.Item>
         </Dropdown.Content>
       </Dropdown.Portal>

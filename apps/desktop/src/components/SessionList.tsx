@@ -647,7 +647,7 @@ export const SessionList = memo(function SessionList({
         </section>
         {recent.length > 0 && (
           <section aria-label={translate("最近会话", "Recent sessions")}>
-            <div className="list-caption">{translate("最近", "Recent Sessions")}</div>
+            <div className="list-caption">{translate("最近", "Recent")}</div>
             {(showAllRecent ? recent : recent.slice(0, recentLimit)).map((chat) => (
               <SortableRow key={chat.id} id={chat.id} scope="recentChats" label={chat.name}>
                 {row(chat)}

@@ -68,8 +68,8 @@ export function ComputerSessionInfo({
       : environment?.permissionMode === "auto"
         ? translate("自动审批", "Auto-approve")
         : environment
-          ? translate("请求批准", "Composer Controls")
-          : translate("尚未取回", "Not yet retrieved");
+          ? translate("请求批准", "Request approval")
+          : translate("尚未取回", "Not retrieved yet");
   return (
     <Popover
       label={label}
@@ -90,7 +90,7 @@ export function ComputerSessionInfo({
         <strong>{name}</strong>
         <Button
           className="plain icon-button"
-          aria-label={translate("关闭会话环境", "Close Session Environment")}
+          aria-label={translate("关闭会话环境", "Close the session environment.")}
           onClick={() => setOpen(false)}
         >
           <X size={14} />
@@ -135,11 +135,11 @@ export function ComputerSessionInfo({
           )}
           {environment && (
             <dl className="computer-environment-fields">
-              <dt>{translate("来源电脑", "Source computers")}</dt>
+              <dt>{translate("来源电脑", "Source computer")}</dt>
               <dd>
-                {environment.computer?.name || translate("名称未取回", "Name not retrieved")}
+                {environment.computer?.name || translate("名称未取回", "Name not recovered")}
                 <small>
-                  {environment.computer?.id || translate("身份未取回", "Identity not recovered")}
+                  {environment.computer?.id || translate("身份未取回", "Identity not retrieved")}
                 </small>
               </dd>
               <dt>{translate("项目", "Project")}</dt>
@@ -147,12 +147,12 @@ export function ComputerSessionInfo({
                 {environment.project.name ||
                   (environment.project.id
                     ? translate("项目名称未取回", "Item name not retrieved")
-                    : translate("独立会话", "Computer Conversation"))}
+                    : translate("独立会话", "Independent Session"))}
               </dd>
-              <dt>{translate("完整目录", "Full Directory")}</dt>
+              <dt>{translate("完整目录", "Full directory")}</dt>
               <dd>
                 {environment.project.directory ||
-                  translate("目录暂不可用", "Directory not available")}
+                  translate("目录暂不可用", "Directory is unavailable")}
               </dd>
               <dt>{translate("执行器", "Agent")}</dt>
               <dd>
@@ -160,7 +160,7 @@ export function ComputerSessionInfo({
                   environment.executor.id ||
                   translate("执行器暂不可用", "Executor is not available")}
               </dd>
-              <dt>{translate("模型", "Model Information")}</dt>
+              <dt>{translate("模型", "Model")}</dt>
               <dd>
                 {environment.executor.model ||
                   translate(
@@ -168,13 +168,13 @@ export function ComputerSessionInfo({
                     "Not specified (using executor default configuration)",
                   )}
               </dd>
-              <dt>{translate("访问权限", "Access Rights")}</dt>
+              <dt>{translate("访问权限", "Access permissions")}</dt>
               <dd>{permission}</dd>
-              <dt>{translate("本次执行", "This execution")}</dt>
+              <dt>{translate("本次执行", "Current execution")}</dt>
               <dd>
                 {environment.run.busy
                   ? translate("正在执行", "Running")
-                  : translate("当前没有执行", "Not currently implemented")}
+                  : translate("当前没有执行", "No current execution")}
                 {environment.run.token && <small>{environment.run.token}</small>}
               </dd>
               <dt>{translate("源端授权", "Source authorization")}</dt>
@@ -191,7 +191,7 @@ export function ComputerSessionInfo({
               disabled={!online || loading}
               onClick={() => setRetry((value) => value + 1)}
             >
-              {translate("重新读取环境", "Reread Environment")}
+              {translate("重新读取环境", "Re-read environment")}
             </Button>
           )}
         </>

@@ -44,7 +44,7 @@ export function QuickStarts({ onChoose }: { onChoose: (prompt: string) => void }
         <span>{translate("快速开始", "Quick starts")}</span>
         <UiButton className="text-button" onClick={() => setEditing(true)}>
           <SlidersHorizontal size={13} />
-          {translate("自定义", "Custom")}
+          {translate("自定义", "Customize")}
         </UiButton>
       </div>
       <div className="quick-starts-grid">

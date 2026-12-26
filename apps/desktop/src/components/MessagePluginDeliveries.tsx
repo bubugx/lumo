@@ -21,7 +21,7 @@ export function MessagePluginDeliveries({
   return (
     <section
       className="message-plugin-deliveries"
-      aria-label={translate("关联插件成果", "Message Plugin Deliveries · Associate Plugin Deliverables")}
+      aria-label={translate("关联插件成果", "Association Plugin Outcome")}
     >
       <small>
         {translate(

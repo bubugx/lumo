@@ -25,7 +25,8 @@ export function TaskProjectPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const name = (id: string) =>
-    workspaces.find((item) => item.id === id)?.name || translate("项目不可用", "Not available");
+    workspaces.find((item) => item.id === id)?.name ||
+    translate("项目不可用", "Project unavailable");
   const projects = workspaces
     .filter((item) => !item.hidden || value.includes(item.id))
     .filter((item) =>
@@ -51,7 +52,7 @@ export function TaskProjectPicker({
             <Button
               type="button"
               className="lumo-select-trigger select-trigger"
-              aria-label={translate("执行项目", "Schedule execution for projects")}
+              aria-label={translate("执行项目", "Project for the run")}
               disabled={disabled || choosing}
               loading={choosing}
             >
@@ -70,7 +71,7 @@ export function TaskProjectPicker({
             aria-label={translate("搜索执行项目", "Search execution projects")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder={translate("搜索项目名称或路径…", "Search project name or path…")}
+            placeholder={translate("搜索项目名称或路径…", "Search for Item Name or Path...")}
           />
           {onBrowse && (
             <Button
@@ -118,9 +119,7 @@ export function TaskProjectPicker({
                       .map((root) => root.path)
                       .join("\n")}
                   >
-                    {remote
-                      ? translate("远程项目", "Remote Projects")
-                      : projectDirectoryLabel(item)}
+                    {remote ? translate("远程项目", "Remote project") : projectDirectoryLabel(item)}
                   </small>
                 </span>
               </label>
@@ -136,10 +135,10 @@ export function TaskProjectPicker({
               disabled={!value.length}
               onClick={() => onChange([])}
             >
-              {translate("清除选择", "Clear Selection")}
+              {translate("清除选择", "Clear selection")}
             </Button>
             <Button type="button" className="secondary" onClick={() => setOpen(false)}>
-              {translate("完成", "Client Updates Completed")}
+              {translate("完成", "Done")}
             </Button>
           </div>
         </Popover>
@@ -155,7 +154,7 @@ export function TaskProjectPicker({
               <Button
                 type="button"
                 className="icon-button"
-                aria-label={translate("移除执行项目：{0}", "Remove execution project: {0}", name(id))}
+                aria-label={translate("移除执行项目：{0}", "Remove Executing Item: {0}", name(id))}
                 disabled={disabled || choosing}
                 onClick={() => onChange(value.filter((other) => other !== id))}
               >

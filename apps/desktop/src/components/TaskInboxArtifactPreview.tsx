@@ -63,7 +63,7 @@ export function TaskInboxArtifactPreview({ sessionId }: { sessionId?: string }) 
             file.reason ||
               translate(
                 "此文件无法显示文本差异，请预览文件。",
-                "This file cannot show text differences. Please preview the file.",
+                "This document does not show text differences. Please preview the file.",
               ),
           );
         if (current) {
@@ -100,7 +100,7 @@ export function TaskInboxArtifactPreview({ sessionId }: { sessionId?: string }) 
   if (!selected) return null;
   return (
     <Modal
-      title={selected.path.split(/[\\/]/).at(-1) || translate("任务交付", "ScheduleRunDetails task delivery")}
+      title={selected.path.split(/[\\/]/).at(-1) || translate("任务交付", "Task delivery")}
       className="task-inbox-artifact-modal"
       onClose={() => useTaskArtifactPreview.setState({ request: undefined })}
     >
@@ -139,7 +139,7 @@ export function TaskInboxArtifactPreview({ sessionId }: { sessionId?: string }) 
           className="secondary"
           onClick={() => useTaskArtifactPreview.setState({ request: undefined })}
         >
-          {translate("返回任务", "TaskInboxArtifactPreview return task")}
+          {translate("返回任务", "Back to task")}
         </Button>
       </div>
     </Modal>

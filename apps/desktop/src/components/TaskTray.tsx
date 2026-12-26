@@ -80,7 +80,7 @@ export function TaskTray({ session, embedded = false }: { session?: Session; emb
         detail={session.queueDetail}
         disabled={!!busy}
         busyId={busy}
-        editTitle={translate("移回输入框编辑", "Move task back to the input box edit")}
+        editTitle={translate("移回输入框编辑", "Move back into the input box edit")}
         onEdit={edit}
         onSend={(message) => send(message, true)}
         onResume={(message) => send(message, false)}
@@ -112,7 +112,7 @@ export function QueueTray<T extends QueueMessage>({
   detail,
   disabled = false,
   busyId,
-  editTitle = translate("编辑任务", "Edit task"),
+  editTitle = translate("编辑任务", "Edit Task"),
   onEdit,
   onSend,
   onRemove,
@@ -146,7 +146,7 @@ export function QueueTray<T extends QueueMessage>({
     setDragged("");
   };
   return (
-    <section className="queue-tray" aria-label={translate("待执行任务队列", "Task tray, tasks in queue.")}>
+    <section className="queue-tray" aria-label={translate("待执行任务队列", "Pending task queues")}>
       {paused && onResume && (
         <div className="queue-pause-notice" role="status">
           <AlertCircle size={15} />
@@ -161,7 +161,7 @@ export function QueueTray<T extends QueueMessage>({
                 : detail ||
                   translate(
                     "待执行任务已保留，检查当前结果后可继续。",
-                    "Pending tasks are retained. Check the current results before continuing.",
+                    "The tasks to be carried out are retained and can continue after checking the current results.",
                   )}
             </p>
           </div>
@@ -172,7 +172,7 @@ export function QueueTray<T extends QueueMessage>({
             onClick={() => queued[0] && void onResume?.(queued[0])}
           >
             <Play size={13} />
-            {translate("继续队列", "Continue Queuing")}
+            {translate("继续队列", "Continue queue")}
           </UiButton>
         </div>
       )}
@@ -249,7 +249,7 @@ export function QueueTray<T extends QueueMessage>({
                       {m.pluginPush.pluginName}{" "}
                     </small>
                   )}
-                  {m.text || translate("附件任务", "Annex missions")}
+                  {m.text || translate("附件任务", "Attach task")}
                 </span>
               </UiButton>
               <div className="queue-task-actions">
@@ -278,7 +278,7 @@ export function QueueTray<T extends QueueMessage>({
                 <UiButton
                   className="icon-button"
                   type="button"
-                  aria-label={translate("编辑任务", "Edit task")}
+                  aria-label={translate("编辑任务", "Edit Task")}
                   title={editTitle}
                   disabled={disabled || !!m.queuePending || !!m.pluginPush}
                   onClick={() => void onEdit(m)}
@@ -292,7 +292,10 @@ export function QueueTray<T extends QueueMessage>({
                   title={
                     m.pluginPush
                       ? translate("优先处理插件事件", "Task tray, prioritize plugin events.")
-                      : translate("立即发送为引导消息", "Task tray, send as guide message immediately.")
+                      : translate(
+                          "立即发送为引导消息",
+                          "Task tray, send as guide message immediately.",
+                        )
                   }
                   disabled={disabled || !!m.queuePending}
                   onClick={() => void onSend(m)}

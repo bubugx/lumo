@@ -82,7 +82,7 @@ export function NotificationSettings({
           }
         >
           <Plus size={15} />
-          {translate("添加通知渠道", "NotificationSettings Add notification channel")}
+          {translate("添加通知渠道", "Add notification channel")}
         </Button>
       </div>
       <div className="notification-system">
@@ -113,7 +113,7 @@ export function NotificationSettings({
           }
         >
           <Send size={14} />
-          {translate("测试系统通知", "Notification Settings · Testing System Notifications")}
+          {translate("测试系统通知", "Send test notification")}
         </Button>
       </div>
       {error && <MessageFeedback>{error}</MessageFeedback>}
@@ -126,7 +126,7 @@ export function NotificationSettings({
       {loading ? (
         <p role="status">
           <Loader2 className="spin" size={16} />
-          {translate("正在加载通知渠道…", "Notification Settings · Loading Notification Channels…")}
+          {translate("正在加载通知渠道…", "Loading notification channel...")}
         </p>
       ) : channels.length === 0 ? (
         <div className="notification-empty">
@@ -145,22 +145,22 @@ export function NotificationSettings({
                     ? translate("已启用", "Enabled")
                     : translate("已停用", "Disabled")}
                   {channel.config.controlEnabled === "true"
-                    ? translate(" · 任务控制已开启", " Notification Settings · Task Control is Enabled")
+                    ? translate(" · 任务控制已开启", " Task Control is Enabled")
                     : ""}
                   {channel.kind === "qq" && !channel.config.targetId
-                    ? translate(" · 待识别接收对象", " Notification Settings · Recognize Recipients to Identify")
+                    ? translate(" · 待识别接收对象", " · Pending Recognition Recipient")
                     : ""}
                   {channel.kind === "wechat"
                     ? channel.config.connectionError
                       ? translate(" · 登录已失效", " · Login has expired")
                       : channel.configuredSecrets.includes("contextToken")
-                        ? translate(" · 接收已绑定", " · Bound and ready to receive")
+                        ? translate(" · 接收已绑定", " · Bound to receive")
                         : channel.configuredSecrets.includes("token")
                           ? translate(
                               " · 等待微信消息绑定",
                               " · Waiting for WeChat message binding",
                             )
-                          : translate(" · 待扫码连接", " · Waiting for QR code scan connection")
+                          : translate(" · 待扫码连接", " • To-do code connection")
                     : ""}
                 </span>
               </div>
@@ -198,7 +198,7 @@ export function NotificationSettings({
                     })
                   }
                 >
-                  {channel.enabled ? translate("停用", "Disable") : translate("启用", "Enable")}
+                  {channel.enabled ? translate("停用", "Disabled") : translate("启用", "Enable")}
                 </Button>
                 <Button
                   className="icon-button"
@@ -265,11 +265,11 @@ export function NotificationSettings({
           }}
         >
           <p>
-            {translate("删除「", "Delete ")}
+            {translate("删除「", "Delete")}
             {deleting.name}
             {translate(
               "」及本机保存的凭据。已绑定此渠道的任务会显示发送失败，并通过系统通知提醒；请重新选择接收渠道。",
-              "Save credentials stored on this machine. Tasks bound to this channel will show failure and be notified through the system; please choose a receiving channel.",
+              ". Tasks that have been tied to this channel will show a failure to send and alert through the system; please re-select the receiving channel.",
             )}
           </p>
           <div className="form-actions">
@@ -356,7 +356,7 @@ function ChannelForm({
             setResult(
               translate(
                 "二维码已过期，请重新点击扫码连接。",
-                "NotificationSettings QR code has expired, please scan again.",
+                "Two-dimensional code has expired. Please click again on the scan connection.",
               ),
             );
             return;
@@ -406,7 +406,7 @@ function ChannelForm({
               current.config.connectionError ||
                 translate(
                   "微信接收对象已绑定，可以发送测试通知并绑定到定时任务。",
-                  "WeChat notification recipients have been bound; you can send test notifications and bind them to scheduled tasks.",
+                  "Micromail recipients are bound to send a test notice and bind to the scheduled task.",
                 ),
             );
             void persisted.current().catch((error) => {
@@ -431,7 +431,7 @@ function ChannelForm({
       title={
         existing
           ? translate("编辑通知渠道", "Edit notification channel")
-          : translate("添加通知渠道", "NotificationSettings Add notification channel")
+          : translate("添加通知渠道", "Add notification channel")
       }
       onClose={() => {
         if (!pending) onClose();
@@ -487,7 +487,7 @@ function ChannelForm({
             maxLength={80}
             placeholder={translate(
               "例如：{0} · 工作提醒",
-              "NotificationSettings For example: {0} · Work reminders",
+              "For example: {0} · Work reminders",
               provider.name,
             )}
             value={value.name}
@@ -514,7 +514,7 @@ function ChannelForm({
                     saved
                       ? translate(
                           "已保存，留空保留；填写可替换",
-                          "NotificationSettings Saved, leave blank to retain; fill to replace.",
+                          "Saved, leave blank to retain; fill to replace.",
                         )
                       : field.placeholder
                   }
@@ -533,7 +533,7 @@ function ChannelForm({
                       )
                     }
                   />
-                  {translate("清除已保存的", "Clear saved ")}
+                  {translate("清除已保存的", "Clear saved")}
                   {field.label}
                 </label>
               )}
@@ -545,10 +545,7 @@ function ChannelForm({
             <p className="notification-help">
               {value.config.connectionError ||
                 (hasWechatContext
-                  ? translate(
-                      "已连接并绑定接收对象。",
-                      "Connected and bound receiving object",
-                    )
+                  ? translate("已连接并绑定接收对象。", "Connected and bound receiving object")
                   : hasWechatToken
                     ? translate(
                         "已连接，等待你在微信 ClawBot 中发送一条消息。",
@@ -605,7 +602,7 @@ function ChannelForm({
               <img
                 className="notification-wechat-qr"
                 src={qr.image}
-                alt={translate("微信连接二维码", "WeChat QR code for connection")}
+                alt={translate("微信连接二维码", "Micromail connection 2D code")}
               />
             )}
           </div>
@@ -614,12 +611,12 @@ function ChannelForm({
           <label>
             {translate("接收对象类型", "Types of receiving object")}
             <Select
-              label={translate("QQ 接收对象类型", "Types of receiving object for QQ")}
+              label={translate("QQ 接收对象类型", "QQQ Recipient Object Type")}
               value={value.config.targetType || "user"}
               disabled={pending}
               options={[
-                { value: "user", label: translate("私聊", "Private conversation.") },
-                { value: "group", label: translate("群聊", "Group chat.") },
+                { value: "user", label: translate("私聊", "Private chat") },
+                { value: "group", label: translate("群聊", "Group chat") },
                 ...(value.kind === "qq"
                   ? [{ value: "channel", label: translate("QQ 频道", "QQQ Channel") }]
                   : []),
@@ -709,7 +706,7 @@ function ChannelForm({
           </Button>
           <Button type="submit" className="primary" loading={pending}>
             {pending
-              ? translate("正在处理…", "Processing...")
+              ? translate("正在处理…", "Processing…")
               : translate("保存渠道", "Save Channels")}
           </Button>
         </div>

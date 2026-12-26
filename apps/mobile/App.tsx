@@ -194,6 +194,13 @@ function ConversationMessageRow({
   return Platform.OS === "web" ? row : <View style={{ display: "contents" }}>{row}</View>;
 }
 
+const languageArrowOffset: Readonly<Record<string, number | undefined>> = {
+  ArrowUp: -1,
+  ArrowLeft: -1,
+  ArrowDown: 1,
+  ArrowRight: 1,
+};
+
 function LanguageSettings() {
   const preference = useMobileLanguagePreference();
   const options: { value: LanguagePreference; label: string }[] = [
@@ -210,15 +217,34 @@ function LanguageSettings() {
         </Text>
       </View>
       <View accessibilityRole="radiogroup" aria-labelledby="mobile-language-label">
-        {options.map(({ value, label }) => (
+        {options.map(({ value, label }, index) => (
           <Pressable
             key={value}
+            nativeID={`mobile-language-${value}`}
             accessibilityRole="radio"
             accessibilityLabel={label}
             accessibilityState={{ checked: preference === value }}
             aria-checked={preference === value}
             accessibilityLanguage={value === "system" ? undefined : value}
             testID={`mobile-language-${value}`}
+            {...(Platform.OS === "web"
+              ? {
+                  tabIndex: preference === value ? (0 as const) : (-1 as const),
+                  onKeyDown: (event: React.KeyboardEvent) => {
+                    if (event.key === " ") {
+                      event.preventDefault();
+                      if (!event.repeat) void setMobileLanguagePreference(value);
+                      return;
+                    }
+                    const offset = languageArrowOffset[event.key];
+                    if (!offset) return;
+                    event.preventDefault();
+                    const next = options[(index + offset + options.length) % options.length].value;
+                    document.getElementById(`mobile-language-${next}`)?.focus();
+                    void setMobileLanguagePreference(next);
+                  },
+                }
+              : {})}
             onPress={() => void setMobileLanguagePreference(value)}
             style={styles.languageOption}
           >
@@ -2440,10 +2466,7 @@ function Mobile({ locale }: { locale: Locale }) {
                       ? !connected
                         ? connectionLabel
                         : lumo.activity?.description ||
-                          localize(
-                            "随时交办，持续跟进",
-                            "Assign work anytime and follow its progress",
-                          )
+                          localize("随时交办，持续跟进", "Assign and follow up")
                       : connected && current
                         ? `${workspaceName} · ${modeName} · ${savingStoppedRun ? localize("保存记录中", "Saving activity") : statusLabel(current.status)}`
                         : connectionLabel}
@@ -3371,7 +3394,11 @@ function Mobile({ locale }: { locale: Locale }) {
                         color={colors.accent}
                       />
                       <Text numberOfLines={1} style={styles.contextText}>
-                        {background ? localize("后台执行", "Run in background") : modeName}
+                        {background
+                          ? localize("后台执行", "Background")
+                          : lumoPage
+                            ? localize("Lumo 管家", "Assistant")
+                            : modeName}
                       </Text>
                       <Ionicons name="chevron-down" size={12} color={colors.muted} />
                     </Pressable>
@@ -3582,7 +3609,7 @@ function Mobile({ locale }: { locale: Locale }) {
                               : background
                                 ? localize("描述后台任务…", "Describe the background task…")
                                 : current
-                                  ? localize("继续这个对话…", "Continue this conversation…")
+                                  ? localize("继续这个对话…", "Continue chatting…")
                                   : selectedMode === "team"
                                     ? localize("描述协作任务…", "Describe the team task…")
                                     : localize("给 Agent 发送消息…", "Message the Agent…")

@@ -18,11 +18,7 @@ export function AgentRunStatus({ message }: { message: Message }) {
         <small className="execution-runtime-config">
           {configuration.model}
           {configuration.reasoningEffort
-            ? translate(
-                " · 思考深度 {0}",
-                " • Depth of reflection {0}",
-                configuration.reasoningEffort,
-              )
+            ? translate(" · 思考深度 {0}", " · Reasoning effort {0}", configuration.reasoningEffort)
             : ""}
         </small>
       )}
@@ -31,9 +27,9 @@ export function AgentRunStatus({ message }: { message: Message }) {
           {message.agentReadyAt
             ? translate(
                 "Agent 已连接，等待模型首段回复…",
-                "AgentRunStatus · Agent connected, waiting for the model's first response…",
+                "Agent connected. Waiting for the model’s first response…",
               )
-            : translate("正在连接 Agent…", "AgentRunStatus Connecting Agent…")}
+            : translate("正在连接 Agent…", "Connecting to Agent…")}
         </p>
       )}
       {health && (

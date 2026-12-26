@@ -5,7 +5,7 @@ export function StartupScreen({ error, onRetry }: { error: string; onRetry: () =
     <main
       className="startup-screen"
       role={error ? undefined : "status"}
-      aria-label={error ? undefined : translate("正在启动 Lumo", "Startup Screen Starting Lumo")}
+      aria-label={error ? undefined : translate("正在启动 Lumo", "Starting Lumo")}
       data-tauri-drag-region
     >
       <img
@@ -25,7 +25,7 @@ export function StartupScreen({ error, onRetry }: { error: string; onRetry: () =
           <p>
             {translate(
               "无法恢复工作空间，请重试。",
-              "Workspace cannot be recovered, please retry.",
+              "No workspace can be restored, please try again.",
             )}
           </p>
           <Button className="secondary" onClick={onRetry}>
@@ -33,7 +33,7 @@ export function StartupScreen({ error, onRetry }: { error: string; onRetry: () =
           </Button>
         </>
       ) : (
-        <p>{translate("正在准备你的工作空间…", "Startup Screen Initializing your workspace…")}</p>
+        <p>{translate("正在准备你的工作空间…", "Preparing your workspace...")}</p>
       )}
     </main>
   );

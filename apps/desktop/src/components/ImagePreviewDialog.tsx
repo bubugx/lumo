@@ -63,8 +63,8 @@ const scales = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 const tools = () =>
   [
     ["draw", translate("标注", "Annotate"), Pencil],
-    ["comment", translate("添加评论", "Add Comment"), MessageSquarePlus],
-    ["background", translate("移除背景", "Remove Background"), WandSparkles],
+    ["comment", translate("添加评论", "Add comment"), MessageSquarePlus],
+    ["background", translate("移除背景", "Remove background"), WandSparkles],
     ["erase", translate("擦除", "Erase"), Eraser],
     ["resize", translate("调整大小", "Resize"), Scaling],
     ["crop", translate("裁切", "Crop"), Crop],
@@ -456,7 +456,7 @@ function ImageViewer({
         <textarea
           ref={commentInput}
           aria-label={translate("图片评论", "Photo Comment")}
-          placeholder={translate("写下这处评论…", "Write down this comment...")}
+          placeholder={translate("写下这处评论…", "Write this comment…")}
           rows={3}
           maxLength={500}
           value={comment}
@@ -467,7 +467,7 @@ function ImageViewer({
           {commentAt?.number !== undefined && (
             <ToolIconButton
               type="button"
-              tooltip={translate("删除评论", "Delete Comment")}
+              tooltip={translate("删除评论", "Image Comments")}
               className="image-comment-delete"
               onClick={() => {
                 commit({ kind: "comment-update", number: commentAt.number!, text: null });
@@ -680,7 +680,7 @@ function ImageViewer({
               className="image-viewer-open"
               tooltip={translate(
                 "在系统图片查看器中打开原图",
-                "ImagePreviewDialog · Open the original image in the system image viewer.",
+                "Open the original image in the System Picture Viewer",
               )}
               disabled={busy}
               onClick={() => void run(openInSystem)}
@@ -691,7 +691,7 @@ function ImageViewer({
           )}
           <ToolIconButton
             className="icon-button"
-            tooltip={translate("复制图片", "Copy Image")}
+            tooltip={translate("复制图片", "Copy Pictures")}
             disabled={busy || !image || tool === "draw"}
             onClick={() =>
               void run(async () => {
@@ -745,7 +745,7 @@ function ImageViewer({
                   tooltip={
                     previous
                       ? translate("上一张图片", "Previous Image")
-                      : translate("下一张图片", "Next Image")
+                      : translate("下一张图片", "Previous Image")
                   }
                   tooltipSide={previous ? "right" : "left"}
                   aria-keyshortcuts={previous ? "ArrowLeft" : "ArrowRight"}
@@ -866,7 +866,7 @@ function ImageViewer({
                       <button
                         type="button"
                         className="image-viewer-pin"
-                        aria-label={translate("编辑评论 {0}", "Edit Comment {0}", item.number)}
+                        aria-label={translate("编辑评论 {0}", "Edit comment {0}", item.number)}
                         data-comment-number={item.number}
                         disabled={busy || (!!tool && tool !== "comment")}
                         style={{
@@ -920,7 +920,7 @@ function ImageViewer({
           <div className="image-viewer-options">
             {tool === "erase" && (
               <label>
-                {translate("橡皮大小", "Rubber Size ")}{" "}
+                {translate("橡皮大小", "Rubber Size")}{" "}
                 <input
                   aria-label={translate("橡皮大小", "Rubber Size")}
                   type="range"
@@ -936,11 +936,11 @@ function ImageViewer({
                 <span>
                   {translate(
                     "点击图片中要移除的背景色",
-                    "ImagePreviewDialog · Click the background color you want to remove in the image.",
+                    "Click the background color you want to remove in the image.",
                   )}
                 </span>
                 <label>
-                  {translate("容差", "Tolerance ")}{" "}
+                  {translate("容差", "Tolerance")}{" "}
                   <input
                     aria-label={translate("背景色容差", "Background color tolerance")}
                     type="range"
@@ -951,7 +951,7 @@ function ImageViewer({
                   />
                 </label>
                 <button type="button" onClick={() => markPoint({ x: 0, y: 0 })}>
-                  {translate("取左上角颜色", "Top Left Color")}
+                  {translate("取左上角颜色", "Get the color at the top-left corner")}
                 </button>
               </>
             )}
@@ -966,7 +966,7 @@ function ImageViewer({
                 }}
               >
                 <label>
-                  {translate("宽", "Width ")}{" "}
+                  {translate("宽", "Kuan")}{" "}
                   <input
                     type="number"
                     min={1}
@@ -977,7 +977,7 @@ function ImageViewer({
                   px
                 </label>
                 <label>
-                  {translate("高", "High ")}{" "}
+                  {translate("高", "High")}{" "}
                   <input
                     type="number"
                     min={1}
@@ -1018,9 +1018,9 @@ function ImageViewer({
                   }
                 }}
               >
-                <span>{translate("拖动选择裁切区域", "Drag Selection")}</span>
+                <span>{translate("拖动选择裁切区域", "Drag to select the cropping area")}</span>
                 <label>
-                  {translate("宽", "Width ")}{" "}
+                  {translate("宽", "Kuan")}{" "}
                   <input
                     type="number"
                     min={1}
@@ -1037,7 +1037,7 @@ function ImageViewer({
                   px
                 </label>
                 <label>
-                  {translate("高", "High ")}{" "}
+                  {translate("高", "High")}{" "}
                   <input
                     type="number"
                     min={1}
@@ -1064,7 +1064,7 @@ function ImageViewer({
               </form>
             )}
             <button type="button" onClick={() => selectTool()}>
-              {translate("完成", "Client Updates Completed")}
+              {translate("完成", "Done")}
             </button>
           </div>
         )}

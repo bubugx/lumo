@@ -61,18 +61,18 @@ export default function SpreadsheetPreview({
   }, [data, delimiter, sheetName]);
   if (error)
     return (
-      <ErrorState error={error} title={translate("无法预览表格", "Spreadsheet Preview cannot preview the spreadsheet")} />
+      <ErrorState error={error} title={translate("无法预览表格", "Unable to preview table")} />
     );
   if (!sheets)
     return (
       <div className="tool-empty" role="status">
-        {translate("正在读取表格…", "Spreadsheet Preview is reading the spreadsheet…")}
+        {translate("正在读取表格…", "Is reading the spreadsheet…")}
       </div>
     );
   if (!sheets.length)
     return (
       <div className="tool-empty">
-        {translate("此工作簿没有工作表", "Spreadsheet Preview shows no worksheets in this workbook")}
+        {translate("此工作簿没有工作表", "This workbook does not have a sheet")}
       </div>
     );
   const sheet = sheets[Number(active)] || sheets[0];
@@ -92,12 +92,12 @@ export default function SpreadsheetPreview({
   return (
     <section
       className="spreadsheet-preview"
-      aria-label={translate("电子表格预览", "Spreadsheet Preview shows spreadsheet preview")}
+      aria-label={translate("电子表格预览", "Spreadsheet Preview")}
     >
       <header>
         {sheets.length > 1 ? (
           <Select
-            label={translate("工作表", "Sheet")}
+            label={translate("工作表", "Worksheet")}
             value={active}
             options={sheets.map((s, i) => ({ value: String(i), label: s.name }))}
             onValueChange={(value) => {
@@ -110,16 +110,16 @@ export default function SpreadsheetPreview({
         )}
         <span>
           {sheet.totalRows === undefined
-            ? translate("前 {0} 行", "Spreadsheet Preview shows {0} rows", spreadsheetRowLimit)
-            : translate("{0} 行", "{0} line", sheet.totalRows)}
+            ? translate("前 {0} 行", "Former {0} line", spreadsheetRowLimit)
+            : translate("{0} 行", "{0} row", sheet.totalRows)}
           {translate(
             " · {0}{1} 列",
-            " Spreadsheet Preview shows {0}{1} column",
+            " {0} {1} column",
             sheet.truncatedColumns ? translate("前 ", "Front ") : "",
             sheet.columns,
           )}
           {sheet.totalRows !== undefined && sheet.totalRows > spreadsheetRowLimit
-            ? translate(" · 预览前 {0} 行", " · Preview the first {0} rows", spreadsheetRowLimit)
+            ? translate(" · 预览前 {0} 行", " • {0} line prior to preview", spreadsheetRowLimit)
             : ""}
         </span>
       </header>
@@ -127,14 +127,14 @@ export default function SpreadsheetPreview({
         <div
           className="preview-pagination"
           role="group"
-          aria-label={translate("表格行分页", "Table Row Pages")}
+          aria-label={translate("表格行分页", "Spreadsheet row pagination")}
         >
           <Button disabled={page === 0} onClick={() => goToPage(page - 1)}>
-            {translate("上一页", "Previous page")}
+            {translate("上一页", "Previous Page")}
           </Button>
           <span>
             {firstRow + 1}–{lastRow} / {sheet.rows.length}
-            {translate(" 行", " Okay.")}
+            {translate(" 行", " Row")}
           </span>
           <Button disabled={lastRow === sheet.rows.length} onClick={() => goToPage(page + 1)}>
             {translate("下一页", "Next page")}
@@ -143,12 +143,12 @@ export default function SpreadsheetPreview({
       )}
       <div className="spreadsheet-scroll" ref={scroll}>
         {!sheet.rows.length ? (
-          <div className="tool-empty">{translate("此表格没有数据", "Spreadsheet Preview shows no data")}</div>
+          <div className="tool-empty">{translate("此表格没有数据", "Shows no data")}</div>
         ) : (
           <table>
             <thead>
               <tr>
-                <th aria-label={translate("行号", "Line Numbers")} />
+                <th aria-label={translate("行号", "Row number")} />
                 {Array.from({ length: sheet.columns }, (_, i) => (
                   <th key={i}>{columnName(i)}</th>
                 ))}

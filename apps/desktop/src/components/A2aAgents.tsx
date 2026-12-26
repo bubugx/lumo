@@ -34,7 +34,7 @@ export function A2aAgents({
     const confirmed = await confirmAction(
       translate(
         "移除「{0}」及其保存的连接凭证？",
-        "Remove «{0}» and saved connection credentials?",
+        "Remove {0} and its saved connection?",
         agent.name,
       ),
       {
@@ -80,7 +80,7 @@ export function A2aAgents({
                     )}
                   </div>
                   <Button className="secondary" onClick={() => onEdit(agent)}>
-                    {translate("配置", "Configure")}
+                    {translate("配置", "Configuring")}
                   </Button>
                 </article>
               </Context.Trigger>
@@ -101,7 +101,7 @@ export function A2aAgents({
           );
         })}
         {!agents.length && (
-          <Empty title={translate("尚未连接 A2A Agent", "A2aAgents not connected")} size="compact" />
+          <Empty title={translate("尚未连接 A2A Agent", "Unconnected A2A Agent")} size="compact" />
         )}
       </div>
       {editing && <ConnectionForm agent={editing} onClose={() => onEdit(undefined)} />}
@@ -188,8 +188,8 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
     <Modal
       title={
         existing
-          ? translate("配置 {0}", "A2aAgents Configure {0}", agent.name)
-          : translate("添加 A2A Agent", "Add A2A Agent")
+          ? translate("配置 {0}", "Configure {0}", agent.name)
+          : translate("添加 A2A Agent", "Adding A2A Agent")
       }
       onClose={() => !busy && onClose()}
     >
@@ -210,7 +210,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
         {!existing && (
           <div className="a2a-card-import">
             <label>
-              {translate("Agent Card 地址", "A2aAgents Card address")}
+              {translate("Agent Card 地址", "Agent Card Address")}
               <Input
                 value={card}
                 placeholder="https://agent.example.com/.well-known/agent-card.json"
@@ -236,7 +236,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
                   });
                   setMessage({
                     error: false,
-                    text: translate("已读取 Agent Card", "A2aAgents Card read"),
+                    text: translate("已读取 Agent Card", "Read Agent Card"),
                   });
                 })
               }
@@ -270,7 +270,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
             <Input
               required
               maxLength={64}
-              placeholder={translate("如 0.3 或 1.1", "If 0.3 or 1.1")}
+              placeholder={translate("如 0.3 或 1.1", "0.3 or 1.1")}
               value={connection.version}
               onChange={(event) => change({ version: event.target.value })}
             />
@@ -290,7 +290,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
         </div>
         {version && !legacy && (
           <label>
-            {translate("租户", "Tenants")}
+            {translate("租户", "Tenant")}
             <Input
               value={connection.tenant || ""}
               onChange={(e) => change({ tenant: e.target.value })}
@@ -302,10 +302,10 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
             checked={connection.streaming}
             onChange={(e) => change({ streaming: e.target.checked })}
           />
-          {translate("流式响应", "Fluid Response")}
+          {translate("流式响应", "Streaming response")}
         </label>
         <label>
-          {translate("Bearer 令牌", "Bearer Decal")}
+          {translate("Bearer 令牌", "Bearer token")}
           <Input
             type="password"
             autoComplete="new-password"
@@ -352,12 +352,12 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
               }
             >
               <Plus size={14} />
-              {translate(" 添加请求头", " Add Request Header")}
+              {translate(" 添加请求头", " Add request header")}
             </Button>
             {headerRows?.map(({ id, name, value }, index) => (
               <div className="a2a-header-row" key={id}>
                 <Input
-                  aria-label={translate("请求头名称 {0}", "Request name {0}", index + 1)}
+                  aria-label={translate("请求头名称 {0}", "Request header name {0}", index + 1)}
                   placeholder={translate("名称", "Name")}
                   autoCapitalize="off"
                   spellCheck={false}
@@ -373,7 +373,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
                   }
                 />
                 <Input
-                  aria-label={translate("请求头值 {0}", "Request Header {0}", index + 1)}
+                  aria-label={translate("请求头值 {0}", "Request header value {0}", index + 1)}
                   placeholder={translate("值", "Value")}
                   type="password"
                   autoComplete="new-password"
@@ -434,11 +434,11 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
             onClick={() =>
               void perform("test", async () => {
                 await call("a2a_test", { agent: clean, tokenOverride: token?.trim(), headers });
-                setMessage({ error: false, text: translate("连接成功", "Connected successfully") });
+                setMessage({ error: false, text: translate("连接成功", "Connection Success") });
               })
             }
           >
-            {translate("测试连接", "Test Connections")}
+            {translate("测试连接", "Test Connection")}
           </Button>
           <Button
             className="primary"

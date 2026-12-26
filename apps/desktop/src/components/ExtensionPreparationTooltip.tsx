@@ -26,7 +26,7 @@ export function ExtensionPreparationTooltip({ state }: { state?: ExtensionEditor
       <p>{extensionPreparationMessage(state?.stage, download)}</p>
       {downloading && (
         <progress
-          aria-label={translate("编辑器环境下载进度", "ExtensionPreparationTooltip Editor environment download progress")}
+          aria-label={translate("编辑器环境下载进度", "Editor environment download progress")}
           max={download.total || undefined}
           value={download.total ? download.bytes : undefined}
         />
@@ -54,7 +54,7 @@ export function ExtensionPreparationTooltip({ state }: { state?: ExtensionEditor
       <span className="extension-preparation-tooltip-time">
         {translate("已用时 ", "Used ")}
         {state?.elapsed ?? 0}
-        {translate(" 秒", " Seconds")}
+        {translate(" 秒", " sec")}
       </span>
     </div>
   );

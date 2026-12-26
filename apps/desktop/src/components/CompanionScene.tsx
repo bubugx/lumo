@@ -528,7 +528,7 @@ export function Companion({
         <img
           draggable={false}
           src="/mascot/lumo.png"
-          alt={translate("握着光之魔法棒的 Lumo", "CompanionScene Lumo holding the wand of light magic.")}
+          alt={translate("握着光之魔法棒的 Lumo", "Lumo holding the wand of light magic.")}
         />
       )}
     </div>

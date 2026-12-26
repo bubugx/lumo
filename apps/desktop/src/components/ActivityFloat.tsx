@@ -171,7 +171,7 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
       className="execution-float"
       hidden={!visible}
       inert={inert}
-      aria-label={translate("会话执行概览", "Overview of session execution")}
+      aria-label={translate("会话执行概览", "Session execution overview")}
     >
       {concierge && session ? (
         <LumoTasks sessionId={session.id} variant="panel" />
@@ -271,14 +271,14 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
         {!processes.length && (
           <p className="execution-empty">
             {terminalError
-              ? translate("无法读取本机进程", "Could not initialise Bonobo")
+              ? translate("无法读取本机进程", "Unable to read local processes")
               : translate("暂无后台进程", "No backstage process for the moment")}
           </p>
         )}
       </section>
       <section>
         <header>
-          <span>{translate("来源", "Activity Float")}</span>
+          <span>{translate("来源", "Source")}</span>
           <UiButton
             className="icon-button"
             aria-label={translate("添加来源", "Add Source")}
@@ -312,7 +312,7 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
         {!!overview.sources.length && (
           <UiButton className="execution-see-all" onClick={() => openSources(session!.id)}>
             <ListTree size={13} />
-            {translate("查看全部", "View All ")}
+            {translate("查看全部", "View All")}
             {overview.sources.length > 2
               ? translate(" {0} 项", " {0} item", overview.sources.length)
               : ""}

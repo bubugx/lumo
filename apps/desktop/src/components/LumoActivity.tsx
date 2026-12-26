@@ -122,7 +122,7 @@ function buildActivities(
       at: schedule.createdAt || schedule.updatedAt || 0,
       title: schedule.name,
       detail: translate("已创建定时任务", "Scheduled task created"),
-      status: schedule.enabled ? translate("已启用", "Enabled") : translate("已暂停", "Execution Paused"),
+      status: schedule.enabled ? translate("已启用", "Enabled") : translate("已暂停", "Paused"),
       kind: "schedule",
     });
   }

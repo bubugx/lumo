@@ -64,17 +64,17 @@ export const ExecutionTrace = memo(
     const current = visible.filter((b) => b.type !== "text").at(-1);
     const currentLabel = current ? activityLabel(current) : undefined;
     const label = stopped
-      ? translate("执行记录", "Execution Trace")
+      ? translate("执行记录", "Execute records")
       : working
         ? message.status === "approval"
-          ? translate("等待你的确认", "Wait for your confirmation.")
+          ? translate("等待你的确认", "Waiting for your confirmation.")
           : agentHealthLabel(message) || translate("正在工作", "Working")
         : message.status === "cancelled"
           ? translate("已停止", "Stopped")
           : runFailed
-            ? translate("执行失败", "Execution Failed")
+            ? translate("执行失败", "Run failed")
             : failed
-              ? translate("执行记录", "Execution Trace")
+              ? translate("执行记录", "Execute records")
               : translate("已完成", "Done");
     const health = working || stopped ? message.agentHealth : undefined;
     if (!visible.length && !health) return null;
@@ -105,15 +105,12 @@ export const ExecutionTrace = memo(
             {currentLabel.kind === "log"
               ? message.agentReadyAt
                 ? translate("等待模型响应…", "Waiting for model response...")
-                : translate("正在连接 Agent…", "AgentRunStatus Connecting Agent…")
+                : translate("正在连接 Agent…", "Connecting to Agent…")
               : [currentLabel.label, currentLabel.detail].filter(Boolean).join(" ")}
           </span>
         )}
         {open && (
-          <div
-            className="execution-details"
-            aria-label={translate("执行过程", "Implementation process")}
-          >
+          <div className="execution-details" aria-label={translate("执行过程", "Run details")}>
             {visible.map((b) =>
               b.type === "text" ? (
                 <div className="markdown process-comment" key={b.id}>
@@ -193,7 +190,7 @@ const ExecutionItem = memo(function ExecutionItem({
       <div className="execution-item image">
         <div className="execution-line">
           <Images size={14} />
-          <span>{translate("已查看 1 张图像", "Execution trace has viewed 1 image.")}</span>
+          <span>{translate("已查看 1 张图像", "Has viewed 1 image.")}</span>
         </div>
         <ToolImage
           path={imagePath}
@@ -245,7 +242,7 @@ const ExecutionItem = memo(function ExecutionItem({
         <div className="execution-output">
           {(block.textSource || (source && block.truncated)) && !full && (
             <p role="status">
-              {readError || translate("正在读取完整执行记录…", "Execution trace is currently reading complete execution records…")}
+              {readError || translate("正在读取完整执行记录…", "Reading full executor record...")}
             </p>
           )}
           {sections.map((s, i) => (

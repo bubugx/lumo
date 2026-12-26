@@ -32,14 +32,14 @@ const steps = [
   {
     id: "welcome",
     get eyebrow() {
-      return translate("你好，这里是 Lumo", "Message: Create session branch");
+      return translate("你好，这里是 Lumo", "Hello, this is Lumo");
     },
     get title() {
       return (
         <>
-          {translate("从一句话，", "Tasks and outcomes.")}
+          {translate("从一句话，", "In a word,")}
           <br />
-          {translate("到可检查的成果。", "Message: Branch history origin")}
+          {translate("到可检查的成果。", "To detectable results.")}
         </>
       );
     },
@@ -52,22 +52,19 @@ const steps = [
     state: "idle",
     icon: Sparkles,
     get caption() {
-      return translate(
-        "会话 · 任务 · 工具 · 交付",
-        "Onboarding Session · Task · Tools · Delivery.",
-      );
+      return translate("会话 · 任务 · 工具 · 交付", "Sessions • Tasks. Tools. Delivery");
     },
     chips: [
       {
         icon: MessageSquare,
         get label() {
-          return translate("Agent 与模型", "Hello, this is Lumo");
+          return translate("Agent 与模型", "Agent & Model");
         },
       },
       {
         icon: ListChecks,
         get label() {
-          return translate("任务与成果", "From a single sentence,");
+          return translate("任务与成果", "Mandate and results");
         },
       },
       {
@@ -101,17 +98,14 @@ const steps = [
   {
     id: "workbench",
     get eyebrow() {
-      return translate("让专业工具参与工作", "To checkable deliverables.");
+      return translate("让专业工具参与工作", "Involving professional tools");
     },
     get title() {
       return (
         <>
-          {translate("文档、设计与代码，", "Agents and models")}
+          {translate("文档、设计与代码，", "Document, design and code.")}
           <br />
-          {translate(
-            "都能成为成果。",
-            "Documents, design, and code, let professional tools participate in work.",
-          )}
+          {translate("都能成为成果。", "Can all become deliverables.")}
         </>
       );
     },
@@ -163,17 +157,14 @@ const steps = [
   {
     id: "team",
     get eyebrow() {
-      return translate(
-        "从会话跟进到任务",
-        "From session follow-up to tasks, all can become deliverables.",
-      );
+      return translate("从会话跟进到任务", "Follow a session into its task");
     },
     get title() {
       return (
         <>
-          {translate("任务有人接，", "Tasks are taken on.")}
+          {translate("任务有人接，", "Task taken by someone,")}
           <br />
-          {translate("成果有人验。", "Deliverables are checked.")}
+          {translate("成果有人验。", "The results have been tested.")}
         </>
       );
     },
@@ -188,7 +179,7 @@ const steps = [
     get caption() {
       return translate(
         "任务看板 · 角色分工 · 交接与验收",
-        "Task watch. Role-sharing. Hand-over and acceptance",
+        "Task board · Role allocation · Handover and acceptance",
       );
     },
     chips: [],
@@ -198,7 +189,7 @@ const steps = [
         get text() {
           return translate(
             "在任务看板按队列跟进，验收通过后标为完成",
-            "Follow up in queues on the task watch board and mark completion after acceptance",
+            "Follow the queue on the task board, mark as completed after acceptance.",
           );
         },
       },
@@ -207,7 +198,7 @@ const steps = [
         get text() {
           return translate(
             "用 @角色 指派工作，或开启角色模式协作与交接",
-            "Use @play to assign jobs, or start role mode collaboration and interface",
+            "Use @role to assign tasks or collaborate and hand over with role mode",
           );
         },
       },
@@ -216,21 +207,21 @@ const steps = [
   {
     id: "automation",
     get eyebrow() {
-      return translate("把例行工作交给计划", "Hand over routine work to planning");
+      return translate("把例行工作交给计划", "Let the execution computer handle routine tasks");
     },
     get title() {
       return (
         <>
-          {translate("设好时间，", "Tasks and deliverables.")}
+          {translate("设好时间，", "# Set the time #")}
           <br />
-          {translate("持续收到成果。", "Continuously receive deliverables.")}
+          {translate("持续收到成果。", "Results received on an ongoing basis.")}
         </>
       );
     },
     get description() {
       return translate(
         "日报、巡检和资料整理可以按计划执行。也可以让 Agent 帮你创建定时任务，核对执行内容、时间和权限后再启用。",
-        "Daily newspapers, inspections and documentation can be carried out as planned.",
+        "Daily reports, inspections, and document organization can be scheduled. Agents can also create scheduled tasks, review the execution content, time, and permissions before enabling.",
       );
     },
     state: "running",
@@ -245,19 +236,19 @@ const steps = [
       {
         icon: Clock3,
         get label() {
-          return translate("每天 09:00", "Daily at 09:00");
+          return translate("每天 09:00", "0.9 per day");
         },
       },
       {
         icon: Workflow,
         get label() {
-          return translate("复用工作流", "Set a time,");
+          return translate("复用工作流", "Reuse workflow");
         },
       },
       {
         icon: Bell,
         get label() {
-          return translate("查看结果通知", "Check result notifications");
+          return translate("查看结果通知", "View Results Notification");
         },
       },
     ],
@@ -276,7 +267,7 @@ const steps = [
         get text() {
           return translate(
             "用工作流复用步骤，用 /goal、/loop 持续推进",
-            "Use workflows to reuse steps, and continue with /goal and /loop.",
+            "Use workflows to reuse steps, use /goal, /loop to continue",
           );
         },
       },
@@ -293,14 +284,14 @@ const steps = [
     get note() {
       return translate(
         "计划由电脑上的 Lumo 调度，退出或休眠后不会继续执行。",
-        "The scheduling by the local Lumo computer will pause if you exit or put it to sleep.",
+        "The plan is scheduled to be carried out by Lumo on the computer and will not continue after exit or hibernation.",
       );
     },
   },
   {
     id: "devices",
     get eyebrow() {
-      return translate("换个设备，接着跟进", "Switch to another device, and continue tracking");
+      return translate("换个设备，接着跟进", "Change the equipment and follow up.");
     },
     get title() {
       return (
@@ -329,19 +320,19 @@ const steps = [
       {
         icon: Laptop,
         get label() {
-          return translate("工作电脑", "Reuse workflow.");
+          return translate("工作电脑", "Work computer");
         },
       },
       {
         icon: Smartphone,
         get label() {
-          return translate("手机跟进", "Work computer.");
+          return translate("手机跟进", "Cell phone follow.");
         },
       },
       {
         icon: MessageSquare,
         get label() {
-          return translate("继续原会话", "Phone follow-up.");
+          return translate("继续原会话", "Continue the original session");
         },
       },
     ],
@@ -369,7 +360,7 @@ const steps = [
         get text() {
           return translate(
             "项目与执行留在所属电脑，文件不会自动同步",
-            "Project is not automatically synchronised with the execution left on the parent computer",
+            "Projects and agents stay on the owning computer, files will not be automatically synced",
           );
         },
       },
@@ -386,13 +377,13 @@ const steps = [
     get eyebrow() {
       return translate(
         "接入 Agent，带上已有积累",
-        "Onboarding Connect Agent, bring over existing accumulation.",
+        "Connect to the Agent, bring along existing accumulation",
       );
     },
     get title() {
       return (
         <>
-          {translate("熟悉的配置，", "Familiar configuration,")}
+          {translate("熟悉的配置，", "A familiar configuration,")}
           <br />
           {translate("之前的工作。", "From the previous work.")}
         </>
@@ -445,7 +436,7 @@ export function FeatureTour({ onClose }: { onClose: () => void }) {
               <Wand2 size={18} /> Lumo
             </span>
             <UiButton className="text-button" onClick={onClose}>
-              {translate("跳过引导", "Continue current session.")}
+              {translate("跳过引导", "Skip Guide")}
             </UiButton>
           </header>
           <div className="onboarding-body">
@@ -503,11 +494,11 @@ export function FeatureTour({ onClose }: { onClose: () => void }) {
                       {translate("比如，开始一个需求", "For example, start a requirement")}
                     </small>
                     <div>
-                      <span>{translate("产品梳理", "Skip onboarding.")}</span>
+                      <span>{translate("产品梳理", "Product Combination")}</span>
                       <ArrowRight size={13} />
                       <span>{translate("开发实现", "Development Achieved")}</span>
                       <ArrowRight size={13} />
-                      <span>{translate("独立复核", "Development implementation.")}</span>
+                      <span>{translate("独立复核", "Independent review")}</span>
                     </div>
                     <p>
                       {translate(
@@ -525,13 +516,13 @@ export function FeatureTour({ onClose }: { onClose: () => void }) {
             <div
               className="onboarding-steps"
               role="group"
-              aria-label={translate("引导步骤", "Independent review.")}
+              aria-label={translate("引导步骤", "Lead steps")}
             >
               {steps.map((_, i) => (
                 <UiButton
                   key={i}
                   className={i === step ? "active" : ""}
-                  aria-label={translate("第 {0} 步", "Step {0}", i + 1)}
+                  aria-label={translate("第 {0} 步", "{0} Step", i + 1)}
                   aria-current={i === step ? "step" : undefined}
                   onClick={() => setStep(i)}
                 />
@@ -541,7 +532,7 @@ export function FeatureTour({ onClose }: { onClose: () => void }) {
               {step > 0 && (
                 <UiButton className="secondary" onClick={() => setStep((s) => s - 1)}>
                   <ArrowLeft size={15} />
-                  {translate("上一步", "Onboarding steps.")}
+                  {translate("上一步", "Previous")}
                 </UiButton>
               )}
               <UiButton
@@ -551,7 +542,7 @@ export function FeatureTour({ onClose }: { onClose: () => void }) {
                 {lastStep
                   ? translate("开始使用 Lumo", "Get started with Lumo")
                   : step === 0
-                    ? translate("认识 Lumo", "Introducing Lumo")
+                    ? translate("认识 Lumo", "Introduce Lumo")
                     : translate("继续", "Continue")}
                 <ArrowRight size={15} />
               </UiButton>
@@ -583,7 +574,7 @@ function WorkbenchScene() {
           <div className="mini-user">
             {translate(
               "把这份需求做成可检查的成果",
-              "Onboarding Turn this requirement into checkable deliverables.",
+              "Turn this requirement into a checkable deliverable",
             )}
           </div>
           <div className="mini-reply">
@@ -596,13 +587,13 @@ function WorkbenchScene() {
           </div>
           <div className="mini-code">
             <code>
-              <em>{translate("需求说明", "Previous step.")}</em>.md
+              <em>{translate("需求说明", "Statement of needs")}</em>.md
             </code>
             <code>
-              <em>{translate("交互设计", "Requirement summary.")}</em>.design
+              <em>{translate("交互设计", "Interactive design")}</em>.design
             </code>
             <code>
-              <em>{translate("项目提案", "Interaction design.")}</em>.docx
+              <em>{translate("项目提案", "Project proposals")}</em>.docx
             </code>
             <div className="mini-scanline" />
           </div>
@@ -627,7 +618,7 @@ function WorkbenchScene() {
       </div>
       <span className="scene-callout">
         <Check size={12} />
-        {translate("查看成果，也检查过程", "View deliverables and check progress")}
+        {translate("查看成果，也检查过程", "View results and check processes")}
       </span>
     </div>
   );
@@ -653,11 +644,11 @@ function TeamScene() {
       </div>
       <div className="team-role role-product">
         <FileText size={21} />
-        <span>{translate("产品", "Project proposal.")}</span>
+        <span>{translate("产品", "Products")}</span>
       </div>
       <div className="team-role role-engineer">
         <Code2 size={21} />
-        <span>{translate("工程师", "Product.")}</span>
+        <span>{translate("工程师", "Engineer")}</span>
       </div>
       <div className="team-role role-designer">
         <Sparkles size={21} />
@@ -669,10 +660,7 @@ function TeamScene() {
       </div>
       <span className="team-context">
         <MessageSquare size={12} />
-        {translate(
-          "按需共享交接与成果",
-          "Onboarding - On-demand sharing of handovers and deliverables",
-        )}
+        {translate("按需共享交接与成果", "Share handovers and results as required")}
       </span>
     </div>
   );

@@ -98,6 +98,16 @@ function GuideContent({ source, developer }: { source: string; developer: boolea
               <h2 id={sections.find((s) => s.title === String(children))?.id}>{children}</h2>
             ),
             img: ({ src, alt }) => <img src={src} alt={alt} loading="lazy" decoding="async" />,
+            table: ({ children }) => (
+              <div
+                className="doc-table"
+                role="group"
+                aria-label={t("可横向滚动的表格", "Horizontally scrollable table")}
+                tabIndex={0}
+              >
+                <table>{children}</table>
+              </div>
+            ),
             pre: ({ children }) => (
               <div className="doc-code">
                 <UiButton

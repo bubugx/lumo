@@ -44,7 +44,7 @@ export function PluginGuide({ onBack }: { onBack: () => void }) {
   return (
     <section
       className="plugin-guide"
-      aria-label={translate("插件开发文档", "Plugin development documentation")}
+      aria-label={translate("插件开发文档", "Plugin Development Document")}
     >
       <UiButton className="text-button plugin-guide-back" onClick={onBack}>
         <ArrowLeft size={15} />
@@ -55,7 +55,7 @@ export function PluginGuide({ onBack }: { onBack: () => void }) {
           className="plugin-guide-toc"
           aria-label={translate("插件文档目录", "Plugin documentation directory")}
         >
-          <span>{translate("开发指南 · API v1", "PluginGuide Developer Guide · API v1")}</span>
+          <span>{translate("开发指南 · API v1", "Developer Guide · API v1")}</span>
           {sections.map((section) => (
             <UiButton
               key={section.id}

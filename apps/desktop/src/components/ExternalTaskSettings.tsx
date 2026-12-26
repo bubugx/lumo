@@ -30,7 +30,7 @@ const taskPermissions = {
     get description() {
       return translate(
         "可将外部执行的工作登记为执行中、待审核或已完成，并附上依据。",
-        "External execution tasks can be registered as in progress, awaiting review, or completed, with justification provided.",
+        "Externally executed work can be registered as being ongoing, pending audit or completed, with a basis attached.",
       );
     },
   },
@@ -128,7 +128,7 @@ export function ExternalTaskSettings({
         throw Error(
           translate(
             "授权申请已过期或已处理。",
-            "ExternalTaskSettings · Authorization request has expired or has been processed.",
+            "Authorization request has expired or has been processed.",
           ),
         );
       returnFocus.current = "request";
@@ -182,7 +182,7 @@ export function ExternalTaskSettings({
                 <p role="status">
                   {status
                     ? resource
-                      ? translate("接口运行中", "Interface running")
+                      ? translate("接口运行中", "Interface Running")
                       : translate("接口已关闭", "Interface closed")
                     : statusError
                       ? translate("接口状态暂不可用", "Interface status not available")
@@ -205,7 +205,7 @@ export function ExternalTaskSettings({
                 {resource
                   ? translate("关闭接口", "Close Interface")
                   : status || !statusError
-                    ? translate("开启接口", "Open interface")
+                    ? translate("开启接口", "Enable Interface")
                     : translate("重试", "Try again")}
               </Button>
             </div>
@@ -236,7 +236,7 @@ export function ExternalTaskSettings({
             {status && !resource && (
               <details className="inbox-source-disclosure">
                 <summary>
-                  {translate("端口与 HTTPS 入口", "ExternalTaskSettings · Port and HTTPS entry.")}
+                  {translate("端口与 HTTPS 入口", "Port and HTTPS entrance")}
                   <ChevronDown size={14} aria-hidden="true" />
                 </summary>
                 <div className="inbox-source-detail-body">
@@ -254,7 +254,7 @@ export function ExternalTaskSettings({
                     </label>
                     <label>
                       <span>
-                        {translate("外部 HTTPS 入口（可选）", "ExternalTaskSettings · Optional external HTTPS entry.")}
+                        {translate("外部 HTTPS 入口（可选）", "Optional external HTTPS entry.")}
                       </span>
                       <Input
                         type="url"
@@ -277,7 +277,7 @@ export function ExternalTaskSettings({
               <p role="alert" className="external-task-error">
                 {translate(
                   "请在「端口与 HTTPS 入口」中填写 1024–65535 之间的端口。",
-                  "Fill in a port between 1024 and 65535 in the \"Ports and HTTPS Entry\" section.",
+                  "Please fill in the port between 1024–65535 on the Port and HTTPS portal.",
                 )}
               </p>
             )}
@@ -333,13 +333,13 @@ export function ExternalTaskSettings({
           {((resource && clients.length > 0) || pending.length > 0 || grants.length > 0) && (
             <section className="external-task-access">
               <h3 ref={requestHeading} tabIndex={-1}>
-                {translate("任务授权", "Mandate")}
+                {translate("任务授权", "Task Authorization")}
               </h3>
               {!pending.length && !grants.length && (
                 <p>
                   {translate(
                     "客户端发起 OAuth 连接后，返回这里选择允许的项目和操作。",
-                    "After the client initiates OAuth connection, choose projects and operations here.",
+                    "After the client initiates the OAuth connection, returns here to select the permitted items and operations.",
                   )}
                 </p>
               )}
@@ -357,7 +357,7 @@ export function ExternalTaskSettings({
                     disabled={busy}
                     onClick={() => void openConsent(request)}
                   >
-                    {translate("审核接入申请", "Review of access requests")}
+                    {translate("审核接入申请", "Reviewing access application")}
                   </Button>
                 </div>
               ))}
@@ -436,15 +436,12 @@ export function ExternalTaskSettings({
           </p>
           <div className="external-task-fields">
             <label>
-              <span>{translate("客户端名称", "Client name")}</span>
+              <span>{translate("客户端名称", "Client Name")}</span>
               <Input value={clientName} onChange={(event) => setClientName(event.target.value)} />
             </label>
             <label>
               <span>
-                {translate(
-                  "OAuth 回调地址，每行一个",
-                  "ExternalTaskSettings · OAuth callback address, one per line.",
-                )}
+                {translate("OAuth 回调地址，每行一个", "OAuth callback address, one per line.")}
               </span>
               <Textarea value={callbacks} onChange={(event) => setCallbacks(event.target.value)} />
             </label>
@@ -472,7 +469,7 @@ export function ExternalTaskSettings({
       {consent && (
         <div className="external-task-form">
           <h3 ref={formHeading} tabIndex={-1}>
-            {translate("审核 ", "Audit ")}
+            {translate("审核 ", "Review ")}
             {consent.clientName}
             {translate(" 的接入申请", " Access request")}
           </h3>
@@ -511,14 +508,14 @@ export function ExternalTaskSettings({
           {error && <p role="alert">{error}</p>}
           <div className="inbox-source-actions">
             <Button className="secondary" disabled={busy} onClick={() => setConsent(undefined)}>
-              {translate("返回", "Back")}
+              {translate("返回", "Return")}
             </Button>
             <Button
               className="secondary"
               disabled={busy}
               onClick={() => void resolveConsent(false)}
             >
-              {translate("拒绝申请", "Applications denied")}
+              {translate("拒绝申请", "Reject Application")}
             </Button>
             <Button
               className="primary"

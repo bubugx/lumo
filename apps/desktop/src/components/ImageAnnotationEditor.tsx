@@ -381,7 +381,7 @@ export function ImageAnnotationEditor({
         data-tool={tool}
         data-selected={selected !== undefined || undefined}
         tabIndex={0}
-        aria-label={translate("图片标注画布", "Pictures Tag Sheets")}
+        aria-label={translate("图片标注画布", "Image annotation canvas")}
         onKeyDown={onKeyDown}
         onPointerDown={start}
         onPointerMove={drag}
@@ -395,7 +395,7 @@ export function ImageAnnotationEditor({
           className="image-annotation-text"
           data-inline-image-editor
           type="text"
-          aria-label={translate("标注文本", "Mark text")}
+          aria-label={translate("标注文本", "Annotation text")}
           maxLength={120}
           spellCheck={false}
           style={{
@@ -423,7 +423,7 @@ export function ImageAnnotationEditor({
         <div
           className="image-viewer-tools image-annotation-tools"
           role="group"
-          aria-label={translate("标注工具", "Tag Tool")}
+          aria-label={translate("标注工具", "Annotation tool")}
           onKeyDown={onKeyDown}
         >
           {annotationTools().map(([id, label, Icon]) => (
@@ -451,7 +451,7 @@ export function ImageAnnotationEditor({
             />
           </Tooltip>
           <ToolIconButton
-            tooltip={translate("擦除标注", "Erase the labels")}
+            tooltip={translate("擦除标注", "Erase annotation")}
             tooltipSide="top"
             aria-pressed={tool === "erase"}
             onClick={() => selectTool("erase")}
@@ -460,7 +460,7 @@ export function ImageAnnotationEditor({
           </ToolIconButton>
           <span className="image-viewer-divider" aria-hidden="true" />
           <ToolIconButton
-            tooltip={translate("撤销标注", "Unmark")}
+            tooltip={translate("撤销标注", "Undo annotation")}
             tooltipSide="top"
             disabled={!history.cursor}
             onClick={() => stepHistory(-1)}
@@ -468,7 +468,7 @@ export function ImageAnnotationEditor({
             <Undo2 size={17} aria-hidden="true" />
           </ToolIconButton>
           <ToolIconButton
-            tooltip={translate("重做标注", "Remark")}
+            tooltip={translate("重做标注", "Redo annotation")}
             tooltipSide="top"
             disabled={history.cursor === history.versions.length - 1}
             onClick={() => stepHistory(1)}
@@ -484,7 +484,7 @@ export function ImageAnnotationEditor({
             {translate("保存", "Save")}
           </ToolIconButton>
           <ToolIconButton
-            tooltip={translate("取消标注", "Unmark")}
+            tooltip={translate("取消标注", "Cancel annotation")}
             tooltipSide="top"
             onClick={onCancel}
           >

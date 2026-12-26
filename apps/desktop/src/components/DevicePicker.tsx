@@ -39,7 +39,7 @@ export function DevicePicker({
       trigger={
         <UiButton className="plain" disabled={disabled}>
           <Monitor size={14} />
-          {translate("协作电脑", "Collaboration computers ")}
+          {translate("协作电脑", "Collaboration computers")}
           {session.deviceTargets?.length ? ` ${session.deviceTargets.length}` : ""}
         </UiButton>
       }
@@ -72,7 +72,10 @@ export function DevicePicker({
                   options={[
                     {
                       value: "",
-                      label: translate("选择目标电脑的项目", "Choose a project on the target computer"),
+                      label: translate(
+                        "选择目标电脑的项目",
+                        "Choose a project on the target computer",
+                      ),
                     },
                     ...(t.state?.snapshot.workspaces || []).map((w) => ({
                       value: w.id,
@@ -87,7 +90,10 @@ export function DevicePicker({
                   options={[
                     {
                       value: "",
-                      label: translate("选择目标电脑的执行器", "Choose an agent on the target computer"),
+                      label: translate(
+                        "选择目标电脑的执行器",
+                        "Choose an agent on the target computer",
+                      ),
                     },
                     ...(t.state?.snapshot.agents || []).map((a) => ({
                       value: a.id,

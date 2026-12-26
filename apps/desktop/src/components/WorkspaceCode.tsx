@@ -11,7 +11,7 @@ export function WorkspaceCode(props: ComponentProps<typeof Editor>) {
         <div
           className="panel-loading"
           role="status"
-          aria-label={translate("正在加载代码查看器", "WorkspaceCode loading")}
+          aria-label={translate("正在加载代码查看器", "Loading code viewer")}
         >
           <Loader2 className="spin" size={18} />
         </div>

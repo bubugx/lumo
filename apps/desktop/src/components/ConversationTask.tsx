@@ -43,7 +43,7 @@ function TaskDraftStatus({ job }: { job: TaskSummaryEntry }) {
           : job.phase === "ready"
             ? translate("待审查", "In review")
             : job.phase === "error"
-              ? translate("生成失败", "Generating Failed")
+              ? translate("生成失败", "Generation Failed")
               : translate("已停止", "Stopped")}
       </span>
     </small>
@@ -62,7 +62,7 @@ export function ConversationTask({ session }: { session: Session }) {
         className="plain"
         title={
           primaryDraft
-            ? translate("{0}，点击查看", "{0}, click for", summaryPhases[primaryDraft.phase])
+            ? translate("{0}，点击查看", "{0}, click to view", summaryPhases[primaryDraft.phase])
             : undefined
         }
         onClick={(event) =>
@@ -72,7 +72,7 @@ export function ConversationTask({ session }: { session: Session }) {
         }
       >
         <ListTodo size={14} aria-hidden="true" />
-        <span>{item ? item.title : translate("跟进为任务", "Follow up to the mission.")}</span>
+        <span>{item ? item.title : translate("跟进为任务", "Follow Up as Task")}</span>
         {primaryDraft ? (
           <TaskDraftStatus job={primaryDraft} />
         ) : (
@@ -94,10 +94,10 @@ export function ConversationTask({ session }: { session: Session }) {
             {job.messageId
               ? translate(
                   "消息任务{0}",
-                  "Message Task {0}",
+                  "Message task {0}",
                   otherDrafts.length > 1 ? ` ${index + 1}` : "",
                 )
-              : translate("任务草稿", "Draft mandate")}
+              : translate("任务草稿", "Draft Task")}
           </span>
           <TaskDraftStatus job={job} />
           <span className="conversation-task-action" aria-hidden="true">
@@ -239,7 +239,7 @@ export function SessionTaskDialog() {
                   job.linked
                     ? translate(
                         "已关联任务，可在会话顶部跟进状态。",
-                        "The task is connected and the status can be followed at the top of the session.",
+                        "Associated tasks, follow up status can be seen at the top of the session.",
                       )
                     : translate(
                         "任务已创建，可在任务管理中查看并开始执行。",
@@ -297,8 +297,8 @@ export function SessionTaskDialog() {
                   >
                     {[
                       translate("准备资料", "Preparation of information"),
-                      translate("归纳任务", "Summary Tasks"),
-                      translate("检查结果", "Inspection results"),
+                      translate("归纳任务", "Summarize Task"),
+                      translate("检查结果", "Check Results"),
                     ].map((label, index) => {
                       const step = ["queued", "preparing", "connecting"].includes(job.phase)
                         ? 0
@@ -325,7 +325,7 @@ export function SessionTaskDialog() {
                 {generating
                   ? translate(
                       "由 {0} 整理，可以关闭窗口继续其他工作，完成后会提醒你审查。",
-                      "ConversationTask {0} will organize it, allowing you to close the window to continue other work. You will be reminded to review after completion.",
+                      "By {0}, you can close the window and continue your other work, which will alert you to review.",
                       job.agentName,
                     )
                   : job.phase === "ready"
@@ -357,7 +357,7 @@ export function SessionTaskDialog() {
                     })
                   }
                 >
-                  {translate("重新生成", "Regenerate")}
+                  {translate("重新生成", "Generate again")}
                 </Button>
                 {!ready && (
                   <Button
@@ -371,10 +371,10 @@ export function SessionTaskDialog() {
               </div>
             )}
             <label>
-              <span>{translate("任务名称", "Task Name")}</span>
+              <span>{translate("任务名称", "Task name")}</span>
               <Input
                 autoFocus
-                aria-label={translate("任务名称", "Task Name")}
+                aria-label={translate("任务名称", "Task name")}
                 maxLength={160}
                 value={job.title}
                 disabled={busy || generating || !ready}
@@ -413,7 +413,7 @@ export function SessionTaskDialog() {
                   onChange={(event) => editTaskSummary(job.id, { linked: event.target.checked })}
                 />
                 <span>
-                  {translate("在原会话中跟进", "Follow up on original session")}
+                  {translate("在原会话中跟进", "Follow up in original session")}
                   <small>
                     {translate(
                       "保留会话内容，任务状态随执行进展更新。",
@@ -427,7 +427,7 @@ export function SessionTaskDialog() {
               <p className="task-connection-hint">
                 {translate(
                   "执行时使用任务全局设置中的默认操作权限，来源会话会保留在任务记录中。",
-                  "ConversationTask Default operation permissions in task global settings will be used when executing, and the source session will be retained in the task record.",
+                  "Default operation permissions in task global settings will be used when executing, and the source session will be retained in the task record.",
                 )}
               </p>
             )}
@@ -452,7 +452,7 @@ export function SessionTaskDialog() {
                     className="plain"
                     onClick={() => void action(() => stopTaskSummary(job.id))}
                   >
-                    {translate("停止生成", "Stop Generating")}
+                    {translate("停止生成", "Stop Generation")}
                   </Button>
                   <Button type="button" className="secondary" onClick={hide}>
                     {translate("后台继续", "Keep going backstage.")}
@@ -469,7 +469,7 @@ export function SessionTaskDialog() {
                     {translate("取消", "Cancel")}
                   </Button>
                   <Button type="button" className="secondary" disabled={busy} onClick={hide}>
-                    {translate("稍后审查", "Reviewed later.")}
+                    {translate("稍后审查", "Review Later")}
                   </Button>
                 </>
               )}
@@ -486,7 +486,7 @@ export function SessionTaskDialog() {
                   !job.instruction.trim()
                 }
               >
-                {translate("确认创建", "Confirm creation")}
+                {translate("确认创建", "Confirm Creation")}
               </Button>
             </div>
           </form>

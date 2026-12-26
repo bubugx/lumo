@@ -29,8 +29,8 @@ function ScreenKeyboard({ input, busy }: { input: ScreenInput; busy: boolean }) 
       }}
     >
       <UiInput
-        aria-label={translate("发送到电脑的文字", "RemoteDesk Text sent to the computer")}
-        placeholder={translate("发送到电脑的文字", "RemoteDesk Text sent to the computer")}
+        aria-label={translate("发送到电脑的文字", "Text sent to the computer")}
+        placeholder={translate("发送到电脑的文字", "Text sent to the computer")}
         value={text}
         maxLength={256}
         autoComplete="off"
@@ -44,7 +44,7 @@ function ScreenKeyboard({ input, busy }: { input: ScreenInput; busy: boolean }) 
       <Menu
         trigger={
           <button type="button" className="remote-player-control" disabled={busy}>
-            {translate("常用按键", "Common Key Press")}
+            {translate("常用按键", "Common keys")}
           </button>
         }
         items={(Object.keys(screenKeys) as (keyof typeof screenKeys)[]).map((key) => ({
@@ -60,7 +60,7 @@ export function RemoteDesk({
   device,
   onClose,
   onDisconnect,
-  returnLabel = translate("返回设备", "Return Device"),
+  returnLabel = translate("返回设备", "Return to Device"),
 }: {
   device: SavedDevice;
   onClose: () => void;
@@ -155,8 +155,8 @@ export function RemoteDesk({
                 )
               : error ||
                 (playing
-                  ? translate("正在连接电脑桌面…", "Connecting to remote desktop…")
-                  : translate("画面已暂停", "The scene has been suspended."))}
+                  ? translate("正在连接电脑桌面…", "Connecting computer desktops...")
+                  : translate("画面已暂停", "Remote Screen Paused"))}
           </div>
         )}
       </div>

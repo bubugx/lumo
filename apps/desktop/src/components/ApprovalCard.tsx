@@ -133,7 +133,7 @@ export function ApprovalCard({
             <strong>{lumo.title}</strong>
             <div className="concierge-approval-meta">
               {lumo.projectName} · {roleName(lumo.coordinatorId)}
-              {translate("负责协调", " Coordination")}
+              {translate("负责协调", " Coordinates")}
             </div>
             <p>{lumo.objective}</p>
             <ol className="concierge-plan-steps">
@@ -168,7 +168,7 @@ export function ApprovalCard({
             onClick={() => void respond(false)}
           >
             {project
-              ? translate("取消本次配置", "Unconfig this")
+              ? translate("取消本次配置", "Cancel this configuration")
               : translate("拒绝方案", "Reject Scheme")}
           </UiButton>
           {(!project || !onRespond) && (
@@ -191,7 +191,7 @@ export function ApprovalCard({
       className={`approval-card ${approval.question ? "question-card" : ""}`}
       aria-label={
         approval.question
-          ? translate("Agent 需要你的回答", "The agent needs your response.")
+          ? translate("Agent 需要你的回答", "Agent, I need your answer.")
           : translate("操作审批", "Operation approval")
       }
     >
@@ -199,7 +199,7 @@ export function ApprovalCard({
         {approval.question ? <MessageCircleQuestion size={19} /> : <Hand size={19} />}
         <strong>
           {approval.question
-            ? translate("需要你补充信息", "I need more information.")
+            ? translate("需要你补充信息", "Need to provide additional information")
             : translate("允许此操作吗？", "Allow this operation?")}
         </strong>
         <span>{translate("等待你", "Waiting for you.")}</span>
@@ -212,7 +212,7 @@ export function ApprovalCard({
           {details.description && <pre className="approval-command">{details.description}</pre>}
           {details.command && <pre className="approval-command">{details.command}</pre>}
           <details>
-            <summary>{translate("操作详情", "Operational Details")}</summary>
+            <summary>{translate("操作详情", "Operation details")}</summary>
             <pre>{JSON.stringify(approval.input, null, 2)}</pre>
           </details>
         </>
@@ -244,7 +244,10 @@ export function ApprovalCard({
       <footer className={approval.question ? "decision-footer" : "approval-actions"}>
         {approval.question && (
           <span className="decision-footer-hint">
-            {translate("提交后 Agent 将继续执行", "After submission, the agent will continue to run.")}
+            {translate(
+              "提交后 Agent 将继续执行",
+              "After submission, the agent will continue to run.",
+            )}
           </span>
         )}
         <UiButton
@@ -252,7 +255,7 @@ export function ApprovalCard({
           disabled={sending || disabled}
           onClick={() => void respond(false)}
         >
-          {approval.question ? translate("取消", "Cancel") : translate("拒绝", "Reject")}
+          {approval.question ? translate("取消", "Cancel") : translate("拒绝", "Deny")}
         </UiButton>
         {!approval.question && input.tool === "computer_screenshot" && (
           <UiButton
@@ -278,7 +281,7 @@ export function ApprovalCard({
         >
           <Check size={14} />
           {sending
-            ? translate("正在提交…", "Approval Card")
+            ? translate("正在提交…", "Submiting...")
             : approval.question
               ? translate("提交回答", "Submit answer")
               : translate("允许此次操作", "Allow this operation")}

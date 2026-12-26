@@ -78,7 +78,7 @@ export function SourcePreview({
   }, [readAsset, kind]);
   return (
     <div className="source-workbench source-preview">
-      <section className="source-viewer" aria-label={translate("来源预览", "Source Preview")}>
+      <section className="source-viewer" aria-label={translate("来源预览", "Source preview")}>
         {selected ? (
           <>
             <header>
@@ -96,11 +96,11 @@ export function SourcePreview({
             {error ? (
               <ErrorState
                 error={error}
-                title={translate("无法读取来源", "Source Workbench cannot read the source")}
+                title={translate("无法读取来源", "Could not read source")}
               />
             ) : loading ? (
               <p className="tool-empty" role="status">
-                {translate("正在读取来源…", "Source Workbench is reading the source…")}
+                {translate("正在读取来源…", "Is reading the source…")}
               </p>
             ) : kind === "code" ? (
               <WorkspaceCode
@@ -143,7 +143,7 @@ export function SourcePreview({
           <Empty
             image={<Files />}
             size="compact"
-            title={translate("暂无图片或文件", "Source Workbench shows no images or files")}
+            title={translate("暂无图片或文件", "No pictures or files available")}
             description={translate(
               "本会话使用的资料会显示在这里。",
               "The source workbench will display the materials used in this session.",

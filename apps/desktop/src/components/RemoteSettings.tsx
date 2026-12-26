@@ -65,8 +65,8 @@ export function RemoteSettings({ kind }: { kind: PairingKind }) {
       <div className="remote-pairing-heading">
         <h3 id={headingId}>
           {mobile
-            ? translate("已配对手机", "Paired Phone")
-            : translate("已授权访问这台电脑", "Access to this computer has been authorized")}
+            ? translate("已配对手机", "Paired phones")
+            : translate("已授权访问这台电脑", "Devices authorized for this computer")}
         </h3>
         <UiButton className="primary" onClick={() => setPairing(true)}>
           {mobile ? (
@@ -75,8 +75,8 @@ export function RemoteSettings({ kind }: { kind: PairingKind }) {
             <Link2 size={15} aria-hidden="true" />
           )}
           {mobile
-            ? translate("生成手机二维码", "Generating phone QR code")
-            : translate("生成配对串", "Engineer.")}
+            ? translate("生成手机二维码", "Generate pairing QR code")
+            : translate("生成配对串", "Generate pairing code")}
         </UiButton>
       </div>
       {(loadError || authorized.error) && (
@@ -89,7 +89,7 @@ export function RemoteSettings({ kind }: { kind: PairingKind }) {
               void authorized.refresh();
             }}
           >
-            {translate("重试读取设备", "Retry reading device")}
+            {translate("重试读取设备", "Retry loading devices")}
           </UiButton>
         </div>
       )}
@@ -115,14 +115,14 @@ export function RemoteSettings({ kind }: { kind: PairingKind }) {
             image={mobile ? <Smartphone size={20} /> : <Monitor size={20} />}
             title={
               mobile
-                ? translate("还没有配对手机", "No phone has been paired yet.")
-                : translate("还没有授权其他电脑", "No other computers have been authorized yet.")
+                ? translate("还没有配对手机", "No paired phones")
+                : translate("还没有授权其他电脑", "No other computers authorized")
             }
             description={
               mobile
                 ? translate(
                     "生成二维码后，在手机 Lumo 的「设备」页扫码。",
-                    'After generating the QR code, scan it on the Lumo device\'s "Devices" page on your phone.',
+                    "Generate a QR code, then scan it from Devices in Lumo on your phone.",
                   )
                 : undefined
             }
@@ -144,8 +144,8 @@ function DirectPairingRow({ host, mobile }: { host: RemotePairing; mobile: boole
     config.peerName ||
     peer ||
     (mobile
-      ? translate("已配对手机", "Paired Phone")
-      : translate("已授权电脑", "Generate pairing string."));
+      ? translate("已配对手机", "Paired phones")
+      : translate("已授权电脑", "Authorized computers"));
   return (
     <>
       <PairedDeviceRow
@@ -173,7 +173,7 @@ function DirectPairingRow({ host, mobile }: { host: RemotePairing; mobile: boole
         }
       />
       {name !== undefined && (
-        <Modal title={translate("重命名手机", "Execution computer authorized.")} onClose={() => setName(undefined)}>
+        <Modal title={translate("重命名手机", "Rename phone")} onClose={() => setName(undefined)}>
           <form
             onSubmit={(event) => {
               event.preventDefault();
@@ -187,7 +187,7 @@ function DirectPairingRow({ host, mobile }: { host: RemotePairing; mobile: boole
             }}
           >
             <UiInput
-              aria-label={translate("手机名称", "Re-name phone.")}
+              aria-label={translate("手机名称", "Phone name")}
               maxLength={60}
               value={name}
               onChange={(event) => setName(event.target.value)}
@@ -198,7 +198,7 @@ function DirectPairingRow({ host, mobile }: { host: RemotePairing; mobile: boole
                 {translate("取消", "Cancel")}
               </UiButton>
               <UiButton className="primary" loading={saving} disabled={!name.trim()}>
-                {translate("保存名称", "Save Name")}
+                {translate("保存名称", "Save name")}
               </UiButton>
             </div>
           </form>
@@ -258,7 +258,7 @@ function PairingModal({ kind, onClose }: { kind: PairingKind; onClose: () => voi
           <MessageFeedback>{error}</MessageFeedback>
           <div className="modal-actions">
             <UiButton className="primary" onClick={regenerate}>
-              {translate("重新生成", "Regenerate")}
+              {translate("重新生成", "Generate again")}
             </UiButton>
           </div>
         </>
@@ -313,13 +313,11 @@ function PairingInvitation({
     return (
       <>
         <p role="status">
-          {translate("已与「", "Phone Name.")}
-          {config.peerName || peer}
-          {translate("」配对。", " Remote Settings paired with \"Phone Name\".")}
+          {translate("已与「{0}」配对。", "Paired with “{0}”.", config.peerName || peer)}
         </p>
         <div className="modal-actions">
           <UiButton className="primary" onClick={onDone}>
-            {translate("完成", "Client Updates Completed")}
+            {translate("完成", "Done")}
           </UiButton>
         </div>
       </>
@@ -331,12 +329,12 @@ function PairingInvitation({
           <MessageFeedback>{qrError}</MessageFeedback>
         ) : (
           <p role="status">
-            {translate("此配对邀请已结束。", "This pairing invitation has ended.")}
+            {translate("此配对邀请已结束。", "This pairing invitation has expired.")}
           </p>
         )}
         <div className="modal-actions">
           <UiButton className="primary" onClick={onRegenerate}>
-            {translate("重新生成", "Regenerate")}
+            {translate("重新生成", "Generate again")}
           </UiButton>
         </div>
       </>
@@ -351,17 +349,20 @@ function PairingInvitation({
             {mobile
               ? translate(
                   "在手机 Lumo 的「设备」页扫描二维码。",
-                  "Scan the QR code from the Devices page in Lumo on your phone.",
+                  "Scan the QR code from Devices in Lumo on your phone.",
                 )
               : translate(
                   "在另一台电脑的「添加电脑」中粘贴配对串。",
-                  "On the other computer, select Add Computer and paste this code.",
+                  "On the other computer, open Add computer and paste the pairing code.",
                 )}
           </p>
           {mobile ? (
             <div className="mobile-pairing-entry">
               {qr ? (
-                <img src={qr} alt={translate("手机专属配对二维码", "Phone pairing QR code")} />
+                <img
+                  src={qr}
+                  alt={translate("手机专属配对二维码", "QR code for pairing a phone")}
+                />
               ) : (
                 <p role="status">{translate("正在生成二维码…", "Generating QR code…")}</p>
               )}
@@ -390,7 +391,7 @@ function PairingInvitation({
       {!pending && (
         <div className="modal-actions">
           <UiButton className="secondary" onClick={onDone}>
-            {translate("取消配对", "Cancel pairing.")}
+            {translate("取消配对", "Cancel pairing")}
           </UiButton>
           {!mobile && (
             <UiButton
@@ -404,8 +405,8 @@ function PairingInvitation({
             >
               <Copy size={14} aria-hidden="true" />
               {copied
-                ? translate("已复制配对串", "Pairing code has been copied")
-                : translate("复制配对串", "Copy pairing string.")}
+                ? translate("已复制配对串", "Pairing code copied")
+                : translate("复制配对串", "Copy pairing code")}
             </UiButton>
           )}
         </div>
@@ -427,18 +428,8 @@ export function RemoteConnectionOptions({
           <summary>
             <Smartphone size={17} aria-hidden="true" />
             <span className="remote-disclosure-label">
-              <span>
-                {translate(
-                  "下载或打开 Lumo 移动端",
-                  "RemoteSettings Download or open Lumo mobile app.",
-                )}
-              </span>
-              <small>
-                {translate(
-                  "安卓应用 · 苹果网页版",
-                  "RemoteSettings Android app · Apple web version.",
-                )}
-              </small>
+              <span>{translate("下载或打开 Lumo 移动端", "Get Lumo for mobile")}</span>
+              <small>{translate("安卓应用 · 苹果网页版", "Android app · iOS web app")}</small>
             </span>
             <ChevronDown className="remote-disclosure-chevron" size={16} aria-hidden="true" />
           </summary>
@@ -451,11 +442,11 @@ export function RemoteConnectionOptions({
         <summary>
           <Moon size={17} aria-hidden="true" />
           <span className="remote-disclosure-label">
-            <span>{translate("休眠、唤醒与其他设置", "Sleep, wake, and other settings")}</span>
+            <span>{translate("休眠、唤醒与其他设置", "Power and connection settings")}</span>
             <small>
               {translate(
                 "保持在线、网络唤醒和匿名使用统计",
-                "RemoteSettings keeps online, network wake-up, and anonymous usage statistics.",
+                "Stay online, Wake-on-LAN, and anonymous usage statistics",
               )}
             </small>
           </span>
@@ -469,7 +460,7 @@ export function RemoteConnectionOptions({
               <p>
                 {translate(
                   "上报功能计数、执行结果、插件标识与赞助卡片操作，不含对话或文件内容。",
-                  "Report functional counts, results of implementation, plugin identification and sponsoring card operations that do not contain dialogue or document content.",
+                  "Share feature usage counts, run outcomes, plugin IDs, and sponsor card interactions. Conversation and file contents are excluded.",
                 )}
               </p>
             </div>
@@ -521,22 +512,20 @@ function PairingConsent({ host, inline = false }: { host: RemotePairing; inline?
       <Monitor size={21} aria-hidden="true" />
       <div>
         <strong>
-          {translate("允许「", "Allow \"Remote Settings\" pairing string.")}
-          {peer}
-          {translate("」连接这台电脑？", "» Connect this computer?")}
+          {translate("允许「{0}」连接这台电脑？", "Allow “{0}” to connect to this computer?", peer)}
         </strong>
         <p>
           {translate(
             "配对后可访问会话、任务和项目。控屏需另行授权。",
-            "You can access sessions, tasks, and items after pairing.",
+            "Paired devices can access conversations, tasks, and projects. Desktop control requires separate approval.",
           )}
         </p>
       </div>
       <UiButton className="secondary" disabled={busy} onClick={() => void respond(false)}>
-        {translate("拒绝", "Reject")}
+        {translate("拒绝", "Deny")}
       </UiButton>
       <UiButton className="primary" disabled={busy} onClick={() => void respond(true)}>
-        {translate("允许连接", "RemoteSettings allow connection")}
+        {translate("允许连接", "Allow connection")}
       </UiButton>
     </div>
   );
@@ -553,17 +542,11 @@ export function RemoteAccessSettings() {
   const status = sharing
     ? translate(
         "{0}正在控制本机桌面",
-        "{0} is controlling the local desktop",
-        isMobileRemoteChannel(sharing)
-          ? translate("手机", "RemoteSettings phone")
-          : translate("电脑", "RemoteSettings computer"),
+        "{0} is controlling this computer",
+        isMobileRemoteChannel(sharing) ? translate("手机", "Phone") : translate("电脑", "Computer"),
       )
     : connected
-      ? translate(
-          "{0} 台远程设备已连接",
-          "RemoteSettings {0} remote devices are connected.",
-          connected,
-        )
+      ? translate("{0} 台远程设备已连接", "Connected remote devices: {0}", connected)
       : "";
   const toggle = async () => {
     setBusy(true);
@@ -608,7 +591,7 @@ export function RemoteAccessSettings() {
       </div>
       {paused ? (
         <UiButton className="secondary" loading={busy} onClick={() => void toggle()}>
-          {translate("重试关闭", "RemoteSettings retry close")}
+          {translate("重试关闭", "Try turning off again")}
         </UiButton>
       ) : (
         <UiButton
@@ -662,25 +645,25 @@ function MobileDownloadEntry() {
             aria-pressed={platform === "android"}
             onClick={() => setPlatform("android")}
           >
-            {translate("安卓应用", "RemoteSettings Android app")}
+            {translate("安卓应用", "Android app")}
           </UiButton>
           <UiButton
             type="button"
             aria-pressed={platform === "ios"}
             onClick={() => setPlatform("ios")}
           >
-            {translate("苹果网页版", "Apple Web Version")}
+            {translate("苹果网页版", "iOS web app")}
           </UiButton>
         </div>
         <p>
           {platform === "android"
             ? translate(
                 "安装后，从「设备」页扫描这台电脑的配对码。",
-                'After installation, scan the computer\'s matching code from the " device " page.',
+                "After installation, open Devices and scan this computer’s pairing QR code.",
               )
             : translate(
                 "扫码打开网页版，可添加到 Safari 主屏幕，再从「设备」页扫描配对码。",
-                "Open the web page code and add it to the Safari home screen, then scan the device pages for pairing.",
+                "Scan to open the web app. You can add it to your Home Screen in Safari, then open Devices to scan the pairing QR code.",
               )}
         </p>
         <a
@@ -699,8 +682,8 @@ function MobileDownloadEntry() {
           }}
         >
           {platform === "android"
-            ? translate("打开安卓应用下载页面", "RemoteSettings Open Android App Download Page")
-            : translate("打开苹果网页版入口", "RemoteSettings Open Apple Web Version Entry")}
+            ? translate("打开安卓应用下载页面", "Open Android download page")
+            : translate("打开苹果网页版入口", "Open iOS web app")}
         </a>
       </div>
       <div className="mobile-download-qr">
@@ -709,8 +692,8 @@ function MobileDownloadEntry() {
             src={qr}
             alt={
               platform === "android"
-                ? translate("扫码下载安卓应用", "RemoteSettings Scan to Download Android App")
-                : translate("扫码打开苹果网页版", "RemoteSettings Scan to Open Apple Web Version")
+                ? translate("扫码下载安卓应用", "Scan to download the Android app")
+                : translate("扫码打开苹果网页版", "Scan to open the iOS web app")
             }
           />
         ) : (
@@ -722,8 +705,8 @@ function MobileDownloadEntry() {
         )}
         <small>
           {platform === "android"
-            ? translate("安卓应用下载", "RemoteSettings Android App Download")
-            : translate("苹果网页版", "Apple Web Version")}
+            ? translate("安卓应用下载", "Android app download")
+            : translate("苹果网页版", "iOS web app")}
         </small>
       </div>
     </div>

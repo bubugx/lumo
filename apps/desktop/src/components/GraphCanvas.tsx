@@ -108,7 +108,7 @@ export const GraphCanvas = forwardRef<
         <span>{Math.round(view.scale * 100)}%</span>
         <UiButton
           className="icon-button"
-          aria-label={translate("放大{0}", "Zoom {0}", label)}
+          aria-label={translate("放大{0}", "Zoom in by {0}", label)}
           onClick={() => zoom(1.2)}
         >
           <Plus size={14} />

@@ -84,11 +84,7 @@ function RemoteLumoEntry({ deviceId }: { deviceId: string }) {
           ? translate("{0} 暂时无法连接", "{0} temporarily cannot connect", computerName(deviceId))
           : supported
             ? translate("打开 {0} 的 Lumo 管家", "Open {0}'s Lumo manager.", computerName(deviceId))
-            : translate(
-                "请更新 {0} 上的 Lumo",
-                "Update {0}'s Lumo manager.",
-                computerName(deviceId),
-              )
+            : translate("请更新 {0} 上的 Lumo", "Please update Lumo on {0}", computerName(deviceId))
       }
       onOpen={() => void open()}
     />
@@ -123,10 +119,10 @@ function Entry({
   return (
     <Button
       className={`lumo-entry${active ? " active" : ""}`}
-      aria-label={translate("Lumo 统一管家", "Lumo Unified Assistant")}
+      aria-label={translate("Lumo 统一管家", "Lumo Assistant")}
       title={
         [title, activity?.description].filter(Boolean).join(" · ") ||
-        translate("Lumo 统一管家", "Lumo Unified Assistant")
+        translate("Lumo 统一管家", "Lumo Assistant")
       }
       disabled={disabled}
       loading={busy}

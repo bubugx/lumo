@@ -99,13 +99,13 @@ export function TaskInboxFields({
   return (
     <div className="inbox-fields">
       <label className="inbox-field">
-        <span>{translate("任务名称", "Task Name")}</span>
+        <span>{translate("任务名称", "Task name")}</span>
         <Input
           value={draft.title}
           maxLength={160}
           onChange={(event) => onChange("title", event.target.value)}
           placeholder={translate("需要完成什么？", "What needs to be done?")}
-          aria-label={translate("任务名称", "Task Name")}
+          aria-label={translate("任务名称", "Task name")}
           disabled={disabled}
         />
       </label>
@@ -127,7 +127,7 @@ export function TaskInboxFields({
       <div className="inbox-agent-fields">
         <div className="inbox-field">
           <span>
-            {translate("执行项目", "Schedule execution for projects ")}
+            {translate("执行项目", "Project for the run")}
             {item?.projectRequired && <small>{translate("必选", "Selected")}</small>}
           </span>
           <TaskProjectPicker
@@ -180,10 +180,10 @@ export function TaskInboxFields({
             value={draft.agentId}
             placeholder={
               draft.agentId
-                ? translate("原执行器不可用", "Auto-dispatch settings")
+                ? translate("原执行器不可用", "Original executor not available")
                 : agentOptions.length
-                  ? translate("请选择执行器", "Select executor in Task Inbox Fields.")
-                  : translate("暂无已安装的执行器", "No installed executors available in Task Inbox Fields.")
+                  ? translate("请选择执行器", "Please select the executor")
+                  : translate("暂无已安装的执行器", "There are currently no installed executors")
             }
             disabled={disabled}
             onValueChange={(value) => {
@@ -246,8 +246,8 @@ export function TaskInboxFields({
               {key}
               <small>
                 {item?.requiredParameters.includes(key)
-                  ? translate("必填", "ProjectEditor required")
-                  : translate("参数", "McpForm parameters")}
+                  ? translate("必填", "Required")
+                  : translate("参数", "Parameters")}
               </small>
             </span>
             <Input
@@ -264,14 +264,14 @@ export function TaskInboxFields({
       )}
       <details className="inbox-execution-settings inbox-workspace-settings">
         <summary>
-          {translate("高级选项", "Advanced options")}
+          {translate("高级选项", "Advanced Options")}
           <span>{permissionLabel}</span>
         </summary>
         <div className="inbox-execution-core-grid">
           <div className="inbox-field">
-            <span>{translate("执行位置", "Task Inbox Fields")}</span>
+            <span>{translate("执行位置", "Execute Location")}</span>
             <Select
-              label={translate("执行位置", "Task Inbox Fields")}
+              label={translate("执行位置", "Execute Location")}
               value={workspaceMode}
               disabled={disabled || choosingDirectory || choosingProject}
               options={[
@@ -283,7 +283,7 @@ export function TaskInboxFields({
                 },
                 {
                   value: "worktree",
-                  label: translate("创建独立 worktree", "Create Independent Worktree"),
+                  label: translate("创建独立 worktree", "Create an independent worktree"),
                   disabled:
                     !draft.workspaceId ||
                     (!computerId &&
@@ -295,7 +295,10 @@ export function TaskInboxFields({
                         },
                       ).length),
                 },
-                { value: "custom", label: translate("自定义工作目录", "Customize the workspace directory") },
+                {
+                  value: "custom",
+                  label: translate("自定义工作目录", "Customize the workspace directory"),
+                },
               ]}
               onValueChange={(value) => {
                 onChange("workspaceMode", value as TaskInboxDraft["workspaceMode"]);
@@ -321,7 +324,7 @@ export function TaskInboxFields({
                   : draft.workspaceId
                     ? translate(
                         "使用项目关联目录；未关联目录时使用项目数据目录。",
-                        "TaskInboxFields Use the project-associated directory. If no directory is associated, use the project data directory.",
+                        "Use the project association directory; use the project data directory if it is not linked.",
                       )
                     : translate(
                         "未选择项目时自动创建任务目录，无需选择目录。",
@@ -330,9 +333,9 @@ export function TaskInboxFields({
             </p>
           </div>
           <div className="inbox-field">
-            <span>{translate("操作权限", "Task Inbox Fields")}</span>
+            <span>{translate("操作权限", "Operation Permissions")}</span>
             <Select
-              label={translate("操作权限", "Task Inbox Fields")}
+              label={translate("操作权限", "Operation Permissions")}
               value={draft.permissionMode}
               disabled={disabled}
               onValueChange={(value) =>
@@ -349,10 +352,10 @@ export function TaskInboxFields({
         </div>
         {workspaceMode === "custom" && (
           <div className="inbox-field">
-            <span>{translate("运行工作目录", "Task Inbox Fields · Run Task Directory")}</span>
+            <span>{translate("运行工作目录", "Run Work Directory")}</span>
             <div className="inbox-workspace-input">
               <Input
-                aria-label={translate("运行工作目录", "Task Inbox Fields · Run Task Directory")}
+                aria-label={translate("运行工作目录", "Run Work Directory")}
                 aria-describedby={workspaceHintId}
                 value={draft.workspacePath || ""}
                 maxLength={16000}
@@ -362,7 +365,7 @@ export function TaskInboxFields({
                         "填写执行电脑上的绝对路径",
                         "Fill in the absolute path to execute the computer",
                       )
-                    : translate("选择或填写绝对路径", "Choose or fill in the absolute path")
+                    : translate("选择或填写绝对路径", "Select or fill in absolute path")
                 }
                 disabled={disabled || choosingDirectory || choosingProject}
                 onChange={(event) => {
@@ -374,14 +377,14 @@ export function TaskInboxFields({
                 <Button
                   type="button"
                   className="secondary"
-                  aria-label={translate("选择运行工作目录", "Choose the execution workspace directory")}
+                  aria-label={translate("选择运行工作目录", "Select Run Work Directory")}
                   disabled={disabled || choosingDirectory || choosingProject}
                   loading={choosingDirectory}
                   onClick={async () => {
                     setChoosingDirectory(true);
                     try {
                       const path = await chooseDirectory(
-                        translate("选择任务运行工作目录", "Choose the execution workspace directory"),
+                        translate("选择任务运行工作目录", "Select Task Run Work Directory"),
                       );
                       if (path) {
                         onChange("workspaceMode", "custom");

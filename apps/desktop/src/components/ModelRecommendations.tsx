@@ -172,8 +172,8 @@ export function ModelRecommendations({
                 <Button
                   type="button"
                   className="secondary model-offer-setup"
-                  aria-label={translate("接入模型：{0}", "Model Recommendations · Connect Model: {0}", item.title)}
-                  title={translate("接入模型", "Access Model")}
+                  aria-label={translate("接入模型：{0}", "Connect Model: {0}", item.title)}
+                  title={translate("接入模型", "Access model")}
                   onClick={() => setupModel(item, setup)}
                 >
                   <Plus size={15} aria-hidden="true" />
@@ -182,7 +182,7 @@ export function ModelRecommendations({
                 <Button
                   type="button"
                   className="text-button model-offer-link"
-                  aria-label={translate("访问网站：{0}", "Model Recommendations · Visit Website: {0}", item.title)}
+                  aria-label={translate("访问网站：{0}", "Visit Website: {0}", item.title)}
                   title={translate("访问官网", "Visit the network of officials")}
                   onClick={() => void visit(item, "website", item.url)}
                 >
@@ -192,8 +192,8 @@ export function ModelRecommendations({
                   <Button
                     type="button"
                     className="text-button model-offer-link"
-                    aria-label={translate("接入文档：{0}", "Model Recommendations · Connect Document: {0}", item.title)}
-                    title={translate("接入文档", "Accessing documents")}
+                    aria-label={translate("接入文档：{0}", "Connect Document: {0}", item.title)}
+                    title={translate("接入文档", "Access document")}
                     onClick={() => void visit(item, "docs", docsUrl)}
                   >
                     <BookOpenText size={16} aria-hidden="true" />
@@ -216,12 +216,12 @@ export function ModelRecommendations({
           <summary>
             <ChevronRight size={14} aria-hidden="true" />
             <span className="model-offer-expand">
-              {translate("查看另外 ", "View another ")}
+              {translate("查看另外 ", "See other ")}
               {more.length}
               {translate(" 家供应商", " Vendors")}
             </span>
             <span className="model-offer-collapse">
-              {translate("收起其他供应商", "Model Recommendations · Hide Other Suppliers")}
+              {translate("收起其他供应商", "Collection of other vendors")}
             </span>
           </summary>
           {cards(more)}

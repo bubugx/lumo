@@ -47,8 +47,8 @@ export function TaskSessionLink({
     return (
       catalog?.find((entry) => entry.id === (source?.id || id))?.name ||
       (kind === "workspaces"
-        ? translate("独立会话", "Computer Conversation")
-        : translate("执行助手", "Computer Conversation"))
+        ? translate("独立会话", "Independent Session")
+        : translate("执行助手", "Executive Assistant"))
     );
   };
   const sessions = owner
@@ -87,7 +87,7 @@ export function TaskSessionLink({
   };
   return (
     <Popover
-      label={translate("关联已有会话", "Link existing session in Task Inbox Composer.")}
+      label={translate("关联已有会话", "Link existing session")}
       side="bottom"
       align="start"
       className="inbox-session-picker"
@@ -96,7 +96,7 @@ export function TaskSessionLink({
       trigger={
         <Button type="button" className="secondary" disabled={disabled || !online}>
           <Link2 size={14} aria-hidden="true" />
-          {translate("关联已有会话", "Link existing session in Task Inbox Composer.")}
+          {translate("关联已有会话", "Link existing session")}
         </Button>
       }
     >
@@ -106,13 +106,13 @@ export function TaskSessionLink({
           {owner ? translate("来自 {0}。", "From {0}.", computerName(owner)) : ""}
           {translate(
             "关联时保存任务内容，执行设置沿用所选会话。",
-            " Save task content when linking. Execution settings will be inherited from the selected session.",
+            "Save task content when linking. Execution settings will be inherited from the selected session.",
           )}
         </p>
       </div>
       <SearchInput
         aria-label={translate("搜索可关联会话", "Search associated sessions")}
-        placeholder={translate("搜索会话名称或项目…", "Search session name or project…")}
+        placeholder={translate("搜索会话名称或项目…", "Search Session Name or Item...")}
         value={query}
         disabled={disabled}
         onChange={(event) => setQuery(event.target.value)}
@@ -120,7 +120,7 @@ export function TaskSessionLink({
       <div
         className="inbox-session-options"
         role="group"
-        aria-label={translate("可关联的独立会话", "Associated independent sessions found")}
+        aria-label={translate("可关联的独立会话", "Linkable Independent Sessions")}
         aria-busy={loading}
       >
         {loading && (
@@ -129,13 +129,13 @@ export function TaskSessionLink({
           </p>
         )}
         {candidates.map((session) => {
-          const title = session.name || translate("未命名会话", "StorageSettings unnamed session");
+          const title = session.name || translate("未命名会话", "Unnamed Session");
           const details = `${name(session.workspaceId, "workspaces")} · ${name(session.agentId, "agents")}`;
           const descriptionId = `${optionsId}-${session.id}`;
           const pressed = !session.unavailable && selected === session.id;
           const status =
             session.status === "approval"
-              ? translate("待处理", "Pending")
+              ? translate("待处理", "To be handled")
               : session.busy || session.status === "thinking"
                 ? translate("进行中", "In progress")
                 : "";
@@ -144,7 +144,7 @@ export function TaskSessionLink({
               type="button"
               key={session.id}
               className="inbox-session-option"
-              aria-label={translate("选择会话：{0}", "Select the session: {0} for Agent History Import.", title)}
+              aria-label={translate("选择会话：{0}", "Select Session: {0}", title)}
               aria-describedby={
                 session.unavailable || status
                   ? `${descriptionId} ${descriptionId}-state`
@@ -191,8 +191,8 @@ export function TaskSessionLink({
         {!candidates.length && !loading && (
           <p className="inbox-session-picker-hint">
             {query
-              ? translate("没有匹配的会话", "No matching session found in Storage Settings.")
-              : translate("暂无可关联的独立会话", "No associated independent session found")}
+              ? translate("没有匹配的会话", "No match session")
+              : translate("暂无可关联的独立会话", "Unconnected Independent Sessions")}
           </p>
         )}
       </div>

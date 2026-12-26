@@ -55,7 +55,7 @@ function PairFields({
         onClick={() => onChange([...value, ["", ""]])}
       >
         <Plus size={14} />
-        {translate("添加", "Composer Controls ")}
+        {translate("添加", "Add")}
         {label}
       </UiButton>
     </div>
@@ -95,7 +95,7 @@ function ServerFields({
   const updatePairs = (values: Pair[], field: "env" | "headers") => {
     const result = pairs(values);
     onValidity(!!result);
-    setPairError(result ? "" : translate("键名不能重复", "Key cannot be duplicated"));
+    setPairError(result ? "" : translate("键名不能重复", "Keyname cannot be repeated"));
     if (result)
       patch({
         [field]: result,
@@ -111,7 +111,7 @@ function ServerFields({
             required
             autoFocus
             aria-label={translate("MCP 服务名称", "MCP service name")}
-            placeholder={translate("例如：project-tools", "McpForm For example: project-tools")}
+            placeholder={translate("例如：project-tools", "For example: project-tools")}
             value={name}
             onChange={(e) => onName(e.target.value)}
           />
@@ -162,14 +162,14 @@ function ServerFields({
                 aria-label={translate("MCP 启动命令", "MCP start command")}
                 placeholder={translate(
                   "例如：npx 或可执行文件路径",
-                  "McpForm For example: npx or executable path",
+                  "For example: npx or executable path",
                 )}
                 value={String(config.command || "")}
                 onChange={(e) => patch({ command: e.target.value })}
               />
             </label>
             <div className="mcp-field-section">
-              <label>{translate("参数", "McpForm parameters")}</label>
+              <label>{translate("参数", "Parameters")}</label>
               {args.map((arg, index) => (
                 <div className="mcp-pair argument" key={index}>
                   <UiInput
@@ -230,7 +230,7 @@ function ServerFields({
               />
             </label>
             <PairFields
-              label={translate("请求头", "Request")}
+              label={translate("请求头", "Request Headers")}
               value={headers}
               onChange={(v) => {
                 setHeaders(v);
@@ -245,7 +245,7 @@ function ServerFields({
             </p>
             <details className="mcp-oauth">
               <summary>
-                {translate("OAuth 客户端配置（可选）", "McpForm Optional OAuth client configuration")}
+                {translate("OAuth 客户端配置（可选）", "OAuth Client Configuration (optional)")}
               </summary>
               {(
                 [
@@ -339,7 +339,7 @@ export function McpForm({
   const current = entries[selected] || entries[0];
   const update = (name: string, config: McpConfig) => {
     if (entries.some(([other], i) => i !== selected && other === name)) {
-      setError(translate("MCP 服务名称不能重复", "McpForm MCP service name cannot be repeated"));
+      setError(translate("MCP 服务名称不能重复", "An MCP server with this name already exists."));
       return;
     }
     setError("");

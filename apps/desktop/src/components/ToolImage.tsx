@@ -106,7 +106,7 @@ function ToolImagePreview({
   ) : url ? (
     <img src={url} alt={name} />
   ) : (
-    <span role="status">{translate("正在加载图片…", "Loading Image…")}</span>
+    <span role="status">{translate("正在加载图片…", "Loading pictures...")}</span>
   );
   if (inline) return content;
   const gallery: ImagePreviewItem[] = [];

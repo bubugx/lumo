@@ -53,8 +53,8 @@ export async function copyReferenceFile(target: ClipboardFileTarget) {
     .getState()
     .notify(
       target.directory
-        ? translate("文件夹已复制", "Synchronising folder")
-        : translate("文件已复制", "File copied"),
+        ? translate("文件夹已复制", "Folder has been copied.")
+        : translate("文件已复制", "File Copied"),
     );
 }
 
@@ -70,7 +70,7 @@ function CopyFileItem({ target }: { target: ClipboardFileTarget }) {
     >
       <Copy size={14} aria-hidden="true" />
       {target.directory
-        ? translate("复制文件夹", "Synchronising folder")
+        ? translate("复制文件夹", "Copy Folder")
         : translate("复制文件", "Copy File")}
     </Context.Item>
   );
@@ -176,8 +176,8 @@ export function FileReferenceButton({
     <ToolIconButton
       type="button"
       className="icon-button"
-      aria-label={translate("将文件添加到会话", "Add file to session")}
-      tooltip={translate("将文件添加到会话", "Add file to session")}
+      aria-label={translate("将文件添加到会话", "Add File to Session")}
+      tooltip={translate("将文件添加到会话", "Add File to Session")}
       tooltipSide={tooltipSide}
       disabled={busy || disabled}
       onClick={async () => {
@@ -216,8 +216,8 @@ export function FileReferenceItem({
     >
       <Icon size={14} aria-hidden="true" />
       {selection
-        ? translate("将所选内容添加到会话", "Add the selected content to the session in File Reference Menu.")
-        : translate("将文件添加到会话", "Add file to session")}
+        ? translate("将所选内容添加到会话", "Add selected content to session")
+        : translate("将文件添加到会话", "Add File to Session")}
     </Context.Item>
   );
 }

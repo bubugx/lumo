@@ -97,9 +97,9 @@ export function SkydiveWindow() {
 
   const listening =
     state.phase === "starting"
-      ? translate("麦克风启动中", "Skydive Window Microphone starting")
+      ? translate("麦克风启动中", "The microphone's on.")
       : state.phase === "processing"
-        ? translate("正在确认转写", "Skydive Window Confirming transcription")
+        ? translate("正在确认转写", "Confirming transposition")
         : translate("正在听写", "Listening…");
   const label =
     error ||
@@ -110,7 +110,7 @@ export function SkydiveWindow() {
       : state.text ||
         (state.submitting ? translate("正在提交", "Submitting…") : "") ||
         (state.phase === "processing" ? listening : state.execution.label) ||
-        (recording ? listening : translate("已暂停", "Execution Paused")));
+        (recording ? listening : translate("已暂停", "Paused")));
 
   if (!state.active && !error) return null;
   const resume = (
@@ -133,7 +133,7 @@ export function SkydiveWindow() {
   return (
     <main
       className="skydive-cloud"
-      aria-label={translate("Skydive 指令面板", "Skydive command panel.")}
+      aria-label={translate("Skydive 指令面板", "Skydive Command Panel")}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || menu || sending || event.nativeEvent.isComposing) return;
         if (editing) {
@@ -154,7 +154,7 @@ export function SkydiveWindow() {
             ref={trigger}
             className="skydive-dock__orb"
             type="button"
-            aria-label={translate("打开 Skydive 菜单", "Open Skydive menu.")}
+            aria-label={translate("打开 Skydive 菜单", "Open Skydive Menu")}
             onPointerDown={(event) => {
               dragging.current = false;
               if (event.button === 0) pointer.current = { x: event.clientX, y: event.clientY };
@@ -185,7 +185,7 @@ export function SkydiveWindow() {
           sideOffset={-74}
           side="top"
           avoidCollisions={false}
-          aria-label={translate("Skydive 操作", "Skydive Window Skydive operation")}
+          aria-label={translate("Skydive 操作", "Skydive Operations")}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             const button = trigger.current;
@@ -230,8 +230,8 @@ export function SkydiveWindow() {
       <Button
         className="skydive-cloud__close"
         type="button"
-        aria-label={translate("收起 Skydive", "Collapse Skydive")}
-        title={translate("收起 Skydive", "Collapse Skydive")}
+        aria-label={translate("收起 Skydive", "Close SkyDive")}
+        title={translate("收起 Skydive", "Close SkyDive")}
         onClick={close}
       >
         <X size={14} aria-hidden="true" />
@@ -255,7 +255,7 @@ export function SkydiveWindow() {
           <>
             <Input
               ref={field}
-              aria-label={translate("Skydive 指令", "Skydive History · Skydive Command")}
+              aria-label={translate("Skydive 指令", "Skydive Command")}
               autoComplete="off"
               placeholder={translate("输入指令", "Enter Command")}
               value={draft}
@@ -295,7 +295,7 @@ export function SkydiveWindow() {
                 >
                   {voice?.label ||
                     (issue?.permission
-                      ? translate("打开系统设置", "Skydive History · Open System Settings")
+                      ? translate("打开系统设置", "Open System Settings")
                       : translate("查看历史", "View History"))}
                 </Button>
                 {!voice && !recording && !state.running && resume}
@@ -305,8 +305,8 @@ export function SkydiveWindow() {
             ) : recording ? (
               <Button
                 type="button"
-                aria-label={translate("暂停听写", "Pause Dictation")}
-                title={translate("暂停听写", "Pause Dictation")}
+                aria-label={translate("暂停听写", "Pause dictation")}
+                title={translate("暂停听写", "Pause dictation")}
                 onClick={() => act({ kind: "pause" })}
               >
                 <Signal level={state.level} />

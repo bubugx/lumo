@@ -23,10 +23,10 @@ import "../client-updates.less";
 
 const labels = {
   get idle() {
-    return translate("检查是否有可用的新版本。", "ClientUpdates Checking for available new versions.");
+    return translate("检查是否有可用的新版本。", "Checks if a new version is available.");
   },
   get checking() {
-    return translate("正在检查更新…", "Checking update...");
+    return translate("正在检查更新…", "Checking for updates…");
   },
   get latest() {
     return translate("当前已是最新版本", "The current version is the latest");
@@ -34,23 +34,26 @@ const labels = {
   get available() {
     return translate(
       "新版本已就绪，可以开始下载。",
-      "ClientUpdates The new version is ready. Downloading can begin.",
+      "The new version is ready. Downloading can begin.",
     );
   },
   get downloading() {
-    return translate("正在下载更新…", "Downloading update...");
+    return translate("正在下载更新…", "Downloading update…");
   },
   get verifying() {
-    return translate("下载完成，正在校验签名…", "ClientUpdates Download complete. Verifying signature...");
+    return translate("下载完成，正在校验签名…", "Download complete. Verifying signature...");
   },
   get ready() {
     return translate(
       "下载和校验已完成，安装后将自动重启。",
-      "ClientUpdates · Download and verification completed, installation will automatically restart after.",
+      "Download and verification complete. Lumo will restart after installation.",
     );
   },
   get installing() {
-    return translate("正在安装更新，即将重新启动…", "ClientUpdates The update is being installed. The computer will restart shortly.");
+    return translate(
+      "正在安装更新，即将重新启动…",
+      "Installing the update. Lumo will restart shortly…",
+    );
   },
   get error() {
     return translate("更新暂未完成，请重试。", "The update is not yet complete, please try again.");
@@ -62,7 +65,7 @@ export function ClientUpdateEntry() {
   const downloading = ["downloading", "verifying"].includes(status.phase);
   const label =
     status.phase === "ready"
-      ? translate("安装更新", "Install Update")
+      ? translate("安装更新", "Install update")
       : downloading
         ? translate("正在更新", "Updating")
         : translate("下载更新", "Download Update");
@@ -98,7 +101,7 @@ export function ClientUpdateSettings() {
         <div>
           <h1>{translate("应用更新", "Updates")}</h1>
           <p>
-            {translate("当前版本 v", "Current version v ")}
+            {translate("当前版本 v", "Current version v")}
             {status.currentVersion}
           </p>
         </div>
@@ -117,19 +120,19 @@ export function ClientUpdateSettings() {
                 (status.checkedAt
                   ? translate(
                       "上次检查：{0}",
-                      "Last checked: {0}",
+                      "Last Check: {0}",
                       new Date(status.checkedAt).toLocaleString(getLocale()),
                     )
-                  : translate("启动时自动检查更新", "Automatically check updates on startup"))
+                  : translate("启动时自动检查更新", "Auto-check for Updates at Startup"))
               : translate(
                   "浏览器预览不执行本机更新，请使用桌面客户端。",
-                  "ClientUpdates · Browser preview does not execute local updates, please use the desktop client.",
+                  "Browser preview does not execute local updates, please use the desktop client.",
                 )}
           </p>
         </div>
         <UiButton className="secondary" onClick={() => void check(true)}>
           {status.version
-            ? translate("查看更新", "View Updates")
+            ? translate("查看更新", "View update")
             : translate("检查更新", "Check Updates")}
           <RefreshCw size={14} />
         </UiButton>
@@ -196,7 +199,7 @@ function OpenClientUpdateDialog() {
       title={
         status.version
           ? `Lumo v${status.version}`
-          : translate("检查应用更新", "Check application update")
+          : translate("检查应用更新", "Check Application Updates")
       }
       onClose={() => {
         if (!saving) close();
@@ -216,12 +219,12 @@ function OpenClientUpdateDialog() {
               {installBlocked
                 ? translate(
                     "更新包已下载并校验，等待安装。",
-                    "ClientUpdates The update package has been downloaded and verified. Waiting for installation.",
+                    "Update package downloaded and verified pending installation.",
                   )
                 : labels[status.phase]}
             </strong>
             <p>
-              {translate("当前版本 v", "Current version v ")}
+              {translate("当前版本 v", "Current version v")}
               {status.currentVersion}
               {status.version && ` → v${status.version}`}
             </p>
@@ -229,14 +232,14 @@ function OpenClientUpdateDialog() {
         </div>
         {status.notes && (
           <div className="client-update-notes">
-            <h3>{translate("本次更新", "This update")}</h3>
+            <h3>{translate("本次更新", "Update")}</h3>
             <p>{status.notes}</p>
           </div>
         )}
         {downloading && (
           <div className="client-update-progress">
             <progress
-              aria-label={translate("客户端下载进度", "Client Download Progress")}
+              aria-label={translate("客户端下载进度", "Client Downloads Progress")}
               value={status.total ? status.downloaded : undefined}
               max={status.total || 1}
             />
@@ -252,21 +255,21 @@ function OpenClientUpdateDialog() {
         {ready && (
           <section className="client-update-tasks" aria-labelledby="client-update-tasks-title">
             <div className="client-update-tasks-heading">
-              <h3 id="client-update-tasks-title">{translate("本机任务", "Current assignment")}</h3>
+              <h3 id="client-update-tasks-title">{translate("本机任务", "This computer tasks")}</h3>
               <RefreshButton
                 className="secondary"
                 loading={taskCheck.checking}
                 disabled={saving}
                 onRefresh={refreshTasks}
               >
-                {translate("刷新检测", "Refresh Test")}
+                {translate("刷新检测", "Refresh detection")}
               </RefreshButton>
             </div>
             {sessionIds?.length ? (
               <details className="client-update-task-details">
                 <summary>
                   <span role="status">
-                    {translate("本机有 ", "Here we go. ")}
+                    {translate("本机有 ", "This machine has ")}
                     {sessionIds.length}
                     {translate(
                       " 个会话正在执行任务，请结束后再安装。",
@@ -278,7 +281,7 @@ function OpenClientUpdateDialog() {
                 <ul className="client-update-task-list">
                   {sessionIds.map((id, index) => {
                     const session = sessions[index];
-                    const name = session?.name || translate("会话 {0}", "Session {0}", id);
+                    const name = session?.name || translate("会话 {0}", "Sessions {0}", id);
                     const workspace = workspaces.find((item) => item.id === session?.workspaceId);
                     return (
                       <li key={id}>
@@ -299,7 +302,7 @@ function OpenClientUpdateDialog() {
                           }}
                         >
                           {session
-                            ? translate("打开会话", "Open Session")
+                            ? translate("打开会话", "Open session")
                             : translate("等待会话同步", "Waiting for session sync")}
                           {session && <ArrowUpRight size={14} />}
                         </UiButton>
@@ -313,11 +316,14 @@ function OpenClientUpdateDialog() {
                 {taskCheck.error
                   ? translate(
                       "本机任务检测失败，请刷新重试。{0}",
-                      "ClientUpdates · Local task detection failed, please refresh and retry. {0}",
+                      "Local task detection failed, please refresh and retry. {0}",
                       taskCheck.error,
                     )
                   : sessionIds
-                    ? translate("本机没有正在执行的任务。", "ClientUpdates There are no ongoing tasks on this computer.")
+                    ? translate(
+                        "本机没有正在执行的任务。",
+                        "There are no ongoing tasks on this computer.",
+                      )
                     : translate("正在检测本机任务…", "Testing for host task...")}
               </p>
             )}
@@ -329,7 +335,7 @@ function OpenClientUpdateDialog() {
               <p className="client-update-hint">
                 {translate(
                   "安装将保存会话并关闭应用及终端，然后自动重启。",
-                  "ClientUpdates · Installation will save the session and close the app and terminal, then automatically restart.",
+                  "Installation saves sessions and closes Lumo and its terminals. Lumo then restarts automatically.",
                 )}
               </p>
             ) : null}
@@ -349,7 +355,7 @@ function OpenClientUpdateDialog() {
             {downloading
               ? translate("后台下载", "Backstage Download")
               : status.phase === "latest"
-                ? translate("完成", "Client Updates Completed")
+                ? translate("完成", "Done")
                 : translate("稍后", "Later")}
           </UiButton>
           {status.phase === "ready" ? (

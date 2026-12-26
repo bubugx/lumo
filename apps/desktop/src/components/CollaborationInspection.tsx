@@ -58,7 +58,7 @@ function ReadError({ error, retry, busy }: { error: string; retry: () => void; b
     <div className="collaboration-read-error" role="status">
       <AlertCircle size={15} />
       <div>
-        <strong>{translate("暂时无法读取", "CollaborationInspection Unable to read at the moment")}</strong>
+        <strong>{translate("暂时无法读取", "Unable to read at the moment")}</strong>
         <p>{error}</p>
       </div>
       <Button className="secondary" loading={busy} onClick={retry}>
@@ -73,7 +73,7 @@ function DiffText({ text }: { text: string }) {
     <pre
       className="collaboration-diff-text"
       data-selectable="true"
-      aria-label={translate("文件差异", "File differences")}
+      aria-label={translate("文件差异", "Document differences")}
     >
       {text.split("\n").map((line, index) => (
         <span
@@ -134,7 +134,7 @@ function PaginatedDiff({
         throw Error(
           translate(
             "返回的差异分页无效，请重新读取。",
-            "CollaborationInspection The difference pages returned are invalid. Please re-read.",
+            "The difference pages returned are invalid. Please re-read.",
           ),
         );
       const previousVersion = pagesRef.current[0]?.version;
@@ -185,7 +185,7 @@ function PaginatedDiff({
         <dl className="collaboration-version">
           <dt>{translate("成果版本", "Outcome version")}</dt>
           <dd>{pages[0].version}</dd>
-          <dt>{translate("输入基线", "Enter baseline")}</dt>
+          <dt>{translate("输入基线", "Input baseline")}</dt>
           <dd>{pages[0].baseCommit || translate("未记录", "No record")}</dd>
         </dl>
       )}
@@ -193,7 +193,7 @@ function PaginatedDiff({
         <p className="collaboration-reading-note">
           {translate(
             "每页标明实际读取时间。工作目录可能继续变化，现场差异不作为固定交付版本或最终验收。",
-            "Every page indicates the actual read time. The project directory may continue to change, and site differences are not considered a fixed deliverable or final acceptance.",
+            "Each page indicates when you actually read it. The work directory may continue to change and the field differences are not a fixed delivery version or final acceptance.",
           )}
         </p>
       )}
@@ -228,7 +228,7 @@ function PaginatedDiff({
                 )}
                 description={translate(
                   "二进制成果或仍在执行的变更请回到源会话核对。",
-                  "CollaborationInspection · Binary deliverables or ongoing changes in a session need to be reviewed at the source session.",
+                  "For binary results or changes that are still being implemented, please return to the source session for reconciliation.",
                 )}
               />
             )}
@@ -243,7 +243,7 @@ function PaginatedDiff({
             disabled={busy}
             onClick={() => void load(next)}
           >
-            {translate("读取下一页", "Read Next Page")}
+            {translate("读取下一页", "Read next page")}
           </Button>
         </div>
       )}
@@ -320,7 +320,7 @@ function ownedRemote(target: CollaborationInspectionTarget) {
     throw Error(
       translate(
         "执行电脑未连接。已读取的内容保留，请在电脑重新上线后重试。",
-        "Executing computers is not connected. Keep the readable contents, try again after the computer has been re-connected.",
+        "The execution computer is not connected. The read content is retained. Retry after the computer reboots.",
       ),
     );
   return task;
@@ -373,7 +373,7 @@ function RemoteInspection({
           throw Error(
             translate(
               "返回的历史记录不属于所选会话。",
-              "CollaborationInspection The history records do not belong to the selected session.",
+              "The history records do not belong to the selected session.",
             ),
           );
         if (!alive.current) return;
@@ -427,7 +427,7 @@ function RemoteInspection({
     );
   return (
     <Modal
-      title={`${target.deviceName} · ${target.view === "session" ? translate("源会话", "Source Session") : translate("现场变更", "Change of scene")}`}
+      title={`${target.deviceName} · ${target.view === "session" ? translate("源会话", "Source session") : translate("现场变更", "Change of scene")}`}
       className="collaboration-inspection-modal"
       onClose={onClose}
     >
@@ -490,10 +490,7 @@ function RemoteInspection({
               <Empty
                 size="compact"
                 image={false}
-                title={translate(
-                  "源会话暂无公开消息",
-                  "There's no public information on the source session.",
-                )}
+                title={translate("源会话暂无公开消息", "Source session has no public messages")}
               />
             )}
           </div>
@@ -529,7 +526,7 @@ function RemoteInspection({
                   value: message.id,
                   label: translate(
                     "{0} · {1} · {2} 个文件",
-                    "CollaborationInspection · {0} · {1} · {2} files",
+                    "{0} · {1} · {2} files",
                     message.name || translate("执行器", "Agent"),
                     dateTime(message.time),
                     message.fileChangeCount || message.fileChanges?.length || 0,
@@ -545,13 +542,10 @@ function RemoteInspection({
                 <Empty
                   size="compact"
                   image={false}
-                  title={translate(
-                    "尚未记录可查看的文件变更",
-                    "CollaborationInspection No recorded changes to view have been recorded.",
-                  )}
+                  title={translate("尚未记录可查看的文件变更", "No recorded file changes to view.")}
                   description={translate(
                     "执行中的变更可能尚未形成回执；可以刷新记录或回到源会话查看。",
-                    "CollaborationInspection Changes in execution may not yet have been confirmed; you can refresh the record or return to the source session to view.",
+                    "Changes in execution may not yet have been confirmed; you can refresh the record or return to the source session to view.",
                   )}
                 />
               )
@@ -602,7 +596,7 @@ function RemoteChanges({
           (!Number.isSafeInteger(result.nextOffset) || result.nextOffset <= offset))
       )
         throw Error(
-          translate("返回的变更清单分页无效。", "CollaborationInspection The change list pages returned are invalid."),
+          translate("返回的变更清单分页无效。", "The change list pages returned are invalid."),
         );
       setChanges((old) => (offset === 0 ? result.changes : [...old, ...result.changes]));
       setNext(result.nextOffset);
@@ -648,7 +642,7 @@ function RemoteChanges({
   return (
     <section
       className="collaboration-change-list"
-      aria-label={translate("远端现场变更清单", "Remote Field Change List")}
+      aria-label={translate("远端现场变更清单", "Remote site change list")}
     >
       <p className="collaboration-reading-note">
         {translate(
@@ -671,17 +665,14 @@ function RemoteChanges({
       ))}
       {busy && !changes.length && (
         <p className="collaboration-reading-note" role="status">
-          {translate("正在读取变更清单…", "Reading Change List...")}
+          {translate("正在读取变更清单…", "Reading change list…")}
         </p>
       )}
       {!busy && !changes.length && !error && (
         <Empty
           size="compact"
           image={false}
-          title={translate(
-            "此消息没有已登记的变更",
-            "There are no registered changes to this message.",
-          )}
+          title={translate("此消息没有已登记的变更", "This message has no registered changes")}
         />
       )}
       {next !== null && changes.length > 0 && (

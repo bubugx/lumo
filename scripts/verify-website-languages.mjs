@@ -232,6 +232,15 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event("languagechange")));
   await waitForLanguage(page, "en");
 
+  await page.goto(`${origin}/docs/plugins`);
+  const table = page.getByRole("group", { name: "Horizontally scrollable table" }).first();
+  await table.waitFor();
+  assert.ok(await table.evaluate((el) => el.scrollWidth > el.clientWidth));
+  await table.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => document.activeElement?.scrollLeft > 0);
+  await assertFits(page, "narrow developer guide tables");
+
   await page.goto(`${origin}/download?platform=mac-x64`);
   await page.getByRole("link", { name: "Download for macOS · Intel chip" }).waitFor();
   await page.getByRole("button", { name: "Windows" }).click();

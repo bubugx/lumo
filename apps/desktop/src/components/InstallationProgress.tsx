@@ -28,7 +28,7 @@ const terminal = (phase: Phase) =>
 const duration = (seconds: number) =>
   seconds < 60
     ? translate("{0} 秒", "{0} seconds", seconds)
-    : translate("{0} 分 {1} 秒", "Installation Progress · {0} Minutes {1} Seconds", Math.floor(seconds / 60), seconds % 60);
+    : translate("{0} 分 {1} 秒", "{0} minutes {1} seconds", Math.floor(seconds / 60), seconds % 60);
 function installationLabel(phase: Phase, operation: "install" | "update") {
   const updating = operation === "update";
   switch (phase) {
@@ -41,7 +41,7 @@ function installationLabel(phase: Phase, operation: "install" | "update") {
     case "executing":
       return updating ? translate("正在更新", "Updating") : translate("正在安装", "Installing");
     case "verifying":
-      return translate("正在校验", "Verifying");
+      return translate("正在校验", "Currently validating");
     case "activating":
       return translate("正在切换版本", "Switching versions");
     case "succeeded":
@@ -149,7 +149,7 @@ export function InstallationProgress({
   return (
     <section
       className={`installation-progress${inline ? " installation-progress-inline" : ""}`}
-      aria-label={translate("安装进度", "Installation progress")}
+      aria-label={translate("安装进度", "Installation Progress")}
     >
       <div className="installation-progress-heading">
         <span role="status" aria-live="polite">
@@ -191,7 +191,7 @@ export function InstallationProgress({
           {translate("已用时 ", "Used ")}
           {duration(elapsed)}
           {quiet >= 15 &&
-            translate(" · {0}未收到新日志", " InstallationProgress · {0} did not receive new logs.", duration(quiet))}
+            translate(" · {0}未收到新日志", " {0} No new logs received", duration(quiet))}
         </p>
       )}
       {inline

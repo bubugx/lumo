@@ -68,7 +68,7 @@ export function TaskModelSettings({
         onPress={() => setPicker(kind)}
         style={s.picker}
       >
-        <Text numberOfLines={1} ellipsizeMode="tail" style={s.pickerText}>
+        <Text numberOfLines={2} ellipsizeMode="tail" style={s.pickerText}>
           {name}
         </Text>
         <Ionicons name="chevron-down" size={13} color={colors.muted} />

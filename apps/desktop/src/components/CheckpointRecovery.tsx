@@ -65,8 +65,8 @@ export function CheckpointRecovery() {
       <Dialog.Trigger asChild>
         <UiButton
           className="checkpoint-recovery-entry"
-          aria-label={translate("工作区恢复 · {0}", "Workspace recovery · {0}", count)}
-          title={translate("工作区恢复 · {0}", "Workspace recovery · {0}", count)}
+          aria-label={translate("工作区恢复 · {0}", "Resume Workspace {0}", count)}
+          title={translate("工作区恢复 · {0}", "Resume Workspace {0}", count)}
         >
           <ShieldAlert size={19} />
         </UiButton>
@@ -78,7 +78,7 @@ export function CheckpointRecovery() {
           aria-describedby="restore-recovery-description"
         >
           <div className="modal-header">
-            <Dialog.Title>{translate("工作区恢复", "Workspace restoration")}</Dialog.Title>
+            <Dialog.Title>{translate("工作区恢复", "Workspace recovery")}</Dialog.Title>
             <Dialog.Close asChild>
               <UiButton
                 className="icon-button"

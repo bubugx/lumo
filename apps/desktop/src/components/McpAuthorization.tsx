@@ -102,8 +102,8 @@ export function McpAuthorization({
           {inventory && (
             <UiButton
               className="icon-button"
-              title={translate("查看工具列表", "Tool list view")}
-              aria-label={translate("{0} 查看工具列表", "{0} tool list view", name)}
+              title={translate("查看工具列表", "View Tool List")}
+              aria-label={translate("{0} 查看工具列表", "{0} View Tool List", name)}
               onClick={() => setShowTools(true)}
             >
               <List size={15} />
@@ -137,7 +137,7 @@ export function McpAuthorization({
               <p>
                 {translate(
                   "此服务未提供可调用工具。",
-                  "McpAuthorization This service does not provide callable tools.",
+                  "This service does not provide callable tools.",
                 )}
               </p>
             )}

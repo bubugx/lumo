@@ -11,15 +11,15 @@ export function CollaborationSummary({ session }: { session: Session }) {
   return (
     <section
       className="collaboration-summary"
-      aria-label={translate("协作摘要", "CollaborationSummary collaboration summary")}
+      aria-label={translate("协作摘要", "Summary of collaboration")}
     >
       {!tasks.length && (
         <Empty
           size="compact"
-          title={translate("尚未派工", "CollaborationSummary no task assigned")}
+          title={translate("尚未派工", "No tasks assigned yet")}
           description={translate(
             "任务和公开结论会随真实执行更新。",
-            "CollaborationSummary Task and public conclusions will be updated based on the actual execution.",
+            "Mandates and public conclusions will be updated with real implementation.",
           )}
         />
       )}
@@ -49,7 +49,7 @@ export function CollaborationSummary({ session }: { session: Session }) {
             <p>
               {task.waitingReason ||
                 text.slice(0, 700) ||
-                translate("尚未收到公开结果", "No public results yet received")}
+                translate("尚未收到公开结果", "No shared results yet")}
             </p>
             {message && (
               <Button

@@ -20,7 +20,13 @@ import { RichEditor } from "./RichEditor";
 import { ModelPicker } from "./ModelPicker";
 import { Avatar } from "./Avatar";
 import { version as clientVersion } from "../../package.json";
-import { rolePreset, ROLE_GROUPS } from "../lib/role-catalog";
+import {
+  roleDisplayName,
+  roleGroupLabel,
+  rolePreset,
+  rolePresetSummary,
+  ROLE_GROUPS,
+} from "../lib/role-catalog";
 import { ManagementSearch, matchesSearch } from "./ManagementSearch";
 import { PluginIcon } from "./PluginIcon";
 import { memo, useState, useEffect, useRef, lazy, Suspense } from "react";
@@ -207,9 +213,7 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
           ) : tab === "storage" ? (
             <Suspense
               fallback={
-                <p role="status">
-                  {translate("正在加载存储空间…", "Management is loading storage space…")}
-                </p>
+                <p role="status">{translate("正在加载存储空间…", "Loading storage usage…")}</p>
               }
             >
               <StorageSettings />
@@ -221,9 +225,7 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
               fallback={
                 <section>
                   <Heading title={translate("分享管理", "Conversation Share Management")} />
-                  <p role="status">
-                    {translate("正在加载分享…", "Management is loading sharing…")}
-                  </p>
+                  <p role="status">{translate("正在加载分享…", "Loading sharing…")}</p>
                 </section>
               }
             >
@@ -250,7 +252,7 @@ export function SettingsPage({ toolsOnly = false }: { toolsOnly?: boolean }) {
             <Suspense
               fallback={
                 <p role="status">
-                  {translate("正在加载通知设置…", "Management is loading notification settings…")}
+                  {translate("正在加载通知设置…", "Loading notification settings…")}
                 </p>
               }
             >
@@ -451,14 +453,14 @@ function Agents() {
             <UiButton className="secondary" loading={detecting} onClick={() => void detect()}>
               <RefreshCw size={14} />
               {isLocal
-                ? translate("重新检测", "Management is re-detecting")
-                : translate("检测连接", "Management is checking connection")}
+                ? translate("重新检测", "Recheck")
+                : translate("检测连接", "Detection connection")}
             </UiButton>
           )}
           {isLocal ? (
             <UiButton className="primary" onClick={() => setInstalling("")}>
               <Download size={14} />
-              {translate("安装管理", "Management is installing")}
+              {translate("安装管理", "Installation management")}
             </UiButton>
           ) : (
             <UiButton
@@ -478,7 +480,7 @@ function Agents() {
               }
             >
               <Plus size={14} />
-              {translate("添加 A2A Agent", "Add A2A Agent")}
+              {translate("添加 A2A Agent", "Adding A2A Agent")}
             </UiButton>
           )}
         </div>
@@ -513,7 +515,7 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
       <ManagementSearch
         value={query}
         onChange={setQuery}
-        label={translate("搜索 Agent", "CliManager Search Agent")}
+        label={translate("搜索 Agent", "Searching for Agent")}
       />
       <div className="settings-list">
         {missingDesktop && (
@@ -523,7 +525,7 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
               <p>{missingDesktop.detail}</p>
             </div>
             <UiButton className="secondary" onClick={() => onInstall("zcode")}>
-              {translate("安装独立 CLI", "Install independent CLI")}
+              {translate("安装独立 CLI", "Installing a standalone CLI")}
             </UiButton>
           </article>
         )}
@@ -549,16 +551,16 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
                       <span>
                         {
                           {
-                            ready: translate("已就绪", "Management is ready"),
-                            login_required: translate(
-                              "CLI 账号未登录",
-                              "CLI account is not logged in",
-                            ),
+                            ready: translate("已就绪", "Ready"),
+                            login_required: translate("CLI 账号未登录", "CLI account not login"),
                             unknown:
                               a.id === "deveco"
                                 ? translate("已安装", "Installed")
-                                : translate("状态待确认", "Management status is pending confirmation"),
-                            unavailable: translate("需要修复", "Management needs to be fixed"),
+                                : translate(
+                                    "状态待确认",
+                                    "Management status is pending confirmation",
+                                  ),
+                            unavailable: translate("需要修复", "Need repair."),
                           }[d?.readiness || "unknown"]
                         }
                       </span>
@@ -573,7 +575,7 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
                 </div>
                 {desktopZcode ? (
                   <UiButton className="secondary" onClick={() => onInstall(a.id)}>
-                    {translate("安装独立 CLI", "Install independent CLI")}
+                    {translate("安装独立 CLI", "Installing a standalone CLI")}
                   </UiButton>
                 ) : (
                   <UiButton className="secondary" onClick={() => setAccounts(a)}>
@@ -583,7 +585,7 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
                   </UiButton>
                 )}
                 <UiButton className="secondary" onClick={() => setEditing(a)}>
-                  {translate("配置", "Configure")}
+                  {translate("配置", "Configuring")}
                 </UiButton>
               </article>
             );
@@ -592,14 +594,14 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
           !installed.filter((a) => matchesSearch(query, a.name, a.command, a.description)).length &&
           (s.detecting ? (
             <div className="empty-state" role="status">
-              {translate("正在检测…", "Management is detecting…")}
+              {translate("正在检测…", "Checking…")}
             </div>
           ) : (
             <Empty
               title={
                 query
-                  ? translate("没有匹配的 Agent", "CliManager No matching Agent found")
-                  : translate("尚未检测到已安装的 CLI", "No installed Agent detected.")
+                  ? translate("没有匹配的 Agent", "No match, Agent.")
+                  : translate("尚未检测到已安装的 CLI", "Installed CLI not detected")
               }
               size="compact"
             />
@@ -621,10 +623,10 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
         }
       >
         <Plus size={15} />
-        {translate("添加自定义 CLI", "Adding custom CLI")}
+        {translate("添加自定义 CLI", "Add Custom CLI")}
       </UiButton>
       <details className="supported-list">
-        <summary>{translate("支持的 Agent CLI", "Supported Agent CLI.")}</summary>
+        <summary>{translate("支持的 Agent CLI", "Supported Agent CLI")}</summary>
         <p>
           {s.agents
             .filter((a) => a.protocol !== "a2a")
@@ -634,7 +636,7 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
         <p>
           {translate(
             "Codex app-server、Claude stream-json、ZCode Protocol v1，以及支持 ACP 的 CLI。Pi 通过独立安装的 pi-acp 入口连接。不同版本的 ACP 启动参数可在配置中调整。",
-            "Codex app-server, Claude Stream-json, ZCode Protocol v1, and CLI in support of ACP. Pi is connected by independently installed pi-acp portals. Different versions of ACP startup parameters can be adjusted in configuration.",
+            "Codex app-server, Claude stream-json, ZCode Protocol v1, and CLI-supported ACP. Pi connects via the independent pi-acp entry. Different versions of ACP can be adjusted in the configuration.",
           )}
         </p>
       </details>
@@ -671,17 +673,17 @@ function Models() {
   }
   return (
     <>
-      <Heading title={translate("模型", "Model Information")}>
+      <Heading title={translate("模型", "Model")}>
         <UiButton className="primary" onClick={() => addModel()}>
           <Plus size={15} />
-          {translate("添加模型", "Add model")}
+          {translate("添加模型", "Add Model")}
         </UiButton>
       </Heading>
       {!query && <ModelRecommendations configure={addModel} />}
       <ManagementSearch
         value={query}
         onChange={setQuery}
-        label={translate("搜索模型", "Search Model")}
+        label={translate("搜索模型", "Search Models")}
       />
       {matchesSearch(
         query,
@@ -693,8 +695,8 @@ function Models() {
         <article className="setting-row">
           <ShieldCheck size={22} />
           <div>
-            <strong>{translate("Agent 原生配置", "Agent native configuration")}</strong>
-            <p>{translate("沿用 CLI 登录与模型", "Continue using CLI login and model.")}</p>
+            <strong>{translate("Agent 原生配置", "Agent Native Configuration")}</strong>
+            <p>{translate("沿用 CLI 登录与模型", "Carry Over CLI Login and Model")}</p>
           </div>
           <Badge>{translate("默认", "Default")}</Badge>
         </article>
@@ -719,18 +721,18 @@ function Models() {
                   .then(() =>
                     setResults((x) => ({
                       ...x,
-                      [p.id]: translate("模型推理成功", "Model inference was successful"),
+                      [p.id]: translate("模型推理成功", "Model reasoning has been successful."),
                     })),
                   )
                   .catch((e) => setResults((x) => ({ ...x, [p.id]: errorText(e) })))
                   .finally(() => setTesting(""));
               }}
             >
-              {translate("测试推理", "Test inference")}
+              {translate("测试推理", "Test reasoning")}
             </UiButton>
             <UiButton
               className="icon-button"
-              title={translate("编辑模型 {0}", "Management is editing model {0}", p.name)}
+              title={translate("编辑模型 {0}", "Edit Model {0}", p.name)}
               onClick={() => setEditing({ profile: p })}
             >
               <Settings2 size={16} />
@@ -738,11 +740,11 @@ function Models() {
           </article>
         ))}
       <details className="settings-help">
-        <summary>{translate("接口兼容性", "Interface compatibility")}</summary>
+        <summary>{translate("接口兼容性", "Interface Compatibility")}</summary>
         <p className="form-hint">
           {translate(
             "Codex 使用 Responses API；Claude Code 使用 Anthropic Messages；ACP 按 CLI 支持的模型能力切换。",
-            "Codex uses Responses API; Claude Code uses Anthropic Messages; ACP converts to model capabilities supported by CLI.",
+            "Codex uses Responses API; Claude Code uses Anthropic Messages; ACP switches based on the model capabilities supported by the CLI.",
           )}
         </p>
       </details>
@@ -790,11 +792,7 @@ export const Roles = memo(function Roles({ target }: { target?: SettingsTarget }
     return (
       <>
         <Suspense
-          fallback={
-            <p role="status">
-              {translate("正在加载角色记录…", "Management is loading role records…")}
-            </p>
-          }
+          fallback={<p role="status">{translate("正在加载角色记录…", "Loading role records…")}</p>}
         >
           <RoleRecords
             key={recordsRole.id}
@@ -824,9 +822,12 @@ export const Roles = memo(function Roles({ target }: { target?: SettingsTarget }
       matchesSearch(
         query,
         r.name,
+        roleDisplayName(r, preset),
         r.identity,
         preset?.summary,
         preset?.group,
+        preset && rolePresetSummary(preset),
+        preset && roleGroupLabel(preset.group),
         ...(preset?.skills || []),
         s.agents.find((a) => a.id === r.agentId)?.name,
       )
@@ -837,7 +838,7 @@ export const Roles = memo(function Roles({ target }: { target?: SettingsTarget }
       <Heading title={translate("团队角色", "Team roles")}>
         <UiButton className="secondary" onClick={() => setShowConcurrency(true)}>
           <Settings2 size={15} />
-          {translate("并发设置", "Concurrent settings")}
+          {translate("并发设置", "Concurrency Settings")}
         </UiButton>
         <UiButton
           className="primary"
@@ -853,7 +854,7 @@ export const Roles = memo(function Roles({ target }: { target?: SettingsTarget }
           }
         >
           <Plus size={15} />
-          {translate("添加角色", "Add role")}
+          {translate("添加角色", "Add Role")}
         </UiButton>
       </Heading>
       {showConcurrency && <TeamConcurrencyDialog onClose={() => setShowConcurrency(false)} />}
@@ -861,30 +862,29 @@ export const Roles = memo(function Roles({ target }: { target?: SettingsTarget }
         <ManagementSearch
           value={query}
           onChange={setQuery}
-          label={translate("搜索角色、职责或技能", "Search roles, duties, or skills")}
+          label={translate("搜索角色、职责或技能", "Search Roles, Duties, or Skills")}
         />
         <SelectField
-          aria-label={translate("角色分类", "Role categories")}
+          aria-label={translate("角色分类", "Role Categories")}
           value={group}
           onChange={(event) => setGroup(event.target.value)}
         >
           <option value="">
-            {translate("全部角色（", "All roles (")}
-            {s.roles.length}）
+            {translate("全部角色（{0}）", "All roles ({0})", s.roles.length)}
           </option>
           {ROLE_GROUPS.map((category) => (
             <option key={category} value={category}>
-              {category}
+              {roleGroupLabel(category)}
             </option>
           ))}
-          <option value="custom">{translate("自定义角色", "Custom roles")}</option>
+          <option value="custom">{translate("自定义角色", "Custom Roles")}</option>
         </SelectField>
         <SelectField
-          aria-label={translate("角色归档状态", "Role archival status")}
+          aria-label={translate("角色归档状态", "Role archiving status")}
           value={visibility}
           onChange={(e) => setVisibility(e.target.value)}
         >
-          <option value="active">{translate("当前角色", "Current roles")}</option>
+          <option value="active">{translate("当前角色", "Current role")}</option>
           <option value="archived">{translate("已归档角色", "Archived roles")}</option>
           <option value="all">{translate("全部角色", "All roles")}</option>
         </SelectField>
@@ -893,7 +893,7 @@ export const Roles = memo(function Roles({ target }: { target?: SettingsTarget }
         <Empty
           image={<Users />}
           size="compact"
-          title={translate("没有匹配的角色", "No matching role found")}
+          title={translate("没有匹配的角色", "No matching roles")}
           description={translate(
             "试试其他职责关键词或切换分类。",
             "Try other duty keywords or switch the category.",
@@ -906,52 +906,56 @@ export const Roles = memo(function Roles({ target }: { target?: SettingsTarget }
               setGroup("");
             }}
           >
-            {translate("清除筛选", "Clear Filter")}
+            {translate("清除筛选", "Clear filter")}
           </UiButton>
         </Empty>
       )}
       <div className="role-catalog-list">
-        {filtered.map((r) => (
-          <article className="setting-row" key={r.id}>
-            <Avatar avatar={r.avatar} name={r.name} size={32} />
-            <div>
-              <strong>{r.name}</strong>
-              <p>
-                {s.agents.find((a) => a.id === r.agentId)?.name} ·{" "}
-                {rolePreset(r.id)?.summary || r.identity}
-              </p>
-              <small className="muted">
-                {roleReadiness(r, s.detections)} · {runningByRole.get(r.id) || 0}
-                {translate(" 项执行中", " running")}
-              </small>
-            </div>
-            <UiButton
-              className="secondary"
-              data-role-records-id={r.id}
-              aria-label={translate(
-                "查看 {0} 的记录与资料",
-                "Check the records and materials of {0}'s management.",
-                r.name,
-              )}
-              onClick={(event) => {
-                listPosition.current = {
-                  roleId: r.id,
-                  scroll: event.currentTarget.closest(".settings-content")?.scrollTop || 0,
-                };
-                setRecordsRoleId(r.id);
-              }}
-            >
-              {translate("记录与资料", "Records and materials")}
-            </UiButton>
-            <UiButton
-              className="secondary"
-              aria-label={translate("编辑 {0}", "Edit {0}", r.name)}
-              onClick={() => setEditing(r)}
-            >
-              {translate("编辑", "Edit Knowledge Library")}
-            </UiButton>
-          </article>
-        ))}
+        {filtered.map((r) => {
+          const preset = rolePreset(r.id);
+          const name = roleDisplayName(r, preset);
+          return (
+            <article className="setting-row" key={r.id}>
+              <Avatar avatar={r.avatar} name={name} size={32} />
+              <div>
+                <strong>{name}</strong>
+                <p>
+                  {s.agents.find((a) => a.id === r.agentId)?.name} ·{" "}
+                  {preset ? rolePresetSummary(preset) : r.identity}
+                </p>
+                <small className="muted">
+                  {roleReadiness(r, s.detections)} · {runningByRole.get(r.id) || 0}
+                  {translate(" 项执行中", " running")}
+                </small>
+              </div>
+              <UiButton
+                className="secondary"
+                data-role-records-id={r.id}
+                aria-label={translate(
+                  "查看 {0} 的记录与资料",
+                  "View records and resources for {0}",
+                  name,
+                )}
+                onClick={(event) => {
+                  listPosition.current = {
+                    roleId: r.id,
+                    scroll: event.currentTarget.closest(".settings-content")?.scrollTop || 0,
+                  };
+                  setRecordsRoleId(r.id);
+                }}
+              >
+                {translate("记录与资料", "Records and documents")}
+              </UiButton>
+              <UiButton
+                className="secondary"
+                aria-label={translate("编辑 {0}", "Edit {0}", name)}
+                onClick={() => setEditing(r)}
+              >
+                {translate("编辑", "Edit")}
+              </UiButton>
+            </article>
+          );
+        })}
       </div>
       {editing && <RoleForm role={editing} onClose={() => setEditing(null)} />}
     </>
@@ -987,7 +991,7 @@ function Plugins({ target }: { target?: SettingsTarget }) {
             }
           >
             <Download size={15} />
-            {translate("导入插件", "Import plugin")}
+            {translate("导入插件", "Import plugins")}
           </UiButton>
         </div>
       </Heading>
@@ -1005,7 +1009,7 @@ function Plugins({ target }: { target?: SettingsTarget }) {
           <small>{s.plugins.length}</small>
         </UiButton>
         <UiButton role="tab" aria-selected={view === "market"} onClick={() => setView("market")}>
-          {translate("插件市场", "Plugin Market")}
+          {translate("插件市场", "Plugin market")}
         </UiButton>
       </div>
       {view === "market" ? (
@@ -1044,11 +1048,11 @@ function Plugins({ target }: { target?: SettingsTarget }) {
                   <p>{copy.description}</p>
                   <p className="permission-list">
                     {[
-                      p.manifest.contributes?.sidebar && translate("左侧页面", "Left pages"),
-                      p.manifest.contributes?.tool && translate("右侧工具", "Right tools"),
+                      p.manifest.contributes?.sidebar && translate("左侧页面", "Sidebar page"),
+                      p.manifest.contributes?.tool && translate("右侧工具", "Side tool"),
                       !p.manifest.contributes?.sidebar &&
                         !p.manifest.contributes?.tool &&
-                        translate("纯逻辑", "Pure logic"),
+                        translate("纯逻辑", "Background only"),
                       ...p.manifest.permissions.map((permission) => permissionName(permission)),
                     ]
                       .filter(Boolean)
@@ -1092,7 +1096,7 @@ function Plugins({ target }: { target?: SettingsTarget }) {
                   aria-label={translate(
                     "{0}插件 {1}",
                     "{0} plugin {1}",
-                    p.enabled ? translate("停用", "Disable") : translate("启用", "Enable"),
+                    p.enabled ? translate("停用", "Disabled") : translate("启用", "Enable"),
                     copy.name,
                   )}
                   onClick={() =>
@@ -1136,10 +1140,10 @@ function Plugins({ target }: { target?: SettingsTarget }) {
           )}
           {!s.plugins.length && (
             <Empty
-              title={translate("尚未安装插件", "No plugins installed")}
+              title={translate("尚未安装插件", "Uninstalled plugins")}
               description={translate(
                 "从插件市场添加你需要的工具。",
-                "Management Add the tools you need from the plugin market.",
+                "Add the tools you need from the plugin market.",
               )}
             />
           )}
@@ -1158,7 +1162,7 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
     <Modal
       title={
         agent.name
-          ? translate("配置 {0}", "A2aAgents Configure {0}", agent.name)
+          ? translate("配置 {0}", "Configure {0}", agent.name)
           : translate("接入一个 Agent", "Connect an agent")
       }
       onClose={onClose}
@@ -1171,7 +1175,7 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
               environment = JSON.parse(env);
             if (!Array.isArray(parsed) || !parsed.every((v) => typeof v === "string"))
               throw Error(
-                translate("启动参数需要字符串数组", "Launch parameters require string array"),
+                translate("启动参数需要字符串数组", "Start parameters require string arrays"),
               );
             if (
               !environment ||
@@ -1189,7 +1193,7 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
               throw Error(
                 translate(
                   "请在模型中心保存密钥，Agent 环境变量不接受凭据字段",
-                  "Please save the model center keys and do not use credential fields in the Agent environment variables.",
+                  "Please save the key in the model centre. The Agent environment variable does not accept the supporting field",
                 ),
               );
             s.update({
@@ -1217,12 +1221,12 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
             required
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
-            placeholder={translate("我的 Agent", "My Agent")}
+            placeholder={translate("我的 Agent", "My Agents")}
           />
         </label>
         <div className="form-row">
           <label>
-            {translate("接入协议", "Access protocols")}
+            {translate("接入协议", "Access protocol")}
             <SelectField
               value={form.protocol}
               onChange={(e) =>
@@ -1240,7 +1244,7 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
           </label>
         </div>
         <label>
-          {translate("可执行命令", "Execute commands")}
+          {translate("可执行命令", "Executable command")}
           <UiInput
             required
             value={form.command}
@@ -1249,20 +1253,20 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
           />
         </label>
         <label>
-          {translate("启动参数（JSON 数组）", "Management Launch parameters (JSON array).")}
+          {translate("启动参数（JSON 数组）", "Start parameters (JSON array)")}
           <UiInput value={args} onChange={(e) => setArgs(e.target.value)} />
         </label>
         <label>
           {translate(
             "环境变量（JSON 对象，不含密钥）",
-            "Environment variable (JSON object, without key)",
+            "Environment variables (JSON object, excluding keys)",
           )}
           <UiTextarea value={env} onChange={(e) => setEnv(e.target.value)} />
         </label>
         <p className="form-hint">
           {translate(
             "Codex 和 Claude 的启动参数会自动补充。",
-            "Codex and Claude's startup parameters will be automatically supplemented.",
+            "Codex and Claude start parameters are automatically supplemented.",
           )}
         </p>
         {error && <MessageFeedback>{error}</MessageFeedback>}
@@ -1284,7 +1288,7 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
           </UiButton>
           <UiButton className="primary">
             <Save size={14} />
-            {translate("保存配置", "Save Configuration")}
+            {translate("保存配置", "Save configuration")}
           </UiButton>
         </div>
       </form>
@@ -1363,7 +1367,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
         <AvatarPicker
           value={form.avatar}
           name={form.name || translate("角色", "Role")}
-          label={translate("角色头像", "Role Avatar")}
+          label={translate("角色头像", "Role avatar")}
           onChange={(avatar) => setForm((v) => ({ ...v, avatar }))}
         />
         <label>
@@ -1438,15 +1442,15 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
           <p className="form-hint">
             {translate(
               "ACP 仅支持账号内模型；自定义接口请使用 Codex 或 Claude Code。",
-              "ACP only supports models in accounts; custom interfaces are available using Codex or Claude Code.",
+              "ACP only supports models within the account; for custom interfaces, use Codex or Claude Code.",
             )}
           </p>
         )}
         <label>
-          {translate("预定义身份与工作方式", "Predefined identities and workflows")}
+          {translate("预定义身份与工作方式", "Predefined identities and behaviors")}
           <div className="schedule-rich-editor">
             <RichEditor
-              label={translate("角色身份与能力", "Role identity and capabilities")}
+              label={translate("角色身份与能力", "Role identities and capabilities")}
               submitOnEnter={false}
               value={form.identity}
               onChange={(identity, ids) =>
@@ -1473,7 +1477,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
                 id: "resource:" + r.id,
                 name: r.name,
                 kind: r.kind,
-                description: translate("引用 ", "References ") + r.kind,
+                description: translate("引用 ", "Cite ") + r.kind,
               }))}
               commands={[]}
             />
@@ -1483,7 +1487,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
               {form.mentionIds.map((id) => (
                 <span className="context-chip" key={id}>
                   {s.resources.find((r) => "resource:" + r.id === id)?.name ||
-                    translate("资源已移除", "Composer Controls")}
+                    translate("资源已移除", "Resource Removed")}
                   <UiButton
                     type="button"
                     aria-label={translate("移除角色资源引用", "Remove role resource references")}
@@ -1513,11 +1517,11 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
             }
           />
           <span>
-            {translate("暂停后续自动调用", "Pause subsequent automatic calls")}
+            {translate("暂停后续自动调用", "Pause subsequent auto-invocations")}
             <small className="muted">
               {translate(
                 "保留明确 @ 指派；不停止当前执行。",
-                "Keep clear @assigned; do not stop the current execution.",
+                "Keep explicit @ assignments; do not stop current execution.",
               )}
             </small>
           </span>
@@ -1525,7 +1529,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
         <p className="form-hint">
           {translate(
             "新协作和角色新任务使用新配置，当前团队保留原配置；撤销电脑立即限制后续派发。",
-            "New collaborative and role-based tasks use new configurations, the current team retains the original configuration; and computer unbundling immediately limits subsequent distribution.",
+            "New collaborations and role tasks use new configurations, while the current team retains the original configurations; cancel execution immediately to restrict future dispatches.",
           )}
         </p>
         {error && (
@@ -1544,7 +1548,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
               }}
             >
               {role.archivedAt
-                ? translate("恢复角色", "Restore Role")
+                ? translate("恢复角色", "Restoring roles")
                 : translate("归档角色", "Archive Role")}
             </UiButton>
           )}
@@ -1553,7 +1557,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
           </UiButton>
           <UiButton className="primary" loading={busy} disabled={busy}>
             <Check size={14} />
-            {translate("保存角色", "Save Role")}
+            {translate("保存角色", "Save role")}
           </UiButton>
         </div>
       </form>

@@ -28,7 +28,7 @@ export function PluginPermissions({
     <Modal
       title={
         skydive
-          ? translate("插件权限与设置", "PluginPermissions plugin permissions and settings")
+          ? translate("插件权限与设置", "And settings")
           : translate("插件权限", "Plugin Permissions")
       }
       className={skydive ? "skydive-panel-modal" : undefined}
@@ -39,7 +39,10 @@ export function PluginPermissions({
       </p>
       <p>
         {plugin.enabled
-          ? translate("停用插件会停止运行并撤销访问。", "PluginPermissions Stopping a plugin will halt its execution and revoke access.")
+          ? translate(
+              "停用插件会停止运行并撤销访问。",
+              "Stopping a plugin will halt its execution and revoke access.",
+            )
           : translate("启用前请确认以下权限。", "Review these permissions before enabling.")}
       </p>
       {skydiveVoiceSupported(plugin.manifest) && <p>{skydivePermissionNotice()}</p>}
@@ -56,7 +59,7 @@ export function PluginPermissions({
         <p>
           {translate(
             "此插件不申请额外权限。",
-            "Marketplace This plugin does not request additional permissions.",
+            "This plugin does not require additional privileges.",
           )}
         </p>
       )}
@@ -64,7 +67,7 @@ export function PluginPermissions({
       {skydive && <SkydiveSettings pluginId={plugin.id} />}
       <div className="modal-actions">
         <Button className="secondary" onClick={onClose}>
-          {translate("关闭", "Preview Artifact")}
+          {translate("关闭", "Close")}
         </Button>
         <Button
           className="primary"
@@ -76,7 +79,7 @@ export function PluginPermissions({
         >
           {plugin.enabled
             ? translate("停用插件", "Disable plugins")
-            : translate("确认权限并启用", "PluginPermissions confirm permissions and enable")}
+            : translate("确认权限并启用", "Confirm permissions and enable")}
         </Button>
       </div>
     </Modal>

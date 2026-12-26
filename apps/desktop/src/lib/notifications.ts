@@ -223,7 +223,12 @@ export const notificationProviders: {
         placeholder: "http://127.0.0.1:3000",
       },
       token,
-      { key: "targetId", label: "QQ 号 / 群号" },
+      {
+        key: "targetId",
+        get label() {
+          return t("QQ 号 / 群号", "QQ or group number");
+        },
+      },
     ],
   },
   {

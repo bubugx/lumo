@@ -65,7 +65,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
   return (
     <section
       className="conversation-task-review"
-      aria-label={translate("确认任务完成", "Confirmation of mission completion")}
+      aria-label={translate("确认任务完成", "Confirm task completion")}
     >
       <form
         onSubmit={(event) => {
@@ -77,7 +77,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
           {editing ? (
             <Input
               type="text"
-              aria-label={translate("补充说明", "Additional details")}
+              aria-label={translate("补充说明", "Supplementary explanation")}
               value={note}
               maxLength={16000}
               autoFocus
@@ -114,7 +114,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
                   disabled={blocked || !feedback || tooLong}
                   loading={pending === "rework"}
                 >
-                  {translate("提交并继续", "ConversationTaskReview submit and continue")}
+                  {translate("提交并继续", "Submit and continue")}
                 </Button>
               </>
             ) : (
@@ -129,7 +129,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
                     setEditing(true);
                   }}
                 >
-                  {translate("补充说明", "Additional details")}
+                  {translate("补充说明", "Supplementary explanation")}
                 </Button>
                 <Button
                   className="primary"
@@ -138,7 +138,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
                   loading={pending === "accept"}
                   onClick={() => void submit("accept")}
                 >
-                  {translate("确认完成", "ConversationTaskReview confirm completion")}
+                  {translate("确认完成", "Confirm completion")}
                 </Button>
               </>
             )}
@@ -148,7 +148,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
           <p id={field} className="conversation-task-review-error" role="alert">
             {translate(
               "补充说明过长，请缩短后提交。",
-              "Additional information is too long and should be submitted at a shorter time.",
+              "The explanation is too long, please shorten and submit.",
             )}
           </p>
         )}

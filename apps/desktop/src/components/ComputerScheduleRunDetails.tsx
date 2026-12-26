@@ -69,7 +69,7 @@ export default function ComputerScheduleRunDetails({
   }, [reference.deviceId, sessionReference.id, runReference.id, online]);
   return (
     <Modal
-      title={translate("{0} · 执行详情", "Computer Schedule Run Details · {0} · Execution Details", task.name)}
+      title={translate("{0} · 执行详情", "{0} Implementation Details", task.name)}
       className="computer-schedule-run-modal"
       onClose={onClose}
     >
@@ -78,7 +78,7 @@ export default function ComputerScheduleRunDetails({
         <span>{computerName(reference.deviceId)}</span>
         <span>
           {run.status === "approval"
-            ? translate("等待批准", "Computer Schedule Run Details")
+            ? translate("等待批准", "Pending approval")
             : run.status === "thinking"
               ? translate("执行中", "Running")
               : run.status === "completed"
@@ -89,13 +89,13 @@ export default function ComputerScheduleRunDetails({
       <div
         className="inbox-detail-tabs"
         role="group"
-        aria-label={translate("执行详情内容", "Details of implementation")}
+        aria-label={translate("执行详情内容", "Execution details content.")}
       >
         <Button className={tab === "result" ? "active" : ""} onClick={() => setTab("result")}>
           {translate("交付结果", "Delivery results")}
         </Button>
         <Button className={tab === "session" ? "active" : ""} onClick={() => setTab("session")}>
-          {translate("执行会话", "Computer Schedule Run Details")}
+          {translate("执行会话", "Execution session")}
         </Button>
       </div>
       {tab === "result" && (
@@ -112,7 +112,7 @@ export default function ComputerScheduleRunDetails({
             <p className="schedule-muted">
               {translate(
                 "暂无交付文字，可查看原执行会话。",
-                "No text has been delivered, so you can see the original executive session.",
+                "No deliverable text, view original execution session.",
               )}
             </p>
           )}
@@ -122,7 +122,7 @@ export default function ComputerScheduleRunDetails({
               disabled={!online || loading}
               onClick={() => void read(result.nextOffset!)}
             >
-              {translate("继续读取结果", "Continue reading results")}
+              {translate("继续读取结果", "Continue reading the results.")}
             </Button>
           )}
           {result?.files.map((file) => (
@@ -143,7 +143,7 @@ export default function ComputerScheduleRunDetails({
                   setError(
                     translate(
                       "文件保存在执行电脑，原消息尚未取回。可打开原会话读取更早记录后查看。",
-                      "ComputerScheduleRunDetails Files are saved on the execution computer. The original message has not been retrieved yet. You can open the original session to read earlier records and view them.",
+                      "Files are saved on the execution computer. The original message has not been retrieved yet. You can open the original session to read earlier records and view them.",
                     ),
                   );
               }}
@@ -171,10 +171,10 @@ export default function ComputerScheduleRunDetails({
             openComputerSession(reference.deviceId, sessionReference.id);
           }}
         >
-          {translate("打开原会话", "Computer Conversation")}
+          {translate("打开原会话", "Open original session")}
         </Button>
         <Button className="primary" onClick={onClose}>
-          {translate("关闭", "Preview Artifact")}
+          {translate("关闭", "Close")}
         </Button>
       </div>
       {artifact && (
