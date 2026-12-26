@@ -100,6 +100,8 @@ macOS 编译阶段只上传待签应用。独立发布 job 使用固定 SHA-256 
 
 ## 手动检查和失败恢复
 
+轮换 Apple 凭据或切换 runner 后，可以从 `main` 手动运行 **Test macOS release signing**。它用当前已公开版本的 ARM64 和 Intel 安装 ZIP 检验真实 Developer ID 签名、公证凭据、贴票据和 Gatekeeper，验证报告保存在 Actions 附件中。
+
 在 Actions → Client release → Run workflow，工作流分支选择 `main`，正式发布恢复时在 `ref` 填原 tag。四平台检查构建可使用通过 Verify 的 `main` 提交，留空使用当前工作流提交。
 
 | mode | 行为 |
