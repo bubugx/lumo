@@ -1459,6 +1459,14 @@ pub fn export_bundle(
     std::fs::create_dir_all(&root).map_err(|_| "无法建立成果传输目录")?;
     let path = root.join(format!("{}.bundle", uuid::Uuid::new_v4()));
     let source = Path::new(&state.source_root);
+    // Git for Windows can stat the full loose-ref path during bundle creation
+    // even with core.longpaths enabled. Keep both identities in one full key.
+    #[cfg(windows)]
+    let reference = format!(
+        "refs/lumo/export/{}",
+        fingerprint(&json!([id, manifest_id]))
+    );
+    #[cfg(not(windows))]
     let reference = format!(
         "refs/lumo/collaboration/{}/export-{}",
         fingerprint(&json!(id)),

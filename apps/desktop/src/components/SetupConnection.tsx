@@ -6,6 +6,7 @@ import type { Agent, Detection } from "../lib/types";
 import { useHub } from "../lib/store";
 import { instanceAgent, supportsInstances } from "../lib/provider-instances";
 import {
+  applyLaunchModelPatch,
   canStartLaunch,
   supportsCustomModel,
   type LaunchSelection,
@@ -160,7 +161,7 @@ export function SetupConnection({
                   session={choice}
                   disabled={busy}
                   variant="form"
-                  patch={(patch) => onChange({ ...choice, ...patch })}
+                  patch={(patch) => onChange(applyLaunchModelPatch(choice, patch))}
                 />
               )}
             </div>
