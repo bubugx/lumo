@@ -13,11 +13,15 @@ export function ModelProfileForm({
   endpoints,
   onClose,
   onSaved,
+  className,
+  overlayClassName,
 }: {
   profile: Profile;
   endpoints?: ModelEndpoints;
   onClose: () => void;
   onSaved?: (profileId: string) => void;
+  className?: string;
+  overlayClassName?: string;
 }) {
   const s = useHub();
   const [form, setForm] = useState(profile);
@@ -47,6 +51,8 @@ export function ModelProfileForm({
     <Modal
       title={s.profiles.some((item) => item.id === profile.id) ? "编辑模型配置" : "添加模型配置"}
       onClose={onClose}
+      className={className}
+      overlayClassName={overlayClassName}
     >
       <form
         onSubmit={(e) => {

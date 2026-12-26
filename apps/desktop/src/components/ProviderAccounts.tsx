@@ -18,6 +18,7 @@ import { Select } from "./Select";
 import { TerminalPane } from "./TerminalPane";
 import { AccountQuota } from "./AccountQuota";
 import { invalidateModelCatalogs } from "../lib/agent-models";
+import { agentDetectionKey } from "../lib/agent-detection";
 import { agentSelection, rememberAgentSelection } from "../lib/agent-selection";
 import { providerAccountSelection } from "../lib/provider-account-selection";
 import { useTerminals, watchTerminals } from "../lib/tool-resources";
@@ -97,6 +98,10 @@ export function ProviderAccounts({
   initialInstanceId,
   allowAccountSwitch = false,
   onSelect,
+  accountDetections,
+  onAccountDetection,
+  className = "",
+  overlayClassName,
   launchLogin = false,
   onClose,
 }: {
@@ -104,6 +109,10 @@ export function ProviderAccounts({
   initialInstanceId?: string;
   allowAccountSwitch?: boolean;
   onSelect?: (instanceId?: string) => void;
+  accountDetections?: Readonly<Record<string, Detection>>;
+  onAccountDetection?: (agent: Agent, detection: Detection) => void;
+  className?: string;
+  overlayClassName?: string;
   launchLogin?: boolean;
   onClose: () => void;
 }) {
@@ -121,7 +130,7 @@ export function ProviderAccounts({
   const [pending, setPending] = useState<PendingAccountAction>();
   const pendingAction = useRef<PendingAccountAction>(undefined);
   const busy = pending !== undefined;
-  const [status, setStatus] = useState<Detection>();
+  const [checkedStatus, setStatus] = useState<Detection>();
   const [auth, setAuth] = useState<{
     hint: string;
     interactive: boolean;
@@ -154,6 +163,12 @@ export function ProviderAccounts({
     if (login?.id) return watchTerminals();
   }, [login?.id]);
   const instance = instances.find((item) => item.id === selected);
+  const defaultDetection = useHub((s) => s.detections.find((entry) => entry.id === agent.id));
+  const status =
+    checkedStatus ??
+    (selected
+      ? instance && accountDetections?.[agentDetectionKey({ ...agent, instanceId: instance.id })]
+      : defaultDetection);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -173,7 +188,6 @@ export function ProviderAccounts({
     setConfirmLogout(false);
     setResultHint("");
     setError("");
-    if (!selected) setStatus(useHub.getState().detections.find((entry) => entry.id === agent.id));
     const current = { ...agent, instanceId: instance?.id };
     void call<typeof auth>("provider_account_options", { agent: current })
       .then((value) => {
@@ -227,11 +241,12 @@ export function ProviderAccounts({
       if (!begin("check")) return;
       if (!keepError) setError("");
       try {
-        const [result] = await call<Detection[]>("detect_agents", {
-          agents: [
-            instanceAgent(agent, useHub.getState().providerInstances, selected || undefined),
-          ],
-        });
+        const checkedAgent = instanceAgent(
+          agent,
+          useHub.getState().providerInstances,
+          selected || undefined,
+        );
+        const [result] = await call<Detection[]>("detect_agents", { agents: [checkedAgent] });
         if (!mounted.current) return;
         setStatus(result);
         invalidateModelCatalogs();
@@ -242,6 +257,7 @@ export function ProviderAccounts({
               : [...state.detections, result],
           }));
         }
+        if (selected && result) onAccountDetection?.(checkedAgent, result);
         if (refreshQuota && hasInstances && result?.readiness === "ready")
           void refreshAccountQuota({ agentId: agent.id, instanceId: selected || undefined });
         return result;
@@ -251,7 +267,7 @@ export function ProviderAccounts({
         finish();
       }
     },
-    [agent, begin, finish, hasInstances, selected],
+    [agent, begin, finish, hasInstances, onAccountDetection, selected],
   );
   useEffect(() => {
     if (!login || !loggingIn || loginTerminal.current !== login.id) return;
@@ -359,7 +375,12 @@ export function ProviderAccounts({
   };
 
   return (
-    <Modal title={`${agent.name} 账号管理`} className="provider-accounts-modal" onClose={onClose}>
+    <Modal
+      title={`${agent.name} 账号管理`}
+      className={`provider-accounts-modal ${className}`}
+      overlayClassName={overlayClassName}
+      onClose={onClose}
+    >
       <div className="provider-accounts">
         <div className="provider-account-heading">
           <AgentMark agent={agent} size={32} />

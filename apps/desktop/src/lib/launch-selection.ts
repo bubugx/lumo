@@ -13,6 +13,14 @@ export type LaunchStatus = {
 export const supportsCustomModel = (protocol?: string) =>
   protocol === "codex" || protocol === "claude";
 
+export function detectedLaunchAgents(state: Pick<LaunchState, "agents" | "detections">) {
+  const detections = new Map(state.detections.map((item) => [item.id, item]));
+  return state.agents.flatMap((agent) => {
+    const detection = detections.get(agent.id);
+    return detection?.installed ? [{ agent, detection }] : [];
+  });
+}
+
 /** Detection of a default account never proves another account is authenticated. */
 export function inspectLaunchSelection(
   state: LaunchState,
@@ -49,10 +57,10 @@ export function inspectLaunchSelection(
   if (detection.readiness === "login_required")
     return { state: "login", reason: detection.detail || "请先连接所选 Agent 的账号。" };
   if (detection.readiness === "ready")
-    return { state: "connected", reason: "已检测到连接配置，可以开始第一项任务。" };
+    return { state: "connected", reason: "连接已配置，可以开始第一项任务。" };
   return {
     state: "unverified",
-    reason: detection.detail || "已检测到工具，实际可用性将在首次任务中确认。",
+    reason: detection.detail || "实际可用性将在首次任务中确认。",
   };
 }
 
