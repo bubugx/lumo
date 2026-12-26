@@ -177,13 +177,24 @@ const native = async (command: string, args: any = {}) => {
     return { ...item };
   }
   if (command === "session_deliveries") return { items: [], total: 0 };
-  if (command === "read_preview_page")
+  if (command === "read_preview_page") {
+    if (!args.text) {
+      const bytes = new TextEncoder().encode(text);
+      const end = Math.min(args.offset + 2000, bytes.length);
+      return {
+        data: btoa(String.fromCharCode(...bytes.subarray(args.offset, end))),
+        bytes: bytes.length,
+        revision: "fixture-v1",
+        nextOffset: end < bytes.length ? end : null,
+      };
+    }
     return {
       data: text.slice(args.offset, args.offset + 2000),
       bytes: text.length,
       revision: "fixture-v1",
       nextOffset: args.offset + 2000 < text.length ? args.offset + 2000 : null,
     };
+  }
   if (command === "read_workspace_diff") return { text: "+ 已在源电脑核对\n", nextOffset: null };
   if (command === "discover_agent_models")
     return [

@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { taskInboxWorkspaceIds } from "@lumo/protocol/task-inbox";
@@ -109,7 +110,12 @@ function sourceTaskArgs(deviceId: string, method: string, args: Record<string, u
     const request = result.request as TaskInboxAction;
     const before = computerReference(request.beforeId);
     if (request.beforeId && (!before || before.deviceId !== deviceId))
-      throw Error("不能通过排序把任务移动到另一台电脑。请在目标电脑范围内排序。");
+      throw Error(
+        t(
+          "不能通过排序把任务移动到另一台电脑。请在目标电脑范围内排序。",
+          "Reorder tasks within their current computer.",
+        ),
+      );
     result.request = {
       ...request,
       id: sourceObjectId(request.id, deviceId),
@@ -159,7 +165,10 @@ export function refreshComputerTasks(deviceId: string): Promise<TaskInboxPage> {
             if (item.state !== "dismissed") items.set(item.id, mapComputerTask(deviceId, item));
           offset += result.items.length;
           if (offset >= result.total) break;
-          if (!result.items.length) throw Error("任务列表未取回完整，请刷新。");
+          if (!result.items.length)
+            throw Error(
+              t("任务列表未取回完整，请刷新。", "The task list is incomplete. Refresh it."),
+            );
         }
         page = { items: [...items.values()], total: items.size, counts };
         // A snapshot notification can arrive while the previous read is in
@@ -229,7 +238,13 @@ export function computerTaskClient(deviceId?: string): TaskInboxClient {
     async request<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
       const capabilities = devices.snapshotFor(deviceId)?.snapshot.capabilities;
       if (!capabilities?.includes("desktop_workspace_v1"))
-        throw Error(`请更新 ${computerName(deviceId)} 上的 Lumo，以管理完整任务看板。`);
+        throw Error(
+          t(
+            "请更新 {0} 上的 Lumo，以管理完整任务看板。",
+            "Update Lumo on {0} to manage the full task board.",
+            computerName(deviceId),
+          ),
+        );
       const request = sourceTaskArgs(deviceId, method, args);
       if (method === "task_inbox_submit" && !capabilities.includes("task_global_automation_v1")) {
         const proposal = request.args.proposal as TaskInboxProposal;
@@ -257,7 +272,7 @@ export function computerTaskClient(deviceId?: string): TaskInboxClient {
     draft: (item) => computerTaskDraft(deviceId, item),
     openSession(item) {
       const session = computerReference(item.sessionId);
-      if (!session) throw Error("任务尚无执行会话。");
+      if (!session) throw Error(t("任务尚无执行会话。", "This task has no run chat yet."));
       openComputerSession(session.deviceId, session.id);
     },
   });
@@ -280,7 +295,9 @@ export const routedTaskInbox: TaskInboxClient = {
       action.action === "link-session" &&
       computerReference(item.id)?.deviceId !== computerReference(action.note)?.deviceId
     )
-      return Promise.reject(Error("请选择任务所在电脑上的会话。"));
+      return Promise.reject(
+        Error(t("请选择任务所在电脑上的会话。", "Choose a chat on the computer hosting the task.")),
+      );
     return computerTaskClientFor(item).action(item, action);
   },
   move: (item, stage, beforeId, note) => {
@@ -315,19 +332,33 @@ export function computerTaskUnavailable(
     computerReference("id" in draft ? draft.id : draft.agentId) || computerReference(draft.agentId);
   if (!reference) return taskInboxExecutionUnavailable(draft, hub);
   const state = devices.snapshotFor(reference.deviceId);
-  if (state?.status !== "connected") return "执行电脑暂时无法连接，请重新连接后操作。";
+  if (state?.status !== "connected")
+    return t(
+      "执行电脑暂时无法连接，请重新连接后操作。",
+      "Reconnect the host computer to continue.",
+    );
   if (!state.snapshot.capabilities?.includes("desktop_workspace_v1"))
-    return "请更新执行电脑上的 Lumo。";
-  if (draft.controlPending) return "停止尚未确认，请先核对原执行。";
+    return t("请更新执行电脑上的 Lumo。", "Update Lumo on the host computer.");
+  if (draft.controlPending)
+    return t(
+      "停止尚未确认，请先核对原执行。",
+      "The stop is still unconfirmed. Check the original run first.",
+    );
   if (!state.snapshot.agents.some((agent) => agent.id === computerReference(draft.agentId)?.id))
-    return "执行电脑上的执行器不可用，请重新选择。";
+    return t(
+      "执行电脑上的执行器不可用，请重新选择。",
+      "The host agent is unavailable. Select another agent.",
+    );
   if (
     taskInboxWorkspaceIds(draft).some(
       (id) =>
         !state.snapshot.workspaces.some((workspace) => workspace.id === computerReference(id)?.id),
     )
   )
-    return "执行电脑上的项目尚未同步或已移除。";
+    return t(
+      "执行电脑上的项目尚未同步或已移除。",
+      "The project on the host computer is unsynced or has been removed.",
+    );
   return "";
 }
 
@@ -429,15 +460,18 @@ export function computerTaskPageSnapshot(scope: string): TaskInboxPage {
         id: source.deviceId
           ? computerObjectId(source.deviceId, `view-session/${session.id}`)
           : `view-session/${session.id}`,
-        title: `会话执行 · ${session.name}`,
-        instruction: "在原会话查看执行、回答问题或处理审批。",
+        title: t("会话执行 · {0}", "Chat run · {0}", session.name),
+        instruction: t(
+          "在原会话查看执行、回答问题或处理审批。",
+          "Open the original chat to view the run, answer questions, or handle approvals.",
+        ),
         note: "",
         parameters: {},
         revision: 0,
         source: {
           kind: "agent",
           id: "computer-session-execution",
-          name: "会话执行",
+          name: t("会话执行", "Chat run"),
           eventId: session.id,
           sessionId,
         },

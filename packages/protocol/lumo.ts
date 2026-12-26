@@ -1,3 +1,4 @@
+import { chineseCopy, type Translate } from "./localization.ts";
 import type { PermissionMode } from "./native-wire";
 import type { TaskInboxStage } from "./task-inbox";
 
@@ -176,38 +177,67 @@ export function advanceLumoMotion(
   return next;
 }
 
-export function lumoActivity(parent: LumoParent, work: LumoWorkState[]) {
+export function lumoActivity(
+  parent: LumoParent,
+  work: LumoWorkState[],
+  translate: Translate = chineseCopy,
+) {
   if (!parent) return;
   const statuses = [parent.status, ...work.map(lumoWorkState)];
   if (statuses.some(lumoWorkNeedsAttention))
-    return { state: "approval", label: "待你处理", description: "Lumo 管家有工作等待你处理" };
+    return {
+      state: "approval",
+      label: translate("待你处理", "Needs your attention"),
+      description: translate(
+        "Lumo 管家有工作等待你处理",
+        "Lumo Assistant has work that needs your attention",
+      ),
+    };
   if (statuses.some((status) => ["thinking", "running", "accepted"].includes(status)))
-    return { state: "running", label: "执行中", description: "Lumo 管家正在执行" };
+    return {
+      state: "running",
+      label: translate("执行中", "Running"),
+      description: translate("Lumo 管家正在执行", "Lumo Assistant is working"),
+    };
   if (statuses.includes("stopping"))
-    return { state: "stopping", label: "停止中", description: "Lumo 管家正在停止工作" };
+    return {
+      state: "stopping",
+      label: translate("停止中", "Stopping"),
+      description: translate("Lumo 管家正在停止工作", "Lumo Assistant is stopping work"),
+    };
   if (
     statuses.some((status) => ["queued", "pending"].includes(status)) ||
     (parent.queueCount && !parent.queuePaused)
   )
-    return { state: "queued", label: "排队中", description: "Lumo 管家的工作正在排队" };
+    return {
+      state: "queued",
+      label: translate("排队中", "Queued"),
+      description: translate("Lumo 管家的工作正在排队", "Lumo Assistant's work is queued"),
+    };
   if (statuses.includes("paused") || (parent.queueCount && parent.queuePaused))
-    return { state: "paused", label: "已暂停", description: "Lumo 管家的工作已暂停" };
+    return {
+      state: "paused",
+      label: translate("已暂停", "Paused"),
+      description: translate("Lumo 管家的工作已暂停", "Lumo Assistant's work is paused"),
+    };
 }
 
-export function lumoWorkStatus(status: string) {
-  if (["thinking", "running", "accepted"].includes(status)) return "执行中";
-  if (["completed", "succeeded"].includes(status)) return "已完成";
-  if (status === "review") return "待审核";
-  if (status === "clarify") return "待澄清";
-  if (status === "question") return "等待回答";
-  if (status === "permission") return "等待授权";
-  if (status === "archived") return "已归档";
-  if (status === "deleted") return "已删除";
-  if (["error", "failed", "interrupted"].includes(status)) return "执行失败";
-  if (status === "cancelled") return "已停止";
-  if (status === "approval" || status === "waiting") return "待你处理";
-  if (status === "stopping") return "停止中";
-  if (status === "paused") return "已暂停";
-  if (status === "idle") return "未开始";
-  return "排队中";
+export function lumoWorkStatus(status: string, translate: Translate = chineseCopy) {
+  if (["thinking", "running", "accepted"].includes(status)) return translate("执行中", "Running");
+  if (["completed", "succeeded"].includes(status)) return translate("已完成", "Completed");
+  if (status === "review") return translate("待审核", "Awaiting review");
+  if (status === "clarify") return translate("待澄清", "Needs clarification");
+  if (status === "question") return translate("等待回答", "Awaiting response");
+  if (status === "permission") return translate("等待授权", "Awaiting authorization");
+  if (status === "archived") return translate("已归档", "Archived");
+  if (status === "deleted") return translate("已删除", "Deleted");
+  if (["error", "failed", "interrupted"].includes(status))
+    return translate("执行失败", "Execution failed");
+  if (status === "cancelled") return translate("已停止", "Stopped");
+  if (status === "approval" || status === "waiting")
+    return translate("待你处理", "Needs your attention");
+  if (status === "stopping") return translate("停止中", "Stopping");
+  if (status === "paused") return translate("已暂停", "Paused");
+  if (status === "idle") return translate("未开始", "Not started");
+  return translate("排队中", "Queued");
 }

@@ -1,3 +1,4 @@
+import { getUiLocale, uiText } from "@lumo/ui/locale";
 import {
   Button as UiButton,
   Input as UiInput,
@@ -114,7 +115,13 @@ export function ForgeWriteDialog({
       receive(await forgeClient.write(submitted));
     } catch (e) {
       if (alive.current)
-        setError(`${errorText(e)}。未获得可靠回执，请核对本次操作记录及平台结果，勿重复提交。`);
+        setError(
+          uiText(
+            "{0}。未获得可靠回执，请核对本次操作记录及平台结果，勿重复提交。",
+            "{0}. A reliable receipt is unavailable. Verify the operation record and platform result before submitting again.",
+            errorText(e),
+          ),
+        );
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -131,7 +138,10 @@ export function ForgeWriteDialog({
         receive(result);
       } else
         setError(
-          "本机尚无本次操作回执；这不能证明远端未执行。请先检查平台结果，再决定是否新建操作。",
+          uiText(
+            "本机尚无本次操作回执；这不能证明远端未执行。请先检查平台结果，再决定是否新建操作。",
+            "This computer has no receipt for the operation. Check the platform before deciding whether to submit a new operation.",
+          ),
         );
     } catch (e) {
       if (alive.current) setError(errorText(e));
@@ -149,14 +159,15 @@ export function ForgeWriteDialog({
         }}
       >
         <p className="forge-muted">
-          以 {connection.account} 身份提交到 <span>{repositoryUrl}</span>
+          {uiText("以", "Submit as")} {connection.account} {uiText("身份提交到", "to")}{" "}
+          <span>{repositoryUrl}</span>
           {request ? ` · #${request.number}` : ""}
         </p>
         <fieldset disabled={locked}>
           {kind === "create" && (
             <>
               <label>
-                请求标题
+                {uiText("请求标题", "Request title")}
                 <UiInput
                   autoFocus
                   value={title}
@@ -170,7 +181,7 @@ export function ForgeWriteDialog({
               </label>
               <div className="forge-write-branches">
                 <label>
-                  已推送的源分支
+                  {uiText("已推送的源分支", "Pushed source branch")}
                   <UiInput
                     value={source}
                     maxLength={255}
@@ -182,7 +193,7 @@ export function ForgeWriteDialog({
                   />
                 </label>
                 <label>
-                  目标分支
+                  {uiText("目标分支", "Target branch")}
                   <UiInput
                     value={target}
                     maxLength={255}
@@ -204,24 +215,24 @@ export function ForgeWriteDialog({
                     setConfirmed(false);
                   }}
                 />
-                创建为草稿
+                {uiText("创建为草稿", "Create as draft")}
               </label>
             </>
           )}
           {kind === "review" && (
             <label>
-              评审结论
+              {uiText("评审结论", "Review verdict")}
               <Select
-                label="评审结论"
+                label={uiText("评审结论", "Review verdict")}
                 value={decision}
                 options={
                   github
                     ? [
-                        { value: "approve", label: "通过评审" },
-                        { value: "request_changes", label: "请求修改" },
-                        { value: "comment", label: "仅提交评审意见" },
+                        { value: "approve", label: uiText("通过评审", "Approve review") },
+                        { value: "request_changes", label: uiText("请求修改", "Request changes") },
+                        { value: "comment", label: uiText("仅提交评审意见", "Comment only") },
                       ]
-                    : [{ value: "approve", label: "批准此版本" }]
+                    : [{ value: "approve", label: uiText("批准此版本", "Approve this revision") }]
                 }
                 onValueChange={(value) => {
                   setDecision(value as typeof decision);
@@ -232,7 +243,9 @@ export function ForgeWriteDialog({
           )}
           {(kind === "create" || kind === "comment" || (kind === "review" && github)) && (
             <label>
-              {kind === "create" ? "请求说明" : "意见内容"}
+              {kind === "create"
+                ? uiText("请求说明", "Request description")
+                : uiText("意见内容", "Comment")}
               <UiTextarea
                 value={body}
                 maxLength={60000}
@@ -247,7 +260,10 @@ export function ForgeWriteDialog({
           )}
           {kind === "review" && !github && (
             <p className="forge-muted">
-              GitLab 审批遵循项目资格与认证要求。讨论意见请单独发表评论。
+              {uiText(
+                "GitLab 审批遵循项目资格与认证要求。讨论意见请单独发表评论。",
+                "GitLab approval follows the project's eligibility and sign-in requirements. Post discussion comments separately.",
+              )}
             </p>
           )}
           {versioned && (
@@ -255,21 +271,27 @@ export function ForgeWriteDialog({
               <span>
                 {request?.sourceBranch} → {request?.targetBranch}
               </span>
-              <code>{request?.headSha || "尚未获得提交版本，请返回并刷新请求"}</code>
+              <code>
+                {request?.headSha ||
+                  uiText(
+                    "尚未获得提交版本，请返回并刷新请求",
+                    "The commit revision is unavailable. Return to the request and refresh it.",
+                  )}
+              </code>
             </div>
           )}
           {kind === "merge" && (
             <>
               {github && (
                 <label>
-                  合并方式
+                  {uiText("合并方式", "Merge method")}
                   <Select
-                    label="合并方式"
+                    label={uiText("合并方式", "Merge method")}
                     value={method}
                     options={[
-                      { value: "merge", label: "创建合并提交" },
-                      { value: "squash", label: "压缩合并" },
-                      { value: "rebase", label: "变基合并" },
+                      { value: "merge", label: uiText("创建合并提交", "Create merge commit") },
+                      { value: "squash", label: uiText("压缩合并", "Squash merge") },
+                      { value: "rebase", label: uiText("变基合并", "Rebase merge") },
                     ]}
                     onValueChange={(value) => {
                       setMethod(value as typeof method);
@@ -279,8 +301,19 @@ export function ForgeWriteDialog({
                 </label>
               )}
               <p className="forge-muted">
-                {github ? "遵循仓库分支保护和必需检查。" : "使用项目合并策略，保留源分支。"}
-                提交前重新核对目标分支，服务端校验源提交版本；平台不提供目标分支的原子条件锁，请避免同时在平台修改目标分支。
+                {github
+                  ? uiText(
+                      "遵循仓库分支保护和必需检查。",
+                      "Branch protection and required checks apply.",
+                    )
+                  : uiText(
+                      "使用项目合并策略，保留源分支。",
+                      "Use the project merge policy and keep the source branch.",
+                    )}
+                {uiText(
+                  "提交前重新核对目标分支，服务端校验源提交版本；平台不提供目标分支的原子条件锁，请避免同时在平台修改目标分支。",
+                  "Verify the target branch before submitting. The server checks the source commit. The platform cannot lock the target branch for this operation, so avoid concurrent changes to it.",
+                )}
               </p>
             </>
           )}
@@ -291,8 +324,14 @@ export function ForgeWriteDialog({
               onChange={(e) => setConfirmed(e.target.checked)}
             />
             {kind === "merge"
-              ? "已核对账号、请求、目标分支和提交版本，确认合并"
-              : "已核对账号与内容，确认提交到平台"}
+              ? uiText(
+                  "已核对账号、请求、目标分支和提交版本，确认合并",
+                  "I checked the account, request, target branch, and commit revision. Confirm merge.",
+                )
+              : uiText(
+                  "已核对账号与内容，确认提交到平台",
+                  "I checked the account and the content. Submit to the platform.",
+                )}
           </label>
         </fieldset>
         {error && <MessageFeedback>{error}</MessageFeedback>}
@@ -309,13 +348,13 @@ export function ForgeWriteDialog({
               onClick={() => openWorkspaceBrowser(receipt.url)}
             >
               <ExternalLink size={14} />
-              在平台查看
+              {uiText("在平台查看", "View on platform")}
             </UiButton>
           </div>
         )}
         <div className="modal-actions">
           <UiButton type="button" className="secondary" onClick={onClose}>
-            {receipt || attempt.current ? "关闭" : "取消"}
+            {receipt || attempt.current ? uiText("关闭", "Close") : uiText("取消", "Cancel")}
           </UiButton>
           {attempt.current ? (
             receipt?.status !== "succeeded" && (
@@ -325,12 +364,14 @@ export function ForgeWriteDialog({
                 disabled={busy}
                 onClick={() => void checkReceipt()}
               >
-                {busy && <Loader2 size={15} className="spin" />}核对本次回执
+                {busy && <Loader2 size={15} className="spin" />}
+                {uiText("核对本次回执", "Check operation receipt")}
               </UiButton>
             )
           ) : (
             <UiButton className="primary" disabled={busy || !valid || !confirmed}>
-              确认{forgeWriteLabel(kind)}
+              {uiText("确认", "Confirm")}
+              {forgeWriteLabel(kind)}
             </UiButton>
           )}
         </div>
@@ -400,15 +441,25 @@ export function ForgeWriteHistory({
   return (
     <details className="forge-write-history">
       <summary>
-        操作记录
-        {rows.some((r) => r.status === "uncertain" && !r.acknowledgedAt) ? " · 有待核对操作" : ""}
+        {uiText("操作记录", "Operation history")}
+        {rows.some((r) => r.status === "uncertain" && !r.acknowledgedAt)
+          ? uiText(" · 有待核对操作", " · Verification pending")
+          : ""}
       </summary>
-      <p className="forge-muted">最近 50 次本机提交；待核对操作不会自动重发。</p>
+      <p className="forge-muted">
+        {uiText(
+          "最近 50 次本机提交；待核对操作不会自动重发。",
+          "The most recent 50 local submissions. Operations awaiting verification are never retried automatically.",
+        )}
+      </p>
       <UiButton className="text-button" disabled={busy} onClick={() => setRefresh((r) => r + 1)}>
-        {busy && <Loader2 size={14} className="spin" />}刷新记录
+        {busy && <Loader2 size={14} className="spin" />}
+        {uiText("刷新记录", "Refresh history")}
       </UiButton>
       {error && <MessageFeedback>{error}</MessageFeedback>}
-      {!busy && !rows.length && !error && <p className="forge-muted">暂无提交记录</p>}
+      {!busy && !rows.length && !error && (
+        <p className="forge-muted">{uiText("暂无提交记录", "No submission records yet")}</p>
+      )}
       {rows.map((r) => (
         <article key={r.commandId}>
           <header>
@@ -418,42 +469,51 @@ export function ForgeWriteHistory({
             </strong>
             <span>
               {forgeWriteStatus(r.status)}
-              {r.acknowledgedAt ? " · 已记录核对" : ""}
+              {r.acknowledgedAt ? uiText(" · 已记录核对", " · Verification recorded") : ""}
             </span>
           </header>
           <small>
-            {r.account} · {new Date(r.createdAt).toLocaleString("zh-CN")}
+            {r.account} · {new Date(r.createdAt).toLocaleString(getUiLocale())}
           </small>
           <p>{r.message}</p>
           <div>
             <UiButton className="text-button" onClick={() => openWorkspaceBrowser(r.url)}>
-              在平台查看
+              {uiText("在平台查看", "View on platform")}
             </UiButton>
             {r.status === "uncertain" && !r.acknowledgedAt && (
               <UiButton className="text-button" disabled={busy} onClick={() => setAck(r)}>
-                记录已核对
+                {uiText("记录已核对", "Verification recorded")}
               </UiButton>
             )}
           </div>
         </article>
       ))}
       {ack && (
-        <Modal title="记录平台核对" onClose={() => setAck(undefined)}>
+        <Modal
+          title={uiText("记录平台核对", "Record platform verification")}
+          onClose={() => setAck(undefined)}
+        >
           <div className="forge-write-form">
             <p>
-              请先在平台检查 {ack.account} 的{forgeWriteLabel(ack.action)}
-              {ack.number ? ` #${ack.number}` : ""}是否已生效。
+              {uiText("请先在平台检查", "Check on the platform whether the operation")}{" "}
+              {ack.account} {uiText("的", "for")}
+              {forgeWriteLabel(ack.action)}
+              {ack.number ? ` #${ack.number}` : ""}
+              {uiText("是否已生效。", "took effect.")}
             </p>
             <p className="forge-muted">
-              此操作只记录你已核对，不会将待核对结果改成成功，也不会重发。若仍需提交，请重新创建操作并再次确认内容。
+              {uiText(
+                "此操作只记录你已核对，不会将待核对结果改成成功，也不会重发。若仍需提交，请重新创建操作并再次确认内容。",
+                "This records that you checked the result. It leaves the pending result as-is and sends nothing again. If you need to submit, create a new operation and confirm its content.",
+              )}
             </p>
             {error && <MessageFeedback>{error}</MessageFeedback>}
             <div className="modal-actions">
               <UiButton className="secondary" onClick={() => setAck(undefined)}>
-                取消
+                {uiText("取消", "Cancel")}
               </UiButton>
               <UiButton className="primary" disabled={busy} onClick={() => void acknowledge()}>
-                已在平台核对
+                {uiText("已在平台核对", "Verified on platform")}
               </UiButton>
             </div>
           </div>

@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { RefreshButton } from "./RefreshButton";
 import { Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
@@ -56,7 +57,17 @@ type Plan = {
   blockers: string[];
   notice: string;
 };
-const actions: Record<string, string> = { install: "安装", update: "更新", remove: "卸载" };
+const actions: Record<string, string> = {
+  get install() {
+    return translate("安装", "Install");
+  },
+  get update() {
+    return translate("更新", "Update");
+  },
+  get remove() {
+    return translate("卸载", "Uninstall");
+  },
+};
 
 /** Shared lifecycle UI; only catalog IDs, platform selections and reviewed
  * digests cross IPC. CLI host permissions remain separate from plugin grants. */
@@ -305,26 +316,35 @@ export function CliManager({
         <Dialog.Content className="modal cli-manager" aria-describedby={undefined}>
           <header>
             <div>
-              <Dialog.Title>Agent 安装管理</Dialog.Title>
+              <Dialog.Title>
+                {translate("Agent 安装管理", "Agent Installation Management")}
+              </Dialog.Title>
             </div>
-            <Dialog.Close className="icon-button" aria-label="关闭安装管理">
+            <Dialog.Close
+              className="icon-button"
+              aria-label={translate("关闭安装管理", "Close Installation Management")}
+            >
               <X size={18} />
             </Dialog.Close>
           </header>
           {!catalog && busy && (
             <div role="status">
               <Loader2 className="spin" size={18} />
-              正在读取安装目录
+              {translate("正在读取安装目录", "Reading installation directory")}
             </div>
           )}
           {catalog && (
             <>
               <div className="cli-inventory-toolbar">
-                <div className="cli-inventory-tabs" role="group" aria-label="安装列表筛选">
+                <div
+                  className="cli-inventory-tabs"
+                  role="group"
+                  aria-label={translate("安装列表筛选", "Installation List Filtering")}
+                >
                   {(
                     [
-                      ["available", "可安装"],
-                      ["installed", "已安装"],
+                      ["available", translate("可安装", "Available")],
+                      ["installed", translate("已安装", "Installed")],
                     ] as const
                   ).map(([value, label]) => (
                     <UiButton
@@ -345,15 +365,18 @@ export function CliManager({
                 <label className="management-search">
                   <Search size={15} />
                   <UiInput
-                    aria-label="搜索 Agent 安装列表"
-                    placeholder="搜索 Agent"
+                    aria-label={translate("搜索 Agent 安装列表", "Search Agent Install List")}
+                    placeholder={translate("搜索 Agent", "Searching for Agent")}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                   />
                 </label>
               </div>
               <div className="cli-manager-body">
-                <div className="cli-installer-list" aria-label="官方 Agent 列表">
+                <div
+                  className="cli-installer-list"
+                  aria-label={translate("官方 Agent 列表", "Official Agent List.")}
+                >
                   {shown.map((a) => {
                     const old = installed.find((i) => i.agentId === a.id);
                     const supported = a.methods.some((m) => supports(m, system, architecture));
@@ -372,12 +395,12 @@ export function CliManager({
                               <Check size={12} />
                               {old?.version ||
                                 detections.find((d) => d.id === a.id)?.version ||
-                                "本机已安装"}
+                                translate("本机已安装", "This computer is installed")}
                             </>
                           ) : supported ? (
-                            "可安装"
+                            translate("可安装", "Available")
                           ) : (
-                            "所选环境不支持"
+                            translate("所选环境不支持", "Environment not supported")
                           )}
                         </small>
                       </UiButton>
@@ -388,10 +411,16 @@ export function CliManager({
                       size="compact"
                       title={
                         query.trim()
-                          ? "没有匹配的 Agent"
+                          ? translate("没有匹配的 Agent", "No match, Agent.")
                           : view === "installed"
-                            ? "当前电脑暂无已安装的 Agent"
-                            : "当前列表中的 Agent 均已安装"
+                            ? translate(
+                                "当前电脑暂无已安装的 Agent",
+                                "No installed Agents on current computer",
+                              )
+                            : translate(
+                                "当前列表中的 Agent 均已安装",
+                                "The agents in the current list are all installed.",
+                              )
                       }
                     />
                   )}
@@ -410,15 +439,15 @@ export function CliManager({
                           }
                         >
                           <ExternalLink size={14} />
-                          官方文档
+                          {translate("官方文档", "Official documentation")}
                         </UiButton>
                       </div>
                       {record && (
                         <p className="cli-install-current">
                           {record.managed
-                            ? "Lumo 隔离安装"
+                            ? translate("Lumo 隔离安装", "Lumo Isolated Install")
                             : agent.methods.find((item) => item.id === record.methodId)?.label ||
-                              "官方工具管理"}{" "}
+                              translate("官方工具管理", "Official Tool Management")}{" "}
                           · {record.version}
                         </p>
                       )}
@@ -431,10 +460,10 @@ export function CliManager({
                               onClick={() => setSetup({ agent: installedAgent, launchLogin })}
                             >
                               {selected === "deveco"
-                                ? "使用设置"
+                                ? translate("使用设置", "Use Settings")
                                 : launchLogin
-                                  ? "登录账号"
-                                  : "登录与认证"}
+                                  ? translate("登录账号", "Login account")
+                                  : translate("登录与认证", "Login and authentication")}
                             </UiButton>
                           )}
                           {record && (
@@ -445,25 +474,25 @@ export function CliManager({
                               onClick={() => void inspect("update")}
                             >
                               <Download size={14} />
-                              检查更新计划
+                              {translate("检查更新计划", "Check the update plan")}
                             </UiButton>
                           )}
                           {removable && (
                             <Menu
-                              label="更多操作"
+                              label={translate("更多操作", "More actions")}
                               trigger={
                                 <UiButton
                                   className="secondary icon-button cli-more-button"
                                   disabled={!!busy}
-                                  aria-label="更多操作"
-                                  title="更多操作"
+                                  aria-label={translate("更多操作", "More actions")}
+                                  title={translate("更多操作", "More actions")}
                                 >
                                   <MoreHorizontal size={15} />
                                 </UiButton>
                               }
                               items={[
                                 {
-                                  label: "卸载",
+                                  label: translate("卸载", "Uninstall"),
                                   danger: true,
                                   onSelect: () => void inspect("remove"),
                                 },
@@ -474,10 +503,18 @@ export function CliManager({
                       )}
                       {view === "installed" && !record ? (
                         <>
-                          <p className="cli-install-current">已在本机安装 · 由原安装方式维护</p>
+                          <p className="cli-install-current">
+                            {translate(
+                              "已在本机安装 · 由原安装方式维护",
+                              "Already installed on this computer · maintained by the original installation method.",
+                            )}
+                          </p>
                           {localPath && <code className="cli-external-path">{localPath}</code>}
                           <p className="cli-install-current">
-                            如需更新或卸载，请使用原包管理器或官方文档。
+                            {translate(
+                              "如需更新或卸载，请使用原包管理器或官方文档。",
+                              "If you want to update or unmount, use the original package manager or official document.",
+                            )}
                           </p>
                         </>
                       ) : (
@@ -486,7 +523,7 @@ export function CliManager({
                             <div className="cli-method-action">
                               <Select
                                 value={method}
-                                label="官方安装方式"
+                                label={translate("官方安装方式", "Official Installation Method")}
                                 disabled={!!busy}
                                 options={methods.map((m) => ({ value: m.id, label: m.label }))}
                                 onValueChange={(v) => {
@@ -501,49 +538,87 @@ export function CliManager({
                                 onClick={() => void inspect("install")}
                               >
                                 <Download size={14} />
-                                检查安装计划
+                                {translate("检查安装计划", "Check installation plan")}
                               </UiButton>
                             </div>
                           )}
-                          {!methods.length && <p>此系统和架构暂没有已适配的官方安装方式。</p>}
+                          {!methods.length && (
+                            <p>
+                              {translate(
+                                "此系统和架构暂没有已适配的官方安装方式。",
+                                "This system and architecture do not have an officially adapted installation method yet.",
+                              )}
+                            </p>
+                          )}
                           {record && !record.managed && (
                             <p className="cli-install-current">
                               {record.homebrew?.owned
-                                ? "此包由 Lumo 通过 Homebrew 新安装，可在此更新或卸载；不自动移除依赖。"
+                                ? translate(
+                                    "此包由 Lumo 通过 Homebrew 新安装，可在此更新或卸载；不自动移除依赖。",
+                                    "This package is newly installed by Lumo via Homebrew and can be updated or unmounted here; no dependency is automatically removed.",
+                                  )
                                 : record.winget?.owned
-                                  ? "此包由 Lumo 通过 WinGet 新安装，可在此更新或卸载；仅移除匹配归属的用户便携包。"
-                                  : "此版本由官方安装器或系统包管理器维护，卸载请按官方文档操作。"}
+                                  ? translate(
+                                      "此包由 Lumo 通过 WinGet 新安装，可在此更新或卸载；仅移除匹配归属的用户便携包。",
+                                      "This package is newly installed by Lumo via WinGet and can be updated or unmounted here; only the user matching belongings can be removed.",
+                                    )
+                                  : translate(
+                                      "此版本由官方安装器或系统包管理器维护，卸载请按官方文档操作。",
+                                      "This version is maintained by the official installer or system package manager. Uninstalling requires following the official documentation.",
+                                    )}
                             </p>
                           )}
                           {(plan || (taskId && taskAgent === selected)) && (
                             <div
                               className="cli-install-review"
                               role="region"
-                              aria-label="CLI 安装确认"
+                              aria-label={translate(
+                                "CLI 安装确认",
+                                "CLI Installation Confirmation",
+                              )}
                             >
                               <strong>
-                                {plan ? actions[plan.action] : "安装"} {agent.name}
+                                {plan ? actions[plan.action] : translate("安装", "Install")}{" "}
+                                {agent.name}
                               </strong>
                               {plan && (
                                 <>
                                   {Object.entries(plan.packages).map(([name, version]) => (
                                     <div className="cli-plan-package" key={name}>
-                                      <span>{name === "sourceRevision" ? "源码提交" : name}</span>
+                                      <span>
+                                        {name === "sourceRevision"
+                                          ? translate("源码提交", "Source code submission")
+                                          : name}
+                                      </span>
                                       <code>{version}</code>
                                     </div>
                                   ))}
                                   {plan.nodeRuntime && (
                                     <p>
-                                      将自动安装私有 Node.js {plan.nodeRuntime.version} 和
-                                      npm，无需预装环境。
+                                      {translate(
+                                        "将自动安装私有 Node.js ",
+                                        "Private Node.js will be installed automatically ",
+                                      )}
+                                      {plan.nodeRuntime.version}
+                                      {translate(
+                                        " 和 npm，无需预装环境。",
+                                        " And npm, no need to pre-install the environment.",
+                                      )}
                                     </p>
                                   )}
                                   <details className="cli-plan-details">
-                                    <summary>安装详情</summary>
+                                    <summary>
+                                      {translate("安装详情", "Installation details")}
+                                    </summary>
                                     <p>{plan.notice}</p>
                                     {!!Object.keys(plan.dependencies).length && (
                                       <details>
-                                        <summary>已检查的运行依赖</summary>
+                                        <summary>
+                                          {translate(
+                                            "已检查的运行依赖",
+                                            "Checked run dependencies",
+                                          )}
+                                        </summary>
                                         {Object.entries(plan.dependencies).map(([name, path]) => (
                                           <p key={name} title={path}>
                                             {name}
@@ -554,7 +629,9 @@ export function CliManager({
                                     )}
                                     {plan.scriptHash && (
                                       <details>
-                                        <summary>官方脚本校验</summary>
+                                        <summary>
+                                          {translate("官方脚本校验", "Official Script Validation")}
+                                        </summary>
                                         <code>{plan.scriptHash}</code>
                                       </details>
                                     )}
@@ -573,7 +650,8 @@ export function CliManager({
                                       onClick={() => void execute()}
                                     >
                                       <Check size={14} />
-                                      确认{actions[plan.action]}
+                                      {translate("确认", "Confirm")}
+                                      {actions[plan.action]}
                                     </UiButton>
                                   )}
                                 </>
@@ -617,7 +695,7 @@ export function CliManager({
                       )}
                     </>
                   ) : (
-                    <Empty size="compact" title="选择一个 Agent" />
+                    <Empty size="compact" title={translate("选择一个 Agent", "Select an Agent")} />
                   )}
                 </section>
               </div>
@@ -630,7 +708,7 @@ export function CliManager({
               disabled={!!busy}
               onRefresh={() => refresh().catch((e) => setError(errorText(e)))}
             >
-              刷新安装状态
+              {translate("刷新安装状态", "Refresh Installation Status")}
             </RefreshButton>
           </footer>
           {setup &&

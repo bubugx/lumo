@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import type { ConversationSource } from "./conversation-source";
 import { useEffect, useMemo, useState } from "react";
 import { artifactInventory, cachedArtifactInventory } from "./artifact-inventory";
@@ -46,7 +47,7 @@ export function sessionArtifactTurns(session: Session | undefined, cwd: string) 
     if (message.runId && !runContext.has(message.runId))
       runContext.set(message.runId, {
         round: Math.max(1, round),
-        title: prompt || message.name || "Agent 交付",
+        title: prompt || message.name || t("Agent 交付", "Agent deliverables"),
       });
     if (["thinking", "approval"].includes(message.status || "")) continue;
     const candidates = runMessageArtifacts(message, session, desktop ? "" : cwd);
@@ -54,7 +55,11 @@ export function sessionArtifactTurns(session: Session | undefined, cwd: string) 
     turns.push({
       id: message.id,
       round: runContext.get(message.runId || "")?.round || Math.max(1, round),
-      title: runContext.get(message.runId || "")?.title || prompt || message.name || "Agent 交付",
+      title:
+        runContext.get(message.runId || "")?.title ||
+        prompt ||
+        message.name ||
+        t("Agent 交付", "Agent deliverables"),
       time: message.time,
       query: {
         cwd,

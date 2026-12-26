@@ -528,10 +528,56 @@ sessions with maps · main sessions only|个会话 · 仅主会话
 Pick a prompt in the sidebar or on the timeline to narrow the map and timeline. Hover any node or mark for details.|在侧栏或时间轴选择提示以缩小查看范围；悬停节点或标记可查看详情。
 outside-repos|仓库外文件
 `;
+const lumoLabels = `You’re viewing sample sessions. Switch to Lumo sessions for your own runs, or open an exported session map.|当前为示例会话。切换到 Lumo 会话查看自己的执行记录，也可以打开导出的地图文件。
+The selected files don’t contain session records.|所选文件中没有找到会话记录。
+Execution Analytics|执行分析
+Statistics couldn’t be loaded. Try again. Existing run records are kept.|统计加载未完成，请重试。已有执行记录会保留。
+Summarizing execution statistics|正在汇总执行统计
+Reload statistics|重新加载统计
+Preview the changes before applying the repairs.|请先预览更改，再确认应用
+Could not load the preview|无法加载预览
+Confirm batch repairs|确认批量修复
+Apply repairs|确认应用
+Cancel|取消
+After enabling a project, select “Run now” to check its recommendations. Only authorized safe rules are applied. Permission rules require approval. Autotune stops when you close the plugin.|启用项目后，点击“立即运行”检查当前建议。只有已授权的安全约定会应用；授权规则需要审批。关闭插件后不在后台执行。
+To use autotune on a project, switch to Lumo sessions. Imported files and samples are read-only.|导入文件和示例会话不提供项目写入。请返回 Lumo 会话后使用自动调优。
+Run plan|运行计划
+Cost unknown|费用未知
+Unreported usage stays unknown. Costs show the reported total.|未上报的用量保持未知；费用仅显示实际已上报金额。
+Lumo execution analysis controls|Lumo 执行分析控制
+Select a session to export first.|请先选择要导出的会话
+Could not update scan settings|更新扫描设置失败
+Show past session titles|显示历史会话标题
+Lumo sessions|Lumo 会话
+Export JSON|导出 JSON
+Export gzip|导出 gzip
+Agent tool history|工具自身历史
+Hide file names|隐藏文件名
+Export failed|导出失败
+Session source|会话来源
+All sources|全部来源
+Path privacy|路径隐私
+Relative paths|相对路径
+Hashed paths|哈希路径
+Scan again|重新扫描
+See prompts, errors, and subagents|查看提示、错误与子智能体
+Map unavailable|地图暂不可用
+Based on Lumo’s existing messages. Historical tool timings are approximate, and unrecorded usage stays unknown.|来自 Lumo 已有消息记录；历史工具时序为近似值，未记录的用量保持未知。
+Switch to Lumo sessions to view local run health. The demo has too few sessions to score.|切换到 Lumo 会话查看本机运行健康度。示例会话的数量不足以评分。`;
 const supplements =
   "\nShipping|产出交付\nEfficiency|执行效率\nFew context compactions and re-reads|较少的上下文压缩与重复读取\nSessions with edits|修改过代码的会话\nVerified after last edit|最后修改后已验证\nOpened a PR|已创建合并请求\n20 points each|每项 20 分\nroot sessions in the window|所选范围内的根会话\nat list API prices|按公开接口参考价估算\n · unresolved or stopped mid-work| · 未解决或中途停止\n · failed calls and their retries| · 失败调用与重试\n · fresh input past a warm cache| · 缓存未命中的新输入\n · files read again unchanged| · 未修改却重复读取的文件\n · no result, failed or killed| · 无结果、失败或被终止\nStalls (time, not money):|停滞时间（不计费用）：\nnone|无\navg per|平均每个\navg per session|平均每会话\nof sessions compact|发生压缩的会话占比\nmedian tokens at compaction|压缩时 Token 中位数\nof spend|占总消耗\n费用数据缺失|费用数据缺失\n";
 export const chinese = new Map(
-  (entries + "\n" + explanations + "\n" + supplements + "\n" + extraSessionLabels)
+  (
+    entries +
+    "\n" +
+    explanations +
+    "\n" +
+    supplements +
+    "\n" +
+    extraSessionLabels +
+    "\n" +
+    lumoLabels
+  )
     .split("\n")
     .map((line) => {
       const i = line.indexOf("|");
@@ -562,6 +608,22 @@ export function translate(text: string): string {
   const patterns: Array<[RegExp, string | ((...args: any[]) => string)]> = [
     [/^(.+?) session in (.+)$/, (_, agent, repo) => `${agent} · ${repo} 会话`],
     [/^(.+?) session$/, (_, agent) => `${agent} 会话`],
+    [/^Select session: (.+)$/, (_, title) => `选择会话：${title}`],
+    [/^(\d+) sessions? loaded$/, (_, count) => `${count} 个会话（已加载）`],
+    [/^(\d+) sessions?$/, (_, count) => `${count} 个会话`],
+    [
+      /^(\d+) execution errors?\. Select the session for details\.$/,
+      (_, count) => `${count} 个执行错误，选择会话后查看详情`,
+    ],
+    [/^(\d+) execution errors?$/, (_, count) => `${count} 个执行错误`],
+    [/^(\d+) match(?:es)?$/, (_, count) => `匹配 ${count} 处`],
+    [/^(.+) · (\d+) calls$/, (_, scope, count) => `${scope} · ${count} 次调用`],
+    [
+      /^Could not open (\d+) files: (.+)$/,
+      (_, count, details) => `${count} 个文件无法打开：${details}`,
+    ],
+    [/^History scan issue: (.+)$/, (_, error) => `历史扫描异常：${error}`],
+    [/^Subagents \((\d+)\)$/, (_, count) => `子智能体（${count}）`],
     [/^Welcome to agentplay$/, "欢迎使用 AgentPlay"],
     [/^Your (\d+) sessions? (?:is|are) ready$/, (_, n) => `${n} 个会话已就绪`],
     [/^· (\d+) maps?$/, (_, n) => ` · ${n} 个地图`],
@@ -659,44 +721,4 @@ export function translate(text: string): string {
   if (fragments[text]) return fragments[text];
   if (fragments[key]) return text.replace(text.trim(), fragments[key]);
   return out === key ? text : text.replace(text.trim(), out);
-}
-export function installChineseLocale(root: HTMLElement = document.documentElement): () => void {
-  root.lang = "zh-CN";
-  document.title = "AgentPlay · 执行可视化分析";
-  const attributes = ["title", "aria-label", "placeholder", "alt"];
-  const apply = (node: Node) => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const parent = node.parentElement;
-      if (!parent || parent.closest("script,style,pre,code,textarea")) return;
-      const before = node.textContent || "",
-        after = translate(before);
-      if (after !== before) node.textContent = after;
-      return;
-    }
-    if (node instanceof Element) {
-      for (const name of attributes) {
-        const before = node.getAttribute(name);
-        if (before) {
-          const after = translate(before);
-          if (after !== before) node.setAttribute(name, after);
-        }
-      }
-      for (const child of node.childNodes) apply(child);
-    }
-  };
-  apply(root);
-  const observer = new MutationObserver((records) => {
-    for (const record of records) {
-      if (record.type === "childList") for (const node of record.addedNodes) apply(node);
-      else apply(record.target);
-    }
-  });
-  observer.observe(root, {
-    subtree: true,
-    childList: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: attributes,
-  });
-  return () => observer.disconnect();
 }

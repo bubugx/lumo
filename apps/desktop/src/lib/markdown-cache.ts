@@ -9,8 +9,9 @@ type Entry = {
   parsed?: Parsed;
   failed?: boolean;
   bytes: number;
-  listeners: Set<() => void>;
+  listeners: Map<() => void, () => boolean>;
 };
+const deferWhileScrolling = () => true;
 let scrollingUntil = 0;
 if (typeof window !== "undefined") {
   const scrolling = (event: Event) => {
@@ -43,7 +44,7 @@ export class MarkdownCache {
     // cold text after the viewport has rendered the readable fallback.
     if (!this.unavailable && performance.now() < scrollingUntil) return entry?.parsed;
     if (!entry) {
-      entry = { id: ++this.sequence, text, bytes: text.length * 2, listeners: new Set() };
+      entry = { id: ++this.sequence, text, bytes: text.length * 2, listeners: new Map() };
       this.entries.set(text, entry);
     }
     if (!entry.parsed && !entry.failed) {
@@ -71,16 +72,16 @@ export class MarkdownCache {
         latest = entry.parsed;
     return latest;
   };
-  subscribe(text: string, listener: () => void) {
+  subscribe(text: string, listener: () => void, shouldDefer = deferWhileScrolling) {
     let entry = this.entries.get(text);
     if (!entry) {
-      entry = { id: ++this.sequence, text, bytes: text.length * 2, listeners: new Set() };
+      entry = { id: ++this.sequence, text, bytes: text.length * 2, listeners: new Map() };
       this.entries.set(text, entry);
     } else {
       this.entries.delete(text);
       this.entries.set(text, entry);
     }
-    entry.listeners.add(listener);
+    entry.listeners.set(listener, shouldDefer);
     this.schedule();
     return () => {
       entry.listeners.delete(listener);
@@ -127,11 +128,10 @@ export class MarkdownCache {
           if (!current || current.id !== data.id) return;
           const publish = () => {
             if (this.active !== current || this.unavailable) return;
-            // Keep complete plain text while the reader is actively wheeling.
-            // Replacing a large paragraph/table tree during a fling forces layout
-            // on the same frames that should be moving the viewport.
+            // Format buffered history before it enters the viewport. A visible
+            // message keeps its current layout until the scrolling settles.
             const remaining = scrollingUntil - performance.now();
-            if (remaining > 0) {
+            if (remaining > 0 && [...current.listeners.values()].some((defer) => defer())) {
               setTimeout(publish, remaining);
               return;
             }
@@ -140,17 +140,17 @@ export class MarkdownCache {
             if (data.tree) current.parsed = { text: current.text, tree: data.tree };
             current.failed = data.failed;
             current.bytes = data.bytes || current.bytes;
-            for (const listener of current.listeners) listener();
-            // A parse can finish after another token has arrived. Wake the
-            // current revision too, so continuous output never starves rendering.
-            if (current.tree)
+            for (const listener of current.listeners.keys()) listener();
+            // Once the gesture settles, also wake streams that can render this
+            // parsed prefix while waiting for their own revision.
+            if (current.tree && remaining <= 0)
               for (const entry of this.entries.values())
                 if (
                   entry !== current &&
                   entry.listeners.size &&
                   entry.text.startsWith(current.text)
                 )
-                  for (const listener of entry.listeners) listener();
+                  for (const listener of entry.listeners.keys()) listener();
             this.trim();
             this.schedule();
           };
@@ -170,7 +170,8 @@ export class MarkdownCache {
     this.worker?.terminate();
     this.worker = undefined;
     this.trim();
-    for (const entry of this.entries.values()) for (const listener of entry.listeners) listener();
+    for (const entry of this.entries.values())
+      for (const listener of entry.listeners.keys()) listener();
     // Keep the complete readable plain text if a WebView cannot start workers.
   }
 }

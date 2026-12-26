@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { t } from "./i18n";
 import { listen } from "@tauri-apps/api/event";
 import {
   taskInboxCanMove,
@@ -436,7 +437,8 @@ export function createTaskInboxClient(backend: {
       return updated;
     },
     async move(item: TaskInboxItem, stage: TaskInboxStage, beforeId?: string, note?: string) {
-      if (!taskInboxCanMove(item, stage)) throw Error("当前任务不能移动到该状态。");
+      if (!taskInboxCanMove(item, stage))
+        throw Error(t("当前任务不能移动到该状态。", "This task cannot move to that stage."));
       const current = taskInboxStage(item);
       if (current === stage) return api.reorder(item, beforeId);
       if (current === "ready" && (stage === "review" || stage === "done"))
@@ -472,7 +474,12 @@ export function createTaskInboxClient(backend: {
           await api.action(item, { action: current === "running" ? "stop" : "ready", note }),
         );
       if (stage === "done") return place(await api.review(item, "approve", note));
-      throw Error("执行结束后任务会自动进入待审核。");
+      throw Error(
+        t(
+          "执行结束后任务会自动进入待审核。",
+          "This task moves to In review automatically when the run finishes.",
+        ),
+      );
     },
     review(item: TaskInboxItem, verdict: "approve" | "changes", note = "") {
       return api.action(item, { action: verdict === "approve" ? "accept" : "rework", note });
@@ -517,7 +524,13 @@ export function createTaskInboxClient(backend: {
       }
       const hub = useHub.getState(),
         session = hub.sessions.find((s) => s.id === item.sessionId);
-      if (!session) throw new Error("关联会话已移除，请查看任务记录");
+      if (!session)
+        throw new Error(
+          t(
+            "关联会话已移除，请查看任务记录",
+            "The linked chat was removed. View the task history.",
+          ),
+        );
       hub.update({
         activeSession: session.id,
         activeWorkspace: session.workspaceId,

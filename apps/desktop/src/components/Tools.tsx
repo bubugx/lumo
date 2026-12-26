@@ -1,3 +1,5 @@
+import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
+import { t as translate, useLocale } from "../lib/i18n";
 import { type ReactNode } from "react";
 import { computerReference } from "../lib/computer-identity";
 import { computerRequest } from "../lib/computer-workspace";
@@ -34,7 +36,13 @@ import {
 } from "lucide-react";
 import { errorText } from "../lib/bridge";
 import { useHub, currentDirectory } from "../lib/store";
-import { toolPanelView, useToolDock, type ToolKind, type ToolTab } from "../lib/tool-dock";
+import {
+  toolPanelView,
+  toolTabTitle,
+  useToolDock,
+  type ToolKind,
+  type ToolTab,
+} from "../lib/tool-dock";
 import { PluginIcon } from "./PluginIcon";
 const PluginHost = lazyView(() => import("./PluginHost").then((m) => ({ default: m.PluginHost })));
 const FileWorkbench = lazyView(() =>
@@ -59,7 +67,12 @@ function syncToolTab(tab?: ToolTab) {
 function closeToolTab(tab?: ToolTab) {
   if (
     tab?.files?.some((file) => file.dirty) &&
-    !window.confirm("有未保存的文件，确定关闭文件查看器？")
+    !window.confirm(
+      translate(
+        "有未保存的文件，确定关闭文件查看器？",
+        "There are unsaved files. Are you sure you want to close the file viewer?",
+      ),
+    )
   )
     return;
   if (tab) useToolDock.getState().close(tab.id);
@@ -93,6 +106,7 @@ export function ToolPanel({
   onToggleMaximize: () => void;
   onCollapse: () => void;
 }) {
+  const locale = useLocale();
   const tool = useHub((s) => s.tool),
     page = useHub((s) => s.page),
     localSessionId = useHub((s) => s.activeSession),
@@ -301,15 +315,15 @@ export function ToolPanel({
     label: string;
     icon: typeof Globe;
   }> = [
-    { kind: "browser", label: "浏览器", icon: Globe },
-    { kind: "files", label: "文件与变更", icon: Folder },
-    { kind: "terminal", label: "终端", icon: Terminal },
-    { kind: "activity", label: "执行记录", icon: File },
-    { kind: "sources", label: "来源", icon: File },
+    { kind: "browser", label: translate("浏览器", "Browser"), icon: Globe },
+    { kind: "files", label: translate("文件与变更", "Documentation and changes"), icon: Folder },
+    { kind: "terminal", label: translate("终端", "Terminal"), icon: Terminal },
+    { kind: "activity", label: translate("执行记录", "Execute records"), icon: File },
+    { kind: "sources", label: translate("来源", "Source"), icon: File },
   ];
   const launcher = (tab: ToolTab) => (
-    <section className="browser-tools" aria-label="工具">
-      <h3>工具</h3>
+    <section className="browser-tools" aria-label={translate("工具", "Tool History")}>
+      <h3>{translate("工具", "Tool History")}</h3>
       <div className="browser-tool-grid">
         {quickTools
           .filter((t) => t.kind !== "browser")
@@ -323,7 +337,9 @@ export function ToolPanel({
                   kind === "terminal"
                     ? {
                         shell: true,
-                        title: "终端 " + (tabs.filter((t) => t.kind === "terminal").length + 1),
+                        title:
+                          translate("终端 ", "Terminal ") +
+                          (tabs.filter((t) => t.kind === "terminal").length + 1),
                       }
                     : {},
                 )
@@ -344,7 +360,12 @@ export function ToolPanel({
             }
           >
             <PluginIcon plugin={p} size={19} />
-            <span>{pluginContributions(p)!.tool!.label}</span>
+            <span>
+              {
+                officialPluginMetadata(locale, p.id, { name: pluginContributions(p)!.tool!.label })
+                  .name
+              }
+            </span>
           </UiButton>
         ))}
       </div>
@@ -360,14 +381,18 @@ export function ToolPanel({
   return (
     <section
       className={`tool-panel ${floating ? "tool-mirrors" : ""}`}
-      aria-label={floating ? "工具实时预览" : "工具面板"}
+      aria-label={
+        floating
+          ? translate("工具实时预览", "Real-time preview of tools")
+          : translate("工具面板", "Tool Panel")
+      }
     >
       <div className="dock-header" data-tauri-drag-region="deep">
         <div className="dock-tab-area">
           <div
             ref={tabRef}
             role="tablist"
-            aria-label="工具标签页"
+            aria-label={translate("工具标签页", "Tools Tab")}
             className="dock-tabs"
             onKeyDown={(e) => {
               if (
@@ -414,7 +439,7 @@ export function ToolPanel({
                     aria-selected={tab.id === activeId}
                     tabIndex={tab.id === activeId ? 0 : -1}
                     onClick={() => select(tab)}
-                    title={tab.url || tab.title}
+                    title={tab.url || toolTabTitle(tab)}
                   >
                     {tab.kind === "plugin" && pluginTools.some((p) => p.id === tab.pluginId) ? (
                       <PluginIcon
@@ -424,11 +449,11 @@ export function ToolPanel({
                     ) : (
                       <Icon size={14} />
                     )}
-                    <span>{tab.title}</span>
+                    <span>{toolTabTitle(tab)}</span>
                   </UiButton>
                   <ToolIconButton
                     className="dock-tab-close"
-                    tooltip={"关闭标签页：" + tab.title}
+                    tooltip={translate("关闭标签页：{0}", "Close tab: {0}", toolTabTitle(tab))}
                     onClick={() => closeToolTab(tab)}
                   >
                     <X size={12} />
@@ -439,25 +464,33 @@ export function ToolPanel({
           </div>
           <ToolIconButton
             className="icon-button dock-tab-add"
-            tooltip="新建标签页"
+            tooltip={translate("新建标签页", "New Tab")}
             onClick={() => add("browser")}
           >
             <Plus size={18} />
           </ToolIconButton>
         </div>
-        <div className="dock-actions" role="group" aria-label="工具面板窗口操作">
+        <div
+          className="dock-actions"
+          role="group"
+          aria-label={translate("工具面板窗口操作", "Tool Panel Window Operation")}
+        >
           <ToolIconButton
             className={`icon-button dock-maximize${maximized ? " is-maximized" : ""}`}
-            tooltip={maximized ? "退出最大化" : "最大化工具面板"}
+            tooltip={
+              maximized
+                ? translate("退出最大化", "Exit Maximise")
+                : translate("最大化工具面板", "Maximize Tool Panel")
+            }
             aria-pressed={maximized}
             onClick={onToggleMaximize}
           >
             {maximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-            {maximized && <span>退出最大化</span>}
+            {maximized && <span>{translate("退出最大化", "Exit Maximise")}</span>}
           </ToolIconButton>
           <ToolIconButton
             className="icon-button"
-            tooltip="收起工具面板"
+            tooltip={translate("收起工具面板", "Collapse Tool Panel")}
             aria-controls="workbench-tools"
             aria-expanded
             onClick={onCollapse}
@@ -487,17 +520,17 @@ export function ToolPanel({
             >
               {mirrored && (
                 <header className="tool-mirror-heading">
-                  <span>{tab.title}</span>
+                  <span>{toolTabTitle(tab)}</span>
                   <ToolIconButton
                     className="icon-button"
-                    tooltip={`展开${tab.title}`}
+                    tooltip={translate("展开{0}", "Expand {0}", toolTabTitle(tab))}
                     onClick={() => restoreToolTab(tab)}
                   >
                     <Plus size={13} />
                   </ToolIconButton>
                   <ToolIconButton
                     className="icon-button"
-                    tooltip={`关闭 ${tab.title}`}
+                    tooltip={translate("关闭 {0}", "Close {0}", toolTabTitle(tab))}
                     onClick={() => closeToolTab(tab)}
                   >
                     <X size={13} />
@@ -567,14 +600,20 @@ export function ToolPanel({
                       />
                     )
                   ) : (
-                    <div className="tool-empty">{error || "请先关联项目，再打开文件或终端"}</div>
+                    <div className="tool-empty">
+                      {error ||
+                        translate(
+                          "请先关联项目，再打开文件或终端",
+                          "Please connect to the item and open the file or terminal.",
+                        )}
+                    </div>
                   )}
                 </ToolConversationScope>
               </ToolSurface>
               {mirrored && (
                 <UiButton
                   className="tool-mirror-restore"
-                  aria-label={`恢复工具：${tab.title}`}
+                  aria-label={translate("恢复工具：{0}", "Restore tool: {0}", toolTabTitle(tab))}
                   onClick={() => restoreToolTab(tab)}
                 />
               )}
@@ -605,7 +644,7 @@ function TerminalTool({
     <div className="terminal-workspace">
       <div className="terminal-view-tabs">
         <UiButton aria-pressed={view === "history"} onClick={() => setView("history")}>
-          执行历史
+          {translate("执行历史", "Execution history")}
         </UiButton>
         <UiButton
           aria-pressed={view === "shell"}
@@ -614,7 +653,7 @@ function TerminalTool({
             setView("shell");
           }}
         >
-          交互终端
+          {translate("交互终端", "Interactive Terminal")}
         </UiButton>
       </div>
       <div hidden={view !== "history"} className="terminal-subview">
@@ -667,6 +706,11 @@ function ComputerToolScope({
       <ConversationSourceScope.Provider value={source}>{children}</ConversationSourceScope.Provider>
     </ConversationSessionScope.Provider>
   ) : (
-    <div className="tool-empty">连接执行电脑后可查看此会话的内容。</div>
+    <div className="tool-empty">
+      {translate(
+        "连接执行电脑后可查看此会话的内容。",
+        "Connect to the execution computer to read this session.",
+      )}
+    </div>
   );
 }

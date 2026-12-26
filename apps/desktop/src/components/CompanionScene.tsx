@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { isReducedMotion } from "@lumo/ui/motion";
 import * as THREE from "three";
@@ -486,7 +487,12 @@ export function Companion({
       ref={ref}
       role={interactive ? "button" : "img"}
       tabIndex={interactive ? 0 : undefined}
-      aria-label={label || (interactive ? "和 Lumo 打个招呼" : "Lumo 形象")}
+      aria-label={
+        label ||
+        (interactive
+          ? translate("和 Lumo 打个招呼", "Say hello to Lumo.")
+          : translate("Lumo 形象", "Lumo Image"))
+      }
       data-state={status}
       draggable={false}
       onDragStart={(e) => e.preventDefault()}
@@ -518,7 +524,13 @@ export function Companion({
         }
       }}
     >
-      {fallback && <img draggable={false} src="/mascot/lumo.png" alt="握着光之魔法棒的 Lumo" />}
+      {fallback && (
+        <img
+          draggable={false}
+          src="/mascot/lumo.png"
+          alt={translate("握着光之魔法棒的 Lumo", "Lumo holding the wand of light magic.")}
+        />
+      )}
     </div>
   );
 }

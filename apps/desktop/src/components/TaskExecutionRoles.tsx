@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useState } from "react";
 import { Button } from "@lumo/ui";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
@@ -81,8 +82,11 @@ export function TaskExecutionRoles({
             >
               <span>{item.title}</span>
               <small>
-                {item.management?.rolePolicy?.startsWith("specified:") ? "指定角色" : "自动匹配"} ·
-                配置 v{item.management!.role!.version}
+                {item.management?.rolePolicy?.startsWith("specified:")
+                  ? translate("指定角色", "Specified role")
+                  : translate("自动匹配", "Automatic matching")}
+                {translate(" · 配置 v", " · Configure v")}
+                {item.management!.role!.version}
               </small>
               <small>{item.management!.role!.reason}</small>
             </Button>

@@ -3,7 +3,21 @@ import { expect, it, vi } from "vitest";
 import type { VoiceEvent } from "../src/lib/voice-controller";
 import type { Hub } from "../src/lib/hub-types";
 import { skydiveTurnStatus } from "../src/lib/skydive-history";
-import type { Message } from "../src/lib/types";
+import type { Message, Plugin } from "../src/lib/types";
+
+const skydive: Plugin = {
+  id: "lumo.skydive",
+  enabled: true,
+  path: "/isolated/skydive",
+  manifest: {
+    apiVersion: 1,
+    id: "lumo.skydive",
+    name: "Skydive",
+    description: "",
+    version: "0.1.6",
+    permissions: ["computer.control", "skydive.voice"],
+  },
+};
 
 const fixture = vi.hoisted(() => ({
   call: vi.fn(async (_name: string, _args?: Record<string, unknown>) => undefined),
@@ -29,6 +43,29 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
+it("leaves the microphone closed until the installed upgrade is enabled", async () => {
+  const { openSkydive, useVoice } = await import("../src/lib/voice");
+  const { skydiveVoiceEnabled } = await import("../src/lib/skydive-settings");
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const legacy = {
+    ...skydive,
+    manifest: { ...skydive.manifest, version: "0.1.5", permissions: ["computer.control"] },
+  };
+  fixture.call.mockClear();
+  try {
+    for (const plugins of [[], [legacy], [{ ...skydive, enabled: false }]]) {
+      fixture.hub.plugins = plugins;
+      expect(skydiveVoiceEnabled(fixture.hub)).toBe(false);
+      await openSkydive();
+      expect(useVoice.getState().state.continuous).toBeFalsy();
+    }
+    expect(fixture.call).not.toHaveBeenCalled();
+    expect(skydiveVoiceEnabled({ plugins: [skydive] })).toBe(true);
+  } finally {
+    platform.mockRestore();
+  }
+});
+
 it("keeps Skydive listening across confirmed turns and ignores duplicate or late segments", async () => {
   const { openSkydive, closeVoice, useVoice } = await import("../src/lib/voice");
   const { useSkydiveSelection } = await import("../src/lib/skydive-settings");
@@ -40,7 +77,7 @@ it("keeps Skydive listening across confirmed turns and ignores duplicate or late
     return send.mock.calls.length === 1 ? firstRun.promise : Promise.resolve();
   });
   Object.assign(fixture.hub, {
-    plugins: [{ id: "lumo.skydive", enabled: true }],
+    plugins: [skydive],
     agents: [{ id: "qa", protocol: "codex", name: "QA", command: "codex", args: [], env: {} }],
     detections: [{ id: "qa", installed: true }],
     profiles: [{ id: "model", baseUrl: "https://api.deepseek.com", model: "deepseek-v4-pro" }],
@@ -52,7 +89,7 @@ it("keeps Skydive listening across confirmed turns and ignores duplicate or late
       return session;
     }),
     update: (patch: Partial<Hub>) => Object.assign(fixture.hub, patch),
-    save: () => firstSave.promise,
+    save: vi.fn(() => firstSave.promise),
     notify: vi.fn(),
     send,
   });
@@ -82,8 +119,10 @@ it("keeps Skydive listening across confirmed turns and ignores duplicate or late
     const receive = (event: Omit<VoiceEvent, "id"> & { id?: string }) =>
       fixture.receive!({ payload: { id, ...event } });
     receive({ kind: "ready" });
-    receive({ kind: "partial", text: "部分指令" });
+    expect(fixture.hub.save).toHaveBeenCalledOnce();
     expect(send).not.toHaveBeenCalled();
+    receive({ kind: "partial", text: "部分指令" });
+    expect(fixture.hub.save).toHaveBeenCalledOnce();
     receive({ kind: "segment", text: "读取列表", sequence: 1, confirmed: true });
     expect(useVoice.getState().state).toMatchObject({ phase: "listening", submitting: true });
     expect(send).not.toHaveBeenCalled();
@@ -141,6 +180,49 @@ it("uses a detected Agent's default model when the saved Agent is unavailable", 
   });
 });
 
+it("discards the prepared session when recording closes before any speech", async () => {
+  const { openSkydive, closeVoice, useVoice } = await import("../src/lib/voice");
+  const { useSkydiveSelection } = await import("../src/lib/skydive-settings");
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const save = Promise.withResolvers<void>();
+  const removeSession = vi.fn();
+  const send = vi.fn<Hub["send"]>();
+  Object.assign(fixture.hub, {
+    plugins: [skydive],
+    profiles: [
+      { id: "direct", name: "QA", baseUrl: "http://localhost", model: "qa", hasKey: true },
+    ],
+    sessions: [],
+    newSession: vi.fn((_mode, _workspace, { id }) => {
+      const session = { id, messages: [], workspaceId: "", skydive: true };
+      fixture.hub.sessions.push(session as Hub["sessions"][number]);
+      return session;
+    }),
+    update: (patch: Partial<Hub>) => Object.assign(fixture.hub, patch),
+    removeSession,
+    save: () => save.promise,
+    notify: vi.fn(),
+    send,
+  });
+  useSkydiveSelection.setState({
+    selection: { agentId: "", profileId: "", direct: true, directProfileId: "direct" },
+  });
+  try {
+    await openSkydive();
+    const { id } = useVoice.getState().state;
+    fixture.receive!({ payload: { id, kind: "ready" } });
+    const sessionId = useVoice.getState().state.target?.sessionId;
+    expect(sessionId).toBeTruthy();
+    await closeVoice();
+    expect(removeSession).toHaveBeenCalledWith(sessionId);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    save.resolve();
+    await closeVoice();
+    platform.mockRestore();
+  }
+});
+
 it("queues Skydive direct model requests without an installed Agent or CLI prewarm", async () => {
   const { openSkydive, closeVoice, skydiveAction } = await import("../src/lib/voice");
   const { setSkydiveSelection, skydiveDirectId } = await import("../src/lib/skydive-settings");
@@ -148,7 +230,7 @@ it("queues Skydive direct model requests without an installed Agent or CLI prewa
   const send = vi.fn<Hub["send"]>(async (_text, _files, options) => options?.onAccepted?.());
   fixture.call.mockClear();
   Object.assign(fixture.hub, {
-    plugins: [{ id: "lumo.skydive", enabled: true }],
+    plugins: [skydive],
     agents: [],
     detections: [],
     profiles: [
@@ -208,7 +290,7 @@ it("opens model settings when Skydive direct mode has no configured API model", 
   fixture.call.mockClear();
   fixture.openSearchTarget.mockClear();
   Object.assign(fixture.hub, {
-    plugins: [{ id: "lumo.skydive", enabled: true }],
+    plugins: [skydive],
     profiles: [
       {
         id: "incomplete-model",
@@ -240,14 +322,14 @@ it("opens model settings when Skydive direct mode has no configured API model", 
 it("keeps a permission failure visible after the Agent turn ends and clears it after recovery", () => {
   const user: Message = { id: "user", role: "user", name: "User", time: 0, blocks: [] };
   const missing = "macOS 尚未允许当前运行的应用使用辅助功能。";
-  const receipt = (id: string, status: string, detail: string) => ({
+  const receipt = (id: string, status: string, detail: string, tool = "computer_snapshot") => ({
     id,
     type: "tool" as const,
     status,
     text: JSON.stringify({
       type: "mcpToolCall",
       server: "lumo_tools",
-      tool: "computer_snapshot",
+      tool,
       result: { content: [{ type: "text", text: detail }] },
     }),
   });
@@ -260,6 +342,24 @@ it("keeps a permission failure visible after the Agent turn ends and clears it a
     blocks: [receipt("first", "failed", missing)],
   };
   expect(skydiveTurnStatus(user, [reply])).toEqual({
+    label: "需要辅助功能权限",
+    issue: { title: "需要辅助功能权限", detail: missing, permission: "accessibility" },
+  });
+  expect(
+    skydiveTurnStatus(user, [
+      {
+        ...reply,
+        blocks: [
+          receipt(
+            "open",
+            "completed",
+            JSON.stringify({ opened: true, observation: { error: missing } }),
+            "computer_open",
+          ),
+        ],
+      },
+    ]),
+  ).toEqual({
     label: "需要辅助功能权限",
     issue: { title: "需要辅助功能权限", detail: missing, permission: "accessibility" },
   });

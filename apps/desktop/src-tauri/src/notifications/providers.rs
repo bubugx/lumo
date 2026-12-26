@@ -7,10 +7,6 @@ use serde_json::{json, Value};
 use sha2::Sha256;
 use std::time::Duration;
 
-pub(super) fn truncate(text: &str, limit: usize) -> String {
-    truncate_with_suffix(text, limit, "\n…（完整结果见 Lumo）")
-}
-
 pub(super) fn truncate_with_suffix(text: &str, limit: usize, suffix: &str) -> String {
     if text.len() <= limit {
         return text.into();
@@ -181,7 +177,8 @@ fn payload(c: &Channel, notice: &Notice, at: u64) -> Result<(Url, Value), String
     let text = format!("{}\n\n{}", notice.title, notice.text);
     let (raw, body) = match c.kind.as_str() {
         "feishu" => {
-            let mut body = json!({"msg_type":"text","content":{"text":truncate(&text, 18000)}});
+            let mut body =
+                json!({"msg_type":"text","content":{"text":notice.truncate(&text, 18000)}});
             if !c.get("secret").is_empty() {
                 let stamp = (at / 1000).to_string();
                 body["timestamp"] = json!(stamp);
@@ -194,7 +191,7 @@ fn payload(c: &Channel, notice: &Notice, at: u64) -> Result<(Url, Value), String
         }
         "wecom" => (
             c.get("webhookUrl").into(),
-            json!({"msgtype":"text","text":{"content":truncate(&text, 2048)}}),
+            json!({"msgtype":"text","text":{"content":notice.truncate(&text, 2048)}}),
         ),
         "dingtalk" => {
             let mut u = url(c.get("webhookUrl"), false)?;
@@ -219,15 +216,15 @@ fn payload(c: &Channel, notice: &Notice, at: u64) -> Result<(Url, Value), String
             }
             (
                 u.into(),
-                json!({"msgtype":"text","text":{"content":truncate(&text, 18000)}}),
+                json!({"msgtype":"text","text":{"content":notice.truncate(&text, 18000)}}),
             )
         }
         "slack" => (
             c.get("webhookUrl").into(),
-            json!({"text":truncate(&text, 2900),"blocks":[{"type":"section","text":{"type":"plain_text","text":truncate(&text, 2900)}}],"unfurl_links":false,"unfurl_media":false}),
+            json!({"text":notice.truncate(&text, 2900),"blocks":[{"type":"section","text":{"type":"plain_text","text":notice.truncate(&text, 2900)}}],"unfurl_links":false,"unfurl_media":false}),
         ),
         "telegram" => {
-            let mut body = json!({"chat_id":c.get("chatId"),"text":truncate(&text, 3800),"link_preview_options":{"is_disabled":true}});
+            let mut body = json!({"chat_id":c.get("chatId"),"text":notice.truncate(&text, 3800),"link_preview_options":{"is_disabled":true}});
             if let Ok(id) = c.get("threadId").parse::<u64>() {
                 body["message_thread_id"] = json!(id);
             }
@@ -248,7 +245,7 @@ fn payload(c: &Channel, notice: &Notice, at: u64) -> Result<(Url, Value), String
                     "send_private_msg"
                 }
             ));
-            let mut body = json!({"message":[{"type":"text","data":{"text":truncate(&text, 4000)}}],"auto_escape":true});
+            let mut body = json!({"message":[{"type":"text","data":{"text":notice.truncate(&text, 4000)}}],"auto_escape":true});
             body[if c.get("targetType") == "group" {
                 "group_id"
             } else {
@@ -266,7 +263,7 @@ fn payload(c: &Channel, notice: &Notice, at: u64) -> Result<(Url, Value), String
             u.set_query(None);
             (
                 u.into(),
-                json!({"topic":topic,"title":truncate(&notice.title, 200),"message":truncate(&notice.text, 3800),"priority":4}),
+                json!({"topic":topic,"title":notice.truncate(&notice.title, 200),"message":notice.truncate(&notice.text, 3800),"priority":4}),
             )
         }
         "webhook" => (
@@ -390,7 +387,7 @@ async fn send_using(c: &Channel, notice: &Notice, fixture: Option<&str>) -> Resu
             }
         }
         let mut body =
-            json!({"content":truncate(&format!("{}\n\n{}",notice.title,notice.text),1500)});
+            json!({"content":notice.truncate(&format!("{}\n\n{}",notice.title,notice.text),1500)});
         if c.get("targetType") != "channel" {
             body["msg_type"] = json!(0);
         }
@@ -511,6 +508,7 @@ mod tests {
         Notice {
             title: "日报已完成".into(),
             text: "包含中文、换行\n和 <标签> & [CQ:at,qq=all]".into(),
+            locale: crate::language::Locale::Chinese,
         }
     }
     #[test]
@@ -582,11 +580,20 @@ mod tests {
         let n = Notice {
             title: "完成".into(),
             text: s,
+            locale: crate::language::Locale::Chinese,
         };
         let (_, v) = payload(&channel("wecom"), &n, 1).unwrap();
         let content = v["text"]["content"].as_str().unwrap();
         assert!(content.len() <= 2048);
         assert!(content.ends_with("…（完整结果见 Lumo）"));
+        let english_notice = Notice {
+            locale: crate::language::Locale::English,
+            ..n
+        };
+        let (_, v) = payload(&channel("wecom"), &english_notice, 1).unwrap();
+        let content = v["text"]["content"].as_str().unwrap();
+        assert!(content.len() <= 2048);
+        assert!(content.ends_with("… (See the full result in Lumo.)"));
         let (_, v) = payload(&channel("qq-onebot"), &notice(), 1).unwrap();
         assert_eq!(v["message"][0]["type"], "text");
         assert!(v["message"][0]["data"]["text"]

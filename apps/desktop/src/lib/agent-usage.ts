@@ -1,3 +1,5 @@
+import { getLocale, t } from "./i18n";
+
 export interface UsageRecord {
   providerInstanceId?: string;
   agentId: string;
@@ -46,8 +48,8 @@ export interface AgentQuota {
 }
 
 function quotaDurationName(minutes?: number | null) {
-  if (minutes === 300) return "五小时额度";
-  if (minutes === 10080) return "七天额度";
+  if (minutes === 300) return t("五小时额度", "5-hour limit");
+  if (minutes === 10080) return t("七天额度", "7-day limit");
   return undefined;
 }
 
@@ -72,8 +74,8 @@ export function quotaWindows(quota?: AgentQuota) {
               (limit.name && kind === "primary"
                 ? undefined
                 : kind === "primary"
-                  ? "主要额度"
-                  : "次级额度"),
+                  ? t("主要额度", "Primary limit")
+                  : t("次级额度", "Secondary limit")),
           ]
             .filter((part, index, parts) => part && parts.indexOf(part) === index)
             .join(" · "),
@@ -120,6 +122,11 @@ const numeric = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= Number.MAX_SAFE_INTEGER;
 
 const usageNumber = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+const englishUsageNumber = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
+const englishUsageCompactNumber = new Intl.NumberFormat("en", {
+  notation: "compact",
+  maximumFractionDigits: 2,
+});
 const usageCompactNumber = new Intl.NumberFormat("zh-CN", {
   maximumFractionDigits: 2,
   useGrouping: false,
@@ -134,6 +141,8 @@ const usageUnits = [
 /** Keep large usage values readable without losing their full value in the accessible label. */
 export function formatUsageNumber(value: number) {
   if (!Number.isFinite(value) || value < 0) return "—";
+  if (getLocale() === "en")
+    return (value < 1e4 ? englishUsageNumber : englishUsageCompactNumber).format(value);
   if (value < 1e4) return usageNumber.format(value);
   // Select after rounding so values near a boundary never read as "10千万".
   const index = usageUnits.findIndex((unit) => value >= unit.value);

@@ -4,12 +4,14 @@
 use serde_json::{Value, json};
 
 pub(crate) const PLUGIN: &str = "lumo.skydive";
+const VOICE_PERMISSION: &str = "skydive.voice";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Policy {
     pub enabled: bool,
     pub background_only: bool,
     revision: Option<String>,
+    voice_enabled: bool,
 }
 impl Policy {
     fn from_state(state: &Value) -> Result<Self, String> {
@@ -47,10 +49,18 @@ impl Policy {
                 .is_some_and(|ps| {
                     ps.iter().all(Value::is_string) && ps.iter().any(|v| v == "computer.control")
                 });
+        let manifest = &plugin["manifest"];
+        let voice_enabled = enabled
+            && manifest["permissions"]
+                .as_array()
+                .is_some_and(|ps| ps.iter().any(|v| v == VOICE_PERMISSION))
+            && manifest["contributes"].get("agentTools").is_none()
+            && crate::storage::validate_plugin_compatibility(manifest).is_ok();
         Ok(Self {
             enabled,
             background_only,
             revision,
+            voice_enabled,
         })
     }
     pub fn preflight(&self, method: &str, args: &Value) -> Result<(), String> {
@@ -119,6 +129,13 @@ impl Policy {
 // TTL is involved, and same-size/mtime in-place revocations invalidate it too.
 pub(crate) fn enabled_at(file: &std::path::Path) -> bool {
     policy_at(file).is_ok_and(|policy| policy.enabled)
+}
+
+pub(crate) fn require_voice(file: &std::path::Path) -> Result<(), String> {
+    if !policy_at(file)?.voice_enabled {
+        return Err("请升级并启用支持语音指令的 Skydive 插件。".into());
+    }
+    Ok(())
 }
 pub(super) fn policy_at(file: &std::path::Path) -> Result<Policy, String> {
     #[cfg(unix)]
@@ -507,17 +524,21 @@ mod tests {
         let mut data = json!({"plugins":[{"id":PLUGIN,"enabled":true,"manifest":{"id":PLUGIN,"permissions":["computer.control"]}}],
             "sessions":[{"id":"other","messages":["x".repeat(1_000_000)]}],"unrelated":{"array":[false,null,1,{"nested":"data"}]}});
         std::fs::write(&file, data.to_string()).unwrap();
-        assert!(enabled_at(&file));
+        assert!(policy_at(&file).unwrap().enabled);
+        assert!(require_voice(&file).is_err());
+        data["plugins"][0]["manifest"]["permissions"] = json!(["computer.control", VOICE_PERMISSION]);
+        std::fs::write(&file, data.to_string()).unwrap();
+        assert!(require_voice(&file).is_ok());
         data["plugins"][0]["enabled"] = json!(false);
         std::fs::write(&file, data.to_string()).unwrap();
-        assert!(!enabled_at(&file));
+        assert!(require_voice(&file).is_err());
         data["plugins"][0]["enabled"] = json!(true);
-        data["plugins"][0]["manifest"]["permissions"] = json!([]);
+        data["plugins"][0]["manifest"]["permissions"] = json!([VOICE_PERMISSION]);
         std::fs::write(&file, data.to_string()).unwrap();
-        assert!(!enabled_at(&file));
-        data["plugins"][0]["manifest"]["permissions"] = json!(["computer.control"]);
+        assert!(require_voice(&file).is_err());
+        data["plugins"][0]["manifest"]["permissions"] = json!(["computer.control", VOICE_PERMISSION]);
         std::fs::write(&file, data.to_string()).unwrap();
-        assert!(enabled_at(&file));
+        assert!(require_voice(&file).is_ok());
         // Same size and mtime must not hide a revocation.
         let on = data
             .to_string()
@@ -527,17 +548,17 @@ mod tests {
             .replace("\"enabled\":true", "\"enabled\":false");
         assert_eq!(on.len(), off.len());
         std::fs::write(&file, &on).unwrap();
-        assert!(enabled_at(&file));
+        assert!(require_voice(&file).is_ok());
         let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
         std::fs::write(&file, &off).unwrap();
         std::fs::File::open(&file)
             .unwrap()
             .set_times(std::fs::FileTimes::new().set_modified(modified))
             .unwrap();
-        assert!(!enabled_at(&file));
+        assert!(require_voice(&file).is_err());
         std::fs::write(&file, b"{broken").unwrap();
-        assert!(!enabled_at(&file));
+        assert!(require_voice(&file).is_err());
         std::fs::remove_file(&file).unwrap();
-        assert!(!enabled_at(&file));
+        assert!(require_voice(&file).is_err());
     }
 }

@@ -2,15 +2,18 @@
 import { chromium } from "playwright";
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
+import { resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 const root = new URL("../", import.meta.url);
-const out = new URL("../../work/deploy/knowledge-notes-2026-11-15/", root);
+const out = process.env.LUMO_KNOWLEDGE_QA_OUTPUT
+  ? pathToFileURL(resolve(process.env.LUMO_KNOWLEDGE_QA_OUTPUT) + sep)
+  : new URL("../../work/deploy/knowledge-notes-2026-11-15/", root);
 mkdirSync(out, { recursive: true });
 const panel = readFileSync(new URL("panel.html", root), "utf8").replaceAll(
   "<style",
   '<style nonce="ui-style"',
 );
-const script = readFileSync(new URL("index.ts", root), "utf8");
+const script = readFileSync(new URL("index.js", root), "utf8");
 const browser = await chromium.launch({
   channel: "chrome",
   headless: true,
@@ -26,12 +29,20 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const bootstrap = `window.lumo={invoke:async(method,args)=>{if(method==='knowledge.list')return [];if(method==='storage.get')return null;if(method==='editor.context')return {roles:[],profiles:[]};return null;},on:()=>{}};`;
-  const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'nonce-ui-script';style-src 'nonce-ui-style';img-src data:;form-action 'none'"><style nonce="ui-style">:root{--surface:#fff;--soft:#f7f7f7;--text:#292929;--muted:#818181;--border:#e5e5e5;--accent:#606060;--on-accent:#fff}</style></head><body>${panel}<script nonce="ui-script">${bootstrap}${script.replaceAll("</script", "<\\/script")}</script></body></html>`;
-  await page.setContent(
-    '<iframe title="plugin" sandbox="allow-scripts allow-forms" style="width:100%;height:100%;border:0"></iframe><style>html,body{height:100%;margin:0}</style>',
-  );
-  await page.locator("iframe").evaluate((frame, html) => (frame.srcdoc = html), html);
-  const f = page.frameLocator("iframe");
+  const html = `<!doctype html><html lang="zh-CN" data-lumo-plugin="lumo.knowledge-studio"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'nonce-ui-script';style-src 'nonce-ui-style';img-src data:;form-action 'none'"><style nonce="ui-style">:root{--surface:#fff;--soft:#f7f7f7;--text:#292929;--muted:#818181;--border:#e5e5e5;--accent:#606060;--on-accent:#fff}</style></head><body>${panel}<script nonce="ui-script">${bootstrap}${script.replaceAll("</script", "<\\/script")}</script></body></html>`;
+  async function openPlugin(target) {
+    const origin = "http://127.0.0.1/knowledge-smoke";
+    await target.route(origin, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: '<!doctype html><iframe title="plugin" sandbox="allow-scripts allow-forms" style="width:100%;height:100%;border:0"></iframe><style>html,body{height:100%;margin:0}</style>',
+      }),
+    );
+    await target.goto(origin);
+    await target.locator("iframe").evaluate((frame, html) => (frame.srcdoc = html), html);
+    return target.frameLocator("iframe");
+  }
+  const f = await openPlugin(page);
   await f.getByRole("textbox", { name: "检索知识", exact: true }).focus();
   const queryStyle = await f.locator("#query").evaluate((input) => ({
     border: getComputedStyle(input).borderWidth,
@@ -73,6 +84,36 @@ try {
   await f.locator("#new-note").click();
   await f.locator("#note-title").fill("设计排查笔记");
   await f.locator("[contenteditable=true]").fill("## 笔记\n\n验证编辑、选择和按钮。");
+  const editor = f.locator("[contenteditable=true]");
+  await editor.press("Shift+ArrowLeft");
+  const beforeSwitch = await editor.evaluate((node) => {
+    window.noteEditorBeforeLanguageChange = node;
+    return { text: node.textContent, selected: window.getSelection().toString() };
+  });
+  assert.ok(beforeSwitch.selected.length > 0);
+  await f.locator("html").evaluate((node) => {
+    node.lang = "en";
+    window.dispatchEvent(new Event("lumo:language-change"));
+  });
+  await f.getByRole("button", { name: "Save", exact: true }).waitFor();
+  await f.getByRole("button", { name: "Bold", exact: true }).waitFor();
+  await f.getByRole("textbox", { name: "Note title", exact: true }).waitFor();
+  assert.deepEqual(
+    await editor.evaluate((node) => ({
+      text: node.textContent,
+      selected: window.getSelection().toString(),
+      same: node === window.noteEditorBeforeLanguageChange,
+    })),
+    { ...beforeSwitch, same: true },
+  );
+  assert.equal(await f.locator("#note-title").inputValue(), "设计排查笔记");
+  await page.screenshot({ path: fileURLToPath(new URL("knowledge-editor-en.png", out)) });
+  await f.locator("html").evaluate((node) => {
+    node.lang = "zh-CN";
+    window.dispatchEvent(new Event("lumo:language-change"));
+    window.getSelection().collapseToEnd();
+  });
+  await f.getByRole("button", { name: "保存", exact: true }).waitFor();
   await f.locator("[aria-label=加粗]").click();
   await f.locator("#send-note").click();
   await f.locator(".lumo-message").filter({ hasText: "已添加" }).waitFor();
@@ -96,7 +137,7 @@ try {
       return {
         bottom: r.bottom,
         viewport: innerHeight,
-        hit: document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === button,
+        hit: button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)),
         overflow: document.documentElement.scrollWidth > innerWidth,
       };
     });
@@ -146,14 +187,23 @@ try {
   const mobile = await geometry();
   assert.ok(mobile.hit && mobile.bottom <= mobile.viewport && !mobile.overflow);
   await page.screenshot({ path: fileURLToPath(new URL("knowledge-mobile.png", out)) });
+  await f
+    .locator(".lumo-message-close")
+    .evaluateAll((items) => items.forEach((item) => item.click()));
+  await f.locator("html").evaluate((node) => {
+    node.lang = "en";
+    window.dispatchEvent(new Event("lumo:language-change"));
+  });
+  await f.getByRole("button", { name: "Save", exact: true }).waitFor();
+  const narrowEnglish = await geometry();
+  assert.ok(
+    narrowEnglish.hit && narrowEnglish.bottom <= narrowEnglish.viewport && !narrowEnglish.overflow,
+  );
+  await page.screenshot({ path: fileURLToPath(new URL("knowledge-editor-en-narrow.png", out)) });
   assert.deepEqual(errors, []);
   const narrow = await browser.newPage({ viewport: { width: 390, height: 844 } });
   narrow.on("pageerror", (error) => errors.push(error.message));
-  await narrow.setContent(
-    '<iframe title="plugin" sandbox="allow-scripts allow-forms" style="width:100%;height:100%;border:0"></iframe><style>html,body{height:100%;margin:0}</style>',
-  );
-  await narrow.locator("iframe").evaluate((frame, html) => (frame.srcdoc = html), html);
-  const nf = narrow.frameLocator("iframe");
+  const nf = await openPlugin(narrow);
   await nf.locator("[data-nav=notes]").click();
   await nf.locator("#new-note").waitFor();
   const notesMobile = await nf.locator("#content").evaluate((content) => ({
@@ -179,13 +229,14 @@ try {
     navAlignment,
     desktop,
     mobile,
+    narrowEnglish,
     styles,
     errors,
   };
   writeFileSync(new URL("browser-results.json", out), JSON.stringify(report, null, 2));
   console.log(report);
 } catch (error) {
-  await page.screenshot({ path: fileURLToPath(new URL("failure.png", out)) });
+  await page.screenshot({ path: fileURLToPath(new URL("failure.png", out)) }).catch(() => {});
   throw error;
 } finally {
   await browser.close();

@@ -1,3 +1,4 @@
+import { uiText } from "@lumo/ui/locale";
 import React, { useLayoutEffect, useRef, useState } from "react";
 
 export function DeckResizeHandle() {
@@ -34,14 +35,14 @@ export function DeckResizeHandle() {
       ref={handle}
       role="separator"
       tabIndex={0}
-      aria-label="调整运行监控高度"
+      aria-label={uiText("调整运行监控高度", "Resize runtime monitor")}
       aria-orientation="horizontal"
       aria-controls="runtime-deck-content"
       aria-valuemin={bounds.min}
       aria-valuemax={bounds.max}
       aria-valuenow={height}
-      aria-valuetext={height + " 像素"}
-      title="拖动调整高度，双击恢复"
+      aria-valuetext={height + uiText(" 像素", " px")}
+      title={uiText("拖动调整高度，双击恢复", "Drag to resize. Double-click to reset.")}
       onPointerDown={(event) => {
         if (event.button !== 0 || drag.current) return;
         event.preventDefault();

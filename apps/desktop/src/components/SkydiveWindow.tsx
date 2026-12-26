@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -96,10 +97,10 @@ export function SkydiveWindow() {
 
   const listening =
     state.phase === "starting"
-      ? "麦克风启动中"
+      ? translate("麦克风启动中", "The microphone's on.")
       : state.phase === "processing"
-        ? "正在确认转写"
-        : "正在听写";
+        ? translate("正在确认转写", "Confirming transposition")
+        : translate("正在听写", "Listening…");
   const label =
     error ||
     voice?.title ||
@@ -107,15 +108,19 @@ export function SkydiveWindow() {
     (state.running
       ? state.execution.label
       : state.text ||
-        (state.submitting ? "正在提交" : "") ||
+        (state.submitting ? translate("正在提交", "Submitting…") : "") ||
         (state.phase === "processing" ? listening : state.execution.label) ||
-        (recording ? listening : "已暂停"));
+        (recording ? listening : translate("已暂停", "Paused")));
 
   if (!state.active && !error) return null;
   const resume = (
     <Button
       type="button"
-      aria-label={state.text ? "编辑指令" : "开始听写"}
+      aria-label={
+        state.text
+          ? translate("编辑指令", "Edit Command")
+          : translate("开始听写", "Start Dictation")
+      }
       onClick={state.text ? edit : () => act({ kind: "record" })}
     >
       {state.text ? (
@@ -128,7 +133,7 @@ export function SkydiveWindow() {
   return (
     <main
       className="skydive-cloud"
-      aria-label="Skydive 指令面板"
+      aria-label={translate("Skydive 指令面板", "Skydive Command Panel")}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || menu || sending || event.nativeEvent.isComposing) return;
         if (editing) {
@@ -149,7 +154,7 @@ export function SkydiveWindow() {
             ref={trigger}
             className="skydive-dock__orb"
             type="button"
-            aria-label="打开 Skydive 菜单"
+            aria-label={translate("打开 Skydive 菜单", "Open Skydive Menu")}
             onPointerDown={(event) => {
               dragging.current = false;
               if (event.button === 0) pointer.current = { x: event.clientX, y: event.clientY };
@@ -180,7 +185,7 @@ export function SkydiveWindow() {
           sideOffset={-74}
           side="top"
           avoidCollisions={false}
-          aria-label="Skydive 操作"
+          aria-label={translate("Skydive 操作", "Skydive Operations")}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             const button = trigger.current;
@@ -194,8 +199,8 @@ export function SkydiveWindow() {
         >
           <Dropdown.Item
             className="skydive-dock__menu-item"
-            aria-label="输入指令"
-            title="输入指令"
+            aria-label={translate("输入指令", "Enter Command")}
+            title={translate("输入指令", "Enter Command")}
             data-action="edit"
             onSelect={edit}
           >
@@ -203,8 +208,8 @@ export function SkydiveWindow() {
           </Dropdown.Item>
           <Dropdown.Item
             className="skydive-dock__menu-item"
-            aria-label="执行历史"
-            title="执行历史"
+            aria-label={translate("执行历史", "Execution history")}
+            title={translate("执行历史", "Execution history")}
             data-action="history"
             onSelect={() => act({ kind: "history" })}
           >
@@ -212,8 +217,8 @@ export function SkydiveWindow() {
           </Dropdown.Item>
           <Dropdown.Item
             className="skydive-dock__menu-item"
-            aria-label="停止执行"
-            title="停止执行"
+            aria-label={translate("停止执行", "Stop execution")}
+            title={translate("停止执行", "Stop execution")}
             data-action="stop"
             disabled={!state.running}
             onSelect={() => act({ kind: "stop" })}
@@ -225,8 +230,8 @@ export function SkydiveWindow() {
       <Button
         className="skydive-cloud__close"
         type="button"
-        aria-label="收起 Skydive"
-        title="收起 Skydive"
+        aria-label={translate("收起 Skydive", "Close SkyDive")}
+        title={translate("收起 Skydive", "Close SkyDive")}
         onClick={close}
       >
         <X size={14} aria-hidden="true" />
@@ -250,9 +255,9 @@ export function SkydiveWindow() {
           <>
             <Input
               ref={field}
-              aria-label="Skydive 指令"
+              aria-label={translate("Skydive 指令", "Skydive Command")}
               autoComplete="off"
-              placeholder="输入指令"
+              placeholder={translate("输入指令", "Enter Command")}
               value={draft}
               readOnly={sending}
               onChange={(event) => setDraft(event.currentTarget.value.slice(0, 16000))}
@@ -264,7 +269,11 @@ export function SkydiveWindow() {
                   event.preventDefault();
               }}
             />
-            <Button type="submit" aria-label="发送指令" disabled={sending || !draft.trim()}>
+            <Button
+              type="submit"
+              aria-label={translate("发送指令", "Send Command")}
+              disabled={sending || !draft.trim()}
+            >
               <ArrowUp size={16} aria-hidden="true" />
             </Button>
           </>
@@ -284,7 +293,10 @@ export function SkydiveWindow() {
                     else act({ kind: "history" });
                   }}
                 >
-                  {voice?.label || (issue?.permission ? "打开系统设置" : "查看历史")}
+                  {voice?.label ||
+                    (issue?.permission
+                      ? translate("打开系统设置", "Open System Settings")
+                      : translate("查看历史", "View History"))}
                 </Button>
                 {!voice && !recording && !state.running && resume}
               </>
@@ -293,8 +305,8 @@ export function SkydiveWindow() {
             ) : recording ? (
               <Button
                 type="button"
-                aria-label="暂停听写"
-                title="暂停听写"
+                aria-label={translate("暂停听写", "Pause dictation")}
+                title={translate("暂停听写", "Pause dictation")}
                 onClick={() => act({ kind: "pause" })}
               >
                 <Signal level={state.level} />

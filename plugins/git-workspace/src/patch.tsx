@@ -1,3 +1,4 @@
+import { uiText } from "@lumo/ui/locale";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Columns2, Rows2 } from "lucide-react";
 import { ToolIconButton } from "@lumo/ui/tooltip";
@@ -81,21 +82,30 @@ export function Patch({ value, truncated, compact }: any) {
   }, [hasValue]);
   const split = wide && !unified;
   const rows = useMemo(() => (split ? splitRows(lines) : []), [lines, split]);
-  if (!hasValue) return <p className="git-empty">没有可显示的差异</p>;
+  if (!hasValue)
+    return <p className="git-empty">{uiText("没有可显示的差异", "No diff to display")}</p>;
   return (
     <div className="git-patch" ref={surface}>
-      {truncated && <p role="status">差异较长，已显示前 2 MiB</p>}
+      {truncated && (
+        <p role="status">
+          {uiText("差异较长，已显示前 2 MiB", "The diff is large. Showing the first 2 MiB.")}
+        </p>
+      )}
       {wide && (
         <div className="git-patch-tools">
           {split && (
             <div className="git-patch-labels">
-              <span>变更前</span>
-              <span>变更后</span>
+              <span>{uiText("变更前", "Before")}</span>
+              <span>{uiText("变更后", "After")}</span>
             </div>
           )}
           <ToolIconButton
             className="git-icon git-quiet"
-            tooltip={split ? "切换为统一差异" : "切换为左右对照"}
+            tooltip={
+              split
+                ? uiText("切换为统一差异", "Switch to unified diff")
+                : uiText("切换为左右对照", "Switch to side-by-side diff")
+            }
             onClick={() => setUnified(split)}
           >
             {split ? (
@@ -107,7 +117,12 @@ export function Patch({ value, truncated, compact }: any) {
         </div>
       )}
       {split ? (
-        <div className="git-patch-paired" role="region" tabIndex={0} aria-label="左右对照差异">
+        <div
+          className="git-patch-paired"
+          role="region"
+          tabIndex={0}
+          aria-label={uiText("左右对照差异", "Side-by-side diff")}
+        >
           {rows.map((row, index) =>
             row.meta !== undefined ? (
               <div className="git-patch-meta" data-kind="meta" key={index}>
@@ -122,7 +137,7 @@ export function Patch({ value, truncated, compact }: any) {
           )}
         </div>
       ) : (
-        <pre tabIndex={0} aria-label="统一差异">
+        <pre tabIndex={0} aria-label={uiText("统一差异", "Unified diff")}>
           <code>
             {lines.map(({ line, kind, oldNumber, newNumber }, index) => (
               <span key={index} data-kind={kind} data-old={oldNumber} data-new={newNumber}>

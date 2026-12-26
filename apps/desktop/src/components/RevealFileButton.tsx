@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { ToolIconButton } from "./Tooltip";
 import { FolderOpen } from "lucide-react";
 import { call, desktop, errorText } from "../lib/bridge";
@@ -19,8 +20,8 @@ export function RevealFileButton({
     <ToolIconButton
       type="button"
       className="icon-button"
-      tooltip="在文件夹中显示"
-      aria-label="在文件夹中显示"
+      tooltip={translate("在文件夹中显示", "Show in folder")}
+      aria-label={translate("在文件夹中显示", "Show in folder")}
       onClick={() =>
         void (async () => {
           if (attachmentId) {

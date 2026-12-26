@@ -52,7 +52,7 @@ export function LumoControls({ base }: { base: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
       });
-      if (!r.ok) throw new Error("更新扫描设置失败");
+      if (!r.ok) throw new Error("Could not update scan settings");
       setConfig(await r.json());
       if ("source" in patch) await navigate({ session: null, at: null });
       await client.invalidateQueries();
@@ -65,14 +65,14 @@ export function LumoControls({ base }: { base: string }) {
   const download = async (format: string) => {
     const id = new URLSearchParams(managed ? queryString() : window.location.search).get("session");
     if (!id) {
-      setError("请先选择要导出的会话");
+      setError("Select a session to export first.");
       return;
     }
     setBusy(true);
     setError("");
     try {
       const r = await fetch(`${base}/api/lumo/export?${new URLSearchParams({ id, format })}`);
-      if (!r.ok) throw new Error((await r.json()).error || "导出失败");
+      if (!r.ok) throw new Error((await r.json()).error || "Export failed");
       const url = URL.createObjectURL(await r.blob());
       const a = document.createElement("a");
       a.href = url;
@@ -88,33 +88,33 @@ export function LumoControls({ base }: { base: string }) {
   return (
     <div
       className="lumo-analysis-controls flex flex-wrap items-center gap-3 border-b border-ds-border-subtlest px-4 py-2 text-xs"
-      aria-label="Lumo 执行分析控制"
+      aria-label="Lumo execution analysis controls"
     >
       <label className="inline-flex items-center gap-2">
-        会话来源
+        Session source
         <Select
-          label="会话来源"
+          label="Session source"
           disabled={!config || busy}
           value={config?.source || "lumo"}
           onValueChange={(source) => void save({ source })}
           options={[
-            { value: "lumo", label: "Lumo 会话" },
-            { value: "cli", label: "工具自身历史" },
-            { value: "all", label: "全部来源" },
+            { value: "lumo", label: "Lumo sessions" },
+            { value: "cli", label: "Agent tool history" },
+            { value: "all", label: "All sources" },
           ]}
         />
       </label>
       <label className="inline-flex items-center gap-2">
-        路径隐私
+        Path privacy
         <Select
-          label="路径隐私"
+          label="Path privacy"
           disabled={!config || busy}
           value={config?.pathMode || "relative"}
           onValueChange={(pathMode) => void save({ pathMode })}
           options={[
-            { value: "relative", label: "相对路径" },
-            { value: "dirs_only", label: "隐藏文件名" },
-            { value: "hashed", label: "哈希路径" },
+            { value: "relative", label: "Relative paths" },
+            { value: "dirs_only", label: "Hide file names" },
+            { value: "hashed", label: "Hashed paths" },
           ]}
         />
       </label>
@@ -124,28 +124,30 @@ export function LumoControls({ base }: { base: string }) {
           checked={config?.titles ?? true}
           onChange={(e) => void save({ titles: e.target.checked })}
         />
-        显示历史会话标题
+        Show past session titles
       </label>
       <UiButton className="secondary" disabled={!config || busy} onClick={() => void save({})}>
-        重新扫描
+        Scan again
       </UiButton>
       <UiButton
         className="secondary"
         disabled={!config || busy}
         onClick={() => void download("json")}
       >
-        导出 JSON
+        Export JSON
       </UiButton>
       <UiButton
         className="secondary"
         disabled={!config || busy}
         onClick={() => void download("gzip")}
       >
-        导出 gzip
+        Export gzip
       </UiButton>
-      <span className="text-ds-text-subtler">未上报的用量保持未知；费用仅显示实际已上报金额。</span>
+      <span className="text-ds-text-subtler">
+        Unreported usage stays unknown. Costs show the reported total.
+      </span>
       {(error || config?.error) && (
-        <MessageFeedback>{error || `历史扫描异常：${config?.error}`}</MessageFeedback>
+        <MessageFeedback>{error || `History scan issue: ${config?.error}`}</MessageFeedback>
       )}
     </div>
   );

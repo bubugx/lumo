@@ -1,7 +1,6 @@
-import { StyleSheet } from "react-native";
-import { colors } from "./mobile-theme";
+import { createThemedStyles } from "./mobile-theme";
 
-export const deviceLayout = StyleSheet.create({
+export const useDeviceLayout = createThemedStyles(({ colors }) => ({
   card: { padding: 12, marginTop: 10, gap: 8, borderRadius: 12 },
   row: {
     flexDirection: "row",
@@ -133,4 +132,4 @@ export const deviceLayout = StyleSheet.create({
     backgroundColor: colors.canvas,
   },
   code: { fontSize: 12, lineHeight: 18, color: colors.text },
-});
+}));

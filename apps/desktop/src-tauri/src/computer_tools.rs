@@ -70,7 +70,7 @@ pub fn tools() -> Vec<Value> {
 fn build_schemas() -> Vec<Value> {
     let mut tools = vec![
         json!({"name":"computer_apps","description":"列出本机正在运行的桌面应用。当前支持 macOS。先查看真实应用再操作，不得猜测界面。需要会话授权。","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
-        json!({"name":"computer_open","description":"用已知的 macOS bundleId 后台打开已安装应用。系统不会收到激活请求，工具返回 PID 和实际前台状态。打开后先观察目标窗口，勿为切换前台重复调用。需要启用 Skydive。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"}},"required":["bundleId"],"additionalProperties":false}}),
+        json!({"name":"computer_open","description":"用已知的 macOS bundleId 后台打开已安装应用或取得运行实例，返回 PID 和实际前台状态。后续要操作界面时传 snapshot:true，在同一回执的 observation 取得最新界面和节点 id。若打开成功但观察失败，只重新读取界面。需要启用 Skydive。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"},"snapshot":{"type":"boolean","description":"打开后读取同一进程的界面，需要 macOS 辅助功能授权"}},"required":["bundleId"],"additionalProperties":false}}),
         json!({"name":"computer_activate","description":"把已运行的指定应用切换到前台。bundleId 来自 computer_apps。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"}},"required":["bundleId"],"additionalProperties":false}}),
         json!({"name":"computer_snapshot","description":"读取指定应用实际界面与可交互节点。返回的节点 id 仅在本次任务最近一次快照中有效，5 分钟过期；操作后重新读取。需要 macOS 辅助功能授权。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"}},"required":["bundleId"],"additionalProperties":false}}),
         json!({"name":"computer_click","description":"点击最近 computer_snapshot 返回的界面节点。只支持真实可点击的辅助功能控件。","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}),
@@ -78,7 +78,7 @@ fn build_schemas() -> Vec<Value> {
         json!({"name":"computer_key","description":"向指定应用发送快捷键。key: enter/tab/escape/backspace/delete/left/right/up/down/space/home/end/pageup/pagedown 或单个英文字母数字；modifiers 可选 command/control/option/shift。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","items":{"type":"string","enum":["command","control","option","shift"]},"maxItems":4}},"required":["bundleId","key"],"additionalProperties":false}}),
         json!({"name":"computer_screenshot","description":"传 bundleId 时只捕获该应用在主屏上的普通窗口，需 Skydive 和 macOS 14+。省略则读取主屏，严格后台模式要求指定应用。需要会话批准、屏幕录制与辅助功能授权；会遮罩可识别的密码区域。","inputSchema":{"type":"object","properties":{"bundleId":{"type":"string"}},"additionalProperties":false}}),
     ];
-    tools.push(json!({"name":"computer_batch","description":"Skydive 插件启用后，按顺序执行最多 16 步 click/fill/key/activate，减少 Agent 往返。节点 id 来自同一最近快照，每步重新核验；失败立即停止，返回 completed 与 failedIndex，绝不自动重试。snapshotBundleId 指定执行后要读取的应用。", "inputSchema":{"type":"object","properties":{"steps":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","fill","key","activate"]},"id":{"type":"string"},"text":{"type":"string","maxLength":20000},"bundleId":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","maxItems":4,"items":{"type":"string","enum":["command","control","option","shift"]}}},"required":["action"],"additionalProperties":false}},"snapshotBundleId":{"type":"string"}},"required":["steps"],"additionalProperties":false}}));
+    tools.push(json!({"name":"computer_batch","description":"按顺序执行最多 16 步。click 使用 id，fill 使用 id 和 text，key 使用 bundleId 和 key，activate 使用 bundleId。节点 id 来自最近的快照，已包含所属应用。每步重新核验；失败时停止并返回 completed 与 failedIndex。snapshotBundleId 可在操作后读取界面。", "inputSchema":{"type":"object","properties":{"steps":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","fill","key","activate"]},"id":{"type":"string","description":"click 或 fill 的界面节点 ID"},"text":{"type":"string","maxLength":20000,"description":"仅用于 fill"},"bundleId":{"type":"string","description":"key 和 activate 必填；click 和 fill 的应用由节点 id 确定"},"key":{"type":"string"},"modifiers":{"type":"array","maxItems":4,"items":{"type":"string","enum":["command","control","option","shift"]}}},"required":["action"],"additionalProperties":false}},"snapshotBundleId":{"type":"string"}},"required":["steps"],"additionalProperties":false}}));
     for tool in &mut tools {
         if !matches!(
             tool["name"].as_str(),
@@ -241,16 +241,36 @@ pub async fn dispatch(
         let _acting = None;
         let mut result = dispatch_one(
             app,
-            run,
+            run.clone(),
             method,
             args,
             false,
             _acting,
             &permit,
             &policy,
-            background_front,
+            background_front.clone(),
         )
         .await?;
+        if method == "computer_open" && args["snapshot"] == true {
+            let observation = dispatch_one(
+                app,
+                run,
+                "computer_snapshot",
+                &json!({"bundleId":args["bundleId"],"pid":result["app"]["pid"]}),
+                false,
+                None,
+                &permit,
+                &policy,
+                background_front,
+            )
+            .await;
+            result["next"] = json!(if observation.is_ok() {
+                "使用 observation 返回的节点继续操作。"
+            } else {
+                "应用已打开。需要界面时用 computer_snapshot 查询，勿重复打开。"
+            });
+            result["observation"] = observation.unwrap_or_else(|error| json!({"error":error}));
+        }
         result["authorizationMs"] = json!(authorization_ms);
         result["queueWaitMs"] = json!(queue_ms);
         return Ok(result);
@@ -260,9 +280,10 @@ pub async fn dispatch(
     }
     let steps = args["steps"].as_array().ok_or("缺少 steps")?;
     // Validate every step before the first mutation; no partial execution for bad input.
+    let mut validated = Vec::with_capacity(steps.len());
     for step in steps {
         let name = format!("computer_{}", step["action"].as_str().unwrap_or(""));
-        let input = step_args(step);
+        let input = step_args(&run.request.run_id, step)?;
         let spec = schemas()
             .iter()
             .find(|t| t["name"] == name)
@@ -272,6 +293,7 @@ pub async fn dispatch(
             validate_key_chord(&input)?;
         }
         policy.preflight(&name, &input)?;
+        validated.push((name, input));
     }
     let started = Instant::now();
     authorize(&run, method, args).await?;
@@ -286,13 +308,12 @@ pub async fn dispatch(
     let _acting = None;
     let mut completed = Vec::new();
     let mut failure = None;
-    for (index, step) in steps.iter().enumerate() {
-        let method = format!("computer_{}", step["action"].as_str().unwrap());
+    for (index, (method, input)) in validated.iter().enumerate() {
         match dispatch_one(
             app,
             run.clone(),
-            &method,
-            &step_args(step),
+            method,
+            input,
             true,
             _acting.clone(),
             &permit,
@@ -343,10 +364,44 @@ async fn authorize(run: &crate::engine::Process, method: &str, args: &Value) -> 
     run.authorize_host_operation("操作电脑应用", json!({"tool":method,"input":args}))
         .await
 }
-fn step_args(step: &Value) -> Value {
+fn step_args(run_id: &str, step: &Value) -> Result<Value, String> {
     let mut args = step.clone();
-    args.as_object_mut().unwrap().remove("action");
-    args
+    let fields = args.as_object_mut().unwrap();
+    fields.remove("action");
+    if matches!(step["action"].as_str(), Some("click" | "fill")) {
+        if let Some(bundle) = fields.remove("bundleId") {
+            let id = step["id"].as_str().ok_or("缺少界面节点 id")?;
+            with_snapshot_node(run_id, id, |snapshot, _| {
+                if bundle.as_str() == Some(&snapshot.bundle) {
+                    Ok(())
+                } else {
+                    Err("批量步骤的 bundleId 与节点所属应用不一致，请重新读取界面".into())
+                }
+            })?;
+        }
+    }
+    Ok(args)
+}
+
+fn with_snapshot_node<T>(
+    run_id: &str,
+    id: &str,
+    read: impl FnOnce(&Snapshot, &SnapshotTarget) -> Result<T, String>,
+) -> Result<T, String> {
+    let (token, index) = id
+        .rsplit_once(':')
+        .ok_or("节点标识无效，请重新读取应用界面")?;
+    let snapshots = SNAPSHOTS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| "界面快照不可用")?;
+    let snapshot = snapshots
+        .get(&format!("{run_id}:{token}"))
+        .filter(|snapshot| snapshot.at.elapsed() < Duration::from_secs(300))
+        .ok_or("界面快照已失效，请重新读取应用界面")?;
+    let index = index.parse::<usize>().map_err(|_| "节点编号无效")?;
+    let node = snapshot.nodes.get(index).ok_or("节点不存在")?;
+    read(snapshot, node)
 }
 fn invalidate(run: &str) -> Result<(), String> {
     SNAPSHOTS
@@ -398,27 +453,15 @@ async fn dispatch_one(
     let key = run.request.run_id.clone();
     if ["click", "fill"].contains(&action) {
         let id = args["id"].as_str().ok_or("缺少界面节点 id")?;
-        let (token, index) = id
-            .rsplit_once(':')
-            .ok_or("节点标识无效，请重新读取应用界面")?;
-        let map = SNAPSHOTS
-            .get_or_init(Default::default)
-            .lock()
-            .map_err(|_| "界面快照不可用")?;
-        let snap = map
-            .get(&format!("{key}:{token}"))
-            .filter(|s| s.at.elapsed() < Duration::from_secs(300))
-            .ok_or("界面快照已失效，请重新读取应用界面")?;
-        let node = snap
-            .nodes
-            .get(index.parse::<usize>().map_err(|_| "节点编号无效")?)
-            .ok_or("节点不存在")?;
-        fast = fast && snap.skydive;
-        request["bundleId"] = json!(snap.bundle);
-        request["pid"] = snap.pid.clone();
-        request["path"] = node.path.clone();
-        request["frame"] = node.frame.clone();
-        request["identity"] = node.identity.clone();
+        with_snapshot_node(&key, id, |snapshot, node| {
+            fast = fast && snapshot.skydive;
+            request["bundleId"] = json!(snapshot.bundle);
+            request["pid"] = snapshot.pid.clone();
+            request["path"] = node.path.clone();
+            request["frame"] = node.frame.clone();
+            request["identity"] = node.identity.clone();
+            Ok(())
+        })?;
     }
     if action != "apps" && (action != "screenshot" || request.get("bundleId").is_some()) {
         request["bundleId"]
@@ -946,6 +989,29 @@ mod activation_tests {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
+
+    #[test]
+    fn batch_accepts_redundant_application_only_for_a_matching_live_node() {
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let snapshot = Snapshot {
+            at: Instant::now(),
+            bundle: "com.apple.calculator".into(),
+            pid: json!(1),
+            nodes: vec![SnapshotTarget::from_node(&json!({"path":[0]}))],
+            skydive: true,
+        };
+        SNAPSHOTS.get_or_init(Default::default).lock().unwrap()
+            .insert(format!("{run_id}:token"), snapshot);
+        let click = json!({"action":"click","id":"token:0","bundleId":"com.apple.calculator"});
+        assert_eq!(step_args(&run_id, &click).unwrap(), json!({"id":"token:0"}));
+        let mut wrong = click.clone();
+        wrong["bundleId"] = json!("com.apple.finder");
+        assert!(step_args(&run_id, &wrong).unwrap_err().contains("不一致"));
+        assert!(step_args("other-run", &click).is_err());
+        invalidate(&run_id).unwrap();
+        assert!(step_args(&run_id, &click).is_err());
+    }
+
     #[test]
     fn system_chords_are_refused_and_normal_app_chords_remain_available() {
         let names = ["command", "control", "option", "shift"];

@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button, Input } from "@lumo/ui";
 import { taskInboxStage, type TaskInboxItem } from "@lumo/protocol/task-inbox";
 import { CircleCheck, ListChecks } from "lucide-react";
@@ -18,7 +19,7 @@ export function ConversationTaskReview({
     return (
       <p className="conversation-task-receipt" role="status">
         <CircleCheck size={14} aria-hidden="true" />
-        任务已完成
+        {translate("任务已完成", "Task completed")}
       </p>
     );
 
@@ -62,7 +63,10 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
   }
 
   return (
-    <section className="conversation-task-review" aria-label="确认任务完成">
+    <section
+      className="conversation-task-review"
+      aria-label={translate("确认任务完成", "Confirm task completion")}
+    >
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -73,20 +77,20 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
           {editing ? (
             <Input
               type="text"
-              aria-label="补充说明"
+              aria-label={translate("补充说明", "Supplementary explanation")}
               value={note}
               maxLength={16000}
               autoFocus
               disabled={blocked}
               aria-invalid={tooLong || undefined}
               aria-describedby={tooLong ? field : undefined}
-              placeholder="还需要调整什么？"
+              placeholder={translate("还需要调整什么？", "What else needs to be adjusted?")}
               onChange={(event) => setNote(event.target.value)}
             />
           ) : (
             <span className="conversation-task-review-status" title={item.title}>
               <ListChecks size={15} aria-hidden="true" />
-              任务待确认
+              {translate("任务待确认", "Mission to be confirmed")}
             </span>
           )}
           <div className="conversation-task-review-actions">
@@ -102,7 +106,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
                     requestAnimationFrame(() => supplementButton.current?.focus());
                   }}
                 >
-                  取消
+                  {translate("取消", "Cancel")}
                 </Button>
                 <Button
                   className="primary"
@@ -110,7 +114,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
                   disabled={blocked || !feedback || tooLong}
                   loading={pending === "rework"}
                 >
-                  提交并继续
+                  {translate("提交并继续", "Submit and continue")}
                 </Button>
               </>
             ) : (
@@ -125,7 +129,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
                     setEditing(true);
                   }}
                 >
-                  补充说明
+                  {translate("补充说明", "Supplementary explanation")}
                 </Button>
                 <Button
                   className="primary"
@@ -134,7 +138,7 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
                   loading={pending === "accept"}
                   onClick={() => void submit("accept")}
                 >
-                  确认完成
+                  {translate("确认完成", "Confirm completion")}
                 </Button>
               </>
             )}
@@ -142,7 +146,10 @@ function TaskReviewForm({ item, disabled }: { item: TaskInboxItem; disabled?: bo
         </div>
         {editing && tooLong && (
           <p id={field} className="conversation-task-review-error" role="alert">
-            补充说明过长，请缩短后提交。
+            {translate(
+              "补充说明过长，请缩短后提交。",
+              "The explanation is too long, please shorten and submit.",
+            )}
           </p>
         )}
         {error && (

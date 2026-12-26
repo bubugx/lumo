@@ -1,3 +1,4 @@
+import { getLocale, t as translate, useLocale } from "../lib/i18n";
 import { workspaceResourceFilter } from "../lib/resource-scope";
 import { useConversationShareMode } from "../lib/conversation-share-mode";
 import { a2aAgentId, a2aMentions } from "../lib/a2a";
@@ -159,12 +160,12 @@ function ConversationDraftAction({
   const canSubmit = (hasText || hasOtherInput) && !submitting && !blocked;
   const showStop = busy && !canSubmit && !submitting;
   const label = showStop
-    ? "停止任务"
+    ? translate("停止任务", "Stop Task")
     : busy
       ? canSteer
-        ? "发送补充要求"
-        : "加入等待队列"
-      : "发送任务";
+        ? translate("发送补充要求", "Conversation send supplementary request")
+        : translate("加入等待队列", "Add a Waiting Queue")
+      : translate("发送任务", "Send task");
   return (
     <ComposerSendButton
       busy={showStop}
@@ -191,6 +192,7 @@ export const Conversation = memo(function Conversation({
   textReferences?: DraftReference[];
   onRemoveTextReferences?: (ids: string[]) => void;
 } = {}) {
+  useLocale();
   const s = useHub(
     useShallow((state) => ({
       activeSession: state.activeSession,
@@ -198,6 +200,7 @@ export const Conversation = memo(function Conversation({
       addWorkspace: state.addWorkspace,
       agents: state.agents,
       defaultPermissionMode: state.defaultPermissionMode,
+      detecting: state.detecting,
       detections: state.detections,
       libraryRoot: state.libraryRoot,
       newSession: state.newSession,
@@ -460,7 +463,7 @@ export const Conversation = memo(function Conversation({
         ? [
             {
               id: "workspace-files",
-              label: "项目文件与目录",
+              label: translate("项目文件与目录", "Project file and directory"),
               search: (query: string, offset: number, limit: number) =>
                 call<MentionCandidate[]>("search_project_files", {
                   cwd: searchDirectory,
@@ -472,7 +475,7 @@ export const Conversation = memo(function Conversation({
           ]
         : []),
     ],
-    [session?.id, workflowQuestion, collaborationTarget, s.plugins, searchDirectory],
+    [getLocale(), session?.id, workflowQuestion, collaborationTarget, s.plugins, searchDirectory],
   );
   useEffect(() => {
     let disposed = false;
@@ -526,7 +529,14 @@ export const Conversation = memo(function Conversation({
       setPendingDesignReferences((ids) => ids.filter((id) => id !== detail.id));
       if (detail.error) {
         setMentionIds((ids) => ids.filter((id) => id !== `design:${detail.id}`));
-        useHub.getState().notify("设计引用关联失败，请重新选择节点");
+        useHub
+          .getState()
+          .notify(
+            translate(
+              "设计引用关联失败，请重新选择节点",
+              "Design reference association failed. Please re-select the node",
+            ),
+          );
       }
     };
     window.addEventListener("lumo:design-reference-ready", ready);
@@ -593,7 +603,12 @@ export const Conversation = memo(function Conversation({
     }
     if (command === "/new") {
       if (embedded) {
-        s.notify("请使用任务导航中的“新建任务”创建另一项任务，当前输入会保留。");
+        s.notify(
+          translate(
+            "请使用任务导航中的“新建任务”创建另一项任务，当前输入会保留。",
+            "Please create another task using the New Task in the task navigation, and the current input will be kept.",
+          ),
+        );
         return;
       }
       setText("");
@@ -603,13 +618,23 @@ export const Conversation = memo(function Conversation({
     }
     if (command === "/status") {
       s.notify(
-        `${agent?.name || "未选择 Agent"} · ${session?.profileId ? s.profiles.find((p) => p.id === session.profileId)?.name : "原生模型"} · ${session?.status || "idle"}`,
+        `${agent?.name || translate("未选择 Agent", "No Agent selected")} · ${session?.profileId ? s.profiles.find((p) => p.id === session.profileId)?.name : translate("原生模型", "Original model")} · ${session?.status || "idle"}`,
       );
       setText("");
       return;
     }
     if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE)) {
-      s.notify("未检测到可用 Agent，请到设置中配置 CLI");
+      s.notify(
+        s.detecting
+          ? translate(
+              "正在检测 Agent，请稍后再发送",
+              "Detecting agents. Try sending again shortly.",
+            )
+          : translate(
+              "未检测到可用 Agent，请到设置中配置 CLI",
+              "No available agent detected. Configure a CLI in Settings.",
+            ),
+      );
       return;
     }
     sendingDrafts.current.add(draftOwner);
@@ -648,10 +673,21 @@ export const Conversation = memo(function Conversation({
         loaded.length > 12 ||
         loaded.reduce((total, file) => total + file.size, 0) > 50 * 1024 * 1024
       ) {
-        s.notify("每次最多 12 个附件，总大小不能超过 50 MB");
+        s.notify(
+          translate(
+            "每次最多 12 个附件，总大小不能超过 50 MB",
+            "Up to 12 attachments at each time, not more than 50 MB",
+          ),
+        );
         return;
       }
-      if (sessionId && !session) throw Error("关联会话不可用，请重新载入任务。");
+      if (sessionId && !session)
+        throw Error(
+          translate(
+            "关联会话不可用，请重新载入任务。",
+            "The linked session is unavailable. Reload the task.",
+          ),
+        );
       const target = session || s.newSession("single", workspaceId);
       if (!target) return;
       if (agent && !mentionIds.includes(WORKFLOW_CAPTURE) && target.agentId !== agent.id)
@@ -662,7 +698,12 @@ export const Conversation = memo(function Conversation({
         : undefined;
       if (selectedTarget?.remote) {
         if (loaded.length || references.length)
-          throw Error("远端补充请先使用文字；本机附件和引用仍保留在草稿中");
+          throw Error(
+            translate(
+              "远端补充请先使用文字；本机附件和引用仍保留在草稿中",
+              "For remote additions please use text first; attachments and references to this machine remain in the draft",
+            ),
+          );
         if (
           supplementReceipt.current?.attemptId !== collaborationTarget!.attemptId ||
           supplementReceipt.current.text !== input
@@ -703,7 +744,7 @@ export const Conversation = memo(function Conversation({
             message: {
               id: supplementReceipt.current.id,
               role: "user",
-              name: "你",
+              name: translate("你", "You"),
               time: Date.now(),
               blocks: [{ id: uid(), type: "text", text: input }, ...references.map(referenceBlock)],
               attachments: loaded,
@@ -739,7 +780,14 @@ export const Conversation = memo(function Conversation({
       await useHub
         .getState()
         .send(
-          selectedTarget ? `针对任务「${selectedTarget.task.title}」的补充要求：\n${input}` : input,
+          selectedTarget
+            ? translate(
+                "针对任务「{0}」的补充要求：\n{1}",
+                "Additional request for mission {0}: {1}",
+                selectedTarget.task.title,
+                input,
+              )
+            : input,
           loaded,
           {
             clientMessageId,
@@ -783,14 +831,39 @@ export const Conversation = memo(function Conversation({
     write: (text) => updateDraft((draft) => (draft.text === text ? draft : { ...draft, text })),
     submit: async (value) => {
       if (sendingDrafts.current.has(draftOwner) || importing || pendingDesignReferences.length)
-        throw new Error("输入内容仍在处理中，请稍后发送。");
+        throw new Error(
+          translate(
+            "输入内容仍在处理中，请稍后发送。",
+            "Your input is still being processed. Try again shortly.",
+          ),
+        );
       const { mentionIds } = getDraft();
       if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE))
-        throw new Error("请先配置可用的 Agent。文字已保留。");
+        throw new Error(
+          s.detecting
+            ? translate(
+                "正在检测 Agent，请稍后再发送。文字已保留。",
+                "Detecting agents. Try sending again shortly. Your text was kept.",
+              )
+            : translate(
+                "请先配置可用的 Agent。文字已保留。",
+                "Configure an available agent first. Your text was kept.",
+              ),
+        );
       if (/^\/(?:new|status|goal|loop)(?:\s|$)/.test(value.trim()))
-        throw new Error("这条输入需要在会话中确认后执行。");
+        throw new Error(
+          translate(
+            "这条输入需要在会话中确认后执行。",
+            "Confirm this request in the conversation before running it.",
+          ),
+        );
       if (!(await submitDraft(value, true)))
-        throw new Error("消息尚未提交，文字已保留，请检查输入框中的提示。");
+        throw new Error(
+          translate(
+            "消息尚未提交，文字已保留，请检查输入框中的提示。",
+            "The message was not sent. Your text was kept. Check the message box for details.",
+          ),
+        );
     },
   });
   const submit = async (override?: string) => {
@@ -812,8 +885,12 @@ export const Conversation = memo(function Conversation({
       )}
       {session?.deviceTask?.origin && (
         <div className="device-source-banner">
-          来自 {session.deviceTask.origin.deviceName} · {session.deviceTask.origin.sessionName}{" "}
-          的协作任务，结果会回传到来源会话。
+          {translate("来自 ", "Collaboration task from ")}
+          {session.deviceTask.origin.deviceName} · {session.deviceTask.origin.sessionName}{" "}
+          {translate(
+            "的协作任务，结果会回传到来源会话。",
+            " returns results to the source session.",
+          )}
         </div>
       )}
       {!embedded && !hidden && session?.kind !== "lumo" && session?.mode !== "team" && (
@@ -848,7 +925,11 @@ export const Conversation = memo(function Conversation({
         <ChangesSummary sessionId={session?.id} />
         {launchStatus?.state === "login" && (
           <p className="form-hint" role="status">
-            {launchStatus.reason} 请先登录，或手动选择其他账号或模型配置。
+            {launchStatus.reason}
+            {translate(
+              " 请先登录，或手动选择其他账号或模型配置。",
+              " Sign in first, or choose a different account or model configuration.",
+            )}
           </p>
         )}
         <TaskTray session={session} embedded={embedded} />
@@ -857,7 +938,10 @@ export const Conversation = memo(function Conversation({
         <TeamInteraction session={session} />
         {!!session?.roleContext?.fromMessage && (
           <p className="collaboration-context-note">
-            本轮已在新上下文继续，完整历史仍可查看；只读取当前任务相关的已采纳资料。
+            {translate(
+              "本轮已在新上下文继续，完整历史仍可查看；只读取当前任务相关的已采纳资料。",
+              "This round continues in a new context; full history is still accessible; only reads relevant adopted data.",
+            )}
           </p>
         )}
         {recovery && (
@@ -874,10 +958,13 @@ export const Conversation = memo(function Conversation({
         )}
         {collaborationTarget && (
           <div className="collaboration-target" role="status">
-            <span>补充给：{collaborationTarget.label}</span>
+            <span>
+              {translate("补充给：", "Adding to:")}
+              {collaborationTarget.label}
+            </span>
             <UiButton
               className="plain"
-              aria-label="移除协作补充目标"
+              aria-label={translate("移除协作补充目标", "Removing collaboration supplement target")}
               onClick={() => clearCollaborationTarget(collaborationTarget.sessionId)}
             >
               <X size={13} />
@@ -932,7 +1019,7 @@ export const Conversation = memo(function Conversation({
                       disabled={busy || embedded}
                       onClick={() => void s.addWorkspace("file", true)}
                     >
-                      选择或创建项目
+                      {translate("选择或创建项目", "Select or create a project")}
                     </UiButton>
                   )}
                   {project && projectRoots(project).length > 0 && (
@@ -952,7 +1039,7 @@ export const Conversation = memo(function Conversation({
                     <ToolIconButton
                       className="icon-button"
                       disabled={busy || embedded}
-                      tooltip="移除项目关联"
+                      tooltip={translate("移除项目关联", "Remove project association")}
                       onClick={() => {
                         patch({
                           workspaceId: "",
@@ -1008,16 +1095,25 @@ export const Conversation = memo(function Conversation({
                     lumoMention,
                     ...a2aSuggestions.map((item) =>
                       session?.kind === "lumo"
-                        ? { ...item, description: "由 Lumo 管家派发" }
+                        ? {
+                            ...item,
+                            description: translate(
+                              "由 Lumo 管家派发",
+                              "Conversation by Lumo Assistant",
+                            ),
+                          }
                         : item,
                     ),
                     ...(desktop && session && workflowAssistantEnabled(s)
                       ? [
                           {
                             id: WORKFLOW_CAPTURE,
-                            name: "需求整理",
+                            name: translate("需求整理", "Requirement Organization"),
                             kind: "workflow",
-                            description: "把当前会话中已完成的任务整理成可复用的工作流",
+                            description: translate(
+                              "把当前会话中已完成的任务整理成可复用的工作流",
+                              "Organize completed tasks into reusable workflows in the current session",
+                            ),
                           },
                         ]
                       : []),
@@ -1026,14 +1122,19 @@ export const Conversation = memo(function Conversation({
                           id: WORKFLOW_MENTION + workflow.id,
                           name: workflow.name,
                           kind: "workflow",
-                          description: workflow.description || "按已配置的步骤执行",
+                          description:
+                            workflow.description ||
+                            translate("按已配置的步骤执行", "Execute on configured steps"),
                         }))
                       : []),
                     {
                       id: "team:auto",
                       name: "team",
                       kind: "team",
-                      description: "启动团队协作，自动分配已有角色",
+                      description: translate(
+                        "启动团队协作，自动分配已有角色",
+                        "Start team collaboration and automatically assign existing roles",
+                      ),
                     },
                     ...computers
                       .filter((t) => !session?.deviceTask && t.online && t.supported)
@@ -1042,9 +1143,12 @@ export const Conversation = memo(function Conversation({
                         name: t.deviceName,
                         kind: "device",
                         description:
-                          "派发到电脑 · " +
+                          translate("派发到电脑 · ", "Send it to the computer. ") +
                           (t.state?.snapshot.workspaces.find((w) => w.id === t.workspaceId)?.name ||
-                            "请先配置执行项目"),
+                            translate(
+                              "请先配置执行项目",
+                              "Conversation please configure execution project first",
+                            )),
                       })),
                     ...resourceSuggestions,
                   ]}
@@ -1061,18 +1165,28 @@ export const Conversation = memo(function Conversation({
                   onFiles={addAttachments}
                   placeholder={
                     session?.kind === "lumo"
-                      ? "告诉 Lumo 你的目标…"
+                      ? translate("告诉 Lumo 你的目标…", "Your goal is being told to Lumo.")
                       : session?.mode === "team"
                         ? canSteer
-                          ? "补充要求，团队会自动调整下一步…"
-                          : "描述任务，Agent 会自动分工协作…"
-                        : "随心输入，开始一个任务…"
+                          ? translate(
+                              "补充要求，团队会自动调整下一步…",
+                              "Add requirements to adjust the next step automatically.",
+                            )
+                          : translate(
+                              "描述任务，Agent 会自动分工协作…",
+                              "Description of task, Agent automatically divides collaboration...",
+                            )
+                        : translate(
+                            "随心输入，开始一个任务…",
+                            "Start a task by freely inputting your requirements.",
+                          )
                   }
                 />
                 <ConversationComposerToolbar
                   session={session}
                   agent={agent}
                   installed={installed}
+                  detecting={s.detecting}
                   permission={session?.permissionMode || s.defaultPermissionMode || "auto"}
                   onPermissionChange={(mode) => {
                     void setSessionPermission(session?.id || "", mode).catch((e) =>

@@ -127,7 +127,15 @@ fn limit_message(until: u64, plan: &str, seat: &str) -> String {
 }
 fn stale(cached: &Value, until: u64) -> Option<Value> {
     let mut data = cached.get("data")?.clone();
-    data.as_object_mut()?.insert("_lumoCache".into(), json!({"stale":true,"cachedAt":cached["at"],"retryAt":until,"message":"Figma 暂时受限，正在显示本机缓存；恢复后可点击同步更新。"}));
+    let message = if until == 0 {
+        "无法连接 Figma，正在显示本机缓存。连接恢复后可再次同步。"
+    } else {
+        "Figma 暂时受限，正在显示本机缓存；恢复后可点击同步更新。"
+    };
+    data.as_object_mut()?.insert(
+        "_lumoCache".into(),
+        json!({"stale":true,"cachedAt":cached["at"],"retryAt":until,"message":message}),
+    );
     Some(data)
 }
 pub async fn get(
@@ -236,6 +244,17 @@ mod tests {
         assert_eq!(a.unwrap(), value);
         assert_eq!(b.unwrap(), value);
         let force = json!({"fileKey":"fixture","force":true});
+        let offline = get(&root, "test-token", "file", &force, async {
+            Err("无法连接 Figma，请检查网络后重试".into())
+        })
+        .await
+        .unwrap();
+        assert_eq!(offline["document"], value["document"]);
+        assert_eq!(offline["_lumoCache"]["retryAt"], 0);
+        assert!(offline["_lumoCache"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("无法连接 Figma"));
         let cached = get(&root, "test-token", "file", &force, async {
             Err(FetchError::Limited {
                 seconds: 393209,

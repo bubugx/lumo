@@ -1,3 +1,4 @@
+import { uiText as t } from "@lumo/ui/locale";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpLeft,
@@ -23,22 +24,49 @@ import { invoke, on } from "@lumo/plugin-sdk";
 
 const starterPrompts: any[] = [
   {
-    label: "创建审核流程",
-    detail: "初稿、审核与返工",
+    get label() {
+      return t("创建审核流程", "Create a review workflow");
+    },
+    get detail() {
+      return t("初稿、审核与返工", "Draft, review, and revise");
+    },
     icon: GitPullRequest,
-    prompt: "创建一个审核流程：先生成初稿，再按验收标准审核，通过后交付，未通过则返工。",
+    get prompt() {
+      return t(
+        "创建一个审核流程：先生成初稿，再按验收标准审核，通过后交付，未通过则返工。",
+        "Create a review workflow. Write a draft, review it against the acceptance criteria, then deliver it if it passes or revise it if it fails.",
+      );
+    },
   },
   {
-    label: "并行执行并汇总",
-    detail: "多项任务同时执行，完成后汇总",
+    get label() {
+      return t("并行执行并汇总", "Run in parallel and summarize");
+    },
+    get detail() {
+      return t("多项任务同时执行，完成后汇总", "Run tasks together and combine the results");
+    },
     icon: GitBranch,
-    prompt: "把资料收集和数据核对拆成并行节点，等两项都完成后再生成汇总报告。",
+    get prompt() {
+      return t(
+        "把资料收集和数据核对拆成并行节点，等两项都完成后再生成汇总报告。",
+        "Create parallel nodes for gathering materials and verifying the data. Generate a summary report after both finish.",
+      );
+    },
   },
   {
-    label: "补充人工确认",
-    detail: "在关键步骤等待你的确认",
+    get label() {
+      return t("补充人工确认", "Add manual confirmation");
+    },
+    get detail() {
+      return t("在关键步骤等待你的确认", "Pause for approval at a key step");
+    },
     icon: UserRoundCheck,
-    prompt: "在当前流程的最后一步前添加人工确认，通过时继续，拒绝时收集修改意见。",
+    get prompt() {
+      return t(
+        "在当前流程的最后一步前添加人工确认，通过时继续，拒绝时收集修改意见。",
+        "Insert manual confirmation before the final step. Continue on approval, or collect revision requests if declined.",
+      );
+    },
   },
 ];
 
@@ -128,10 +156,22 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
   }
 
   async function send(value: string) {
-    const prompt = value.trim() || (files.length ? "请根据附件中的内容创建或修改当前工作流。" : "");
+    const prompt =
+      value.trim() ||
+      (files.length
+        ? t(
+            "请根据附件中的内容创建或修改当前工作流。",
+            "Create or update this workflow using the attachment.",
+          )
+        : "");
     if (!prompt || !hasModel || current.current || importing) return;
     if (prompt.length > 8000) {
-      setError("编排要求不能超过 8000 字，请缩短后重试。");
+      setError(
+        t(
+          "编排要求不能超过 8000 字，请缩短后重试。",
+          "Keep the workflow request within 8,000 characters.",
+        ),
+      );
       return;
     }
     const requestId = crypto.randomUUID();
@@ -165,7 +205,10 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
         ...previous,
         { role: "user", content: prompt, files },
         result.workflow
-          ? { role: "assistant", content: "已更新画布：" + result.workflow.name }
+          ? {
+              role: "assistant",
+              content: t("已更新画布：", "Updated the canvas: ") + result.workflow.name,
+            }
           : { role: "assistant", content: result.question, options: result.options },
       ]);
       if (result.workflow) {
@@ -210,7 +253,9 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
     ? [
         {
           value: "",
-          label: defaultModel ? `自动 · ${defaultModel.name}` : "自动（Agent 默认）",
+          label: defaultModel
+            ? t("自动 · {0}", "Automatic · {0}", defaultModel.name)
+            : t("自动（Agent 默认）", "Automatic (agent default)"),
           group: activeAgent.name,
         },
         ...nativeModels.map((item) => ({
@@ -227,7 +272,7 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
     ...context.profiles.map((profile) => ({
       value: `custom:${profile.id}`,
       label: profile.name,
-      group: "自定义模型",
+      group: t("自定义模型", "Custom models"),
     })),
   );
   const canSend =
@@ -237,19 +282,35 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
     !importing &&
     input.trim().length <= 8000;
   const question = turns.at(-1);
-  const inputLabel = turns.length ? "继续对话" : source ? "整理范围" : "描述要编排的工作流";
+  const inputLabel = turns.length
+    ? t("继续对话", "Continue chat")
+    : source
+      ? t("整理范围", "Capture scope")
+      : t("描述要编排的工作流", "Describe the workflow");
   return (
     <section className="workflow-assistant" aria-labelledby="workflow-assistant-title">
       <header className="assistant-header">
-        <h2 id="workflow-assistant-title">{source ? "需求整理" : "Agent 编排"}</h2>
-        {source && <p>来源会话 · {source.name}</p>}
+        <h2 id="workflow-assistant-title">
+          {source ? t("需求整理", "Requirements capture") : t("Agent 编排", "Workflow assistant")}
+        </h2>
+        {source && <p>{t("来源会话 · {0}", "Source chat · {0}", source.name)}</p>}
       </header>
-      <div className="assistant-log" ref={log} role="log" aria-label="编排对话">
+      <div
+        className="assistant-log"
+        ref={log}
+        role="log"
+        aria-label={t("编排对话", "Workflow assistant chat")}
+      >
         {!turns.length && !phase && !source && (
           <div className="assistant-empty">
-            <h3>用对话编排工作流</h3>
-            <p>描述目标与步骤，Agent 会将流程整理到画布。</p>
-            <div className="assistant-starters" aria-label="预设提示词">
+            <h3>{t("用对话编排工作流", "Build a workflow in chat")}</h3>
+            <p>
+              {t(
+                "描述目标与步骤，Agent 会将流程整理到画布。",
+                "Describe the goal and steps. The agent will put the workflow on the canvas.",
+              )}
+            </p>
+            <div className="assistant-starters" aria-label={t("预设提示词", "Suggested prompts")}>
               {starterPrompts.map(({ label, detail, icon: Icon, prompt }) => (
                 <Button
                   key={label}
@@ -274,7 +335,9 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
         )}
         {turns.map(({ role, content, files }, index) => (
           <article className={`assistant-turn ${role}`} key={index}>
-            <strong>{role === "user" ? "你" : "编排助手"}</strong>
+            <strong>
+              {role === "user" ? t("你", "You") : t("编排助手", "Workflow assistant")}
+            </strong>
             <p>{content}</p>
             <ComposerAttachmentList attachments={files || []} />
           </article>
@@ -296,7 +359,7 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
         {phase && (
           <>
             <article className="assistant-turn user">
-              <strong>你</strong>
+              <strong>{t("你", "You")}</strong>
               <p>{pendingTurn?.content}</p>
               <ComposerAttachmentList attachments={pendingTurn?.files || []} />
             </article>
@@ -317,9 +380,9 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
               <p>
                 {phase === "thinking"
                   ? source && !generatedFromSource.current
-                    ? "正在梳理会话中的执行过程…"
-                    : "正在梳理流程与关键条件…"
-                  : "正在接收 Agent 的编排结果…"}
+                    ? t("正在梳理会话中的执行过程…", "Reviewing the steps in the chat…")
+                    : t("正在梳理流程与关键条件…", "Organizing steps and conditions…")
+                  : t("正在接收 Agent 的编排结果…", "Waiting for the agent's workflow…")}
               </p>
             </div>
           </>
@@ -333,10 +396,26 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
         }}
       >
         {error && <MessageFeedback>{error}</MessageFeedback>}
-        {!hasModel && <p role="status">请先连接 Codex、Claude Code 或配置客户端模型。</p>}
-        {activeAgent && !activeCatalog && <p role="status">正在读取 {activeAgent.name} 的模型…</p>}
+        {!hasModel && (
+          <p role="status">
+            {t(
+              "请先连接 Codex、Claude Code 或配置客户端模型。",
+              "Connect Codex or Claude Code, or configure a model in Lumo.",
+            )}
+          </p>
+        )}
+        {activeAgent && !activeCatalog && (
+          <p role="status">
+            {t("正在读取 {0} 的模型…", "Loading models for {0}…", activeAgent.name)}
+          </p>
+        )}
         {activeCatalog?.failed && (
-          <p role="status">暂时无法读取模型列表，可以使用 Agent 默认模型。</p>
+          <p role="status">
+            {t(
+              "暂时无法读取模型列表，可以使用 Agent 默认模型。",
+              "Could not load models. You can still use the agent default.",
+            )}
+          </p>
         )}
         <ComposerSurface className="assistant-composer" onFiles={addFiles}>
           {fileInput}
@@ -360,23 +439,26 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
             }}
             placeholder={
               phase
-                ? "继续输入，完成后可发送…"
+                ? t("继续输入，完成后可发送…", "Finish your message to send it…")
                 : turns.length
-                  ? "继续对话…"
-                  : "描述流程，或粘贴、拖入图片…"
+                  ? t("继续对话…", "Continue the conversation…")
+                  : t("描述流程，或粘贴、拖入图片…", "Describe a workflow or drop an image…")
             }
           />
           {input.trim().length > 8000 && (
             <p className="assistant-input-error" role="alert">
-              编排要求不能超过 8000 字，请缩短后重试。
+              {t(
+                "编排要求不能超过 8000 字，请缩短后重试。",
+                "Keep the workflow request within 8,000 characters.",
+              )}
             </p>
           )}
           <footer>
             <Button
               type="button"
               className="assistant-attach"
-              aria-label="添加文件或图片"
-              title="添加文件或图片"
+              aria-label={t("添加文件或图片", "Add files or images")}
+              title={t("添加文件或图片", "Add files or images")}
               onClick={pickFiles}
             >
               <Plus size={18} aria-hidden="true" />
@@ -384,7 +466,7 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
             <div className="assistant-models">
               {agents.length > 0 && (
                 <Select
-                  label="选择编排 Agent"
+                  label={t("选择编排 Agent", "Select workflow agent")}
                   className="assistant-agent-select"
                   value={agentId}
                   options={agents.map((agent) => ({ value: agent.id, label: agent.name }))}
@@ -398,7 +480,7 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
               )}
               {modelOptions.length > 0 && (
                 <Select
-                  label="编排模型"
+                  label={t("编排模型", "Workflow model")}
                   className="assistant-model-select"
                   value={model}
                   options={modelOptions}
@@ -412,8 +494,8 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
               <ComposerSendButton
                 busy
                 className="primary assistant-send"
-                aria-label="停止生成"
-                title="停止生成"
+                aria-label={t("停止生成", "Stop generating")}
+                title={t("停止生成", "Stop generating")}
                 onClick={stop}
               />
             )}
@@ -421,8 +503,8 @@ export function WorkflowAssistant({ context, draft, visible, onWorkflow }: any) 
               <ComposerSendButton
                 type="submit"
                 className="primary assistant-send"
-                aria-label="发送给 Agent"
-                title="发送给 Agent"
+                aria-label={t("发送给 Agent", "Send to agent")}
+                title={t("发送给 Agent", "Send to agent")}
                 disabled={!canSend}
               />
             )}

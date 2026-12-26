@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
 import { Eye, EyeOff, Save, ShieldCheck } from "lucide-react";
@@ -13,11 +14,15 @@ export function ModelProfileForm({
   endpoints,
   onClose,
   onSaved,
+  className,
+  overlayClassName,
 }: {
   profile: Profile;
   endpoints?: ModelEndpoints;
   onClose: () => void;
   onSaved?: (profileId: string) => void;
+  className?: string;
+  overlayClassName?: string;
 }) {
   const s = useHub();
   const [form, setForm] = useState(profile);
@@ -32,7 +37,13 @@ export function ModelProfileForm({
           if (alive) setKey(value);
         })
         .catch(() => {
-          if (alive) setError("已配置密钥，但读取失败，请重新打开或输入新密钥");
+          if (alive)
+            setError(
+              translate(
+                "已配置密钥，但读取失败，请重新打开或输入新密钥",
+                "The key has been configured, but reading failed. Please reopen or enter a new key",
+              ),
+            );
         })
         .finally(() => {
           if (alive) setKeyLoading(false);
@@ -45,8 +56,14 @@ export function ModelProfileForm({
   const [error, setError] = useState("");
   return (
     <Modal
-      title={s.profiles.some((item) => item.id === profile.id) ? "编辑模型配置" : "添加模型配置"}
+      title={
+        s.profiles.some((item) => item.id === profile.id)
+          ? translate("编辑模型配置", "Edit model configuration")
+          : translate("添加模型配置", "Add model configuration")
+      }
       onClose={onClose}
+      className={className}
+      overlayClassName={overlayClassName}
     >
       <form
         onSubmit={(e) => {
@@ -56,8 +73,10 @@ export function ModelProfileForm({
             setError("");
             try {
               const url = new URL(form.baseUrl);
-              if (!["https:", "http:"].includes(url.protocol)) throw Error("地址必须使用 HTTP(S)");
-              if (!profile.hasKey && !key) throw Error("请填写 API Key");
+              if (!["https:", "http:"].includes(url.protocol))
+                throw Error(translate("地址必须使用 HTTP(S)", "Address must use HTTP(S)"));
+              if (!profile.hasKey && !key)
+                throw Error(translate("请填写 API Key", "Please fill in API Key"));
               if (key) await call("save_model_key", { profileId: form.id, key });
               s.update({
                 profiles: [
@@ -77,19 +96,22 @@ export function ModelProfileForm({
         }}
       >
         <label>
-          配置名称
+          {translate("配置名称", "Configuration name")}
           <UiInput
             required
             value={form.name}
-            placeholder="例如：我的 OpenAI / 公司网关"
+            placeholder={translate(
+              "例如：我的 OpenAI / 公司网关",
+              "For example: My OpenAI / Corporate Gateway",
+            )}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
           />
         </label>
         {endpoints ? (
           <label>
-            供应商接口
+            {translate("供应商接口", "Supplier interface")}
             <Select
-              label="供应商接口"
+              label={translate("供应商接口", "Supplier interface")}
               value={form.protocol}
               options={modelProtocols
                 .filter((protocol) => endpoints[protocol])
@@ -102,9 +124,9 @@ export function ModelProfileForm({
           </label>
         ) : (
           <details className="model-advanced">
-            <summary>高级设置</summary>
+            <summary>{translate("高级设置", "Advanced settings")}</summary>
             <label>
-              供应商接口
+              {translate("供应商接口", "Supplier interface")}
               <SelectField
                 value={form.protocol}
                 onChange={(e) =>
@@ -114,13 +136,20 @@ export function ModelProfileForm({
                   })
                 }
               >
-                <option value="auto">自动识别（推荐）</option>
+                <option value="auto">
+                  {translate("自动识别（推荐）", "Automatically identify (recommended)")}
+                </option>
                 <option value="responses">OpenAI Responses</option>
                 <option value="anthropic">Anthropic Messages</option>
                 <option value="openai">OpenAI Chat Completions</option>
               </SelectField>
             </label>
-            <p className="form-hint">自动识别失败时再手动选择。</p>
+            <p className="form-hint">
+              {translate(
+                "自动识别失败时再手动选择。",
+                "Manually select if automatic identification fails.",
+              )}
+            </p>
           </details>
         )}
         <label>
@@ -133,11 +162,14 @@ export function ModelProfileForm({
           />
         </label>
         <label>
-          模型 ID
+          {translate("模型 ID", "Model ID")}
           <UiInput
             required
             value={form.model}
-            placeholder="填写供应商实际支持的模型 ID"
+            placeholder={translate(
+              "填写供应商实际支持的模型 ID",
+              "Filling in models supported by the supplier",
+            )}
             onChange={(e) => setForm({ ...form, model: e.target.value })}
           />
         </label>
@@ -151,14 +183,22 @@ export function ModelProfileForm({
               spellCheck={false}
               value={key}
               disabled={keyLoading}
-              placeholder={keyLoading ? "正在读取已保存的密钥…" : "输入你的 API Key"}
+              placeholder={
+                keyLoading
+                  ? translate("正在读取已保存的密钥…", "Loading saved key…")
+                  : translate("输入你的 API Key", "Enter your API Key")
+              }
               onChange={(e) => setKey(e.target.value)}
             />
             <UiButton
               type="button"
               className="icon-button"
               disabled={keyLoading || !key}
-              aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
+              aria-label={
+                showKey
+                  ? translate("隐藏 API Key", "Hide API key")
+                  : translate("显示 API Key", "Show API key")
+              }
               aria-pressed={showKey}
               onClick={() => setShowKey((value) => !value)}
             >
@@ -168,8 +208,15 @@ export function ModelProfileForm({
         </label>
         <p className="form-hint">
           <ShieldCheck size={13} />
-          API Key 保存在本机，仅当前用户可读写。
-          {endpoints && "调用模型时，密钥将发送至上方地址。"}
+          {translate(
+            "API Key 保存在本机，仅当前用户可读写。",
+            "API Key is saved locally and is readable and writable only by the current user.",
+          )}
+          {endpoints &&
+            translate(
+              "调用模型时，密钥将发送至上方地址。",
+              "When calling the model, the key is sent to the address above.",
+            )}
         </p>
         {error && <MessageFeedback>{error}</MessageFeedback>}
         <div className="modal-actions">
@@ -188,15 +235,15 @@ export function ModelProfileForm({
                   .catch((e) => setError(errorText(e)))
               }
             >
-              删除配置与密钥
+              {translate("删除配置与密钥", "Delete configuration and keys")}
             </UiButton>
           )}
           <UiButton type="button" className="secondary" onClick={onClose}>
-            取消
+            {translate("取消", "Cancel")}
           </UiButton>
           <UiButton loading={busy} className="primary" disabled={busy || keyLoading}>
             <Save size={14} />
-            保存配置
+            {translate("保存配置", "Save configuration")}
           </UiButton>
         </div>
       </form>

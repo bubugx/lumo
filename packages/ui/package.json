@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./remote-window": "./remote-window.ts",
+    "./locale": "./locale.ts",
     "./lumo-presence": "./lumo-presence.ts",
     ".": "./index.tsx",
     "./plugin-icon": "./plugin-icon.tsx",
@@ -23,13 +24,16 @@
     "./composer": "./composer.tsx",
     "./composer-files": "./composer-files.ts",
     "./mermaid": "./mermaid.tsx",
-    "./mermaid-theme": "./mermaid-theme.ts"
+    "./mermaid-theme": "./mermaid-theme.ts",
+    "./code-highlight": "./code-highlight.ts",
+    "./file-type": "./file-type.ts"
   },
   "peerDependencies": {
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "dependencies": {
+    "@lumo/i18n": "workspace:*",
     "@radix-ui/react-tooltip": "^1.4.4",
     "@radix-ui/react-select": "^2.4.1",
     "lucide-react": "^0.468.0",
@@ -41,6 +45,7 @@
     "@tiptap/extension-mention": "3.32.1",
     "@tiptap/suggestion": "3.32.1",
     "@tiptap/pm": "3.32.1",
+    "lowlight": "^3.3.0",
     "mermaid": "^11.17.2",
     "@lumo/protocol": "workspace:*"
   },

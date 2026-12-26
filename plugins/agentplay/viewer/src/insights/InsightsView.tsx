@@ -212,7 +212,7 @@ export function InsightsView({
           {stats.isPending ? (
             <div
               role="status"
-              aria-label="正在汇总执行统计"
+              aria-label="Summarizing execution statistics"
               className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3"
             >
               {[0, 1, 2, 3].map((i) => (
@@ -222,14 +222,16 @@ export function InsightsView({
             </div>
           ) : stats.isError ? (
             <Notice>
-              <MessageFeedback>统计加载未完成，请重试。已有执行记录会保留。</MessageFeedback>
+              <MessageFeedback>
+                Statistics couldn’t be loaded. Try again. Existing run records are kept.
+              </MessageFeedback>
               <Button
                 variant="outline"
                 size="sm"
                 className="mt-3"
                 onClick={() => void stats.refetch()}
               >
-                重新加载统计
+                Reload statistics
               </Button>
             </Notice>
           ) : !rows.length ? (

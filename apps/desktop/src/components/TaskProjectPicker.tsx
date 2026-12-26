@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { projectDirectoryLabel, projectRoots } from "../lib/projects";
 import { useState } from "react";
 import { Button, Checkbox, SearchInput } from "@lumo/ui";
@@ -23,7 +24,9 @@ export function TaskProjectPicker({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const name = (id: string) => workspaces.find((item) => item.id === id)?.name || "项目不可用";
+  const name = (id: string) =>
+    workspaces.find((item) => item.id === id)?.name ||
+    translate("项目不可用", "Project unavailable");
   const projects = workspaces
     .filter((item) => !item.hidden || value.includes(item.id))
     .filter((item) =>
@@ -37,7 +40,7 @@ export function TaskProjectPicker({
     <>
       <div className="inbox-project-input">
         <Popover
-          label="选择执行项目"
+          label={translate("选择执行项目", "Select execution project")}
           side="bottom"
           open={open && !disabled && !choosing}
           onOpenChange={(next) => {
@@ -49,11 +52,15 @@ export function TaskProjectPicker({
             <Button
               type="button"
               className="lumo-select-trigger select-trigger"
-              aria-label="执行项目"
+              aria-label={translate("执行项目", "Project for the run")}
               disabled={disabled || choosing}
               loading={choosing}
             >
-              <span>{value.length ? value.map(name).join("、") : "独立任务"}</span>
+              <span>
+                {value.length
+                  ? value.map(name).join("、")
+                  : translate("独立任务", "Independent task")}
+              </span>
               <span className="lumo-select-icon" aria-hidden="true">
                 <ChevronDown size={14} />
               </span>
@@ -61,16 +68,19 @@ export function TaskProjectPicker({
           }
         >
           <SearchInput
-            aria-label="搜索执行项目"
+            aria-label={translate("搜索执行项目", "Search execution projects")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索项目名称或路径…"
+            placeholder={translate("搜索项目名称或路径…", "Search for Item Name or Path...")}
           />
           {onBrowse && (
             <Button
               type="button"
               className="text-button inbox-project-browse"
-              aria-label="从系统文件夹选择执行项目"
+              aria-label={translate(
+                "从系统文件夹选择执行项目",
+                "Select Executing Item from System Folder",
+              )}
               disabled={disabled || choosing}
               onClick={() => {
                 setOpen(false);
@@ -79,15 +89,21 @@ export function TaskProjectPicker({
               }}
             >
               <FolderOpen size={16} aria-hidden="true" />
-              创建项目…
+              {translate("创建项目…", "Create Item...")}
             </Button>
           )}
-          <p className="inbox-project-list-label">已添加的工作项目</p>
-          <div className="inbox-project-options" role="group" aria-label="已添加的工作项目">
+          <p className="inbox-project-list-label">
+            {translate("已添加的工作项目", "Added projects")}
+          </p>
+          <div
+            className="inbox-project-options"
+            role="group"
+            aria-label={translate("已添加的工作项目", "Added projects")}
+          >
             {projects.map((item) => (
               <label key={item.id} className="inbox-project-option">
                 <Checkbox
-                  aria-label={`选择工作项目：${item.name}`}
+                  aria-label={translate("选择工作项目：{0}", "Select a project: {0}", item.name)}
                   checked={value.includes(item.id)}
                   onChange={(event) =>
                     onChange(
@@ -103,12 +119,14 @@ export function TaskProjectPicker({
                       .map((root) => root.path)
                       .join("\n")}
                   >
-                    {remote ? "远程项目" : projectDirectoryLabel(item)}
+                    {remote ? translate("远程项目", "Remote project") : projectDirectoryLabel(item)}
                   </small>
                 </span>
               </label>
             ))}
-            {!projects.length && <p className="inbox-muted">没有匹配的项目</p>}
+            {!projects.length && (
+              <p className="inbox-muted">{translate("没有匹配的项目", "No matching items")}</p>
+            )}
           </div>
           <div className="inbox-project-picker-footer">
             <Button
@@ -117,23 +135,26 @@ export function TaskProjectPicker({
               disabled={!value.length}
               onClick={() => onChange([])}
             >
-              清除选择
+              {translate("清除选择", "Clear selection")}
             </Button>
             <Button type="button" className="secondary" onClick={() => setOpen(false)}>
-              完成
+              {translate("完成", "Done")}
             </Button>
           </div>
         </Popover>
       </div>
       {value.length > 1 && (
-        <div className="inbox-selected-projects" aria-label="已选执行项目">
+        <div
+          className="inbox-selected-projects"
+          aria-label={translate("已选执行项目", "Selected execution projects")}
+        >
           {value.map((id) => (
             <span key={id}>
               <span>{name(id)}</span>
               <Button
                 type="button"
                 className="icon-button"
-                aria-label={`移除执行项目：${name(id)}`}
+                aria-label={translate("移除执行项目：{0}", "Remove Executing Item: {0}", name(id))}
                 disabled={disabled || choosing}
                 onClick={() => onChange(value.filter((other) => other !== id))}
               >

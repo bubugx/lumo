@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import type { RemoteComposerCatalog } from "@lumo/protocol/remote-types";
 import { errorText } from "../lib/bridge";
@@ -50,22 +51,26 @@ export function TaskRuleEditor({
   }, [deviceId, agentId, scan]);
   return (
     <div className="inbox-field inbox-supplementary-field">
-      <span>执行电脑规则</span>
+      <span>{translate("执行电脑规则", "Enforcement of computer rules")}</span>
       <ComposerSurface className="inbox-composer inbox-rules-composer">
         <RichEditor
-          label="执行电脑规则"
+          label={translate("执行电脑规则", "Enforcement of computer rules")}
           value={value}
           disabled={disabled}
           submitOnEnter={false}
           onSubmit={() => {}}
           onChange={onChange}
           resources={deviceId ? catalog : resourceMentions(resources, libraryRoot)}
-          placeholder="每轮执行的要求，输入 @ 引用共享资源"
+          placeholder={translate(
+            "每轮执行的要求，输入 @ 引用共享资源",
+            "Requirements per round, enter @reference shared resources",
+          )}
         />
       </ComposerSurface>
       {error && (
         <p className="inbox-operation-error" role="status">
-          资源加载失败：{error}
+          {translate("资源加载失败：", "Resource loading failed:")}
+          {error}
         </p>
       )}
     </div>

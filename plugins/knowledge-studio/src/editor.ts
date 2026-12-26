@@ -15,7 +15,6 @@ export function createMarkdownEditor({ parent, value, document, onChange, onSave
     value,
     document,
     onSave,
-    label: "笔记正文",
     onChange: (value) => onChange(value.markdown, value.document),
   });
 }

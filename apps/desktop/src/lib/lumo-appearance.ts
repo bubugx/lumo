@@ -9,13 +9,49 @@ import ghostMotion from "../../assets/concierge/ghost.webp";
 import eggMotion from "../../assets/concierge/egg.webp";
 import sproutMotion from "../../assets/concierge/sprout.webp";
 import robotMotion from "../../assets/concierge/robot.webp";
+import { t } from "./i18n";
 
 export const lumoAppearances = [
-  { id: "jellyfish", label: "水母", image: jellyfish, motion: jellyfishMotion },
-  { id: "ghost", label: "小幽灵", image: ghost, motion: ghostMotion },
-  { id: "egg", label: "蛋仔", image: egg, motion: eggMotion },
-  { id: "sprout", label: "芽芽", image: sprout, motion: sproutMotion },
-  { id: "robot", label: "小机器人", image: robot, motion: robotMotion },
+  {
+    id: "jellyfish",
+    get label() {
+      return t("水母", "Jellyfish");
+    },
+    image: jellyfish,
+    motion: jellyfishMotion,
+  },
+  {
+    id: "ghost",
+    get label() {
+      return t("小幽灵", "Little ghost");
+    },
+    image: ghost,
+    motion: ghostMotion,
+  },
+  {
+    id: "egg",
+    get label() {
+      return t("蛋仔", "Egg");
+    },
+    image: egg,
+    motion: eggMotion,
+  },
+  {
+    id: "sprout",
+    get label() {
+      return t("芽芽", "Sprout");
+    },
+    image: sprout,
+    motion: sproutMotion,
+  },
+  {
+    id: "robot",
+    get label() {
+      return t("小机器人", "Little robot");
+    },
+    image: robot,
+    motion: robotMotion,
+  },
 ] as const;
 
 export const defaultLumoAppearance = lumoAppearances[0].id;

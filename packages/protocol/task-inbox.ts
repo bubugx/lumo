@@ -1,3 +1,4 @@
+import { chineseCopy, type Translate } from "./localization.ts";
 import type { Attachment, PermissionMode } from "./native-wire";
 import { readMentionShortcode } from "./message-text.ts";
 
@@ -270,55 +271,64 @@ export type TaskInboxPage = {
   total: number;
   counts: Record<TaskInboxItem["state"], number>;
 };
-export const taskSourceLabel = (kind: TaskInboxSource["kind"]) =>
+export const taskSourceLabel = (
+  kind: TaskInboxSource["kind"],
+  translate: Translate = chineseCopy,
+) =>
   ({
-    manual: "手动添加",
-    schedule: "定时检查",
-    channel: "外部请求",
-    mcp: "MCP 接口",
-    agent: "会话提案",
+    manual: translate("手动添加", "Added manually"),
+    schedule: translate("定时检查", "Scheduled check"),
+    channel: translate("外部请求", "External request"),
+    mcp: translate("MCP 接口", "MCP interface"),
+    agent: translate("会话提案", "Conversation proposal"),
     webhook: "Webhook",
-    plugin: "插件提案",
+    plugin: translate("插件提案", "Plugin proposal"),
   })[kind];
 export function taskInboxMissing(
   item: TaskInboxDraft & { projectRequired: boolean; requiredParameters: string[] },
+  translate: Translate = chineseCopy,
 ) {
-  if (!item.title.trim()) return "请填写任务名称";
-  if (!item.instruction.trim()) return "请填写任务说明";
-  if (!item.agentId) return "请选择执行器";
-  if (item.projectRequired && !item.workspaceId) return "请选择执行项目";
+  if (!item.title.trim()) return translate("请填写任务名称", "Enter a task name");
+  if (!item.instruction.trim()) return translate("请填写任务说明", "Enter instructions");
+  if (!item.agentId) return translate("请选择执行器", "Choose an Executor");
+  if (item.projectRequired && !item.workspaceId)
+    return translate("请选择执行项目", "Choose an execution project");
   const parameter = item.requiredParameters.find((key) => !item.parameters[key]?.trim());
-  return parameter ? `请补充${parameter}` : "";
+  return parameter ? translate(`请补充${parameter}`, `Provide ${parameter}`) : "";
 }
-export function taskInboxStatus(item: TaskInboxItem) {
-  if (item.management?.workspace?.status === "releasing") return "正在保存并释放现场";
-  if (item.management?.workspace?.status === "restoring") return "正在恢复现场";
-  if (item.management?.archivedAt) return "已归档";
-  if (item.state === "dismissed") return "已清理";
-  if (item.management?.resumedApproval) return "已处理 · 等待继续";
-  if (item.management?.error) return "自动执行待处理";
+export function taskInboxStatus(item: TaskInboxItem, translate: Translate = chineseCopy) {
+  if (item.management?.workspace?.status === "releasing")
+    return translate("正在保存并释放现场", "Saving and releasing the workspace");
+  if (item.management?.workspace?.status === "restoring")
+    return translate("正在恢复现场", "Restoring the workspace");
+  if (item.management?.archivedAt) return translate("已归档", "Archived");
+  if (item.state === "dismissed") return translate("已清理", "Cleared");
+  if (item.management?.resumedApproval)
+    return translate("已处理 · 等待继续", "Responded · Waiting to resume");
+  if (item.management?.error) return translate("自动执行待处理", "Automatic execution pending");
   if (item.management?.waitingReason) return item.management.waitingReason;
   const stage = taskInboxStage(item);
-  if (stage === "done") return "已完成";
-  if (stage === "review") return "待审核";
-  if (stage === "clarify") return "待澄清";
-  if (item.recordedStage === "running") return "外部执行中";
-  if (item.controlPending) return "正在停止";
-  if (item.executionWaiting === "question") return "等待回答";
-  if (item.executionWaiting === "permission") return "等待授权";
-  if (item.state === "pending") return "待执行";
+  if (stage === "done") return translate("已完成", "Completed");
+  if (stage === "review") return translate("待审核", "Awaiting review");
+  if (stage === "clarify") return translate("待澄清", "Needs clarification");
+  if (item.recordedStage === "running") return translate("外部执行中", "Running externally");
+  if (item.controlPending) return translate("正在停止", "Stopping");
+  if (item.executionWaiting === "question") return translate("等待回答", "Awaiting response");
+  if (item.executionWaiting === "permission")
+    return translate("等待授权", "Awaiting authorization");
+  if (item.state === "pending") return translate("待执行", "Ready to run");
   return (
     (
       {
-        queued: "等待执行",
-        running: "执行中",
-        completed: "待审核",
-        error: "执行失败",
-        interrupted: "已中断",
-        cancelled: "已停止",
-        removed: "已取消",
+        queued: translate("等待执行", "Waiting to run"),
+        running: translate("执行中", "Running"),
+        completed: translate("待审核", "Awaiting review"),
+        error: translate("执行失败", "Execution failed"),
+        interrupted: translate("已中断", "Interrupted"),
+        cancelled: translate("已停止", "Stopped"),
+        removed: translate("已取消", "Canceled"),
       } as Record<string, string>
-    )[item.executionStatus || ""] || "已发起"
+    )[item.executionStatus || ""] || translate("已发起", "Started")
   );
 }
 

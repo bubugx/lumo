@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { renameProject, saveProject } from "../lib/project-persistence";
 import { useRef, useState } from "react";
 import { Button, Input } from "@lumo/ui";
@@ -34,7 +35,7 @@ function RenameProject({ projectId }: { projectId: string }) {
   const canSave = !!original && !!name.trim();
   return (
     <Modal
-      title="重命名项目"
+      title={translate("重命名项目", "Rename Item")}
       className="project-editor"
       onClose={() => {
         if (!pending) closeProjectEditor();
@@ -56,7 +57,7 @@ function RenameProject({ projectId }: { projectId: string }) {
         }}
       >
         <label className="project-editor-name">
-          <span>项目名称</span>
+          <span>{translate("项目名称", "Title of project")}</span>
           <Input
             autoFocus
             maxLength={120}
@@ -77,7 +78,7 @@ function RenameProject({ projectId }: { projectId: string }) {
             disabled={pending}
             onClick={() => closeProjectEditor()}
           >
-            取消
+            {translate("取消", "Cancel")}
           </Button>
           <Button
             type="submit"
@@ -85,7 +86,7 @@ function RenameProject({ projectId }: { projectId: string }) {
             disabled={pending || !canSave}
             loading={pending}
           >
-            保存修改
+            {translate("保存修改", "Save Changes")}
           </Button>
         </div>
       </form>
@@ -122,13 +123,24 @@ function Editor({
     setError("");
     try {
       const selected =
-        files ?? (await open({ title: "选择关联目录", directory: true, multiple: true }));
+        files ??
+        (await open({
+          title: translate("选择关联目录", "Select Association Directory"),
+          directory: true,
+          multiple: true,
+        }));
       if (!selected) return;
       const paths = Array.isArray(selected) ? selected : [selected];
       const added: ProjectRoot[] = [];
       for (const file of paths) {
         const path = typeof file === "string" ? file : (file as File & { path?: string }).path;
-        if (!path) throw Error("无法读取本机路径，请从文件管理器拖入，或点击“添加目录”重新选择");
+        if (!path)
+          throw Error(
+            translate(
+              "无法读取本机路径，请从文件管理器拖入，或点击“添加目录”重新选择",
+              "Could not read the local path. Drag it from your file manager or choose Add folder.",
+            ),
+          );
         const target = await call<{ path: string; name: string; filePath?: string }>(
           "workspace_target",
           { path },
@@ -147,7 +159,13 @@ function Editor({
             added.findIndex((old) => old.path === root.path) === index,
         ),
       ];
-      if (next.length > 10) throw Error("一个项目最多关联 10 个目录，请减少后重新添加");
+      if (next.length > 10)
+        throw Error(
+          translate(
+            "一个项目最多关联 10 个目录，请减少后重新添加",
+            "A maximum of 10 directories associated with a project, please re-add after reducing it",
+          ),
+        );
       setRoots(next);
     } catch (reason) {
       setError(errorText(reason));
@@ -163,7 +181,7 @@ function Editor({
   });
   return (
     <Modal
-      title={original ? "编辑项目" : "创建项目"}
+      title={original ? translate("编辑项目", "Edit Item") : translate("创建项目", "Create Item")}
       className="project-editor"
       onClose={() => {
         if (!busy) closeProjectEditor();
@@ -192,24 +210,30 @@ function Editor({
         }}
       >
         <label className="project-editor-name">
-          <span>项目名称</span>
+          <span>{translate("项目名称", "Title of project")}</span>
           <Input
             autoFocus
-            aria-label="项目名称"
+            aria-label={translate("项目名称", "Title of project")}
             value={name}
             maxLength={120}
             disabled={busy}
             placeholder={
-              roots.length ? `留空使用「${roots[0].name}」` : "例如：商城、产品规划、日常研究"
+              roots.length
+                ? translate("留空使用「{0}」", 'Leave empty "{0}"', roots[0].name)
+                : translate(
+                    "例如：商城、产品规划、日常研究",
+                    "For example: shopping malls, product planning, daily research",
+                  )
             }
             onChange={(event) => setName(event.target.value)}
           />
         </label>
         <div className="project-editor-heading">
           <span>
-            关联目录{" "}
+            {translate("关联目录", "Association Directory")}{" "}
             <small>
-              {requireDirectory ? "必填" : "可选"} · {roots.length} / 10
+              {requireDirectory ? translate("必填", "Required") : translate("可选", "Optional")} ·{" "}
+              {roots.length} / 10
             </small>
           </span>
           <Button
@@ -219,14 +243,17 @@ function Editor({
             onClick={() => void addDirectories()}
           >
             <FolderPlus size={15} />
-            添加目录
+            {translate("添加目录", "Add Directory")}
           </Button>
         </div>
         <div
           ref={dropArea}
           className="project-editor-drop"
           role="region"
-          aria-label="关联目录，可拖入文件或文件夹"
+          aria-label={translate(
+            "关联目录，可拖入文件或文件夹",
+            "Drop a file or folder to link its directory.",
+          )}
           aria-busy={choosing}
           data-dragging={dragging || undefined}
           {...dropHandlers}
@@ -245,7 +272,11 @@ function Editor({
                   <Button
                     type="button"
                     className="icon-button"
-                    aria-label={`移除关联目录：${root.name}`}
+                    aria-label={translate(
+                      "移除关联目录：{0}",
+                      "Removing associated directory: {0}",
+                      root.name,
+                    )}
                     disabled={busy}
                     onClick={() => setRoots(roots.filter((entry) => entry.id !== root.id))}
                   >
@@ -259,18 +290,28 @@ function Editor({
               {choosing ? <Loader2 size={22} className="spin" /> : <FolderClosed size={22} />}
               <span>
                 {choosing
-                  ? "正在添加目录…"
+                  ? translate("正在添加目录…", "Adding directory…")
                   : desktop
-                    ? "拖入文件或文件夹"
-                    : "先用项目整理会话和任务"}
+                    ? translate("拖入文件或文件夹", "Drag files or folders")
+                    : translate(
+                        "先用项目整理会话和任务",
+                        "The project is used to sort out the sessions and tasks first.",
+                      )}
               </span>
             </div>
           )}
-          {dragging && <div className="project-editor-drop-hint">松开以添加关联目录</div>}
+          {dragging && (
+            <div className="project-editor-drop-hint">
+              {translate("松开以添加关联目录", "Drop to link the folder")}
+            </div>
+          )}
         </div>
         {original && (
           <p className="project-editor-hint">
-            移除关联只调整后续执行范围，文件和历史会话会保留。正在执行和排队的任务继续使用原现场。
+            {translate(
+              "移除关联只调整后续执行范围，文件和历史会话会保留。正在执行和排队的任务继续使用原现场。",
+              "Remove associations and only adjust subsequent execution scope. Files and historical sessions will be retained. Tasks in progress and in queue will continue to use the original context.",
+            )}
           </p>
         )}
         {error && (
@@ -285,10 +326,12 @@ function Editor({
             disabled={busy}
             onClick={() => closeProjectEditor()}
           >
-            取消
+            {translate("取消", "Cancel")}
           </Button>
           <Button type="submit" className="primary" disabled={busy || !canSave} loading={pending}>
-            {original ? "保存修改" : "创建项目"}
+            {original
+              ? translate("保存修改", "Save Changes")
+              : translate("创建项目", "Create Item")}
           </Button>
         </div>
       </form>

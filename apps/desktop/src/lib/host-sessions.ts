@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import type { Message, Session, Snapshot } from "./types";
 import type { StoredHostEvent } from "./host-stream";
 
@@ -22,17 +23,30 @@ export function projectHostSessions(
     !Number.isSafeInteger(revision) ||
     (revision as number) < 1
   )
-    throw new Error("宿主会话变更版本无效，当前会话未被修改");
+    throw new Error(
+      t(
+        "宿主会话变更版本无效，当前会话未被修改",
+        "The host returned an invalid chat revision. This chat was preserved.",
+      ),
+    );
   const previous = snapshot.hostSessionRevision ?? 0;
   if (!Number.isSafeInteger(previous) || previous < 0)
-    throw new Error("本地会话变更版本无效，当前会话未被修改");
+    throw new Error(
+      t(
+        "本地会话变更版本无效，当前会话未被修改",
+        "The local chat revision is invalid. This chat was preserved.",
+      ),
+    );
   if ((revision as number) <= previous)
     return {
       sessions: snapshot.sessions,
       hostSessionRevision: previous,
       hostEventCursor: event.sequence,
     };
-  if (revision !== previous + 1) throw new Error("宿主会话变更缺失，请重新同步会话");
+  if (revision !== previous + 1)
+    throw new Error(
+      t("宿主会话变更缺失，请重新同步会话", "A host chat update is missing. Resync the chat."),
+    );
   const mutation = event.data.mutation as
     | {
         create?: unknown;
@@ -65,7 +79,12 @@ export function projectHostSessions(
       !Object.keys(mutation.archive || {}).length &&
       !Object.keys(mutation.relocate || {}).length)
   )
-    throw new Error("宿主会话变更格式无效，当前会话未被修改");
+    throw new Error(
+      t(
+        "宿主会话变更格式无效，当前会话未被修改",
+        "The host returned an invalid update. This chat was preserved.",
+      ),
+    );
   const validId = (id: unknown): id is string =>
     typeof id === "string" &&
     id.length > 0 &&
@@ -74,22 +93,36 @@ export function projectHostSessions(
     !/[\u0000-\u001f\u007f-\u009f]/u.test(id);
   const ids = new Set(snapshot.sessions.map((s) => s.id));
   if (ids.size !== snapshot.sessions.length || snapshot.sessions.some((s) => !validId(s.id)))
-    throw new Error("本地会话列表存在重复或无效标识");
+    throw new Error(
+      t("本地会话列表存在重复或无效标识", "The local chat list contains duplicate or invalid IDs."),
+    );
   const invalidated = new Set<string>();
   for (const id of mutation.invalidateNative) {
     if (!validId(id) || !ids.has(id) || invalidated.has(id))
-      throw new Error("需要失效的原生会话不存在或重复");
+      throw new Error(
+        t("需要失效的原生会话不存在或重复", "The native chat to retire is missing or duplicated."),
+      );
     invalidated.add(id);
   }
   for (const value of mutation.create) {
     const session = value as Session | null;
     if (!session || !validId(session.id) || !Array.isArray(session.messages) || ids.has(session.id))
-      throw new Error("新会话无效或标识已存在，原会话未被覆盖");
+      throw new Error(
+        t(
+          "新会话无效或标识已存在，原会话未被覆盖",
+          "The new chat is invalid or its ID is already in use. The original chat was preserved.",
+        ),
+      );
     ids.add(session.id);
   }
   for (const [id, at] of Object.entries(mutation.archive || {}))
     if (!validId(id) || !ids.has(id) || !Number.isSafeInteger(at) || at <= 0)
-      throw new Error("归档会话不存在或时间无效");
+      throw new Error(
+        t(
+          "归档会话不存在或时间无效",
+          "The archived chat is missing or has an invalid archive date.",
+        ),
+      );
   const validPath = (path: unknown): path is string =>
     typeof path === "string" &&
     /^(\/|[A-Za-z]:[\\/]|\\\\)/u.test(path) &&
@@ -104,7 +137,12 @@ export function projectHostSessions(
       !Array.isArray(location.projectDirectories) ||
       location.projectDirectories.some((project) => !project || !validPath(project.path))
     )
-      throw new Error("迁移会话不存在或执行目录无效");
+      throw new Error(
+        t(
+          "迁移会话不存在或执行目录无效",
+          "The chat to move is missing or its working folder is invalid.",
+        ),
+      );
   let sessions = snapshot.sessions.map((session) =>
     invalidated.has(session.id) || mutation.relocate?.[session.id]
       ? {
@@ -147,7 +185,7 @@ export function projectHostSessions(
       (change.value !== null &&
         (!change.value || typeof change.value !== "object" || Array.isArray(change.value)))
     )
-      throw new Error("宿主管理记录无效");
+      throw new Error(t("宿主管理记录无效", "The host management record is invalid."));
     const { collection, id, value } = change;
     if (collection === "sessionMessages") {
       if (
@@ -159,7 +197,7 @@ export function projectHostSessions(
         !Array.isArray(value.blocks) ||
         !Number.isSafeInteger(value.time)
       )
-        throw new Error("宿主消息无效");
+        throw new Error(t("宿主消息无效", "The host message is invalid."));
       const message = value as unknown as Message;
       sessions = sessions.map((session) =>
         session.id === id && !session.messages.some((entry) => entry.id === message.id)
@@ -172,7 +210,7 @@ export function projectHostSessions(
         (value &&
           Object.keys(value).some((key) => !["name", "renamed", "archivedAt"].includes(key)))
       )
-        throw new Error("宿主会话元数据无效");
+        throw new Error(t("宿主会话元数据无效", "The host chat metadata is invalid."));
       sessions = value
         ? sessions.map((s) =>
             s.id === id
@@ -191,7 +229,7 @@ export function projectHostSessions(
         : sessions.filter((s) => s.id !== id);
     } else {
       if (!collections.includes(collection) || (value && value.id !== id))
-        throw new Error("宿主管理列表无效");
+        throw new Error(t("宿主管理列表无效", "The host management list is invalid."));
       const current = updates[collection] ?? snapshot[collection] ?? [];
       const items =
         value && current.some((item) => item.id === id)

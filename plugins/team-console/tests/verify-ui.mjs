@@ -231,7 +231,7 @@ const server = createServer(async (request, response) => {
   }
   response.setHeader("content-type", "text/html; charset=utf-8");
   response.end(
-    `<html data-theme="light"><head><meta charset="utf-8"><style>${theme}</style></head><body>${panel}<script>${runtime}</script><script src="/bundle.js"></script></body></html>`,
+    `<html lang="zh-CN" data-lumo-plugin data-theme="light"><head><meta charset="utf-8"><style>${theme}</style></head><body>${panel}<script>${runtime}</script><script src="/bundle.js"></script></body></html>`,
   );
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
@@ -295,6 +295,32 @@ try {
   await page.getByTestId("console-detail").waitFor();
   await page.getByTestId("detail-tab-environment").click();
   assert.match(await page.getByTestId("console-detail").innerText(), /\/work\/Lumo-cli/);
+  const switchLanguage = (locale) =>
+    page.evaluate((locale) => {
+      document.documentElement.lang = locale;
+      window.dispatchEvent(new Event("lumo:language-change"));
+    }, locale);
+  await switchLanguage("en");
+  await page.getByText("Environment and session", { exact: true }).waitFor();
+  await page.getByText("Execution configuration used", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByTestId("detail-tab-environment").getAttribute("aria-selected"),
+    "true",
+  );
+  for (const width of [320, 540, 1120]) {
+    await page.setViewportSize({ width, height: 850 });
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      true,
+    );
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+    await page.screenshot({ path: resolve(output, `en-environment-${width}.png`) });
+  }
+  await page.setViewportSize({ width: 540, height: 850 });
+  await switchLanguage("zh-CN");
+  await page.getByText("环境与会话", { exact: true }).waitFor();
   await page.screenshot({ path: resolve(output, "environment-540.png") });
   await page.evaluate(() => window.__emit("collaboration.changed"));
   await page.waitForFunction(
@@ -413,6 +439,7 @@ try {
           "manage-role-uses-host-action-and-retains-scene",
           "keyboard-tabs-and-back",
           "refresh-retains-detail",
+          "host-language-change-retains-detail-and-fits-english-layout",
           "capability-visibility",
           "v2-fallback",
           "relationship-and-deck",

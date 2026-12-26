@@ -1,3 +1,4 @@
+import { getLocale, t as translate } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { Button, MessageFeedback } from "@lumo/ui";
 import { Download } from "lucide-react";
@@ -165,12 +166,25 @@ export function ComputerArtifactPreview({
         offset,
         format: "binary",
       });
-      if (!active()) throw Error("预览已关闭");
+      if (!active()) throw Error(translate("预览已关闭", "Preview closed"));
       if (!Number.isSafeInteger(page.bytes) || page.bytes < 0)
-        throw Error("文件大小无效，请重新读取。");
-      if (page.bytes > limit) throw Error("文件超过远程取回上限，请在执行电脑处理。");
+        throw Error(
+          translate("文件大小无效，请重新读取。", "The file size is invalid. Please re-read."),
+        );
+      if (page.bytes > limit)
+        throw Error(
+          translate(
+            "文件超过远程取回上限，请在执行电脑处理。",
+            "Files exceed the remote recovery limit and please perform computer processing.",
+          ),
+        );
       if (data && (data.length !== page.bytes || revision !== page.revision))
-        throw Error("文件已变化，请重新读取。");
+        throw Error(
+          translate(
+            "文件已变化，请重新读取。",
+            "The previewed file has changed, please re-read it.",
+          ),
+        );
       data ??= new Uint8Array(page.bytes);
       revision = page.revision;
       const chunk = atob(page.data);
@@ -179,7 +193,12 @@ export function ComputerArtifactPreview({
         end > data.length ||
         (page.nextOffset === null ? end !== data.length : end <= offset || end !== page.nextOffset)
       )
-        throw Error("文件传输未完成，请重新读取。");
+        throw Error(
+          translate(
+            "文件传输未完成，请重新读取。",
+            "File transfer is not complete. Read it again.",
+          ),
+        );
       for (let index = 0; index < chunk.length; index++)
         data[offset + index] = chunk.charCodeAt(index);
       if (page.nextOffset === null) return { data, mime, at: Date.now() };
@@ -199,7 +218,13 @@ export function ComputerArtifactPreview({
           path: artifact.path,
           offset: 0,
         });
-        if (first.text !== preview.head) throw Error("工作区差异已变化，请重新读取。");
+        if (first.text !== preview.head)
+          throw Error(
+            translate(
+              "工作区差异已变化，请重新读取。",
+              "The workspace differences have changed. Please re-read.",
+            ),
+          );
         const page = await computerRequest<{ text: string; nextOffset: number | null }>(
           deviceId,
           "get_message_diff",
@@ -220,12 +245,23 @@ export function ComputerArtifactPreview({
           offset: preview.nextOffset,
           format: "text",
         });
-        if (page.revision !== preview.revision) throw Error("文件已变化，请重新读取。");
+        if (page.revision !== preview.revision)
+          throw Error(
+            translate(
+              "文件已变化，请重新读取。",
+              "The previewed file has changed, please re-read it.",
+            ),
+          );
         text = page.data;
         nextOffset = page.nextOffset;
       }
       if (nextOffset !== null && nextOffset <= preview.nextOffset)
-        throw Error("后续内容未读取完整，请重试。");
+        throw Error(
+          translate(
+            "后续内容未读取完整，请重试。",
+            "The preview of the file has not been fully read. Please try again.",
+          ),
+        );
       const value = { ...preview, text: (preview.text || "") + text, nextOffset, at: Date.now() };
       remember(key, value);
       setPreview(value);
@@ -258,15 +294,35 @@ export function ComputerArtifactPreview({
     <Modal title={artifact.name} className="task-inbox-artifact-modal" onClose={onClose}>
       <p className="inbox-muted">
         {computerName(deviceId)} ·{" "}
-        {artifact.type === "change" ? "当前工作区与 Git HEAD 的差异" : "会话成果"}
-        {preview.at ? ` · 取回于 ${new Date(preview.at).toLocaleTimeString("zh-CN")}` : ""}
+        {artifact.type === "change"
+          ? translate(
+              "当前工作区与 Git HEAD 的差异",
+              "Difference between the current workspace and Git HEAD",
+            )
+          : translate("会话成果", "Session Outcome")}
+        {preview.at
+          ? translate(
+              " · 取回于 {0}",
+              " • Recapitulate from {0}",
+              new Date(preview.at).toLocaleTimeString(getLocale()),
+            )
+          : ""}
       </p>
       {!known ? (
-        <MessageFeedback>电脑授权已失效，无法继续查看该来源的预览。</MessageFeedback>
+        <MessageFeedback>
+          {translate(
+            "电脑授权已失效，无法继续查看该来源的预览。",
+            "Computer authorization has expired and it is not possible to continue looking at the preview of this source.",
+          )}
+        </MessageFeedback>
       ) : (
         <>
           {error && <MessageFeedback>{error}</MessageFeedback>}
-          {loading && <p role="status">正在从执行电脑读取…</p>}
+          {loading && (
+            <p role="status">
+              {translate("正在从执行电脑读取…", "Reading from executable computer...")}
+            </p>
+          )}
           {sharedPreview && preview.data && (
             <ArtifactPreview
               cwd=""
@@ -281,12 +337,13 @@ export function ComputerArtifactPreview({
               <MessageMarkdown text={preview.text} remote />
             ) : (
               <pre className="computer-artifact-text">
-                {preview.text || "此页没有可显示的内容。"}
+                {preview.text ||
+                  translate("此页没有可显示的内容。", "This page does not have anything to show.")}
               </pre>
             ))}
           {preview.nextOffset !== undefined && preview.nextOffset !== null && (
             <Button className="secondary" disabled={loading} onClick={() => void more()}>
-              加载后续内容
+              {translate("加载后续内容", "Loading subsequent content.")}
             </Button>
           )}
           {url && (
@@ -295,25 +352,30 @@ export function ComputerArtifactPreview({
             </ImageCopyMenu>
           )}
           {!loading && !error && preview.text === undefined && !preview.data && !url && (
-            <p>此文件可取回到当前电脑查看。</p>
+            <p>
+              {translate(
+                "此文件可取回到当前电脑查看。",
+                "This file can be retrieved and viewed on the current computer.",
+              )}
+            </p>
           )}
         </>
       )}
       <div className="modal-actions">
         <Button className="secondary" onClick={onClose}>
-          关闭
+          {translate("关闭", "Close")}
         </Button>
         <Button
           className="secondary"
           disabled={!known || loading}
           onClick={() => setRetry((value) => value + 1)}
         >
-          重新读取
+          {translate("重新读取", "Re-read")}
         </Button>
         {artifact.type === "artifact" && (
           <Button className="primary" disabled={!known || loading} onClick={() => void download()}>
             <Download size={14} />
-            下载副本
+            {translate("下载副本", "Download Copy")}
           </Button>
         )}
       </div>
