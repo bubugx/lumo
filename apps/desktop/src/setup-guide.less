@@ -148,7 +148,7 @@
 }
 .setup-detected-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr));
   gap: 8px;
 }
 .setup-guide .setup-detected-agent.secondary {
@@ -181,10 +181,22 @@
   strong {
     font-size: 12px;
     font-weight: 600;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   small {
     font-size: 11px;
     color: var(--muted);
+  }
+  .setup-detected-agent-tag {
+    flex-shrink: 0;
+    border-radius: 4px;
+    padding: 2px 4px;
+    background: color-mix(in srgb, var(--muted) 12%, var(--surface));
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.4;
+    white-space: nowrap;
   }
   &[aria-pressed="true"] {
     border-color: var(--lumo-brand);

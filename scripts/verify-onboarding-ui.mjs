@@ -113,15 +113,14 @@ const browser = await chromium.launch({
 const checks = [],
   screenshots = [],
   errors = [];
-async function open(scenario = "connected") {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+async function open(scenario = "connected", locale = "zh-CN") {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale });
   await context.addInitScript(() => localStorage.setItem("lumo.telemetry", "false"));
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.goto(origin + "?scenario=" + scenario);
   await page.locator(".setup-guide").waitFor();
-  await page.getByRole("button", { name: "暂时跳过", exact: true }).waitFor();
   await page.waitForFunction(() => !document.querySelector(".setup-header button")?.disabled);
   return { context, page };
 }
@@ -163,6 +162,17 @@ try {
   assert.equal(await connection.getByRole("button", { name: /管理账号|A2A/ }).count(), 0);
   const detected = page.getByRole("group", { name: "可选 Agent", exact: true });
   assert.equal(await detected.getByRole("button").count(), 2);
+  await detected
+    .getByRole("button", { name: /^Codex/ })
+    .getByText("未登录")
+    .waitFor();
+  assert.equal(
+    await detected
+      .getByRole("button", { name: /^Claude Code/ })
+      .getByText("未登录")
+      .count(),
+    0,
+  );
   assert.equal(
     await detected.getByRole("button", { name: /^Claude Code/ }).getAttribute("aria-pressed"),
     "true",
@@ -172,6 +182,7 @@ try {
   );
   await detected.getByRole("button", { name: /^Codex/ }).click();
   await page.getByRole("button", { name: "连接账号", exact: true }).waitFor();
+  assert.equal(await connection.locator(".setup-hint").count(), 0);
   assert.equal(
     await detected.getByRole("button", { name: /^Codex/ }).getAttribute("aria-pressed"),
     "true",
@@ -505,6 +516,13 @@ try {
   await page.getByRole("button", { name: "连接账号", exact: true }).waitFor();
   await apiTab.click();
   await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
+  assert.equal(
+    await page
+      .getByRole("button", { name: /^Claude Code/ })
+      .getByText("未登录")
+      .count(),
+    0,
+  );
   checks.push(
     "Shared connection tabs support pointer and keyboard selection without redundant hints",
   );
@@ -531,12 +549,13 @@ try {
       await page.waitForFunction(() => !document.querySelector(".setup-header button")?.disabled);
     };
     const reason = page.locator(".setup-connection > [role=status]");
+    const tag = page.getByRole("button", { name: /^Codex/ }).getByText("未登录", { exact: true });
     const checkConnection = async (ready) => {
       await page
         .getByRole("button", { name: ready ? "进入工作台" : "连接账号", exact: true })
         .waitFor();
-      if (ready) assert.equal(await reason.count(), 0);
-      else assert.match(await reason.innerText(), /请先连接/);
+      assert.equal(await reason.count(), 0);
+      assert.equal(await tag.count(), ready ? 0 : 1);
     };
     await choose("工作账号");
     await refresh();
@@ -574,6 +593,24 @@ try {
   checks.push(
     "Work/personal/default account detections are isolated and restored in both login-state directions",
   );
+  ({ context, page } = await open("login", "en-US"));
+  const englishCard = page
+    .getByRole("group", { name: "Available agents" })
+    .getByRole("button", { name: /Claude Code/ });
+  await englishCard.getByText("Not signed in", { exact: true }).waitFor();
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert(
+      await englishCard.evaluate((card) => {
+        const name = card.querySelector("strong").getBoundingClientRect();
+        const tag = card.querySelector(".setup-detected-agent-tag").getBoundingClientRect();
+        const check = card.querySelector("svg").getBoundingClientRect();
+        return name.right <= tag.left && tag.right <= check.left;
+      }),
+    );
+  }
+  checks.push("The localized sign-in tag fits between the Agent name and selection check");
+  await context.close();
   ({ context, page } = await open("login"));
   await page.getByRole("button", { name: "暂时跳过", exact: true }).click();
   await page.locator(".setup-guide").waitFor({ state: "detached" });

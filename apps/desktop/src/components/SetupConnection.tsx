@@ -70,6 +70,7 @@ export function SetupConnection({
       <DetectedAgents
         detected={detected}
         selectedId={choice.agentId}
+        selectedNeedsLogin={status.state === "login"}
         busy={busy}
         onSelect={(agentId) => onChange({ agentId, profileId: "" })}
       />
@@ -187,7 +188,7 @@ export function SetupConnection({
           </>
         )}
       </div>
-      {detected.length > 0 && !canStartLaunch(status) && (
+      {detected.length > 0 && status.state !== "login" && !canStartLaunch(status) && (
         <p className="setup-hint" role="status">
           {status.reason}
         </p>

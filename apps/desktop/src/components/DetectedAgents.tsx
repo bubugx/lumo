@@ -7,11 +7,13 @@ import { AgentMark } from "./AgentMark";
 export function DetectedAgents({
   detected,
   selectedId,
+  selectedNeedsLogin,
   busy,
   onSelect,
 }: {
   detected: { agent: Agent; detection: Detection }[];
   selectedId: string;
+  selectedNeedsLogin: boolean;
   busy: boolean;
   onSelect: (agentId: string) => void;
 }) {
@@ -24,6 +26,7 @@ export function DetectedAgents({
     >
       {detected.map(({ agent, detection }) => {
         const selected = agent.id === selectedId;
+        const needsLogin = selected ? selectedNeedsLogin : detection.readiness === "login_required";
         return (
           <Button
             key={agent.id}
@@ -41,6 +44,11 @@ export function DetectedAgents({
                 <small>{translate("暂不可用", "Unavailable")}</small>
               )}
             </span>
+            {needsLogin && (
+              <span className="setup-detected-agent-tag">
+                {translate("未登录", "Not signed in")}
+              </span>
+            )}
             {selected && <Check size={14} aria-hidden="true" />}
           </Button>
         );
