@@ -11,7 +11,8 @@ pub fn preview(snapshot: &Value, preferred_session: Option<&str>, preferred_work
             .flatten()
     });
     let active = preferred
-        .or_else(|| sessions.iter().find(|session| session["id"] == snapshot["activeSession"]))?;
+        .or_else(|| sessions.iter().find(|session| session["id"] == snapshot["activeSession"]))
+        .filter(|session| session["skydive"] != true)?;
     let messages: Vec<_> = active["messages"].as_array()?.iter().rev().take(8)
         .filter_map(|message| {
             let text = message["blocks"].as_array()?.iter()
@@ -27,7 +28,7 @@ pub fn preview(snapshot: &Value, preferred_session: Option<&str>, preferred_work
             }))
         }).rev().collect();
     let navigation: Vec<_> = sessions.iter()
-        .filter(|session| session["archivedAt"].is_null() && session["scheduleId"].is_null())
+        .filter(|session| session["skydive"] != true && session["archivedAt"].is_null() && session["scheduleId"].is_null())
         .take(32)
         .map(|session| json!({"id":session["id"],"name":session["name"].as_str().unwrap_or("未命名会话")}))
         .collect();

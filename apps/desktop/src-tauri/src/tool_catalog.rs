@@ -38,7 +38,7 @@ fn module_instructions(id:&str)->&'static str {
 #[derive(Clone)]
 struct Module { id:String, label:String, description:String, source:Value, tools:Vec<Value>, declared:Vec<Value> }
 #[derive(Default)]
-pub(crate) struct Gateway { pub(crate) sources:Vec<Value>, pub(crate) loaded:BTreeMap<String,BTreeSet<String>>, pub(crate) host:Option<crate::tool_gateway::Context>, browser_client:std::sync::OnceLock<reqwest::Client>, timings:bool }
+pub(crate) struct Gateway { pub(crate) sources:Vec<Value>, pub(crate) loaded:BTreeMap<String,BTreeSet<String>>, pub(crate) host:Option<crate::tool_gateway::Context>, browser_client:std::sync::OnceLock<reqwest::Client>, timings:bool, skydive_tools:bool }
 fn brief(text:&str,max:usize)->String {text.chars().take(max).collect()}
 fn output(value:Value)->Value { json!({"content":[{"type":"text","text":value.to_string()}]}) }
 fn error(message:impl AsRef<str>)->Value {json!({"isError":true,"content":[{"type":"text","text":message.as_ref()}]})}
@@ -86,7 +86,32 @@ pub(crate) fn entry_tools()->Value { let mut tools = json!([
  tools.as_array_mut().unwrap().push(read);
  tools
 }
+fn is_skydive_tool(name: &str) -> bool {
+  matches!(name, "computer_apps" | "computer_open" |
+   "computer_activate" | "computer_snapshot" | "computer_click" | "computer_fill" |
+   "computer_key" | "computer_batch")
+}
+
+pub(crate) fn skydive_tool_schemas() -> impl Iterator<Item = Value> {
+    crate::computer_tools::tools().into_iter().filter_map(|mut tool| {
+        if !tool["name"].as_str().is_some_and(is_skydive_tool) { return None; }
+        // Direct calls use the current Skydive backend.
+        tool["inputSchema"]["properties"].as_object_mut().unwrap().remove("backend");
+        Some(tool)
+    })
+}
+
 impl Gateway {
+ fn skydive_tool(&self, name: &str) -> bool {
+  self.skydive_tools && is_skydive_tool(name)
+ }
+ fn advertised_tools(&self)->Value {
+  let mut tools=entry_tools();
+  if self.skydive_tools {
+   tools.as_array_mut().unwrap().extend(skydive_tool_schemas());
+  }
+  tools
+ }
  pub(crate) fn tool_module(&self,name:&str)->Result<String,String> {
   let modules=self.catalog()?;
   let matches=modules.iter().filter(|m|m.tools.iter().any(|t|t["name"]==name)).map(|m|m.id.clone()).collect::<Vec<_>>();
@@ -227,7 +252,8 @@ impl Gateway {
  async fn call(&self,args:&Value,modules:&[Module],id:&Value,read_only:bool)->Result<Value,String> {
   let module=args["module"].as_str().ok_or("缺少 module")?;
   let name=args["tool"].as_str().ok_or("缺少 tool")?;
-  if !self.loaded.get(module).is_some_and(|ns|ns.contains(name)){return Err("工具尚未加载或已卸载，请先 tools_load".into());}
+  let advertised=module=="computer" && self.skydive_tool(name);
+  if !advertised && !self.loaded.get(module).is_some_and(|ns|ns.contains(name)){return Err("工具尚未加载或已卸载，请先 tools_load".into());}
   let m=modules.iter().find(|m|m.id==module).ok_or("模块已停用，请重新搜索")?;
   let tool=m.tools.iter().find(|t|t["name"]==name).ok_or("工具已撤销或引用范围已变化，请重新加载")?;
   if read_only && (tool["annotations"]["readOnlyHint"] != true || tool["annotations"]["destructiveHint"] == true) {
@@ -274,7 +300,7 @@ impl Gateway {
  pub(crate) async fn rpc(&mut self,req:&Value)->Option<Value> {
   let id=req.get("id")?;
   let result=match req["method"].as_str().unwrap_or("") {
-   "initialize"=>protocol(req),"ping"=>json!({}),"tools/list"=>json!({"tools":entry_tools()}),
+   "initialize"=>protocol(req),"ping"=>json!({}),"tools/list"=>json!({"tools":self.advertised_tools()}),
    "tools/call"=>{
     let name=req["params"]["name"].as_str().unwrap_or("");
     let args=&req["params"]["arguments"];
@@ -282,14 +308,23 @@ impl Gateway {
     let mut catalog_ms=0.0;
     let mut dispatch_ms=0.0;
     let outcome=async {
-     let specs=entry_tools();let spec=specs.as_array().unwrap().iter().find(|t|t["name"]==name).ok_or("未知工具入口")?;
+     let specs=self.advertised_tools();let spec=specs.as_array().unwrap().iter().find(|t|t["name"]==name).ok_or("未知工具入口")?;
      crate::plugin_tools::validate_input(&spec["inputSchema"],args,0)?;
+     let direct=self.skydive_tool(name);
+     let direct_args=direct.then(||json!({"module":"computer","tool":name,"arguments":args}));
+     let args=direct_args.as_ref().unwrap_or(args);
      if name=="tools_load" && matches!(args["action"].as_str(),Some("reset"|"status"|"unload")){return self.load(args,&[]).map(output);}
      let catalog_started=std::time::Instant::now();
      let modules=if name=="tools_search" || (args["module"]=="lumo" && args["tool"]=="lumo_guide") {self.catalog()}else{self.catalog_for(args["module"].as_str())}?;
      catalog_ms=catalog_started.elapsed().as_secs_f64()*1000.0;
      let dispatch_started=std::time::Instant::now();
-     let result=match name {"tools_search"=>self.search(args,&modules).map(output),"tools_load"=>self.load(args,&modules).map(output),"tools_call"|"tools_read"=>self.call(args,&modules,id,name=="tools_read").await,_=>Err("未知工具入口".into())};
+     let result=match name {
+      "tools_search"=>self.search(args,&modules).map(output),
+      "tools_load"=>self.load(args,&modules).map(output),
+      "tools_call"|"tools_read"=>self.call(args,&modules,id,name=="tools_read").await,
+      _ if direct=>self.call(args,&modules,id,spec["annotations"]["readOnlyHint"]==true).await,
+      _=>Err("未知工具入口".into()),
+     };
      dispatch_ms=dispatch_started.elapsed().as_secs_f64()*1000.0;
      result
     }.await;
@@ -304,7 +339,7 @@ impl Gateway {
 }
 /// Wrap only Lumo-owned services; user-configured third-party MCPs retain their
 /// transport, OAuth, approval and discovery behavior.
-pub(crate) fn inject(servers:&mut Vec<Value>)->Result<(),String> {
+pub(crate) fn inject(servers:&mut Vec<Value>,skydive_tools:bool)->Result<(),String> {
  if servers.iter().any(|s|s["name"]=="lumo_tools"){return Err("lumo_tools 为内置按需工具服务名称".into());}
  let mut sources=Vec::new();
  servers.retain(|s|{if matches!(s["name"].as_str(),Some("lumo_browser"|"lumo_plugins"|"lumo_memory"|"lumo_knowledge")){sources.push(s.clone());false}else{true}});
@@ -312,12 +347,16 @@ pub(crate) fn inject(servers:&mut Vec<Value>)->Result<(),String> {
   let route=json!({"url":bridge["args"][1],"token":bridge["env"]["LUMO_BROWSER_CAPABILITY"]});
   for source in &mut sources {source["gateway"]=route.clone();}
  }
- if !sources.is_empty(){servers.push(json!({"name":"lumo_tools","command":std::env::current_exe().map_err(|e|e.to_string())?,"args":["--tools-mcp"],"env":{"LUMO_TOOL_SOURCES":serde_json::to_string(&sources).map_err(|e|e.to_string())?}}));}
+ if !sources.is_empty(){
+  let mut env=json!({"LUMO_TOOL_SOURCES":serde_json::to_string(&sources).map_err(|e|e.to_string())?});
+  if skydive_tools {env["LUMO_SKYDIVE_TOOLS"]=json!("1");}
+  servers.push(json!({"name":"lumo_tools","command":std::env::current_exe().map_err(|e|e.to_string())?,"args":["--tools-mcp"],"env":env}));
+ }
  Ok(())
 }
 pub(crate) fn serve_stdio() {
  let sources=std::env::var("LUMO_TOOL_SOURCES").ok().filter(|s|s.len()<256*1024).and_then(|s|serde_json::from_str::<Vec<Value>>(&s).ok()).unwrap_or_default();
- let mut gateway=Gateway{sources,timings:std::env::var("LUMO_MCP_TIMINGS").as_deref()==Ok("1"),..Default::default()};
+ let mut gateway=Gateway{sources,timings:std::env::var("LUMO_MCP_TIMINGS").as_deref()==Ok("1"),skydive_tools:cfg!(target_os="macos")&&std::env::var("LUMO_SKYDIVE_TOOLS").as_deref()==Ok("1"),..Default::default()};
  let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tool runtime");
  let mut input=std::io::stdin().lock();let mut output=std::io::stdout().lock();
  loop{let mut line=String::new();if (&mut input).take(1024*1024+1).read_line(&mut line).unwrap_or(0)==0 || line.len()>1024*1024{break;}
@@ -342,15 +381,38 @@ mod tests {
   let root=std::env::temp_dir().join(format!("lumo-gateway-route-{}",uuid::Uuid::new_v4()));std::fs::create_dir_all(&root).unwrap();
   crate::storage::save(&root.join("workspace.json"),&json!({"sessions":[{"id":"s"}],"plugins":[{"id":"test.provider","enabled":true,"manifest":{"permissions":["agent.tools"],"contributes":{"tools":[{"name":"echo","description":"echo text","method":"plugin.command","scope":"session","command":"echo","readOnly":true,"inputSchema":{"type":"object"}}]}}}]})).unwrap();
   let mut servers=vec![json!({"name":"lumo_browser","args":["--browser-mcp",format!("http://{address}/rpc")],"env":{"LUMO_BROWSER_CAPABILITY":"test-capability"}}),json!({"name":"lumo_plugins","args":["--plugin-mcp",root,"s"]})];
-  inject(&mut servers).unwrap();
+  inject(&mut servers,false).unwrap();
   let sources=serde_json::from_str(servers[0]["env"]["LUMO_TOOL_SOURCES"].as_str().unwrap()).unwrap();
   let mut gateway=Gateway{sources,..Default::default()};
+  assert!(gateway.advertised_tools().as_array().unwrap().iter().all(|tool|tool["name"]!="computer_apps"));
   for (module,tool,args) in [("resources","resource_list",json!({})),("plugin:test.provider","test_provider_echo",json!({"commandId":"echo-one","input":{"text":"hello"}}))] {
    let loaded=call(&mut gateway,"tools_load",json!({"module":module,"tools":[tool]})).await;assert_ne!(loaded["result"]["isError"],true);
    let result=call(&mut gateway,"tools_read",json!({"module":module,"tool":tool,"arguments":args})).await;
    assert_eq!(result["result"]["content"][0]["text"],"shared gateway result");
   }
-  let entries=observed.lock().unwrap();assert_eq!(entries.len(),2);assert_eq!(entries[1]["args"]["module"],"plugin:test.provider");
+  if cfg!(target_os="macos") {
+   gateway.skydive_tools=true;
+   let rejected=call(&mut gateway,"computer_apps",json!({"backend":"computer-use"})).await;
+   assert_eq!(rejected["result"]["isError"],true);
+   let direct=call(&mut gateway,"computer_apps",json!({})).await;
+   assert_eq!(direct["result"]["content"][0]["text"],"shared gateway result");
+   let snapshot=json!({"bundleId":"com.apple.finder"});
+   let direct=call(&mut gateway,"computer_snapshot",snapshot.clone()).await;
+   assert_eq!(direct["result"]["content"][0]["text"],"shared gateway result");
+   let batch=json!({"steps":[{"action":"activate","bundleId":"com.apple.finder"}]});
+   let rejected=call(&mut gateway,"tools_read",json!({"module":"computer","tool":"computer_batch","arguments":batch})).await;
+   assert_eq!(rejected["result"]["isError"],true);
+   let direct=call(&mut gateway,"computer_batch",batch.clone()).await;
+   assert_eq!(direct["result"]["content"][0]["text"],"shared gateway result");
+   let direct=call(&mut gateway,"computer_batch",json!({"steps":[]})).await;
+   assert_eq!(direct["result"]["isError"],true);
+  }
+  let entries=observed.lock().unwrap();assert_eq!(entries.len(),if cfg!(target_os="macos"){5}else{2});assert_eq!(entries[1]["args"]["module"],"plugin:test.provider");
+  if cfg!(target_os="macos") {
+   assert_eq!(entries[2]["args"],json!({"module":"computer","tool":"computer_apps","arguments":{}}));
+   assert_eq!(entries[3]["args"],json!({"module":"computer","tool":"computer_snapshot","arguments":{"bundleId":"com.apple.finder"}}));
+   assert_eq!(entries[4]["args"]["tool"],"computer_batch");
+  }
   server.abort();std::fs::remove_dir_all(root).unwrap();
  }
  #[test]

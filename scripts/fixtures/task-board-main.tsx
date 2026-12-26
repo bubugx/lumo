@@ -20,6 +20,7 @@ import {
   refreshTaskInbox,
   useTaskInbox,
 } from "../../apps/desktop/src/lib/task-inbox";
+import { taskInboxNeedsAttention } from "../../apps/desktop/src/lib/task-inbox-attention";
 import { initializeTheme, useTheme } from "../../apps/desktop/src/lib/theme";
 import { useExecutionFloat } from "../../apps/desktop/src/lib/execution-float-state";
 import { useToolDock } from "../../apps/desktop/src/lib/tool-dock";
@@ -504,9 +505,18 @@ async function creation() {
 
 async function dragCard(id: string, destination: Element) {
   const source = await until(() => card(id), "draggable " + id);
-  destination.scrollIntoView({ block: "nearest", inline: "nearest" });
+  destination.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  const target = await until(
+    () => {
+      const to = destination.getBoundingClientRect();
+      const clientX = to.x + to.width / 2;
+      const clientY = to.y + Math.min(60, to.height / 2);
+      const hit = document.elementFromPoint(clientX, clientY);
+      return hit && destination.contains(hit) ? { clientX, clientY } : undefined;
+    },
+    "visible drop target " + destination.getAttribute("data-board-column"),
+  );
   const from = source.getBoundingClientRect();
-  const to = destination.getBoundingClientRect();
   const start = { clientX: from.x + 30, clientY: from.y + 20 };
   source.dispatchEvent(
     new PointerEvent("pointerdown", {
@@ -524,19 +534,17 @@ async function dragCard(id: string, destination: Element) {
   try {
     document.dispatchEvent(
       new PointerEvent("pointermove", {
+        ...target,
         bubbles: true,
         pointerId: 1,
-        clientX: to.x + to.width / 2,
-        clientY: to.y + Math.min(60, to.height / 2),
       }),
     );
     await sleep(50);
     document.dispatchEvent(
       new PointerEvent("pointerup", {
+        ...target,
         bubbles: true,
         pointerId: 1,
-        clientX: to.x + to.width / 2,
-        clientY: to.y + Math.min(60, to.height / 2),
       }),
     );
   } finally {
@@ -558,21 +566,31 @@ async function drag() {
       list.findIndex((entry) => entry.id === b.id) < list.findIndex((entry) => entry.id === a.id)
     );
   }, "native reorder");
-  const beforeInvalid = await item(a.id);
-  await dragCard(a.id, column("done")!);
-  const afterInvalid = await item(a.id);
-  check(
-    taskInboxStage(afterInvalid) === "ready" &&
-      !afterInvalid.sessionId &&
-      afterInvalid.revision === beforeInvalid.revision,
-    "Invalid drop fabricated completion or a run",
-  );
   await dragCard(a.id, column("running")!);
   const real = await stage(a.id, "review");
   check(
     real.state === "started" && real.sessionId && real.runId,
     "Valid ready-to-running drop did not create a real execution",
   );
+  const manualReview = await create("拖动登记待审核");
+  const sessions = sessionCount();
+  for (const [entry, target] of [
+    [b, "done"],
+    [manualReview, "review"],
+  ] as const) {
+    const before = await item(entry.id);
+    await dragCard(entry.id, column(target)!);
+    const recorded = await stage(entry.id, target);
+    check(
+      recorded.recordedStage === target &&
+        recorded.revision > before.revision &&
+        !recorded.sessionId &&
+        !recorded.runId &&
+        recorded.reviews?.some((review) => review.verdict === "record" && !review.runId) &&
+        sessionCount() === sessions,
+      `Manual drop to ${target} must persist a record without creating any execution`,
+    );
+  }
   const order = (await all()).map((entry) => ({
     id: entry.id,
     stage: taskInboxStage(entry),
@@ -776,20 +794,6 @@ async function remove() {
   await select(two);
   await select(running);
   await click("永久删除所选");
-  await until(() => document.querySelector("dialog.lumo-confirm[open]"), "delete confirmation");
-  await click("取消", document.querySelector("dialog.lumo-confirm[open]")!);
-  check(
-    (await all()).some((entry) => entry.id === one.id) &&
-      (await all()).some((entry) => entry.id === two.id) &&
-      taskInboxStage(await item(running.id)) === "running",
-    "Cancelling permanent deletion removed task records",
-  );
-  await click("永久删除所选");
-  const confirm = await until(
-    () => document.querySelector("dialog.lumo-confirm[open]"),
-    "delete confirmation again",
-  );
-  await click("永久删除", confirm);
   await until(async () => {
     const list = await all();
     return !list.some((entry) => [one.id, two.id, running.id].includes(entry.id));
@@ -2205,7 +2209,14 @@ async function statusSync() {
   for (const previous of ["review", "done"] as const) {
     const created = await start(await create(`原会话继续执行（${previous}）`));
     let entry = await cachedStage(created.id, "review");
-    if (previous === "done") entry = await taskInbox.review(entry, "approve", "初始结果已验收");
+    check(taskInboxNeedsAttention(entry), "Review must count toward the task badge");
+    if (previous === "done") {
+      entry = await taskInbox.move(entry, "done", undefined, "初始结果已验收");
+      check(
+        !taskInboxNeedsAttention(cached(entry.id)!),
+        "Accepted task still counts toward the badge",
+      );
+    }
     await boardStage(entry.id, previous);
     const originalRun = entry.runId;
     const sessionId = entry.sessionId!;
@@ -2220,18 +2231,25 @@ async function statusSync() {
     document.execCommand("insertText", false, "BOARD_HOLD：继续完成原任务并检查状态同步");
     const sentAt = performance.now();
     await click("发送任务");
+    useHub.getState().update({ page: "inbox" });
+    await boardStage(entry.id, "running");
     const running = await cachedStage(entry.id, "running");
     const latency = Math.round(performance.now() - sentAt);
     check(
       running.runId && running.runId !== originalRun,
       "Continuation did not select the new actual execution run",
     );
+    check(!taskInboxNeedsAttention(running), "Continued task still counts toward the badge");
     await until(
-      () => document.body.innerText.includes("BOARD_STREAM_HOLD"),
+      () =>
+        useHub
+          .getState()
+          .sessions.find((session) => session.id === sessionId)
+          ?.messages.some((message) =>
+            message.blocks.some((block) => block.text?.includes("BOARD_STREAM_HOLD")),
+          ),
       "real continuation started",
     );
-    useHub.getState().update({ page: "inbox" });
-    await boardStage(entry.id, "running");
     await open(running);
     await until(
       () => document.querySelector(".inbox-task-detail-header")?.textContent?.includes("执行中"),
@@ -2244,6 +2262,7 @@ async function statusSync() {
       .getState()
       .send("BOARD_RELEASE：完成本轮状态验收", [], { sessionId, immediate: true });
     const completed = await cachedStage(entry.id, "review");
+    check(taskInboxNeedsAttention(completed), "Completed run did not restore review attention");
     useHub.getState().update({ page: "inbox" });
     await boardStage(entry.id, "review");
     const full = await item(entry.id);
@@ -2268,7 +2287,7 @@ async function statusSync() {
     });
   }
   check(errors.length === 0, "WebView errors: " + errors.join("\n"));
-  return { cases, manualRefreshes: 0, errors };
+  return { cases, manualRefreshes: 0, attentionTransitionsVerified: true, errors };
 }
 
 const supplementaryEditor = () =>

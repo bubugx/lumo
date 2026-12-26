@@ -1,12 +1,14 @@
 import { create } from "zustand";
 import { useCallback, useSyncExternalStore } from "react";
-import type {
-  MobileSession,
-  RemoteModelOptions,
-  RemoteSessionIndex,
-  RemoteSessionSummary,
-  SavedDevice,
-  Snapshot,
+import {
+  sessionResultReadCapability,
+  type MobileSession,
+  type RemoteModelOptions,
+  type RemoteSessionIndex,
+  type RemoteSessionSummary,
+  type SavedDevice,
+  type SessionResult,
+  type Snapshot,
 } from "@lumo/protocol/remote-types";
 import { createModelCatalogCache } from "@lumo/protocol/remote-model-catalog";
 import { call, errorText } from "./bridge";
@@ -159,6 +161,22 @@ export function computerRequest<T>(
 export function openComputerSession(deviceId: string, sessionId: string, workspaceId?: string) {
   useComputerWorkspace.setState({ active: { deviceId, sessionId, workspaceId } });
   useHub.getState().update({ page: "workbench" });
+}
+
+export function markComputerSessionViewed(
+  deviceId: string,
+  sessionId: string,
+  result?: SessionResult,
+) {
+  const snapshot = devices.snapshotFor(deviceId)?.snapshot;
+  if (!result || result.viewed || !snapshot?.capabilities?.includes(sessionResultReadCapability))
+    return;
+  const current = snapshot.sessions.find((session) => session.id === sessionId);
+  if (current?.messageView !== "full" || current.result?.id !== result.id || current.result.viewed)
+    return;
+  void computerRequest(deviceId, "mark_session_viewed", { sessionId, resultId: result.id }).catch(
+    () => {},
+  );
 }
 
 export function leaveComputerSession() {

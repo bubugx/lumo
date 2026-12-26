@@ -263,6 +263,7 @@ pub async fn task_automation_save(
 ) -> Result<Settings, String> {
     let store = app.state::<crate::Hub>().host.clone();
     let result = tauri::async_runtime::spawn_blocking(move || save_settings(&store, settings)).await.map_err(error)??;
+    let _ = app.emit("task-automation-settings-changed", ());
     changed(&app);
     Ok(result)
 }
@@ -627,36 +628,43 @@ pub(super) async fn cleanup_before_delete(
     tauri::async_runtime::spawn_blocking(move || {
         let hub = next.state::<crate::Hub>();
         let _lock = hub.save_lock.blocking_lock();
-        let terminals = hub.terminals.lock().map_err(error)?;
         let db = hub.host.connection()?;
         let tx = write_transaction(&db)?;
         let mut item = board::command_current(&tx, &request)?;
         if board::is_active_on(&tx, &item)? {
             return Err("执行尚未退出，现场已保留".into());
         }
+        tx.commit().map_err(error)?;
         if let Some(workspace) = item
             .management
             .workspace
             .as_ref()
             .filter(|w| w.status != "released")
         {
-            if terminals.values().any(|t| {
-                std::path::Path::new(&t.cwd).starts_with(&workspace.path)
-                    && t.output.lock().is_ok_and(|o| o.running())
-            }) {
+            let owned = !workspace.custom && workspace.kind != "project";
+            let terminals = hub.terminals.lock().map_err(error)?;
+            let mut active_paths: Vec<_> = terminals.values()
+                .filter(|terminal| terminal.output.lock().is_ok_and(|output| output.running()))
+                .map(|terminal| std::path::PathBuf::from(&terminal.cwd))
+                .collect();
+            if owned && active_paths.iter().any(|path| path.starts_with(&workspace.path)) {
                 return Err("任务仍有运行终端，请先停止后删除".into());
+            }
+            let _terminal_guard = owned.then_some(terminals);
+            for process in hub.runs.blocking_lock().values().filter(|process| !*process.done.borrow()) {
+                active_paths.extend(std::iter::once(&process.request.cwd)
+                    .chain(&process.request.additional_directories).map(std::path::PathBuf::from));
             }
             let archived = item.management.archived_at;
             item.management.archived_at = Some(host_store::now());
-            tx.commit().map_err(error)?;
-            workspace::before_delete(&hub.file, &mut item)?;
+            workspace::before_delete(&hub.file, &mut item, &active_paths)?;
             item.management.archived_at = archived;
             let tx = write_transaction(&db)?;
             board::command_current(&tx, &request)?;
             write_on(&tx, &item)?;
             return tx.commit().map_err(error);
         }
-        tx.commit().map_err(error)
+        Ok(())
     })
     .await
     .map_err(error)?

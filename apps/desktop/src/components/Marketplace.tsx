@@ -1,7 +1,7 @@
 import { CatalogPluginIcon } from "@lumo/ui/plugin-icon";
 import { Empty, LoadingOverlay } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { gt, valid } from "semver";
 import {
@@ -19,7 +19,11 @@ import { InstallationProgress } from "./InstallationProgress";
 import { useHub } from "../lib/store";
 import type { Plugin } from "../lib/types";
 import { preservePluginSettings } from "../lib/plugin-settings";
-import { permissionNames, pluginCompatibilityIssue } from "../lib/plugin-permissions";
+import {
+  permissionNames,
+  pluginCompatibilityIssue,
+  skydivePermissionNotice,
+} from "../lib/plugin-permissions";
 import { serviceAddress } from "../lib/service";
 type Release = {
   iconData?: string;
@@ -39,7 +43,12 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("refresh");
   const [taskId, setTaskId] = useState("");
-  const [dialogOpen, setDialogOpen] = useState(false);
+  const [dialogOpen, setDialogOpenState] = useState(false);
+  const dialogOpenRef = useRef(false);
+  const setDialogOpen = useCallback((open: boolean) => {
+    dialogOpenRef.current = open;
+    setDialogOpenState(open);
+  }, []);
   const [installStatus, setInstallStatus] = useState<"review" | "running" | "succeeded" | "failed">(
     "review",
   );
@@ -52,7 +61,7 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
   const [review, setReview] = useState<Release>();
   useEffect(() => {
     setDialogOpen(false);
-  }, [s.page]);
+  }, [s.page, setDialogOpen]);
   const refresh = async () => {
     if (fetching.current) return;
     fetching.current = true;
@@ -107,7 +116,10 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
         ],
       });
       await useHub.getState().save();
-      if (mounted.current) setInstallStatus("succeeded");
+      if (mounted.current) {
+        setInstallStatus("succeeded");
+        if (dialogOpenRef.current) return;
+      }
       s.notify(
         previous
           ? previous.enabled && !plugin.enabled
@@ -197,7 +209,6 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                         </small>
                       </div>
                       <UiButton
-                        loading={busy === p.id}
                         className="secondary"
                         disabled={
                           !!compatibilityIssue ||
@@ -216,7 +227,11 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                           setDialogOpen(true);
                         }}
                       >
-                        <Download size={14} />
+                        {busy === p.id ? (
+                          <Loader2 size={14} className="spin" aria-hidden="true" />
+                        ) : (
+                          <Download size={14} />
+                        )}
                         {compatibilityIssue
                           ? "需更新客户端"
                           : busy === p.id
@@ -273,6 +288,7 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                   <>
                     <p>安装完成后，可在“已安装”中查看权限并启用插件。</p>
                     <p className="plugin-install-summary">{review.manifest.description}</p>
+                    {review.id === "lumo.skydive" && <p>{skydivePermissionNotice}</p>}
                     <h3>所需权限</h3>
                     {review.manifest.permissions.length ? (
                       <ul className="plugin-install-permissions">
@@ -322,7 +338,9 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                   </Dialog.Close>
                 )}
                 {installStatus === "succeeded" ? (
-                  onInstalled && !s.plugins.find((p) => p.id === review.id)?.enabled ? (
+                  onInstalled &&
+                  review.id !== "lumo.skydive" &&
+                  !s.plugins.find((p) => p.id === review.id)?.enabled ? (
                     <UiButton
                       className="primary"
                       onClick={() => {

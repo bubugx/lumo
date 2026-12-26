@@ -17,7 +17,7 @@ export async function searchConversations(
   for (const session of sessions) {
     if (performance.now() >= deadline) await pause();
     if (signal?.aborted) return [];
-    if (session.archivedAt || session.scheduleId) continue;
+    if (session.archivedAt || session.scheduleId || session.skydive) continue;
 
     let tail = "";
     const matches = (part: string) => {

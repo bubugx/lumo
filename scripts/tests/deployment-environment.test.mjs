@@ -4,6 +4,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
+import { deploymentBash } from "./deployment-bash.mjs";
 import {
   deploymentAdmin,
   deploymentAsset,
@@ -121,17 +122,19 @@ test("Bash loads the same private configuration and renders the template without
       template = resolve(directory, "nginx.conf"),
       target = resolve(directory, "rendered.conf");
     await writeFile(config, "LUMO_PUBLIC_ORIGIN=https://app.example.com\n");
-    const original = "server { server_name __LUMO_SERVER_NAME__; }\n";
+    const original = "# 测试\r\nserver { server_name __LUMO_SERVER_NAME__; }\n";
     await writeFile(template, original);
     const environment = { ...process.env, LUMO_DEPLOY_CONFIG: config };
     for (const key of ["LUMO_PUBLIC_ORIGIN", "LUMO_TLS_IP", "LUMO_TLS_DOMAIN", "LUMO_DEPLOY_ADMIN"])
       delete environment[key];
+    const bash = deploymentBash();
     const render = (env) => {
       const result = spawnSync(
-        "bash",
+        bash,
         [resolve(import.meta.dirname, "../../deploy/install-nginx.sh"), template, target],
         { env, encoding: "utf8" },
       );
+      assert.ifError(result.error);
       assert.equal(result.status, 0, result.stderr);
     };
     render(environment);
@@ -144,5 +147,36 @@ test("Bash loads the same private configuration and renders the template without
       await readFile(target, "utf8"),
       original.replace("__LUMO_SERVER_NAME__", "override.example.com"),
     );
+    for (const source of ["\r\nLUMO_TLS_IP=203.0.113.10\r\n", "LUMO_TLS_IP=203.0.113.10\r\n"]) {
+      await writeFile(config, source);
+      render(environment);
+      assert.equal(
+        await readFile(target, "utf8"),
+        original.replace("__LUMO_SERVER_NAME__", "203.0.113.10"),
+      );
+      render({ ...environment, LUMO_TLS_IP: "203.0.113.20" });
+      assert.equal(
+        await readFile(target, "utf8"),
+        original.replace("__LUMO_SERVER_NAME__", "203.0.113.20"),
+      );
+      assert.equal(await readFile(config, "utf8"), source);
+    }
     assert.equal(await readFile(template, "utf8"), original);
+
+    // Preserve the original line endings and the absence of a final newline.
+    await writeFile(config, "LUMO_TLS_IP=203.0.113.20\n");
+    for (const [eol, end] of [
+      ["\n", "\n"],
+      ["\r\n", "\r\n"],
+      ["\r\n", ""],
+    ]) {
+      const input = Buffer.from("# 站点" + eol + "server_name __LUMO_SERVER_NAME__;" + end);
+      await writeFile(template, input);
+      render(environment);
+      assert.deepEqual(
+        await readFile(target),
+        Buffer.from("# 站点" + eol + "server_name 203.0.113.20;" + end),
+      );
+      assert.deepEqual(await readFile(template), input);
+    }
   }));

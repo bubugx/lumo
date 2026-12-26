@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { useHub } from "../src/lib/store";
 import { manageTaskCenter, remoteSchedule, scheduleRevision } from "../src/lib/task-center";
-import { clearScheduledRuns, saveScheduledTask, runScheduledTask } from "../src/lib/schedules";
+import { clearScheduledRuns, saveScheduledTask, startScheduledTask } from "../src/lib/schedules";
 import type { ScheduledTask } from "../src/lib/types";
 import { taskInbox } from "../src/lib/task-inbox";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
@@ -15,7 +15,7 @@ vi.mock("../src/lib/schedules", () => ({
     const hub = useHub.getState();
     hub.update({ schedules: [...(hub.schedules || []).filter((t) => t.id !== task.id), task] });
   }),
-  runScheduledTask: vi.fn(async () => {}),
+  startScheduledTask: vi.fn(async () => {}),
   deleteScheduledTask: vi.fn(async () => {}),
   setScheduledTaskEnabled: vi.fn(async () => {}),
 }));
@@ -72,7 +72,7 @@ describe("remote task center trust boundary", () => {
         },
       }),
     ).rejects.toThrow("至少选择一个星期");
-    expect(runScheduledTask).not.toHaveBeenCalled();
+    expect(startScheduledTask).not.toHaveBeenCalled();
   });
   test("an older remote form preserves exclusions while an explicit empty list clears them", async () => {
     const task: ScheduledTask = {
@@ -207,7 +207,7 @@ describe("remote task center trust boundary", () => {
     await expect(
       manageTaskCenter("schedule_action", { id: task.id, revision, action: "run" }),
     ).rejects.toThrow("已更新");
-    expect(runScheduledTask).not.toHaveBeenCalled();
+    expect(startScheduledTask).not.toHaveBeenCalled();
   });
   test("saving a complete mobile form clears the previous Agent's optional model fields across JSON", async () => {
     const task: ScheduledTask = {
@@ -257,7 +257,7 @@ describe("remote task center trust boundary", () => {
       }),
     ).rejects.toThrow("不支持自定义模型");
     expect(saveScheduledTask).not.toHaveBeenCalled();
-    expect(runScheduledTask).not.toHaveBeenCalled();
+    expect(startScheduledTask).not.toHaveBeenCalled();
   });
   test("summary omits full prompt and revision while detail preserves the edit snapshot", () => {
     const task: ScheduledTask = {

@@ -1510,7 +1510,6 @@ kbd {
 .mcp-card-servers {
   min-width: 0;
   overflow-y: auto;
-  scrollbar-width: thin;
   overscroll-behavior: contain;
 }
 .mcp-server {
@@ -1871,8 +1870,6 @@ kbd {
   margin-block: 12px;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--input-border) transparent;
 }
 .markdown-table-scroll:focus-visible {
   outline: 1px solid var(--muted);
@@ -2501,7 +2498,6 @@ kbd {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
 .global-search-results {
@@ -3830,8 +3826,6 @@ html.is-dragging-float iframe {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: #dedee1 transparent;
 }
 .execution-item {
   color: #85888d;
@@ -5317,7 +5311,6 @@ html.is-dragging-float iframe {
     0 8px 32px #00000012,
     0 2px 5px #00000006;
   padding: 3px 14px;
-  scrollbar-width: thin;
 }
 .execution-float section + section {
   border-top: 1px solid var(--border);
@@ -6463,15 +6456,22 @@ html.is-dragging-float iframe {
   inset-inline-end: calc(var(--list-trailing-inset) + (var(--list-trailing-size) - 14px) / 2);
   pointer-events: none;
 }
-.session-completed {
+.session-completed,
+.session-error {
   display: grid;
   place-items: center;
+}
+.session-completed {
   color: #287848;
+}
+.session-error {
+  color: var(--danger);
 }
 :root[data-theme="dark"] .session-completed {
   color: #6dcc8a;
 }
-.session-completed::after {
+.session-completed::after,
+.session-error::after {
   content: "";
   width: 6px;
   height: 6px;

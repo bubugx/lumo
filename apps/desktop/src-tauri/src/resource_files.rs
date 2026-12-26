@@ -177,6 +177,22 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn resource_root_matches_scans_and_project_homes_through_an_alias() {
+        let f = Fixture::new();
+        let base = f.0.join("global");
+        fs::write(base.join("AGENTS.md"), "# Global instructions\n").unwrap();
+        let alias = f.0.join("global-alias");
+        std::os::unix::fs::symlink(&base, &alias).unwrap();
+        let root = crate::resource_root(&alias.join("workspace.json")).unwrap();
+        let resources = storage::scan(alias.to_str().unwrap());
+        assert_eq!(resources.len(), 1);
+        assert_eq!(Path::new(&resources[0].path).parent(), Some(Path::new(&root)));
+        let home = crate::projects::managed_home(&alias, "project").unwrap();
+        assert_eq!(home, Path::new(&root).join("projects/project"));
+    }
+
     #[test]
     fn same_name_rules_stay_in_global_and_each_selected_project() {
         let f = Fixture::new();

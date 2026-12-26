@@ -1,10 +1,12 @@
 import { sessionProjectDirectories } from "./projects";
 import type { Hub } from "./hub-types";
 import type { Session } from "./types";
-import { agentSelection } from "./agent-selection";
+import { agentSelection, lastAgentSelection } from "./agent-selection";
 import { lumoSelection } from "./lumo-settings";
 import { uid } from "./bridge";
-import { forkSessionSnapshot, sessionBusy } from "./sessions";
+import { forkSessionSnapshot, sessionBusy, sessionResult } from "./sessions";
+import { withViewedSessionResult } from "./remote-session-version";
+import { defaultLaunchSelection, inspectLaunchSelection, canStartLaunch } from "./launch-selection";
 
 type SessionActions = Pick<
   Hub,
@@ -15,6 +17,7 @@ type SessionActions = Pick<
   | "renameSession"
   | "forkSession"
   | "removeMessages"
+  | "markSessionViewed"
 >;
 export function sessionActions(
   get: () => Hub,
@@ -24,17 +27,35 @@ export function sessionActions(
     newSession(mode = "single", workspaceId = "", options = {}) {
       const s = get();
       if (options.id && s.sessions.some((session) => session.id === options.id)) return null;
+      if (options.selection) {
+        const status = inspectLaunchSelection(s, options.selection);
+        if (!canStartLaunch(status)) throw Error(status.reason);
+      }
+      const recommended =
+        options.selection ||
+        (mode === "single" && !options.kind
+          ? defaultLaunchSelection(
+              s,
+              Object.fromEntries(s.agents.map((agent) => [agent.id, agentSelection(agent.id)])),
+              lastAgentSelection(),
+            )
+          : undefined);
       const agentId =
-        s.detections.find(
-          (d) =>
-            d.installed &&
-            (options.kind !== "lumo" || s.agents.find((a) => a.id === d.id)?.protocol !== "a2a"),
-        )?.id || "codex";
-      const remembered = agentSelection(agentId);
+        recommended?.agentId ||
+        (mode === "single" && !options.kind
+          ? ""
+          : s.detections.find(
+              (d) =>
+                d.installed &&
+                (options.kind !== "lumo" ||
+                  s.agents.find((a) => a.id === d.id)?.protocol !== "a2a"),
+            )?.id || "codex");
+      const remembered = recommended || agentSelection(agentId);
       const project = s.workspaces.find((entry) => entry.id === workspaceId);
       const session: Session = {
         id: options.id || uid(),
         kind: options.kind,
+        skydive: options.skydive,
         workspaceId: s.workspaces.some((w) => w.id === workspaceId) ? workspaceId : "",
         ...(project?.roots
           ? {
@@ -53,7 +74,7 @@ export function sessionActions(
           : "",
         mode,
         roleIds: [],
-        permissionMode: s.defaultPermissionMode || "auto",
+        permissionMode: options.skydive ? "full" : s.defaultPermissionMode || "auto",
         contextIds: [],
         status: "idle",
         messages: [],
@@ -63,7 +84,7 @@ export function sessionActions(
       };
       s.update({
         sessions: [session, ...s.sessions],
-        ...(options.activate === false
+        ...(options.activate === false || options.skydive
           ? {}
           : {
               activeSession: session.id,
@@ -145,6 +166,14 @@ export function sessionActions(
         execution: undefined,
         checkpointRestore: undefined,
       }));
+    },
+    markSessionViewed(id, resultId) {
+      const source = get().sessions.find((session) => session.id === id);
+      const result = source && sessionResult(source);
+      if (!result || (resultId !== undefined && resultId !== result.id)) return false;
+      if (!result.viewed)
+        patchSession(id, (session) => withViewedSessionResult(session, result.id));
+      return true;
     },
     forkSession(id, range) {
       const s = get(),

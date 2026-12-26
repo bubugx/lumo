@@ -1,0 +1,36 @@
+<div id="po">
+  <canvas aria-label="窗景、工位、休息区和橘猫"></canvas>
+  <div id="seats"></div>
+  <button id="cat" aria-label="摸摸小猫" title="摸摸小猫"></button>
+  <header>
+    <div class="chip row">
+      <span class="logo"></span><strong>像素办公室</strong><span id="mode">连接中</span>
+    </div>
+    <nav class="chip">
+      <button id="toggle">查看演示</button><button id="theme" title="切换窗景">日落</button
+      ><button id="pause">暂停动画</button
+      ><button id="refresh" title="刷新会话" aria-label="刷新会话">↻</button>
+    </nav>
+  </header>
+  <footer>
+    <div id="summary" class="chip row"><span id="project"></span><span id="stats"></span></div>
+    <nav class="chip" id="pages">
+      <button id="prev" aria-label="上一间">◀</button><span id="page"></span
+      ><button id="next" aria-label="下一间">▶</button>
+    </nav>
+  </footer>
+  <div id="note" role="status" hidden></div>
+  <article id="card" hidden aria-label="工位详情">
+    <div class="row">
+      <i id="dot"></i><strong id="who"></strong><button id="close" aria-label="关闭详情">✕</button>
+    </div>
+    <div id="state"></div>
+    <div id="task"></div>
+    <div id="detail"></div>
+    <progress id="progress" max="1" value="0"></progress>
+    <div id="history" class="row">
+      <button id="back">‹ 上一项</button><span id="count"></span
+      ><button id="forward">下一项 ›</button>
+    </div>
+  </article>
+</div>

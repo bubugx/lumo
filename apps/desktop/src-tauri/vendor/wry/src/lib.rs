@@ -851,7 +851,7 @@ struct WebViewAttributes<'a> {
 impl WebViewAttributes<'_> {
   // Only Lumo's own app views provide replacement context menus.
   fn lumo_context_menu(&self) -> bool {
-    matches!(self.id, Some("main" | "pet" | "voice"))
+    matches!(self.id, Some("main" | "pet"))
   }
 }
 
@@ -2641,7 +2641,6 @@ mod tests {
     for (id, app_menu) in [
       ("main", true),
       ("pet", true),
-      ("voice", true),
       ("workspace-browser", false),
       ("browser-tab", false),
       ("plugin-panel", false),

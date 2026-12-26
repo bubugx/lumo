@@ -1,3 +1,4 @@
+import { workspaceResourceFilter } from "../lib/resource-scope";
 import { Empty } from "@lumo/ui";
 import { Button as UiButton, Checkbox, Input as UiInput, MessageFeedback } from "@lumo/ui";
 import { useState, useEffect, useId, lazy, Suspense } from "react";
@@ -31,7 +32,7 @@ import {
   setScheduleRunRetention,
 } from "../lib/schedules";
 import {
-  runComputerScheduledTask as runScheduledTask,
+  runComputerScheduledTask,
   saveComputerScheduledTask as saveScheduledTask,
   setComputerScheduledTaskEnabled as setScheduledTaskEnabled,
   deleteComputerScheduledTask as deleteScheduledTask,
@@ -397,6 +398,13 @@ function scheduleNextRun(task: ScheduledTask) {
     ? "一次性已触发（不代表执行成功）"
     : "已暂停";
 }
+function scheduleActivity(task: ScheduledTask, sessions: Session[]) {
+  const run = task.runs[0];
+  if (!run || (run.status !== "thinking" && run.status !== "approval")) return;
+  const session = sessions.find((item) => item.id === run.sessionId);
+  if (session ? !sessionBusy(session) : run.dispatchState === "unknown") return;
+  return (session?.status || run.status) === "approval" ? "等待审批" : "执行中";
+}
 export function SchedulesPage() {
   const localHub = useHub();
   const computerPage = useComputerSchedulePage();
@@ -406,6 +414,7 @@ export function SchedulesPage() {
     computerPage.scope !== "local" && computerPage.scope !== "all" ? computerPage.scope : undefined;
   const [deleting, setDeleting] = useState<ScheduledTask | null>(null);
   const [pending, setPending] = useState(false);
+  const [starting, setStarting] = useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = useState("");
   const [notificationTask, setNotificationTask] = useState<ScheduledTask | null>(null);
   const [notificationIds, setNotificationIds] = useState<string[]>([]);
@@ -437,6 +446,22 @@ export function SchedulesPage() {
     } finally {
       setPending(false);
       setPendingAction("");
+    }
+  };
+  const startRun = async (task: ScheduledTask) => {
+    if (starting.has(task.id) || isScheduledTaskBusy(task.id)) return;
+    setStarting((ids) => new Set(ids).add(task.id));
+    setError("");
+    try {
+      await runComputerScheduledTask(task.id, task);
+    } catch (e) {
+      setError(`定时任务「${task.name}」：${errorText(e)}`);
+    } finally {
+      setStarting((ids) => {
+        const next = new Set(ids);
+        next.delete(task.id);
+        return next;
+      });
     }
   };
   const [editing, setEditing] = useState<ScheduledTask | null>(null);
@@ -595,9 +620,9 @@ export function SchedulesPage() {
               <UiButton
                 className="icon-button"
                 title={`立即运行 ${t.name}`}
-                disabled={pending || isScheduledTaskBusy(t.id)}
-                loading={pendingAction === `run:${t.id}`}
-                onClick={() => void perform(() => runScheduledTask(t.id, true, t), `run:${t.id}`)}
+                disabled={starting.has(t.id) || isScheduledTaskBusy(t.id)}
+                loading={starting.has(t.id)}
+                onClick={() => void startRun(t)}
               >
                 <Play size={15} />
               </UiButton>
@@ -634,7 +659,11 @@ export function SchedulesPage() {
 
             <div className="schedule-card-footer">
               <span>
-                执行记录 <span className="schedule-run-count">{t.runs.length}</span>
+                执行记录{" "}
+                <span className="schedule-run-count">
+                  {computerScheduleSource(t)?.runsTotal ?? t.runs.length}
+                </span>
+                {scheduleActivity(t, s.sessions)}
               </span>
               <UiButton
                 className="text-button"
@@ -976,11 +1005,9 @@ export function SchedulesPage() {
                     <p>任务按计划运行后，执行状态和交付结果会显示在这里。</p>
                     <UiButton
                       className="secondary"
-                      disabled={pending || isScheduledTaskBusy(t.id)}
-                      loading={pendingAction === `run:${t.id}`}
-                      onClick={() =>
-                        void perform(() => runScheduledTask(t.id, true, t), `run:${t.id}`)
-                      }
+                      disabled={starting.has(t.id) || isScheduledTaskBusy(t.id)}
+                      loading={starting.has(t.id)}
+                      onClick={() => void startRun(t)}
                     >
                       <Play size={14} />
                       立即运行一次
@@ -1269,11 +1296,7 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
   }, [agent?.id, project?.id, computerId]);
   const resources = computerId
     ? []
-    : s.resources.filter(
-        (r) =>
-          (project && r.path.startsWith(project.path + "/")) ||
-          (s.libraryRoot && r.path.startsWith(s.libraryRoot + "/")),
-      );
+    : s.resources.filter(workspaceResourceFilter(s.workspaces, s.libraryRoot, value.workspaceId));
   return (
     <Modal
       title={task.name ? "编辑定时任务" : "新建定时任务"}

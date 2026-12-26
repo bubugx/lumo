@@ -48,6 +48,30 @@ import { ToolHistory } from "./ToolHistory";
 import { useToolRequest } from "../lib/tool-navigation";
 import { initialFileView, useFileRequest } from "../lib/file-preview";
 
+function syncToolTab(tab?: ToolTab) {
+  useHub.getState().update({
+    tool: tab ? toolPanelView(tab.kind) : null,
+    pluginId: tab?.pluginId || "",
+    pluginSurface: tab?.kind === "plugin" ? "tool" : "",
+  });
+}
+
+function closeToolTab(tab?: ToolTab) {
+  if (
+    tab?.files?.some((file) => file.dirty) &&
+    !window.confirm("有未保存的文件，确定关闭文件查看器？")
+  )
+    return;
+  if (tab) useToolDock.getState().close(tab.id);
+  const dock = useToolDock.getState();
+  syncToolTab(tab ? dock.tabs.find((next) => next.id === dock.activeId) : undefined);
+}
+
+export function closeActiveTool(sessionId: string) {
+  const dock = useToolDock.getState();
+  closeToolTab(dock.tabs.find((tab) => tab.id === dock.activeId && tab.sessionId === sessionId));
+}
+
 export function ToolPanel({
   activeTab,
   sessionId: requestedSessionId,
@@ -159,15 +183,9 @@ export function ToolPanel({
       live = false;
     };
   }, [sessionId, workspace]);
-  const sync = (tab: ToolTab) =>
-    useHub.getState().update({
-      tool: toolPanelView(tab.kind),
-      pluginId: tab.pluginId || "",
-      pluginSurface: tab.kind === "plugin" ? "tool" : "",
-    });
   const add = (kind: ToolKind, extra: Partial<ToolTab> = {}) => {
     const tab = useToolDock.getState().open(kind, { cwd, sessionId, ...extra });
-    sync(tab);
+    syncToolTab(tab);
     return tab;
   };
   const launch = (id: string, kind: ToolKind, extra: Partial<ToolTab> = {}) => {
@@ -175,7 +193,7 @@ export function ToolPanel({
     if (kind === "sources") {
       const tab = dock.openSource({ cwd, sessionId, attachmentId: extra.attachmentId });
       dock.close(id);
-      sync(tab);
+      syncToolTab(tab);
       return;
     }
     const viewer =
@@ -186,11 +204,11 @@ export function ToolPanel({
     if (viewer) {
       dock.close(id);
       dock.select(viewer.id);
-      sync(viewer);
+      syncToolTab(viewer);
       return;
     }
     const tab = dock.replace(id, kind, { cwd, sessionId, ...extra });
-    if (tab) sync(tab);
+    if (tab) syncToolTab(tab);
   };
   useEffect(() => {
     if (!tool || useHub.getState().tool !== tool) return;
@@ -276,19 +294,7 @@ export function ToolPanel({
   }, [plugins]);
   const select = (tab: ToolTab) => {
     useToolDock.getState().select(tab.id);
-    sync(tab);
-  };
-  const close = (tab: ToolTab) => {
-    if (
-      tab.files?.some((file) => file.dirty) &&
-      !window.confirm("有未保存的文件，确定关闭文件查看器？")
-    )
-      return;
-    const dock = useToolDock.getState();
-    dock.close(tab.id);
-    const next = useToolDock.getState().tabs.find((t) => t.id === useToolDock.getState().activeId);
-    if (next) sync(next);
-    else useHub.getState().update({ tool: null, pluginId: "", pluginSurface: "" });
+    syncToolTab(tab);
   };
   const quickTools: Array<{
     kind: ToolKind;
@@ -423,7 +429,7 @@ export function ToolPanel({
                   <ToolIconButton
                     className="dock-tab-close"
                     tooltip={"关闭标签页：" + tab.title}
-                    onClick={() => close(tab)}
+                    onClick={() => closeToolTab(tab)}
                   >
                     <X size={12} />
                   </ToolIconButton>
@@ -492,7 +498,7 @@ export function ToolPanel({
                   <ToolIconButton
                     className="icon-button"
                     tooltip={`关闭 ${tab.title}`}
-                    onClick={() => close(tab)}
+                    onClick={() => closeToolTab(tab)}
                   >
                     <X size={13} />
                   </ToolIconButton>
@@ -540,7 +546,7 @@ export function ToolPanel({
                       sessionId={tab.sessionId}
                       openRevision={tab.revision}
                       visible={visible}
-                      onClose={() => close(tab)}
+                      onClose={() => closeToolTab(tab)}
                     />
                   ) : tab.cwd || tab.kind === "files" ? (
                     tab.kind === "terminal" && computerReference(tab.sessionId) ? (

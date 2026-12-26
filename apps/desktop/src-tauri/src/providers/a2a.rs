@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::process::Command;
 
+const PROGRESS_BLOCK_BYTES: usize = 16 * 1024;
+
 pub(super) struct A2a;
 
 impl ProviderAdapter for A2a {
@@ -204,6 +206,9 @@ struct Turn {
     state: String,
     final_event: bool,
     messages: HashSet<String>,
+    last_progress: Option<(Option<String>, String)>,
+    progress_count: usize,
+    progress_block_bytes: usize,
     artifacts: Vec<(String, String)>,
     artifact_bytes: usize,
     printed: bool,
@@ -276,7 +281,12 @@ impl Turn {
                             p.emit("notice", json!({"message":if self.state == "working" {"A2A 正在执行"} else {"A2A 已接收任务"}}));
                         }
                     }
-                    self.emit_message(p, &item["status"]["message"]);
+                    let message = &item["status"]["message"];
+                    if self.terminal() {
+                        self.emit_message(p, message);
+                    } else {
+                        self.emit_progress(p, message);
+                    }
                 }
                 self.final_event =
                     item["final"] == true || (item.get("final").is_none() && self.terminal());
@@ -284,6 +294,38 @@ impl Turn {
             _ => return Err("A2A 返回了无法识别的事件".into()),
         }
         Ok(())
+    }
+
+    fn emit_progress(&mut self, p: &Process, item: &Value) {
+        let text = p.redact_response_text(parts(item));
+        if text.trim().is_empty() {
+            return;
+        }
+        let id = item["messageId"].as_str();
+        // A poll may repeat a snapshot, and streams may grow or replace a
+        // status message under the same ID. Keep the newly published text.
+        let suffix = self
+            .last_progress
+            .as_ref()
+            .filter(|(previous_id, _)| previous_id.as_deref() == id)
+            .and_then(|(_, previous)| text.strip_prefix(previous));
+        let update = suffix.unwrap_or(&text);
+        for (index, chunk) in text_chunks(update, PROGRESS_BLOCK_BYTES).enumerate() {
+            // Cumulative updates share a bounded record with the previous text.
+            if index > 0
+                || suffix.is_none()
+                || self.progress_block_bytes + chunk.len() > PROGRESS_BLOCK_BYTES
+            {
+                self.progress_count += 1;
+                self.progress_block_bytes = 0;
+            }
+            self.progress_block_bytes += chunk.len();
+            p.emit(
+                "thought",
+                json!({"id":format!("a2a-progress-{}", self.progress_count),"title":"A2A 执行进度","text":chunk}),
+            );
+        }
+        self.last_progress = Some((id.map(str::to_owned), text));
     }
 
     fn emit_message(&mut self, p: &Process, item: &Value) {
@@ -346,15 +388,9 @@ impl Turn {
         }
         let prefix = if self.printed { "\n\n" } else { "" };
         // Keep each durable event comfortably below the storage event limit.
-        let content = format!("{prefix}{text}");
-        let mut start = 0;
-        while start < content.len() {
-            let mut end = (start + 32 * 1024).min(content.len());
-            while !content.is_char_boundary(end) {
-                end -= 1;
-            }
-            p.emit("text", json!({"text":&content[start..end]}));
-            start = end;
+        let content = p.redact_response_text(format!("{prefix}{text}"));
+        for chunk in text_chunks(&content, 32 * 1024) {
+            p.emit("text", json!({"id":"a2a-answer","delta":true,"text":chunk}));
         }
         self.printed = true;
     }
@@ -397,6 +433,21 @@ impl Turn {
         }
         Ok(())
     }
+}
+
+fn text_chunks(mut text: &str, limit: usize) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let mut end = limit.min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (chunk, remaining) = text.split_at(end);
+        text = remaining;
+        Some(chunk)
+    })
 }
 
 fn parts(item: &Value) -> String {

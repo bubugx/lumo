@@ -1,0 +1,51 @@
+.first-task-card {
+  margin: 12px 24px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  flex-shrink: 0;
+  font-size: 13px;
+  header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  header > svg {
+    color: var(--lumo-brand);
+  }
+  header > .icon-button {
+    margin-left: auto;
+  }
+  p {
+    margin: 10px 0;
+    color: var(--muted);
+    line-height: 1.7;
+  }
+  small {
+    display: block;
+    margin-top: 10px;
+    color: var(--muted);
+    line-height: 1.6;
+  }
+  .first-task-error {
+    color: var(--danger, #b43c3c);
+    overflow-wrap: anywhere;
+  }
+  .first-task-location {
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+}
+.first-task-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 650px) {
+  .first-task-card {
+    margin: 8px;
+    padding: 12px;
+  }
+}

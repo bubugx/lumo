@@ -7,7 +7,7 @@ use std::{
     process::Stdio,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc,
+        Arc, OnceLock,
     },
 };
 use tauri::{AppHandle, Emitter, Manager};
@@ -22,6 +22,12 @@ use tokio::{
 pub(crate) mod context;
 #[path = "providers/mod.rs"]
 mod providers;
+#[path = "skydive_apps.rs"]
+pub(crate) mod skydive_apps;
+#[path = "skydive_direct.rs"]
+pub(crate) mod skydive_direct;
+#[path = "skydive_warm.rs"]
+pub(crate) mod skydive_warm;
 #[path = "engine_history.rs"]
 pub(crate) mod history;
 type EventSink = Arc<dyn Fn(AgentEvent) + Send + Sync>;
@@ -32,7 +38,7 @@ pub(crate) struct Connection {
     pub(crate) session_id: String,
     pub instance_id: Option<String>,
     pub account_generation: u64,
-    pub(crate) native_stamp: Option<context::WorkspaceStamp>,
+    pub(crate) native_stamp: OnceLock<context::WorkspaceStamp>,
     writer: Option<Mutex<ChildStdin>>,
     next: Arc<AtomicU64>,
     current: std::sync::Mutex<std::sync::Weak<Process>>,
@@ -42,10 +48,11 @@ pub(crate) struct Connection {
     initialized: Mutex<Option<Value>>,
     acp_options: Mutex<Value>,
     effective_profile: Option<Profile>,
-    effective_mcp: Vec<Value>,
+    effective_mcp: OnceLock<Vec<Value>>,
     secrets: Vec<String>,
     a2a_endpoint: Option<crate::a2a::Endpoint>,
-    bridge: Option<crate::browser_tools::Lease>,
+    bridge: OnceLock<crate::browser_tools::Lease>,
+    warm_identity: Option<String>,
     pid: Option<u32>,
 }
 impl Connection {
@@ -210,10 +217,10 @@ impl Process {
             if data["text"] == "" { return; }
         }
         let output = if self.connection.a2a_endpoint.is_some() {
-            // Routing headers can contain ordinary words or numbers. Redact
-            // response text without changing task status or context IDs.
+            // The A2A adapter redacts response text before splitting it into
+            // deltas. Routing header values may overlap with event metadata.
             match kind {
-                "text" | "session_title" => Some(&mut data),
+                "session_title" => Some(&mut data),
                 "done" => data.get_mut("error"),
                 _ => None,
             }
@@ -235,6 +242,12 @@ impl Process {
             journal.record(kind, &event.data);
         }
         (self.sink)(event);
+    }
+    fn redact_response_text(&self, mut text: String) -> String {
+        for secret in &self.secrets {
+            text = text.replace(secret, "[redacted]");
+        }
+        text
     }
     pub fn finish(&self, mut data: Value) {
         // A cancelled RPC may settle before the turn supervisor sees the stop.
@@ -591,10 +604,11 @@ pub async fn launch(
     path: String,
     store: crate::host_store::HostStore,
     native_context: Option<Arc<dyn context::NativeContext>>,
+    mode: LaunchMode,
 ) -> Result<Arc<Process>, String> {
     let (publisher, mut failed) = crate::host_events::for_app(app.clone(), store.clone());
     let drain = publisher.drain_handle();
-    let process = launch_context(
+    let process = launch_context_mode(
         req,
         key,
         path,
@@ -604,6 +618,7 @@ pub async fn launch(
         Some(app.clone()),
         true,
         native_context,
+        mode,
     )
     .await?;
     let running = process.clone();
@@ -752,7 +767,7 @@ pub(crate) fn report_skipped_mcp(process: &Process, messages: Vec<String>) {
     }
 }
 async fn launch_context(
-    mut req: RunRequest,
+    req: RunRequest,
     key: Option<String>,
     path: String,
     sink: EventSink,
@@ -760,13 +775,41 @@ async fn launch_context(
     allow_pool: bool,
     native_context: Option<Arc<dyn context::NativeContext>>,
 ) -> Result<Arc<Process>, String> {
+    launch_context_mode(req, key, path, sink, app, allow_pool, native_context, LaunchMode::Turn { skydive_tools: false }).await
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum LaunchMode {
+    Turn { skydive_tools: bool },
+    SkydiveLocal,
+    SkydiveDirect,
+    Prewarm,
+}
+
+async fn launch_context_mode(
+    mut req: RunRequest,
+    key: Option<String>,
+    path: String,
+    sink: EventSink,
+    app: Option<AppHandle>,
+    allow_pool: bool,
+    native_context: Option<Arc<dyn context::NativeContext>>,
+    mode: LaunchMode,
+) -> Result<Arc<Process>, String> {
+    let prewarming = matches!(mode, LaunchMode::Prewarm);
+    let skydive_tools = matches!(mode, LaunchMode::Turn { skydive_tools: true });
     if !std::path::Path::new(&req.cwd).is_dir() {
         return Err("工作目录不存在".into());
     }
     validate_request(&req)?;
-    if req.agent.protocol == "a2a" {
-        let adapter = providers::adapter("a2a")?;
-        let (endpoint, secrets) = crate::a2a::Endpoint::for_run(&req.agent, key)?;
+    if req.agent.protocol == "a2a" || matches!(mode, LaunchMode::SkydiveLocal | LaunchMode::SkydiveDirect) {
+        let adapter = providers::adapter(&req.agent.protocol)?;
+        let (endpoint, secrets) = if req.agent.protocol == "a2a" {
+            let (endpoint, secrets) = crate::a2a::Endpoint::for_run(&req.agent, key)?;
+            (Some(endpoint), secrets)
+        } else {
+            (None, key.into_iter().filter(|value| !value.is_empty()).collect())
+        };
         let (stop, _) = watch::channel(false);
         let connection = Arc::new(Connection {
             id: uuid::Uuid::new_v4().to_string(),
@@ -774,7 +817,7 @@ async fn launch_context(
             session_id: req.session_id.clone(),
             instance_id: None,
             account_generation: 0,
-            native_stamp: None,
+            native_stamp: OnceLock::new(),
             writer: None,
             next: Arc::new(AtomicU64::new(1)),
             current: Default::default(),
@@ -784,10 +827,11 @@ async fn launch_context(
             initialized: Mutex::new(None),
             acp_options: Mutex::new(Value::Null),
             effective_profile: None,
-            effective_mcp: Vec::new(),
+            effective_mcp: OnceLock::new(),
             secrets,
-            a2a_endpoint: Some(endpoint),
-            bridge: None,
+            a2a_endpoint: endpoint,
+            bridge: OnceLock::new(),
+            warm_identity: None,
             pid: None,
         });
         let process = make_process(req, sink, connection, None, adapter, native_context);
@@ -812,7 +856,7 @@ async fn launch_context(
         req.prompt.push_str("\n\n");
         req.prompt.push_str(&title);
     }
-    if req.state_root.is_some() && !req.session_id.is_empty() {
+    if !prewarming && req.state_root.is_some() && !req.session_id.is_empty() {
         let state_file = req.state_root.as_deref().and_then(|root| std::path::Path::new(root).parent()).map(|root|root.join("workspace.json"));
         let project_home = state_file.as_ref().filter(|file|file.is_file())
             .map(|file| crate::data_paths::project_home_for_session(file, &req.session_id)).transpose()?.flatten();
@@ -857,10 +901,22 @@ async fn launch_context(
         .transpose()?
         .flatten();
     let fresh = req.action.as_deref() == Some("textDraft");
-    // Claude stream-json retains one conversation per process. Independent
-    // drafts may only share transports which can create a fresh native session.
-    let pool_key = if allow_pool && adapter.reusable() && (!fresh || matches!(req.agent.protocol.as_str(), "codex" | "acp")) {
-        let configuration = crate::agent_storage::connection_stamp(&req.agent, &prepared)?;
+    // Claude stream-json retains one conversation per process.
+    let can_pool = allow_pool && adapter.reusable()
+        && (!fresh || matches!(req.agent.protocol.as_str(), "codex" | "acp"));
+    let warming = req.agent.protocol == "codex" && req.action.is_none() && req.resume_id.is_none()
+        && (prewarming || skydive_warm::pending(&req.session_id));
+    let configuration = if warming || can_pool {
+        Some(crate::agent_storage::connection_stamp(&req.agent, &prepared)?)
+    } else {
+        None
+    };
+    let warm_identity = if warming {
+        Some(skydive_warm::identity(&req, &path, key.as_deref(), configuration.as_deref().unwrap_or_default()))
+    } else {
+        None
+    };
+    let pool_key = if can_pool {
         let native_stamp = native_context.as_ref().map(|fence| fence.stamp());
         if let Some(stamp) = &native_stamp {
             crate::provider_connections::invalidate_worktree(stamp);
@@ -878,8 +934,8 @@ async fn launch_context(
             crate::provider_connections::take(identity, slot, req.resume_id.as_deref(), &req.session_id, fresh)
         {
             req.profile = connection.effective_profile.clone();
-            req.mcp_servers = connection.effective_mcp.clone();
-            if let Some(bridge) = &connection.bridge {
+            req.mcp_servers = connection.effective_mcp.get().cloned().unwrap_or_default();
+            if let Some(bridge) = connection.bridge.get() {
                 bridge.bind(Some(req.run_id.clone())).await;
             }
             let process =
@@ -891,24 +947,46 @@ async fn launch_context(
     }
     // A retiring idle Codex still owns its thread writer until the OS reaps it.
     crate::provider_connections::wait_retired(req.resume_id.as_deref(), &req.session_id).await?;
-    let bridge = if let Some(app) = &app {
+    let bridge = if let Some(app) = app.as_ref().filter(|_| !prewarming) {
         Some(crate::browser_tools::attach(app.clone(), req.run_id.clone(), &mut req.mcp_servers).await?)
     } else {
         None
     };
     if !matches!(req.action.as_deref(), Some("textDraft" | "accountQuota")) {
-        crate::tool_catalog::inject(&mut req.mcp_servers)?;
+        crate::tool_catalog::inject(&mut req.mcp_servers, skydive_tools)?;
     }
+    if !prewarming {
+        if let Some(connection) = skydive_warm::take(&req.session_id, warm_identity.as_deref()).await {
+            if let Some(bridge) = bridge {
+                let _ = connection.bridge.set(bridge);
+            }
+            if let Some(fence) = &native_context {
+                let _ = connection.native_stamp.set(fence.stamp());
+            }
+            let _ = connection.effective_mcp.set(req.mcp_servers.clone());
+            req.profile = connection.effective_profile.clone();
+            let process = make_process(req, sink, connection, Some(String::new()), adapter, native_context);
+            process.emit("prewarmed", json!({}));
+            report_skipped_mcp(&process, skipped_mcp);
+            supervise_turn(process.clone(), pool_key);
+            return Ok(process);
+        }
+    }
+    let disable_thinking = req.profile.as_ref().is_some_and(|profile| {
+        crate::model_gateway::disables_deepseek_thinking(profile, req.reasoning_effort.as_deref())
+    });
+    let deepseek = req.profile.as_ref().is_some_and(crate::model_gateway::is_official_deepseek);
     let gateway = if let Some(profile) = &req.profile {
         let diagnostics = app.as_ref().and_then(|app| {
             app.try_state::<crate::diagnostics::Diagnostics>()
                 .map(|diagnostics| diagnostics.inner().clone())
         });
         Some(
-            crate::model_gateway::Gateway::start_with_diagnostics(
+            crate::model_gateway::Gateway::start_for_effort(
                 profile,
                 key.as_deref().unwrap_or(""),
                 diagnostics,
+                req.reasoning_effort.as_deref(),
             )
             .await?,
         )
@@ -953,7 +1031,18 @@ async fn launch_context(
     {
         cmd.process_group(0);
     }
-    adapter.configure(&mut cmd, &req)?;
+    if disable_thinking && req.agent.protocol == "claude" {
+        let mut launch = req.clone();
+        launch.reasoning_effort = None;
+        adapter.configure(&mut cmd, &launch)?;
+    } else {
+        adapter.configure(&mut cmd, &req)?;
+    }
+    if deepseek && req.agent.protocol == "codex" {
+        // DeepSeek has no Responses-managed web_search. Lumo's local tools
+        // continue to be attached to the actual thread through MCP.
+        cmd.args(["-c", "web_search=\"disabled\""]);
+    }
     if let Some(profile) = &req.profile {
         let secret = process_key.clone().unwrap_or_default();
         let excluded = req
@@ -969,6 +1058,11 @@ async fn launch_context(
         cmd.env("NO_PROXY", &excluded).env("no_proxy", excluded);
         adapter.configure_model(&mut cmd, &req, profile, &secret)?;
     }
+    #[cfg(windows)]
+    let agent_shim = std::path::Path::new(&req.agent.command)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
     let generation = crate::cli_install::generations::use_program(&req.agent.command)?;
     let mut child = cmd
         .spawn()
@@ -990,26 +1084,6 @@ async fn launch_context(
             secrets.push(token)
         }
     }
-    for server in &req.mcp_servers {
-        for field in ["headers", "http_headers", "env"] {
-            if let Some(map) = server[field].as_object() {
-                for (k, v) in map {
-                    if k.eq_ignore_ascii_case("authorization")
-                        || k.to_lowercase().contains("token")
-                        || k.to_lowercase().contains("key")
-                        || k.to_lowercase().contains("secret")
-                    {
-                        if let Some(s) = v.as_str().filter(|s| !s.is_empty()) {
-                            secrets.push(s.to_string());
-                            if let Some(t) = s.strip_prefix("Bearer ") {
-                                secrets.push(t.to_string())
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
     let connection = Arc::new(Connection {
         id: uuid::Uuid::new_v4().to_string(),
         agent_id: req.agent.id.clone(),
@@ -1019,7 +1093,7 @@ async fn launch_context(
             &req.agent.id,
             req.agent.instance_id.as_deref(),
         ),
-        native_stamp: native_context.as_ref().map(|fence| fence.stamp()),
+        native_stamp: native_context.as_ref().map(|fence| OnceLock::from(fence.stamp())).unwrap_or_default(),
         writer: Some(Mutex::new(stdin)),
         next: Arc::new(AtomicU64::new(1)),
         current: Default::default(),
@@ -1029,10 +1103,11 @@ async fn launch_context(
         initialized: Mutex::new(None),
         acp_options: Mutex::new(Value::Null),
         effective_profile: req.profile.clone(),
-        effective_mcp: req.mcp_servers.clone(),
+        effective_mcp: if prewarming { OnceLock::new() } else { OnceLock::from(req.mcp_servers.clone()) },
         secrets,
         a2a_endpoint: None,
-        bridge,
+        bridge: bridge.map(OnceLock::from).unwrap_or_default(),
+        warm_identity: if prewarming { warm_identity } else { None },
         pid,
     });
     let proc = make_process(req, sink, connection.clone(), None, adapter, native_context);
@@ -1082,6 +1157,22 @@ async fn launch_context(
                 libc::kill(-(pid as i32), libc::SIGTERM);
             }
         }
+        // Batch launchers run as cmd -> node -> codex, or cmd -> PowerShell -> ACP.
+        // Killing cmd alone leaves the worker and its session lock alive. Target the
+        // still-running launcher before reaping it, never a retired PID.
+        #[cfg(windows)]
+        if agent_shim && exit.is_none() && matches!(child.try_wait(), Ok(None)) {
+            if let (Some(id), Some(root)) = (child.id(), std::env::var_os("SystemRoot")) {
+                let mut kill = Command::new(std::path::PathBuf::from(root).join("System32/taskkill.exe"));
+                crate::cli_process::hide_console(&mut kill);
+                kill.args(["/PID", &id.to_string(), "/T", "/F"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                let _ = timeout(Duration::from_secs(5), kill.status()).await;
+            }
+        }
         let _ = child.kill().await;
         let _ = child.wait().await;
         drop(scratch);
@@ -1101,7 +1192,9 @@ async fn launch_context(
             p.approvals.lock().await.clear();
         }
     });
-    supervise_turn(proc.clone(), pool_key);
+    if !prewarming {
+        supervise_turn(proc.clone(), pool_key);
+    }
     Ok(proc)
 }
 fn make_process(
@@ -1116,6 +1209,27 @@ fn make_process(
     let reused_thread = reused_thread.filter(|thread| !thread.is_empty());
     let (cancel, cancel_guard) = watch::channel(false);
     let (done, _) = watch::channel(false);
+    let mut secrets = connection.secrets.clone();
+    for server in &req.mcp_servers {
+        for field in ["headers", "http_headers", "env"] {
+            if let Some(map) = server[field].as_object() {
+                for (k, v) in map {
+                    if k.eq_ignore_ascii_case("authorization")
+                        || k.to_lowercase().contains("token")
+                        || k.to_lowercase().contains("key")
+                        || k.to_lowercase().contains("secret")
+                    {
+                        if let Some(s) = v.as_str().filter(|s| !s.is_empty()) {
+                            secrets.push(s.to_string());
+                            if let Some(t) = s.strip_prefix("Bearer ") {
+                                secrets.push(t.to_string())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     let proc = Arc::new(Process {
         history_capture: Default::default(),
         adapter,
@@ -1133,7 +1247,7 @@ fn make_process(
         title_stream: Default::default(),
         request: req,
         sink,
-        secrets: connection.secrets.clone(),
+        secrets,
         connection: connection.clone(),
         reused_thread,
         connection_reused: reused_connection,
@@ -1188,7 +1302,7 @@ fn supervise_turn(p: Arc<Process>, pool_key: Option<(String, String)>) {
                 }
             }
         }
-        if p.request.agent.protocol == "a2a" {
+        if p.connection.writer.is_none() {
             if p.driver_started.load(Ordering::Acquire) {
                 let mut driver = p.driver_done.subscribe();
                 let _ = driver.wait_for(|done| *done).await;
@@ -1204,7 +1318,7 @@ fn supervise_turn(p: Arc<Process>, pool_key: Option<(String, String)>) {
             && p.pending.lock().await.is_empty()
             && p.approvals.lock().await.is_empty()
             && p.connection.initialized.lock().await.is_some();
-        if let Some(bridge) = &p.connection.bridge {
+        if let Some(bridge) = p.connection.bridge.get() {
             bridge.bind(None).await;
         }
         for (_, tx) in p.pending.lock().await.drain() {

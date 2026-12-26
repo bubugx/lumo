@@ -24,6 +24,7 @@ export interface Agent extends Omit<NativeWire.Agent, "protocol" | "env"> {
   avatar?: string;
 }
 export interface Detection {
+  desktopBundle?: boolean;
   readiness?: "ready" | "login_required" | "unknown" | "unavailable";
   detail?: string;
   id: string;
@@ -205,6 +206,7 @@ export interface SendOptions {
   editMessageId?: string;
   retryMessageId?: string;
   immediate?: boolean;
+  enqueue?: boolean;
   queuedMessageId?: string;
   clientMessageId?: string;
   onAccepted?: () => void;
@@ -364,6 +366,7 @@ export interface Session {
     teamId?: string;
   };
   kind?: "lumo";
+  skydive?: true;
   remoteCreationId?: string;
   historyImport?: {
     key: string;
@@ -434,6 +437,7 @@ export interface Session {
   teamVersions?: Record<string, number>;
   teamStateSequence?: number;
   status: Status;
+  viewedResultId?: string;
   messages: Message[];
   queuedMessages?: Message[];
   nativeIds: Record<string, string>;

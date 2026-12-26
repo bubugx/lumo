@@ -579,3 +579,40 @@
     padding: 10px;
   }
 }
+.client-version-card {
+  margin-top: 16px;
+}
+.client-version-table {
+  font-variant-numeric: tabular-nums;
+}
+.client-version-table tbody th {
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.client-version-table tfoot {
+  background: var(--soft);
+  color: var(--muted);
+}
+.client-version-share {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.client-version-track {
+  flex: 1 1 60px;
+  max-width: 180px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--lumo-brand-soft);
+}
+.client-version-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--lumo-brand);
+}
+.client-version-card .chart-note {
+  margin-bottom: 0;
+}

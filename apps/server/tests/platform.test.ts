@@ -696,6 +696,96 @@ test("telemetry batches are idempotent across lost acknowledgments and retain on
   }
 });
 
+test("client versions use the selected range and platform, with anonymous counts per version", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-02T12:00:00Z") });
+  const app = await createApp({ database: ":memory:", admin, secret: "qa-client-version-metrics" });
+  const device = "client-version-device-1";
+  const report = async (installationId, platform, version?, batchId?) => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/telemetry",
+      headers: version ? { "x-lumo-app-version": version } : undefined,
+      payload: { installationId, platform, batchId, metrics: { launch: 1 } },
+    });
+    assert.equal(response.statusCode, 202, response.body);
+  };
+  try {
+    await report(device, "macos", "0.2.14");
+    t.mock.timers.setTime(Date.parse("2026-12-23T12:00:00Z"));
+    await report(device, "macos", "0.2.15");
+    t.mock.timers.setTime(Date.parse("2026-12-25T12:00:00Z"));
+    await report(device, "macos", "0.2.15+build.27", "client-version-batch-1");
+    await report(device, "macos", "0.2.15+build.27", "client-version-batch-1");
+    await report(device, "macos", "0.2.16");
+    await report("client-version-device-2", "windows", "0.2.16");
+    await report("client-version-device-3", "windows");
+    await report("client-version-device-4", "ios", "/private/user/path");
+    assert.equal((await app.inject("/v1/admin/analytics")).statusCode, 401);
+    const cookie = await login(app);
+    const versions = async (query) =>
+      (await app.inject({ url: "/v1/admin/analytics?" + query, headers: auth(cookie) })).json()
+        .clientVersions;
+    assert.deepEqual(await versions("days=7"), {
+      rows: [
+        { version: "0.2.16", activeInstallations: 2 },
+        { version: "0.2.15", activeInstallations: 1 },
+      ],
+      unreported: 2,
+    });
+    assert.deepEqual(await versions("days=30&platform=macos"), {
+      rows: [
+        { version: "0.2.16", activeInstallations: 1 },
+        { version: "0.2.15", activeInstallations: 1 },
+        { version: "0.2.14", activeInstallations: 1 },
+      ],
+      unreported: 0,
+    });
+    assert.deepEqual(await versions("days=7&platform=windows"), {
+      rows: [{ version: "0.2.16", activeInstallations: 1 }],
+      unreported: 1,
+    });
+    assert.deepEqual(await versions("days=7&platform=ios"), { rows: [], unreported: 1 });
+    assert.deepEqual(await versions("days=7&platform=android"), { rows: [], unreported: 0 });
+  } finally {
+    await app.close();
+  }
+});
+
+test("version statistics bound daily storage and keep counting installs and known versions", async () => {
+  const app = await createApp({ database: ":memory:", admin });
+  const report = async (installationId, platform, version) => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/telemetry",
+      headers: { "x-lumo-app-version": version },
+      payload: { installationId, platform, metrics: { launch: 1 } },
+    });
+    assert.equal(response.statusCode, 202, response.body);
+  };
+  try {
+    for (let patch = 0; patch < 32; patch++)
+      await report("version-catalog-device", "macos", `0.2.${patch}`);
+    await report("version-overflow-device", "macos", "0.2.32");
+    await report("version-known-device", "macos", "0.2.1+build.7");
+    await report("version-catalog-device", "windows", "0.2.32");
+    const headers = auth(await login(app));
+    const mac = (await app.inject({ url: "/v1/admin/analytics?platform=macos", headers })).json();
+    assert.equal(mac.activeInstallations, 3);
+    assert.equal(mac.clientVersions.rows.length, 32);
+    assert.deepEqual(mac.clientVersions.rows[0], { version: "0.2.1", activeInstallations: 2 });
+    assert.equal(mac.clientVersions.unreported, 1);
+    const windows = (
+      await app.inject({ url: "/v1/admin/analytics?platform=windows", headers })
+    ).json();
+    assert.deepEqual(windows.clientVersions, {
+      rows: [{ version: "0.2.32", activeInstallations: 1 }],
+      unreported: 0,
+    });
+  } finally {
+    await app.close();
+  }
+});
+
 test("recommendations are scoped, ordered, admin-only to edit and paginated in audit", async () => {
   const app = await createApp({ database: ":memory:", admin });
   try {

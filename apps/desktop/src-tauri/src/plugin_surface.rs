@@ -363,6 +363,7 @@ pub(crate) fn isolated_builder(
     directory: std::path::PathBuf,
 ) -> WebviewBuilder<tauri::Wry> {
     WebviewBuilder::new(label, WebviewUrl::External(url))
+        .scroll_bar_style(crate::webview_scroll_bar_style())
         // Plugins handle internal drags in the DOM. The native file handler
         // consumes drop events, including Git files dragged into staging.
         .disable_drag_drop_handler()

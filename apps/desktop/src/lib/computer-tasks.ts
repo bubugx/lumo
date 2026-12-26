@@ -19,6 +19,7 @@ import { devices } from "./devices";
 import {
   emptyInboxPage,
   createTaskInboxClient,
+  refreshTaskInbox,
   taskInbox,
   useTaskInbox,
   type TaskInboxClient,
@@ -366,17 +367,16 @@ export function useComputerTaskPage(scopeOverride?: string) {
   );
   const read = async () => {
     if (scope === "local") {
-      const page = await taskInbox.listAll();
-      useTaskInbox.setState({ page });
+      await refreshTaskInbox();
+      const { error } = useTaskInbox.getState();
+      if (error) throw Error(error);
       return;
     }
     const requests: Promise<unknown>[] = [];
-    if (scope === "local" || scope === "all")
-      requests.push(taskInbox.listAll().then((page) => useTaskInbox.setState({ page })));
-    if (scope !== "local")
-      for (const computer of computers)
-        if ((scope === "all" || computer.id === scope) && computer.status === "connected")
-          requests.push(refreshComputerTasks(computer.id));
+    if (scope === "all") requests.push(refreshTaskInbox());
+    for (const computer of computers)
+      if ((scope === "all" || computer.id === scope) && computer.status === "connected")
+        requests.push(refreshComputerTasks(computer.id));
     await Promise.allSettled(requests);
   };
   return { scope, page, pages, refresh: read };

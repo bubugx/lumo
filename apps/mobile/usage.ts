@@ -2,10 +2,12 @@ import { useEffect, useState } from "react";
 import { AppState, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Crypto from "expo-crypto";
+import Constants from "expo-constants";
 import { UsageReporter, type UsageStatus, type UsageQueue } from "@lumo/usage";
 import { mobileService as service } from "./service";
 const enabledKey = "lumo.telemetry",
   queueKey = "lumo.telemetry.queue";
+const appVersion = Constants.expoConfig?.version;
 let reporter: UsageReporter | undefined;
 let start: Promise<void> | undefined;
 let status: UsageStatus = { enabled: true, phase: "idle" };
@@ -50,7 +52,10 @@ function init() {
           const response = await fetch(service + "/v1/telemetry", {
             method: "POST",
             signal: controller.signal,
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              ...(appVersion && { "X-Lumo-App-Version": appVersion }),
+            },
             body: JSON.stringify({
               installationId,
               platform,

@@ -12,7 +12,6 @@ export function taskInboxNeedsAttention(item: TaskInboxItem) {
   return (
     ["clarify", "review"].includes(taskInboxStage(item)) ||
     (taskInboxStage(item) === "ready" && !!item.management?.queueConfirmationRequired) ||
-    !!item.executionWaiting ||
-    item.executionStatus === "error"
+    (!item.recordedStage && (!!item.executionWaiting || item.executionStatus === "error"))
   );
 }

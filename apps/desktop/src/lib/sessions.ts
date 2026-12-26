@@ -1,4 +1,5 @@
 import type { Message, Session } from "./types";
+import type { SessionResult } from "@lumo/protocol/remote-types";
 import { visibleTeamText } from "./team";
 
 export function lastMessage(messages: Message[], predicate: (message: Message) => boolean) {
@@ -11,6 +12,39 @@ export const sessionBusy = (session: Session) =>
   ["thinking", "approval"].includes(session.status) ||
   session.execution?.status === "active" ||
   session.teamRun?.status === "active";
+
+const results = new WeakMap<Session, SessionResult | undefined>();
+
+export function sessionResult(session: Session): SessionResult | undefined {
+  if (results.has(session)) return results.get(session);
+  const result = latestResult(session);
+  results.set(session, result);
+  return result;
+}
+
+function latestResult(session: Session): SessionResult | undefined {
+  if (sessionBusy(session) || session.teamRun?.status === "waiting") return;
+  const last = session.messages.at(-1);
+  const failed =
+    session.status === "error" ||
+    session.teamRun?.status === "error" ||
+    (session.status === "idle" && last?.status === "error");
+  if (!failed && session.status !== "completed") return;
+  const kind = failed ? "error" : "completed";
+  let result: Message | undefined;
+  let at = 0;
+  for (const message of session.messages) {
+    if (failed ? message.status !== "error" : message.role !== "assistant") continue;
+    const finished = Math.max(message.time, message.finishedAt || 0);
+    if (finished < at) continue;
+    result = message;
+    at = finished;
+  }
+  result ??= last;
+  at ||= result?.time || session.created;
+  const id = JSON.stringify([kind, result?.id || session.teamRun?.id || null, at]);
+  return { id, kind, at, viewed: session.viewedResultId === id || undefined };
+}
 
 export function sessionActivity(
   session: { created: number; status: string },
@@ -181,6 +215,7 @@ export function forkSessionSnapshot(
     deviceTask: undefined,
     archivedAt: undefined,
     pinnedAt: undefined,
+    viewedResultId: undefined,
     messages: fork.messages.map((message) => ({
       ...message,
       blocks: message.blocks.map((block) =>

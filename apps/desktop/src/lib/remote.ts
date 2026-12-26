@@ -1,5 +1,5 @@
 import { remoteComposer, remoteMentionIds } from "./remote-composer";
-import { resourceInScope } from "./mention-suggestions";
+import { workspaceResourceFilter } from "./resource-scope";
 import { computerSessionIndex, computerExecutionToken } from "./computer-session-index";
 import { approvalDetails, lumoApproval } from "@lumo/protocol/approval-details";
 import { isLumoReceiptMessage } from "@lumo/protocol/message-text";
@@ -44,6 +44,7 @@ import {
   combinedRemoteScopeCapability,
   positionedScrollCapability,
   remoteScope,
+  sessionResultReadCapability,
   type RemoteAgentSelection,
   type RemoteScope,
 } from "@lumo/protocol/remote-types";
@@ -121,6 +122,7 @@ import {
   lastMessage,
   sessionBusy,
   sessionModeBlockReason,
+  sessionResult,
 } from "./sessions";
 import type { Role } from "./types";
 
@@ -525,7 +527,8 @@ export function createRemote(channel: string) {
     const sessions = hub.sessions
       .filter(
         (session) =>
-          !session.scheduleId || detailed(session.id) || session.id === history?.sessionId,
+          !session.skydive &&
+          (!session.scheduleId || detailed(session.id) || session.id === history?.sessionId),
       )
       .slice()
       .sort(
@@ -546,6 +549,7 @@ export function createRemote(channel: string) {
           session.status === "completed" || session.status === "error"
             ? session.messages.at(-1)?.runId || session.messages.at(-1)?.id
             : undefined,
+        result: sessionResult(session),
         lumoDelegation: session.lumoDelegation,
         detailVersion: remoteSessionVersion(session, hub.roles, hub.workspaces),
         messageView: detailed(session.id) || history ? "full" : "preview",
@@ -869,6 +873,7 @@ export function createRemote(channel: string) {
           "desktop_queue_tray_v1",
           "message_history",
           "session_cache",
+          sessionResultReadCapability,
           "device_tasks",
           "device_context_v1",
           "collaboration_workcopies",
@@ -975,12 +980,16 @@ export function createRemote(channel: string) {
   ) {
     if (!Array.isArray(value) || value.length > 100) throw Error("会话资源无效，请重新选择");
     const project = hub.workspaces.find((item) => item.id === workspaceId && !item.hidden);
+    const inScope = workspaceResourceFilter(
+      hub.workspaces,
+      hub.libraryRoot,
+      project?.id,
+      directory,
+    );
     const available = new Set(
       hub.resources
         .filter(
-          (resource) =>
-            ["skill", "rule", "knowledge"].includes(resource.kind) &&
-            resourceInScope(resource, project?.path, directory, hub.libraryRoot),
+          (resource) => ["skill", "rule", "knowledge"].includes(resource.kind) && inScope(resource),
         )
         .map(({ id }) => id),
     );
@@ -1793,7 +1802,7 @@ export function createRemote(channel: string) {
     }
     if (request.method === "view_session") {
       const session = hub.sessions.find((session) => session.id === args.sessionId);
-      if (!session) throw Error("电脑上找不到这段会话。");
+      if (!session || session.skydive) throw Error("电脑上找不到这段会话。");
       if (selectedSession !== session.id) sideSession = "";
       selectedSession = session.id;
       snapshotCache = undefined;
@@ -1984,7 +1993,7 @@ export function createRemote(channel: string) {
       if (!useRemote.getState().approved) throw Error("电脑授权已失效，请重新连接");
       const sideSource =
         typeof args.sideOf === "string"
-          ? hub.sessions.find((session) => session.id === args.sideOf)
+          ? hub.sessions.find((session) => session.id === args.sideOf && !session.skydive)
           : undefined;
       if (
         args.sideOf !== undefined &&
@@ -2029,7 +2038,12 @@ export function createRemote(channel: string) {
       return { id: session.id };
     }
     const session = hub.sessions.find((s) => s.id === args.sessionId);
-    if (!session) throw new Error("会话不存在");
+    if (!session || session.skydive) throw new Error("会话不存在");
+    if (request.method === "mark_session_viewed") {
+      if (typeof args.resultId !== "string" || !args.resultId) throw Error("执行结果标识无效");
+      if (hub.markSessionViewed(session.id, args.resultId)) await hub.save();
+      return { ok: true };
+    }
     if (request.method === "desktop_workspace")
       return desktopWorkspace.dispatch(
         hub,
@@ -2112,7 +2126,9 @@ export function createRemote(channel: string) {
     if (request.method === "get_project_git") {
       const cwd =
         session.directory || hub.workspaces.find((w) => w.id === session.workspaceId)?.path;
-      return cwd ? call("project_git_info", { cwd }) : { repository: false };
+      return cwd
+        ? call("project_git_info", { cwd, ...(args.branchOnly === true && { branchOnly: true }) })
+        : { repository: false };
     }
     if (request.method === "set_session_agent") {
       if (session.archivedAt) throw Error("请先恢复归档会话");
@@ -2428,12 +2444,21 @@ export function createRemote(channel: string) {
           .join("\n\n").length > 100000
       )
         throw new Error("任务内容应为 1–100000 字");
+      const requestedMentions = args.mentionIds === undefined ? [] : args.mentionIds;
+      if (
+        !Array.isArray(requestedMentions) ||
+        requestedMentions.length > 30 ||
+        requestedMentions.some((id: unknown) => typeof id !== "string")
+      )
+        throw Error("引用内容已变更，请刷新建议后重新选择");
+      // Remote clients send [] even for plain text. A slow mount must not
+      // delay the receipt when there is no reference or command to resolve.
       const composer =
-        !original && (args.mentionIds !== undefined || args.text.trimStart().startsWith("/"))
+        !original && (requestedMentions.length > 0 || args.text.trimStart().startsWith("/"))
           ? await remoteComposer(hub, session)
           : undefined;
       const mentionIds = composer
-        ? remoteMentionIds(args.mentionIds || [], composer.catalog)
+        ? remoteMentionIds(requestedMentions, composer.catalog)
         : undefined;
       const sent = hub.send(args.retry && original ? messageBody(original) : args.text, files, {
         sessionId: session.id,

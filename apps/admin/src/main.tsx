@@ -21,12 +21,13 @@ import {
   Megaphone,
   HeartHandshake,
 } from "lucide-react";
-import { Auth, Brand, Modal, useAccount } from "@lumo/web-shared";
+import { Brand, Modal, useAccount } from "@lumo/web-shared";
 import "@lumo/web-shared/style.less";
 import "./style.less";
 import { Feedback } from "./Feedback";
 import { ClientReleases } from "./ClientReleases";
 import { LoadingState } from "./LoadingState";
+import { AdminLogin } from "./AdminLogin";
 const Analytics = lazy(() => import("./Analytics"));
 
 const statuses = {
@@ -201,12 +202,7 @@ function App() {
         </section>
       </main>
     );
-  if (!user)
-    return (
-      <main className="admin-auth">
-        <Auth admin onLogin={account.onLogin} notice={account.error} />
-      </main>
-    );
+  if (!user) return <AdminLogin onLogin={account.onLogin} notice={account.error} />;
   return (
     <div className="admin-shell">
       <aside className="admin-nav">

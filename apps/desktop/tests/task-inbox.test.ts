@@ -94,6 +94,20 @@ beforeEach(() => {
 });
 
 describe("task inbox workbench service", () => {
+  it("can accept a manual delivery with prior execution history but cannot restart it as rework", () => {
+    const manual = item("manual-review", {
+      state: "started",
+      stage: "review",
+      recordedStage: "review",
+      sessionId: "old-session",
+      runId: "old-run",
+      executionLinked: true,
+    });
+    expect(taskInboxCanMove(manual, "done")).toBe(true);
+    expect(taskInboxCanMove(manual, "running")).toBe(false);
+    expect(taskInboxCanMove({ ...manual, recordedStage: undefined }, "running")).toBe(true);
+  });
+
   it("submits external progress for review without offering to stop a local execution", async () => {
     const running = item("external", { stage: "running", recordedStage: "running" });
     expect(taskInboxStatus(running)).toBe("外部执行中");

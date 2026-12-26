@@ -723,7 +723,7 @@ pub(crate) async fn dispatch(
         }
         let scope = args["scope"].as_str().unwrap_or("project");
         let root = if scope == "global" {
-            crate::resource_root(&app.state::<crate::Hub>())?
+            crate::resource_root(&app.state::<crate::Hub>().file)?
         } else {
             run.request.cwd.clone()
         };

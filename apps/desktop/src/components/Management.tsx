@@ -1,13 +1,9 @@
-import {
-  ModelRecommendations,
-  modelInterfaces,
-  modelProtocols,
-  type ModelEndpoints,
-} from "./ModelRecommendations";
+import { ModelProfileForm } from "./ModelProfileForm";
+import { ModelRecommendations, modelProtocols, type ModelEndpoints } from "./ModelRecommendations";
 import { A2aAgents } from "./A2aAgents";
 import { LumoSettingsPanel } from "./LumoSettings";
 import { saveRole } from "../lib/role-persistence";
-import { VoiceSettingsPanel } from "./VoiceInput";
+import { DictationSettings } from "./VoiceInput";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { useShallow } from "zustand/react/shallow";
 import { Empty } from "@lumo/ui";
@@ -40,8 +36,6 @@ const ConversationShareManager = lazy(() =>
 import { AgentMark as SharedAgentMark } from "./AgentMark";
 import {
   Check,
-  Eye,
-  EyeOff,
   Archive,
   BookOpen,
   Bell,
@@ -319,7 +313,7 @@ function General() {
           </div>
         </div>
       </section>
-      <VoiceSettingsPanel />
+      <DictationSettings />
       <section className="setting-section" aria-label="资源与帮助">
         <div className="setting-row">
           <div>
@@ -340,13 +334,19 @@ function General() {
         </div>
         <div className="setting-row">
           <div>
-            <strong>新手引导</strong>
+            <strong>开始使用 Lumo</strong>
           </div>
           <UiButton
             className="secondary"
             onClick={() => window.dispatchEvent(new CustomEvent("lumo:onboarding"))}
           >
-            查看引导
+            开始设置
+          </UiButton>
+          <UiButton
+            className="secondary"
+            onClick={() => window.dispatchEvent(new CustomEvent("lumo:feature-tour"))}
+          >
+            了解功能
           </UiButton>
         </div>
       </section>
@@ -356,7 +356,7 @@ function General() {
 }
 function Agents() {
   const [tab, setTab] = useState<"local" | "a2a">("local");
-  const [installing, setInstalling] = useState(false);
+  const [installing, setInstalling] = useState<string>();
   const [editingA2a, setEditingA2a] = useState<Agent>();
   const hasA2aAgents = useHub((s) => s.agents.some((agent) => agent.protocol === "a2a"));
   const detecting = useHub((s) => s.detecting);
@@ -408,7 +408,7 @@ function Agents() {
             </UiButton>
           )}
           {isLocal ? (
-            <UiButton className="primary" onClick={() => setInstalling(true)}>
+            <UiButton className="primary" onClick={() => setInstalling("")}>
               <Download size={14} />
               安装管理
             </UiButton>
@@ -436,18 +436,27 @@ function Agents() {
         </div>
       </div>
       <div id="agents-tab-panel" role="tabpanel" aria-labelledby={`agents-tab-${tab}`}>
-        {isLocal ? <LocalAgents /> : <A2aAgents editing={editingA2a} onEdit={setEditingA2a} />}
+        {isLocal ? (
+          <LocalAgents onInstall={setInstalling} />
+        ) : (
+          <A2aAgents editing={editingA2a} onEdit={setEditingA2a} />
+        )}
       </div>
-      {installing && <CliManager onClose={() => setInstalling(false)} />}
+      {installing !== undefined && (
+        <CliManager initialAgent={installing} onClose={() => setInstalling(undefined)} />
+      )}
     </>
   );
 }
 
-function LocalAgents() {
+function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
   const [accounts, setAccounts] = useState<Agent | null>(null);
   const [query, setQuery] = useState("");
   const s = useHub(),
     [editing, setEditing] = useState<Agent | null>(null);
+  const missingDesktop = s.detections.find(
+    (d) => d.id === "zcode" && d.desktopBundle && !d.installed && matchesSearch(query, "ZCode"),
+  );
   const installed = s.agents.filter(
     (a) => a.protocol !== "a2a" && s.detections.some((d) => d.id === a.id && d.installed),
   );
@@ -455,10 +464,26 @@ function LocalAgents() {
     <>
       <ManagementSearch value={query} onChange={setQuery} label="搜索 Agent" />
       <div className="settings-list">
+        {missingDesktop && (
+          <article className="setting-row">
+            <div>
+              <strong>ZCode</strong>
+              <p>{missingDesktop.detail}</p>
+            </div>
+            <UiButton className="secondary" onClick={() => onInstall("zcode")}>
+              安装独立 CLI
+            </UiButton>
+          </article>
+        )}
         {installed
           .filter((a) => matchesSearch(query, a.name, a.command, a.description))
           .map((a) => {
             const d = s.detections.find((d) => d.id === a.id);
+            const desktopZcode = a.id === "zcode" && d?.desktopBundle;
+            const detail =
+              d?.readiness === "login_required" && a.protocol === "claude"
+                ? "可选择已配置 API Key 的自定义模型直接运行。使用 Claude 原生模型时，请从「账号」登录。"
+                : d?.detail;
             return (
               <article className="setting-row" key={a.id}>
                 <AgentMark agent={a} />
@@ -481,24 +506,27 @@ function LocalAgents() {
                   <p className="agent-version" title={d?.version || d?.path || a.command}>
                     {d?.version || d?.path || a.command}
                   </p>
-                  {d?.readiness !== "ready" && (
-                    <p className={`agent-readiness ${d?.readiness || "unknown"}`}>
-                      {d?.readiness === "login_required" && a.protocol === "claude"
-                        ? "可选择已配置 API Key 的自定义模型直接运行。使用 Claude 原生模型时，请从「账号」登录。"
-                        : d?.detail || "已检测到 CLI，首次任务时验证可用性。"}
-                    </p>
+                  {detail && d?.readiness !== "ready" && (
+                    <p className={`agent-readiness ${d?.readiness || "unknown"}`}>{detail}</p>
                   )}
                 </div>
-                <UiButton className="secondary" onClick={() => setAccounts(a)}>
-                  {a.id === "deveco" ? "使用设置" : "账号"}
-                </UiButton>
+                {desktopZcode ? (
+                  <UiButton className="secondary" onClick={() => onInstall(a.id)}>
+                    安装独立 CLI
+                  </UiButton>
+                ) : (
+                  <UiButton className="secondary" onClick={() => setAccounts(a)}>
+                    {a.id === "deveco" ? "使用设置" : "账号"}
+                  </UiButton>
+                )}
                 <UiButton className="secondary" onClick={() => setEditing(a)}>
                   配置
                 </UiButton>
               </article>
             );
           })}
-        {!installed.filter((a) => matchesSearch(query, a.name, a.command, a.description)).length &&
+        {!missingDesktop &&
+          !installed.filter((a) => matchesSearch(query, a.name, a.command, a.description)).length &&
           (s.detecting ? (
             <div className="empty-state" role="status">
               正在检测…
@@ -634,7 +662,7 @@ function Models() {
           支持的模型能力切换。
         </p>
       </details>
-      {editing && <ModelForm {...editing} onClose={() => setEditing(null)} />}
+      {editing && <ModelProfileForm {...editing} onClose={() => setEditing(null)} />}
     </>
   );
 }
@@ -843,7 +871,14 @@ function Plugins({ target }: { target?: SettingsTarget }) {
             <BookOpen size={15} />
             开发文档
           </UiButton>
-          <UiButton className="primary" onClick={() => void s.installPlugin()}>
+          <UiButton
+            className="primary"
+            onClick={() =>
+              void s.installPlugin().then((plugin) => {
+                if (plugin?.id === "lumo.skydive") setPermissionPlugin(plugin.id);
+              })
+            }
+          >
             <Download size={15} />
             导入插件
           </UiButton>
@@ -1082,198 +1117,6 @@ function AgentForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
             取消
           </UiButton>
           <UiButton className="primary">
-            <Save size={14} />
-            保存配置
-          </UiButton>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-function ModelForm({
-  profile,
-  endpoints,
-  onClose,
-}: {
-  profile: Profile;
-  endpoints?: ModelEndpoints;
-  onClose: () => void;
-}) {
-  const s = useHub();
-  const [form, setForm] = useState(profile);
-  const [key, setKey] = useState("");
-  const [showKey, setShowKey] = useState(false);
-  const [keyLoading, setKeyLoading] = useState(profile.hasKey);
-  useEffect(() => {
-    let alive = true;
-    if (profile.hasKey)
-      void call<string>("load_model_key", { profileId: profile.id })
-        .then((value) => {
-          if (alive) setKey(value);
-        })
-        .catch(() => {
-          if (alive) setError("已配置密钥，但读取失败，请重新打开或输入新密钥");
-        })
-        .finally(() => {
-          if (alive) setKeyLoading(false);
-        });
-    return () => {
-      alive = false;
-    };
-  }, [profile.id, profile.hasKey]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  return (
-    <Modal
-      title={s.profiles.some((item) => item.id === profile.id) ? "编辑模型配置" : "添加模型配置"}
-      onClose={onClose}
-    >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void (async () => {
-            setBusy(true);
-            setError("");
-            try {
-              const url = new URL(form.baseUrl);
-              if (!["https:", "http:"].includes(url.protocol)) throw Error("地址必须使用 HTTP(S)");
-              if (!profile.hasKey && !key) throw Error("请填写 API Key");
-              if (key) await call("save_model_key", { profileId: form.id, key });
-              s.update({
-                profiles: [
-                  ...s.profiles.filter((p) => p.id !== form.id),
-                  { ...form, hasKey: !!key || profile.hasKey },
-                ],
-              });
-              await s.save();
-              onClose();
-            } catch (e) {
-              setError(errorText(e));
-            } finally {
-              setBusy(false);
-            }
-          })();
-        }}
-      >
-        <label>
-          配置名称
-          <UiInput
-            required
-            value={form.name}
-            placeholder="例如：我的 OpenAI / 公司网关"
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-          />
-        </label>
-        {endpoints ? (
-          <label>
-            供应商接口
-            <Select
-              label="供应商接口"
-              value={form.protocol}
-              options={modelProtocols
-                .filter((protocol) => endpoints[protocol])
-                .map((value) => ({ value, label: modelInterfaces[value] }))}
-              onValueChange={(value) => {
-                const protocol = value as Profile["protocol"];
-                setForm({ ...form, protocol, baseUrl: endpoints[protocol] ?? "" });
-              }}
-            />
-          </label>
-        ) : (
-          <details className="model-advanced">
-            <summary>高级设置</summary>
-            <label>
-              供应商接口
-              <SelectField
-                value={form.protocol}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    protocol: e.target.value as Profile["protocol"],
-                  })
-                }
-              >
-                <option value="auto">自动识别（推荐）</option>
-                <option value="responses">OpenAI Responses</option>
-                <option value="anthropic">Anthropic Messages</option>
-                <option value="openai">OpenAI Chat Completions</option>
-              </SelectField>
-            </label>
-            <p className="form-hint">自动识别失败时再手动选择。</p>
-          </details>
-        )}
-        <label>
-          Base URL
-          <UiInput
-            required
-            type="url"
-            value={form.baseUrl}
-            onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
-          />
-        </label>
-        <label>
-          模型 ID
-          <UiInput
-            required
-            value={form.model}
-            placeholder="填写供应商实际支持的模型 ID"
-            onChange={(e) => setForm({ ...form, model: e.target.value })}
-          />
-        </label>
-        <label>
-          API Key
-          <span className="secret-input">
-            <UiInput
-              aria-label="API Key"
-              type={showKey ? "text" : "password"}
-              autoComplete="off"
-              spellCheck={false}
-              value={key}
-              disabled={keyLoading}
-              placeholder={keyLoading ? "正在读取已保存的密钥…" : "输入你的 API Key"}
-              onChange={(e) => setKey(e.target.value)}
-            />
-            <UiButton
-              type="button"
-              className="icon-button"
-              disabled={keyLoading || !key}
-              aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
-              aria-pressed={showKey}
-              onClick={() => setShowKey((value) => !value)}
-            >
-              {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
-            </UiButton>
-          </span>
-        </label>
-        <p className="form-hint">
-          <ShieldCheck size={13} />
-          API Key 保存在本机，仅当前用户可读写。
-          {endpoints && "调用模型时，密钥将发送至上方地址。"}
-        </p>
-        {error && <MessageFeedback>{error}</MessageFeedback>}
-        <div className="modal-actions">
-          {s.profiles.some((p) => p.id === profile.id) && (
-            <UiButton
-              type="button"
-              className="text-button danger"
-              onClick={() =>
-                void call("save_model_key", { profileId: profile.id, key: "" })
-                  .then(() => {
-                    s.update({
-                      profiles: s.profiles.filter((p) => p.id !== profile.id),
-                    });
-                    onClose();
-                  })
-                  .catch((e) => setError(errorText(e)))
-              }
-            >
-              删除配置与密钥
-            </UiButton>
-          )}
-          <UiButton type="button" className="secondary" onClick={onClose}>
-            取消
-          </UiButton>
-          <UiButton loading={busy} className="primary" disabled={busy || keyLoading}>
             <Save size={14} />
             保存配置
           </UiButton>

@@ -1,13 +1,15 @@
+import { workspaceResourceFilter } from "../lib/resource-scope";
 import { useConversationShareMode } from "../lib/conversation-share-mode";
 import { a2aAgentId, a2aMentions } from "../lib/a2a";
 import { projectRoots } from "../lib/projects";
 import { VoiceButton } from "./VoiceInput";
+import { useComposerVoice } from "../lib/use-composer-voice";
 import { LumoActivity } from "./LumoActivity";
+import { FirstTaskCard } from "./FirstTaskCard";
 import { watchLumoWork } from "../lib/lumo-work-host";
 import { useComposerDropZone } from "../lib/use-composer-drop-zone";
 import { browserReferenceFile } from "../lib/composer-browser-reference";
-import { voice, matchesVoiceTarget, registerVoiceComposer } from "../lib/voice";
-import { resourceMentions } from "../lib/mention-suggestions";
+import { resourceCandidates } from "../lib/mention-suggestions";
 import { lumoMention } from "../lib/lumo-guide";
 import type { MentionCandidate } from "../lib/mention-suggestions";
 import { composerReferenceSources } from "../lib/composer-references";
@@ -31,7 +33,8 @@ import { workflowAssistantEnabled, WORKFLOW_CAPTURE } from "../lib/workflow-auth
 import { ComposerAttachments, useComposerAttachments } from "./ComposerAttachments";
 import { ConversationComposerToolbar } from "./ConversationComposerToolbar";
 import { DevicePicker, useConversationDevices } from "./DevicePicker";
-import { rememberAgentSelection } from "../lib/agent-selection";
+import { agentSelection, lastAgentSelection, rememberAgentSelection } from "../lib/agent-selection";
+import { defaultLaunchSelection, inspectLaunchSelection } from "../lib/launch-selection";
 import { DesignReferences } from "./DesignReferences";
 import { lazyView } from "./lazy-view";
 import { Button as UiButton } from "@lumo/ui";
@@ -202,6 +205,7 @@ export const Conversation = memo(function Conversation({
       page: state.page,
       plugins: state.plugins,
       profiles: state.profiles,
+      providerInstances: state.providerInstances,
       reportedCommands: state.reportedCommands,
       resources: state.resources,
       roles: state.roles,
@@ -320,15 +324,6 @@ export const Conversation = memo(function Conversation({
   const [contextKind, setContextKind] = useState<ContextKind | null>(null);
   const editorRef = useRef<RichEditorHandle>(null);
   useEffect(() => {
-    const focus = (event: Event) => {
-      const target = (event as CustomEvent<{ sessionId?: string; workspaceId: string }>).detail;
-      if (!hidden && target.sessionId === session?.id && target.workspaceId === workspaceId)
-        editorRef.current?.focus();
-    };
-    window.addEventListener("lumo:voice-inserted", focus);
-    return () => window.removeEventListener("lumo:voice-inserted", focus);
-  }, [session?.id, workspaceId, hidden]);
-  useEffect(() => {
     const focus = () => editorRef.current?.focus();
     window.addEventListener("lumo:collaboration-compose", focus);
     return () => window.removeEventListener("lumo:collaboration-compose", focus);
@@ -426,13 +421,29 @@ export const Conversation = memo(function Conversation({
     () => s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed)),
     [s.agents, s.detections],
   );
-  const agent = session?.agentId ? s.agents.find((a) => a.id === session.agentId) : installed[0];
+  const launch = !session
+    ? defaultLaunchSelection(
+        s,
+        Object.fromEntries(s.agents.map((item) => [item.id, agentSelection(item.id)])),
+        lastAgentSelection(),
+      )
+    : undefined;
+  const agent = s.agents.find((item) => item.id === (session ? session.agentId : launch?.agentId));
+  const launchChoice = session || launch;
+  const launchStatus =
+    launchChoice && !session?.messages.length && !session?.kind && session?.mode !== "team"
+      ? inspectLaunchSelection(s, launchChoice)
+      : undefined;
   const a2aSuggestions = embedded || session?.mode === "team" ? [] : a2aMentions(s.agents);
   const project = s.workspaces.find((w) => w.id === workspaceId);
-  const resourcePath = project?.path || session?.directory;
   const resourceSuggestions = useMemo(
-    () => resourceMentions(s.resources, resourcePath, s.libraryRoot),
-    [s.resources, resourcePath, s.libraryRoot],
+    () =>
+      resourceCandidates(
+        s.resources.filter(
+          workspaceResourceFilter(s.workspaces, s.libraryRoot, workspaceId, session?.directory),
+        ),
+      ),
+    [s.resources, s.workspaces, workspaceId, session?.directory, s.libraryRoot],
   );
   const memberSuggestions = useMemo(
     () => callableRoles(s.roles, s.detections),
@@ -765,37 +776,27 @@ export const Conversation = memo(function Conversation({
       release();
     }
   };
-  const voiceSubmitRef = useRef<(value: string) => Promise<void>>(async () => {});
-  voiceSubmitRef.current = async (value) => {
-    if (sendingDrafts.current.has(draftOwner) || importing || pendingDesignReferences.length)
-      throw new Error("输入内容仍在处理中，请稍后发送。");
-    const { mentionIds } = getDraft();
-    if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE))
-      throw new Error("请先配置可用的 Agent。文字已保留。");
-    if (/^\/(?:new|status|goal|loop)(?:\s|$)/.test(value.trim()))
-      throw new Error("这条输入需要在会话中确认后执行。");
-    if (!(await submitDraft(value, true)))
-      throw new Error("消息尚未提交，文字已保留，请检查输入框中的提示。");
-  };
-  useEffect(() => {
-    if (hidden) return;
-    return registerVoiceComposer(
-      { sessionId: session?.id, workspaceId, name: session?.name || "新会话" },
-      (value) => voiceSubmitRef.current(value),
-    );
-  }, [session?.id, workspaceId, hidden]);
+  const share = useConversationShareMode(session?.id);
+  const canDictate = !hidden && !inert && !share?.preview && !session?.archivedAt;
+  const dictation = useComposerVoice(draftOwner, canDictate, {
+    read: () => getDraft().text,
+    write: (text) => updateDraft((draft) => (draft.text === text ? draft : { ...draft, text })),
+    submit: async (value) => {
+      if (sendingDrafts.current.has(draftOwner) || importing || pendingDesignReferences.length)
+        throw new Error("输入内容仍在处理中，请稍后发送。");
+      const { mentionIds } = getDraft();
+      if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE))
+        throw new Error("请先配置可用的 Agent。文字已保留。");
+      if (/^\/(?:new|status|goal|loop)(?:\s|$)/.test(value.trim()))
+        throw new Error("这条输入需要在会话中确认后执行。");
+      if (!(await submitDraft(value, true)))
+        throw new Error("消息尚未提交，文字已保留，请检查输入框中的提示。");
+    },
+  });
   const submit = async (override?: string) => {
-    if (
-      matchesVoiceTarget({ sessionId: session?.id, workspaceId, name: "" }) &&
-      ["starting", "listening", "processing"].includes(voice.state.phase)
-    ) {
-      await voice.requestSend();
-      return;
-    }
-    await submitDraft(override);
+    if (!dictation.sendIfRecording()) await submitDraft(override);
   };
 
-  const share = useConversationShareMode(session?.id);
   return (
     <section
       hidden={hidden}
@@ -814,6 +815,9 @@ export const Conversation = memo(function Conversation({
           来自 {session.deviceTask.origin.deviceName} · {session.deviceTask.origin.sessionName}{" "}
           的协作任务，结果会回传到来源会话。
         </div>
+      )}
+      {!embedded && !hidden && session?.kind !== "lumo" && session?.mode !== "team" && (
+        <FirstTaskCard />
       )}
       <ConversationTimeline layout={layout} sessionId={session?.id}>
         {session?.messages.length ? (
@@ -842,6 +846,11 @@ export const Conversation = memo(function Conversation({
         wrapRef={composerRef}
       >
         <ChangesSummary sessionId={session?.id} />
+        {launchStatus?.state === "login" && (
+          <p className="form-hint" role="status">
+            {launchStatus.reason} 请先登录，或手动选择其他账号或模型配置。
+          </p>
+        )}
         <TaskTray session={session} embedded={embedded} />
         <TeamProgress session={session} />
         {session && <CollaborationDelivery session={session} />}
@@ -1101,14 +1110,7 @@ export const Conversation = memo(function Conversation({
                     ) : undefined
                   }
                 >
-                  <VoiceButton
-                    target={{
-                      sessionId: session?.id,
-                      workspaceId,
-                      name: session?.name || "新会话",
-                    }}
-                    disabled={hidden || !!session?.archivedAt}
-                  />
+                  <VoiceButton composerId={dictation.id} disabled={!canDictate} />
                   <ConversationDraftAction
                     draft={draftStore}
                     hasOtherInput={hasAttachments || references.length > 0}

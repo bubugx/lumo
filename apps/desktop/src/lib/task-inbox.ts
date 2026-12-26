@@ -68,30 +68,31 @@ export async function saveTaskDefaults(settings: TaskDefaultsSettings) {
   return acceptTaskDefaultsSettings(saved);
 }
 let refresh: Promise<void> | undefined;
-let refreshAgain = false;
+let reloadPage = false;
 let receivedMutation = 0;
+const changedSessions = new Set<string>();
 const compareItems = (a: TaskInboxItem, b: TaskInboxItem) =>
   (a.order ?? -a.createdAt) - (b.order ?? -b.createdAt) || b.createdAt - a.createdAt;
 
 function applyMutation(item: TaskInboxItem, previous: TaskInboxItem, deleted: boolean) {
+  const { page } = useTaskInbox.getState();
+  const current = page.items.find((entry) => entry.id === item.id);
+  // Execution can advance without changing the task revision. If a committed
+  // read already saw this revision, keep its projection over the older reply.
+  if (current && (deleted ? current.revision > item.revision : current.revision >= item.revision))
+    return;
   receivedMutation++;
-  useTaskInbox.setState(({ page }) => {
-    const current = page.items.find((entry) => entry.id === item.id);
-    if (current && current.revision > item.revision) return {};
-    const items = page.items.filter((entry) => entry.id !== item.id);
-    if (!deleted && item.state !== "dismissed") items.push(item);
-    const counts = { ...page.counts };
-    if (current && (deleted || current.state !== item.state)) {
-      counts[current.state] = Math.max(0, counts[current.state] - 1);
-    }
-    if (!deleted && current?.state !== item.state) {
-      if (previous.state === "dismissed") counts.dismissed = Math.max(0, counts.dismissed - 1);
-      counts[item.state]++;
-    }
-    items.sort(compareItems);
-    return { page: { ...page, items, total: items.length, counts }, error: "" };
-  });
-  scheduleRuntimeRefresh();
+  const items = page.items.filter((entry) => entry.id !== item.id);
+  if (!deleted && item.state !== "dismissed") items.push(item);
+  const counts = { ...page.counts };
+  if (current && (deleted || current.state !== item.state))
+    counts[current.state] = Math.max(0, counts[current.state] - 1);
+  if (!deleted && current?.state !== item.state) {
+    if (previous.state === "dismissed") counts.dismissed = Math.max(0, counts.dismissed - 1);
+    counts[item.state]++;
+  }
+  items.sort(compareItems);
+  useTaskInbox.setState({ page: { ...page, items, total: items.length, counts }, error: "" });
 }
 
 async function listAllInboxItems(): Promise<TaskInboxPage> {
@@ -109,67 +110,124 @@ async function listAllInboxItems(): Promise<TaskInboxPage> {
   return { items, total: items.length, counts };
 }
 export function refreshTaskInbox() {
-  if (refresh) {
-    refreshAgain = true;
-    return refresh;
-  }
-  const mutation = receivedMutation;
-  return (refresh ??= listAllInboxItems()
-    .then((page) => {
-      if (mutation === receivedMutation) useTaskInbox.setState({ page, error: "" });
-      else refreshAgain = true;
-    })
-    .catch((error) => {
-      if (mutation === receivedMutation) useTaskInbox.setState({ error: String(error) });
-      else refreshAgain = true;
-    })
-    .finally(() => {
-      refresh = undefined;
-      if (refreshAgain) {
-        refreshAgain = false;
-        void refreshTaskInbox();
-      }
-    }));
+  reloadPage = true;
+  return flushTaskChanges();
 }
+
+function sameExecution(a: TaskInboxItem, b: TaskInboxItem) {
+  return (
+    a.revision === b.revision &&
+    a.runId === b.runId &&
+    a.stage === b.stage &&
+    a.executionStatus === b.executionStatus &&
+    a.executionWaiting === b.executionWaiting &&
+    a.executionLinked === b.executionLinked &&
+    a.controlPending === b.controlPending &&
+    a.notesUpdatedAt === b.notesUpdatedAt &&
+    a.management?.waitingSuspended === b.management?.waitingSuspended &&
+    a.management?.waitingReason === b.management?.waitingReason &&
+    a.management?.notificationError === b.management?.notificationError
+  );
+}
+
+async function refreshTaskSessions(sessions: ReadonlySet<string>) {
+  const mutation = receivedMutation;
+  const { page } = useTaskInbox.getState();
+  const linked = page.items.filter((item) => item.sessionId && sessions.has(item.sessionId));
+  if (!linked.length) return;
+  const linkedIds = new Set(linked.map((item) => item.id));
+  const affected = page.items.filter(
+    (item) =>
+      linkedIds.has(item.id) || item.automation?.dependencies.some((id) => linkedIds.has(id)),
+  );
+  const updated = await Promise.all(
+    affected.map((item) => call<TaskInboxItem>("task_inbox_get", { id: item.id, compact: true })),
+  );
+  if (mutation !== receivedMutation) {
+    for (const session of sessions) changedSessions.add(session);
+    return;
+  }
+  if (updated.some((item, index) => item.state !== affected[index].state)) {
+    // Task creation, dismissal and removal also change the page totals.
+    reloadPage = true;
+    return;
+  }
+  const byId = new Map(updated.map((item) => [item.id, item]));
+  const latest = useTaskInbox.getState().page;
+  const items = latest.items.map((item) => {
+    const next = byId.get(item.id);
+    if (!next || next.revision < item.revision || sameExecution(item, next)) return item;
+    return next;
+  });
+  if (items.some((item, index) => item !== latest.items[index])) {
+    items.sort(compareItems);
+    useTaskInbox.setState({ page: { ...latest, items }, error: "" });
+  }
+}
+
+function flushTaskChanges() {
+  // A microtask batches a burst of receipts. One reader owns the cache, and
+  // events arriving during a read are consumed before its callers complete.
+  return (refresh ??= Promise.resolve().then(async () => {
+    try {
+      while (reloadPage || changedSessions.size) {
+        const all = reloadPage;
+        const sessions = new Set(changedSessions);
+        reloadPage = false;
+        changedSessions.clear();
+        const mutation = receivedMutation;
+        try {
+          if (!all) {
+            await refreshTaskSessions(sessions);
+          } else {
+            const page = await listAllInboxItems();
+            if (mutation === receivedMutation) useTaskInbox.setState({ page, error: "" });
+            else reloadPage = true;
+          }
+        } catch (error) {
+          if (!all || mutation !== receivedMutation) reloadPage = true;
+          else useTaskInbox.setState({ error: String(error) });
+        }
+      }
+    } finally {
+      refresh = undefined;
+    }
+  }));
+}
+
 let initialized = false;
-let runtimeRefresh: ReturnType<typeof setTimeout> | undefined;
-const executionEvents = new Set([
-  "ready",
-  "status",
-  "approval",
-  "approval_resolved",
-  "error",
-  "done",
+const executionEvents = new Set(["approval", "approval_resolved", "done"]);
+const queueEvents = new Set([
+  "queue.enqueued",
+  "queue.turn",
+  "queue.updated",
+  "queue.finished",
+  "queue.removed",
 ]);
-function scheduleRuntimeRefresh() {
-  if (runtimeRefresh) return;
-  runtimeRefresh = setTimeout(() => {
-    runtimeRefresh = undefined;
-    void refreshTaskInbox();
-  }, 350);
+function taskSessionChanged(sessionId: string) {
+  if (!sessionId) return;
+  changedSessions.add(sessionId);
+  void flushTaskChanges();
 }
 export async function initTaskInbox() {
   if (!desktop || initialized) return;
   initialized = true;
-  await listen("task-inbox-changed", () => {
-    scheduleRuntimeRefresh();
-    void refreshTaskAutomation();
-    void refreshTaskDefaults();
-  });
-  // Direct conversation turns publish committed agent receipts on host-event.
-  // Streamed output does not change the task lifecycle or need a list query.
-  await listen<HostDelivery>("host-event", ({ payload }) => {
-    if (executionEvents.has(payload.event.kind)) scheduleRuntimeRefresh();
-  });
-  await listen<{ kind: string }>("host-record", ({ payload }) => {
-    if (
-      ["queue.", "session.", "message.", "command."].some((prefix) =>
-        payload.kind.startsWith(prefix),
-      ) ||
-      (payload.kind.startsWith("agent.") && executionEvents.has(payload.kind.slice(6)))
-    )
-      scheduleRuntimeRefresh();
-  });
+  await Promise.all([
+    listen("task-inbox-changed", () => void refreshTaskInbox()),
+    listen("task-automation-settings-changed", () => void refreshTaskAutomation()),
+    listen("task-defaults-settings-changed", () => void refreshTaskDefaults()),
+    listen<string>("task-inbox-session-changed", ({ payload }) => taskSessionChanged(payload)),
+    listen<HostDelivery>("host-event", ({ payload }) => {
+      if (executionEvents.has(payload.event.kind)) taskSessionChanged(payload.event.sessionId);
+    }),
+    listen<{ kind: string; sessionId: string }>("host-record", ({ payload }) => {
+      if (
+        queueEvents.has(payload.kind) ||
+        (payload.kind.startsWith("agent.") && executionEvents.has(payload.kind.slice(6)))
+      )
+        taskSessionChanged(payload.sessionId);
+    }),
+  ]);
   await refreshTaskInbox();
   await refreshTaskAutomation();
   await refreshTaskDefaults();
@@ -362,15 +420,18 @@ export function createTaskInboxClient(backend: {
           commandId: input.commandId || uid(),
         },
       });
-      if (["rework", "stop", "link-session"].includes(input.action)) await synchronize();
-      if (["accept", "rework", "delete"].includes(input.action) && backend.applyMutation) {
+      if (
+        ["accept", "rework", "delete", "mark-review", "mark-done"].includes(input.action) &&
+        backend.applyMutation
+      ) {
         const deleted = input.action === "delete";
         backend.applyMutation(updated, item, deleted);
+        if (input.action === "rework") await synchronize();
         if (deleted && updated.sessionId && backend.synchronizeEvents)
           void backend.synchronizeEvents().catch(() => {});
         return updated;
       }
-      if (input.action === "delete") await synchronize();
+      if (["rework", "stop", "link-session", "delete"].includes(input.action)) await synchronize();
       await refresh();
       return updated;
     },
@@ -378,6 +439,12 @@ export function createTaskInboxClient(backend: {
       if (!taskInboxCanMove(item, stage)) throw Error("当前任务不能移动到该状态。");
       const current = taskInboxStage(item);
       if (current === stage) return api.reorder(item, beforeId);
+      if (current === "ready" && (stage === "review" || stage === "done"))
+        return api.action(item, {
+          action: stage === "review" ? "mark-review" : "mark-done",
+          beforeId,
+          note,
+        });
       const place = async (moved: TaskInboxItem) => {
         if (taskInboxStage(moved) !== stage) return moved;
         try {
@@ -438,8 +505,9 @@ export function createTaskInboxClient(backend: {
         revision: item.revision,
         draft,
       });
+      backend.applyMutation?.(started, item, false);
       await synchronize();
-      await refresh();
+      if (!backend.applyMutation) await refresh();
       return started;
     },
     openSession(item: TaskInboxItem) {

@@ -2,7 +2,11 @@ import { Button } from "@lumo/ui";
 import { ShieldCheck } from "lucide-react";
 import { Modal } from "./Modal";
 import type { Plugin } from "../lib/types";
-import { permissionNames, pluginCompatibilityIssue } from "../lib/plugin-permissions";
+import {
+  permissionNames,
+  pluginCompatibilityIssue,
+  skydivePermissionNotice,
+} from "../lib/plugin-permissions";
 import { SkydiveSettings } from "./SkydiveSettings";
 
 export function PluginPermissions({
@@ -21,6 +25,7 @@ export function PluginPermissions({
         <strong>{plugin.manifest.name}</strong> · {plugin.manifest.version}
       </p>
       <p>{plugin.enabled ? "停用插件会停止运行并撤销访问。" : "启用前请确认以下权限。"}</p>
+      {plugin.id === "lumo.skydive" && <p>{skydivePermissionNotice}</p>}
       {plugin.manifest.permissions.length ? (
         <ul className="plugin-install-permissions">
           {plugin.manifest.permissions.map((permission) => (

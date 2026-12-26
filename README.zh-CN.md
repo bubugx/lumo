@@ -3,8 +3,8 @@
 <h1 align="center">
   <a href="https://lumo.org.cn">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-20261216/lumo-lockup-dark.png" />
-      <img src="docs/assets/readme-20261216/lumo-lockup-light.png" alt="Lumo" width="420" />
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/lumo-lockup-dark.png" />
+      <img src="https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/lumo-lockup-light.png" alt="Lumo" width="420" />
     </picture>
   </a>
 </h1>
@@ -26,7 +26,7 @@
 
 <br />
 
-[![Lumo 当前桌面工作台：项目会话、任务沟通与交付文件预览](docs/assets/readme-20261216/workbench.png)](docs/assets/readme-20261216/workbench.png)
+[![Lumo 当前桌面工作台：项目会话、任务沟通与交付文件预览](https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/workbench.png)](https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/workbench.png)
 
 <p align="center"><sub>原生桌面工作台示例。会话、执行过程与交付文件在同一处查看。</sub></p>
 
@@ -64,11 +64,13 @@
 
 前往 [官网下载页](https://lumo.org.cn/download)，选择 **macOS Apple Silicon / Intel** 或 **Windows x64**。移动端提供 Android 预览版，以及支持添加到主屏幕的 [iPhone / iPad 移动网页版](https://lumo.org.cn/mobile/)。发布状态与安装步骤以下载页为准；macOS 如遇系统拦截，可按说明在「系统设置 → 隐私与安全性」确认打开。
 
-在「设置 → Agents → 本地 Agent」重新检测已有 CLI，或打开「安装管理」按提示安装和登录。内置接入包括 **Codex、Claude Code、Gemini CLI、OpenCode、Cursor、Kimi、Qwen Code、Kiro CLI、Pi** 等。需要调用远端 Agent 时，切换到「A2A Agent」，导入 Agent Card 或填入服务地址。[连接与配置说明](docs/user-guide.md#安装与连接-agent)
+首次打开会检测已有工具与配置。确认要使用的 Agent、账号和模型；缺少工具时可进入安装管理，只有 API Key 时按引导连接兼容的执行器。已有其他 Agent 的配置与积累时，可直接点「从其他 Agent 导入」，预览并选择 MCP、Skills、规则和历史会话。也可以暂时跳过，之后从「设置 → 通用 → 开始设置」继续。内置接入包括 **Codex、Claude Code、Gemini CLI、OpenCode、Cursor、Kimi、Qwen Code、Kiro CLI、Pi** 等；A2A 服务可从「其他连接方式」接入。[连接与配置说明](docs/user-guide.md#安装与连接-agent)
 
 ### 2. 发起一项工作
 
-新建会话，选择 Agent、模型与权限。已有代码或资料时，从侧栏「添加项目」选择目录，或拖入本机文件和文件夹。一个项目可以关联多个目录，也可以只填名称，用于组织会话与任务。
+进入工作台后，可点「体验示例」生成一份 Markdown 待办清单，也可直接开始自己的任务。示例使用独立的普通单 Agent 会话，操作需要批准；点击开始才使用当前模型额度。引导不会自动发起模型测试或反复重发示例。
+
+已有代码或资料时，从侧栏「添加项目」选择目录，或拖入本机文件和文件夹。一个项目可以关联多个目录，也可以只填名称，用于组织会话与任务。
 
 > 阅读这个项目，梳理主要用户流程，给出按优先级排序的改进建议和验收条件。先分析，等我确认后再修改文件。
 
@@ -76,7 +78,9 @@
 
 ### 3. 检查并继续
 
-在会话中处理提问和审批，并在右侧检查文件、变更及工具结果。需要代为安排工作时，打开侧栏「Lumo 管家」，或在普通单人会话中输入 `@lumo` 并从候选项选中。管家把项目实现安排到独立任务，并在「已安排的工作」里显示进度和待处理事项。后续可以点名原任务继续补充要求。[图文使用指南](docs/user-guide.md#使用-lumo-管家)
+在会话中处理提问和审批，并在右侧检查文件、变更及工具结果。示例完成后点「打开成果」查看真实文件；进度会保存，重载页面不会自动重发。完整功能介绍可从「设置 → 通用 → 了解功能」打开。
+
+需要代为安排工作时，再打开侧栏「Lumo 管家」，或在普通单人会话中输入 `@lumo` 并从候选项选中。管家把项目实现安排到独立任务，并在「已安排的工作」里显示进度和待处理事项。后续可以点名原任务继续补充要求。[图文使用指南](docs/user-guide.md#使用-lumo-管家)
 
 <details>
 <summary>从源码运行</summary>
@@ -128,7 +132,7 @@ pnpm run desktop
 <details>
 <summary>查看团队执行与共享交接界面</summary>
 
-![Lumo 团队执行台：角色任务、共享交接与成果来源](docs/assets/readme-20261216/collaboration.png)
+![Lumo 团队执行台：角色任务、共享交接与成果来源](https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/collaboration.png)
 
 截图来自原生客户端的协作验收，展示已保存的执行与交接记录。
 
@@ -143,7 +147,7 @@ pnpm run desktop
 「**允许 Lumo 远程连接**」默认关闭，关闭时已授权的远程桌面仍可使用。在目标电脑开启后，可从手机「管家」交办工作，或在另一台电脑继续原会话、发送附件、处理审批、管理任务与计划。还可向多台电脑派发任务并汇总结果。项目、执行器和工具留在各自电脑，项目文件不会自动跨设备同步。[设备连接指南](docs/user-guide.md#设备连接与多电脑协作) · [移动端指南](docs/mobile.md#配对)
 
 <p align="center">
-  <img src="docs/assets/user-guide/mobile-lumo.webp" alt="在已配对的手机上使用 Lumo 管家跟进任务" width="224" />
+  <img src="https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/user-guide/mobile-lumo.webp" alt="在已配对的手机上使用 Lumo 管家跟进任务" width="224" />
 </p>
 
 ## 插件，把专业工具带进同一项工作
@@ -204,7 +208,7 @@ Lumo 自有代码采用 [Apache-2.0](LICENSE)。随仓库分发的第三方组�
 
 ## ❤️ 赞助
 
-[![感谢赞助商 Yuzu · 查看 Lumo 官网赞助名单](docs/assets/readme-20261216/sponsors-zh-CN.png)](https://lumo.org.cn/sponsors)
+[![感谢赞助商 Yuzu · 查看 Lumo 官网赞助名单](https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/sponsors-zh-CN.png)](https://lumo.org.cn/sponsors)
 
 ## 🙌 参与共建
 

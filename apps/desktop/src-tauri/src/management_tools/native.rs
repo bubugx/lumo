@@ -35,14 +35,14 @@ async fn task(context: &Context, method: &str, args: &Value) -> Result<Value, St
             Ok(json!({"items":items,"total":list.total,"counts":list.counts}))
         }
         "task_inbox_get" => Ok(json!(
-            task_inbox::task_inbox_get(app, required(args, "id")?.into()).await?
+            task_inbox::task_inbox_get(app, required(args, "id")?.into(), None).await?
         )),
         "task_inbox_workspace" => task_inbox::workspace_tools::dispatch(&app, args).await,
         "task_inbox_update" => {
             let id = required(args, "id")?;
             let revision = args["revision"].as_u64().ok_or("缺少任务 revision")?;
             let action = required(args, "action")?;
-            let item = task_inbox::task_inbox_get(app.clone(), id.into()).await?;
+            let item = task_inbox::task_inbox_get(app.clone(), id.into(), None).await?;
             if revision != item.revision {
                 return Err("任务已更新，请重新读取".into());
             }
@@ -118,6 +118,7 @@ fn session_view(session: &Value) -> Value {
 
 fn assignable(session: &Value, source: &str) -> bool {
     session["id"] != source
+        && session["skydive"] != true
         && session["mode"].as_str().unwrap_or("single") == "single"
         && session["kind"] != "lumo"
         && !session["archivedAt"].is_number()
@@ -418,6 +419,7 @@ pub(super) async fn dispatch(
                     .map(role_view)
                     .ok_or("角色不存在".into()),
                 "session_get" => record(&snapshot, "sessions", &args["id"])
+                    .filter(|session| session["skydive"] != true || session["id"] == source)
                     .map(session_view)
                     .ok_or("会话不存在".into()),
                 _ => {
@@ -425,7 +427,7 @@ pub(super) async fn dispatch(
                     Ok(page_of(
                         entries(&snapshot, "sessions")
                             .filter(|s| {
-                                args["workspaceId"]
+                                s["skydive"] != true && args["workspaceId"]
                                     .as_str()
                                     .is_none_or(|id| id.is_empty() || s["workspaceId"] == id)
                                     && args["archived"].as_bool().is_none_or(|archived| {

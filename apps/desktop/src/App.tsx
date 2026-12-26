@@ -1,5 +1,6 @@
 import { ProjectEditor } from "./components/ProjectEditor";
 import { VoiceHost } from "./components/VoiceInput";
+import { SkydiveDock, SkydiveLauncher } from "./components/SkydiveDock";
 import { LumoEntry } from "./components/LumoEntry";
 import { useComputerTaskPage } from "./lib/computer-tasks";
 import { WorkspaceCode } from "./components/WorkspaceCode";
@@ -52,6 +53,8 @@ import { listenForSearchShortcut } from "./lib/search-shortcut";
 import { openConversationFind } from "./lib/conversation-find-context";
 import { openSearchTarget } from "./lib/search-navigation";
 import type { SearchTarget } from "./lib/global-search";
+import { loadOnboardingProgress } from "./lib/onboarding";
+import { watchFirstTaskProgress } from "./lib/first-task";
 const Feedback = lazyView(
   () => import("./components/Feedback").then((m) => ({ default: m.Feedback })),
   null,
@@ -59,6 +62,9 @@ const Feedback = lazyView(
 import { Modal } from "./components/Modal";
 const Onboarding = lazyView(() =>
   import("./components/Onboarding").then((m) => ({ default: m.Onboarding })),
+);
+const FeatureTour = lazyView(() =>
+  import("./components/FeatureTour").then((m) => ({ default: m.FeatureTour })),
 );
 const Pet = lazyView(() => import("./components/Pet").then((m) => ({ default: m.Pet })));
 import { PluginIcon } from "./components/PluginIcon";
@@ -78,7 +84,7 @@ import ConversationShare from "./components/ConversationShare";
 import { SessionTaskDialog } from "./components/ConversationTask";
 import { SessionList } from "./components/SessionList";
 import { Menu } from "./components/Select";
-import { ToolPanel } from "./components/Tools";
+import { closeActiveTool, ToolPanel } from "./components/Tools";
 import { UsageViewer } from "./components/UsageViewer";
 import { desktop, errorText } from "./lib/bridge";
 import { openWorkspaceBrowser, useTaskBrowser } from "./lib/browser-navigation";
@@ -125,7 +131,7 @@ function selectChat(id: string) {
   leaveComputerSession();
   const s = useHub.getState();
   const t = s.sessions.find((t) => t.id === id);
-  if (!t) return;
+  if (!t || t.skydive) return;
   if (t.archivedAt) s.archiveSession(id, false);
   s.update({
     activeSession: id,
@@ -197,7 +203,8 @@ function RemoteDesktopMenu({
 
 export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const computerTaskPage = useComputerTaskPage();
-  const inboxCount = computerTaskPage.page.items.filter(taskInboxNeedsAttention).length;
+  const taskItems = computerTaskPage.page.items;
+  const inboxCount = useMemo(() => taskItems.filter(taskInboxNeedsAttention).length, [taskItems]);
   useEffect(
     () =>
       useHub.subscribe((state, previous) => {
@@ -285,6 +292,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     setSearch(0);
   }, []);
   const [onboarding, setOnboarding] = useState(initialOnboarding);
+  const [featureTour, setFeatureTour] = useState(false);
   const [startupError, setStartupError] = useState("");
   const [startupAttempt, setStartupAttempt] = useState(0);
   const lastTool = useRef<NonNullable<typeof s.tool>>("browser");
@@ -343,6 +351,18 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   useEffect(() => {
     if (!activeShare) setShareTarget(undefined);
   }, [activeShare]);
+  const visibleLocalSession =
+    chatPage && !remoteTarget && !desktopDevice && !activeShare ? s.activeSession : "";
+  useEffect(() => {
+    if (!s.ready || !visibleLocalSession) return;
+    const acknowledge = () => {
+      if (document.visibilityState === "visible")
+        useHub.getState().markSessionViewed(visibleLocalSession);
+    };
+    acknowledge();
+    document.addEventListener("visibilitychange", acknowledge);
+    return () => document.removeEventListener("visibilitychange", acknowledge);
+  }, [s.ready, visibleLocalSession]);
   const taskBrowserSessionId = useTaskBrowser((state) => state.sessionId);
   const toolsPage = chatPage || (s.page === "inbox" && taskBrowserSessionId !== undefined);
   const toolSessionId =
@@ -447,6 +467,29 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             pluginSurface: "",
           });
           break;
+        case "close": {
+          const inConversation = hub.page === "workbench";
+          const remote = inConversation ? useComputerWorkspace.getState().active : undefined;
+          const taskBrowser = useTaskBrowser.getState().sessionId;
+          if (hub.tool && (inConversation || (hub.page === "inbox" && taskBrowser !== undefined))) {
+            const session = remote
+              ? computerObjectId(
+                  remote.deviceId,
+                  remote.sessionId || `new:${remote.workspaceId || ""}`,
+                )
+              : hub.activeSession;
+            closeActiveTool(hub.page === "inbox" ? (taskBrowser ?? session) : session);
+          } else if (remote) {
+            leaveComputerSession();
+          } else if (inConversation && hub.activeSession) {
+            hub.update({ activeSession: "", activeWorkspace: "" });
+          } else if (desktop) {
+            void import("@tauri-apps/api/window")
+              .then(({ getCurrentWindow }) => getCurrentWindow().close())
+              .catch((error) => hub.notify(errorText(error)));
+          }
+          break;
+        }
       }
     },
     [openSearch],
@@ -519,9 +562,20 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   }, [isPet, startupAttempt]);
   useEffect(() => {
     const reopen = () => setOnboarding(true);
+    const tour = () => setFeatureTour(true);
     window.addEventListener("lumo:onboarding", reopen);
-    return () => window.removeEventListener("lumo:onboarding", reopen);
+    window.addEventListener("lumo:feature-tour", tour);
+    return () => {
+      window.removeEventListener("lumo:onboarding", reopen);
+      window.removeEventListener("lumo:feature-tour", tour);
+    };
   }, []);
+  useEffect(() => {
+    if (!isPet && s.ready) void loadOnboardingProgress();
+  }, [isPet, s.ready]);
+  useEffect(() => {
+    if (!isPet && s.ready) return watchFirstTaskProgress();
+  }, [isPet, s.ready]);
   useEffect(() => {
     if (!desktop || isPet || !s.ready) return;
     let disposed = false;
@@ -546,7 +600,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 openSearchTarget({ kind: "settings", target: { tab: "shortcuts" } });
               if (payload === "help")
                 hub.notify(
-                  "从「设置 → 通用 → 查看引导」重看入门步骤。在「设置 → Agents」连接本地 CLI 或 A2A Agent，也可通过侧栏的 Lumo 管家交办工作。",
+                  "从「设置 → 通用 → 开始设置」连接 Agent，或选择「了解功能」查看完整介绍。在「设置 → Agents」管理本地 CLI 或 A2A Agent。",
                 );
             },
             { target: "main" },
@@ -667,7 +721,6 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     };
   }, [isPet, s.ready, s.detecting]);
   if (isPet) return <Pet />;
-  if (onboarding && !startupError) return <Onboarding onClose={() => setOnboarding(false)} />;
   if (!s.ready)
     return (
       <StartupScreen
@@ -678,6 +731,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
         }}
       />
     );
+  if (onboarding && !startupError) return <Onboarding onClose={() => setOnboarding(false)} />;
+  if (featureTour) return <FeatureTour onClose={() => setFeatureTour(false)} />;
 
   return (
     <div
@@ -690,7 +745,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           <div
             className={`titlebar-navigation${chatPage ? "" : " page-navigation"}`}
             style={{
-              width: sidebarVisible ? (s.sidebarWidth || 260) + 52 : nativeMac ? 218 : 104,
+              width: sidebarVisible ? (s.sidebarWidth || 260) + 52 : "max-content",
             }}
             data-tauri-drag-region
           >
@@ -932,6 +987,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               </UiButton>
             ))}
             <span className="rail-spacer" />
+            <SkydiveLauncher />
             <ClientUpdateEntry />
             <CheckpointRecovery />
             <UiButton
@@ -1055,6 +1111,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                       remoteTarget.sessionId || `new:${remoteTarget.workspaceId || ""}`,
                     )}
                     target={remoteTarget}
+                    inert={!!desktopDevice || toolsExpanded}
                   />
                 )}
               </ConversationShare>
@@ -1118,6 +1175,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
         </Modal>
       )}
       <VoiceHost />
+      <SkydiveDock />
       <ClientUpdateDialog />
       {feedback && (
         <Feedback

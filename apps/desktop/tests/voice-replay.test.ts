@@ -172,21 +172,28 @@ FileHandle.standardOutput.write(output)
           }
         });
         const sends: string[] = [];
+        let draft = "";
         const voice = new VoiceController({
           start: async () => {},
           stop: async () => {},
-          read: () => "",
-          write: () => {},
+          read: () => draft,
+          write: (_target, text) => {
+            draft = text;
+          },
           changed: () => {},
           send: async (_target, text) => {
             sends.push(text);
             await sendLumoMessage(text, voice.state.id);
           },
         });
-        await voice.start({ workspaceId: "", name: "Lumo 管家" }, true, true);
+        await voice.start({ workspaceId: "", name: "Lumo 管家" });
         const id = voice.state.id;
         voice.receive({ id, kind: "ready" });
-        for (const event of replay.events) voice.receive({ id, ...event });
+        for (const event of replay.events.slice(0, -1)) voice.receive({ id, ...event });
+        expect(sends).toEqual([]);
+        await voice.requestSend();
+        // An explicit send requests finalization. A usable, finalized transcript can be sent.
+        voice.receive({ id, ...replay.events.at(-1)!, confirmed: true });
         // A duplicated terminal transport event must not submit again.
         voice.receive({ id, ...replay.events.at(-1)! });
         await vi.waitFor(() => expect(useHub.getState().sessions[0]?.status).toBe("completed"));

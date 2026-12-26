@@ -10,6 +10,12 @@ fn stream_scope(value: &Value) -> &str {
     value["parent_tool_use_id"].as_str().unwrap_or_default()
 }
 
+fn disable_thinking(settings: &mut Value) {
+    settings["alwaysThinkingEnabled"] = json!(false);
+    settings["env"]["MAX_THINKING_TOKENS"] = json!("0");
+    settings["env"]["CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING"] = json!("1");
+}
+
 fn catalog_model(mut model: Value) -> Option<Value> {
     if !model.is_object() {
         return Some(model);
@@ -125,7 +131,14 @@ impl ProviderAdapter for Claude {
             "stdio",
         ]);
         cmd.args(["--permission-mode", req.permission_mode.claude()]);
-        if let Some(effort) = req.reasoning_effort.as_deref() {
+        if req.reasoning_effort.as_deref() == Some("off") {
+            cmd.args(["--effort", "low"]);
+            if req.profile.is_none() {
+                let mut settings = json!({"env": {}});
+                disable_thinking(&mut settings);
+                cmd.args(["--settings", &settings.to_string()]);
+            }
+        } else if let Some(effort) = req.reasoning_effort.as_deref() {
             if !valid_effort(effort) {
                 return Err("Claude 思考深度标识无效".into());
             }
@@ -201,11 +214,11 @@ impl ProviderAdapter for Claude {
         .env_remove("CLAUDE_CODE_USE_FOUNDRY")
         .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
         .env_remove("CLAUDE_CODE_OAUTH_TOKEN_FD")
-        .env_remove("CLAUDE_CODE_API_KEY_FD")
+        .env_remove("CLAUDE_CODE_API_KEY_FD");
         // CLI settings.env is applied after the child environment. Supply the
         // selected router at the highest settings precedence as well, so a
         // user's original provider cannot silently replace this selection.
-        .args(["--settings", &json!({"env":{
+        let mut settings = json!({"env":{
             "ANTHROPIC_BASE_URL":profile.base_url.trim_end_matches("/v1"),
             "ANTHROPIC_AUTH_TOKEN":secret,"ANTHROPIC_API_KEY":"",
             "ANTHROPIC_CUSTOM_HEADERS":"",
@@ -215,7 +228,11 @@ impl ProviderAdapter for Claude {
             "ANTHROPIC_DEFAULT_HAIKU_MODEL":profile.model,
             "CLAUDE_CODE_USE_BEDROCK":"0","CLAUDE_CODE_USE_VERTEX":"0",
             "CLAUDE_CODE_USE_FOUNDRY":"0","CLAUDE_CODE_OAUTH_TOKEN":""
-        }}).to_string(), "--model", &profile.model]);
+        }});
+        if req.reasoning_effort.as_deref() == Some("off") {
+            disable_thinking(&mut settings);
+        }
+        cmd.args(["--settings", &settings.to_string(), "--model", &profile.model]);
         Ok(())
     }
     fn execute(&self, p: Arc<Process>) -> ProviderFuture {

@@ -1,0 +1,262 @@
+.setup-guide {
+  position: fixed;
+  inset: 0;
+  z-index: 230;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+  outline: none;
+  overflow: auto;
+}
+.setup-body {
+  width: min(960px, 100%);
+  margin: auto;
+  padding: 16px 32px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 64px;
+  align-items: center;
+  min-width: 0;
+}
+.setup-introduction {
+  min-width: 0;
+  h2 {
+    margin: 8px 0 16px;
+    font-size: clamp(24px, 3vw, 36px);
+    letter-spacing: -1px;
+  }
+  > p:not(.setup-eyebrow) {
+    color: var(--muted);
+    line-height: 1.8;
+  }
+}
+.setup-entry-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(100%, 340px);
+  margin-top: 24px;
+}
+.setup-guide .setup-entry.secondary {
+  width: 100%;
+  min-height: 72px;
+  height: auto;
+  padding: 14px 16px;
+  gap: 12px;
+  border-color: color-mix(in srgb, var(--lumo-brand) 45%, var(--border));
+  background: color-mix(in srgb, var(--lumo-brand) 8%, var(--surface));
+  > svg {
+    flex-shrink: 0;
+    color: var(--lumo-brand);
+  }
+  > span {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 4px;
+    text-align: left;
+    white-space: normal;
+  }
+  strong {
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+  }
+  small {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 400;
+  }
+  &:hover:not(:disabled) {
+    border-color: var(--lumo-brand);
+    background: color-mix(in srgb, var(--lumo-brand) 14%, var(--surface));
+  }
+}
+.modal.setup-import {
+  width: min(760px, calc(100vw - 32px));
+}
+.setup-import-description {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.8;
+  color: var(--muted);
+}
+.setup-companion {
+  height: 200px;
+  max-width: 280px;
+  img {
+    height: 100%;
+    width: auto;
+    object-fit: contain;
+  }
+}
+.setup-eyebrow {
+  font-size: 12px;
+  color: var(--lumo-brand);
+  font-weight: 600;
+}
+.setup-panel {
+  min-width: 0;
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel, var(--surface));
+  > h2 {
+    margin: 0 0 20px;
+    font-size: 18px;
+  }
+}
+.setup-connection {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  > label {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12px;
+    min-width: 0;
+  }
+  summary {
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 12px;
+  }
+  details[open] > .model-picker {
+    margin-top: 12px;
+  }
+}
+.setup-agent-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  > div {
+    flex: 1;
+    min-width: 0;
+  }
+  p {
+    margin: 4px 0 0;
+    color: var(--muted);
+    font-size: 12px;
+  }
+}
+.setup-detected {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.setup-detected-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 8px;
+}
+.setup-guide .setup-detected-agent.secondary {
+  min-width: 0;
+  min-height: 64px;
+  height: auto;
+  padding: 10px;
+  gap: 8px;
+  justify-content: flex-start;
+  border-color: var(--border);
+  background: var(--surface);
+  > :first-child,
+  > svg {
+    flex-shrink: 0;
+  }
+  .setup-detected-agent-copy {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    text-align: left;
+  }
+  strong,
+  small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  strong {
+    font-size: 12px;
+    font-weight: 600;
+  }
+  small {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  &[aria-pressed="true"] {
+    border-color: var(--lumo-brand);
+    background: color-mix(in srgb, var(--lumo-brand) 8%, var(--surface));
+    > svg {
+      color: var(--lumo-brand);
+    }
+  }
+  &:hover:enabled {
+    border-color: var(--lumo-brand);
+    background: color-mix(in srgb, var(--lumo-brand) 12%, var(--surface));
+  }
+}
+.setup-connection-modes,
+.setup-secondary-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.setup-connection-modes .active {
+  border-color: var(--lumo-brand);
+}
+.setup-secondary-actions > button {
+  font-size: 12px;
+}
+.setup-hint {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.7;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.setup-primary {
+  margin: 20px 0 12px;
+  width: 100%;
+  justify-content: center;
+}
+.setup-error {
+  color: var(--danger, #b43c3c);
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.setup-footer {
+  padding: 24px;
+  color: var(--muted);
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+@media (max-width: 767px) {
+  .setup-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+    padding: 16px;
+    max-width: 520px;
+  }
+  .setup-companion {
+    display: none;
+  }
+  .setup-introduction h2 {
+    font-size: 26px;
+  }
+  .setup-panel {
+    padding: 20px;
+  }
+}
+@media (max-height: 700px) {
+  .setup-companion {
+    height: 120px;
+  }
+}

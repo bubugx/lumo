@@ -16,7 +16,7 @@ import { useHub } from "./store";
 import {
   deleteScheduledTask,
   isScheduledTaskBusy,
-  runScheduledTask,
+  startScheduledTask,
   saveScheduledTask,
   scheduledRunResult,
   scheduledRunState,
@@ -421,8 +421,7 @@ export async function manageTaskCenter(
       await deleteScheduledTask(task.id);
       return { deleted: true };
     } else if (args.action === "run") {
-      if (isScheduledTaskBusy(task.id)) throw new Error("计划仍在执行或排队");
-      await runScheduledTask(task.id, true);
+      await startScheduledTask(task.id);
     } else if (args.action === "clear") {
       await clearScheduledRuns(task.id);
     } else if (args.action === "clear-selected") {

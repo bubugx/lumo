@@ -4,7 +4,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve, join, extname } from "node:path";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-const out = resolve("work/deploy/schedules-table-2026-11-15/ui");
+const out = resolve(
+  process.env.LUMO_SCHEDULES_DELIVERY_QA_OUTPUT || "work/deploy/schedules-table-2026-11-15/ui",
+);
 await mkdir(out, { recursive: true });
 const source = `import React from 'react';import{createRoot}from'react-dom/client';import{SchedulesPage}from'./components/Schedules';import{SessionList}from'./components/SessionList';import{createNavigationSelector}from'./lib/navigation-sessions';import{useHub}from'./lib/store';import'./styles.less';import'./theme.less';
 const now=Date.now();const reply=(text,id,status='completed')=>({id,role:'assistant',name:'Codex',agentId:'codex',blocks:[{id:id+'-text',type:'text',text}],time:now-5000,finishedAt:status==='completed'?now-1000:undefined,status,runId:id});
@@ -67,79 +69,54 @@ try {
   await page.goto("http://127.0.0.1:" + server.address().port);
   await page.getByRole("heading", { name: "定时任务", exact: true }).waitFor();
   const card = page.locator(".schedule-card").first();
-  await card.locator(".schedule-runs-table").waitFor();
-  assert.deepEqual(await card.locator("th").allTextContents(), [
-    "执行时间",
-    "状态",
-    "执行环境",
-    "执行权限",
-    "耗时",
-    "交付结果",
-    "操作",
-  ]);
-  assert.equal(await card.locator("tbody tr").count(), 5);
-  assert.equal(await page.locator(".chat-open").count(), 1);
-  assert.equal(await page.getByRole("button", { name: "查看会话", exact: true }).count(), 0);
+  const planName = "每天检查任务执行";
+  const plan = page.getByRole("dialog", { name: planName, exact: true });
+  const run = page.getByRole("dialog", { name: planName + " · 执行详情", exact: true });
+  const records = plan.getByRole("list", { name: planName + "执行记录" }).getByRole("listitem");
+  const close = (dialog) => dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  const location = () =>
+    page.evaluate(() => ({
+      active: window.__qa.hub.getState().activeSession,
+      page: window.__qa.hub.getState().page,
+    }));
+  const before = await location();
+  const chats = page.locator(".chat-open");
+  const initialChats = await chats.allTextContents();
+  assert.equal(await card.locator(".schedule-run-count").textContent(), "5");
   assert.equal(await card.getByText("已完成今日工作日报。", { exact: false }).count(), 0);
-  assert.equal(await card.getByRole("button", { name: "report.md", exact: true }).count(), 0);
-  checks.push("表格不显示交付正文和文件名；7 列展示运行状态、时间、执行环境、权限、耗时和交付入口");
-  const before = await page.evaluate(() => ({
-    active: window.__qa.hub.getState().activeSession,
-    page: window.__qa.hub.getState().page,
-  }));
-  await card
-    .getByRole("button", { name: /的交付结果/ })
-    .first()
-    .click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "report.md", exact: true }).click();
-  await dialog.getByRole("heading", { name: "文件预览验收" }).waitFor();
-  assert.match(await dialog.innerText(), /已完成今日工作日报/);
-  assert.deepEqual(
-    await page.evaluate(() => ({
-      active: window.__qa.hub.getState().activeSession,
-      page: window.__qa.hub.getState().page,
-    })),
-    before,
-  );
-  await page.screenshot({ path: join(out, "delivery-preview.png") });
-  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
-  checks.push("点击交付入口后仅在独立弹窗展示正文和文件，文件预览不切换或新增普通会话");
-  const runner = page.locator(".schedule-card").nth(1);
-  await runner.getByRole("button", { name: "立即运行 后台执行验收" }).click();
-  await runner.locator(".schedule-runs-table").waitFor();
-  await runner.getByRole("button", { name: /的交付结果/ }).waitFor();
-  assert.equal(await page.locator(".chat-open").count(), 1);
-  assert.deepEqual(
-    await page.evaluate(() => ({
-      active: window.__qa.hub.getState().activeSession,
-      page: window.__qa.hub.getState().page,
-    })),
-    before,
-  );
-  await page.reload();
-  await page.locator(".schedule-card").nth(1).locator(".schedule-runs-table").waitFor();
-  await page
-    .locator(".schedule-card")
-    .nth(1)
-    .getByRole("button", { name: /的交付结果/ })
-    .waitFor();
+  assert(initialChats.length && initialChats.every((name) => name.includes("个人工作会话")));
+  await card.getByRole("button", { name: `查看 ${planName} 详情` }).click();
+  await records.first().waitFor();
+  assert.deepEqual(await records.locator(".schedule-run-status").allTextContents(), [
+    "已完成",
+    "执行中",
+    "派发待核对",
+    "失败",
+    "等待批准",
+  ]);
+  assert.equal(await records.first().locator(".schedule-run-context > span").count(), 4);
   assert.match(
-    await page.evaluate(
-      () => window.__qa.hub.getState().schedules.find((t) => t.id === "runner").runs[0].result.text,
-    ),
-    /后台执行已完成/,
+    await records.first().locator(".schedule-run-preview").innerText(),
+    /已完成今日工作日报/,
   );
-  checks.push(
-    "真实 runScheduledTask 路径派发到隔离执行上下文、保留当前会话和页面，完成结果保存并重开恢复",
+  assert.equal(
+    await records.first().getByRole("button", { name: "report.md", exact: true }).count(),
+    0,
   );
-  await page.locator(".schedule-card").first().locator(".schedule-runs-table").waitFor();
-  await card
-    .getByRole("button", { name: /执行详情/ })
+  checks.push("计划卡仅展示次数，详情列表区分已完成、执行中、派发待核对、失败和审批");
+
+  await records
     .first()
+    .getByRole("button", { name: /的交付结果/ })
     .click();
-  await page.getByRole("dialog").getByText("已完成今日工作日报。", { exact: false }).waitFor();
-  await page.getByRole("dialog").getByRole("button", { name: "关闭", exact: true }).click();
+  await run.getByRole("button", { name: "report.md", exact: true }).click();
+  await run.getByRole("heading", { name: "文件预览验收", exact: true }).waitFor();
+  assert.match(await run.innerText(), /已完成今日工作日报/);
+  assert.deepEqual(await location(), before);
+  await page.screenshot({ path: join(out, "delivery-preview.png") });
+  await close(run);
+  checks.push("交付弹窗可读取正文和文件，预览不会切换或新增普通会话");
+
   for (const [width, theme] of [
     [1920, "light"],
     [1000, "light"],
@@ -148,86 +125,66 @@ try {
   ]) {
     await page.setViewportSize({ width, height: 1100 });
     await page.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
-    if (width === 620)
-      await page.locator(".qa-sidebar").evaluate((e) => (e.style.display = "none"));
-    else await page.locator(".qa-sidebar").evaluate((e) => (e.style.display = ""));
-    const values = await card.evaluate((e) => {
-      const box = e.getBoundingClientRect(),
-        region = e.querySelector(".schedule-table-scroll"),
-        r = region.getBoundingClientRect(),
-        table = e.querySelector("table").getBoundingClientRect(),
-        title = e.querySelector(".schedule-title-copy").getBoundingClientRect(),
-        actions = e.querySelector(".schedule-actions").getBoundingClientRect(),
-        buttons = [...e.querySelectorAll(".schedule-actions button")].map((b) =>
-          b.getBoundingClientRect(),
-        );
-      const toggle = e.querySelector(".schedule-history-toggle").getBoundingClientRect(),
-        refresh = e.querySelector(".schedule-history-refresh").getBoundingClientRect();
+    const values = await plan.evaluate((dialog) => {
+      const box = dialog.getBoundingClientRect();
+      const rows = [...dialog.querySelectorAll(".schedule-run-row")];
       return {
-        rowHeights: [...e.querySelectorAll("tbody tr")].map(
-          (r) => r.getBoundingClientRect().height,
-        ),
-        columns: [...e.querySelectorAll("thead th")].map((th) => ({
-          name: th.textContent,
-          width: Math.round(th.getBoundingClientRect().width),
-        })),
-        historyCenterOffset: Math.abs(
-          toggle.top + toggle.height / 2 - (refresh.top + refresh.height / 2),
-        ),
-        historyRightGap: box.right - refresh.right,
-        tableGap: r.top - Math.max(toggle.bottom, refresh.bottom),
-        captionPosition: getComputedStyle(e.querySelector("caption")).position,
-        cardWidth: box.width,
-        tableWidth: table.width,
-        viewportWidth: r.width,
-        localScroll: region.scrollWidth > region.clientWidth,
+        dialogWidth: box.width,
+        dialogWithinViewport: box.left >= 0 && box.right <= innerWidth,
         documentOverflow: document.documentElement.scrollWidth > innerWidth,
-        actionsGap: buttons[1].left - buttons[0].right,
-        titleOverlaps:
-          title.right > actions.left && title.top < actions.bottom && actions.top < title.bottom,
+        rowsWithinDialog: rows.every((row) => {
+          const record = row.getBoundingClientRect();
+          const actions = row.querySelector(".schedule-run-actions").getBoundingClientRect();
+          return record.left >= box.left && actions.right <= box.right;
+        }),
       };
     });
     assert(
-      values.rowHeights.every((h) => h <= 80),
+      values.dialogWithinViewport && !values.documentOverflow && values.rowsWithinDialog,
       JSON.stringify(values),
     );
-    assert(
-      values.columns.every((c) => c.width / values.tableWidth < 0.24),
-      JSON.stringify(values),
-    );
-    assert(values.historyCenterOffset < 1, JSON.stringify(values));
-    assert(values.tableGap >= 10 && values.tableGap <= 14, JSON.stringify(values));
-    assert.equal(values.captionPosition, "absolute");
-    assert.equal(values.documentOverflow, false, JSON.stringify(values));
-    assert.equal(values.titleOverlaps, false, JSON.stringify(values));
-    assert(values.actionsGap >= 8);
-    assert(Math.abs(values.tableWidth - (values.viewportWidth - 2)) < 2 || values.localScroll);
+    assert(await plan.getByRole("button", { name: "重新核对执行记录" }).isVisible());
     measurements.push({ width, theme, ...values });
-    await page.screenshot({ path: join(out, "table-" + width + "-" + theme + ".png") });
+    await page.screenshot({ path: join(out, "records-" + width + "-" + theme + ".png") });
   }
-  await card.locator(".schedule-history-toggle").click();
-  await card.locator(".schedule-table-scroll").waitFor({ state: "hidden" });
-  assert(await card.locator(".schedule-history-refresh").isVisible());
-  await card.locator(".schedule-history-toggle").click();
-  await card.locator(".schedule-table-scroll").waitFor();
-  checks.push("记录标题和重新核对按钮同一行两端对齐，表格紧接下方，收起后按钮仍可操作");
-  checks.push("宽屏表格铺满；窄屏仅表格内部滚动、页面无横向溢出；标题与按钮保持间距；深色主题检查");
-  await page.setViewportSize({ width: 1920, height: 1100 });
-  await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
-  await card
-    .locator("tbody tr")
+  checks.push("不同窗口宽度和主题下运行记录与核对按钮保持在弹窗内");
+
+  await records
     .nth(4)
     .getByRole("button", { name: /执行详情/ })
     .click();
-  await page.getByRole("dialog").getByText("需要允许写入报告", { exact: false }).waitFor();
-  await page.getByRole("dialog").getByRole("button", { name: "关闭", exact: true }).click();
-  const runningRow = card.locator("tbody tr").nth(1);
-  await runningRow.getByRole("button", { name: /执行详情/ }).click();
-  await page.getByRole("dialog").getByText("正在整理资料…", { exact: true }).waitFor();
-  await page.getByRole("dialog").getByRole("button", { name: "停止执行", exact: true }).click();
-  await page.getByRole("dialog").getByText("已停止", { exact: true }).waitFor();
-  await page.getByRole("dialog").getByRole("button", { name: "关闭", exact: true }).click();
-  checks.push("审批和停止入口在任务详情中可访问，运行时输出在详情持续呈现");
+  await run.getByText("需要允许写入报告", { exact: false }).waitFor();
+  await close(run);
+  await records
+    .nth(1)
+    .getByRole("button", { name: /执行详情/ })
+    .click();
+  await run.getByText("正在整理资料…", { exact: true }).waitFor();
+  await run.getByRole("button", { name: "停止执行", exact: true }).click();
+  await run.getByText("已停止", { exact: true }).waitFor();
+  await close(run);
+  await close(plan);
+  checks.push("运行详情显示审批信息与流式输出，停止后显示终态");
+
+  const runnerName = "后台执行验收";
+  const runner = page.locator(".schedule-card").nth(1);
+  const runnerPlan = page.getByRole("dialog", { name: runnerName, exact: true });
+  const openRunner = () => runner.getByRole("button", { name: `查看 ${runnerName} 详情` }).click();
+  await runner.getByRole("button", { name: `立即运行 ${runnerName}` }).click();
+  await openRunner();
+  await runnerPlan.getByRole("button", { name: /的交付结果/ }).waitFor();
+  assert.deepEqual(await chats.allTextContents(), initialChats);
+  assert.deepEqual(await location(), before);
+  await page.reload();
+  await openRunner();
+  await runnerPlan.getByRole("button", { name: /的交付结果/ }).waitFor();
+  assert.match(
+    await page.evaluate(
+      () => window.__qa.hub.getState().schedules.find((t) => t.id === "runner").runs[0].result.text,
+    ),
+    /后台执行已完成/,
+  );
+  checks.push("手动运行派发到独立执行上下文，交付保存后重载仍可查看");
   assert.deepEqual(errors, []);
   const report = {
     passed: true,

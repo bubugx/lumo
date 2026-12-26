@@ -14,6 +14,27 @@ const processor = unified()
 export function parseMarkdown(text: string): Root {
   const tree = processor.runSync(processor.parse(text)) as Root;
   const clean = (node: Root | RootContent) => {
+    // CommonMark treats the separator before .lumo as an escaped dot. Restore
+    // the literal label only when it spells the link's own Windows path.
+    if (node.type === "element" && node.tagName === "a" && node.children.length === 1) {
+      const label = node.children[0];
+      const href = node.properties.href;
+      if (
+        label.type === "text" &&
+        label.position &&
+        typeof href === "string" &&
+        /^[a-z]:\//i.test(href)
+      ) {
+        const raw = text.slice(label.position.start.offset, label.position.end.offset);
+        if (raw.includes("\\")) {
+          try {
+            if (raw.replaceAll("\\", "/") === decodeURI(href)) label.value = raw;
+          } catch {
+            // Leave malformed links to the normal Markdown renderer.
+          }
+        }
+      }
+    }
     delete node.position;
     if ("children" in node)
       node.children = node.children.map((child) => {
