@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 const output = resolve("work/deploy/marketplace-dialog-ui");
 const source = `import React from'react';import{createRoot}from'react-dom/client';import{Marketplace}from'./components/Marketplace';import{PluginPermissions}from'./components/PluginPermissions';import{SettingsPage}from'./components/Management';import{useHub}from'./lib/store';import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
 const manifest={id:'qa.plugin',name:'知识空间',version:'1.0.1',description:'把文档、网页和想法连接起来，检索知识并追溯来源。',permissions:['knowledge.read','knowledge.write','storage','composer.write','execution.read','execution.history','workspace.read','figma.read']};const release={id:'qa.plugin',packageName:'@lumo-app/knowledge-studio',version:'1.0.1',official:true,manifest,author:'管理员',notes:'优化知识检索与插件更新体验。'};const old={id:release.id,enabled:true,manifest:{...manifest,version:'1.0.0'},path:'/tmp/isolated-plugin-fixture'};const tasks=new Map();let installs=0,pending,catalogPending;let catalogDelay=true;const root=createRoot(document.getElementById('root'));
-const skydiveManifest={id:'lumo.skydive',name:'Skydive',version:'0.1.4',description:'语音控制桌面应用。',permissions:['computer.control']};
+const skydiveManifest={id:'lumo.skydive',name:'Skydive',version:'0.1.6',description:'语音控制桌面应用。',permissions:['computer.control','skydive.voice']};
 const skydive={id:skydiveManifest.id,packageName:'@lumo-app/skydive',version:skydiveManifest.version,official:true,manifest:skydiveManifest,author:'Lumo'};
 let catalogRelease=release;
 const notifications=[];
@@ -224,7 +224,7 @@ try {
   });
   await page.getByRole("button", { name: "安装", exact: true }).click();
   const installDialog = page.getByRole("dialog", { name: "安装插件" });
-  await installDialog.getByText("Skydive · 0.1.4", { exact: true }).waitFor();
+  await installDialog.getByText("Skydive · 0.1.6", { exact: true }).waitFor();
   await installDialog.getByRole("button", { name: "确认下载", exact: true }).click();
   await installDialog.getByRole("button", { name: "正在安装", exact: true }).waitFor();
   await page.evaluate(() => window.marketQa.complete());

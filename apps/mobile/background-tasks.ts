@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { useCallback, useEffect, useState } from "react";
 import { AppState } from "react-native";
 import type { MobileSession, NativeRemoteTask, Snapshot } from "./connection-types";
@@ -84,7 +85,7 @@ export function backgroundSession(task: NativeRemoteTask): MobileSession {
             : result;
   return {
     id: task.sessionId,
-    name: task.text.trim().slice(0, 60) || "后台任务",
+    name: task.text.trim().slice(0, 60) || localize("后台任务", "Background task"),
     status,
     mode: "single",
     created: task.createdAt,
@@ -95,7 +96,7 @@ export function backgroundSession(task: NativeRemoteTask): MobileSession {
         id: task.id,
         runId: task.runId,
         role: "user",
-        name: "你",
+        name: localize("你", "You"),
         text: task.text,
         time: task.createdAt,
       },

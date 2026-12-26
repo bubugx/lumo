@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { RefreshButton } from "./RefreshButton";
 import { Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
@@ -20,9 +21,13 @@ type Item = {
 type Preview = { directory: string; items: Item[]; warnings: string[] };
 type Result = { imported: Resource[]; skipped: number; errors: string[] };
 const labels: Record<string, string> = {
-  mcp: "MCP 工具",
+  get mcp() {
+    return translate("MCP 工具", "MCP tool");
+  },
   skill: "Skills",
-  rule: "规则",
+  get rule() {
+    return translate("规则", "Rules");
+  },
   instruction: "AGENTS.md",
 };
 const categories = ["mcp", "skill", "rule", "instruction"] as const;
@@ -38,10 +43,30 @@ const group = (item: Item) =>
     ? "instruction"
     : item.kind;
 const emptyLabels: Record<string, string> = {
-  mcp: "未发现 MCP 配置，支持 config.toml、settings.json、mcp.json 等。",
-  skill: "未发现 Skills，扫描 skills、共享 Skills 和 .system 内置目录。",
-  rule: "未发现规则，扫描 rules、instructions 和 .cursor/rules 等目录。",
-  instruction: "未发现 AGENTS.md、AGENT.md、CLAUDE.md 等工作指引，可选择包含这些文件的项目目录。",
+  get mcp() {
+    return translate(
+      "未发现 MCP 配置，支持 config.toml、settings.json、mcp.json 等。",
+      "No MCP configuration found; supports config.toml, settings.json, mcp.json, etc.",
+    );
+  },
+  get skill() {
+    return translate(
+      "未发现 Skills，扫描 skills、共享 Skills 和 .system 内置目录。",
+      "No Skills found, scan Skills, share Skills, and .system internal directories.",
+    );
+  },
+  get rule() {
+    return translate(
+      "未发现规则，扫描 rules、instructions 和 .cursor/rules 等目录。",
+      "No rules found; scan rules, instructions, and .cursor/rules directories.",
+    );
+  },
+  get instruction() {
+    return translate(
+      "未发现 AGENTS.md、AGENT.md、CLAUDE.md 等工作指引，可选择包含这些文件的项目目录。",
+      "No work guidelines found for AGENTS.md, AGENT.md, or CLAUDE.md; choose the project directory containing these files.",
+    );
+  },
 };
 export function AgentImport({
   onImported,
@@ -55,12 +80,16 @@ export function AgentImport({
   const [history, setHistory] = useState(false);
   return (
     <div>
-      <div className="import-tabs" role="group" aria-label="导入内容">
+      <div
+        className="import-tabs"
+        role="group"
+        aria-label={translate("导入内容", "Import Contents")}
+      >
         <UiButton aria-pressed={!history} onClick={() => setHistory(false)}>
-          资源配置
+          {translate("资源配置", "Allocation of resources")}
         </UiButton>
         <UiButton aria-pressed={history} onClick={() => setHistory(true)}>
-          历史会话
+          {translate("历史会话", "History Session")}
         </UiButton>
       </div>
       {history ? (
@@ -170,9 +199,13 @@ function ResourceImport({
     <div className="agent-import">
       <div className="import-source-row">
         <Select
-          label="导入来源 Agent"
+          label={translate("导入来源 Agent", "Import from agent")}
           value={current?.id || ""}
-          placeholder={hub.detecting ? "检测 Agent 中…" : "未检测到 Agent"}
+          placeholder={
+            hub.detecting
+              ? translate("检测 Agent 中…", "Detecting Agent…")
+              : translate("未检测到 Agent", "Not detected")
+          }
           disabled={importing || !agents.length}
           options={agents.map((a) => ({ value: a.id, label: a.name }))}
           onValueChange={(id) => {
@@ -184,7 +217,12 @@ function ResourceImport({
           className="secondary"
           disabled={importing || !current}
           onClick={() =>
-            void chooseDirectory("选择 Agent 配置目录或项目目录")
+            void chooseDirectory(
+              translate(
+                "选择 Agent 配置目录或项目目录",
+                "Choose the Agent configuration directory or project directory.",
+              ),
+            )
               .then((path) => {
                 if (path) setDirectory(path);
               })
@@ -192,10 +230,10 @@ function ResourceImport({
           }
         >
           <FolderOpen size={14} />
-          选择目录
+          {translate("选择目录", "Select Directory")}
         </UiButton>
         <RefreshButton
-          title="重新扫描配置"
+          title={translate("重新扫描配置", "Rescan Configuration")}
           loading={loading}
           disabled={importing || !current}
           onRefresh={() => setRevision((n) => n + 1)}
@@ -208,9 +246,17 @@ function ResourceImport({
       )}
       {!current && (
         <Empty
-          title="暂无可导入的 Agent"
+          title={translate("暂无可导入的 Agent", "No Agent to import.")}
           description={
-            desktop ? "安装并登录 Agent 后读取已有配置。" : "请在桌面应用中导入本机配置。"
+            desktop
+              ? translate(
+                  "安装并登录 Agent 后读取已有配置。",
+                  "Install and log in the Agent to read existing configurations.",
+                )
+              : translate(
+                  "请在桌面应用中导入本机配置。",
+                  "Please import the local configuration in the desktop application.",
+                )
           }
         >
           <UiButton
@@ -218,19 +264,23 @@ function ResourceImport({
             disabled={hub.detecting}
             onClick={() => void hub.detect()}
           >
-            检测本机 Agent
+            {translate("检测本机 Agent", "Scanning local Agent")}
           </UiButton>
         </Empty>
       )}
       {loading && (
         <div className="import-empty" role="status">
           <Loader2 className="spin" size={22} />
-          <span>读取已有配置…</span>
+          <span>{translate("读取已有配置…", "Read Existing Configuration...")}</span>
         </div>
       )}
       {preview && !loading && (
         <>
-          <div className="import-tabs" role="tablist" aria-label="配置类型">
+          <div
+            className="import-tabs"
+            role="tablist"
+            aria-label={translate("配置类型", "Configure Type")}
+          >
             {categories.map((kind, index) => {
               const Icon = icons[kind];
               const count = preview.items.filter((i) => group(i) === kind).length;
@@ -271,8 +321,16 @@ function ResourceImport({
           <div className="import-selection-bar">
             <span>
               {preview.items.length
-                ? `共 ${preview.items.length} 项配置 · 已选 ${selected.length} 项`
-                : "此目录没有可导入的资源"}
+                ? translate(
+                    "共 {0} 项配置 · 已选 {1} 项",
+                    "{0} Item Configuration. Selected {1} Item",
+                    preview.items.length,
+                    selected.length,
+                  )
+                : translate(
+                    "此目录没有可导入的资源",
+                    "This directory does not have an imported resource",
+                  )}
             </span>
             {available.length > 0 && (
               <UiButton
@@ -286,7 +344,9 @@ function ResourceImport({
                   )
                 }
               >
-                {allSelected ? "取消选择此类" : "全选此类"}
+                {allSelected
+                  ? translate("取消选择此类", "Unselect this type")
+                  : translate("全选此类", "Select all of them.")}
               </UiButton>
             )}
           </div>
@@ -321,10 +381,12 @@ function ResourceImport({
                   {item.alreadyImported ? (
                     <small className="import-tag">
                       <Check size={11} />
-                      已导入
+                      {translate("已导入", "Imported")}
                     </small>
                   ) : !item.enabled ? (
-                    <small className="import-tag">原配置已停用</small>
+                    <small className="import-tag">
+                      {translate("原配置已停用", "The original configuration was disabled")}
+                    </small>
                   ) : null}
                 </label>
               ))}
@@ -344,8 +406,16 @@ function ResourceImport({
         <div role="status" className="import-result">
           <p>
             <Check size={14} />
-            已导入 {result.imported.length} 项配置
-            {result.skipped ? `，略过 ${result.skipped} 项已有资源` : ""}
+            {translate("已导入 ", "Imported ")}
+            {result.imported.length}
+            {translate(" 项配置", " Item Configuration")}
+            {result.skipped
+              ? translate(
+                  "，略过 {0} 项已有资源",
+                  "Skip {0} items that already have resources.",
+                  result.skipped,
+                )
+              : ""}
           </p>
           {result.errors.map((e, i) => (
             <MessageFeedback key={i}>{e}</MessageFeedback>
@@ -353,7 +423,12 @@ function ResourceImport({
         </div>
       )}
       <div className="import-footer">
-        <small>复制到 Lumo 资源库，保留 Skill 包内文件；已有 Agent 配置保持原样。</small>
+        <small>
+          {translate(
+            "复制到 Lumo 资源库，保留 Skill 包内文件；已有 Agent 配置保持原样。",
+            "Copy to Lumo resource library, retain files within the Skill package; keep existing Agent configurations unchanged.",
+          )}
+        </small>
         <UiButton
           loading={importing}
           className="primary"
@@ -361,7 +436,10 @@ function ResourceImport({
           onClick={() => void importSelected()}
         >
           <Download size={14} />
-          导入{selected.length ? ` ${selected.length} 项` : "配置"}
+          {translate("导入", "Import")}
+          {selected.length
+            ? translate(" {0} 项", " {0} item", selected.length)
+            : translate("配置", "Configuring")}
         </UiButton>
       </div>
     </div>

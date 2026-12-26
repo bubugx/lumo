@@ -1,28 +1,50 @@
+import { connectionMessage, localize } from "./mobile-copy";
 import React, { useEffect, useState } from "react";
-import { View, Text, TextInput, Switch } from "react-native";
+import { View, Text, Switch } from "react-native";
 import type { ConnectionState, NativeRemoteTask, RemoteAvailability } from "./connection-types";
 import { connection } from "./connection";
-import { Action, Glass, Pressable } from "./MobileControls";
-import { deviceLayout as d } from "./device-layout";
+import { Action, Glass, Pressable, ThemedTextInput } from "./MobileControls";
+import { useDeviceLayout } from "./device-layout";
 import Ionicons from "./MobileIcon";
-import { colors } from "./mobile-theme";
 
-const inputStyle = d.input;
 const statusLabels: Record<string, string> = {
-  queued: "已受理",
-  running: "正在执行",
-  completed: "已完成",
-  succeeded: "已完成",
-  failed: "执行失败",
-  error: "执行失败",
-  cancelled: "已停止",
-  paused: "已暂停",
-  approval: "需要确认",
-  removed: "已取消",
-  interrupted: "已中断",
+  get queued() {
+    return localize("已受理", "Accepted");
+  },
+  get running() {
+    return localize("正在执行", "Running");
+  },
+  get completed() {
+    return localize("已完成", "Completed");
+  },
+  get succeeded() {
+    return localize("已完成", "Completed");
+  },
+  get failed() {
+    return localize("执行失败", "Execution failed");
+  },
+  get error() {
+    return localize("执行失败", "Execution failed");
+  },
+  get cancelled() {
+    return localize("已停止", "Stopped");
+  },
+  get paused() {
+    return localize("已暂停", "Paused");
+  },
+  get approval() {
+    return localize("需要确认", "Confirmation needed");
+  },
+  get removed() {
+    return localize("已取消", "Canceled");
+  },
+  get interrupted() {
+    return localize("已中断", "Interrupted");
+  },
 };
 
 export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
+  const d = useDeviceLayout();
   const available = state.availability;
   const connected = state.status === "connected";
   const [busy, setBusy] = useState(false);
@@ -42,7 +64,12 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
     if (!wakeUntil) return;
     if (connected) {
       setWakeUntil(0);
-      setMessage("电脑已恢复连接，可以开始工作。");
+      setMessage(
+        localize(
+          "电脑已恢复连接，可以开始工作。",
+          "The computer is connected again and ready for work.",
+        ),
+      );
       return;
     }
     const tick = () => {
@@ -51,7 +78,10 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
       if (!seconds) {
         setWakeUntil(0);
         setMessage(
-          "唤醒包已发送，但电脑未在 90 秒内上线。请检查网卡唤醒、供电和桥接器是否在同一局域网。任务尚未提交。",
+          localize(
+            "唤醒包已发送，但电脑未在 90 秒内上线。请检查网卡唤醒、供电和桥接器是否在同一局域网。任务尚未提交。",
+            "The wake packet was sent, but the computer stayed offline for 90 seconds. Check Wake-on-LAN, power, and that the wake bridge shares its local network. The task has yet to be submitted.",
+          ),
         );
       }
     };
@@ -86,9 +116,17 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
           broadcast: available.settings.wakeBroadcast,
         },
       );
-      if (!result.sent) throw new Error("唤醒桥未确认发包");
+      if (!result.sent)
+        throw new Error(
+          localize("唤醒桥未确认发包", "The wake bridge has yet to confirm sending the packet"),
+        );
       setWakeUntil(Date.now() + 90000);
-      setMessage("唤醒包已发送，正在等待电脑恢复连接…");
+      setMessage(
+        localize(
+          "唤醒包已发送，正在等待电脑恢复连接…",
+          "Wake packet sent. Waiting for the computer to reconnect…",
+        ),
+      );
       void connection.connect().catch(() => {});
     } catch (e) {
       setMessage(String(e));
@@ -101,33 +139,64 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
     <>
       <Glass style={d.card}>
         <View style={d.row}>
-          <Text style={d.heading}>离开电脑后工作</Text>
+          <Text style={d.heading}>
+            {localize("离开电脑后工作", "Work away from your computer")}
+          </Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={details ? "收起运行说明" : "查看运行说明"}
+            accessibilityLabel={
+              details
+                ? localize("收起运行说明", "Hide availability details")
+                : localize("查看运行说明", "Show availability details")
+            }
             accessibilityState={{ expanded: details }}
             style={d.linkButton}
             onPress={() => setDetails(!details)}
           >
-            <Text style={d.link}>{details ? "收起说明" : "运行说明"}</Text>
+            <Text style={d.link}>
+              {details
+                ? localize("收起说明", "Hide details")
+                : localize("运行说明", "Availability details")}
+            </Text>
           </Pressable>
         </View>
         <Text style={d.caption}>
           {!connected
-            ? "电脑未连接 · 等待电脑开放接入"
+            ? localize(
+                "电脑未连接 · 等待上线",
+                "Computer disconnected · Waiting for it to come online",
+              )
             : available?.preventingSleep
-              ? "后台运行中 · 可以熄屏和锁屏"
+              ? localize(
+                  "后台运行中 · 可以熄屏和锁屏",
+                  "Running in the background · Display can sleep and the screen can lock",
+                )
               : available?.powerSource === "battery"
-                ? "使用电池 · 空闲时可能睡眠"
-                : "电脑已在线 · 可开启接电保持运行"}
+                ? localize("使用电池 · 空闲时可能睡眠", "On battery · Computer may sleep when idle")
+                : localize(
+                    "电脑已在线 · 可开启接电保持运行",
+                    "Computer online · Keep it available while plugged in",
+                  )}
         </Text>
         {available ? (
           <>
-            {!connected && <Text style={d.caption}>以下为上次在线配置，不代表电脑当前状态。</Text>}
+            {!connected && (
+              <Text style={d.caption}>
+                {localize(
+                  "以下为上次在线配置，不代表电脑当前状态。",
+                  "Showing settings from the last connection.",
+                )}
+              </Text>
+            )}
             <View style={[d.row, { minHeight: 38 }]}>
-              <Text style={d.label}>接电时保持远程可用</Text>
+              <Text style={d.label}>
+                {localize("接电时保持远程可用", "Keep available while plugged in")}
+              </Text>
               <Switch
-                accessibilityLabel="接电时保持远程可用"
+                accessibilityLabel={localize(
+                  "接电时保持远程可用",
+                  "Keep available while plugged in",
+                )}
                 value={available.settings.onPower}
                 disabled={!connected || busy || !available.supported}
                 onValueChange={(value) => void toggle(value)}
@@ -135,31 +204,50 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
             </View>
             <View style={d.metadata}>
               <Text style={d.caption}>
-                任务保护{" "}
-                <Text style={d.label}>{available.settings.duringTasks ? "开启" : "关闭"}</Text>
+                {localize("任务保护", "Task protection")}{" "}
+                <Text style={d.label}>
+                  {available.settings.duringTasks
+                    ? localize("开启", "On")
+                    : localize("关闭", "Close")}
+                </Text>
               </Text>
               <Text style={d.caption}>
-                登录启动{" "}
-                <Text style={d.label}>{available.loginRecovery ? "已设置" : "未设置"}</Text>
+                {localize("登录启动", "Launch at login")}{" "}
+                <Text style={d.label}>
+                  {available.loginRecovery
+                    ? localize("已设置", "Configured")
+                    : localize("未设置", "Unconfigured")}
+                </Text>
               </Text>
             </View>
             {details && (
               <Text style={d.caption}>
-                电脑开启远程接入后，已配对设备可在 Lumo
-                在线时连接。接电保护允许熄屏和锁屏，系统睡眠时需要先唤醒电脑。重启 Lumo
-                后会沿用电脑上的远程接入开关。
+                {localize(
+                  "在电脑上开启「允许远程协作」后，已配对设备可远程使用会话和任务。接电保护允许熄屏和锁屏，系统睡眠时需要先唤醒电脑。",
+                  "With Allow remote collaboration enabled, paired devices can access conversations and tasks. While plugged in, the display can sleep and the screen can lock. Wake the computer first if it is asleep.",
+                )}
               </Text>
             )}
-            {!!available.error && <Text style={d.error}>{available.error}</Text>}
+            {!!available.error && <Text style={d.error}>{connectionMessage(available.error)}</Text>}
             {!connected && (
               <View style={[d.divider, { gap: 6 }]}>
                 {available.settings.wakeMac ? (
                   <>
                     <View style={d.row}>
-                      <Text style={d.label}>通过在线设备唤醒</Text>
+                      <Text style={d.label}>
+                        {localize("通过在线设备唤醒", "Wake using an online device")}
+                      </Text>
                       <Action
                         compact
-                        title={wakeUntil ? `等待上线 · ${remaining} 秒` : "唤醒电脑"}
+                        title={
+                          wakeUntil
+                            ? localize(
+                                "等待上线 · {1} 秒",
+                                "Waiting for computer · {1}s",
+                                remaining,
+                              )
+                            : localize("唤醒电脑", "Wake computer")
+                        }
                         disabled={busy || !!wakeUntil || !selectedBridge}
                         onPress={() => void wake()}
                       />
@@ -176,24 +264,35 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
                     </View>
                     {!bridges.length && (
                       <Text style={d.caption}>
-                        需要同一局域网内另一台已配对、在线并开启唤醒桥的电脑。
+                        {localize(
+                          "需要同一局域网内另一台已配对、在线并开启唤醒桥的电脑。",
+                          "Requires a second paired, online computer on the same local network with a wake bridge enabled.",
+                        )}
                       </Text>
                     )}
                   </>
                 ) : (
                   <Text style={d.caption}>
-                    睡眠唤醒需先在电脑端保存网卡地址，并配置在线唤醒桥。
+                    {localize(
+                      "睡眠唤醒需先在电脑端保存网卡地址，并配置在线唤醒桥。",
+                      "To wake a computer from sleep, save its network adapter address on the computer and set up an online wake bridge.",
+                    )}
                   </Text>
                 )}
               </View>
             )}
           </>
         ) : connected ? (
-          <Text style={d.caption}>电脑尚未报告此能力，请更新电脑端并重连。</Text>
+          <Text style={d.caption}>
+            {localize(
+              "电脑尚未报告此能力，请更新电脑端并重连。",
+              "The computer has yet to report this capability. Update Lumo on the computer and reconnect.",
+            )}
+          </Text>
         ) : null}
         {!!message && (
           <Text accessibilityRole="alert" style={d.caption}>
-            {message}
+            {connectionMessage(message)}
           </Text>
         )}
       </Glass>
@@ -210,6 +309,7 @@ function Choice({
   selected: boolean;
   onPress: () => void;
 }) {
+  const d = useDeviceLayout();
   return (
     <Pressable
       accessibilityRole="radio"
@@ -230,6 +330,7 @@ export function BackgroundTaskReply({
   deviceId: string;
   onUpdate: () => void;
 }) {
+  const d = useDeviceLayout();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
@@ -251,7 +352,7 @@ export function BackgroundTaskReply({
   return (
     <View style={d.task}>
       <View style={d.row}>
-        <Text style={d.label}>后台执行</Text>
+        <Text style={d.label}>{localize("后台执行", "Run in background")}</Text>
         <Text style={d.badge}>{statusLabels[task.status] || task.status}</Text>
       </View>
       {!!task.result?.text && (
@@ -266,13 +367,22 @@ export function BackgroundTaskReply({
               style={d.linkButton}
               onPress={() => setExpanded(!expanded)}
             >
-              <Text style={d.link}>{expanded ? "收起结果" : "展开结果"}</Text>
+              <Text style={d.link}>
+                {expanded
+                  ? localize("收起结果", "Collapse result")
+                  : localize("展开结果", "Expand result")}
+              </Text>
             </Pressable>
           )}
         </>
       )}
       {task.result?.truncated && (
-        <Text style={d.caption}>结果较长，手机展示摘要；完整结果可在电脑端的对应会话查看。</Text>
+        <Text style={d.caption}>
+          {localize(
+            "结果较长，手机展示摘要；完整结果可在电脑端的对应会话查看。",
+            "This phone shows a summary of the result. Open the conversation on your computer for the full result.",
+          )}
+        </Text>
       )}
       {task.approvals.map((approval) => (
         <Approval
@@ -291,7 +401,7 @@ export function BackgroundTaskReply({
       {["queued", "running", "approval"].includes(task.status) && (
         <Action
           compact
-          title="停止任务"
+          title={localize("停止任务", "Stop task")}
           secondary
           disabled={busy}
           onPress={() => void action("native_stop")}
@@ -299,7 +409,7 @@ export function BackgroundTaskReply({
       )}
       {!!error && (
         <Text accessibilityRole="alert" style={d.error}>
-          {error}
+          {connectionMessage(error)}
         </Text>
       )}
     </View>
@@ -315,6 +425,7 @@ function Approval({
   busy: boolean;
   onDecision: (allow: boolean, answer?: string) => void;
 }) {
+  const d = useDeviceLayout();
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const input = (approval.data.input || {}) as Record<string, unknown>;
   const questions = (Array.isArray(input.questions) ? input.questions : []) as {
@@ -325,7 +436,12 @@ function Approval({
   }[];
   return (
     <View style={d.approval}>
-      <Text style={d.body}>{String(approval.data.title || "这项操作需要你确认")}</Text>
+      <Text style={d.body}>
+        {String(
+          approval.data.title ||
+            localize("这项操作需要你确认", "This action needs your confirmation"),
+        )}
+      </Text>
       {!questions.length && (
         <Text selectable style={[d.code, { overflowWrap: "anywhere" } as object]}>
           {typeof input.command === "string" ? input.command : JSON.stringify(input, null, 2)}
@@ -335,7 +451,11 @@ function Approval({
         const key = question.id || question.question || question.header || String(index);
         return (
           <View key={key} style={{ gap: 8 }}>
-            <Text style={d.body}>{question.question || question.header || "请补充信息"}</Text>
+            <Text style={d.body}>
+              {question.question ||
+                question.header ||
+                localize("请补充信息", "More information needed")}
+            </Text>
             {question.options?.map((option) => (
               <Choice
                 key={option.label}
@@ -344,12 +464,12 @@ function Approval({
                 onPress={() => setAnswers((current) => ({ ...current, [key]: option.label }))}
               />
             ))}
-            <TextInput
-              accessibilityLabel={question.question || "审批回答"}
-              placeholder="填写或补充回答"
+            <ThemedTextInput
+              accessibilityLabel={question.question || localize("审批回答", "Approval response")}
+              placeholder={localize("填写或补充回答", "Enter or add to your response")}
               value={answers[key] || ""}
               onChangeText={(value) => setAnswers((current) => ({ ...current, [key]: value }))}
-              style={inputStyle}
+              style={d.input}
             />
           </View>
         );
@@ -357,14 +477,22 @@ function Approval({
       <View style={{ flexDirection: "row", gap: 10 }}>
         <Action
           compact
-          title={questions.length ? "提交回答" : "允许"}
+          title={
+            questions.length ? localize("提交回答", "Submit answer") : localize("允许", "Allow")
+          }
           disabled={
             busy ||
             questions.some((q, i) => !answers[q.id || q.question || q.header || String(i)]?.trim())
           }
           onPress={() => onDecision(true, questions.length ? JSON.stringify(answers) : undefined)}
         />
-        <Action compact title="拒绝" secondary disabled={busy} onPress={() => onDecision(false)} />
+        <Action
+          compact
+          title={localize("拒绝", "Reject")}
+          secondary
+          disabled={busy}
+          onPress={() => onDecision(false)}
+        />
       </View>
     </View>
   );

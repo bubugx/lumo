@@ -1,4 +1,4 @@
-import { installChineseLocale } from "./locales/zh-CN";
+import { installViewerLocale } from "./locales/presentation";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -17,7 +17,7 @@ window.addEventListener("message", (event) => {
   document.documentElement.dataset.theme = theme;
 });
 
-installChineseLocale();
+installViewerLocale();
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false } },

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { BackHandler, Platform } from "react-native";
 const paths = {
   tasks: "/tasks",
@@ -35,19 +35,86 @@ const key = (route: Route) =>
     : route.sessionId
       ? `/chat/${encodeURIComponent(route.sessionId)}`
       : "/new";
+
+type BrowserEntry = { lumoMobile: true; route: Route; index: number; overlay?: true };
+let browserEntry: BrowserEntry | undefined;
+const browserOverlays = new Set<() => void>();
+
+function readBrowserEntry(): BrowserEntry | undefined {
+  return history.state?.lumoMobile ? history.state : undefined;
+}
+
+function writeBrowserEntry(route: Route, replace = false, overlay?: true) {
+  const index = (readBrowserEntry()?.index ?? 0) + (replace ? 0 : 1);
+  const entry: BrowserEntry = { lumoMobile: true, route, index, overlay };
+  history[replace ? "replaceState" : "pushState"](entry, "", "#" + key(route));
+  browserEntry = entry;
+}
+
+function ensureBrowserEntry() {
+  const saved = readBrowserEntry();
+  if (saved && typeof saved.index === "number") {
+    browserEntry = saved;
+  } else {
+    const route = readRoute();
+    writeBrowserEntry(saved ? route : home, true);
+    if (!saved && key(route) !== key(home)) writeBrowserEntry(route);
+  }
+}
+
+/** One same-route history entry protects the top overlay from browser back. */
+export function useBrowserOverlayBack(enabled: boolean, onBack: () => void) {
+  const latest = useRef(onBack);
+  latest.current = onBack;
+  useLayoutEffect(() => {
+    if (Platform.OS !== "web" || !enabled) return;
+    const close = () => latest.current();
+    browserOverlays.add(close);
+    ensureBrowserEntry();
+    if (!browserEntry?.overlay) writeBrowserEntry(readRoute(), false, true);
+    return () => {
+      browserOverlays.delete(close);
+    };
+  }, [enabled]);
+}
+
+function handleOverlayBack(route: Route) {
+  const previous = browserEntry;
+  browserEntry = readBrowserEntry();
+  if (!previous?.overlay || !browserEntry || browserEntry.index >= previous.index) return false;
+  const close = [...browserOverlays].at(-1);
+  if (!close) {
+    // A close button leaves a reusable entry. Skip it on the next browser back.
+    if (key(previous.route) !== key(route)) return false;
+    history.back();
+    return true;
+  }
+  // A browser can skip a same-URL entry. Recover the owning route before
+  // invoking the close handler, so the conversation itself never switches.
+  if (key(previous.route) !== key(route)) writeBrowserEntry(previous.route);
+  const destination = browserEntry;
+  close();
+  requestAnimationFrame(() => {
+    // Back may have closed a child view while leaving its parent overlay open.
+    if (browserOverlays.size && browserEntry === destination && !browserEntry?.overlay)
+      writeBrowserEntry(previous.route, false, true);
+  });
+  return true;
+}
+
 export function useMobileNavigation() {
   const [route, setRoute] = useState(readRoute);
   const current = useRef(route);
   current.current = route;
   const stack = useRef<Route[]>([home]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (Platform.OS === "web") {
-      if (!history.state?.lumoMobile) {
-        history.replaceState({ lumoMobile: true, route: home }, "", "#/new");
-        if (key(route) !== key(home))
-          history.pushState({ lumoMobile: true, route }, "", "#" + key(route));
-      }
-      const pop = () => setRoute(readRoute());
+      ensureBrowserEntry();
+      const pop = () => {
+        const destination = readRoute();
+        if (!handleOverlayBack(destination) && key(destination) !== key(current.current))
+          setRoute(destination);
+      };
       window.addEventListener("popstate", pop);
       return () => window.removeEventListener("popstate", pop);
     }
@@ -59,10 +126,10 @@ export function useMobileNavigation() {
     });
     return () => back.remove();
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (Platform.OS === "web") {
-      if (key(history.state?.route || home) !== key(route))
-        history.pushState({ lumoMobile: true, route }, "", "#" + key(route));
+      const saved = readBrowserEntry();
+      if (key(saved?.route || home) !== key(route)) writeBrowserEntry(route, !!saved?.overlay);
     } else if (key(stack.current.at(-1) || home) !== key(route)) stack.current.push(route);
   }, [route]);
   return {

@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { MessageFeedback, Button } from "@lumo/ui";
 import { GitBranch } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -108,7 +109,13 @@ export function ProjectGitBranch({
         list: false,
         switchTo: branch,
       });
-      if (!result) throw Error("项目已切换，请重新打开分支列表");
+      if (!result)
+        throw Error(
+          translate(
+            "项目已切换，请重新打开分支列表",
+            "Items have been switched. Please reopen the branch list",
+          ),
+        );
       rememberProjectBranch(scope, result);
       setInfo(result);
       setOpen(false);
@@ -135,14 +142,16 @@ export function ProjectGitBranch({
       dock.open("plugin", {
         sessionId: id,
         pluginId,
-        title: plugin?.manifest.contributes?.tool?.label ?? "代码托管",
+        title: plugin?.manifest.contributes?.tool?.label ?? translate("代码托管", "Code Host"),
       });
     hub.update({ page: "workbench", tool: "files", pluginId, pluginSurface: "tool" });
   }
 
   if (!info) return null;
-  const name = info.branch || "分离的 HEAD";
-  const label = plugin ? `当前分支 ${name}，打开代码托管` : `当前分支 ${name}，切换分支`;
+  const name = info.branch || translate("分离的 HEAD", "Detached HEAD");
+  const label = plugin
+    ? translate("当前分支 {0}，打开代码托管", "Current branch {0}, open code hosting", name)
+    : translate("当前分支 {0}，切换分支", "Current branch {0}, toggle branch", name);
   const trigger = (
     <Button
       type="button"
@@ -159,7 +168,7 @@ export function ProjectGitBranch({
   if (plugin) return <Tooltip label={label}>{trigger}</Tooltip>;
   return (
     <Popover
-      label="Git 分支"
+      label={translate("Git 分支", "Git branch")}
       tooltip={label}
       open={open}
       onOpenChange={setOpen}
@@ -167,8 +176,8 @@ export function ProjectGitBranch({
       className="project-git-branches"
     >
       {error && <MessageFeedback>{error}</MessageFeedback>}
-      {!branches && !error && <p role="status">正在读取分支…</p>}
-      {branches?.length === 0 && <p>还没有本地分支</p>}
+      {!branches && !error && <p role="status">{translate("正在读取分支…", "Reading branch…")}</p>}
+      {branches?.length === 0 && <p>{translate("还没有本地分支", "No local branch")}</p>}
       {branches?.map((branch) => (
         <Button
           key={branch}
@@ -178,7 +187,7 @@ export function ProjectGitBranch({
           onClick={() => void switchBranch(branch)}
         >
           <span>{branch}</span>
-          {branch === info.branch && <small>当前</small>}
+          {branch === info.branch && <small>{translate("当前", "This device")}</small>}
         </Button>
       ))}
     </Popover>

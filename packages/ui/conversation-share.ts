@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { uiText } from "./locale-source.ts";
 import {
   legacyShareBytes,
   publishPairedShare,
@@ -174,7 +175,9 @@ export function useShareDraft(
   const [owner, setOwner] = useState(target);
   const [messages, setMessages] = useState<DraftMessage[]>([]);
   const [previous, setPrevious] = useState<string | null>();
-  const [title, setTitle] = useState(target?.title || shareDefaultTitle);
+  const fallbackTitle = uiText(shareDefaultTitle, "Shared conversation");
+  const [draftTitle, setTitle] = useState<string | undefined>(target?.title || undefined);
+  const title = draftTitle ?? fallbackTitle;
   const [expiresAt, setExpiresAt] = useState(
     () => Math.floor((Date.now() + shareDefaultLifetimeMs) / 60000) * 60000,
   );
@@ -189,7 +192,7 @@ export function useShareDraft(
     setOwner(target);
     setMessages([]);
     setPrevious(undefined);
-    setTitle(target?.title || shareDefaultTitle);
+    setTitle(target?.title || undefined);
     setExpiresAt(Math.floor((Date.now() + shareDefaultLifetimeMs) / 60000) * 60000);
     setWorking(false);
     setError("");
@@ -238,7 +241,12 @@ export function useShareDraft(
         if (signal.aborted) return;
         if (page.previous !== null) {
           if (!page.previous || cursors.has(page.previous))
-            throw Error("历史消息位置已失效，请重新打开分享预览。");
+            throw Error(
+              uiText(
+                "历史消息位置已失效，请重新打开分享预览。",
+                "The message history has changed. Reopen the share preview.",
+              ),
+            );
           cursors.add(page.previous);
         }
         const rows = page.messages.map((row) => ({
@@ -270,10 +278,21 @@ export function useShareDraft(
             ? count <= shareLimits.messages
             : mode === "initial" && (pages < 3 || (!foundAnchor && pages < 18)))
       );
-      if (until) throw Error("这条消息的正文不可分享，或已发生变化。请重新进入分享选择。");
+      if (until)
+        throw Error(
+          uiText(
+            "这条消息的正文不可分享，或已发生变化。请重新进入分享选择。",
+            "The message cannot be shared or has changed. Start the selection again.",
+          ),
+        );
       if (mode !== "all") return;
       if (before !== null || count > shareLimits.messages)
-        throw Error(`会话超过 ${shareLimits.messages} 条消息，请选择其中一部分`);
+        throw Error(
+          uiText(
+            `会话超过 ${shareLimits.messages} 条消息，请选择其中一部分`,
+            `This conversation has over ${shareLimits.messages} messages. Select a smaller portion to share.`,
+          ),
+        );
       setMessages((old) => old.map((row) => ({ ...row, included: true })));
     });
   }
@@ -348,7 +367,12 @@ export function useShareDraft(
       const text = preview ? sharePreviewText(row) : row.text;
       const selection = shareSelectionInSource(text, rendered);
       if (!selection) {
-        setError("这段文字无法定位，请在同一段正文内重新选取。");
+        setError(
+          uiText(
+            "这段文字无法定位，请在同一段正文内重新选取。",
+            "Could not locate the selection. Select text within one paragraph and try again.",
+          ),
+        );
         return false;
       }
       setError("");
@@ -383,7 +407,7 @@ export function useShareDraft(
   const included = useMemo(() => messages.filter(({ included }) => included), [messages]);
   const content = useMemo(
     () => ({
-      title: redactShareText(title.trim() || shareDefaultTitle)
+      title: redactShareText(title.trim() || fallbackTitle)
         .slice(0, shareLimits.title)
         .replace(/\p{Surrogate}/gu, "")
         .trimEnd(),
@@ -393,20 +417,23 @@ export function useShareDraft(
         ...(row.agent ? { agent: row.agent } : {}),
       })),
     }),
-    [included, title],
+    [fallbackTitle, included, title],
   );
-  const validation = useMemo(
-    () =>
-      included.some((row) => row.truncated)
-        ? "所选消息还有未加载的内容，请加载余下文字、仅保留选区，或取消勾选。"
-        : shareContentError(content, target?.transport === "legacy" ? legacyShareBytes : undefined),
-    [included, content, target?.transport],
-  );
+  const validation = included.some((row) => row.truncated)
+    ? uiText(
+        "所选消息还有未加载的内容，请加载余下文字、仅保留选区，或取消勾选。",
+        "Some selected messages are incomplete. Load the remaining text, keep an excerpt, or deselect those messages.",
+      )
+    : shareContentError(
+        content,
+        target?.transport === "legacy" ? legacyShareBytes : undefined,
+        uiText,
+      );
   const publish = () => {
     if (!target) return;
     return run(async (signal) => {
       if (validation || published) return;
-      const expiry = shareExpiryError(expiresAt);
+      const expiry = shareExpiryError(expiresAt, undefined, uiText);
       if (expiry) throw Error(expiry);
       const body = JSON.stringify({ ...content, expiresAt });
       if (publishAttempt.current?.body !== body)
@@ -414,7 +441,7 @@ export function useShareDraft(
       const payload = { ...content, expiresAt, requestId: publishAttempt.current.requestId };
       const { share } =
         target.transport === "paired"
-          ? await publishPairedShare(call, payload, signal)
+          ? await publishPairedShare(call, payload, signal, uiText)
           : await call<{ share: ShareRecord }>("share_create", { payload });
       if (!signal.aborted) setPublished(share);
     });
@@ -499,7 +526,7 @@ export function useShareManager(call: ShareCall) {
     refresh,
     update: (id: string, expiresAt: number) =>
       run(async () => {
-        const error = shareExpiryError(expiresAt);
+        const error = shareExpiryError(expiresAt, undefined, uiText);
         if (error) throw Error(error);
         const { share } = await call<{ share: ShareRecord }>("share_update", {
           id,

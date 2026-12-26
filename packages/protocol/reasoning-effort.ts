@@ -1,3 +1,4 @@
+import { chineseCopy, type Translate } from "./localization.ts";
 export type ReasoningEffort = { reasoningEffort: string; label?: string; description?: string };
 
 export const usesCursorModelVariants = (agentId?: string) => agentId === "cursor";
@@ -5,22 +6,26 @@ export const usesCursorModelVariants = (agentId?: string) => agentId === "cursor
 export const isReasoningEffort = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u.test(value);
 
-export function reasoningEffortLabel(value: string, choices: ReasoningEffort[] = []) {
+export function reasoningEffortLabel(
+  value: string,
+  choices: ReasoningEffort[] = [],
+  translate: Translate = chineseCopy,
+) {
   const labels: Record<string, string> = {
-    off: "关闭",
-    on: "开启",
-    none: "不使用",
-    minimal: "最低",
-    low: "低",
-    medium: "中",
-    high: "高",
-    xhigh: "极高",
-    "extra-high": "极高",
-    max: "最高",
+    off: translate("关闭", "Off"),
+    on: translate("开启", "On"),
+    none: translate("不使用", "None"),
+    minimal: translate("最低", "Minimal"),
+    low: translate("低", "Low"),
+    medium: translate("中", "Medium"),
+    high: translate("高", "High"),
+    xhigh: translate("极高", "Extra high"),
+    "extra-high": translate("极高", "Extra high"),
+    max: translate("最高", "Maximum"),
     ultra: "Ultra",
-    persistent: "持续执行",
-    default: "默认",
-    auto: "自动",
+    persistent: translate("持续执行", "Persistent"),
+    default: translate("默认", "Default"),
+    auto: translate("自动", "Automatic"),
   };
   return (
     (Object.hasOwn(labels, value) && labels[value]) ||

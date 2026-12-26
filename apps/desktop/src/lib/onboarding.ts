@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { call, desktop, errorText } from "./bridge";
+import { t } from "./i18n";
 import type { LaunchSelection } from "./launch-selection";
 
 const marker = "lumo.onboarding.v1";
@@ -39,7 +40,12 @@ export function loadOnboardingProgress() {
         progress &&
         (progress.version !== 1 || !["connect", "task", "done"].includes(progress.step))
       )
-        throw Error("引导记录版本或步骤无效，请重新开始设置。");
+        throw Error(
+          t(
+            "引导记录版本或步骤无效，请重新开始设置。",
+            "The saved setup progress is invalid. Start setup again.",
+          ),
+        );
       useOnboarding.setState({ loaded: true, progress: progress || emptyProgress(), error: "" });
     } catch (error) {
       useOnboarding.setState({ loaded: true, error: errorText(error) });

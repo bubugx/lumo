@@ -1,3 +1,4 @@
+import { uiText } from "@lumo/ui/locale";
 import { timingFor, pipelineSummary } from "@lumo/team-view/pipeline";
 export function consoleView(snapshot, clock = Date.now()) {
   const tasks = snapshot?.run?.tasks || [],
@@ -14,10 +15,15 @@ export function consoleView(snapshot, clock = Date.now()) {
         {
           task: t,
           message: m,
-          label: "执行失败",
-          detail: (m?.text?.trim() || snapshot.run.detail || "执行失败，查看会话记录后继续").slice(
-            -900,
-          ),
+          label: uiText("执行失败", "Execution failed"),
+          detail: (
+            m?.text?.trim() ||
+            snapshot.run.detail ||
+            uiText(
+              "执行失败，查看会话记录后继续",
+              "Execution failed. Review the session before continuing.",
+            )
+          ).slice(-900),
         },
       ];
     if (
@@ -29,10 +35,10 @@ export function consoleView(snapshot, clock = Date.now()) {
           task: t,
           message: m,
           label: {
-            retrying: "模型连接故障",
-            model_wait: "等待模型",
-            tool_wait: "工具等待",
-            checkpoint: "阶段交接",
+            retrying: uiText("模型连接故障", "Model connection failed"),
+            model_wait: uiText("等待模型", "Waiting for model"),
+            tool_wait: uiText("工具等待", "Waiting for tool"),
+            checkpoint: uiText("阶段交接", "Stage handoff"),
           }[health.state],
           detail: health.detail,
         },
@@ -46,41 +52,105 @@ export function consoleView(snapshot, clock = Date.now()) {
 
 const array = (value: any): any[] => (Array.isArray(value) ? value : []);
 const key = (value: any) => (value === undefined || value === null ? "" : String(value));
+const computerName = (id: string, name?: string) =>
+  id === "local" && (name === "本机" || name === "Local computer")
+    ? uiText("本机", "Local computer")
+    : name;
 
 export const taskStatusLabels: Record<string, string> = {
-  pending: "等待执行",
-  ready: "可以执行",
-  running: "执行中",
-  completed: "已完成",
-  error: "执行失败",
-  failed: "执行失败",
-  cancelled: "已停止",
-  stopped: "已停止",
-  superseded: "已调整",
-  paused: "已暂停",
-  waiting: "等待确认",
-  approval: "等待审批",
-  preparing: "准备中",
-  dispatching: "派发中",
-  accepted: "已受理",
-  uncertain: "待核对",
-  stopping: "正在请求停止",
-  stop_requested: "正在请求停止",
-  stop_uncertain: "停止待核对",
-  retrying: "连接重试中",
-  model_wait: "等待模型",
-  tool_wait: "工具仍在运行",
-  checkpoint: "阶段交接中",
+  get pending() {
+    return uiText("等待执行", "Waiting to run");
+  },
+  get ready() {
+    return uiText("可以执行", "Ready to run");
+  },
+  get running() {
+    return uiText("执行中", "Running");
+  },
+  get completed() {
+    return uiText("已完成", "Completed");
+  },
+  get error() {
+    return uiText("执行失败", "Execution failed");
+  },
+  get failed() {
+    return uiText("执行失败", "Execution failed");
+  },
+  get cancelled() {
+    return uiText("已停止", "Stopped");
+  },
+  get stopped() {
+    return uiText("已停止", "Stopped");
+  },
+  get superseded() {
+    return uiText("已调整", "Revised");
+  },
+  get paused() {
+    return uiText("已暂停", "Paused");
+  },
+  get waiting() {
+    return uiText("等待确认", "Awaiting confirmation");
+  },
+  get approval() {
+    return uiText("等待审批", "Awaiting approval");
+  },
+  get preparing() {
+    return uiText("准备中", "Preparing");
+  },
+  get dispatching() {
+    return uiText("派发中", "Dispatching");
+  },
+  get accepted() {
+    return uiText("已受理", "Accepted");
+  },
+  get uncertain() {
+    return uiText("待核对", "Needs verification");
+  },
+  get stopping() {
+    return uiText("正在请求停止", "Stop requested");
+  },
+  get stop_requested() {
+    return uiText("正在请求停止", "Stop requested");
+  },
+  get stop_uncertain() {
+    return uiText("停止待核对", "Stop unconfirmed");
+  },
+  get retrying() {
+    return uiText("连接重试中", "Retrying connection");
+  },
+  get model_wait() {
+    return uiText("等待模型", "Waiting for model");
+  },
+  get tool_wait() {
+    return uiText("工具仍在运行", "Tool running");
+  },
+  get checkpoint() {
+    return uiText("阶段交接中", "Handing off stage");
+  },
 };
 
 export const connectionLabels: Record<string, string> = {
-  connected: "已连接",
-  online: "在线",
-  connecting: "连接中",
-  waiting: "等待连接确认",
-  offline: "离线",
-  unknown: "能力待核实",
-  local: "本机",
+  get connected() {
+    return uiText("已连接", "Connected");
+  },
+  get online() {
+    return uiText("在线", "Online");
+  },
+  get connecting() {
+    return uiText("连接中", "Connecting");
+  },
+  get waiting() {
+    return uiText("等待连接确认", "Awaiting connection approval");
+  },
+  get offline() {
+    return uiText("离线", "Offline");
+  },
+  get unknown() {
+    return uiText("能力待核实", "Capabilities unverified");
+  },
+  get local() {
+    return uiText("本机", "Local computer");
+  },
 };
 
 /** A bounded presentation of the same host tasks. Missing remote metadata stays
@@ -99,25 +169,30 @@ export function workspaceView(snapshot: any, clock = Date.now()) {
       version: manifest.commit,
       baseRevision: manifest.inputCommit,
       checkpoint: Boolean(manifest.checkpoint),
-      summary: manifest.checkpoint ? "阶段成果，尚未形成最终交付。" : undefined,
+      summary: manifest.checkpoint
+        ? uiText("阶段成果，尚未形成最终交付。", "Interim result. Final delivery is pending.")
+        : undefined,
     })),
   );
   const roles = array(safe.roles);
   const roleById = new Map<string, any>(roles.map((role) => [key(role.id), role]));
-  const devices = array(safe.devices).map((device) => ({
-    ...device,
-    id: key(device.id ?? device.deviceId),
-  }));
+  const devices = array(safe.devices).map((device) => {
+    const id = key(device.id ?? device.deviceId);
+    return { ...device, id, name: computerName(id, device.name) };
+  });
   const deviceById = new Map<string, any>(devices.map((device) => [device.id, device]));
   const tasks = base.tasks.map((task) => {
     const history = attempts
       .filter((attempt) => key(attempt.taskId) === key(task.id))
       .map((attempt) => ({
         ...attempt,
+        deviceName: computerName(
+          key(attempt.deviceId || task.deviceId) || "local",
+          attempt.deviceName,
+        ),
         artifacts: manifestFiles.filter((artifact) => key(artifact.attemptId) === key(attempt.id)),
       }));
     const attempt = history.find((item) => key(item.id) === key(task.attemptId)) || history.at(-1);
-    const remote = Boolean(task.deviceId || attempt?.deviceId);
     const deviceId = key(attempt?.deviceId || task.deviceId) || "local";
     const device = deviceById.get(deviceId);
     const message = base.latest.get(task.id);
@@ -131,13 +206,18 @@ export function workspaceView(snapshot: any, clock = Date.now()) {
     );
     const projected = {
       ...task,
-      roleName: roleById.get(key(task.roleId))?.name || task.roleName || "未记录角色",
+      roleName:
+        roleById.get(key(task.roleId))?.name ||
+        task.roleName ||
+        uiText("未记录角色", "Role not recorded"),
       deviceId,
       deviceName:
         attempt?.deviceName ||
-        task.deviceName ||
+        computerName(deviceId, task.deviceName) ||
         device?.name ||
-        (remote ? "电脑名称未记录" : "本机"),
+        (deviceId === "local"
+          ? uiText("本机", "Local computer")
+          : uiText("电脑名称未记录", "Computer name not recorded")),
       device,
       attempt,
       attempts: history,
@@ -202,7 +282,7 @@ export function workspaceView(snapshot: any, clock = Date.now()) {
       requests.push({
         id: "approval:" + task.message.id,
         kind: "approval",
-        title: "需要审批",
+        title: uiText("需要审批", "Approval needed"),
         detail: task.title,
         taskId: task.id,
       });
@@ -221,8 +301,18 @@ export function workspaceView(snapshot: any, clock = Date.now()) {
             taskId: sourceId,
             task: source,
             fromRoleId: source?.roleId,
-            title: source?.title || "交接来源未包含在当前记录中",
-            summary: source?.message?.text || "已记录任务交接，可查看来源任务的公开结论。",
+            title:
+              source?.title ||
+              uiText(
+                "交接来源未包含在当前记录中",
+                "The current record has no source for this handoff",
+              ),
+            summary:
+              source?.message?.text ||
+              uiText(
+                "已记录任务交接，可查看来源任务的公开结论。",
+                "This handoff was recorded. Open its source task to see the shared conclusion.",
+              ),
             toTaskIds: [consumer.id],
             contextSources: consumer.contextSources || [],
             partial: source?.status !== "completed",
@@ -255,8 +345,11 @@ export function taskPresentation(task: any, run?: any) {
   if (["stop_uncertain", "uncertain"].includes(stop) || ["stop_uncertain"].includes(status))
     return {
       state: "uncertain",
-      label: "停止待核对",
-      detail: "尚未收到原执行的停止回执，不能确认已经停止。",
+      label: uiText("停止待核对", "Stop unconfirmed"),
+      detail: uiText(
+        "尚未收到原执行的停止回执，不能确认已经停止。",
+        "The original execution has yet to acknowledge that it stopped.",
+      ),
     };
   if (
     ["requested", "stopping", "stop_requested"].includes(stop) ||
@@ -264,32 +357,47 @@ export function taskPresentation(task: any, run?: any) {
   )
     return {
       state: "stopping",
-      label: "正在请求停止",
-      detail: "等待目标电脑确认；在途执行可能仍在继续。",
+      label: uiText("正在请求停止", "Stop requested"),
+      detail: uiText(
+        "等待目标电脑确认；在途执行可能仍在继续。",
+        "Awaiting confirmation from the computer. Work already sent may still be running.",
+      ),
     };
   if (["uncertain", "unknown"].includes(acceptance) || status === "uncertain")
     return {
       state: "uncertain",
-      label: "待核对",
-      detail: "执行情况尚未核实，设备离线不代表任务已经停止。",
+      label: uiText("待核对", "Needs verification"),
+      detail: uiText(
+        "执行情况尚未核实，设备离线不代表任务已经停止。",
+        "Execution is unverified. The computer may keep working while offline.",
+      ),
     };
   if (["stopped", "cancelled"].includes(status))
     return {
       state: "cancelled",
-      label: "已停止",
-      detail: task.waitingReason || "本次执行已经结束，原现场保留。",
+      label: uiText("已停止", "Stopped"),
+      detail:
+        task.waitingReason ||
+        uiText("本次执行已经结束，原现场保留。", "This attempt ended. Its workspace is retained."),
     };
   if (["preparing", "dispatching"].includes(acceptance))
     return {
       state: acceptance,
       label: taskStatusLabels[acceptance],
-      detail: task.waitingReason || "等待目标电脑的接纳回执。",
+      detail:
+        task.waitingReason ||
+        uiText("等待目标电脑的接纳回执。", "Awaiting an acceptance receipt from the computer."),
     };
   if (task.message?.status === "approval" || status === "approval")
     return {
       state: "approval",
-      label: "等待审批",
-      detail: task.waitingReason || "需要处理对应执行中的权限请求。",
+      label: uiText("等待审批", "Awaiting approval"),
+      detail:
+        task.waitingReason ||
+        uiText(
+          "需要处理对应执行中的权限请求。",
+          "Review the permission request in the associated execution.",
+        ),
     };
   const health = task.message?.health;
   if (task.status === "running" && taskStatusLabels[health?.state])
@@ -301,21 +409,34 @@ export function taskPresentation(task: any, run?: any) {
   if (run?.status === "paused" && task.status === "pending")
     return {
       state: "paused",
-      label: "调度已暂停",
-      detail: "暂停后不再派发新任务；已运行的执行以各自回执为准。",
+      label: uiText("调度已暂停", "Dispatch paused"),
+      detail: uiText(
+        "暂停后不再派发新任务；已运行的执行以各自回执为准。",
+        "New tasks stay queued while dispatch is paused. Active runs report their own status.",
+      ),
     };
   if (task.status === "pending" && task.dependsOn?.length)
     return {
       state: "pending",
-      label: "等待前置任务",
-      detail: task.waitingReason || `依赖 ${task.dependsOn.length} 项任务，完成后继续调度。`,
+      label: uiText("等待前置任务", "Waiting for dependencies"),
+      detail:
+        task.waitingReason ||
+        uiText(
+          "依赖 {0} 项任务，完成后继续调度。",
+          "Dispatch resumes after {0} dependencies finish.",
+          task.dependsOn.length,
+        ),
     };
   return {
     state: task.status || "pending",
-    label: taskStatusLabels[task.status] || "状态未记录",
+    label: taskStatusLabels[task.status] || uiText("状态未记录", "Status not recorded"),
     detail:
       task.waitingReason ||
-      (task.status === "error" ? task.message?.text || run?.detail || "查看执行记录后恢复。" : ""),
+      (task.status === "error"
+        ? task.message?.text ||
+          run?.detail ||
+          uiText("查看执行记录后恢复。", "Review the execution record before resuming.")
+        : ""),
   };
 }
 

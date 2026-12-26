@@ -1,14 +1,50 @@
+import { localize } from "./mobile-copy";
 import { taskInboxStage, type TaskInboxItem, type TaskInboxStage } from "@lumo/protocol/task-inbox";
 
 export type TaskFilter = "all" | TaskInboxStage | "archived";
 export const taskFilters: { id: TaskFilter; label: string }[] = [
-  { id: "all", label: "全部" },
-  { id: "clarify", label: "待澄清" },
-  { id: "ready", label: "待执行" },
-  { id: "running", label: "执行中" },
-  { id: "review", label: "待审核" },
-  { id: "done", label: "已完成" },
-  { id: "archived", label: "已归档" },
+  {
+    id: "all",
+    get label() {
+      return localize("全部", "All");
+    },
+  },
+  {
+    id: "clarify",
+    get label() {
+      return localize("待澄清", "Needs clarification");
+    },
+  },
+  {
+    id: "ready",
+    get label() {
+      return localize("待执行", "Ready to run");
+    },
+  },
+  {
+    id: "running",
+    get label() {
+      return localize("执行中", "Running");
+    },
+  },
+  {
+    id: "review",
+    get label() {
+      return localize("待审核", "Awaiting review");
+    },
+  },
+  {
+    id: "done",
+    get label() {
+      return localize("已完成", "Completed");
+    },
+  },
+  {
+    id: "archived",
+    get label() {
+      return localize("已归档", "Archived");
+    },
+  },
 ];
 export const taskArchived = (item: TaskInboxItem) =>
   item.state === "dismissed" || !!item.management?.archivedAt;

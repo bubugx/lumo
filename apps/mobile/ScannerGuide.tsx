@@ -1,10 +1,15 @@
+import { localize } from "./mobile-copy";
 import { StyleSheet, Text, View, useWindowDimensions } from "react-native";
 
 export default function ScannerGuide() {
   const { width, height } = useWindowDimensions();
   const size = Math.min(width - 72, height * 0.34, 280);
   return (
-    <View pointerEvents="none" accessibilityLabel="二维码定位框" style={StyleSheet.absoluteFill}>
+    <View
+      pointerEvents="none"
+      accessibilityLabel={localize("二维码定位框", "QR code frame")}
+      style={StyleSheet.absoluteFill}
+    >
       <View style={{ height: Math.max(50, height * 0.2), backgroundColor: "#0008" }} />
       <View style={{ height: size, flexDirection: "row" }}>
         <View style={{ flex: 1, backgroundColor: "#0008" }} />
@@ -40,9 +45,12 @@ export default function ScannerGuide() {
           backgroundColor: "#0008",
           alignItems: "center",
           paddingTop: 20,
+          paddingHorizontal: 16,
         }}
       >
-        <Text style={{ color: "white", fontSize: 15 }}>将电脑上的二维码放入框内</Text>
+        <Text style={{ color: "white", fontSize: 15, textAlign: "center" }}>
+          {localize("将电脑上的二维码放入框内", "Fit the computer's QR code inside the frame")}
+        </Text>
       </View>
     </View>
   );

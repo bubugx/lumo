@@ -45,6 +45,22 @@ impl Context {
         .await
         .map_err(|e| e.to_string())?
     }
+    async fn authorize_tool(&self, module: &str, write: bool) -> Result<(), String> {
+        #[cfg(unix)]
+        if module == "computer" && self.lineage.run_id.is_some() && self.lineage.plugins.is_empty() {
+            let hub = self.app.state::<crate::Hub>();
+            let file = hub.file.clone();
+            let host = hub.host.clone();
+            if let Ok(Some(data)) = tauri::async_runtime::spawn_blocking(move || {
+                crate::host_snapshot::current_tool_permissions(&file, &host)
+            }).await {
+                return permissions(&data, &self.lineage, write);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = module;
+        permissions(&self.snapshot().await?, &self.lineage, write)
+    }
     pub(crate) async fn run(&self) -> Result<Arc<crate::engine::Process>, String> {
         let hub = self.app.state::<crate::Hub>();
         let run = hub
@@ -269,8 +285,7 @@ pub(crate) fn execute<'a>(
         if write && id.is_null() {
             return Err("工具写操作缺少请求标识".into());
         }
-        let data = context.snapshot().await?;
-        permissions(&data, &context.lineage, write)?;
+        context.authorize_tool(module, write).await?;
         if matches!(name, "session_search" | "task_inbox_summary") {
             for plugin_id in &context.lineage.plugins {
                 crate::plugin_api::authorize(&context.app.state::<crate::Hub>(), plugin_id, "session.read")?;
@@ -328,7 +343,7 @@ pub(crate) fn execute<'a>(
         if write && (module.starts_with("plugin:") || name.starts_with("resource_") || name=="task_inbox_propose") && context.lineage.run_id.is_some() {
             context.run().await?.authorize_host_operation("通过统一网关调用工具",json!({"caller":context.caller,"module":module,"tool":name,"arguments":args})).await?;
         }
-        permissions(&context.snapshot().await?,&context.lineage,write)?;
+        context.authorize_tool(module, write).await?;
         if context.lineage.run_id.is_some() {context.run().await?;}
         if module=="gateway" {return Ok(crate::browser_tools::tool_result(graph(&root,&context.lineage.session_id,args)?));}
         if crate::personal_tools::handles(module) {
@@ -392,7 +407,7 @@ pub(crate) fn execute<'a>(
             if context.lineage.run_id.is_some() {
                 context.run().await?;
             }
-            permissions(&context.snapshot().await?, &context.lineage, write)?;
+            context.authorize_tool(module, write).await?;
         }
         result
     })

@@ -1,3 +1,4 @@
+import { uiText, useUiLocale } from "@lumo/ui/locale";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Button, Empty, ErrorState, SearchInput, message, useMotion } from "@lumo/ui";
@@ -63,23 +64,57 @@ const defaults = (): Preference => ({
   scroll: 0,
 });
 const preferences = new Map<string, Preference>();
-const detailLabels = { record: "成果与记录", artifacts: "变更与产物", environment: "环境与会话" };
+const detailLabels = {
+  get record() {
+    return uiText("成果与记录", "Results and history");
+  },
+  get artifacts() {
+    return uiText("变更与产物", "Changes and artifacts");
+  },
+  get environment() {
+    return uiText("环境与会话", "Environment and session");
+  },
+};
 const asKey = (value: any) => (value === undefined || value === null ? "" : String(value));
 const actionTitles: Record<string, string> = {
-  focus: "前往处理",
-  supplement: "补充要求",
-  reconcile: "核对任务",
-  "source-session": "打开源会话",
-  changes: "查看变更",
-  artifact: "打开成果",
-  "manage-role": "管理角色",
+  get focus() {
+    return uiText("前往处理", "Open to respond");
+  },
+  get supplement() {
+    return uiText("补充要求", "Add instructions");
+  },
+  get reconcile() {
+    return uiText("核对任务", "Review task");
+  },
+  get "source-session"() {
+    return uiText("打开源会话", "Open source session");
+  },
+  get changes() {
+    return uiText("查看变更", "View changes");
+  },
+  get artifact() {
+    return uiText("打开成果", "Open deliverable");
+  },
+  get "manage-role"() {
+    return uiText("管理角色", "Manage role");
+  },
 };
 const phaseLabels: Record<string, string> = {
-  plan: "规划",
-  work: "执行",
-  coordinate: "调度",
-  review: "复核",
-  deliver: "交付",
+  get plan() {
+    return uiText("规划", "Planning");
+  },
+  get work() {
+    return uiText("执行", "Execution");
+  },
+  get coordinate() {
+    return uiText("调度", "Coordination");
+  },
+  get review() {
+    return uiText("复核", "Review");
+  },
+  get deliver() {
+    return uiText("交付", "Delivery");
+  },
 };
 
 function Status({ task }: { task: any }) {
@@ -205,7 +240,7 @@ function TaskRow({ task, selected, onSelect, actionProps }: any) {
         className="task-open"
         aria-current={selected ? "true" : undefined}
         onClick={() => onSelect(task.id)}
-        aria-label={`查看执行现场：${task.title}`}
+        aria-label={uiText("查看执行现场：{0}", "View workspace: {0}", task.title)}
       >
         <span className="task-row-title">
           <strong title={task.title}>{task.title}</strong>
@@ -216,7 +251,7 @@ function TaskRow({ task, selected, onSelect, actionProps }: any) {
             <Monitor size={12} />
             {task.deviceName}
           </span>
-          <span>{phaseLabels[task.phase] || "任务"}</span>
+          <span>{phaseLabels[task.phase] || uiText("任务", "Task")}</span>
           {branch && (
             <span title={branch}>
               <GitBranch size={12} />
@@ -245,7 +280,7 @@ function TaskRow({ task, selected, onSelect, actionProps }: any) {
           />
         )}
         <Button type="button" className="text-button" onClick={() => onSelect(task.id)}>
-          查看现场
+          {uiText("查看现场", "View workspace")}
           <ChevronRight size={13} />
         </Button>
       </div>
@@ -262,8 +297,11 @@ function TaskGroups({ groups, kind, selected, matches, onSelect, actionProps }: 
       <Empty
         size="compact"
         image={false}
-        title="没有匹配的任务"
-        description="试试其他关键词或切换任务状态。"
+        title={uiText("没有匹配的任务", "No matching tasks")}
+        description={uiText(
+          "试试其他关键词或切换任务状态。",
+          "Change the search or task status filter.",
+        )}
       />
     );
   return (
@@ -293,15 +331,18 @@ function TaskGroups({ groups, kind, selected, matches, onSelect, actionProps }: 
               </span>
               <div>
                 <h2>
-                  {group.name || "未命名"}
-                  {group.coordinator && <span className="quiet-tag">总调度</span>}
+                  {group.name || uiText("未命名", "Untitled")}
+                  {group.coordinator && (
+                    <span className="quiet-tag">{uiText("总调度", "Coordinator")}</span>
+                  )}
                 </h2>
                 <p>
                   {kind === "devices" ? (
                     <>
                       <span className={`connection-state ${group.status}`}>
                         <Circle size={7} fill="currentColor" />
-                        {connectionLabels[group.status] || "状态未记录"}
+                        {connectionLabels[group.status] ||
+                          uiText("状态未记录", "Status not recorded")}
                       </span>
                       {group.workspaceName && (
                         <span title={group.projectPath}>{group.workspaceName}</span>
@@ -310,21 +351,23 @@ function TaskGroups({ groups, kind, selected, matches, onSelect, actionProps }: 
                   ) : (
                     <>
                       {running
-                        ? `${running} 项执行中`
+                        ? uiText("{0} 项执行中", "Running: {0}", running)
                         : waiting
-                          ? `${waiting} 项等待中`
+                          ? uiText("{0} 项等待中", "Waiting: {0}", waiting)
                           : complete === group.tasks.length && complete
-                            ? "本轮任务已结束"
-                            : "按任务调度"}
+                            ? uiText("本轮任务已结束", "This run has ended")
+                            : uiText("按任务调度", "Assigned per task")}
                     </>
                   )}
                   <span>
-                    {complete} / {group.tasks.length} 项完成
+                    {complete} / {group.tasks.length} {uiText("项完成", "completed")}
                   </span>
                 </p>
               </div>
               {kind === "devices" && running > 0 && (
-                <span className="group-occupancy">{running} 项占用</span>
+                <span className="group-occupancy">
+                  {running} {uiText("项占用", "in use")}
+                </span>
               )}
             </header>
             {group.filtered.map((task) => (
@@ -338,7 +381,10 @@ function TaskGroups({ groups, kind, selected, matches, onSelect, actionProps }: 
             ))}
             {!group.filtered.length && (
               <p className="section-empty">
-                本轮尚未分配任务{kind === "devices" && group.enabled ? "，已允许调度。" : "。"}
+                {uiText("本轮尚未分配任务", "No tasks assigned in this run")}
+                {kind === "devices" && group.enabled
+                  ? uiText("，已允许调度。", ", available for assignment.")
+                  : "。"}
               </p>
             )}
           </section>
@@ -362,9 +408,18 @@ function Handoffs({ items, model, query, onSelect }: any) {
       <Empty
         size="compact"
         image={<Link2 size={25} />}
-        title={query ? "没有匹配的交接" : "尚未形成共享交接"}
+        title={
+          query
+            ? uiText("没有匹配的交接", "No matching handoffs")
+            : uiText("尚未形成共享交接", "No shared handoffs yet")
+        }
         description={
-          query ? "试试其他关键词。" : "角色公开的结论、成果版本和实际交接关系会显示在这里。"
+          query
+            ? uiText("试试其他关键词。", "Try another search.")
+            : uiText(
+                "角色公开的结论、成果版本和实际交接关系会显示在这里。",
+                "Shared conclusions, deliverable versions, and recorded handoffs will appear here.",
+              )
         }
       />
     );
@@ -380,15 +435,19 @@ function Handoffs({ items, model, query, onSelect }: any) {
           <article className="handoff-row" key={handoff.id} data-testid={`handoff-${handoff.id}`}>
             <div className="handoff-title">
               <Link2 size={15} />
-              <strong>{handoff.title || "公开交接"}</strong>
+              <strong>{handoff.title || uiText("公开交接", "Shared handoff")}</strong>
               <span className="quiet-tag">
-                {consumed ? "已记录使用" : provided ? "已随任务提供" : "可供引用"}
+                {consumed
+                  ? uiText("已记录使用", "Use recorded")
+                  : provided
+                    ? uiText("已随任务提供", "Included with the task")
+                    : uiText("可供引用", "Available to reference")}
               </span>
             </div>
             <p className="handoff-route">
               {model.roleById.get(asKey(handoff.fromRoleId))?.name ||
                 handoff.task?.roleName ||
-                "来源角色未记录"}
+                uiText("来源角色未记录", "Source role not recorded")}
               {recipients.length > 0 && (
                 <>
                   <ArrowRight size={12} />
@@ -398,23 +457,26 @@ function Handoffs({ items, model, query, onSelect }: any) {
               {handoff.at !== undefined && <time>{timeLabel(handoff.at)}</time>}
             </p>
             <p className="handoff-summary" data-selectable="true">
-              {handoff.summary || "公开结论尚未记录。"}
+              {handoff.summary ||
+                uiText("公开结论尚未记录。", "A shared conclusion has yet to be recorded.")}
             </p>
             <div className="handoff-footer">
               <span>
-                {handoff.artifactVersion ? `成果版本 ${handoff.artifactVersion}` : "成果版本未记录"}
-                {handoff.partial && " · 阶段交接，尚未完成"}
+                {handoff.artifactVersion
+                  ? uiText("成果版本 {0}", "Deliverable version {0}", handoff.artifactVersion)
+                  : uiText("成果版本未记录", "Deliverable version not recorded")}
+                {handoff.partial && uiText(" · 阶段交接，尚未完成", " · Interim handoff")}
               </span>
               {handoff.task && (
                 <Button className="text-button" onClick={() => onSelect(handoff.task.id)}>
-                  查看来源
+                  {uiText("查看来源", "View source")}
                   <ChevronRight size={13} />
                 </Button>
               )}
             </div>
             {handoff.contextSources?.length > 0 && (
               <details>
-                <summary>派发时的资料引用</summary>
+                <summary>{uiText("派发时的资料引用", "References at dispatch")}</summary>
                 <p className="record-text">{handoff.contextSources.join("、")}</p>
               </details>
             )}
@@ -430,13 +492,17 @@ function Attention({ model, onSelect, actionProps }: any) {
   if (!model.requests.length && !model.alerts.length) return null;
   const requests = expanded ? model.requests : model.requests.slice(0, 1);
   return (
-    <section className="attention" aria-label="需要关注的事项" data-testid="console-attention">
+    <section
+      className="attention"
+      aria-label={uiText("需要关注的事项", "Items needing attention")}
+      data-testid="console-attention"
+    >
       <div className="attention-heading">
         <AlertCircle size={14} />
         <strong>
           {model.requests.length
-            ? `${model.requests.length} 项需要处理`
-            : `${model.alerts.length} 项执行需要关注`}
+            ? uiText("{0} 项需要处理", "Action required: {0}", model.requests.length)
+            : uiText("{0} 项执行需要关注", "Runs needing attention: {0}", model.alerts.length)}
         </strong>
         {(model.requests.length > 1 || model.alerts.length > 0) && (
           <Button
@@ -444,7 +510,7 @@ function Attention({ model, onSelect, actionProps }: any) {
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
           >
-            {expanded ? "收起" : "查看全部"}
+            {expanded ? uiText("收起", "Collapse") : uiText("查看全部", "View all")}
             <ChevronDown size={13} />
           </Button>
         )}
@@ -452,7 +518,7 @@ function Attention({ model, onSelect, actionProps }: any) {
       {requests.map((request) => (
         <div className="attention-row" key={request.id}>
           <div>
-            <strong>{request.title || "需要处理"}</strong>
+            <strong>{request.title || uiText("需要处理", "Action required")}</strong>
             {request.detail && <p>{request.detail}</p>}
           </div>
           <ActionButton
@@ -467,7 +533,7 @@ function Attention({ model, onSelect, actionProps }: any) {
           />
           {request.taskId && model.taskById.has(asKey(request.taskId)) && (
             <Button className="text-button" onClick={() => onSelect(request.taskId)}>
-              查看现场
+              {uiText("查看现场", "View workspace")}
             </Button>
           )}
         </div>
@@ -482,7 +548,7 @@ function Attention({ model, onSelect, actionProps }: any) {
               <p>{alert.detail}</p>
             </div>
             <Button className="text-button" onClick={() => onSelect(alert.task.id)}>
-              查看现场
+              {uiText("查看现场", "View workspace")}
               <ChevronRight size={13} />
             </Button>
           </div>
@@ -538,14 +604,29 @@ function TaskDetails({
         requirement.taskIds?.some((id) => asKey(id) === asKey(task.id)),
       );
   return (
-    <section className="task-detail" data-testid="console-detail" aria-label="任务执行现场">
+    <section
+      className="task-detail"
+      data-testid="console-detail"
+      aria-label={uiText("任务执行现场", "Task workspace")}
+    >
       <header className="detail-heading">
-        <Button className="text-button detail-back" onClick={onBack} aria-label="返回协作列表">
+        <Button
+          className="text-button detail-back"
+          onClick={onBack}
+          aria-label={uiText("返回协作列表", "Back to collaboration list")}
+        >
           <ArrowLeft size={14} />
-          返回
+          {uiText("返回", "Back")}
         </Button>
-        <span className="detail-location">执行现场{historical && " · 历史执行"}</span>
-        <Button className="icon-button" aria-label="关闭执行现场" onClick={onBack}>
+        <span className="detail-location">
+          {uiText("执行现场", "Workspace")}
+          {historical && uiText(" · 历史执行", " · Past run")}
+        </span>
+        <Button
+          className="icon-button"
+          aria-label={uiText("关闭执行现场", "Close workspace")}
+          onClick={onBack}
+        >
           <X size={15} />
         </Button>
       </header>
@@ -562,11 +643,17 @@ function TaskDetails({
         </p>
         {task.attempts.length > 1 && (
           <Select
-            label="查看执行尝试"
+            label={uiText("查看执行尝试", "View execution attempt")}
             value={asKey(attempt?.id)}
             options={task.attempts.map((item, index) => ({
               value: asKey(item.id),
-              label: `第 ${index + 1} 次执行 · ${item.deviceName || task.deviceName}${asKey(item.id) === asKey(task.attempt?.id) ? " · 当前" : ""}`,
+              label: uiText(
+                "第 {0} 次执行 · {1}{2}",
+                "Attempt {0} · {1}{2}",
+                index + 1,
+                item.deviceName || task.deviceName,
+                asKey(item.id) === asKey(task.attempt?.id) ? uiText(" · 当前", " · Current") : "",
+              ),
             }))}
             onValueChange={onAttempt}
           />
@@ -577,7 +664,7 @@ function TaskDetails({
           )}
           {canOfferRecovery(task, attempt, historical) && (
             <ActionButton {...actionProps} action="reconcile" target={target}>
-              核对与接续
+              {uiText("核对与接续", "Review and continue")}
             </ActionButton>
           )}
           <ActionButton {...actionProps} action="source-session" target={target} />
@@ -588,7 +675,7 @@ function TaskDetails({
       </div>
       <Tabs
         value={tab}
-        label="执行现场内容"
+        label={uiText("执行现场内容", "Workspace section")}
         testPrefix="detail-tab"
         options={Object.entries(detailLabels).map(([id, label]) => ({ id, label }))}
         onChange={onTab}
@@ -603,18 +690,22 @@ function TaskDetails({
           <>
             {shown.detail && (
               <section className="detail-section">
-                <h3>当前情况</h3>
+                <h3>{uiText("当前情况", "Current state")}</h3>
                 <p data-selectable="true">{shown.detail}</p>
               </section>
             )}
             <section className="detail-section">
-              <h3>任务要求</h3>
+              <h3>{uiText("任务要求", "Task instructions")}</h3>
               <p className="record-text" data-selectable="true">
-                {task.instruction || "任务详细要求未包含在当前记录中。"}
+                {task.instruction ||
+                  uiText(
+                    "任务详细要求未包含在当前记录中。",
+                    "The current record has no detailed task instructions.",
+                  )}
               </p>
             </section>
             <section className="detail-section">
-              <h3>公开执行输出</h3>
+              <h3>{uiText("公开执行输出", "Shared execution output")}</h3>
               {selectedMessage?.text ? (
                 <pre className="record-text" data-selectable="true">
                   {selectedMessage.text}
@@ -622,14 +713,20 @@ function TaskDetails({
               ) : (
                 <p className="muted">
                   {historical
-                    ? "本次历史执行的公开输出未包含在当前记录中。"
-                    : "尚未收到公开输出，后续进展会在这里显示。"}
+                    ? uiText(
+                        "本次历史执行的公开输出未包含在当前记录中。",
+                        "The current record has no shared output for this past run.",
+                      )
+                    : uiText(
+                        "尚未收到公开输出，后续进展会在这里显示。",
+                        "Shared output will appear here as the run progresses.",
+                      )}
                 </p>
               )}
             </section>
             {relevantChecks.length > 0 && (
               <section className="detail-section">
-                <h3>验收证据</h3>
+                <h3>{uiText("验收证据", "Acceptance evidence")}</h3>
                 {relevantChecks.map((requirement) => {
                   const check = model.checks.find((item) => item.requirementId === requirement.id);
                   return (
@@ -639,8 +736,8 @@ function TaskDetails({
                         <strong>{requirement.description}</strong>
                         <p>
                           {check
-                            ? `${check.passed ? "通过" : "需修正"} · ${check.evidence}`
-                            : "尚未形成复核证据"}
+                            ? `${check.passed ? uiText("通过", "Passed") : uiText("需修正", "Changes needed")} · ${check.evidence}`
+                            : uiText("尚未形成复核证据", "No review evidence yet")}
                         </p>
                       </div>
                     </div>
@@ -649,42 +746,49 @@ function TaskDetails({
               </section>
             )}
             <section className="detail-section">
-              <h3>任务资料来源</h3>
+              <h3>{uiText("任务资料来源", "Task sources")}</h3>
               <p className="record-text" data-selectable="true">
                 {(attempt?.contextSources || task.contextSources)?.join("、") ||
-                  "派发资料来源尚未记录。"}
+                  uiText("派发资料来源尚未记录。", "Dispatch references have yet to be recorded.")}
               </p>
             </section>
             {!!selectedMessage?.tools?.length && (
               <details className="detail-section">
-                <summary>工具记录 · {selectedMessage.tools.length} 项</summary>
+                <summary>
+                  {uiText("工具记录 ·", "Tool activity ·")} {selectedMessage.tools.length}{" "}
+                  {uiText("项", "items")}
+                </summary>
                 <ul className="tool-records">
                   {selectedMessage.tools.map((tool) => (
                     <li key={tool.id}>
                       <Terminal size={12} />
                       <span>{tool.name}</span>
-                      <small>{labels[tool.status] || tool.status || "状态未记录"}</small>
+                      <small>
+                        {labels[tool.status] ||
+                          tool.status ||
+                          uiText("状态未记录", "Status not recorded")}
+                      </small>
                     </li>
                   ))}
                 </ul>
               </details>
             )}
             <section className="detail-section">
-              <h3>执行时间</h3>
+              <h3>{uiText("执行时间", "Execution time")}</h3>
               <dl className="detail-facts">
-                <dt>开始</dt>
+                <dt>{uiText("开始", "Start")}</dt>
                 <dd>
                   {timeLabel(
                     attempt?.startedAt ?? (!historical ? task.timing?.startedAt : undefined),
                   )}
                 </dd>
-                <dt>结束</dt>
+                <dt>{uiText("结束", "End")}</dt>
                 <dd>
                   {timeLabel(attempt?.endedAt ?? (!historical ? task.timing?.endedAt : undefined))}
                 </dd>
                 {!historical && (
                   <>
-                    <dt>累计执行</dt>
+                    <dt>{uiText("累计执行", "Total run time")}</dt>
                     <dd>{durationLabel(task.timing?.elapsedMs)}</dd>
                   </>
                 )}
@@ -695,24 +799,36 @@ function TaskDetails({
         {tab === "artifacts" && (
           <>
             <section className="detail-section">
-              <h3>代码与文件变更</h3>
-              <p className="muted">现场变更反映读取时的工作目录；已交付成果以其记录的版本为准。</p>
+              <h3>{uiText("代码与文件变更", "Code and file changes")}</h3>
+              <p className="muted">
+                {uiText(
+                  "现场变更反映读取时的工作目录；已交付成果以其记录的版本为准。",
+                  "Workspace changes reflect the files at the time of inspection. Delivered results use their recorded versions.",
+                )}
+              </p>
               <ActionButton {...actionProps} action="changes" target={target}>
                 <GitBranch size={13} />
-                查看本次变更
+                {uiText("查看本次变更", "View changes for this run")}
               </ActionButton>
             </section>
             <section className="detail-section">
-              <h3>文件成果{artifacts.length > 0 && <small>{artifacts.length}</small>}</h3>
+              <h3>
+                {uiText("文件成果", "File deliverables")}
+                {artifacts.length > 0 && <small>{artifacts.length}</small>}
+              </h3>
               {artifacts.map((artifact, index) => (
                 <article className="artifact-row" key={`${artifact.path || artifact.id}:${index}`}>
                   <FileText size={15} />
                   <div>
-                    <strong>{artifact.title || artifact.path || "文件成果"}</strong>
+                    <strong>
+                      {artifact.title || artifact.path || uiText("文件成果", "File deliverables")}
+                    </strong>
                     {artifact.path && <code data-selectable="true">{artifact.path}</code>}
                     {artifact.summary && <p data-selectable="true">{artifact.summary}</p>}
                     <span className="muted">
-                      {artifact.version ? `交付版本 ${artifact.version}` : "版本未记录"}
+                      {artifact.version
+                        ? uiText("交付版本 {0}", "Delivery version {0}", artifact.version)
+                        : uiText("版本未记录", "Version not recorded")}
                       {artifact.availability ? ` · ${artifact.availability}` : ""}
                     </span>
                     {(artifact.path || artifact.key) && (
@@ -732,7 +848,12 @@ function TaskDetails({
               ))}
               {!artifacts.length && (
                 <p className="muted">
-                  {historical ? "当前记录没有包含本次历史执行的成果。" : "尚未登记文件成果。"}
+                  {historical
+                    ? uiText(
+                        "当前记录没有包含本次历史执行的成果。",
+                        "The current record has no deliverables for this past run.",
+                      )
+                    : uiText("尚未登记文件成果。", "No file deliverables recorded yet.")}
                 </p>
               )}
             </section>
@@ -742,83 +863,106 @@ function TaskDetails({
         {tab === "environment" && (
           <>
             <section className="detail-section">
-              <h3>执行位置</h3>
+              <h3>{uiText("执行位置", "Execution location")}</h3>
               <dl className="detail-facts">
-                <dt>电脑</dt>
+                <dt>{uiText("电脑", "Computer")}</dt>
                 <dd>{attempt?.deviceName || task.deviceName}</dd>
-                <dt>连接</dt>
+                <dt>{uiText("连接", "Connection")}</dt>
                 <dd>
                   {connectionLabels[device?.status] ||
-                    (task.deviceId === "local" ? "本机" : "尚未核实")}
+                    (task.deviceId === "local"
+                      ? uiText("本机", "Local computer")
+                      : uiText("尚未核实", "Unverified"))}
                 </dd>
-                <dt>项目</dt>
-                <dd>{attempt?.workspaceName || device?.workspaceName || "未记录"}</dd>
-                <dt>工作目录</dt>
-                <dd>{attempt?.cwd || attempt?.projectPath || device?.projectPath || "未记录"}</dd>
-                <dt>分支</dt>
-                <dd>{attempt?.branch || "未记录"}</dd>
-                <dt>输入基线</dt>
-                <dd>{attempt?.baseRevision || "未记录"}</dd>
+                <dt>{uiText("项目", "Project")}</dt>
+                <dd>
+                  {attempt?.workspaceName ||
+                    device?.workspaceName ||
+                    uiText("未记录", "Not recorded")}
+                </dd>
+                <dt>{uiText("工作目录", "Working directory")}</dt>
+                <dd>
+                  {attempt?.cwd ||
+                    attempt?.projectPath ||
+                    device?.projectPath ||
+                    uiText("未记录", "Not recorded")}
+                </dd>
+                <dt>{uiText("分支", "Branch")}</dt>
+                <dd>{attempt?.branch || uiText("未记录", "Not recorded")}</dd>
+                <dt>{uiText("输入基线", "Input baseline")}</dt>
+                <dd>{attempt?.baseRevision || uiText("未记录", "Not recorded")}</dd>
               </dl>
             </section>
             <section className="detail-section">
-              <h3>实际运行配置</h3>
+              <h3>{uiText("实际运行配置", "Execution configuration used")}</h3>
               <dl className="detail-facts">
-                <dt>执行器</dt>
-                <dd>{attempt?.agentName || attempt?.agentId || "未记录"}</dd>
-                <dt>模型</dt>
-                <dd>{attempt?.model || selectedMessage?.configuration?.model || "尚未返回"}</dd>
-                <dt>思考深度</dt>
+                <dt>{uiText("执行器", "Executor")}</dt>
+                <dd>
+                  {attempt?.agentName || attempt?.agentId || uiText("未记录", "Not recorded")}
+                </dd>
+                <dt>{uiText("模型", "Model")}</dt>
+                <dd>
+                  {attempt?.model ||
+                    selectedMessage?.configuration?.model ||
+                    uiText("尚未返回", "Awaiting response")}
+                </dd>
+                <dt>{uiText("思考深度", "Reasoning effort")}</dt>
                 <dd>
                   {attempt?.reasoningEffort ||
                     selectedMessage?.configuration?.reasoningEffort ||
-                    "未记录"}
+                    uiText("未记录", "Not recorded")}
                 </dd>
-                <dt>角色配置版本</dt>
+                <dt>{uiText("角色配置版本", "Role configuration version")}</dt>
                 <dd>
                   {attempt?.roleVersion ||
                     selectedMessage?.roleExecution?.configurationVersion ||
-                    "未记录"}
+                    uiText("未记录", "Not recorded")}
                 </dd>
                 {selectedMessage?.roleExecution && (
                   <>
-                    <dt>远端派发范围</dt>
+                    <dt>{uiText("远端派发范围", "Remote dispatch scope")}</dt>
                     <dd>
                       {selectedMessage.roleExecution.allowedDeviceIds === undefined
-                        ? "沿用会话授权"
-                        : `固定允许 ${selectedMessage.roleExecution.allowedDeviceIds.length} 台电脑`}
+                        ? uiText("沿用会话授权", "Inherit session authorization")
+                        : uiText(
+                            "固定允许 {0} 台电脑",
+                            "Allow {0} selected computers",
+                            selectedMessage.roleExecution.allowedDeviceIds.length,
+                          )}
                     </dd>
-                    <dt>执行偏好</dt>
+                    <dt>{uiText("执行偏好", "Execution preference")}</dt>
                     <dd>
                       {selectedMessage.roleExecution.preferredDeviceId === "local"
-                        ? "优先本机"
+                        ? uiText("优先本机", "Prefer local computer")
                         : selectedMessage.roleExecution.preferredDeviceId
                           ? model.deviceGroups.find(
                               (device) =>
                                 device.id === selectedMessage.roleExecution.preferredDeviceId,
-                            )?.name || "指定协作电脑"
-                          : "按任务选择"}
+                            )?.name || uiText("指定协作电脑", "Choose a paired computer")
+                          : uiText("按任务选择", "Select per task")}
                     </dd>
                   </>
                 )}
-                <dt>接纳情况</dt>
+                <dt>{uiText("接纳情况", "Acceptance status")}</dt>
                 <dd>
                   {taskStatusLabels[attempt?.acceptanceStatus] ||
-                    (attempt?.acceptanceStatus ? "状态待核实" : "未记录")}
+                    (attempt?.acceptanceStatus
+                      ? uiText("状态待核实", "Awaiting verification")
+                      : uiText("未记录", "Not recorded"))}
                 </dd>
               </dl>
             </section>
             <details className="detail-section">
-              <summary>关联记录标识</summary>
+              <summary>{uiText("关联记录标识", "Linked record IDs")}</summary>
               <dl className="detail-facts">
-                <dt>任务</dt>
+                <dt>{uiText("任务", "Task")}</dt>
                 <dd>{task.id}</dd>
-                <dt>本次执行</dt>
-                <dd>{attempt?.id || "旧记录未提供"}</dd>
-                <dt>来源执行</dt>
-                <dd>{attempt?.sourceAttemptId || "无"}</dd>
-                <dt>源会话</dt>
-                <dd>{attempt?.sessionId || "未记录"}</dd>
+                <dt>{uiText("本次执行", "Current attempt")}</dt>
+                <dd>{attempt?.id || uiText("旧记录未提供", "Unavailable in this older record")}</dd>
+                <dt>{uiText("来源执行", "Source attempt")}</dt>
+                <dd>{attempt?.sourceAttemptId || uiText("无", "None")}</dd>
+                <dt>{uiText("源会话", "Source session")}</dt>
+                <dd>{attempt?.sessionId || uiText("未记录", "Not recorded")}</dd>
               </dl>
             </details>
           </>
@@ -830,19 +974,27 @@ function TaskDetails({
 
 function RuntimeDeck({ data, model, onSelect }: any) {
   const [mode, setMode] = useState("");
-  const events = useMemo(() => timelineFor(data), [data]);
+  const locale = useUiLocale();
+  const events = useMemo(() => timelineFor(data), [data, locale]);
   return (
-    <section className={`runtime-deck ${mode ? "is-expanded" : ""}`} aria-label="协作记录与交付">
+    <section
+      className={`runtime-deck ${mode ? "is-expanded" : ""}`}
+      aria-label={uiText("协作记录与交付", "Collaboration history and deliverables")}
+    >
       {mode && <DeckResizeHandle />}
       <div className="deck-toolbar">
-        <div role="group" aria-label="查看执行记录或交付">
+        <div
+          role="group"
+          aria-label={uiText("查看执行记录或交付", "View execution records or deliverables")}
+        >
           <Button
             className={mode === "logs" ? "selected" : ""}
             aria-expanded={mode === "logs"}
             onClick={() => setMode(mode === "logs" ? "" : "logs")}
           >
             <Terminal size={13} />
-            执行记录<small>{events.length}</small>
+            {uiText("执行记录", "Execution records")}
+            <small>{events.length}</small>
           </Button>
           <Button
             className={mode === "results" ? "selected" : ""}
@@ -850,12 +1002,16 @@ function RuntimeDeck({ data, model, onSelect }: any) {
             onClick={() => setMode(mode === "results" ? "" : "results")}
           >
             <Package size={13} />
-            交付成果
+            {uiText("交付成果", "Deliverables")}
             <small>{(data.run?.artifacts || []).length + (data.resources || []).length}</small>
           </Button>
         </div>
         {mode && (
-          <Button className="icon-button" aria-label="收起执行记录" onClick={() => setMode("")}>
+          <Button
+            className="icon-button"
+            aria-label={uiText("收起执行记录", "Collapse execution records")}
+            onClick={() => setMode("")}
+          >
             <ChevronDown size={14} />
           </Button>
         )}
@@ -875,13 +1031,22 @@ function RuntimeDeck({ data, model, onSelect }: any) {
                     onClick={() => onSelect(event.taskId)}
                   >
                     <time>{timeLabel(event.at)}</time>
-                    <span className="event-state">{labels[event.status] || "交流"}</span>
-                    <span>{model.roleById.get(asKey(event.roleId))?.name || "调度记录"}</span>
+                    <span className="event-state">
+                      {labels[event.status] || uiText("交流", "Messages")}
+                    </span>
+                    <span>
+                      {model.roleById.get(asKey(event.roleId))?.name ||
+                        uiText("调度记录", "Dispatch history")}
+                    </span>
                     <strong>{event.title}</strong>
                     <ChevronRight size={12} />
                   </Button>
                 ))}
-              {!events.length && <p className="section-empty">尚未记录任务事件。</p>}
+              {!events.length && (
+                <p className="section-empty">
+                  {uiText("尚未记录任务事件。", "No task events recorded yet.")}
+                </p>
+              )}
             </div>
           ) : (
             <div className="delivery-list">
@@ -895,8 +1060,8 @@ function RuntimeDeck({ data, model, onSelect }: any) {
                       <strong>{requirement.description}</strong>
                       <p>
                         {check
-                          ? `${check.passed ? "通过" : "需修正"} · ${check.evidence}`
-                          : "等待复核证据"}
+                          ? `${check.passed ? uiText("通过", "Passed") : uiText("需修正", "Changes needed")} · ${check.evidence}`
+                          : uiText("等待复核证据", "Waiting for review evidence")}
                       </p>
                     </div>
                   </article>
@@ -914,7 +1079,11 @@ function RuntimeDeck({ data, model, onSelect }: any) {
               ))}
               {!model.requirements.length &&
                 !data.run?.artifacts?.length &&
-                !data.resources?.length && <p className="section-empty">尚未登记交付成果。</p>}
+                !data.resources?.length && (
+                  <p className="section-empty">
+                    {uiText("尚未登记交付成果。", "No deliverables registered yet.")}
+                  </p>
+                )}
             </div>
           )}
         </div>
@@ -924,6 +1093,7 @@ function RuntimeDeck({ data, model, onSelect }: any) {
 }
 
 function App() {
+  const locale = useUiLocale();
   const [data, setData] = useState<any>(undefined);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -1017,7 +1187,7 @@ function App() {
     const timer = setInterval(() => setClock(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [data?.run?.status, visible]);
-  const model = useMemo(() => workspaceView(data, clock), [data, clock]);
+  const model = useMemo(() => workspaceView(data, clock), [data, clock, locale]);
   const task = model.taskById.get(asKey(preference.selection?.taskId));
   const select = useCallback((taskId: string) => {
     returnFocus.current =
@@ -1116,24 +1286,30 @@ function App() {
     return (
       <main className="console console-initial" data-testid="console-loading">
         <Loader2 size={22} aria-hidden="true" />
-        <p role="status">正在读取协作记录…</p>
+        <p role="status">{uiText("正在读取协作记录…", "Loading collaboration records…")}</p>
       </main>
     );
   if (!data)
     return (
       <main className="console console-initial" data-testid="console-empty">
         {error ? (
-          <ErrorState error={error} title="暂时无法读取协作记录">
+          <ErrorState
+            error={error}
+            title={uiText("暂时无法读取协作记录", "Could not load collaboration records")}
+          >
             <Button className="secondary" loading={refreshing} onClick={() => refreshRef.current()}>
               <RefreshCw size={14} />
-              重新读取
+              {uiText("重新读取", "Reload")}
             </Button>
           </ErrorState>
         ) : (
           <Empty
             image={<Users size={28} />}
-            title="当前会话还没有协作任务"
-            description="在原输入框交代目标、指派角色或电脑，实际分工与结果会显示在这里。"
+            title={uiText("当前会话还没有协作任务", "No collaboration tasks in this session yet")}
+            description={uiText(
+              "在原输入框交代目标、指派角色或电脑，实际分工与结果会显示在这里。",
+              "Describe the goal and assign roles or computers in the session composer. Assignments and results will appear here.",
+            )}
           />
         )}
       </main>
@@ -1146,13 +1322,13 @@ function App() {
       <header className="console-header">
         <div className="console-title">
           <Workflow size={17} />
-          <h1>团队执行台</h1>
+          <h1>{uiText("团队执行台", "Team Console")}</h1>
           <span className="run-label">{model.summary.phase}</span>
           <Button
             className="icon-button"
             loading={refreshing}
-            aria-label="刷新协作记录"
-            title="刷新协作记录"
+            aria-label={uiText("刷新协作记录", "Refresh collaboration records")}
+            title={uiText("刷新协作记录", "Refresh collaboration records")}
             onClick={() => refreshRef.current()}
           >
             <RefreshCw size={14} />
@@ -1162,18 +1338,22 @@ function App() {
           {data.session.name}
         </p>
         <div className="console-overview">
-          <span>{model.running} 项执行中</span>
           <span>
-            已知任务 {model.completed} / {model.activeTasks.length}
+            {model.running} {uiText("项执行中", "running")}
           </span>
-          <span>历时 {durationLabel(model.summary.elapsedMs)}</span>
+          <span>
+            {uiText("已知任务", "known tasks")} {model.completed} / {model.activeTasks.length}
+          </span>
+          <span>
+            {uiText("历时", "elapsed")} {durationLabel(model.summary.elapsedMs)}
+          </span>
           {data.run?.planning?.brief && (
             <Button
               className="text-button"
               aria-expanded={showBrief}
               onClick={() => setShowBrief(!showBrief)}
             >
-              任务简报
+              {uiText("任务简报", "Task brief")}
               <ChevronDown size={12} />
             </Button>
           )}
@@ -1183,7 +1363,7 @@ function App() {
             <p data-selectable="true">{data.run.planning.brief}</p>
             {data.run.planning.reason && (
               <details>
-                <summary>为什么这样分工</summary>
+                <summary>{uiText("为什么这样分工", "Assignment rationale")}</summary>
                 <p data-selectable="true">{data.run.planning.reason}</p>
               </details>
             )}
@@ -1192,58 +1372,93 @@ function App() {
         {error && (
           <div className="refresh-error" role="status">
             <AlertCircle size={14} />
-            <span>更新失败，保留已读取的记录。</span>
+            <span>
+              {uiText(
+                "更新失败，保留已读取的记录。",
+                "Update failed. Showing previously loaded records.",
+              )}
+            </span>
             <Button className="text-button" onClick={() => refreshRef.current()}>
-              重试
+              {uiText("重试", "Retry")}
             </Button>
             <details>
-              <summary>详情</summary>
+              <summary>{uiText("详情", "Details")}</summary>
               <p>{error}</p>
             </details>
           </div>
         )}
       </header>
       <div className="console-body">
-        <section className="console-list-pane" aria-label="协作任务列表">
+        <section
+          className="console-list-pane"
+          aria-label={uiText("协作任务列表", "Collaboration task list")}
+        >
           <Tabs
             value={preference.view}
-            label="协作查看方式"
+            label={uiText("协作查看方式", "Collaboration view")}
             testPrefix="console-view"
             onChange={(view) =>
               patch({ view: view as View, selection: null, scroll: 0, relation: false })
             }
             options={[
-              { id: "roles", label: "角色流水", count: model.roleGroups.length, icon: Users },
-              { id: "devices", label: "协作电脑", count: model.deviceGroups.length, icon: Monitor },
-              { id: "handoffs", label: "共享交接", count: model.handoffs.length, icon: Link2 },
+              {
+                id: "roles",
+                label: uiText("角色流水", "Role activity"),
+                count: model.roleGroups.length,
+                icon: Users,
+              },
+              {
+                id: "devices",
+                label: uiText("协作电脑", "Paired computers"),
+                count: model.deviceGroups.length,
+                icon: Monitor,
+              },
+              {
+                id: "handoffs",
+                label: uiText("共享交接", "Shared handoffs"),
+                count: model.handoffs.length,
+                icon: Link2,
+              },
             ]}
           />
           <div className="list-tools">
             <SearchInput
-              aria-label={preference.view === "handoffs" ? "搜索共享交接" : "搜索任务、角色或电脑"}
-              placeholder={preference.view === "handoffs" ? "搜索交接结论" : "搜索任务、角色或电脑"}
+              aria-label={
+                preference.view === "handoffs"
+                  ? uiText("搜索共享交接", "Search shared handoffs")
+                  : uiText("搜索任务、角色或电脑", "Search tasks, roles, or computers")
+              }
+              placeholder={
+                preference.view === "handoffs"
+                  ? uiText("搜索交接结论", "Search handoff conclusions")
+                  : uiText("搜索任务、角色或电脑", "Search tasks, roles, or computers")
+              }
               value={preference.query}
               onChange={(event) => patch({ query: event.target.value })}
             />
             {preference.view !== "handoffs" && (
               <Select
-                label="任务状态"
+                label={uiText("任务状态", "Task status")}
                 value={preference.filter}
                 onValueChange={(filter) => patch({ filter })}
                 options={[
-                  { value: "all", label: "全部状态" },
-                  { value: "running", label: "执行中" },
-                  { value: "pending", label: "等待中" },
-                  { value: "attention", label: "需要关注" },
-                  { value: "completed", label: "已完成" },
+                  { value: "all", label: uiText("全部状态", "All statuses") },
+                  { value: "running", label: uiText("执行中", "Running") },
+                  { value: "pending", label: uiText("等待中", "Waiting") },
+                  { value: "attention", label: uiText("需要关注", "Needs attention") },
+                  { value: "completed", label: uiText("已完成", "Completed") },
                 ]}
               />
             )}
             {preference.view === "roles" && (
               <Button
                 className={`icon-button${preference.relation ? " selected" : ""}`}
-                title={preference.relation ? "返回角色流水" : "查看任务关系图"}
-                aria-label="查看任务关系图"
+                title={
+                  preference.relation
+                    ? uiText("返回角色流水", "Back to role activity")
+                    : uiText("查看任务关系图", "View task relationships")
+                }
+                aria-label={uiText("查看任务关系图", "View task relationships")}
                 aria-pressed={preference.relation}
                 onClick={() => patch({ relation: !preference.relation })}
               >
@@ -1275,7 +1490,10 @@ function App() {
             ) : preference.relation ? (
               <div className="relationship-view">
                 <p className="relationship-note">
-                  实线为任务依赖，虚线为派工与结果交接。点击任务查看执行现场。
+                  {uiText(
+                    "实线为任务依赖，虚线为派工与结果交接。点击任务查看执行现场。",
+                    "Solid lines show dependencies. Dashed lines show assignments and handoffs. Select a task to open its workspace.",
+                  )}
                 </p>
                 <Pipeline
                   view={data}
@@ -1304,8 +1522,11 @@ function App() {
               <Empty
                 size="compact"
                 image={false}
-                title="尚未派发任务"
-                description="协调者正在准备实际分工，收到宿主记录后会显示。"
+                title={uiText("尚未派发任务", "No tasks dispatched yet")}
+                description={uiText(
+                  "协调者正在准备实际分工，收到宿主记录后会显示。",
+                  "The coordinator is preparing assignments. They will appear when the host records them.",
+                )}
               />
             )}
           </div>
@@ -1327,13 +1548,19 @@ function App() {
           <section className="task-detail" data-testid="console-detail-missing">
             <Button className="text-button" onClick={closeDetail}>
               <ArrowLeft size={14} />
-              返回
+              {uiText("返回", "Back")}
             </Button>
             <Empty
               size="compact"
               image={false}
-              title="当前记录中没有这项任务"
-              description="任务可能已调整或记录被省略，请返回列表查看最新状态。"
+              title={uiText(
+                "当前记录中没有这项任务",
+                "This task is unavailable in the current record",
+              )}
+              description={uiText(
+                "任务可能已调整或记录被省略，请返回列表查看最新状态。",
+                "The task may have changed or its record may be incomplete. Return to the list for the latest status.",
+              )}
             />
           </section>
         )}

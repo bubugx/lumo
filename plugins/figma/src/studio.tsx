@@ -1,3 +1,4 @@
+import { t as tr, useLocale } from "./locale.ts";
 import { isReducedMotion } from "@lumo/ui/motion";
 import type { DesignDocument } from "./document.ts";
 import { VisualAnnotation } from "@lumo/ui/visual-annotation";
@@ -80,6 +81,7 @@ import {
 } from "lucide-react";
 import {
   newId,
+  nodeTypeLabel,
   canvasFontFamily,
   baseNode,
   emptyDocument,
@@ -123,7 +125,12 @@ const inputTarget = (e) =>
   !!e.target.closest?.('[role="combobox"],[role="listbox"]');
 const sameElements = (before, after) =>
   before.length === after.length && before.every((value, index) => value === after[index]);
+const pageCountLabel = (count: number) =>
+  tr("{0} 个页面", count === 1 ? "{0} page" : "{0} pages", count);
+const layerCountLabel = (count: number) =>
+  tr("{0} 个图层", count === 1 ? "{0} layer" : "{0} layers", count);
 function Studio() {
+  const locale = useLocale();
   const [projects, setProjects] = useState<any>([]),
     [projectQuery, setProjectQuery] = useState(""),
     [delivery, setDelivery] = useState<any>(null),
@@ -329,8 +336,14 @@ function Studio() {
     setDeliveryMenu(null);
     void safe(async () => {
       const result = await lumo.invoke("artifact.reference");
-      if (!result?.ok) throw Error("请在原会话中重新打开交付设计稿");
-      setNotice("已添加到会话");
+      if (!result?.ok)
+        throw Error(
+          tr(
+            "请在原会话中重新打开交付设计稿",
+            "Reopen the delivered design from its original chat.",
+          ),
+        );
+      setNotice(tr("已添加到会话", "Added to chat"));
     });
   };
   const open = async (id) =>
@@ -386,7 +399,12 @@ function Studio() {
           pointer.current ||
           penRef.current.length
         )
-          throw Error("请先完成当前设计的保存，再打开交付稿");
+          throw Error(
+            tr(
+              "请先完成当前设计的保存，再打开交付稿",
+              "Save the current design before opening the delivered design.",
+            ),
+          );
         const bytes = Uint8Array.from(atob(request.data), (c) => c.charCodeAt(0));
         const imported = await importFile(new File([bytes], request.name));
         if (disposed) return;
@@ -400,7 +418,12 @@ function Studio() {
           pointer.current ||
           penRef.current.length
         )
-          throw Error("请先完成当前设计的保存，再打开交付稿");
+          throw Error(
+            tr(
+              "请先完成当前设计的保存，再打开交付稿",
+              "Save the current design before opening the delivered design.",
+            ),
+          );
         if (again) return;
         // Exports retain their native project ID. Reopen that project instead
         // of importing copies or merging the delivery into an unrelated page.
@@ -410,7 +433,7 @@ function Studio() {
         if (!opened) return;
         setDelivery({ ...request, projectId: opened.id, data: undefined });
         handled = request.revision;
-        if (!disposed) setNotice(`已打开 ${request.name}`);
+        if (!disposed) setNotice(tr("已打开 {0}", "Opened {0}", request.name));
       } catch (e) {
         if (!disposed) setError(e.message || String(e));
       } finally {
@@ -445,7 +468,12 @@ function Studio() {
           editing.current ||
           pointer.current
         )
-          throw Error("请先完成当前设计的保存，再定位引用节点");
+          throw Error(
+            tr(
+              "请先完成当前设计的保存，再定位引用节点",
+              "Save the current design before going to the referenced node.",
+            ),
+          );
         const value =
           docRef.current?.id === request.projectId
             ? docRef.current
@@ -458,16 +486,25 @@ function Studio() {
           editing.current ||
           pointer.current
         )
-          throw Error("当前设计尚未保存，暂未切换节点");
+          throw Error(
+            tr("当前设计尚未保存，暂未切换节点", "Save the current design before switching nodes."),
+          );
         const node = value.nodes[request.nodeId];
-        if (!node) throw Error("引用的设计节点已删除，请重新选择");
+        if (!node)
+          throw Error(
+            tr(
+              "引用的设计节点已删除，请重新选择",
+              "The referenced node was deleted. Select another node.",
+            ),
+          );
         let parent = node;
         const visited = new Set();
         while (parent.parentId && value.nodes[parent.parentId] && !visited.has(parent.id)) {
           visited.add(parent.id);
           parent = value.nodes[parent.parentId];
         }
-        if (!value.pageIds.includes(parent.id)) throw Error("无法定位节点所属页面");
+        if (!value.pageIds.includes(parent.id))
+          throw Error(tr("无法定位节点所属页面", "Could not locate the node’s page."));
         if (docRef.current?.id !== value.id) accept(value, false);
         setPage(parent.id);
         setSelection(node.type === "PAGE" ? [] : [node.id]);
@@ -505,7 +542,12 @@ function Studio() {
           editing.current ||
           pointer.current
         )
-          throw Error("请先完成当前设计的保存，再打开会话设计稿");
+          throw Error(
+            tr(
+              "请先完成当前设计的保存，再打开会话设计稿",
+              "Save the current design before opening a design from chat.",
+            ),
+          );
         const value = await api("get", { projectId: resource.id });
         if (disposed || current !== generation) return;
         if (
@@ -515,7 +557,12 @@ function Studio() {
           editing.current ||
           pointer.current
         )
-          throw Error("当前设计尚未保存，暂未切换项目");
+          throw Error(
+            tr(
+              "当前设计尚未保存，暂未切换项目",
+              "Save the current design before switching projects.",
+            ),
+          );
         accept(value, false);
         setPage(value.pageIds.includes(resource.nodeId) ? resource.nodeId : value.pageIds[0]);
         setSelection([]);
@@ -532,7 +579,12 @@ function Studio() {
   }, []);
   const home = async () => {
     if (pending.current || dirty || failed.current) {
-      setError("请先完成当前修改并核对保存结果，再返回项目管理台");
+      setError(
+        tr(
+          "请先完成当前修改并核对保存结果，再返回项目管理台",
+          "Finish editing and confirm the save before returning to projects.",
+        ),
+      );
       return;
     }
     setAgentPicking(false);
@@ -602,7 +654,12 @@ function Studio() {
                 }
               : null,
           );
-          setNotice("已同步 Agent 或另一窗口的设计修改");
+          setNotice(
+            tr(
+              "已同步 Agent 或另一窗口的设计修改",
+              "Synced design changes from an agent or another window.",
+            ),
+          );
         }
       } catch (e) {
         if (!stopped) setError(e.message);
@@ -628,7 +685,12 @@ function Studio() {
   const mutate = async (operations, action = "apply", retry = false) => {
     if (!docRef.current || pending.current) return null;
     if (failed.current && !retry) {
-      setError("上次修改尚未核对，请重试原请求或读取最新版本");
+      setError(
+        tr(
+          "上次修改尚未核对，请重试原请求或读取最新版本",
+          "The last change is unconfirmed. Retry the original request or load the latest version.",
+        ),
+      );
       return null;
     }
     pending.current = true;
@@ -651,7 +713,15 @@ function Studio() {
         api(request.action, request.args),
         new Promise((_, reject) =>
           setTimeout(
-            () => reject(Error("保存回执超时。可重试原请求，系统会按命令 ID 去重。")),
+            () =>
+              reject(
+                Error(
+                  tr(
+                    "保存回执超时。可重试原请求，系统会按命令 ID 去重。",
+                    "The save confirmation timed out. You can retry the original request safely.",
+                  ),
+                ),
+              ),
             18000,
           ),
         ),
@@ -660,8 +730,9 @@ function Studio() {
       return result;
     } catch (e) {
       failed.current = request;
-      setError(e.message || String(e));
-      if (String(e.message).includes("版本冲突")) setRevisionError(true);
+      const message = e.message || String(e);
+      setError(message);
+      if (/^(设计版本冲突：|Design revision conflict:)/.test(message)) setRevisionError(true);
       return null;
     } finally {
       pending.current = false;
@@ -711,7 +782,7 @@ function Studio() {
     if (!ids.length) return;
     const parent = doc.nodes[ids[0]].parentId;
     if (!ids.every((id) => doc.nodes[id].parentId === parent)) {
-      setError("请选择同一个父节点下的图层");
+      setError(tr("请选择同一个父节点下的图层", "Select layers with the same parent."));
       return;
     }
     const items = ids.map((id) => doc.nodes[id]),
@@ -726,7 +797,7 @@ function Studio() {
         id,
         type: "GROUP",
         parentId: parent,
-        props: { name: "分组", x, y, width: w, height: h, fill: "none" },
+        props: { name: tr("分组", "Group"), x, y, width: w, height: h, fill: "none" },
       },
     ];
     for (const n of items)
@@ -757,7 +828,9 @@ function Studio() {
     const items = roots().map((id) => doc.nodes[id]);
     if (items.length < 2) return;
     if (!items.every((n) => n.parentId === items[0].parentId)) {
-      setError("请选择同一个父节点下的图层来对齐");
+      setError(
+        tr("请选择同一个父节点下的图层来对齐", "Select layers with the same parent to align them."),
+      );
       return;
     }
     const low = Math.min(...items.map((n) => n[axis.startsWith("x") ? "x" : "y"])),
@@ -792,11 +865,11 @@ function Studio() {
       x: position ? position.x - origin.x : 80,
       y: position ? position.y - origin.y : 80,
       ...(type === "FRAME"
-        ? { name: "画框", width: 390, height: 844, fill: "#ffffff", clip: true }
+        ? { name: tr("画框", "Frame"), width: 390, height: 844, fill: "#ffffff", clip: true }
         : type === "TEXT"
           ? {
-              name: "文本",
-              text: "输入文字",
+              name: tr("文本", "Text"),
+              text: tr("输入文字", "Enter text"),
               fontSize: 32,
               width: 240,
               height: 48,
@@ -812,7 +885,7 @@ function Studio() {
               }
             : type === "VECTOR"
               ? {
-                  name: "路径",
+                  name: tr("路径", "Path"),
                   width: 200,
                   height: 120,
                   path: "M 0 100 L 100 0 L 200 100 Z",
@@ -875,11 +948,11 @@ function Studio() {
       const image = new Image();
       await new Promise((resolve, reject) => {
         image.onload = resolve;
-        image.onerror = () => reject(Error("无法读取图片素材"));
+        image.onerror = () => reject(Error(tr("无法读取图片素材", "Could not read the image.")));
         image.src = `data:${doc.assets[id].mime};base64,${doc.assets[id].data}`;
       });
       const n = baseNode("IMAGE", page, {
-          name: "图片",
+          name: tr("图片", "Image"),
           assetId: id,
           x: 80,
           y: 80,
@@ -924,7 +997,7 @@ function Studio() {
     const box = pathBox(penPath(points, closed)),
       n = baseNode("VECTOR", page, {
         ...box,
-        name: "钢笔路径",
+        name: tr("钢笔路径", "Pen path"),
         pathWidth: box.width,
         pathHeight: box.height,
         fill: closed ? "#bdc6ff" : "none",
@@ -1048,7 +1121,8 @@ function Studio() {
       e.preventDefault();
       safe(async () => {
         if (raw || (text === "Lumo Design selection" && clipboard.current)) {
-          if (raw.length > 32 * 1024 * 1024) throw Error("剪贴板设计数据过大");
+          if (raw.length > 32 * 1024 * 1024)
+            throw Error(tr("剪贴板设计数据过大", "The design on the clipboard is too large."));
           const payload = raw ? JSON.parse(raw) : clipboard.current,
             source: Record<string, any> = {
               ...payload.doc,
@@ -1064,7 +1138,7 @@ function Studio() {
         if (data.files.length) {
           const imported = await importFile(data.files[0]);
           await placeImported(imported);
-          setNotice("已粘贴图片或设计文件");
+          setNotice(tr("已粘贴图片或设计文件", "Pasted image or design file."));
           return;
         }
         const svg = /^\s*(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(text)
@@ -1073,19 +1147,22 @@ function Studio() {
             ? new DOMParser().parseFromString(html, "text/html").querySelector("svg")?.outerHTML
             : null;
         if (svg) {
-          await placeImported(importSvg(svg, "剪贴板 SVG"));
-          setNotice("已粘贴为可编辑 SVG 图层");
+          await placeImported(importSvg(svg, tr("剪贴板 SVG", "Clipboard SVG")));
+          setNotice(tr("已粘贴为可编辑 SVG 图层", "Pasted as editable SVG layers."));
           return;
         }
         if (/figmeta|figma|fig-kiwi/i.test(html)) {
           setNotice(
-            "Figma 原生剪贴板使用专有数据，此次未导入。可在 Figma 中复制为 SVG 后直接粘贴，或从管理台导入 .fig 文件。",
+            tr(
+              "Figma 原生剪贴板使用专有数据，此次未导入。可在 Figma 中复制为 SVG 后直接粘贴，或从管理台导入 .fig 文件。",
+              "Figma’s native clipboard data cannot be imported directly. Copy as SVG from Figma and paste it here, or import a .fig file from Projects.",
+            ),
           );
           return;
         }
         if (text.trim()) {
           const n = baseNode("TEXT", page, {
-              name: "粘贴文字",
+              name: tr("粘贴文字", "Pasted text"),
               text: text.slice(0, 50000),
               fontSize: 24,
               width: 360,
@@ -1098,7 +1175,12 @@ function Studio() {
           if (await mutate([{ op: "create", id, type, parentId, props }])) setSelection([id]);
           return;
         }
-        setNotice("剪贴板中没有可导入的设计。支持 SVG、图片、文字及 Design 图层。");
+        setNotice(
+          tr(
+            "剪贴板中没有可导入的设计。支持 SVG、图片、文字及 Design 图层。",
+            "No supported design content on the clipboard. You can paste SVG, images, text, or Design layers.",
+          ),
+        );
       });
     };
     window.addEventListener("copy", copy);
@@ -1124,7 +1206,7 @@ function Studio() {
         created = await placeImported(imported);
         if (created) setModal("");
       } else created = await create(imported);
-      if (created) setNotice(`已导入 ${file.name}`);
+      if (created) setNotice(tr("已导入 {0}", "Imported {0}", file.name));
     });
     setBusy(false);
   };
@@ -1141,7 +1223,8 @@ function Studio() {
           imageFormat && scope === "selection"
             ? selection.filter((id) => current.nodes[id])
             : undefined;
-        if (ids && !ids.length) throw Error("请先选择要导出的画框或图层");
+        if (ids && !ids.length)
+          throw Error(tr("请先选择要导出的画框或图层", "Select a frame or layer to export."));
         let outputDetail = "";
         if (format === "fig") bytes = await exportFig(current);
         else if (format === "sketch") bytes = exportSketch(current);
@@ -1159,11 +1242,12 @@ function Studio() {
             .map(Number);
           const size = imageExportSize(box[2], box[3]);
           const svg = exportSvg(current, page, { ids, width: size.width, height: size.height });
-          outputDetail = ` · ${size.width} × ${size.height}${size.scale < 1 ? " · 已按比例缩小" : ""}`;
+          outputDetail = ` · ${size.width} × ${size.height}${size.scale < 1 ? tr(" · 已按比例缩小", " · Scaled down") : ""}`;
           const image = new Image();
           await new Promise((resolve, reject) => {
             image.onload = resolve;
-            image.onerror = () => reject(Error("预览图片生成失败"));
+            image.onerror = () =>
+              reject(Error(tr("预览图片生成失败", "Could not render the preview image.")));
             image.src = "data:image/svg+xml;base64," + bytesBase64(encoder.encode(svg));
           });
           const c = document.createElement("canvas");
@@ -1171,7 +1255,7 @@ function Studio() {
           c.height = size.height;
           c.getContext("2d").drawImage(image, 0, 0);
           const blob = await new Promise<Blob>((resolve) => c.toBlob(resolve, "image/png"));
-          if (!blob) throw Error("PNG 编码失败");
+          if (!blob) throw Error(tr("PNG 编码失败", "Could not encode the PNG."));
           bytes = new Uint8Array(await blob.arrayBuffer());
           mime = "image/png";
         } else {
@@ -1183,7 +1267,12 @@ function Studio() {
           name:
             (
               current.name +
-              (ids ? "-" + (ids.length === 1 ? current.nodes[ids[0]].name : "所选图层") : "")
+              (ids
+                ? "-" +
+                  (ids.length === 1
+                    ? current.nodes[ids[0]].name
+                    : tr("所选图层", "Selected layers"))
+                : "")
             ).replace(/[\\/:*?"<>|]/g, "_") +
             "." +
             extension,
@@ -1191,7 +1280,7 @@ function Studio() {
           mime,
         });
         if (result?.saved) {
-          setNotice("设计文件已导出" + outputDetail);
+          setNotice(tr("设计文件已导出", "Design exported") + outputDetail);
           setModal("");
         }
       } finally {
@@ -1204,7 +1293,12 @@ function Studio() {
       return;
     }
     if (pending.current || dirty || failed.current || pointer.current || penRef.current.length) {
-      setError("请先完成当前编辑，再圈画设计稿");
+      setError(
+        tr(
+          "请先完成当前编辑，再圈画设计稿",
+          "Finish the current edit before annotating the design.",
+        ),
+      );
       return;
     }
     const svg = sceneSvg.current;
@@ -1247,7 +1341,12 @@ function Studio() {
       return;
     }
     if (pending.current || dirty || failed.current || pointer.current || penRef.current.length) {
-      setError("请先完成当前编辑并核对保存结果，再选择内容交给 Agent");
+      setError(
+        tr(
+          "请先完成当前编辑并核对保存结果，再选择内容交给 Agent",
+          "Finish editing and confirm the save before choosing content to share with the agent.",
+        ),
+      );
       return;
     }
     setTool("select");
@@ -1267,7 +1366,9 @@ function Studio() {
           mode: "append",
           references: [{ sourceId: "documents", itemId: doc.id }],
         });
-        setNotice(`已将「${doc.name}」引用到当前会话`);
+        setNotice(
+          tr("已将「{0}」引用到当前会话", "Added a reference to “{0}” in this chat.", doc.name),
+        );
       } finally {
         attaching.current = false;
         setAgentAttaching(false);
@@ -1277,9 +1378,17 @@ function Studio() {
     safe(async () => {
       if (attaching.current) return;
       if (pending.current || dirty || failed.current)
-        throw Error("请先完成当前修改并核对保存结果，再发送给 Agent");
+        throw Error(
+          tr(
+            "请先完成当前修改并核对保存结果，再发送给 Agent",
+            "Finish editing and confirm the save before sending to the agent.",
+          ),
+        );
       const target = doc.nodes[targetId];
-      if (!target) throw Error("选择的设计内容已变化，请重新选择");
+      if (!target)
+        throw Error(
+          tr("选择的设计内容已变化，请重新选择", "The design selection changed. Select it again."),
+        );
       const attachStartedAt = performance.now();
       attaching.current = true;
       setAgentAttaching(true);
@@ -1295,7 +1404,13 @@ function Studio() {
         });
 
         setSelection(target.type === "PAGE" ? [] : [target.id]);
-        setNotice(`已将「${target.name}」加入当前会话，请在聊天中描述要做的设计修改`);
+        setNotice(
+          tr(
+            "已将「{0}」加入当前会话，请在聊天中描述要做的设计修改",
+            "Added “{0}” to this chat. Describe the design changes you want to make.",
+            target.name,
+          ),
+        );
       } finally {
         performance.measure("lumo.design-reference.roundtrip", { start: attachStartedAt });
         attaching.current = false;
@@ -1499,6 +1614,7 @@ function Studio() {
       Icon = kindIcons[n.type] || Square;
     const children = collapsedNodes.has(id) ? [] : n.children.map((c) => layer(c, depth + 1));
     const key: any[] = [
+      locale,
       depth,
       selection.includes(id),
       agentPicking,
@@ -1520,7 +1636,7 @@ function Studio() {
           {n.children.length > 0 ? (
             <UiButton
               className="layer-disclosure"
-              aria-label={`${collapsedNodes.has(id) ? "展开" : "折叠"} ${n.name}`}
+              aria-label={`${collapsedNodes.has(id) ? tr("展开", "Expand") : tr("折叠", "Collapse")} ${n.name}`}
               aria-expanded={!collapsedNodes.has(id)}
               onClick={() =>
                 setCollapsedNodes((prev) => {
@@ -1553,12 +1669,12 @@ function Studio() {
           </UiButton>
           <Button
             icon={n.visible === false ? EyeOff : Eye}
-            label={`${n.visible === false ? "显示" : "隐藏"} ${n.name}`}
+            label={`${n.visible === false ? tr("显示", "Show") : tr("隐藏", "Hide")} ${n.name}`}
             onClick={() => canvasActions.current.update(id, { visible: n.visible === false })}
           />
           <Button
             icon={n.locked ? LockKeyhole : Unlock}
-            label={`${n.locked ? "解锁" : "锁定"} ${n.name}`}
+            label={`${n.locked ? tr("解锁", "Unlock") : tr("锁定", "Lock")} ${n.name}`}
             onClick={() => canvasActions.current.update(id, { locked: !n.locked })}
           />
         </div>
@@ -1575,6 +1691,7 @@ function Studio() {
     const selected = selection.includes(id);
     const hovered = agentPicking && agentHover === id;
     const key: any[] = [
+      locale,
       selected,
       agentPicking,
       hovered,
@@ -1735,7 +1852,11 @@ function Studio() {
                     )}
                     <circle
                       data-path-handle={`${id}-${h.index}-${h.offset}`}
-                      aria-label={h.kind === "control" ? "曲线控制点" : "路径锚点"}
+                      aria-label={
+                        h.kind === "control"
+                          ? tr("曲线控制点", "Curve control point")
+                          : tr("路径锚点", "Path anchor")
+                      }
                       cx={h.x * sx}
                       cy={h.y * sy}
                       r={(h.kind === "control" ? 3 : 4) / zoom}
@@ -1769,11 +1890,11 @@ function Studio() {
   };
   const scene = useMemo(
     () => currentPage?.children.map(shape),
-    [doc, page, selection, agentPicking, agentHover, vectorEdit, zoom],
+    [doc, page, selection, agentPicking, agentHover, vectorEdit, zoom, locale],
   );
   const layers = useMemo(
     () => currentPage?.children.map((id) => layer(id)),
-    [doc, page, selection, collapsedNodes, agentPicking, agentHover],
+    [doc, page, selection, collapsedNodes, agentPicking, agentHover, locale],
   );
   const field = (label, key, type = "number") => (
     <Property
@@ -1829,7 +1950,7 @@ function Studio() {
             safe(async () => {
               const values = importTokens(JSON.parse(await f.text()));
               await mutate([{ op: "tokens", tokens: values }]);
-              setNotice(`已导入 ${values.length} 个设计令牌`);
+              setNotice(tr("已导入 {0} 个设计令牌", "Design tokens imported: {0}", values.length));
             });
         }}
       />
@@ -1838,7 +1959,7 @@ function Studio() {
           {doc && (
             <Button
               icon={ArrowLeft}
-              label="返回项目管理台"
+              label={tr("返回项目管理台", "Back to projects")}
               className="design-home-back"
               onClick={home}
             />
@@ -1848,7 +1969,7 @@ function Studio() {
               <Layers size={17} />
             </span>
             <strong>
-              Design<span>设计工作台</span>
+              Design<span>{tr("设计工作台", "Workspace")}</span>
             </strong>
           </div>
           <div className="project-title">
@@ -1858,14 +1979,15 @@ function Studio() {
                 {busy ? (
                   <>
                     <LoaderCircle size={12} className="spin" />
-                    保存中
+                    {tr("保存中", "Saving")}
                   </>
                 ) : dirty ? (
-                  "正在编辑"
+                  tr("正在编辑", "Editing")
                 ) : (
                   <>
                     <Check size={12} />
-                    已保存 · v{doc.revision}
+                    {tr("已保存 · v", "Saved · v")}
+                    {doc.revision}
                   </>
                 )}
               </span>
@@ -1875,14 +1997,23 @@ function Studio() {
             {delivery && doc && delivery.projectId === doc.id && (
               <Button
                 icon={FolderOpen}
-                label="在文件夹中显示"
+                label={tr("在文件夹中显示", "Show in folder")}
                 onClick={() => safe(() => lumo.invoke("artifact.reveal"))}
               />
             )}
             {delivery?.projectId === doc?.id && delivery && (
-              <Button icon={FilePlus2} label="将设计稿添加到会话" onClick={addDelivery} />
+              <Button
+                icon={FilePlus2}
+                label={tr("将设计稿添加到会话", "Add design to chat")}
+                onClick={addDelivery}
+              />
             )}
-            <Button icon={Upload} label="导入设计稿" onClick={() => setModal("import")} />
+            <Button
+              className="design-import-button"
+              icon={Upload}
+              label={tr("导入设计稿", "Import design")}
+              onClick={() => setModal("import")}
+            />
             {doc && (
               <>
                 <details
@@ -1894,102 +2025,127 @@ function Studio() {
                 >
                   <summary>
                     <Sparkles size={14} />
-                    交给 Agent
+                    {tr("交给 Agent", "Share with agent")}
                     <ChevronDown size={12} />
                   </summary>
                   <div>
                     <Button
                       icon={Link2}
-                      label="引用整份设计稿到对话"
+                      label={tr(
+                        "引用整份设计稿到对话",
+                        "Add the entire design as a chat reference",
+                      )}
                       disabled={agentAttaching || dirty || !!annotation || agentPicking}
                       onClick={referenceDocument}
                     >
-                      整份设计稿
+                      {tr("整份设计稿", "Entire design")}
                     </Button>
                     <Button
                       icon={MousePointer2}
-                      label={agentPicking ? "取消选择 · Esc" : "选择页面或节点加入对话"}
+                      label={
+                        agentPicking
+                          ? tr("取消选择 · Esc", "Cancel selection · Esc")
+                          : tr("选择页面或节点加入对话", "Select a page or layer to add to chat")
+                      }
                       active={agentPicking}
                       disabled={agentAttaching || !!annotation}
                       onClick={startAgentPicker}
                     >
-                      选择页面或图层
+                      {tr("选择页面或图层", "Select page or layer")}
                     </Button>
                     <Button
                       icon={Pencil}
-                      label="圈画设计稿并提问"
+                      label={tr("圈画设计稿并提问", "Annotate the design and ask a question")}
                       active={!!annotation}
                       disabled={agentAttaching}
                       onClick={startAnnotation}
                     >
-                      圈画并提问
+                      {tr("圈画并提问", "Annotate and ask")}
                     </Button>
                   </div>
                 </details>
                 <Button
                   icon={Download}
-                  label="导出设计稿"
-                  className="primary"
+                  label={tr("导出设计稿", "Export design")}
+                  className="primary design-export-button"
                   onClick={() => {
                     setExportScope(selection.length ? "selection" : "page");
                     setModal("export");
                   }}
                 >
-                  导出
+                  {tr("导出", "Export")}
                 </Button>
               </>
             )}
           </div>
         </header>
       )}
-      <MessageFeedback>{error}</MessageFeedback>
+      {!(doc && (failed.current || revisionError)) && <MessageFeedback>{error}</MessageFeedback>}
       <MessageNotice content={notice} onClose={() => setNotice("")} />
       {doc && (failed.current || revisionError) && (
-        <div className="save-recovery" role="status">
-          <span>本次保存尚未核对，请处理后继续编辑。</span>
+        <div className="save-recovery">
+          <span role={error ? "alert" : "status"}>
+            {error ||
+              tr(
+                "本次保存尚未核对，请处理后继续编辑。",
+                "Confirm the pending save before continuing to edit.",
+              )}
+          </span>
           {!revisionError && (
             <Button disabled={busy} onClick={() => mutate([], "apply", true)}>
-              重试原请求
+              {tr("重试原请求", "Retry original request")}
             </Button>
           )}
           <Button disabled={busy} onClick={() => open(doc.id)}>
-            读取最新版本
+            {tr("读取最新版本", "Load latest version")}
           </Button>
         </div>
       )}
       {!doc && openingDelivery ? (
-        <main className="studio-home" role="status" aria-label="正在打开交付设计稿">
+        <main
+          className="studio-home"
+          role="status"
+          aria-label={tr("正在打开交付设计稿", "Opening delivered design")}
+        >
           <LoaderCircle size={24} />
-          <p>正在打开设计稿…</p>
+          <p>{tr("正在打开设计稿…", "Opening design…")}</p>
         </main>
       ) : !doc ? (
         <main className="studio-home">
-          <h1>把想法放上画布。</h1>
+          <h1>{tr("把想法放上画布。", "Bring your ideas to life.")}</h1>
           <p>
-            从空白开始，或导入已有作品。
-            <br />在 Lumo 中与 Agent 一起完成设计。
+            {tr("从空白开始，或导入已有作品。", "Start from scratch or import existing work.")}
+            <br />
+            {tr("在 Lumo 中与 Agent 一起完成设计。", "Design with your agent in Lumo.")}
           </p>
           <div className="home-create">
-            <UiButton aria-label="新建设计项目" onClick={() => setModal("new")}>
+            <UiButton
+              aria-label={tr("新建设计项目", "New design project")}
+              onClick={() => setModal("new")}
+            >
               <FilePlus2 size={25} />
-              <strong>新建设计项目</strong>
-              <span>自由画布、图层与设计系统</span>
+              <strong>{tr("新建设计项目", "New design project")}</strong>
+              <span>{tr("自由画布、图层与设计系统", "Canvas, layers, and design system")}</span>
             </UiButton>
             <UiButton onClick={() => setModal("import")}>
               <Upload size={25} />
-              <strong>导入已有设计</strong>
-              <span>Figma · Sketch · SVG · 图片</span>
+              <strong>{tr("导入已有设计", "Import an existing design")}</strong>
+              <span>{tr("Figma · Sketch · SVG · 图片", "Figma · Sketch · SVG · Images")}</span>
             </UiButton>
           </div>
-          <section className="project-manager" aria-label="所有设计项目">
+          <section
+            className="project-manager"
+            aria-label={tr("所有设计项目", "All design projects")}
+          >
             <header>
               <h2>
-                所有设计稿 <small>{projects.length}</small>
+                {tr("所有设计稿 ", "All designs ")}
+                <small>{projects.length}</small>
               </h2>
               <SearchInput
                 className="project-search"
-                aria-label="搜索设计稿"
-                placeholder="搜索设计稿…"
+                aria-label={tr("搜索设计稿", "Search designs")}
+                placeholder={tr("搜索设计稿…", "Search designs…")}
                 value={projectQuery}
                 onChange={(e) => setProjectQuery(e.target.value)}
               />
@@ -2003,23 +2159,25 @@ function Studio() {
                   <article className="project-card" key={p.id}>
                     <UiButton
                       className="project-open"
-                      aria-label={"打开设计稿 " + p.name}
+                      aria-label={tr("打开设计稿 ", "Open design ") + p.name}
                       onClick={() => open(p.id)}
                     >
                       <div className="project-preview">
                         <ProjectPreview project={p} />
-                        <span>{p.pageCount} 个页面</span>
+                        <span>{pageCountLabel(p.pageCount)}</span>
                       </div>
                       <strong>{p.name}</strong>
                       <small>
-                        {p.pageCount} 个页面 · v{p.revision}
-                        {p.updatedAt ? " · " + new Date(p.updatedAt).toLocaleDateString() : ""}
+                        {pageCountLabel(p.pageCount)} · v{p.revision}
+                        {p.updatedAt
+                          ? " · " + new Date(p.updatedAt).toLocaleDateString(locale)
+                          : ""}
                       </small>
                     </UiButton>
                     <Button
                       icon={Trash2}
                       className="project-remove"
-                      label={"移除设计稿 " + p.name}
+                      label={tr("移除设计稿 ", "Remove design ") + p.name}
                       onClick={() => {
                         setDeleting(p);
                         setModal("delete");
@@ -2031,8 +2189,11 @@ function Studio() {
             {!projects.length && (
               <Empty
                 image={<Frame />}
-                title="从第一份设计开始"
-                description="新建项目，或导入已有设计。"
+                title={tr("从第一份设计开始", "Start your first design")}
+                description={tr(
+                  "新建项目，或导入已有设计。",
+                  "Create a project or import an existing design.",
+                )}
               />
             )}
             {!!projects.length &&
@@ -2041,13 +2202,18 @@ function Studio() {
               ) && (
                 <Empty
                   image={<Search />}
-                  title="没有找到匹配的设计稿"
+                  title={tr("没有找到匹配的设计稿", "No matching designs")}
                   size="compact"
-                  description="试试其他名称。"
+                  description={tr("试试其他名称。", "Try a different name.")}
                 />
               )}
           </section>
-          <small className="home-local">项目保存在本机 · 无需连接 Figma 即可开始</small>
+          <small className="home-local">
+            {tr(
+              "项目保存在本机 · 无需连接 Figma 即可开始",
+              "Projects are stored on this device. Start without connecting to Figma.",
+            )}
+          </small>
         </main>
       ) : (
         <>
@@ -2064,14 +2230,14 @@ function Studio() {
                   <Button
                     className="design-pane-toggle"
                     icon={PanelLeftClose}
-                    label="显示或隐藏图层面板"
+                    label={tr("显示或隐藏图层面板", "Toggle layers panel")}
                     onClick={() => setLeft(false)}
                   />
                   {(
                     [
-                      ["layers", "图层", Layers],
-                      ["assets", "资源", Component],
-                      ["tokens", "设计系统", Palette],
+                      ["layers", tr("图层", "Layers"), Layers],
+                      ["assets", tr("资源", "Assets"), Component],
+                      ["tokens", tr("设计系统", "Design system"), Palette],
                     ] as const
                   ).map(([id, label, Icon]) => (
                     <UiButton
@@ -2089,13 +2255,13 @@ function Studio() {
                   <>
                     <section className="pages-list">
                       <header>
-                        <strong>页面</strong>
+                        <strong>{tr("页面", "Page")}</strong>
                         <Button
                           icon={Plus}
-                          label="添加页面"
+                          label={tr("添加页面", "Add page")}
                           onClick={async () => {
                             const n = baseNode("PAGE", null, {
-                              name: `页面 ${doc.pageIds.length + 1}`,
+                              name: tr("页面 {0}", "Page {0}", doc.pageIds.length + 1),
                             });
                             const { id, type, parentId, children, ...props } = n;
                             if (await mutate([{ op: "create", id, type, props }])) setPage(id);
@@ -2125,14 +2291,19 @@ function Studio() {
                     </section>
                     <section className="layer-tree" ref={layerTree}>
                       <header>
-                        <strong>图层</strong>
+                        <strong>{tr("图层", "Layers")}</strong>
                         <span>{Object.keys(doc.nodes).length - doc.pageIds.length}</span>
                       </header>
                       {layers}
                       {!currentPage?.children.length && (
                         <div className="layers-empty">
-                          <Button icon={Frame} label="添加画框 · F" onClick={() => insert("FRAME")}>
-                            添加画框 <kbd>F</kbd>
+                          <Button
+                            icon={Frame}
+                            label={tr("添加画框 · F", "Add frame · F")}
+                            onClick={() => insert("FRAME")}
+                          >
+                            {tr("添加画框 ", "Add frame ")}
+                            <kbd>F</kbd>
                           </Button>
                         </div>
                       )}
@@ -2183,8 +2354,12 @@ function Studio() {
                   />
                 )}
                 <footer className="panel-footer">
-                  <Button icon={ArrowLeft} label="返回项目管理台" onClick={home}>
-                    返回管理台
+                  <Button
+                    icon={ArrowLeft}
+                    label={tr("返回项目管理台", "Back to projects")}
+                    onClick={home}
+                  >
+                    {tr("返回管理台", "Back to projects")}
                   </Button>
                 </footer>
               </aside>
@@ -2194,7 +2369,7 @@ function Studio() {
               className={`design-canvas tool-${tool} ${agentPicking ? "agent-picking" : ""}`}
               ref={canvas}
               tabIndex={0}
-              aria-label="设计画布"
+              aria-label={tr("设计画布", "Design canvas")}
               onContextMenu={(event) => {
                 if (!delivery || delivery.projectId !== doc.id || agentPicking || annotation)
                   return;
@@ -2246,7 +2421,7 @@ function Studio() {
                 <div
                   className="delivery-context-menu"
                   role="menu"
-                  aria-label="交付设计稿操作"
+                  aria-label={tr("交付设计稿操作", "Delivered design actions")}
                   style={deliveryMenu}
                   onPointerDown={(event) => event.stopPropagation()}
                   onBlur={() => setDeliveryMenu(null)}
@@ -2258,7 +2433,7 @@ function Studio() {
                   }}
                 >
                   <UiButton role="menuitem" autoFocus onClick={addDelivery}>
-                    将设计稿添加到会话
+                    {tr("将设计稿添加到会话", "Add design to chat")}
                   </UiButton>
                 </div>
               )}
@@ -2269,12 +2444,24 @@ function Studio() {
                   onPointerDown={(e) => e.stopPropagation()}
                 >
                   <MousePointer2 size={14} />
-                  <span>点击页面空白或节点，加入 Agent 对话</span>
-                  <Button icon={X} label="取消选择 · Esc" onClick={startAgentPicker} />
+                  <span>
+                    {tr(
+                      "点击页面空白或节点，加入 Agent 对话",
+                      "Click a blank area or a layer to add it to the agent chat.",
+                    )}
+                  </span>
+                  <Button
+                    icon={X}
+                    label={tr("取消选择 · Esc", "Cancel selection · Esc")}
+                    onClick={startAgentPicker}
+                  />
                 </div>
               )}
               {agentPicking && agentHover === page && (
-                <div className="agent-pick-page" aria-label={`选择页面 ${currentPage.name}`} />
+                <div
+                  className="agent-pick-page"
+                  aria-label={tr("选择页面 {0}", "Select page {0}", currentPage.name)}
+                />
               )}
               <svg width="100%" height="100%" className="scene-svg" ref={sceneSvg}>
                 <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
@@ -2282,7 +2469,7 @@ function Studio() {
                   {gesture?.mode === "marquee" && (
                     <rect
                       className="marquee-selection"
-                      aria-label="框选区域"
+                      aria-label={tr("框选区域", "Marquee selection")}
                       x={Math.min(gesture.p.x, gesture.end.x)}
                       y={Math.min(gesture.p.y, gesture.end.y)}
                       width={Math.abs(gesture.end.x - gesture.p.x)}
@@ -2354,63 +2541,95 @@ function Studio() {
                   onAttach={async (data) => {
                     await lumo.invoke("composer.write", {
                       mode: "append",
-                      files: [{ name: "设计稿标注.png", data }],
+                      files: [{ name: tr("设计稿标注.png", "design-annotation.png"), data }],
                     });
                     setAnnotation(null);
-                    setNotice("已将标注图加入会话草稿");
+                    setNotice(
+                      tr("已将标注图加入会话草稿", "Annotated image added to the chat draft."),
+                    );
                   }}
                 />
               )}
               <div className="canvas-bottom" onPointerDown={(e) => e.stopPropagation()}>
                 {pen.length > 0 && (
                   <div className="canvas-pen-actions" onPointerDown={(e) => e.stopPropagation()}>
-                    <span>{pen.length} 个锚点</span>
+                    <span>
+                      {tr(
+                        "{0} 个锚点",
+                        pen.length === 1 ? "{0} anchor" : "{0} anchors",
+                        pen.length,
+                      )}
+                    </span>
                     <UiButton disabled={pen.length < 2} onClick={() => finishPen()}>
-                      完成路径 ↵
+                      {tr("完成路径 ↵", "Finish path ↵")}
                     </UiButton>
                     <UiButton disabled={pen.length < 3} onClick={() => finishPen(true)}>
-                      闭合路径
+                      {tr("闭合路径", "Close path")}
                     </UiButton>
-                    <UiButton onClick={() => setPenPoints([])}>取消 Esc</UiButton>
+                    <UiButton onClick={() => setPenPoints([])}>
+                      {tr("取消 Esc", "Cancel · Esc")}
+                    </UiButton>
                   </div>
                 )}
                 <span>
                   {agentPicking
                     ? agentHover && doc.nodes[agentHover]
-                      ? `选择：${doc.nodes[agentHover].name} · 点击加入对话 · Esc 取消`
-                      : "悬停预览目标 · 点击加入对话 · Esc 取消"
+                      ? tr(
+                          "选择：{0} · 点击加入对话 · Esc 取消",
+                          "Selected: {0} · Click to add to chat · Esc to cancel",
+                          doc.nodes[agentHover].name,
+                        )
+                      : tr(
+                          "悬停预览目标 · 点击加入对话 · Esc 取消",
+                          "Hover to preview · Click to add to chat · Esc to cancel",
+                        )
                     : tool === "select"
                       ? vectorEdit
-                        ? "拖动锚点或曲线手柄 · Esc 结束编辑"
-                        : "拖动空白区域框选 · Shift 多选 · 拖动图层移动"
+                        ? tr(
+                            "拖动锚点或曲线手柄 · Esc 结束编辑",
+                            "Drag anchors or curve handles · Esc to finish",
+                          )
+                        : tr(
+                            "拖动空白区域框选 · Shift 多选 · 拖动图层移动",
+                            "Drag empty space to select · Shift to add · Drag layers to move",
+                          )
                       : tool === "hand"
-                        ? "拖动画布以平移"
+                        ? tr("拖动画布以平移", "Drag to pan")
                         : tool === "VECTOR"
-                          ? "点击添加锚点 · 拖动绘制曲线 · 点击首点闭合 · Enter 完成"
-                          : `点击画布添加${{ FRAME: "画框", RECTANGLE: "矩形", ELLIPSE: "椭圆", TEXT: "文本", VECTOR: "路径", LINE: "直线" }[tool]}`}
+                          ? tr(
+                              "点击添加锚点 · 拖动绘制曲线 · 点击首点闭合 · Enter 完成",
+                              "Click to add an anchor · Drag for a curve · Click the first anchor to close · Enter to finish",
+                            )
+                          : tr(
+                              "点击画布添加{0}",
+                              "Click the canvas to add: {0}",
+                              nodeTypeLabel(tool),
+                            )}
                 </span>
-                {selection.length > 0 && <span>{selection.length} 个已选中</span>}
+                {selection.length > 0 && (
+                  <span>{tr("{0} 个已选中", "{0} selected", selection.length)}</span>
+                )}
               </div>
               <FloatingToolbar>
                 {" "}
                 <div
                   className="studio-toolbar"
                   role="toolbar"
-                  aria-label="画布工具"
+                  aria-label={tr("画布工具", "Canvas tools")}
                   onPointerDown={(e) => e.stopPropagation()}
                   onWheel={(e) => e.stopPropagation()}
                 >
                   <div className="tool-group">
                     {(
                       [
-                        [MousePointer2, "选择 V", "select"],
-                        [Hand, "平移 H", "hand"],
-                        [Frame, "画框 F", "FRAME"],
-                        [Square, "矩形 R", "RECTANGLE"],
-                        [Component, "椭圆 O", "ELLIPSE"],
-                        [Type, "文本 T", "TEXT"],
-                        [Minus, "直线 L", "LINE"],
-                        [PenTool, "矢量路径 P", "VECTOR"],
+                        [MousePointer2, tr("选择 V", "Select V"), "select"],
+                        [Hand, tr("平移 H", "Pan H"), "hand"],
+                        [Frame, tr("画框 F", "Frame F"), "FRAME"],
+                        [Square, tr("矩形 R", "Rectangle R"), "RECTANGLE"],
+                        [Component, tr("椭圆 O", "Ellipse O"), "ELLIPSE"],
+                        [Type, tr("文本 T", "Text T"), "TEXT"],
+                        [Minus, tr("直线 L", "Line L"), "LINE"],
+                        [PenTool, tr("矢量路径 P", "Vector path P"), "VECTOR"],
                       ] as const
                     ).map(([Icon, label, value]) => (
                       <Button
@@ -2429,31 +2648,39 @@ function Studio() {
                   <div className="tool-group">
                     <Button
                       icon={Undo2}
-                      label="撤销 ⌘Z"
+                      label={tr("撤销 ⌘Z", "Undo ⌘Z")}
                       disabled={busy}
                       onClick={() => mutate([], "undo")}
                     />
                     <Button
                       icon={Redo2}
-                      label="重做 ⇧⌘Z"
+                      label={tr("重做 ⇧⌘Z", "Redo ⇧⌘Z")}
                       disabled={busy}
                       onClick={() => mutate([], "redo")}
                     />
                     <span className="divider" />
                     <Button
                       icon={Minus}
-                      label="缩小画布"
+                      label={tr("缩小画布", "Zoom out")}
                       onClick={() => setZoom((z) => Math.max(0.05, z / 1.2))}
                     />
-                    <UiButton className="zoom-label" onClick={() => fit()} title="适应画布">
+                    <UiButton
+                      className="zoom-label"
+                      onClick={() => fit()}
+                      title={tr("适应画布", "Fit canvas")}
+                    >
                       {Math.round(zoom * 100)}%
                     </UiButton>
                     <Button
                       icon={Plus}
-                      label="放大画布"
+                      label={tr("放大画布", "Zoom in")}
                       onClick={() => setZoom((z) => Math.min(8, z * 1.2))}
                     />
-                    <Button icon={Maximize2} label="适应画布 ⇧1" onClick={fit} />
+                    <Button
+                      icon={Maximize2}
+                      label={tr("适应画布 ⇧1", "Fit canvas ⇧1")}
+                      onClick={fit}
+                    />
                   </div>
                 </div>
               </FloatingToolbar>
@@ -2463,7 +2690,7 @@ function Studio() {
                   className="design-pane-toggle design-pane-toggle-left"
                   onPointerDown={(event) => event.stopPropagation()}
                   icon={PanelLeftClose}
-                  label="显示或隐藏图层面板"
+                  label={tr("显示或隐藏图层面板", "Toggle layers panel")}
                   onClick={() => setLeft(true)}
                 />
               )}
@@ -2472,7 +2699,7 @@ function Studio() {
                   className="design-pane-toggle design-pane-toggle-right"
                   onPointerDown={(event) => event.stopPropagation()}
                   icon={PanelRightClose}
-                  label="显示或隐藏属性面板"
+                  label={tr("显示或隐藏属性面板", "Toggle properties panel")}
                   onClick={() => setRight(true)}
                 />
               )}
@@ -2489,17 +2716,17 @@ function Studio() {
                 }}
               >
                 <header>
-                  <strong>设计</strong>
+                  <strong>{tr("设计", "Design")}</strong>
                   <Button
                     className="design-pane-toggle"
                     icon={PanelRightClose}
-                    label="显示或隐藏属性面板"
+                    label={tr("显示或隐藏属性面板", "Toggle properties panel")}
                     onClick={() => setRight(false)}
                   />
                   <span>
                     {selection.length > 1
-                      ? selection.length + " 个图层"
-                      : selected?.type || "DOCUMENT"}
+                      ? layerCountLabel(selection.length)
+                      : nodeTypeLabel(selected?.type || "DOCUMENT")}
                   </span>
                 </header>
                 {selection.length > 1 ? (
@@ -2519,34 +2746,42 @@ function Studio() {
                   <>
                     <div className="selected-heading">
                       <Property
-                        label="图层名称"
+                        label={tr("图层名称", "Layer name")}
                         value={selected.name}
                         type="text"
                         onChange={(v) => update(selected.id, { name: v })}
                       />
                       <div className="selection-actions">
-                        <Button icon={Copy} label="复制图层 ⌘D" onClick={duplicate} />
-                        <Button icon={Group} label="分组 ⌘G" onClick={group} />
+                        <Button
+                          icon={Copy}
+                          label={tr("复制图层 ⌘D", "Duplicate layer ⌘D")}
+                          onClick={duplicate}
+                        />
+                        <Button icon={Group} label={tr("分组 ⌘G", "Group ⌘G")} onClick={group} />
                         <Button
                           icon={Ungroup}
-                          label="取消分组 ⇧⌘G"
+                          label={tr("取消分组 ⇧⌘G", "Ungroup ⇧⌘G")}
                           disabled={selected.type !== "GROUP"}
                           onClick={ungroup}
                         />
-                        <Button icon={Trash2} label="删除图层" onClick={remove} />
+                        <Button
+                          icon={Trash2}
+                          label={tr("删除图层", "Delete layer")}
+                          onClick={remove}
+                        />
                       </div>
                     </div>
                     <section>
-                      <h3>布局与位置</h3>
+                      <h3>{tr("布局与位置", "Layout and position")}</h3>
                       <div className="align-tools">
                         {(
                           [
-                            [AlignLeft, "左对齐", "x-start"],
-                            [AlignCenter, "水平居中", "x-center"],
-                            [AlignRight, "右对齐", "x-end"],
-                            [AlignStartVertical, "顶部对齐", "y-start"],
-                            [AlignCenterVertical, "垂直居中", "y-center"],
-                            [AlignEndVertical, "底部对齐", "y-end"],
+                            [AlignLeft, tr("左对齐", "Align left"), "x-start"],
+                            [AlignCenter, tr("水平居中", "Center horizontally"), "x-center"],
+                            [AlignRight, tr("右对齐", "Align right"), "x-end"],
+                            [AlignStartVertical, tr("顶部对齐", "Align top"), "y-start"],
+                            [AlignCenterVertical, tr("垂直居中", "Center vertically"), "y-center"],
+                            [AlignEndVertical, tr("底部对齐", "Align bottom"), "y-end"],
                           ] as const
                         ).map(([Icon, label, axis]) => (
                           <Button
@@ -2563,8 +2798,8 @@ function Studio() {
                         {field("Y", "y")}
                         {field("W", "width")}
                         {field("H", "height")}
-                        {field("旋转", "rotation")}
-                        {field("圆角", "radius")}
+                        {field(tr("旋转", "Rotation"), "rotation")}
+                        {field(tr("圆角", "Corner radius"), "radius")}
                       </div>
                       <label className="check-property">
                         <Input
@@ -2572,12 +2807,12 @@ function Studio() {
                           checked={!!selected.clip}
                           onChange={(e) => update(selected.id, { clip: e.target.checked })}
                         />
-                        裁剪超出内容
+                        {tr("裁剪超出内容", "Clip content")}
                       </label>
                       <label className="select-property">
-                        父图层
+                        {tr("父图层", "Parent layer")}
                         <Select
-                          aria-label="移动到父图层"
+                          aria-label={tr("移动到父图层", "Move to parent layer")}
                           value={selected.parentId || page}
                           onChange={(e) => {
                             const from = absolutePosition(doc, selected.id),
@@ -2611,21 +2846,25 @@ function Studio() {
                       </label>
                     </section>
                     <section className="auto-layout-section">
-                      <h3>自动布局</h3>
+                      <h3>{tr("自动布局", "Auto layout")}</h3>
                       {["FRAME", "GROUP", "COMPONENT"].includes(selected.type) && (
                         <>
-                          <div className="flow-control" role="group" aria-label="自动布局方向">
+                          <div
+                            className="flow-control"
+                            role="group"
+                            aria-label={tr("自动布局方向", "Auto layout direction")}
+                          >
                             {(
                               [
-                                ["none", "自由", "↗"],
-                                ["vertical", "垂直", "↓"],
-                                ["horizontal", "水平", "→"],
+                                ["none", tr("自由", "Freeform"), "↗"],
+                                ["vertical", tr("垂直", "Vertical"), "↓"],
+                                ["horizontal", tr("水平", "Horizontal"), "→"],
                               ] as const
                             ).map(([value, label, glyph]) => (
                               <UiButton
                                 key={value}
                                 title={label}
-                                aria-label={"布局" + label}
+                                aria-label={tr("布局{0}", "{0} layout", label)}
                                 aria-pressed={(selected.layout || "none") === value}
                                 className={(selected.layout || "none") === value ? "is-active" : ""}
                                 onClick={() => update(selected.id, { layout: value })}
@@ -2635,8 +2874,8 @@ function Studio() {
                               </UiButton>
                             ))}
                             <UiButton
-                              title="自动换行"
-                              aria-label="自动换行"
+                              title={tr("自动换行", "Auto wrap")}
+                              aria-label={tr("自动换行", "Auto wrap")}
                               aria-pressed={!!selected.layoutWrap}
                               className={selected.layoutWrap ? "is-active" : ""}
                               disabled={!selected.layout || selected.layout === "none"}
@@ -2646,7 +2885,7 @@ function Studio() {
                                 })
                               }
                             >
-                              ↵<span>换行</span>
+                              ↵<span>{tr("换行", "Wrap")}</span>
                             </UiButton>
                           </div>
                         </>
@@ -2654,8 +2893,8 @@ function Studio() {
                       <div className="property-grid size-modes">
                         {(
                           [
-                            ["widthSizing", "宽度模式"],
-                            ["heightSizing", "高度模式"],
+                            ["widthSizing", tr("宽度模式", "Width mode")],
+                            ["heightSizing", tr("高度模式", "Height mode")],
                           ] as const
                         ).map(([key, label]) => (
                           <label key={key} className="select-property">
@@ -2665,7 +2904,7 @@ function Studio() {
                               value={selected[key] || "fixed"}
                               onChange={(e) => update(selected.id, { [key]: e.target.value })}
                             >
-                              <option value="fixed">固定 Fixed</option>
+                              <option value="fixed">{tr("固定 Fixed", "Fixed")}</option>
                               <option
                                 value="fill"
                                 disabled={
@@ -2674,10 +2913,10 @@ function Studio() {
                                   )
                                 }
                               >
-                                填充 Fill
+                                {tr("填充 Fill", "Fill")}
                               </option>
                               <option value="hug" disabled={!selected.children.length}>
-                                包裹 Hug
+                                {tr("包裹 Hug", "Hug")}
                               </option>
                             </Select>
                           </label>
@@ -2686,7 +2925,11 @@ function Studio() {
                       {["horizontal", "vertical"].includes(selected.layout) && (
                         <>
                           <div className="layout-alignment">
-                            <div className="alignment-grid" role="group" aria-label="九宫格对齐">
+                            <div
+                              className="alignment-grid"
+                              role="group"
+                              aria-label={tr("九宫格对齐", "Alignment grid")}
+                            >
                               {["start", "center", "end"].flatMap((y) =>
                                 ["start", "center", "end"].map((x) => {
                                   const props =
@@ -2699,7 +2942,7 @@ function Studio() {
                                   return (
                                     <UiButton
                                       key={x + y}
-                                      aria-label={`对齐 ${x} ${y}`}
+                                      aria-label={tr("对齐 {0} {1}", "Align {0} {1}", x, y)}
                                       aria-pressed={active}
                                       className={active ? "is-active" : ""}
                                       onClick={() => update(selected.id, props)}
@@ -2711,10 +2954,10 @@ function Studio() {
                               )}
                             </div>
                             <div className="layout-spacing">
-                              {field("间距", "gap")}
-                              {selected.layoutWrap && field("行间距", "counterGap")}
+                              {field(tr("间距", "Gap"), "gap")}
+                              {selected.layoutWrap && field(tr("行间距", "Row gap"), "counterGap")}
                               <Select
-                                aria-label="主轴分布"
+                                aria-label={tr("主轴分布", "Main axis distribution")}
                                 value={selected.justify || "start"}
                                 onChange={(e) =>
                                   update(selected.id, {
@@ -2722,31 +2965,33 @@ function Studio() {
                                   })
                                 }
                               >
-                                <option value="start">起始</option>
-                                <option value="center">居中</option>
-                                <option value="end">末端</option>
-                                <option value="space-between">两端分布</option>
+                                <option value="start">{tr("起始", "Start")}</option>
+                                <option value="center">{tr("居中", "Center")}</option>
+                                <option value="end">{tr("末端", "End")}</option>
+                                <option value="space-between">
+                                  {tr("两端分布", "Space between")}
+                                </option>
                               </Select>
                             </div>
                           </div>
                           <label className="select-property">
-                            交叉轴
+                            {tr("交叉轴", "Cross axis")}
                             <Select
-                              aria-label="交叉轴对齐"
+                              aria-label={tr("交叉轴对齐", "Cross axis alignment")}
                               value={selected.align || "start"}
                               onChange={(e) => update(selected.id, { align: e.target.value })}
                             >
-                              <option value="start">起始对齐</option>
-                              <option value="center">居中对齐</option>
-                              <option value="end">末端对齐</option>
-                              <option value="stretch">拉伸</option>
+                              <option value="start">{tr("起始对齐", "Align start")}</option>
+                              <option value="center">{tr("居中对齐", "Align center")}</option>
+                              <option value="end">{tr("末端对齐", "Align end")}</option>
+                              <option value="stretch">{tr("拉伸", "Stretch")}</option>
                             </Select>
                           </label>
                           <div className="property-grid padding-grid">
-                            {field("左", "paddingLeft")}
-                            {field("上", "paddingTop")}
-                            {field("右", "paddingRight")}
-                            {field("下", "paddingBottom")}
+                            {field(tr("左", "Left"), "paddingLeft")}
+                            {field(tr("上", "Top"), "paddingTop")}
+                            {field(tr("右", "Right"), "paddingRight")}
+                            {field(tr("下", "Bottom"), "paddingBottom")}
                           </div>
                         </>
                       )}
@@ -2763,53 +3008,53 @@ function Studio() {
                               })
                             }
                           />
-                          绝对定位（脱离布局）
+                          {tr("绝对定位（脱离布局）", "Absolute position (ignore layout)")}
                         </label>
                       )}
                       <details className="size-constraints">
-                        <summary>尺寸约束</summary>
+                        <summary>{tr("尺寸约束", "Size constraints")}</summary>
                         <div className="property-grid">
-                          {field("最小宽", "minWidth")}
-                          {field("最小高", "minHeight")}
-                          {field("最大宽", "maxWidth")}
-                          {field("最大高", "maxHeight")}
+                          {field(tr("最小宽", "Min width"), "minWidth")}
+                          {field(tr("最小高", "Min height"), "minHeight")}
+                          {field(tr("最大宽", "Max width"), "maxWidth")}
+                          {field(tr("最大高", "Max height"), "maxHeight")}
                         </div>
                       </details>
                     </section>
                     <section>
-                      <h3>外观</h3>
+                      <h3>{tr("外观", "Appearance")}</h3>
                       <div className="color-property">
                         <label>
-                          填充
+                          {tr("填充", "Fill")}
                           <ColorInput
                             key={selected.id + "fill"}
-                            label="填充颜色"
+                            label={tr("填充颜色", "Fill color")}
                             value={selected.fill}
                             onChange={(v) => update(selected.id, { fill: v })}
                           />
                         </label>
-                        {field("色值", "fill", "text")}
+                        {field(tr("色值", "Color value"), "fill", "text")}
                       </div>
                       <div className="color-property">
                         <label>
-                          描边
+                          {tr("描边", "Stroke")}
                           <ColorInput
                             key={selected.id + "stroke"}
-                            label="描边颜色"
+                            label={tr("描边颜色", "Stroke color")}
                             value={selected.stroke}
                             onChange={(v) => update(selected.id, { stroke: v })}
                           />
                         </label>
-                        {field("粗细", "strokeWidth")}
+                        {field(tr("粗细", "Weight"), "strokeWidth")}
                       </div>
-                      {field("不透明度 0–1", "opacity")}
+                      {field(tr("不透明度 0–1", "Opacity 0–1"), "opacity")}
                     </section>
                     {selected.type === "TEXT" && (
                       <section>
-                        <h3>文字</h3>
+                        <h3>{tr("文字", "Text")}</h3>
                         <Textarea
                           id="node-text"
-                          aria-label="文本内容"
+                          aria-label={tr("文本内容", "Text content")}
                           value={selected.text || ""}
                           onChange={(e) => {
                             const value = e.target.value;
@@ -2827,36 +3072,38 @@ function Studio() {
                           }}
                           onBlur={(e) => update(selected.id, { text: e.target.value })}
                         />
-                        {field("字体", "fontFamily", "text")}
+                        {field(tr("字体", "Font family"), "fontFamily", "text")}
                         <div className="property-grid">
-                          {field("字号", "fontSize")}
-                          {field("字重", "fontWeight")}
-                          {field("行高倍数", "lineHeight")}
+                          {field(tr("字号", "Font size"), "fontSize")}
+                          {field(tr("字重", "Font weight"), "fontWeight")}
+                          {field(tr("行高倍数", "Line height multiplier"), "lineHeight")}
                         </div>
                         <Select
-                          aria-label="文本对齐"
+                          aria-label={tr("文本对齐", "Text alignment")}
                           value={selected.textAlign || "left"}
                           onChange={(e) => update(selected.id, { textAlign: e.target.value })}
                         >
-                          <option value="left">左对齐</option>
-                          <option value="center">居中</option>
-                          <option value="right">右对齐</option>
+                          <option value="left">{tr("左对齐", "Align left")}</option>
+                          <option value="center">{tr("居中", "Center")}</option>
+                          <option value="right">{tr("右对齐", "Align right")}</option>
                         </Select>
                       </section>
                     )}
                     {selected.type === "VECTOR" && (
                       <section>
-                        <h3>矢量路径</h3>
+                        <h3>{tr("矢量路径", "Vector path")}</h3>
                         <UiButton
                           className="library-add"
                           onClick={() =>
                             setVectorEdit(vectorEdit === selected.id ? null : selected.id)
                           }
                         >
-                          {vectorEdit === selected.id ? "完成锚点编辑" : "编辑锚点与曲线"}
+                          {vectorEdit === selected.id
+                            ? tr("完成锚点编辑", "Finish editing anchors")
+                            : tr("编辑锚点与曲线", "Edit anchors and curves")}
                         </UiButton>
                         <Property
-                          label="SVG 路径数据"
+                          label={tr("SVG 路径数据", "SVG path data")}
                           type="text"
                           value={selected.path || ""}
                           onChange={(v) => update(selected.id, { path: v })}
@@ -2864,7 +3111,7 @@ function Studio() {
                       </section>
                     )}
                     <section>
-                      <h3>图层顺序</h3>
+                      <h3>{tr("图层顺序", "Layer order")}</h3>
                       <div className="inspector-buttons">
                         <UiButton
                           onClick={() =>
@@ -2878,7 +3125,7 @@ function Studio() {
                             ])
                           }
                         >
-                          移到底层
+                          {tr("移到底层", "Send to back")}
                         </UiButton>
                         <UiButton
                           onClick={() =>
@@ -2891,7 +3138,7 @@ function Studio() {
                             ])
                           }
                         >
-                          移到顶层
+                          {tr("移到顶层", "Bring to front")}
                         </UiButton>
                       </div>
                     </section>
@@ -2901,38 +3148,46 @@ function Studio() {
                     <div className="inspector-symbol">
                       <MousePointer2 size={26} />
                     </div>
-                    <h3>选择一个图层</h3>
+                    <h3>{tr("选择一个图层", "Select a layer")}</h3>
                     <p>
-                      查看位置、样式和布局。
+                      {tr("查看位置、样式和布局。", "View position, style, and layout.")}
                       <br />
-                      使用“交给 Agent”选择页面或图层，或圈画后提问。
+                      {tr(
+                        "使用“交给 Agent”选择页面或图层，或圈画后提问。",
+                        "Share a page or layer with the agent, or annotate the design and ask a question.",
+                      )}
                     </p>
                     <section>
-                      <h3>项目</h3>
+                      <h3>{tr("项目", "Project")}</h3>
                       <Property
-                        label="名称"
+                        label={tr("名称", "Name")}
                         value={doc.name}
                         type="text"
                         onChange={(v) => mutate([{ op: "rename", name: v }]).then(loadList)}
                       />
                       <p>
-                        {Object.keys(doc.nodes).length} 个节点 · {doc.pageIds.length} 个页面
+                        {tr(
+                          "{0} 个节点",
+                          Object.keys(doc.nodes).length === 1 ? "{0} node" : "{0} nodes",
+                          Object.keys(doc.nodes).length,
+                        )}{" "}
+                        · {pageCountLabel(doc.pageIds.length)}
                       </p>
                     </section>
                   </div>
                 )}
                 {!!selection.length && (
                   <section className="selection-export">
-                    <h3>导出所选区域</h3>
-                    <p>{selection.length} 个图层</p>
+                    <h3>{tr("导出所选区域", "Export selection")}</h3>
+                    <p>{layerCountLabel(selection.length)}</p>
                     <div>
                       <Select
-                        aria-label="所选区域导出格式"
+                        aria-label={tr("所选区域导出格式", "Selection export format")}
                         value={exportFormat}
                         onChange={(event) => setExportFormat(event.target.value)}
                       >
-                        <option value="png">PNG 图片</option>
-                        <option value="svg">SVG 矢量图</option>
+                        <option value="png">{tr("PNG 图片", "PNG image")}</option>
+                        <option value="svg">{tr("SVG 矢量图", "SVG vector")}</option>
                       </Select>
                       <UiButton
                         className="primary"
@@ -2940,7 +3195,7 @@ function Studio() {
                         onClick={() => exportDesign(exportFormat, "selection")}
                       >
                         <Download size={14} />
-                        导出
+                        {tr("导出", "Export")}
                       </UiButton>
                     </div>
                   </section>
@@ -2949,7 +3204,7 @@ function Studio() {
                   <details className="import-report">
                     <summary>
                       <AlertCircle size={13} />
-                      导入兼容报告
+                      {tr("导入兼容报告", "Import compatibility report")}
                     </summary>
                     {doc.warnings.map((w, i) => (
                       <p key={i}>{w}</p>
@@ -2962,14 +3217,21 @@ function Studio() {
         </>
       )}
       {modal === "delete" && deleting && (
-        <Modal title="移除设计稿" onClose={() => setModal("")}>
+        <Modal title={tr("移除设计稿", "Remove design")} onClose={() => setModal("")}>
           <p>
-            删除“{deleting.name}
-            ”及其本机撤销记录？请先导出需要保留的设计。此操作无法撤销。
+            {tr(
+              "删除“{0}”及其本机撤销记录？请先导出需要保留的设计。此操作无法撤销。",
+              "Delete “{0}” and its local undo history? Export any design you want to keep first. This cannot be undone.",
+              deleting.name,
+            )}
           </p>
           <div className="dialog-actions">
-            <UiButton aria-label="返回项目管理台" onClick={home} disabled={busy || dirty}>
-              取消
+            <UiButton
+              aria-label={tr("返回项目管理台", "Back to projects")}
+              onClick={home}
+              disabled={busy || dirty}
+            >
+              {tr("取消", "Cancel")}
             </UiButton>
             <UiButton
               className="primary"
@@ -2997,7 +3259,7 @@ function Studio() {
                 })
               }
             >
-              确认删除
+              {tr("确认删除", "Delete design")}
             </UiButton>
           </div>
           {error && <MessageFeedback>{error}</MessageFeedback>}
@@ -3007,7 +3269,7 @@ function Studio() {
         <NewProject busy={busy} onClose={() => setModal("")} onCreate={create} />
       )}
       {modal === "import" && (
-        <Modal title="导入到 Design" onClose={() => setModal("")}>
+        <Modal title={tr("导入到 Design", "Import to Design")} onClose={() => setModal("")}>
           <UiButton
             className="import-dropzone"
             disabled={busy}
@@ -3019,18 +3281,29 @@ function Studio() {
             }}
           >
             <Upload size={28} />
-            <strong>选择文件，或拖到这里</strong>
-            <span>.fig · .sketch · .design · SVG · 图片</span>
+            <strong>{tr("选择文件，或拖到这里", "Choose a file or drop it here")}</strong>
+            <span>
+              {tr(
+                ".fig · .sketch · .design · SVG · 图片",
+                ".fig · .sketch · .design · SVG · Images",
+              )}
+            </span>
           </UiButton>
           <p className="dialog-hint">
             {doc
-              ? "导入内容会添加到当前页面，一次最多 200 个图层。需要独立项目时，请返回管理台导入。"
-              : "导入为可独立编辑的本机项目。复杂效果与源软件的差异会记录在导入报告中。"}
+              ? tr(
+                  "导入内容会添加到当前页面，一次最多 200 个图层。需要独立项目时，请返回管理台导入。",
+                  "Import up to 200 layers into the current page. To import as a separate project, go back to Projects first.",
+                )
+              : tr(
+                  "导入为可独立编辑的本机项目。复杂效果与源软件的差异会记录在导入报告中。",
+                  "Import as an editable local project. The import report lists differences in complex effects.",
+                )}
           </p>
-          <div className="or-divider">或从在线设计稿开始</div>
+          <div className="or-divider">{tr("或从在线设计稿开始", "Or import an online design")}</div>
           <UiButton className="wide-button" onClick={() => setModal("figma")}>
             <Link2 size={17} />
-            导入 Figma 链接
+            {tr("导入 Figma 链接", "Import Figma link")}
             <ChevronRight size={16} />
           </UiButton>
           {error && <MessageFeedback>{error}</MessageFeedback>}
@@ -3044,41 +3317,80 @@ function Studio() {
         />
       )}
       {modal === "export" && (
-        <Modal title="导出设计稿" onClose={() => setModal("")}>
-          <p className="dialog-hint">选择可编辑文件继续设计，或按所选范围导出图片。</p>
+        <Modal title={tr("导出设计稿", "Export design")} onClose={() => setModal("")}>
+          <p className="dialog-hint">
+            {tr(
+              "选择可编辑文件继续设计，或按所选范围导出图片。",
+              "Export an editable file to continue designing, or export an image of the selected area.",
+            )}
+          </p>
           <label className="select-property export-scope">
-            图片导出范围
+            {tr("图片导出范围", "Image export area")}
             <Select
-              aria-label="图片导出范围"
+              aria-label={tr("图片导出范围", "Image export area")}
               value={exportScope}
               onChange={(event) => setExportScope(event.target.value)}
             >
-              <option value="page">当前页面</option>
+              <option value="page">{tr("当前页面", "Current page")}</option>
               <option value="selection" disabled={!selection.length}>
-                所选区域{selection.length ? ` · ${selection.length} 个图层` : "（请先选择图层）"}
+                {tr("所选区域", "Selection")}
+                {selection.length
+                  ? ` · ${layerCountLabel(selection.length)}`
+                  : tr("（请先选择图层）", " (select layers first)")}
               </option>
             </Select>
           </label>
           <p className="dialog-hint">
-            PNG 自动适配安全分辨率，超大页面会等比缩小；SVG 保留原始矢量尺寸。
+            {tr(
+              "PNG 自动适配安全分辨率，超大页面会等比缩小；SVG 保留原始矢量尺寸。",
+              "PNG exports scale large pages down proportionally. SVG exports keep the original vector dimensions.",
+            )}
           </p>
           <div className="export-options">
             {(
               [
-                ["fig", "Figma 文件", ".fig · 可编辑图层"],
-                ["sketch", "Sketch 文件", ".sketch · 基础图层与文本"],
-                ["design", "Design 项目", ".design · 完整本机项目"],
+                [
+                  "fig",
+                  tr("Figma 文件", "Figma file"),
+                  tr(".fig · 可编辑图层", ".fig · Editable layers"),
+                ],
+                [
+                  "sketch",
+                  tr("Sketch 文件", "Sketch file"),
+                  tr(".sketch · 基础图层与文本", ".sketch · Basic layers and text"),
+                ],
+                [
+                  "design",
+                  tr("Design 项目", "Design project"),
+                  tr(".design · 完整本机项目", ".design · Complete local project"),
+                ],
                 [
                   "svg",
-                  "SVG 矢量图",
-                  `${exportScope === "selection" ? "所选区域" : "当前页面"} · 可导入多数设计软件`,
+                  tr("SVG 矢量图", "SVG vector"),
+                  tr(
+                    "{0} · 可导入多数设计软件",
+                    "{0} · Works with most design apps",
+                    exportScope === "selection"
+                      ? tr("所选区域", "Selection")
+                      : tr("当前页面", "Current page"),
+                  ),
                 ],
                 [
                   "png",
-                  "PNG 图片",
-                  `${exportScope === "selection" ? "所选区域" : "当前页面"} · 视觉交付`,
+                  tr("PNG 图片", "PNG image"),
+                  tr(
+                    "{0} · 视觉交付",
+                    "{0} · Image for delivery",
+                    exportScope === "selection"
+                      ? tr("所选区域", "Selection")
+                      : tr("当前页面", "Current page"),
+                  ),
                 ],
-                ["tokens.json", "设计系统", "DTCG JSON · 设计令牌"],
+                [
+                  "tokens.json",
+                  tr("设计系统", "Design system"),
+                  tr("DTCG JSON · 设计令牌", "DTCG JSON · Design tokens"),
+                ],
               ] as const
             ).map(([id, name, hint]) => (
               <UiButton key={id} disabled={busy} onClick={() => exportDesign(id)}>
@@ -3092,14 +3404,21 @@ function Studio() {
             ))}
           </div>
           <p className="dialog-hint">
-            跨软件的复杂组件、字体和效果请在目标软件中复核。Design 项目保留本机文档数据。
+            {tr(
+              "跨软件的复杂组件、字体和效果请在目标软件中复核。Design 项目保留本机文档数据。",
+              "Check complex components, fonts, and effects in the destination app. A Design project retains the complete local document.",
+            )}
           </p>
           {error && <MessageFeedback>{error}</MessageFeedback>}
         </Modal>
       )}
       {modal === "token" && tokenDraft && (
         <Modal
-          title={tokenDraft.index === null ? "新增设计样式" : "编辑设计样式"}
+          title={
+            tokenDraft.index === null
+              ? tr("新增设计样式", "New design style")
+              : tr("编辑设计样式", "Edit design style")
+          }
           onClose={() => setModal("")}
         >
           <TokenEditor
@@ -3117,32 +3436,35 @@ function Studio() {
         </Modal>
       )}
       {modal === "svg" && (
-        <Modal title="添加 SVG 图形" onClose={() => setModal("")}>
+        <Modal title={tr("添加 SVG 图形", "Add SVG")} onClose={() => setModal("")}>
           <p className="dialog-hint">
-            粘贴 SVG 即可重建为可编辑图层。也可以直接在画布按 ⌘V 粘贴 SVG，或使用钢笔工具绘制。
+            {tr(
+              "粘贴 SVG 即可重建为可编辑图层。也可以直接在画布按 ⌘V 粘贴 SVG，或使用钢笔工具绘制。",
+              "Paste SVG code to create editable layers. You can also paste SVG directly onto the canvas with ⌘V or draw with the Pen tool.",
+            )}
           </p>
           <Textarea
-            aria-label="SVG 源码"
+            aria-label={tr("SVG 源码", "SVG code")}
             value={svgSource}
             placeholder='<svg viewBox="0 0 100 100">…</svg>'
             onChange={(e) => setSvgSource(e.target.value)}
           />
           {error && <MessageFeedback>{error}</MessageFeedback>}
           <div className="dialog-actions">
-            <UiButton onClick={() => setModal("")}>取消</UiButton>
+            <UiButton onClick={() => setModal("")}>{tr("取消", "Cancel")}</UiButton>
             <UiButton
               className="primary"
               disabled={busy || !svgSource.trim()}
               onClick={() =>
                 safe(async () => {
-                  if (await placeImported(importSvg(svgSource, "SVG 图形"))) {
+                  if (await placeImported(importSvg(svgSource, tr("SVG 图形", "SVG graphic")))) {
                     setSvgSource("");
                     setModal("");
                   }
                 })
               }
             >
-              添加到画布
+              {tr("添加到画布", "Add to canvas")}
             </UiButton>
           </div>
         </Modal>
@@ -3192,7 +3514,7 @@ function ProjectPreview({ project }: any) {
   return (
     <span ref={root} className="design-project-thumbnail">
       {image ? (
-        <img src={image} alt={project.name + " 预览"} />
+        <img src={image} alt={project.name + tr(" 预览", " preview")} />
       ) : (
         <Frame size={30} aria-hidden="true" />
       )}
@@ -3205,20 +3527,33 @@ function MultiSelection({ nodes, onUpdate, onClear }: any) {
     nodes.every((node) => node[key] === nodes[0]?.[key]) ? nodes[0]?.[key] : undefined;
   return (
     <section className="design-multi-selection">
-      <h2>已选择 {nodes.length} 个图层</h2>
+      <h2>
+        {tr(
+          "已选择 {0} 个图层",
+          nodes.length === 1 ? "{0} layer selected" : "{0} layers selected",
+          nodes.length,
+        )}
+      </h2>
       <p>
-        以下修改应用到 {editable.length} 个可编辑图层。
-        {nodes.length !== editable.length && "锁定图层会保留原样。"}
+        {tr(
+          "以下修改应用到 {0} 个可编辑图层。",
+          editable.length === 1
+            ? "Changes apply to {0} editable layer."
+            : "Changes apply to {0} editable layers.",
+          editable.length,
+        )}
+        {nodes.length !== editable.length &&
+          tr("锁定图层会保留原样。", "Locked layers stay as they are.")}
       </p>
       <button type="button" className="design-clear-selection" onClick={onClear}>
-        取消选择
+        {tr("取消选择", "Clear selection")}
       </button>
-      <h3>共同属性</h3>
+      <h3>{tr("共同属性", "Shared properties")}</h3>
       {(
         [
-          ["宽度", "width"],
-          ["高度", "height"],
-          ["不透明度 0–1", "opacity"],
+          [tr("宽度", "Width"), "width"],
+          [tr("高度", "Height"), "height"],
+          [tr("不透明度 0–1", "Opacity 0–1"), "opacity"],
         ] as const
       ).map(([label, key]) => (
         <Property
@@ -3231,20 +3566,20 @@ function MultiSelection({ nodes, onUpdate, onClear }: any) {
         />
       ))}
       <div className="design-multi-fill">
-        <span>填充颜色</span>
-        {common("fill") === undefined && <small>混合值</small>}
+        <span>{tr("填充颜色", "Fill color")}</span>
+        {common("fill") === undefined && <small>{tr("混合值", "Mixed")}</small>}
         <ColorInput
-          label="批量填充颜色"
+          label={tr("批量填充颜色", "Fill color for selected layers")}
           value={common("fill") || "none"}
           onChange={(fill) => onUpdate({ fill })}
         />
       </div>
-      <h3>所选图层</h3>
+      <h3>{tr("所选图层", "Selected layers")}</h3>
       <ul>
         {nodes.map((node) => (
           <li key={node.id}>
             <span>{node.name}</span>
-            <small>{node.locked ? "已锁定" : node.type}</small>
+            <small>{node.locked ? tr("已锁定", "Locked") : nodeTypeLabel(node.type)}</small>
           </li>
         ))}
       </ul>
@@ -3291,7 +3626,7 @@ function Property({ label, value, type, onChange, mixed = false }: any) {
         step={type === "number" ? "any" : undefined}
         aria-label={label}
         aria-invalid={invalid || undefined}
-        placeholder={mixed ? "混合值" : undefined}
+        placeholder={mixed ? tr("混合值", "Mixed") : undefined}
         value={draft}
         onChange={(e) => {
           setDraft(e.target.value);
@@ -3310,15 +3645,18 @@ function Property({ label, value, type, onChange, mixed = false }: any) {
           }
         }}
       />
-      {invalid && <MessageFeedback>请输入有效数字</MessageFeedback>}
+      {invalid && (
+        <MessageFeedback>{tr("请输入有效数字", "Enter a valid number.")}</MessageFeedback>
+      )}
     </label>
   );
 }
 function NewProject({ onCreate, onClose, busy }: any) {
-  const [name, setName] = useState("未命名设计"),
+  const [draftName, setName] = useState<string>(),
     [template, setTemplate] = useState("empty");
+  const name = draftName ?? tr("未命名设计", "Untitled design");
   return (
-    <Modal title="新建设计项目" onClose={onClose}>
+    <Modal title={tr("新建设计项目", "New design project")} onClose={onClose}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -3326,14 +3664,14 @@ function NewProject({ onCreate, onClose, busy }: any) {
         }}
       >
         <label className="form-label">
-          项目名称
+          {tr("项目名称", "Project name")}
           <Input
             autoFocus
             required
             maxLength={120}
             value={name}
             onChange={(e) => setName(e.target.value)}
-            aria-label="项目名称"
+            aria-label={tr("项目名称", "Project name")}
           />
         </label>
         <div className="template-options">
@@ -3343,8 +3681,8 @@ function NewProject({ onCreate, onClose, busy }: any) {
             onClick={() => setTemplate("empty")}
           >
             <Plus size={24} />
-            <strong>空白画布</strong>
-            <span>从零开始，自由创作</span>
+            <strong>{tr("空白画布", "Blank canvas")}</strong>
+            <span>{tr("从零开始，自由创作", "Start from scratch")}</span>
           </UiButton>
           <UiButton
             type="button"
@@ -3352,16 +3690,16 @@ function NewProject({ onCreate, onClose, busy }: any) {
             onClick={() => setTemplate("starter")}
           >
             <Frame size={24} />
-            <strong>起步模板</strong>
-            <span>桌面页面与基础设计系统</span>
+            <strong>{tr("起步模板", "Starter template")}</strong>
+            <span>{tr("桌面页面与基础设计系统", "Desktop page and basic design system")}</span>
           </UiButton>
         </div>
         <div className="dialog-actions">
           <UiButton type="button" onClick={onClose}>
-            取消
+            {tr("取消", "Cancel")}
           </UiButton>
           <UiButton className="primary" disabled={busy} type="submit">
-            {busy ? "正在创建…" : "创建项目"}
+            {busy ? tr("正在创建…", "Creating…") : tr("创建项目", "Create project")}
           </UiButton>
         </div>
       </form>
@@ -3369,7 +3707,7 @@ function NewProject({ onCreate, onClose, busy }: any) {
   );
 }
 function fromFigmaJSON(file) {
-  const d = emptyDocument(file.name || "Figma 设计");
+  const d = emptyDocument(file.name || tr("Figma 设计", "Figma design"));
   d.pageIds = [];
   d.nodes = {};
   const color = (c) => {
@@ -3440,7 +3778,10 @@ function fromFigmaJSON(file) {
     d.pageIds.push(n.id);
   }
   d.warnings = [
-    "Figma 链接已创建本机副本，后续编辑不会写回在线文件。复杂图形和图片建议使用 .fig 文件导入以保留更多数据。",
+    tr(
+      "Figma 链接已创建本机副本，后续编辑不会写回在线文件。复杂图形和图片建议使用 .fig 文件导入以保留更多数据。",
+      "The Figma link created a local copy. Edits stay in this copy. Import a .fig file to preserve more data from complex graphics and images.",
+    ),
   ];
   return d;
 }
@@ -3461,7 +3802,7 @@ function FigmaImport({ onClose, onImport, report }: any) {
       .catch((e) => setError(e.message));
   }, []);
   return (
-    <Modal title="导入 Figma 链接" onClose={onClose}>
+    <Modal title={tr("导入 Figma 链接", "Import Figma link")} onClose={onClose}>
       <form
         onSubmit={async (e) => {
           e.preventDefault();
@@ -3499,13 +3840,15 @@ function FigmaImport({ onClose, onImport, report }: any) {
       >
         {!!saved.length && (
           <label className="form-label">
-            已有 Figma 设计
+            {tr("已有 Figma 设计", "Existing Figma designs")}
             <Select
-              aria-label="已保存 Figma 设计"
+              aria-label={tr("已保存 Figma 设计", "Saved Figma designs")}
               value=""
               onChange={(e) => setUrl(e.target.value)}
             >
-              <option value="">选择旧版插件中的设计链接…</option>
+              <option value="">
+                {tr("选择旧版插件中的设计链接…", "Choose a design link from the previous plugin…")}
+              </option>
               {saved.map((item, i) => (
                 <option key={i} value={item.url || "https://www.figma.com/design/" + item.fileKey}>
                   {item.name || item.fileKey}
@@ -3515,7 +3858,7 @@ function FigmaImport({ onClose, onImport, report }: any) {
           </label>
         )}
         <label className="form-label">
-          Figma 设计链接
+          {tr("Figma 设计链接", "Figma design link")}
           <Input
             type="url"
             required
@@ -3525,18 +3868,27 @@ function FigmaImport({ onClose, onImport, report }: any) {
           />
         </label>
         <label className="form-label">
-          {connected ? "更新访问令牌（可选）" : "Figma 个人访问令牌"}
+          {connected
+            ? tr("更新访问令牌（可选）", "Update access token (optional)")
+            : tr("Figma 个人访问令牌", "Figma personal access token")}
           <Input
             type="password"
             required={!connected}
             value={token}
             autoComplete="off"
             onChange={(e) => setToken(e.target.value)}
-            placeholder={connected ? "已使用本机保存的凭据" : "需要账号与文件读取权限"}
+            placeholder={
+              connected
+                ? tr("已使用本机保存的凭据", "Using saved credentials")
+                : tr("需要账号与文件读取权限", "Requires account and file-read permissions")
+            }
           />
         </label>
         <p className="dialog-hint">
-          令牌使用现有本机凭据存储。导入后无需保持在线，编辑不会改动源文件。
+          {tr(
+            "令牌使用现有本机凭据存储。导入后无需保持在线，编辑不会改动源文件。",
+            "The access token uses local credential storage. After import, you can edit the local copy offline.",
+          )}
         </p>
         {error && <MessageFeedback>{error}</MessageFeedback>}
         <div className="dialog-actions">
@@ -3552,14 +3904,16 @@ function FigmaImport({ onClose, onImport, report }: any) {
                 }
               }}
             >
-              断开 Figma
+              {tr("断开 Figma", "Disconnect Figma")}
             </UiButton>
           )}
           <UiButton type="button" onClick={onClose}>
-            取消
+            {tr("取消", "Cancel")}
           </UiButton>
           <UiButton type="submit" className="primary" disabled={working}>
-            {working ? "正在读取设计…" : "导入为本机项目"}
+            {working
+              ? tr("正在读取设计…", "Reading design…")
+              : tr("导入为本机项目", "Import as local project")}
           </UiButton>
         </div>
       </form>
@@ -3587,7 +3941,12 @@ if (lumo.isRuntime) {
               ? encoder.encode(JSON.stringify(exportTokens(doc.tokens), null, 2))
               : encoder.encode(JSON.stringify(doc));
     if (data.length > 5 * 1024 * 1024)
-      throw Error("Agent 工具导出上限 5 MB，请在 Design 界面导出较大项目");
+      throw Error(
+        tr(
+          "Agent 工具导出上限 5 MB，请在 Design 界面导出较大项目",
+          "Agent exports are limited to 5 MB. Export larger projects from the Design interface.",
+        ),
+      );
     return {
       projectId: doc.id,
       revision: doc.revision,

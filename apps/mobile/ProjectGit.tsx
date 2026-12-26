@@ -1,12 +1,15 @@
+import { localize } from "./mobile-copy";
 import React, { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import Ionicons from "./MobileIcon";
 import { connection } from "./connection";
-import { colors } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 
 type GitInfo = { repository: boolean; branch?: string; worktree?: string };
 export function ProjectGit({ sessionId, deviceId }: { sessionId: string; deviceId?: string }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const [expanded, setExpanded] = useState(false);
   const [info, setInfo] = useState<GitInfo>();
   const [error, setError] = useState("");
@@ -31,13 +34,13 @@ export function ProjectGit({ sessionId, deviceId }: { sessionId: string; deviceI
     <View>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="项目 Git"
+        accessibilityLabel={localize("项目 Git", "Project Git")}
         accessibilityState={{ expanded }}
         style={styles.sheetOption}
         onPress={() => setExpanded((value) => !value)}
       >
         <Ionicons name="git-branch-outline" size={20} color={colors.secondary} />
-        <Text style={styles.sheetOptionText}>项目 Git</Text>
+        <Text style={styles.sheetOptionText}>{localize("项目 Git", "Project Git")}</Text>
         <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={16} color={colors.muted} />
       </Pressable>
       {expanded && (
@@ -46,13 +49,17 @@ export function ProjectGit({ sessionId, deviceId }: { sessionId: string; deviceI
             {error ||
               (info
                 ? info.repository
-                  ? `分支 · ${info.branch || "未知"}`
-                  : "当前项目未使用 Git"
-                : "正在读取 Git 信息…")}
+                  ? localize(
+                      "分支 · {1}",
+                      "Branch · {1}",
+                      info.branch || localize("未知", "Unknown"),
+                    )
+                  : localize("当前项目未使用 Git", "This project does not use Git")
+                : localize("正在读取 Git 信息…", "Loading Git information…"))}
           </Text>
           {!!info?.worktree && (
             <Text selectable style={styles.glassMenuDetail}>
-              工作树 · {info.worktree}
+              {localize("工作树 ·", "Worktree ·")} {info.worktree}
             </Text>
           )}
         </View>

@@ -334,7 +334,21 @@ async fn relay(socket: WebSocket, surface: Arc<Surface>, mut outgoing: mpsc::Rec
                 if rate_window.elapsed() >= Duration::from_secs(1) {rate_window=Instant::now();count=0;byte_count=0;workflow_bytes=0;}
                 count+=1;
                 if method == Some("workflow.generate") { workflow_bytes+=raw.len(); } else { byte_count+=raw.len(); }
-                if count>MAX_RATE || byte_count>16*1024*1024 || workflow_bytes>2*MAX_WORKFLOW_INPUT { fault(&surface,"插件请求过于频繁，已停止该插件实例"); break; }
+                if count>MAX_RATE || byte_count>16*1024*1024 || workflow_bytes>2*MAX_WORKFLOW_INPUT {
+                    let operation = if count > MAX_RATE {
+                        "plugin_surface_rate_limit"
+                    } else {
+                        "plugin_surface_input_budget"
+                    };
+                    let app = surface.app.clone();
+                    tokio::task::spawn_blocking(move || {
+                        if let Some(log) = app.try_state::<crate::diagnostics::Diagnostics>() {
+                            log.outcome(operation, rate_window, false);
+                        }
+                    });
+                    fault(&surface,"插件请求过于频繁，已停止该插件实例");
+                    break;
+                }
                 if message["event"] == "runtime.heartbeat" { heartbeat = Instant::now(); continue; }
                 if message["event"] == "runtime.status" {
                     if !matches!(message["phase"].as_str(),Some("data"|"ready"|"error")) {continue;}
