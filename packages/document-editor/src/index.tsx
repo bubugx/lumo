@@ -1,3 +1,4 @@
+import { t as translate } from "./locale.ts";
 import type * as Contract from "../index.d.ts";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
@@ -15,6 +16,7 @@ import { flushSync, createPortal } from "react-dom";
 import { useEditor, EditorContent } from "@tiptap/react";
 import { TextSelection } from "@tiptap/pm/state";
 import { Button, Input, Textarea, message } from "@lumo/ui";
+import { useUiLocale } from "@lumo/ui/locale";
 import { Select } from "@lumo/ui/select";
 import {
   Bold,
@@ -71,17 +73,28 @@ export * from "./model.ts";
 const invoke = (m: string, a: Record<string, unknown> = {}) => window.lumo.invoke(m, a);
 const error = (e) => message(e.message || String(e), "error");
 export function useDocumentEditor(options: Parameters<typeof Contract.useDocumentEditor>[0] = {}) {
+  const locale = useUiLocale();
   const ref = useRef(options);
   ref.current = options;
-  const [extensions] = useState(() => documentExtensions(options));
-  return useEditor({
+  const [extensions] = useState(() =>
+    documentExtensions({
+      ...options,
+      placeholder: () =>
+        ref.current.placeholder ||
+        translate(
+          "输入内容，/ 插入模块，@ 关注角色…",
+          "Start typing. Use / to insert a block and @ to mention a role.",
+        ),
+    }),
+  );
+  const editor = useEditor({
     extensions,
     content: options.content || emptyDocument(),
     contentType: options.contentType,
     editable: options.editable ?? true,
     editorProps: {
       attributes: {
-        "aria-label": options.label || "文档正文",
+        "aria-label": options.label || translate("文档正文", "Document body"),
         class: "lde-prose",
       },
       ...options.editorProps,
@@ -89,6 +102,10 @@ export function useDocumentEditor(options: Parameters<typeof Contract.useDocumen
     onUpdate: (event) => ref.current.onUpdate?.(event),
     onSelectionUpdate: (event) => ref.current.onSelectionUpdate?.(event),
   });
+  useEffect(() => {
+    if (editor && !editor.isDestroyed) editor.view.updateState(editor.state);
+  }, [editor, locale]);
+  return editor;
 }
 function Tool({
   icon: Icon,
@@ -124,7 +141,7 @@ function AnchoredPanel({
   children,
   onClose = undefined,
   title = undefined,
-  closeLabel = "关闭 AI 辅助",
+  closeLabel = translate("关闭 AI 辅助", "Close AI assistant"),
 }) {
   const ref = useRef(null);
   const closeRef = useRef(onClose);
@@ -244,7 +261,7 @@ function AnchoredPanel({
       style={{ visibility: "hidden" }}
       role={title ? "dialog" : "toolbar"}
       tabIndex={title ? -1 : undefined}
-      aria-label={title || "选中文字操作"}
+      aria-label={title || translate("选中文字操作", "Actions for selected text")}
     >
       {title && (
         <header>
@@ -275,8 +292,8 @@ export function DocumentSelectionPopover({ editor, range, composing = false, onC
       editor={editor}
       range={range}
       className={"selection-action" + (composing ? " is-compose" : "")}
-      title={composing ? "评论选中文字" : undefined}
-      closeLabel="关闭划线评论"
+      title={composing ? translate("评论选中文字", "Comment on selected text") : undefined}
+      closeLabel={translate("关闭划线评论", "Close selection comment")}
       onClose={composing ? onClose : undefined}
     >
       {children}
@@ -345,17 +362,21 @@ function AiSurface({
       <aside
         ref={ref}
         className="lde-sheet lde-ai-chat"
-        aria-label="文档 AI 对话"
+        aria-label={translate("文档 AI 对话", "Document AI conversation")}
         onKeyDown={(e) => {
           if (e.key === "Escape" && !e.defaultPrevented) onClose();
         }}
       >
         <header>
           <div>
-            <strong>文档 AI 助手</strong>
-            <p>围绕当前文档持续讨论与修改</p>
+            <strong>{translate("文档 AI 助手", "Document AI assistant")}</strong>
+            <p>{translate("围绕当前文档持续讨论与修改", "Discuss and revise this document.")}</p>
           </div>
-          <Tool icon={X} label="关闭 AI 辅助" onClick={onClose} />
+          <Tool
+            icon={X}
+            label={translate("关闭 AI 辅助", "Close AI assistant")}
+            onClick={onClose}
+          />
         </header>
         {children}
       </aside>
@@ -407,7 +428,11 @@ function Sheet({ title, onClose, children }) {
       >
         <header>
           <strong>{title}</strong>
-          <Tool icon={X} label="关闭编辑弹窗" onClick={onClose} />
+          <Tool
+            icon={X}
+            label={translate("关闭编辑弹窗", "Close editing dialog")}
+            onClick={onClose}
+          />
         </header>
         {isValidElement(children) && children.type === "form"
           ? cloneElement(
@@ -427,23 +452,23 @@ function Sheet({ title, onClose, children }) {
     </div>
   );
 }
-const inserts = [
-  ["paragraph", "文本", PanelTop],
-  ["heading", "标题", PanelTop],
-  ["bulletList", "无序列表", List],
-  ["orderedList", "有序列表", ListOrdered],
-  ["taskList", "任务清单", ListTodo],
-  ["blockquote", "引用", Quote],
-  ["codeBlock", "代码块", FileCode],
-  ["table", "表格", Table2],
-  ["callout", "提示模块", Highlighter],
-  ["toggleBlock", "折叠模块", ChevronDown],
-  ["columns", "双栏排版", Columns2],
-  ["horizontalRule", "分隔线", Minus],
-  ["image", "图片", ImagePlus],
-  ["video", "视频", Video],
-  ["role", "关注角色", AtSign],
-  ["ai", "AI 辅助", Sparkles],
+const inserts = () => [
+  ["paragraph", translate("文本", "Text"), PanelTop],
+  ["heading", translate("标题", "Heading"), PanelTop],
+  ["bulletList", translate("无序列表", "Bulleted list"), List],
+  ["orderedList", translate("有序列表", "Numbered list"), ListOrdered],
+  ["taskList", translate("任务清单", "Checklist"), ListTodo],
+  ["blockquote", translate("引用", "Quote"), Quote],
+  ["codeBlock", translate("代码块", "Code block"), FileCode],
+  ["table", translate("表格", "Table"), Table2],
+  ["callout", translate("提示模块", "Callout"), Highlighter],
+  ["toggleBlock", translate("折叠模块", "Collapsible block"), ChevronDown],
+  ["columns", translate("双栏排版", "Two columns"), Columns2],
+  ["horizontalRule", translate("分隔线", "Divider"), Minus],
+  ["image", translate("图片", "Image"), ImagePlus],
+  ["video", translate("视频", "Video"), Video],
+  ["role", translate("关注角色", "Mention a role"), AtSign],
+  ["ai", translate("AI 辅助", "AI assistant"), Sparkles],
 ];
 const paragraph = (text) => ({
   type: "paragraph",
@@ -454,11 +479,12 @@ export function DocumentEditor({
   roles = [],
   assist = true,
   onSave = undefined,
-  label = "文档正文",
+  label = translate("文档正文", "Document body"),
   contextTitle = "",
   onMention = undefined,
   toolbarContainer = undefined,
 }) {
+  useUiLocale();
   const renderToolbar = (node) => (toolbarContainer ? createPortal(node, toolbarContainer) : node);
   const [tick, update] = useState(0),
     [dialog, setDialog] = useState(null),
@@ -516,7 +542,7 @@ export function DocumentEditor({
   const entries = (
     menu?.kind === "role"
       ? activeRoles.map((r) => [r.id, r.name, AtSign])
-      : inserts.filter((x) => assist || x[0] !== "ai")
+      : inserts().filter((x) => assist || x[0] !== "ai")
   ).filter((x) => x[1].toLowerCase().includes(query.toLowerCase()));
   current.current = { menu, entries, selected, onSave };
   const restore = () => {
@@ -668,7 +694,7 @@ export function DocumentEditor({
   if (!editor)
     return (
       <div className="lde-loading" role="status">
-        加载编辑器…
+        {translate("加载编辑器…", "Loading editor…")}
       </div>
     );
   const editing = editor.isEditable;
@@ -790,12 +816,11 @@ export function DocumentEditor({
     prompt.trim() ||
     [...conversation].reverse().find((item) => item.role === "user")?.content ||
     "";
-  function openAi(action = "自定义") {
+  function openAi(mode: "chat" | "continue" | "polish" = "chat") {
     capture();
     aiTarget.current = { ...savedRange.current };
     aiBase.current = JSON.stringify(editor.getJSON());
     aiHistory.current = [];
-    const mode = action === "自定义" ? "chat" : action.includes("继续") ? "continue" : "polish";
     setAi({
       mode,
       automatic: mode !== "chat",
@@ -812,7 +837,13 @@ export function DocumentEditor({
           ),
     );
     setAiError("");
-    setPrompt(action === "自定义" ? "" : action);
+    setPrompt(
+      mode === "chat"
+        ? ""
+        : mode === "continue"
+          ? translate("根据选中文字继续写作", "Continue writing from the selected text.")
+          : translate("润色并保留原意", "Polish the text while preserving its meaning."),
+    );
     setAnswer("");
     setMenu(null);
     setDialog("ai");
@@ -872,13 +903,19 @@ export function DocumentEditor({
           ? {
               type: "columns",
               content: [
-                { type: "column", content: [paragraph("左栏内容")] },
-                { type: "column", content: [paragraph("右栏内容")] },
+                { type: "column", content: [paragraph(translate("左栏内容", "Left column"))] },
+                { type: "column", content: [paragraph(translate("右栏内容", "Right column"))] },
               ],
             }
           : {
               type: id,
-              content: [paragraph(id === "callout" ? "提示内容" : "模块内容")],
+              content: [
+                paragraph(
+                  id === "callout"
+                    ? translate("提示内容", "Callout content")
+                    : translate("模块内容", "Block content"),
+                ),
+              ],
             },
       ).run();
   }
@@ -911,8 +948,18 @@ export function DocumentEditor({
   async function insertAsset(file) {
     if (!file) return;
     if (!/^(image\/(png|jpeg|webp|gif)|video\/(mp4|webm|quicktime))$/.test(file.type))
-      return message("支持 PNG、JPEG、WebP、GIF、MP4、WebM 和 MOV", "info");
-    if (file.size > 24 * 1024 * 1024) return message("单个媒体文件最多 24 MB", "info");
+      return message(
+        translate(
+          "支持 PNG、JPEG、WebP、GIF、MP4、WebM 和 MOV",
+          "Supported formats are PNG, JPEG, WebP, GIF, MP4, WebM, and MOV.",
+        ),
+        "info",
+      );
+    if (file.size > 24 * 1024 * 1024)
+      return message(
+        translate("单个媒体文件最多 24 MB", "Media files must be 24 MB or smaller."),
+        "info",
+      );
     setUploading(true);
     try {
       const data = await new Promise((resolve, reject) => {
@@ -1013,7 +1060,13 @@ export function DocumentEditor({
   }
   function applyAi(mode) {
     if (JSON.stringify(editor.getJSON()) !== aiBase.current) {
-      message("文档已变化，请基于最新内容重新生成，当前建议已保留", "info");
+      message(
+        translate(
+          "文档已变化，请基于最新内容重新生成，当前建议已保留",
+          "The document changed. Regenerate with the latest content. Your current suggestion was kept.",
+        ),
+        "info",
+      );
       return;
     }
     const range = aiTarget.current,
@@ -1076,30 +1129,34 @@ export function DocumentEditor({
       <div className="lde-main">
         {editing &&
           renderToolbar(
-            <div className="lde-toolbar" role="toolbar" aria-label="正文格式">
+            <div
+              className="lde-toolbar"
+              role="toolbar"
+              aria-label={translate("正文格式", "Text formatting")}
+            >
               <Tool
                 icon={Undo2}
-                label="撤销编辑"
+                label={translate("撤销编辑", "Undo")}
                 disabled={!editor.can().undo()}
                 onClick={() => editor.chain().focus().undo().run()}
               />
               <Tool
                 icon={Redo2}
-                label="重做编辑"
+                label={translate("重做编辑", "Redo")}
                 disabled={!editor.can().redo()}
                 onClick={() => editor.chain().focus().redo().run()}
               />
               <i />
               <Select
-                label="段落样式"
+                label={translate("段落样式", "Paragraph style")}
                 value={
                   editor.isActive("heading") ? "h" + editor.getAttributes("heading").level : "p"
                 }
                 options={[
-                  { value: "p", label: "正文" },
+                  { value: "p", label: translate("正文", "Paragraph") },
                   ...[1, 2, 3, 4].map((v) => ({
                     value: "h" + v,
-                    label: v + " 级标题",
+                    label: translate("{0} 级标题", "Heading {0}", v),
                   })),
                 ]}
                 onValueChange={(v) =>
@@ -1113,12 +1170,12 @@ export function DocumentEditor({
                 }
               />
               <Select
-                label="字体"
+                label={translate("字体", "Font")}
                 value={editor.getAttributes("textStyle").fontFamily || "system"}
                 options={[
-                  { value: "system", label: "默认字体" },
-                  { value: "serif", label: "宋体 / 衬线" },
-                  { value: "monospace", label: "等宽字体" },
+                  { value: "system", label: translate("默认字体", "Default font") },
+                  { value: "serif", label: translate("宋体 / 衬线", "Serif") },
+                  { value: "monospace", label: translate("等宽字体", "Monospace") },
                 ]}
                 onValueChange={(v) =>
                   v === "system"
@@ -1127,7 +1184,7 @@ export function DocumentEditor({
                 }
               />
               <Select
-                label="字号"
+                label={translate("字号", "Font size")}
                 value={editor.getAttributes("textStyle").fontSize || "16px"}
                 options={["12px", "14px", "16px", "18px", "20px", "24px", "32px"].map((v) => ({
                   value: v,
@@ -1137,13 +1194,13 @@ export function DocumentEditor({
               />
               <i />
               {[
-                [Bold, "加粗", "bold", "toggleBold"],
-                [Italic, "斜体", "italic", "toggleItalic"],
-                [Underline, "下划线", "underline", "toggleUnderline"],
-                [Strikethrough, "删除线", "strike", "toggleStrike"],
-                [Code, "行内代码", "code", "toggleCode"],
-                [SuperIcon, "上标", "superscript", "toggleSuperscript"],
-                [SubIcon, "下标", "subscript", "toggleSubscript"],
+                [Bold, translate("加粗", "Bold"), "bold", "toggleBold"],
+                [Italic, translate("斜体", "Italic"), "italic", "toggleItalic"],
+                [Underline, translate("下划线", "Underline"), "underline", "toggleUnderline"],
+                [Strikethrough, translate("删除线", "Strikethrough"), "strike", "toggleStrike"],
+                [Code, translate("行内代码", "Inline code"), "code", "toggleCode"],
+                [SuperIcon, translate("上标", "Superscript"), "superscript", "toggleSuperscript"],
+                [SubIcon, translate("下标", "Subscript"), "subscript", "toggleSubscript"],
               ].map(([Icon, title, name, command]: [LucideIcon, string, string, string]) => (
                 <Tool
                   key={name}
@@ -1154,14 +1211,14 @@ export function DocumentEditor({
                 />
               ))}
               <Select
-                label="文字颜色"
+                label={translate("文字颜色", "Text color")}
                 value={editor.getAttributes("textStyle").color || "default"}
                 options={[
-                  { value: "default", label: "文字色" },
-                  { value: "#d14343", label: "红色" },
-                  { value: "#2766cf", label: "蓝色" },
-                  { value: "#397a54", label: "绿色" },
-                  { value: "#8b55ba", label: "紫色" },
+                  { value: "default", label: translate("文字色", "Default text color") },
+                  { value: "#d14343", label: translate("红色", "Red") },
+                  { value: "#2766cf", label: translate("蓝色", "Blue") },
+                  { value: "#397a54", label: translate("绿色", "Green") },
+                  { value: "#8b55ba", label: translate("紫色", "Purple") },
                 ]}
                 onValueChange={(v) =>
                   v === "default"
@@ -1171,16 +1228,16 @@ export function DocumentEditor({
               />
               <Tool
                 icon={Highlighter}
-                label="高亮"
+                label={translate("高亮", "Highlight")}
                 active={editor.isActive("highlight")}
                 onClick={() => editor.chain().focus().toggleHighlight({ color: "#fff1a8" }).run()}
               />
               <i />
               {[
-                [AlignLeft, "左对齐", "left"],
-                [AlignCenter, "居中", "center"],
-                [AlignRight, "右对齐", "right"],
-                [AlignJustify, "两端对齐", "justify"],
+                [AlignLeft, translate("左对齐", "Align left"), "left"],
+                [AlignCenter, translate("居中", "Align center"), "center"],
+                [AlignRight, translate("右对齐", "Align right"), "right"],
+                [AlignJustify, translate("两端对齐", "Justify"), "justify"],
               ].map(([Icon, label, value]: [LucideIcon, string, string]) => (
                 <Tool
                   key={value}
@@ -1192,7 +1249,7 @@ export function DocumentEditor({
               ))}
               <Tool
                 icon={Link2}
-                label="编辑链接"
+                label={translate("编辑链接", "Edit link")}
                 active={editor.isActive("link")}
                 onClick={() => {
                   capture();
@@ -1200,7 +1257,11 @@ export function DocumentEditor({
                   setDialog("link");
                 }}
               />
-              <Tool icon={Search} label="查找与替换" onClick={() => setDialog("find")} />
+              <Tool
+                icon={Search}
+                label={translate("查找与替换", "Find and replace")}
+                onClick={() => setDialog("find")}
+              />
               <Button
                 className="lde-insert"
                 type="button"
@@ -1213,7 +1274,7 @@ export function DocumentEditor({
                 }}
               >
                 <Plus size={15} />
-                插入
+                {translate("插入", "Insert")}
               </Button>
               {assist && (
                 <Button
@@ -1224,21 +1285,25 @@ export function DocumentEditor({
                   onClick={() => (dialog === "ai" && ai?.mode === "chat" ? close() : openAi())}
                 >
                   <Sparkles size={15} />
-                  AI 辅助
+                  {translate("AI 辅助", "AI assistant")}
                 </Button>
               )}
             </div>,
           )}
         {editing && editor.isActive("table") && (
-          <div className="lde-table-tools" role="toolbar" aria-label="表格操作">
+          <div
+            className="lde-table-tools"
+            role="toolbar"
+            aria-label={translate("表格操作", "Table actions")}
+          >
             {[
-              ["增加行", "addRowAfter"],
-              ["增加列", "addColumnAfter"],
-              ["删除行", "deleteRow"],
-              ["删除列", "deleteColumn"],
-              ["合并单元格", "mergeCells"],
-              ["拆分单元格", "splitCell"],
-              ["删除表格", "deleteTable"],
+              [translate("增加行", "Add row"), "addRowAfter"],
+              [translate("增加列", "Add column"), "addColumnAfter"],
+              [translate("删除行", "Delete row"), "deleteRow"],
+              [translate("删除列", "Delete column"), "deleteColumn"],
+              [translate("合并单元格", "Merge cells"), "mergeCells"],
+              [translate("拆分单元格", "Split cell"), "splitCell"],
+              [translate("删除表格", "Delete table"), "deleteTable"],
             ].map(([label, command]) => (
               <Button
                 key={command}
@@ -1252,7 +1317,7 @@ export function DocumentEditor({
         )}
         {editing && editor.isActive("media") && (
           <div className="lde-table-tools">
-            <span>媒体宽度</span>
+            <span>{translate("媒体宽度", "Media width")}</span>
             {["50%", "75%", "100%"].map((width) => (
               <Button
                 key={width}
@@ -1269,8 +1334,11 @@ export function DocumentEditor({
         {editing && block && (
           <div className="lde-block-handle" style={{ top: block.top }}>
             <Button
-              aria-label="拖动或管理内容块"
-              title="拖动排序，点击管理模块"
+              aria-label={translate("拖动或管理内容块", "Move or manage block")}
+              title={translate(
+                "拖动排序，点击管理模块",
+                "Drag to reorder or click to manage the block",
+              )}
               aria-expanded={blockMenu}
               aria-haspopup="menu"
               onPointerDown={startBlockDrag}
@@ -1290,11 +1358,19 @@ export function DocumentEditor({
             {blockMenu && (
               <div className="lde-block-menu" role="menu">
                 {[
-                  [ChevronUp, "上移块", () => moveBlock(editor, block.index, block.index - 1)],
-                  [ChevronDown, "下移块", () => moveBlock(editor, block.index, block.index + 1)],
+                  [
+                    ChevronUp,
+                    translate("上移块", "Move block up"),
+                    () => moveBlock(editor, block.index, block.index - 1),
+                  ],
+                  [
+                    ChevronDown,
+                    translate("下移块", "Move block down"),
+                    () => moveBlock(editor, block.index, block.index + 1),
+                  ],
                   [
                     Copy,
-                    "复制块",
+                    translate("复制块", "Duplicate block"),
                     () => {
                       const b = blockRanges(editor.state.doc)[block.index];
                       editor.chain().focus().insertContentAt(b.end, b.node.toJSON()).run();
@@ -1302,7 +1378,7 @@ export function DocumentEditor({
                   ],
                   [
                     Trash2,
-                    "删除块",
+                    translate("删除块", "Delete block"),
                     () => {
                       const b = blockRanges(editor.state.doc)[block.index];
                       editor.chain().focus().deleteRange({ from: b.pos, to: b.end }).run();
@@ -1328,12 +1404,20 @@ export function DocumentEditor({
           <div
             className="lde-command-menu"
             role="dialog"
-            aria-label={menu.kind === "role" ? "选择关注角色" : "插入模块"}
+            aria-label={
+              menu.kind === "role"
+                ? translate("选择关注角色", "Choose a role to mention")
+                : translate("插入模块", "Insert block")
+            }
           >
             <header>
               <Input
-                aria-label="搜索模块或角色"
-                placeholder={menu.kind === "role" ? "搜索角色…" : "搜索模块…"}
+                aria-label={translate("搜索模块或角色", "Search blocks or roles")}
+                placeholder={
+                  menu.kind === "role"
+                    ? translate("搜索角色…", "Search roles…")
+                    : translate("搜索模块…", "Search blocks…")
+                }
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value);
@@ -1347,7 +1431,11 @@ export function DocumentEditor({
                   }
                 }}
               />
-              <Tool icon={X} label="关闭模块菜单" onClick={() => setMenu(null)} />
+              <Tool
+                icon={X}
+                label={translate("关闭模块菜单", "Close block menu")}
+                onClick={() => setMenu(null)}
+              />
             </header>
             <div role="listbox">
               {entries.map(([id, label, Icon], index) => (
@@ -1362,45 +1450,54 @@ export function DocumentEditor({
                   {label}
                 </Button>
               ))}
-              {!entries.length && <p>没有匹配的{menu.kind === "role" ? "角色" : "模块"}</p>}
+              {!entries.length && (
+                <p>
+                  {translate("没有匹配的", "No matching ")}
+                  {menu.kind === "role" ? translate("角色", "role") : translate("模块", "block")}
+                </p>
+              )}
             </div>
           </div>
         )}
         {!editor.state.selection.empty && editing && !dialog && !menu && (
           <AnchoredPanel editor={editor} revision={tick} className="lde-selection-tools">
-            <span>已选 {editor.state.selection.to - editor.state.selection.from} 字符</span>
+            <span>
+              {translate("已选 ", "Selected ")}
+              {editor.state.selection.to - editor.state.selection.from}
+              {translate(" 字符", " characters")}
+            </span>
             <Tool
               icon={Bold}
-              label="选区加粗"
+              label={translate("选区加粗", "Bold selection")}
               onClick={() => editor.chain().focus().toggleBold().run()}
             />
             {assist && (
-              <Button
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => openAi("润色并保留原意")}
-              >
+              <Button onMouseDown={(e) => e.preventDefault()} onClick={() => openAi("polish")}>
                 <Sparkles size={14} />
-                润色
+                {translate("润色", "Polish")}
               </Button>
             )}
             {assist && (
-              <Button
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => openAi("根据选中文字继续写作")}
-              >
+              <Button onMouseDown={(e) => e.preventDefault()} onClick={() => openAi("continue")}>
                 <Plus size={14} />
-                续写
+                {translate("续写", "Continue writing")}
               </Button>
             )}
           </AnchoredPanel>
         )}
         {dialog === "link" && (
-          <Sheet title="编辑链接" onClose={close}>
+          <Sheet title={translate("编辑链接", "Edit link")} onClose={close}>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 if (link && !safeUrl(link)) {
-                  message("请输入有效的 http、https 或 mailto 链接", "info");
+                  message(
+                    translate(
+                      "请输入有效的 http、https 或 mailto 链接",
+                      "Enter a valid http, https, or mailto link.",
+                    ),
+                    "info",
+                  );
                   return;
                 }
                 restore();
@@ -1411,9 +1508,9 @@ export function DocumentEditor({
               }}
             >
               <label>
-                链接地址
+                {translate("链接地址", "Link address")}
                 <Input
-                  aria-label="链接地址"
+                  aria-label={translate("链接地址", "Link address")}
                   value={link}
                   onChange={(e) => setLink(e.target.value)}
                   placeholder="https://"
@@ -1421,29 +1518,40 @@ export function DocumentEditor({
               </label>
               <footer>
                 <Button type="button" onClick={close}>
-                  取消
+                  {translate("取消", "Cancel")}
                 </Button>
                 <Button className="primary" type="submit">
-                  应用链接
+                  {translate("应用链接", "Apply link")}
                 </Button>
               </footer>
             </form>
           </Sheet>
         )}
         {["image", "video"].includes(dialog) && (
-          <Sheet title={dialog === "image" ? "插入图片" : "插入视频"} onClose={close}>
+          <Sheet
+            title={
+              dialog === "image"
+                ? translate("插入图片", "Insert image")
+                : translate("插入视频", "Insert video")
+            }
+            onClose={close}
+          >
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (uploading) return;
                 const url = safeUrl(mediaUrl, true);
-                if (!url) return message("请输入有效的媒体地址", "info");
+                if (!url)
+                  return message(
+                    translate("请输入有效的媒体地址", "Enter a valid media address."),
+                    "info",
+                  );
                 setUploading(true);
                 try {
                   const value = await invoke("editor.asset", {
                     action: "import",
                     url,
-                    name: caption || "网络媒体",
+                    name: caption || translate("网络媒体", "Online media"),
                   });
                   if (!alive.current) return;
                   restore();
@@ -1469,9 +1577,9 @@ export function DocumentEditor({
               }}
             >
               <label>
-                本地文件
+                {translate("本地文件", "Local file")}
                 <input
-                  aria-label="上传媒体"
+                  aria-label={translate("上传媒体", "Upload media")}
                   type="file"
                   accept={
                     dialog === "image"
@@ -1482,37 +1590,44 @@ export function DocumentEditor({
                   onChange={(e) => void insertAsset(e.target.files[0])}
                 />
               </label>
-              <p>文件保存在客户端统一存储中，不上传到第三方。</p>
+              <p>
+                {translate(
+                  "文件保存在客户端统一存储中，不上传到第三方。",
+                  "Files are stored by Lumo on this computer and are never uploaded to a third party.",
+                )}
+              </p>
               <label>
-                或使用媒体链接
+                {translate("或使用媒体链接", "Or use a media link")}
                 <Input
-                  aria-label="媒体链接"
+                  aria-label={translate("媒体链接", "Media link")}
                   value={mediaUrl}
                   onChange={(e) => setMediaUrl(e.target.value)}
                   placeholder="https://"
                 />
               </label>
               <label>
-                说明
+                {translate("说明", "Caption")}
                 <Input
-                  aria-label="媒体说明"
+                  aria-label={translate("媒体说明", "Media caption")}
                   value={caption}
                   onChange={(e) => setCaption(e.target.value)}
                 />
               </label>
               <footer>
                 <Button type="button" onClick={close} disabled={uploading}>
-                  取消
+                  {translate("取消", "Cancel")}
                 </Button>
                 <Button className="primary" type="submit" disabled={!mediaUrl || uploading}>
-                  {uploading ? "正在存储…" : "插入链接媒体"}
+                  {uploading
+                    ? translate("正在存储…", "Storing…")
+                    : translate("插入链接媒体", "Insert linked media")}
                 </Button>
               </footer>
             </form>
           </Sheet>
         )}
         {dialog === "find" && (
-          <Sheet title="查找与替换" onClose={close}>
+          <Sheet title={translate("查找与替换", "Find and replace")} onClose={close}>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -1520,29 +1635,32 @@ export function DocumentEditor({
               }}
             >
               <label>
-                查找
+                {translate("查找", "Find")}
                 <Input
-                  aria-label="查找文本"
+                  aria-label={translate("查找文本", "Find text")}
                   value={find}
                   onChange={(e) => setFind(e.target.value)}
                 />
               </label>
               {editing && (
                 <label>
-                  替换为
+                  {translate("替换为", "Replace with")}
                   <Input
-                    aria-label="替换文本"
+                    aria-label={translate("替换文本", "Replacement text")}
                     value={replace}
                     onChange={(e) => setReplace(e.target.value)}
                   />
                 </label>
               )}
-              <p role="status">{matches} 处匹配</p>
+              <p role="status">
+                {matches}
+                {translate(" 处匹配", " matches")}
+              </p>
               <footer>
-                <Button type="submit">查找下一处</Button>
+                <Button type="submit">{translate("查找下一处", "Find next")}</Button>
                 {editing && (
                   <Button type="button" disabled={!find} onClick={() => findNext(true)}>
-                    全部替换
+                    {translate("全部替换", "Replace all")}
                   </Button>
                 )}
               </footer>
@@ -1580,7 +1698,11 @@ export function DocumentEditor({
           editor={editor}
           range={aiTarget.current}
           revision={tick}
-          title={ai.mode === "continue" ? "续写选中文字" : "润色选中文字"}
+          title={
+            ai.mode === "continue"
+              ? translate("续写选中文字", "Continue selected text")
+              : translate("润色选中文字", "Polish selected text")
+          }
           onClose={() => {
             generation.current++;
             setBusy(false);
@@ -1592,7 +1714,7 @@ export function DocumentEditor({
               <>
                 <div className="lde-ai-selectors">
                   <Select
-                    label="文档辅助模型"
+                    label={translate("文档辅助模型", "Document assistant model")}
                     value={profile}
                     options={
                       aiContext.profiles.length
@@ -1600,15 +1722,23 @@ export function DocumentEditor({
                             value: p.id,
                             label: p.name,
                           }))
-                        : [{ value: "", label: "请先在客户端配置模型" }]
+                        : [
+                            {
+                              value: "",
+                              label: translate(
+                                "请先在客户端配置模型",
+                                "Configure a model in the Lumo client first",
+                              ),
+                            },
+                          ]
                     }
                     onValueChange={setProfile}
                   />
                   <Select
-                    label="分析角色"
+                    label={translate("分析角色", "Role")}
                     value={role}
                     options={[
-                      { value: "", label: "文档助手" },
+                      { value: "", label: translate("文档助手", "Document assistant") },
                       ...activeRoles.map((r) => ({
                         value: r.id,
                         label: r.name,
@@ -1618,8 +1748,10 @@ export function DocumentEditor({
                   />
                 </div>
                 <p className="lde-ai-scope">
-                  {ai.scope === "selection" ? "仅发送所选文字" : "发送当前文档正文"} ·
-                  使用客户端模型配置
+                  {ai.scope === "selection"
+                    ? translate("仅发送所选文字", "Send selected text")
+                    : translate("发送当前文档正文", "Send document contents")}
+                  {translate(" · 使用客户端模型配置", " · Uses the model configured in Lumo")}
                 </p>
               </>
             )}
@@ -1628,8 +1760,13 @@ export function DocumentEditor({
                 {!conversation.length && (
                   <div className="lde-ai-welcome">
                     <Sparkles size={24} />
-                    <strong>一起完善这篇文档</strong>
-                    <p>可以提问、检查遗漏或描述修改要求。生成后由你确认应用。</p>
+                    <strong>{translate("一起完善这篇文档", "Improve this document")}</strong>
+                    <p>
+                      {translate(
+                        "可以提问、检查遗漏或描述修改要求。生成后由你确认应用。",
+                        "Ask a question, check for gaps, or describe an edit. Review suggestions before applying them.",
+                      )}
+                    </p>
                   </div>
                 )}
                 {conversation.map((item, index) => (
@@ -1637,12 +1774,16 @@ export function DocumentEditor({
                     key={index}
                     aria-label={
                       item.role === "assistant" && index === conversation.length - 1
-                        ? "AI 编辑建议"
+                        ? translate("AI 编辑建议", "AI editing suggestion")
                         : undefined
                     }
                     className={"lde-ai-message " + item.role}
                   >
-                    <small>{item.role === "user" ? "你" : "文档助手"}</small>
+                    <small>
+                      {item.role === "user"
+                        ? translate("你", "You")
+                        : translate("文档助手", "Document assistant")}
+                    </small>
                     <div>
                       {item.role === "assistant" ? (
                         <AiSuggestion value={item.content} />
@@ -1656,33 +1797,41 @@ export function DocumentEditor({
                       !busy && (
                         <div className="lde-ai-reply-actions">
                           <Button type="button" onClick={() => applyAi("append")}>
-                            插入到后面
+                            {translate("插入到后面", "Insert after")}
                           </Button>
                           <Button type="button" onClick={() => applyAi("replace")}>
-                            替换全文
+                            {translate("替换全文", "Replace entire document")}
                           </Button>
                         </div>
                       )}
                   </div>
                 ))}
                 {busy && answer && (
-                  <div className="lde-ai-message assistant" aria-label="AI 流式建议">
-                    <small>文档助手</small>
+                  <div
+                    className="lde-ai-message assistant"
+                    aria-label={translate("AI 流式建议", "Streaming AI suggestion")}
+                  >
+                    <small>{translate("文档助手", "Document assistant")}</small>
                     <AiSuggestion value={answer} />
                   </div>
                 )}
                 {busy && (
                   <p role="status">
-                    <LoaderCircle size={14} className="lde-spin" /> 正在分析文档…
+                    <LoaderCircle size={14} className="lde-spin" />
+                    {translate(" 正在分析文档…", " Analyzing document…")}
                   </p>
                 )}
               </div>
             )}
             {busy && ai.mode === "chat" && (
               <div className="lde-ai-stream-status">
-                <span role="status">{answer ? "正在输出…" : "正在连接模型…"}</span>
+                <span role="status">
+                  {answer
+                    ? translate("正在输出…", "Writing…")
+                    : translate("正在连接模型…", "Connecting to model…")}
+                </span>
                 <Button type="button" onClick={cancelAi}>
-                  停止生成
+                  {translate("停止生成", "Stop generation")}
                 </Button>
               </div>
             )}
@@ -1694,18 +1843,21 @@ export function DocumentEditor({
             {ai.mode === "chat" ? (
               <div className="lde-ai-composer">
                 <label>
-                  <span className="lde-sr-only">你的要求</span>
+                  <span className="lde-sr-only">{translate("你的要求", "Your request")}</span>
                   <Textarea
-                    aria-label="AI 编辑要求"
+                    aria-label={translate("AI 编辑要求", "AI edit request")}
                     value={prompt}
                     onChange={(e) => setPrompt(e.target.value)}
-                    placeholder="描述想法，或提出文档修改要求…"
+                    placeholder={translate(
+                      "描述想法，或提出文档修改要求…",
+                      "Describe your idea or request a change…",
+                    )}
                   />
                 </label>
                 <Button
                   type="submit"
                   className="lde-ai-send primary"
-                  aria-label="发送"
+                  aria-label={translate("发送", "Send")}
                   disabled={busy || !profile || !prompt.trim()}
                 >
                   {busy ? <LoaderCircle size={16} className="lde-spin" /> : <Send size={16} />}
@@ -1714,12 +1866,16 @@ export function DocumentEditor({
             ) : (
               <Textarea
                 className="lde-quick-content"
-                aria-label="AI 编辑建议"
+                aria-label={translate("AI 编辑建议", "AI editing suggestion")}
                 data-generated={!!answer}
                 value={quickContent}
                 onChange={(e) => setQuickContent(e.target.value)}
                 disabled={busy}
-                placeholder={busy ? "正在生成内容…" : "在这里调整生成的内容…"}
+                placeholder={
+                  busy
+                    ? translate("正在生成内容…", "Generating content…")
+                    : translate("在这里调整生成的内容…", "Edit the generated text here…")
+                }
               />
             )}
             {ai.mode !== "chat" && (
@@ -1731,7 +1887,25 @@ export function DocumentEditor({
                     try {
                       await invoke("composer.write", {
                         mode: "append",
-                        text: `${role ? "@" + (activeRoles.find((r) => r.id === role)?.name || "角色") + " " : ""}请协助文档「${contextTitle || "未命名文档"}」：${handoffPrompt}\n\n${ai.scope === "selection" ? editor.state.doc.textBetween(aiTarget.current.from, aiTarget.current.to, "\n") : plainText(editor.getJSON())}`,
+                        text: translate(
+                          "{0}请协助文档「{1}」：{2}\n\n{3}",
+                          "{0}Please help with the document “{1}”: {2}\n\n{3}",
+                          role
+                            ? "@" +
+                                (activeRoles.find((r) => r.id === role)?.name ||
+                                  translate("角色", "role")) +
+                                " "
+                            : "",
+                          contextTitle || translate("未命名文档", "Untitled document"),
+                          handoffPrompt,
+                          ai.scope === "selection"
+                            ? editor.state.doc.textBetween(
+                                aiTarget.current.from,
+                                aiTarget.current.to,
+                                "\n",
+                              )
+                            : plainText(editor.getJSON()),
+                        ),
                       });
                       close();
                     } catch (e) {
@@ -1739,18 +1913,21 @@ export function DocumentEditor({
                     }
                   }}
                 >
-                  交由会话 Agent 处理
+                  {translate("交由会话 Agent 处理", "Send to session agent")}
                 </Button>
                 {!busy && answer && quickContent.trim() && (
                   <>
                     {ai.mode !== "polish" && (
                       <Button type="button" onClick={() => applyAi("append")}>
-                        插入到后面
+                        {translate("插入到后面", "Insert after")}
                       </Button>
                     )}
                     {ai.mode !== "continue" && (
                       <Button type="button" onClick={() => applyAi("replace")}>
-                        替换{ai.scope === "selection" ? "选区" : "全文"}
+                        {translate("替换", "Replace ")}
+                        {ai.scope === "selection"
+                          ? translate("选区", "selection")
+                          : translate("全文", "entire document")}
                       </Button>
                     )}
                   </>
@@ -1763,12 +1940,12 @@ export function DocumentEditor({
                 >
                   {busy ? <LoaderCircle size={14} className="lde-spin" /> : <Sparkles size={14} />}{" "}
                   {busy
-                    ? "生成中…"
+                    ? translate("生成中…", "Generating…")
                     : ai.mode === "chat"
-                      ? "发送"
+                      ? translate("发送", "Send")
                       : answer
-                        ? "重新生成"
-                        : "重试生成"}
+                        ? translate("重新生成", "Regenerate")
+                        : translate("重试生成", "Retry")}
                 </Button>
               </footer>
             )}
@@ -1810,14 +1987,22 @@ function roleValue(doc) {
           : (n.content || []).map(inline).join("");
   return (doc.content || []).map(inline).join("\n");
 }
-export function RoleInput({ value, onChange, roles = [], label = "讨论内容", ...props }) {
+export function RoleInput({
+  value,
+  onChange,
+  roles = [],
+  label = translate("讨论内容", "Discussion"),
+  ...props
+}) {
   const [menu, setMenu] = useState(null),
     [index, setIndex] = useState(0),
     latest = useRef<any>({});
   const options = roles.filter((r) => r.name.includes(menu?.query || ""));
   const editor = useDocumentEditor({
     content: roleDocument(value),
-    placeholder: props.placeholder || "输入评论，@ 关注角色…",
+    placeholder:
+      props.placeholder ||
+      translate("输入评论，@ 关注角色…", "Write a comment. Use @ to mention a role."),
     label: props["aria-label"] || label,
     onUpdate: ({ editor }) => onChange(roleValue(editor.getJSON())),
     editorProps: {
@@ -1827,7 +2012,9 @@ export function RoleInput({ value, onChange, roles = [], label = "讨论内容",
         "aria-label": props["aria-label"] || label,
         id: props.id || "",
         class: "lde-role-prose",
-        "data-placeholder": props.placeholder || "输入讨论，@关注角色…",
+        "data-placeholder":
+          props.placeholder ||
+          translate("输入讨论，@关注角色…", "Write a comment. Use @ to mention a role."),
       },
     },
   });
@@ -1932,7 +2119,7 @@ export function RoleInput({ value, onChange, roles = [], label = "讨论内容",
               {r.name}
             </Button>
           ))}
-          {!options.length && <p>没有匹配的角色</p>}
+          {!options.length && <p>{translate("没有匹配的角色", "No matching roles")}</p>}
         </div>
       )}
     </div>
@@ -1944,16 +2131,18 @@ export function mountDocumentEditor({
   value = "",
   onChange,
   onSave = undefined,
-  label = "笔记正文",
+  label,
   contextTitle = "",
 }) {
   const root = createRoot(parent);
   let instance;
   function Mounted() {
+    useUiLocale();
+    const editorLabel = label || translate("笔记正文", "Note body");
     const editor = useDocumentEditor({
       content: document || value,
       contentType: document ? "json" : "markdown",
-      label,
+      label: editorLabel,
       onUpdate: ({ editor }) =>
         onChange?.({
           document: editor.getJSON(),
@@ -1963,7 +2152,12 @@ export function mountDocumentEditor({
     });
     instance = editor;
     return (
-      <DocumentEditor editor={editor} onSave={onSave} label={label} contextTitle={contextTitle} />
+      <DocumentEditor
+        editor={editor}
+        onSave={onSave}
+        label={editorLabel}
+        contextTitle={contextTitle}
+      />
     );
   }
   flushSync(() => root.render(<Mounted />));

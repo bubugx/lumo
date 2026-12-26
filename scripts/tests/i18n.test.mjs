@@ -5,6 +5,7 @@ import {
   createLocaleStore,
   parseLanguagePreference,
   resolveLocale,
+  translate,
 } from "../../packages/i18n/index.ts";
 
 test("system preference maps every Chinese locale to Chinese and other locales to English", () => {
@@ -59,6 +60,17 @@ test("known remote errors follow the receiving interface locale", () => {
   const failure = "Error: 远程桌面已关闭，请重新连接";
   assert.equal(remoteMessage("en", failure), "The remote desktop closed. Reconnect to continue.");
   assert.equal(remoteMessage("zh-CN", failure), failure);
-  assert.equal(remoteMessage("en", "Agent: 远程桌面已关闭，请重新连接"), "Agent: 远程桌面已关闭，请重新连接");
+  assert.equal(
+    remoteMessage("en", "Agent: 远程桌面已关闭，请重新连接"),
+    "Agent: 远程桌面已关闭，请重新连接",
+  );
   assert.equal(remoteMessage("en", undefined), "");
+});
+
+test("interpolation follows the selected language's argument order", () => {
+  assert.equal(
+    translate("en", "{0} 选择了 {1}", "{1} was selected by {0}", "Alex", "Model A"),
+    "Model A was selected by Alex",
+  );
+  assert.equal(translate("zh-CN", "{0} 选择了 {1}", "", "Alex", "Model A"), "Alex 选择了 Model A");
 });

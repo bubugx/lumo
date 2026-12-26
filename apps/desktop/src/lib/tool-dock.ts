@@ -1,5 +1,6 @@
 import { computerReference } from "./computer-identity";
 import { create } from "zustand";
+import { t } from "./i18n";
 
 export type ToolKind =
   | "browser"
@@ -27,6 +28,7 @@ export interface ToolTab {
   id: string;
   kind: ToolKind;
   title: string;
+  usesDefaultTitle?: boolean;
   cwd?: string;
   sessionId?: string;
   pluginId?: string;
@@ -59,6 +61,24 @@ const names: Record<ToolKind, string> = {
   subagents: "子智能体",
   task: "任务详情",
 };
+
+const englishNames: Record<ToolKind, string> = {
+  browser: "New tab",
+  files: "File viewer",
+  terminal: "Terminal",
+  activity: "Activity log",
+  "lumo-execution": "Execution details",
+  "lumo-discussion": "Related chats",
+  plugin: "Plugin",
+  sources: "Sources",
+  "side-chat": "Side chat",
+  subagents: "Subagents",
+  task: "Task details",
+};
+
+export function toolTabTitle(tab: ToolTab) {
+  return tab.usesDefaultTitle ? t(names[tab.kind], englishNames[tab.kind]) : tab.title;
+}
 
 export function toolPanelView(kind: ToolKind) {
   return kind === "browser" || kind === "terminal" || kind === "activity" ? kind : "files";
@@ -122,6 +142,7 @@ export const useToolDock = create<{
       const next = {
         ...existing,
         ...options,
+        usesDefaultTitle: options.title === undefined ? existing.usesDefaultTitle : false,
         revision: (existing.revision || 0) + 1,
       };
       set((s) => ({
@@ -135,6 +156,7 @@ export const useToolDock = create<{
       id: crypto.randomUUID(),
       kind,
       title: options.title || names[kind],
+      usesDefaultTitle: !options.title,
       revision: 1,
     };
     set((s) => ({
@@ -154,6 +176,7 @@ export const useToolDock = create<{
       id,
       kind,
       title: options.title || names[kind],
+      usesDefaultTitle: !options.title,
       revision: (previous.revision || 0) + 1,
     };
     set((state) => ({
@@ -266,7 +289,17 @@ export const useToolDock = create<{
   },
   patch(id, patch) {
     set((s) => ({
-      tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...patch, id: t.id, kind: t.kind } : t)),
+      tabs: s.tabs.map((tab) =>
+        tab.id === id
+          ? {
+              ...tab,
+              ...patch,
+              id: tab.id,
+              kind: tab.kind,
+              usesDefaultTitle: patch.title === undefined ? tab.usesDefaultTitle : false,
+            }
+          : tab,
+      ),
     }));
   },
   close(id) {

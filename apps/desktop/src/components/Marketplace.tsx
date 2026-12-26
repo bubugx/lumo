@@ -28,6 +28,7 @@ import {
   skydiveVoiceSupported,
 } from "../lib/plugin-permissions";
 import { serviceAddress } from "../lib/service";
+import { matchesSearch } from "./ManagementSearch";
 type Release = {
   iconData?: string;
   id: string;
@@ -38,12 +39,15 @@ type Release = {
   author: string;
   notes: string;
 };
-export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => void } = {}) {
+export function Marketplace({
+  onInstalled,
+  pluginId,
+}: { onInstalled?: (id: string) => void; pluginId?: string } = {}) {
   const locale = useLocale();
   const s = useHub();
   const server = serviceAddress();
   const [releases, setReleases] = useState<Release[]>();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(pluginId ?? "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("refresh");
   const [taskId, setTaskId] = useState("");
@@ -67,7 +71,23 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
     release.official
       ? officialPluginMetadata(locale, release.id, release.manifest)
       : release.manifest;
+  const matches = releases
+    ?.map((p) => ({ p, copy: metadata(p) }))
+    .filter(({ p, copy }) =>
+      matchesSearch(
+        query,
+        p.id,
+        p.packageName,
+        copy.name,
+        copy.description,
+        p.manifest.name,
+        p.manifest.description,
+      ),
+    );
   const reviewMetadata = review ? metadata(review) : undefined;
+  useEffect(() => {
+    setQuery(pluginId ?? "");
+  }, [pluginId]);
   useEffect(() => {
     setDialogOpen(false);
   }, [s.page, setDialogOpen]);
@@ -193,81 +213,74 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
               </UiButton>
             </div>
           )}
-          {releases && (
+          {!!matches?.length && (
             <div className="marketplace-grid">
-              {releases
-                .map((p) => ({ p, copy: metadata(p) }))
-                .filter(({ p, copy }) =>
-                  `${copy.name} ${copy.description} ${p.manifest.name} ${p.manifest.description}`
-                    .toLowerCase()
-                    .includes(query.toLowerCase()),
-                )
-                .map(({ p, copy }) => {
-                  const compatibilityIssue = pluginCompatibilityIssue(p.manifest);
-                  const installed = s.plugins.find((x) => x.id === p.id);
-                  const update =
-                    installed &&
-                    valid(installed.manifest.version) &&
-                    valid(p.version) &&
-                    gt(p.version, installed.manifest.version);
-                  return (
-                    <article key={p.id}>
-                      <span className="marketplace-icon">
-                        <CatalogPluginIcon plugin={p} size={30} />
-                      </span>
-                      <div>
-                        <strong>
-                          {copy.name}
-                          {p.official && (
-                            <small>
-                              <ShieldCheck size={12} />
-                              {translate("官方", "Official")}
-                            </small>
-                          )}
-                        </strong>
-                        <p>{copy.description}</p>
-                        {compatibilityIssue && <p>{compatibilityIssue}</p>}
-                        <small>
-                          {p.author} · v{p.version}
-                        </small>
-                      </div>
-                      <UiButton
-                        className="secondary"
-                        disabled={
-                          !!compatibilityIssue ||
-                          (!!busy && busy !== p.id) ||
-                          (busy !== p.id && !!installed && !update)
-                        }
-                        onClick={(event) => {
-                          dialogTrigger.current = event.currentTarget;
-                          if (busy !== p.id) {
-                            setReview(p);
-                            setPreviousVersion(installed?.manifest.version);
-                            setTaskId("");
-                            setInstallError("");
-                            setInstallStatus("review");
-                          }
-                          setDialogOpen(true);
-                        }}
-                      >
-                        {busy === p.id ? (
-                          <Loader2 size={14} className="spin" aria-hidden="true" />
-                        ) : (
-                          <Download size={14} />
+              {matches.map(({ p, copy }) => {
+                const compatibilityIssue = pluginCompatibilityIssue(p.manifest);
+                const installed = s.plugins.find((x) => x.id === p.id);
+                const update =
+                  installed &&
+                  valid(installed.manifest.version) &&
+                  valid(p.version) &&
+                  gt(p.version, installed.manifest.version);
+                return (
+                  <article key={p.id}>
+                    <span className="marketplace-icon">
+                      <CatalogPluginIcon plugin={p} size={30} />
+                    </span>
+                    <div>
+                      <strong>
+                        {copy.name}
+                        {p.official && (
+                          <small>
+                            <ShieldCheck size={12} />
+                            {translate("官方", "Official")}
+                          </small>
                         )}
-                        {compatibilityIssue
-                          ? translate("需更新客户端", "Client to update")
-                          : busy === p.id
-                            ? translate("查看进度", "View Progress")
-                            : installed
-                              ? update
-                                ? translate("更新", "Update")
-                                : translate("已安装", "Installed")
-                              : translate("安装", "Install")}
-                      </UiButton>
-                    </article>
-                  );
-                })}
+                      </strong>
+                      <p>{copy.description}</p>
+                      {compatibilityIssue && <p>{compatibilityIssue}</p>}
+                      <small>
+                        {p.author} · v{p.version}
+                      </small>
+                    </div>
+                    <UiButton
+                      className="secondary"
+                      disabled={
+                        !!compatibilityIssue ||
+                        (!!busy && busy !== p.id) ||
+                        (busy !== p.id && !!installed && !update)
+                      }
+                      onClick={(event) => {
+                        dialogTrigger.current = event.currentTarget;
+                        if (busy !== p.id) {
+                          setReview(p);
+                          setPreviousVersion(installed?.manifest.version);
+                          setTaskId("");
+                          setInstallError("");
+                          setInstallStatus("review");
+                        }
+                        setDialogOpen(true);
+                      }}
+                    >
+                      {busy === p.id ? (
+                        <Loader2 size={14} className="spin" aria-hidden="true" />
+                      ) : (
+                        <Download size={14} />
+                      )}
+                      {compatibilityIssue
+                        ? translate("需更新客户端", "Client to update")
+                        : busy === p.id
+                          ? translate("查看进度", "View Progress")
+                          : installed
+                            ? update
+                              ? translate("更新", "Update")
+                              : translate("已安装", "Installed")
+                            : translate("安装", "Install")}
+                    </UiButton>
+                  </article>
+                );
+              })}
             </div>
           )}
           {releases?.length === 0 && (
@@ -278,6 +291,9 @@ export function Marketplace({ onInstalled }: { onInstalled?: (id: string) => voi
                 "It'll be published and cleared and shown here.",
               )}
             />
+          )}
+          {!!releases?.length && matches?.length === 0 && (
+            <Empty title={translate("没有匹配的插件", "No matching plugins")} />
           )}
         </div>
         {busy === "refresh" && (

@@ -90,8 +90,15 @@ try {
     window.dispatchEvent(new Event("languagechange"));
   });
   await expectLanguage(page, "zh-CN");
-  await switchLanguage(page, "zh-CN", "English");
+  await page.getByRole("combobox", { name: "界面语言" }).press("Enter");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "option");
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => document.activeElement?.textContent === "English");
+  await page.keyboard.press("Enter");
   await expectLanguage(page, "en");
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("aria-label") === "Display language",
+  );
   await heading("General").waitFor();
   await expectNoPageOverflow(page);
 

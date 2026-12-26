@@ -15,7 +15,7 @@ import {
 import { Modal } from "./Modal";
 import { RefreshButton } from "./RefreshButton";
 import { call, desktop, errorText } from "../lib/bridge";
-import { useClientUpdates, updateBusy } from "../lib/client-updates";
+import { clientUpdateError, useClientUpdates, updateBusy } from "../lib/client-updates";
 import { setComputerScope, useComputerWorkspace } from "../lib/computer-workspace";
 import { openSearchTarget } from "../lib/search-navigation";
 import { useHub } from "../lib/store";
@@ -115,8 +115,7 @@ export function ClientUpdateSettings() {
           </strong>
           <p>
             {desktop
-              ? status.installBlocked?.message ||
-                status.error ||
+              ? clientUpdateError(status.installBlocked?.message || status.error) ||
                 (status.checkedAt
                   ? translate(
                       "上次检查：{0}",
@@ -250,7 +249,7 @@ function OpenClientUpdateDialog() {
           </div>
         )}
         {!installBlocked && (status.error || saveError) && (
-          <MessageFeedback>{saveError || status.error}</MessageFeedback>
+          <MessageFeedback>{clientUpdateError(saveError || status.error)}</MessageFeedback>
         )}
         {ready && (
           <section className="client-update-tasks" aria-labelledby="client-update-tasks-title">
@@ -329,7 +328,7 @@ function OpenClientUpdateDialog() {
             )}
             {installBlocked ? (
               <p className="client-update-hint" role="status">
-                {installBlocked.message}
+                {clientUpdateError(installBlocked.message)}
               </p>
             ) : sessionIds?.length === 0 ? (
               <p className="client-update-hint">

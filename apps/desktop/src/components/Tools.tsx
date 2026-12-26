@@ -35,7 +35,13 @@ import {
 } from "lucide-react";
 import { errorText } from "../lib/bridge";
 import { useHub, currentDirectory } from "../lib/store";
-import { toolPanelView, useToolDock, type ToolKind, type ToolTab } from "../lib/tool-dock";
+import {
+  toolPanelView,
+  toolTabTitle,
+  useToolDock,
+  type ToolKind,
+  type ToolTab,
+} from "../lib/tool-dock";
 import { PluginIcon } from "./PluginIcon";
 const PluginHost = lazyView(() => import("./PluginHost").then((m) => ({ default: m.PluginHost })));
 const FileWorkbench = lazyView(() =>
@@ -426,7 +432,7 @@ export function ToolPanel({
                     aria-selected={tab.id === activeId}
                     tabIndex={tab.id === activeId ? 0 : -1}
                     onClick={() => select(tab)}
-                    title={tab.url || tab.title}
+                    title={tab.url || toolTabTitle(tab)}
                   >
                     {tab.kind === "plugin" && pluginTools.some((p) => p.id === tab.pluginId) ? (
                       <PluginIcon
@@ -436,11 +442,11 @@ export function ToolPanel({
                     ) : (
                       <Icon size={14} />
                     )}
-                    <span>{tab.title}</span>
+                    <span>{toolTabTitle(tab)}</span>
                   </UiButton>
                   <ToolIconButton
                     className="dock-tab-close"
-                    tooltip={translate("关闭标签页：", "Close Tab:") + tab.title}
+                    tooltip={translate("关闭标签页：{0}", "Close tab: {0}", toolTabTitle(tab))}
                     onClick={() => closeToolTab(tab)}
                   >
                     <X size={12} />
@@ -507,17 +513,17 @@ export function ToolPanel({
             >
               {mirrored && (
                 <header className="tool-mirror-heading">
-                  <span>{tab.title}</span>
+                  <span>{toolTabTitle(tab)}</span>
                   <ToolIconButton
                     className="icon-button"
-                    tooltip={translate("展开{0}", "Expand {0}", tab.title)}
+                    tooltip={translate("展开{0}", "Expand {0}", toolTabTitle(tab))}
                     onClick={() => restoreToolTab(tab)}
                   >
                     <Plus size={13} />
                   </ToolIconButton>
                   <ToolIconButton
                     className="icon-button"
-                    tooltip={translate("关闭 {0}", "Close {0}", tab.title)}
+                    tooltip={translate("关闭 {0}", "Close {0}", toolTabTitle(tab))}
                     onClick={() => closeToolTab(tab)}
                   >
                     <X size={13} />
@@ -600,7 +606,7 @@ export function ToolPanel({
               {mirrored && (
                 <UiButton
                   className="tool-mirror-restore"
-                  aria-label={translate("恢复工具：{0}", "Recovery tool: {0}", tab.title)}
+                  aria-label={translate("恢复工具：{0}", "Restore tool: {0}", toolTabTitle(tab))}
                   onClick={() => restoreToolTab(tab)}
                 />
               )}

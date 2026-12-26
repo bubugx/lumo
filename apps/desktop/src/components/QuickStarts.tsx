@@ -7,26 +7,19 @@ import {
 } from "@lumo/ui";
 import { useState } from "react";
 import {
-  ArrowDown,
-  ArrowUp,
   ArrowUpRight,
   Bug,
   Code2,
   FileText,
-  Plus,
   Search,
   SlidersHorizontal,
   Sparkles,
   Trash2,
 } from "lucide-react";
-import {
-  defaultQuickStarts,
-  quickStartLimit,
-  useQuickStarts,
-  type QuickStart,
-} from "../lib/quick-starts";
+import { defaultQuickStarts, useQuickStarts, type QuickStart } from "../lib/quick-starts";
 import { errorText, uid } from "../lib/bridge";
 import { Modal } from "./Modal";
+import { QuickStartList } from "./QuickStartList";
 
 const icons = {
   requirements: FileText,
@@ -108,10 +101,11 @@ function QuickStartForm({
   const index = items.findIndex((item) => item.id === selected);
   const patch = (data: Partial<QuickStart>) =>
     setItems((all) => all.map((item) => (item.id === selected ? { ...item, ...data } : item)));
-  const move = (step: number) =>
+  const move = (from: number, to: number) =>
     setItems((all) => {
       const next = [...all];
-      [next[index], next[index + step]] = [next[index + step], next[index]];
+      const [item] = next.splice(from, 1);
+      next.splice(to, 0, item);
       return next;
     });
   return (
@@ -132,37 +126,17 @@ function QuickStartForm({
         )}
       </p>
       <div className="quick-start-editor">
-        <div
-          className="quick-start-list"
-          role="group"
-          aria-label={translate("提示列表", "Prompts")}
-        >
-          {items.map((item) => (
-            <UiButton
-              type="button"
-              key={item.id}
-              className={item.id === selected ? "selected" : ""}
-              aria-pressed={item.id === selected}
-              onClick={() => setSelected(item.id)}
-            >
-              <Sparkles size={14} />
-              <span>{item.title || translate("未命名提示", "Untitled prompt")}</span>
-            </UiButton>
-          ))}
-          <UiButton
-            type="button"
-            className="quick-start-add"
-            disabled={items.length >= quickStartLimit}
-            onClick={() => {
-              const item = { id: uid(), title: "", prompt: "" };
-              setItems([...items, item]);
-              setSelected(item.id);
-            }}
-          >
-            <Plus size={14} />
-            {translate("添加提示", "Add prompt")}
-          </UiButton>
-        </div>
+        <QuickStartList
+          items={items}
+          selected={selected}
+          onSelect={setSelected}
+          onReorder={move}
+          onAdd={() => {
+            const item = { id: uid(), title: "", prompt: "" };
+            setItems([...items, item]);
+            setSelected(item.id);
+          }}
+        />
         <div className="quick-start-fields">
           {current ? (
             <>
@@ -191,24 +165,6 @@ function QuickStartForm({
                 />
               </label>
               <div className="quick-start-edit-actions">
-                <UiButton
-                  type="button"
-                  className="icon-button"
-                  title={translate("上移提示", "Move prompt up")}
-                  disabled={index <= 0}
-                  onClick={() => move(-1)}
-                >
-                  <ArrowUp size={15} />
-                </UiButton>
-                <UiButton
-                  type="button"
-                  className="icon-button"
-                  title={translate("下移提示", "Move prompt down")}
-                  disabled={index >= items.length - 1}
-                  onClick={() => move(1)}
-                >
-                  <ArrowDown size={15} />
-                </UiButton>
                 <UiButton
                   type="button"
                   className="text-button danger"

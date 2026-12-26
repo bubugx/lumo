@@ -33,12 +33,7 @@ export function useLanguagePreference() {
 }
 
 export function t(chinese: string, english: string, ...values: unknown[]): string {
-  const text = translate(getLocale(), chinese, english);
-  return values.length
-    ? text.replace(/\{(\d+)\}/g, (token, index) =>
-        Number(index) < values.length ? String(values[Number(index)]) : token,
-      )
-    : text;
+  return translate(getLocale(), chinese, english, ...values);
 }
 
 interface NativeLanguage {

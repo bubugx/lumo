@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { chromium, webkit } from "playwright";
 
 // Start Vite with VITE_LUMO_PUBLIC_PLATFORM_FEATURES, VITE_LUMO_PUBLIC_MARKETPLACE,
@@ -8,7 +9,12 @@ import { chromium, webkit } from "playwright";
 const origin = process.env.LUMO_WEB_TEST_ORIGIN ?? "http://127.0.0.1:1450";
 const screenshotDir = process.env.LUMO_WEB_TEST_SCREENSHOTS;
 const useWebKit = process.env.LUMO_WEB_TEST_WEBKIT === "1";
-const browser = await (useWebKit ? webkit.launch() : chromium.launch({ channel: "chrome" }));
+const engines = process.env.LUMO_QA_PLAYWRIGHT
+  ? await import(pathToFileURL(resolve(process.env.LUMO_QA_PLAYWRIGHT)).href)
+  : { chromium, webkit };
+const browser = await (useWebKit
+  ? engines.webkit.launch()
+  : engines.chromium.launch({ channel: "chrome" }));
 const pages = [
   { path: "/", name: "home", en: "One idea. Endless possibilities.", zh: "一个想法，无限可能。" },
   { path: "/download", name: "download", en: "Lumo for macOS", zh: "Lumo for macOS" },

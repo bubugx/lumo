@@ -1,3 +1,4 @@
+import { uiText, useUiLocale } from "@lumo/ui/locale";
 import React, { useEffect, useMemo, useRef, useState, useId } from "react";
 import { Button } from "@lumo/ui";
 import {
@@ -27,6 +28,7 @@ export function Pipeline({
   visible?: boolean;
   focusedTaskId?: string;
 }) {
+  useUiLocale();
   const [clock, setClock] = useState(Date.now),
     [scale, setScale] = useState(1),
     scroll = useRef(null),
@@ -95,62 +97,88 @@ export function Pipeline({
     return () => cancelAnimationFrame(frame);
   }, [focusedTaskId]);
   return (
-    <section className="pipeline-view" aria-label="协作工作流水线">
+    <section
+      className="pipeline-view"
+      aria-label={uiText("协作工作流水线", "Collaboration pipeline")}
+    >
       <div className="pipeline-toolbar">
         <div className="pipeline-metrics">
           <span>
             <strong>
               {summary.workCompleted}/{summary.workTotal}
             </strong>{" "}
-            执行任务完成{summary.planningOnly && " · 尚未派工"}
+            {uiText("执行任务完成", "tasks completed")}
+            {summary.planningOnly && uiText(" · 尚未派工", " · Awaiting assignment")}
           </span>
           <span>
-            <strong>{summary.running}</strong> 正在执行
+            <strong>{summary.running}</strong> {uiText("正在执行", "Running")}
           </span>
           <span>
-            流程历时 <strong>{durationLabel(summary.elapsedMs)}</strong>
+            {uiText("流程历时", "Pipeline duration")}{" "}
+            <strong>{durationLabel(summary.elapsedMs)}</strong>
           </span>
         </div>
         <div className="pipeline-controls">
           <Button onClick={fit}>
             <Expand size={14} />
-            适应宽度
+            {uiText("适应宽度", "Fit width")}
           </Button>
           {scale < 1 && <Button onClick={() => setScale(1)}>100%</Button>}
           <Button onClick={locate} disabled={!summary.running}>
             <LocateFixed size={14} />
-            定位执行中
+            {uiText("定位执行中", "Find active tasks")}
           </Button>
         </div>
       </div>
       <div className="pipeline-legend">
         <span>
           <i className="edge-key" />
-          任务依赖
+          {uiText("任务依赖", "Task dependency")}
         </span>
         <span>
           <i className="edge-key handoff" />
-          派工 / 结果交接
+          {uiText("派工 / 结果交接", "Assignment / handoff")}
         </span>
-        <span title="实际并发受角色、文件范围和执行名额约束">
+        <span
+          title={uiText(
+            "实际并发受角色、文件范围和执行名额约束",
+            "Concurrency depends on roles, file scope, and execution slots",
+          )}
+        >
           <GitBranch size={13} />
-          同列为独立分支
+          {uiText("同列为独立分支", "Branches in a column can run independently")}
         </span>
-        {view.historical && <span>回放至 {timeLabel(view.asOf)}</span>}
+        {view.historical && (
+          <span>
+            {uiText("回放至", "Replay through")} {timeLabel(view.asOf)}
+          </span>
+        )}
       </div>
       {graph.cyclic && (
-        <p className="pipeline-warning">部分旧任务存在循环关系，已保留任务详情；连线暂不可用。</p>
+        <p className="pipeline-warning">
+          {uiText(
+            "部分旧任务存在循环关系，已保留任务详情；连线暂不可用。",
+            "Some older tasks have circular relationships. Task details remain available, but their connections cannot be shown.",
+          )}
+        </p>
       )}
       {graph.missing > 0 && (
         <p className="pipeline-warning">
-          当前记录省略了 {graph.missing} 项依赖或交接关系，图中仅连接已记录的任务。
+          {uiText("当前记录省略了", "The current record omits")} {graph.missing}{" "}
+          {uiText(
+            "项依赖或交接关系，图中仅连接已记录的任务。",
+            "dependencies or handoffs. The diagram connects recorded tasks only.",
+          )}
         </p>
       )}
       <div
         className="pipeline-scroll"
         ref={scroll}
         tabIndex={0}
-        aria-label="任务依赖图，可横向与纵向滚动"
+        aria-label={uiText(
+          "任务依赖图，可横向与纵向滚动",
+          "Task dependency graph. Scroll horizontally and vertically to explore.",
+        )}
       >
         <div
           className="pipeline-size"
@@ -169,7 +197,7 @@ export function Pipeline({
               className="pipeline-edges"
               width={canvasWidth}
               height={canvasHeight}
-              aria-label="任务之间的依赖和交接连线"
+              aria-label={uiText("任务之间的依赖和交接连线", "Task dependencies and handoffs")}
               role="img"
             >
               <defs>
@@ -218,7 +246,9 @@ export function Pipeline({
                       <title>
                         {graph.nodes.find((n) => n.id === edge.from)?.title} →{" "}
                         {graph.nodes.find((n) => n.id === edge.to)?.title} ·{" "}
-                        {edge.kind === "dependency" ? "任务依赖" : "派工 / 结果交接"}
+                        {edge.kind === "dependency"
+                          ? uiText("任务依赖", "Task dependency")
+                          : uiText("派工 / 结果交接", "Assignment / handoff")}
                       </title>
                     </path>
                     {network && motion && flows.some((t) => t.id === edge.to) && (
@@ -290,46 +320,51 @@ export function Pipeline({
                 >
                   <span className="node-top">
                     <span className="node-phase">
-                      {String(index + 1).padStart(2, "0")} · {labels[task.phase] || "执行"}
+                      {String(index + 1).padStart(2, "0")} ·{" "}
+                      {labels[task.phase] || uiText("执行", "Execution")}
                     </span>
                     <span className="node-status">
                       <StatusIcon size={12} />
-                      {retrying ? "连接重试" : labels[task.status] || task.status}
+                      {retrying
+                        ? uiText("连接重试", "Retrying connection")
+                        : labels[task.status] || task.status}
                     </span>
                   </span>
                   <strong className="node-title">{task.title}</strong>
                   <span className="node-role">
                     <i />
                     {role?.name || task.roleId}
-                    {task.roleId === view.run?.coordinatorId ? " · 总调度" : ""}
+                    {task.roleId === view.run?.coordinatorId
+                      ? uiText(" · 总调度", " · Coordinator")
+                      : ""}
                     <ArrowRight size={12} />
                   </span>
                   <span className="node-times">
                     <span>
-                      <span>开始</span>
+                      <span>{uiText("开始", "Start")}</span>
                       <time>
                         {time.startedAt === undefined
                           ? task.status === "pending"
-                            ? "尚未开始"
-                            : "未记录"
+                            ? uiText("尚未开始", "Not started")
+                            : uiText("未记录", "Not recorded")
                           : timeLabel(time.startedAt)}
                       </time>
                     </span>
                     <span>
-                      <span>结束</span>
+                      <span>{uiText("结束", "End")}</span>
                       <time>
                         {time.endedAt !== undefined
                           ? timeLabel(time.endedAt)
                           : task.status === "running"
-                            ? "执行中"
+                            ? uiText("执行中", "Running")
                             : "—"}
                       </time>
                     </span>
                     <span className="node-duration">
                       <span>
                         {time.startedAt === undefined && task.status === "pending"
-                          ? "已等待"
-                          : "执行耗时"}
+                          ? uiText("已等待", "Waited")
+                          : uiText("执行耗时", "Run time")}
                       </span>
                       <strong>
                         {durationLabel(
@@ -353,7 +388,10 @@ export function Pipeline({
       </div>
       {!graph.nodes.length && (
         <p className="pipeline-empty">
-          任务开始后，实际派工、并行分支、交接和执行时间会显示在这里。
+          {uiText(
+            "任务开始后，实际派工、并行分支、交接和执行时间会显示在这里。",
+            "Assignments, parallel branches, handoffs, and run times will appear here when work begins.",
+          )}
         </p>
       )}
     </section>

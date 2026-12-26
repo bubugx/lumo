@@ -23,6 +23,7 @@ import { registerPluginOverlay } from "../lib/plugins/overlay";
 import { recordFeatureUsage, recordPluginUsage } from "../lib/usage";
 import { isPluginSurfaceOverlay, pluginSessionState } from "../lib/plugins/session-scope";
 import { pluginCompatibilityIssue } from "../lib/plugin-permissions";
+import { PluginUpdateButton } from "./PluginUpdateButton";
 const overlaySelector =
   ".modal-shade, [data-editor-suggestions], [data-radix-popper-content-wrapper], [role=menu], [role=dialog], dialog[open], .lumo-message, .toast";
 const layoutSelector = `${overlaySelector}, .resize-shield`;
@@ -627,7 +628,7 @@ export const PluginHost = memo(function PluginHost({
         <div
           className="plugin-runtime-loading"
           role={phase === "error" ? "alert" : "status"}
-          aria-label={translate("正在加载插件", "Loading plugin")}
+          aria-label={failed ? undefined : translate("正在加载插件", "Loading plugin")}
         >
           <div className="plugin-runtime-status">
             {phase !== "error" && (
@@ -640,16 +641,23 @@ export const PluginHost = memo(function PluginHost({
                   ? translate("正在读取插件数据…", "Reading plugin data…")
                   : translate("正在打开{0}…", "Opening {0}…", name)}
             </strong>
-            {(loadError || slow) && (
-              <p>
-                {loadError ||
-                  translate(
-                    "加载时间较长，你可以继续等待或重新加载。",
-                    "Loading time is longer and you can continue to wait or reload.",
-                  )}
-              </p>
+            {failed && upgradeRequired ? (
+              <div className="plugin-runtime-update">
+                <p>{loadError}</p>
+                <PluginUpdateButton pluginId={plugin.id} />
+              </div>
+            ) : (
+              (loadError || slow) && (
+                <p>
+                  {loadError ||
+                    translate(
+                      "加载时间较长，你可以继续等待或重新加载。",
+                      "Loading time is longer and you can continue to wait or reload.",
+                    )}
+                </p>
+              )
             )}
-            {((phase === "error" && !upgradeRequired) || slow) && (
+            {!upgradeRequired && (failed || slow) && (
               <button
                 type="button"
                 onClick={() => {

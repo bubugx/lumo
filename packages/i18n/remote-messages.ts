@@ -82,6 +82,51 @@ const remoteMessages: Readonly<Record<string, string>> = {
   "电脑正在处理较多请求，请稍后核对原操作":
     "The computer is busy. Check the previous action again shortly.",
   电脑已锁定或不在当前登录桌面: "The computer is locked or is outside the current desktop session.",
+  "Mac 正在接收安全输入，远程桌面已暂停":
+    "Remote control is paused while the Mac receives secure input.",
+  "Mac 正在接收安全输入，远程桌面已停止":
+    "Remote control stopped while the Mac was receiving secure input.",
+  计划内容无效: "The schedule is invalid.",
+  计划包含未支持的字段: "The schedule contains unsupported fields.",
+  "计划名称、说明、执行权限或时间配置无效":
+    "Check the schedule name, instructions, permissions, and timing.",
+  执行项目已移除: "The execution project was removed.",
+  执行器不可用: "The selected agent is unavailable.",
+  模型配置已移除: "The model configuration was removed.",
+  "当前执行器不支持自定义模型，请重新选择模型或执行器。":
+    "This agent does not support custom models. Choose a different model or agent.",
+  "通知渠道已变化，请重新选择执行电脑上的通知渠道。":
+    "Notification channels changed. Select a channel on the host computer.",
+  任务标识无效: "The task ID is invalid.",
+  任务记录附件标识无效: "The task attachment ID is invalid.",
+  引用来源或查询范围无效: "The reference source or search scope is invalid.",
+  任务请求无效: "The task request is invalid.",
+  缺少任务请求标识: "The task request ID is missing.",
+  "任务标识、版本或操作标识无效": "The task ID, revision, or operation ID is invalid.",
+  任务标识或版本无效: "The task ID or revision is invalid.",
+  任务操作无效: "The task action is invalid.",
+  关联资源无效: "The linked resource is invalid.",
+  交付登记无效: "The delivery record is invalid.",
+  会话关联请求无效: "The request to link a chat is invalid.",
+  分页位置无效: "The page offset is invalid.",
+  运行记录分页无效: "The run history page is invalid.",
+  计划已移除: "The schedule was removed.",
+  运行记录已移除: "The run history entry was removed.",
+  结果位置无效: "The result offset is invalid.",
+  任务中心操作无效: "The task center action is invalid.",
+  "计划正在处理，请稍候": "The schedule is being updated. Try again in a moment.",
+  缺少计划请求标识: "The schedule request ID is missing.",
+  "该计划请求标识已用于不同内容，请重新打开计划":
+    "The schedule request ID has already been used for a different change. Reopen the schedule.",
+  "计划已更新，请重新打开后操作": "The schedule changed. Reopen it to continue.",
+  "执行记录已变化，请重新打开详情。": "The run changed. Reopen its details.",
+  "请选择要清理的执行记录。": "Choose a run history entry to clear.",
+  "请选择需要核对的运行记录。": "Choose a run history entry to verify.",
+  计划操作无效: "The schedule action is invalid.",
+  "当前任务不能移动到该状态。": "This task cannot move to that stage.",
+  "执行结束后任务会自动进入待审核。":
+    "This task moves to In review automatically when the run finishes.",
+  "关联会话已移除，请查看任务记录": "The linked chat was removed. View the task history.",
 };
 
 export function remoteMessage(locale: Locale, message: string | undefined): string {

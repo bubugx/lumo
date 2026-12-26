@@ -1014,6 +1014,7 @@ function Plugins({ target }: { target?: SettingsTarget }) {
       </div>
       {view === "market" ? (
         <Marketplace
+          pluginId={target?.itemId}
           onInstalled={(id) => {
             setView("installed");
             setPermissionPlugin(id);

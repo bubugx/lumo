@@ -11,6 +11,7 @@ import {
   skydiveVoiceSupported,
 } from "../lib/plugin-permissions";
 import { SkydiveSettings } from "./SkydiveSettings";
+import { PluginUpdateButton } from "./PluginUpdateButton";
 
 export function PluginPermissions({
   plugin,
@@ -66,6 +67,9 @@ export function PluginPermissions({
       {compatibilityIssue && <p>{compatibilityIssue}</p>}
       {skydive && <SkydiveSettings pluginId={plugin.id} />}
       <div className="modal-actions">
+        {plugin.manifest.contributes?.agentTools && (
+          <PluginUpdateButton pluginId={plugin.id} onNavigate={onClose} />
+        )}
         <Button className="secondary" onClick={onClose}>
           {translate("关闭", "Close")}
         </Button>

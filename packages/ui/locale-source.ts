@@ -27,6 +27,6 @@ export function getUiLocale(): Locale {
   return source?.getLocale() ?? (pluginRoot()?.lang === "en" ? "en" : "zh-CN");
 }
 
-export function uiText(chinese: string, english: string) {
-  return translate(getUiLocale(), chinese, english);
+export function uiText(chinese: string, english: string, ...values: unknown[]) {
+  return translate(getUiLocale(), chinese, english, ...values);
 }

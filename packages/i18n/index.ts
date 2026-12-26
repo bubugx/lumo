@@ -17,8 +17,18 @@ export function getBrowserLanguage(): string | undefined {
   return globalThis.navigator?.languages?.[0] || globalThis.navigator?.language;
 }
 
-export function translate(locale: Locale, chinese: string, english: string): string {
-  return locale === "zh-CN" ? chinese : english;
+export function translate(
+  locale: Locale,
+  chinese: string,
+  english: string,
+  ...values: unknown[]
+): string {
+  const text = locale === "zh-CN" ? chinese : english;
+  return values.length
+    ? text.replace(/\{(\d+)\}/g, (token, index) =>
+        Number(index) < values.length ? String(values[Number(index)]) : token,
+      )
+    : text;
 }
 
 interface LocaleStoreOptions {
