@@ -19,9 +19,8 @@ pub(crate) fn default_agent(a: &Agent) -> bool {
         && a.a2a.is_none()
 }
 
-// A legacy Electron GUI on PATH can shadow a real CLI in a later directory.
-pub(crate) fn is_gui(exe: &str) -> bool {
-    let p = Path::new(exe);
+// A legacy Electron GUI can shadow a CLI in the same or a later PATH directory.
+pub(crate) fn is_gui(p: &Path) -> bool {
     p.extension().is_some_and(|s| s.eq_ignore_ascii_case("exe"))
         && p.parent()
             .is_some_and(|dir| dir.join("resources/app.asar").is_file())
@@ -195,6 +194,35 @@ mod tests {
             fs::write(root.join("install.json"), body).unwrap();
             assert!(bundle(&root).is_none());
         }
+    }
+
+    #[test]
+    fn gui_does_not_hide_a_cli_shim_in_the_same_directory() {
+        let f = fixture();
+        let first = f.0.join("first");
+        let later = f.0.join("later");
+        fs::create_dir_all(first.join("resources")).unwrap();
+        fs::create_dir_all(&later).unwrap();
+        let gui = first.join("opencode.exe");
+        let shim = first.join("opencode.cmd");
+        fs::write(first.join("resources/app.asar"), b"").unwrap();
+        fs::write(&gui, b"").unwrap();
+        fs::write(&shim, b"").unwrap();
+        fs::write(later.join("opencode.exe"), b"").unwrap();
+
+        let search = std::env::join_paths([&first, &later]).unwrap();
+        for path in [first.to_str().unwrap(), search.to_str().unwrap()] {
+            let found = crate::resolve_command("opencode", path).unwrap();
+            assert_eq!(
+                dunce::canonicalize(found).unwrap(),
+                dunce::canonicalize(&shim).unwrap()
+            );
+        }
+        let explicit = gui.to_str().unwrap();
+        assert_eq!(
+            crate::resolve_command(explicit, first.to_str().unwrap()).as_deref(),
+            Some(explicit)
+        );
     }
 
     #[test]

@@ -758,13 +758,12 @@ fn resolve_command(command: &str, path: &str) -> Option<String> {
     if command.contains(std::path::MAIN_SEPARATOR) {
         return None;
     }
+    #[cfg(windows)]
+    let accept = |file: &std::path::Path| command != "opencode" || !opencode_desktop::is_gui(file);
+    #[cfg(not(windows))]
+    let accept = |_: &std::path::Path| true;
     for dir in std::env::split_paths(path) {
-        let candidate = dir.join(command);
-        if let Some(found) = executable_candidate(&candidate) {
-            #[cfg(windows)]
-            if command == "opencode" && opencode_desktop::is_gui(&found) {
-                continue;
-            }
+        if let Some(found) = executable_candidate_matching(&dir.join(command), accept) {
             return Some(found);
         }
     }
@@ -780,6 +779,12 @@ fn resolve_command(command: &str, path: &str) -> Option<String> {
     None
 }
 fn executable_candidate(candidate: &std::path::Path) -> Option<String> {
+    executable_candidate_matching(candidate, |_| true)
+}
+fn executable_candidate_matching(
+    candidate: &std::path::Path,
+    accept: impl Fn(&std::path::Path) -> bool,
+) -> Option<String> {
     #[cfg(windows)]
     if candidate.extension().is_none() {
         // npm installs both a Unix shell file and a Windows .cmd shim. Never
@@ -797,7 +802,8 @@ fn executable_candidate(candidate: &std::path::Path) -> Option<String> {
             let mut name = candidate.as_os_str().to_os_string();
             name.push(extension);
             let expanded = PathBuf::from(name);
-            if expanded.is_file() {
+            // A rejected GUI can have a CLI shim later in PATHEXT in this same directory.
+            if expanded.is_file() && accept(&expanded) {
                 return Some(expanded.to_string_lossy().into());
             }
         }
@@ -809,11 +815,9 @@ fn executable_candidate(candidate: &std::path::Path) -> Option<String> {
             .and_then(|mut file| file.read_exact(&mut magic))
             .is_ok()
             && magic == *b"MZ";
-        return native.then(|| candidate.to_string_lossy().into());
+        return (native && accept(candidate)).then(|| candidate.to_string_lossy().into());
     }
-    candidate
-        .is_file()
-        .then(|| candidate.to_string_lossy().into())
+    (candidate.is_file() && accept(candidate)).then(|| candidate.to_string_lossy().into())
 }
 
 #[cfg(all(test, windows))]
