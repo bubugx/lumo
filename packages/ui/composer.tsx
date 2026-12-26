@@ -1,3 +1,4 @@
+import { uiText, useUiLocale } from "./locale.ts";
 import {
   useCallback,
   useRef,
@@ -27,6 +28,7 @@ export function ComposerSurface({
   className?: string;
   onFiles?: (files: File[]) => void;
 }) {
+  useUiLocale();
   const [dragging, setDragging] = useState(false);
   return (
     <div
@@ -59,7 +61,11 @@ export function ComposerSurface({
           : undefined
       }
     >
-      {dragging && <div className="composer-drop-hint">松开即可添加文件或图片</div>}
+      {dragging && (
+        <div className="composer-drop-hint">
+          {uiText("松开即可添加文件或图片", "Drop to add files or images")}
+        </div>
+      )}
       {children}
     </div>
   );
@@ -69,14 +75,10 @@ export function ComposerSendButton({
   busy = false,
   ...props
 }: ComponentProps<typeof Button> & { busy?: boolean }) {
+  useUiLocale();
+  const label = busy ? uiText("停止任务", "Stop task") : uiText("发送任务", "Send task");
   return (
-    <Button
-      type="button"
-      className="send-button"
-      title={busy ? "停止任务" : "发送任务"}
-      aria-label={busy ? "停止任务" : "发送任务"}
-      {...props}
-    >
+    <Button type="button" className="send-button" title={label} aria-label={label} {...props}>
       {busy ? (
         <Square size={15} fill="currentColor" aria-hidden="true" />
       ) : (
@@ -102,6 +104,7 @@ export function ComposerAttachmentList<T extends Attachment>({
   renderImage?: (attachment: T) => ReactNode;
   uploadProgress?: Record<string, ComposerUploadProgress>;
 }) {
+  useUiLocale();
   const [preview, setPreview] = useState<T | null>(null);
   if (!attachments.length && !importing) return null;
   return (
@@ -127,7 +130,7 @@ export function ComposerAttachmentList<T extends Attachment>({
                 <button
                   type="button"
                   className="composer-image-trigger"
-                  aria-label={`预览 ${attachment.name}`}
+                  aria-label={uiText(`预览 ${attachment.name}`, `Preview ${attachment.name}`)}
                   onClick={() => setPreview(attachment)}
                 >
                   <img src={attachment.preview} alt="" />
@@ -146,8 +149,14 @@ export function ComposerAttachmentList<T extends Attachment>({
               <Button
                 type="button"
                 className="icon-button"
-                aria-label={`移除附件 ${attachment.name}`}
-                title={`移除附件 ${attachment.name}`}
+                aria-label={uiText(
+                  `移除附件 ${attachment.name}`,
+                  `Remove attachment ${attachment.name}`,
+                )}
+                title={uiText(
+                  `移除附件 ${attachment.name}`,
+                  `Remove attachment ${attachment.name}`,
+                )}
                 disabled={removeDisabled}
                 data-remove-hidden={removeDisabled || undefined}
                 onClick={() => onRemove(attachment.id)}
@@ -158,7 +167,7 @@ export function ComposerAttachmentList<T extends Attachment>({
             {progress?.state === "failed" ? (
               <div className="attachment-upload-overlay" role="status">
                 <CircleAlert size={14} aria-hidden="true" />
-                <span>上传失败</span>
+                <span>{uiText("上传失败", "Upload failed")}</span>
               </div>
             ) : progress && progress.state !== "uploaded" ? (
               <div className="attachment-upload-overlay">
@@ -170,12 +179,15 @@ export function ComposerAttachmentList<T extends Attachment>({
                 <span aria-hidden="true">{percent}%</span>
                 <progress
                   className="attachment-upload-meter"
-                  aria-label={`${attachment.name} 上传进度`}
+                  aria-label={uiText(
+                    `${attachment.name} 上传进度`,
+                    `Upload progress for ${attachment.name}`,
+                  )}
                   aria-valuetext={
                     progress.state === "queued"
-                      ? "等待上传"
+                      ? uiText("等待上传", "Waiting to upload")
                       : progress.state === "saving"
-                        ? "正在保存"
+                        ? uiText("正在保存", "Saving")
                         : undefined
                   }
                   max={100}
@@ -189,7 +201,7 @@ export function ComposerAttachmentList<T extends Attachment>({
       {importing && (
         <span className="attachment-loading" role="status">
           <Loader2 className="spin" size={15} aria-hidden="true" />
-          正在添加…
+          {uiText("正在添加…", "Adding…")}
         </span>
       )}
       {preview && (
@@ -215,6 +227,7 @@ export function useComposerFiles(
     onAdded?: (files: ComposerFile[]) => ComposerFile[];
   },
 ) {
+  useUiLocale();
   const [files, updateFiles] = useState<ComposerFile[]>(initialFiles);
   const currentFiles = useRef(files);
   const setFiles = useCallback((update: SetStateAction<ComposerFile[]>) => {
@@ -236,7 +249,12 @@ export function useComposerFiles(
         const loaded: ComposerFile[] = [];
         for (const file of added) {
           if (typeof file === "string" && !options?.readPath)
-            throw Error("当前环境不支持读取本机路径");
+            throw Error(
+              uiText(
+                "当前环境不支持读取本机路径",
+                "Local file paths are unavailable in this environment.",
+              ),
+            );
           loaded.push(
             await (typeof file === "string" ? options!.readPath!(file) : readComposerFile(file)),
           );
@@ -273,7 +291,7 @@ export function useComposerFiles(
         type="file"
         multiple
         hidden
-        aria-label="添加文件或图片"
+        aria-label={uiText("添加文件或图片", "Add files or images")}
         onChange={(event) => {
           addFiles([...(event.currentTarget.files || [])]);
           event.currentTarget.value = "";

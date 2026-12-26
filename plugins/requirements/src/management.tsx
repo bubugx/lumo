@@ -1,3 +1,4 @@
+import { getUiLocale, uiText } from "@lumo/ui/locale";
 type StageRow = {
   id: string | number;
   label: string;
@@ -25,13 +26,14 @@ import {
   ArrowRight,
   Clock3,
 } from "lucide-react";
+import { requirementStages, requirementStatus } from "./workflow-copy.ts";
 export const formatDay = (v) =>
   v
-    ? new Date(v).toLocaleDateString("zh-CN", {
+    ? new Date(v).toLocaleDateString(getUiLocale(), {
         month: "2-digit",
         day: "2-digit",
       })
-    : "未排期";
+    : uiText("未排期", "Unscheduled");
 export function GroupedRequirements({
   items,
   catalog,
@@ -51,7 +53,9 @@ export function GroupedRequirements({
       mode === "project"
         ? (d.associations?.projectIds || []).map((id) => ({
             id,
-            name: catalog.projects.find((p) => p.id === id)?.name || "已移除项目",
+            name:
+              catalog.projects.find((p) => p.id === id)?.name ||
+              uiText("已移除项目", "Removed project"),
           }))
         : (d.tags || []).map((name) => ({ id: name, name }));
     if (!targets.length) top.push(d);
@@ -70,35 +74,45 @@ export function GroupedRequirements({
         <FileText size={15} />
         <small>{d.number}</small>
         <strong>{d.title}</strong>
-        {d.id === bound && <em>当前会话</em>}
+        {d.id === bound && <em>{uiText("当前会话", "Current session")}</em>}
       </span>
       <span className={"status status-" + d.status}>
         <i />
-        {d.workflow?.states?.find((s) => s.id === d.status)?.label || d.status}
+        {requirementStatus(d.status, d.workflow?.states?.find((s) => s.id === d.status)?.label)}
       </span>
       <span className={"priority priority-" + d.priority}>
-        {{ low: "低", normal: "普通", high: "高", urgent: "紧急" }[d.priority]}
+        {
+          {
+            low: uiText("低", "Low"),
+            normal: uiText("普通", "Normal"),
+            high: uiText("高", "High"),
+            urgent: uiText("紧急", "Urgent"),
+          }[d.priority]
+        }
       </span>
       <span>
         {d.plannedStart || d.plannedEnd
           ? formatDay(d.plannedStart) + " – " + formatDay(d.plannedEnd)
-          : "未排期"}
+          : uiText("未排期", "Unscheduled")}
       </span>
       <time>{formatDay(d.updatedAt)}</time>
     </button>
   );
   return (
-    <div className="requirement-groups requirements-table" aria-label="需求列表">
+    <div
+      className="requirement-groups requirements-table"
+      aria-label={uiText("需求列表", "Requirements list")}
+    >
       <div className="req-table-head">
-        <span>标题</span>
-        <span>状态</span>
-        <span>优先级</span>
-        <span>计划周期</span>
-        <span>最近更新</span>
+        <span>{uiText("标题", "Title")}</span>
+        <span>{uiText("状态", "Status")}</span>
+        <span>{uiText("优先级", "Priority")}</span>
+        <span>{uiText("计划周期", "Scheduled dates")}</span>
+        <span>{uiText("最近更新", "Last updated")}</span>
       </div>
       <div className="requirement-top-level">{top.map((d) => row(d))}</div>
       {[...groups.values()]
-        .sort((a, b) => a.name.localeCompare(b.name, "zh"))
+        .sort((a, b) => a.name.localeCompare(b.name, getUiLocale()))
         .map((g) => (
           <section key={g.id} className="requirement-group" aria-label={g.name}>
             <div className="group-header-row">
@@ -115,10 +129,10 @@ export function GroupedRequirements({
               {mode === "tag" && (
                 <Button
                   className="group-manage"
-                  aria-label={"管理分组 " + g.name}
+                  aria-label={uiText("管理分组 ", "Manage group ") + g.name}
                   onClick={() => onManage(g.name)}
                 >
-                  管理
+                  {uiText("管理", "Manage")}
                 </Button>
               )}
             </div>
@@ -127,7 +141,12 @@ export function GroupedRequirements({
                 {g.items.length ? (
                   g.items.map((d) => row(d, true))
                 ) : (
-                  <p className="group-empty">暂无需求，可在“管理”中添加已有需求。</p>
+                  <p className="group-empty">
+                    {uiText(
+                      "暂无需求，可在“管理”中添加已有需求。",
+                      "No requirements. Open Manage to add existing requirements.",
+                    )}
+                  </p>
                 )}
               </div>
             )}
@@ -147,7 +166,7 @@ export function Gantt({ items = [], document: doc, onOpen, onActivity, onExpand 
               {
                 id: d.id + "-plan",
                 label: d.title,
-                detail: d.number + " · 计划",
+                detail: d.number + uiText(" · 计划", " · Planned"),
                 start: d.plannedStart,
                 end: d.plannedEnd || d.plannedStart,
                 planned: true,
@@ -161,7 +180,7 @@ export function Gantt({ items = [], document: doc, onOpen, onActivity, onExpand 
               {
                 id: d.id + "-actual",
                 label: d.title,
-                detail: d.number + " · 实际活动",
+                detail: d.number + uiText(" · 实际活动", " · Actual activity"),
                 start: d.actualStart,
                 end: d.actualEnd || now,
                 open: !d.actualEnd,
@@ -176,8 +195,13 @@ export function Gantt({ items = [], document: doc, onOpen, onActivity, onExpand 
     return (
       <div className="gantt-empty">
         <CalendarDays size={28} />
-        <strong>还没有可展示的时间记录</strong>
-        <p>在需求属性中设置计划周期，执行活动会按实际时间展示。</p>
+        <strong>{uiText("还没有可展示的时间记录", "No timeline records yet")}</strong>
+        <p>
+          {uiText(
+            "在需求属性中设置计划周期，执行活动会按实际时间展示。",
+            "Set scheduled dates in requirement properties. Activity will appear at its actual time.",
+          )}
+        </p>
       </div>
     );
   let start = Math.min(...valid.map((r) => r.start)),
@@ -192,26 +216,38 @@ export function Gantt({ items = [], document: doc, onOpen, onActivity, onExpand 
         ? Math.min(2400, Math.max(640, Math.ceil((end - start) / 604800000) * 130))
         : 0;
   const ticks = Array.from({ length: 7 }, (_, i) => start + ((end - start) * i) / 6);
+  const axisTime = new Intl.DateTimeFormat(getUiLocale(), {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
   const position = (v) => ((v - start) / (end - start)) * 100;
   return (
-    <section className="gantt" aria-label="需求执行甘特图">
+    <section className="gantt" aria-label={uiText("需求执行甘特图", "Requirement execution chart")}>
       <header>
         <span>
-          <CalendarDays size={15} /> {doc ? "阶段与执行活动" : "需求计划与活动窗口"}
+          <CalendarDays size={15} />{" "}
+          {doc
+            ? uiText("阶段与执行活动", "Stages and activity")
+            : uiText("需求计划与活动窗口", "Requirement schedule and activity timeline")}
         </span>
         <div className="gantt-actions">
           <Select
-            label="甘特图时间刻度"
+            label={uiText("甘特图时间刻度", "Gantt timescale")}
             value={scale}
             options={[
-              { value: "auto", label: "适应窗口" },
-              { value: "day", label: "按天" },
-              { value: "week", label: "按周" },
+              { value: "auto", label: uiText("适应窗口", "Fit to view") },
+              { value: "day", label: uiText("按天", "Days") },
+              { value: "week", label: uiText("按周", "Weeks") },
             ]}
             onValueChange={setScale}
           />
           {onExpand && (
-            <Button aria-label="展开甘特图" title="展开查看甘特图" onClick={onExpand}>
+            <Button
+              aria-label={uiText("展开甘特图", "Expand Gantt chart")}
+              title={uiText("展开查看甘特图", "Open expanded Gantt chart")}
+              onClick={onExpand}
+            >
               <Maximize2 size={15} />
             </Button>
           )}
@@ -220,11 +256,15 @@ export function Gantt({ items = [], document: doc, onOpen, onActivity, onExpand 
       <div className="gantt-scroll">
         <div className="gantt-grid" style={{ minWidth: width + 180 }}>
           <div className="gantt-axis">
-            <span>需求 / 阶段</span>
+            <span>{uiText("需求 / 阶段", "Requirement / Stage")}</span>
             <div>
               {ticks.map((v, i) => (
-                <time key={i} style={{ left: (i / 6) * 100 + "%" }}>
-                  {formatDay(v)}
+                <time
+                  key={i}
+                  style={{ left: (i / 6) * 100 + "%" }}
+                  title={new Date(v).toLocaleString(getUiLocale())}
+                >
+                  {end - start <= 86_400_000 ? axisTime.format(v) : formatDay(v)}
                 </time>
               ))}
             </div>
@@ -252,8 +292,8 @@ export function Gantt({ items = [], document: doc, onOpen, onActivity, onExpand 
                         ? "14px"
                         : Math.max(1.2, position(r.end || now) - position(r.start)) + "%",
                   }}
-                  title={`${r.label}：${new Date(r.start).toLocaleString()} — ${new Date(r.end || now).toLocaleString()}${r.open ? "（进行中）" : ""}`}
-                  aria-label={`查看 ${r.label} 时间记录`}
+                  title={`${r.label}：${new Date(r.start).toLocaleString(getUiLocale())} — ${new Date(r.end || now).toLocaleString(getUiLocale())}${r.open ? uiText("（进行中）", " (in progress)") : ""}`}
+                  aria-label={uiText("查看 {0} 时间记录", "View timeline record for {0}", r.label)}
                   onClick={() => {
                     r.onClick?.();
                     if (doc) onActivity?.(r.activityId);
@@ -261,12 +301,12 @@ export function Gantt({ items = [], document: doc, onOpen, onActivity, onExpand 
                 >
                   <span>
                     {r.planned
-                      ? "计划"
+                      ? uiText("计划", "Plan")
                       : r.end === r.start
-                        ? r.detail || "记录"
+                        ? r.detail || uiText("记录", "Record")
                         : r.open
-                          ? "进行中"
-                          : "实际"}
+                          ? uiText("进行中", "Active")
+                          : uiText("实际", "Actual")}
                   </span>
                 </button>
               </div>
@@ -277,13 +317,18 @@ export function Gantt({ items = [], document: doc, onOpen, onActivity, onExpand 
       <footer>
         <span>
           <i className="legend planned" />
-          计划周期
+          {uiText("计划周期", "Scheduled dates")}
         </span>
         <span>
           <i className="legend actual" />
-          真实状态记录
+          {uiText("真实状态记录", "Recorded status")}
         </span>
-        <small>点击时间条查看对应需求或执行活动；未记录的时段不推测工时。</small>
+        <small>
+          {uiText(
+            "点击时间条查看对应需求或执行活动；未记录的时段不推测工时。",
+            "Select a bar to open its requirement or activity. Unrecorded periods have no estimated duration.",
+          )}
+        </small>
       </footer>
     </section>
   );
@@ -297,7 +342,7 @@ function stageRows(doc, now) {
   ];
   const rows: StageRow[] = states.map((a, i) => ({
     id: a.id || i,
-    label: flow.find((s) => s.id === a.details.to)?.label || a.details.to,
+    label: requirementStatus(a.details.to, flow.find((s) => s.id === a.details.to)?.label),
     detail: formatDay(a.at),
     start: a.at,
     end: states[i + 1]?.at || (terminal ? doc.updatedAt : now),
@@ -308,7 +353,7 @@ function stageRows(doc, now) {
   if (doc.plannedStart)
     rows.unshift({
       id: "planned",
-      label: "需求计划",
+      label: uiText("需求计划", "Requirement schedule"),
       start: doc.plannedStart,
       end: doc.plannedEnd || doc.plannedStart,
       planned: true,
@@ -318,12 +363,12 @@ function stageRows(doc, now) {
     if (c.kind !== "discussion")
       rows.push({
         id: c.id,
-        label: c.actor?.role || c.actor?.name || "执行记录",
+        label: c.actor?.role || c.actor?.name || uiText("执行记录", "Execution records"),
         detail: {
-          development: "开发",
-          testing: "测试",
-          review: "评审",
-          delivery: "交付",
+          development: uiText("开发", "Development"),
+          testing: uiText("测试", "Testing"),
+          review: uiText("评审", "Review"),
+          delivery: uiText("交付", "Delivery"),
         }[c.kind],
         start: c.at,
         end: c.at,
@@ -362,29 +407,37 @@ export function PropertiesForm({ doc, roles, onSave, onCancel, saving }: any) {
     >
       <div className="modal-fields">
         <label>
-          自定义分组标签
+          {uiText("自定义分组标签", "Custom group tags")}
           <Input
-            aria-label="需求分组标签"
+            aria-label={uiText("需求分组标签", "Requirement group tags")}
             value={tags}
-            placeholder="例如：本月迭代，客户反馈"
+            placeholder={uiText(
+              "例如：本月迭代，客户反馈",
+              "Example: This month's iteration, customer feedback",
+            )}
             onChange={(e) => setTags(e.target.value)}
           />
-          <small>用逗号分隔；未关联项目的需求也可以按标签管理。</small>
+          <small>
+            {uiText(
+              "用逗号分隔；未关联项目的需求也可以按标签管理。",
+              "Separate tags with commas. Tags can group requirements without a linked project.",
+            )}
+          </small>
         </label>
         <div className="schedule-fields">
           <label>
-            计划开始
+            {uiText("计划开始", "Planned start")}
             <Input
-              aria-label="计划开始日期"
+              aria-label={uiText("计划开始日期", "Planned start date")}
               type="date"
               value={start}
               onChange={(e) => setStart(e.target.value)}
             />
           </label>
           <label>
-            计划结束
+            {uiText("计划结束", "Planned end")}
             <Input
-              aria-label="计划结束日期"
+              aria-label={uiText("计划结束日期", "Planned end date")}
               type="date"
               min={start}
               value={end}
@@ -392,11 +445,11 @@ export function PropertiesForm({ doc, roles, onSave, onCancel, saving }: any) {
             />
           </label>
         </div>
-        <label>处理角色</label>
+        <label>{uiText("处理角色", "Assigned roles")}</label>
         {searchable && (
           <Input
-            aria-label="搜索处理角色"
-            placeholder="搜索角色名称"
+            aria-label={uiText("搜索处理角色", "Search assigned roles")}
+            placeholder={uiText("搜索角色名称", "Search role names")}
             value={roleSearch}
             onChange={(e) => setRoleSearch(e.target.value)}
           />
@@ -427,23 +480,17 @@ export function PropertiesForm({ doc, roles, onSave, onCancel, saving }: any) {
       </div>
       <footer>
         <Button type="button" onClick={onCancel}>
-          取消
+          {uiText("取消", "Cancel")}
         </Button>
         <Button type="submit" className="primary" disabled={saving}>
-          保存属性
+          {uiText("保存属性", "Save properties")}
         </Button>
       </footer>
     </form>
   );
 }
 const defaultWorkflow = () => ({
-  states: [
-    { id: "draft", label: "草稿" },
-    { id: "ready", label: "待开发" },
-    { id: "developing", label: "开发中" },
-    { id: "testing", label: "测试中" },
-    { id: "done", label: "已完成", terminal: true },
-  ],
+  states: requirementStages,
   transitions: [
     { from: "draft", to: "ready" },
     { from: "ready", to: "draft" },
@@ -558,7 +605,7 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
   function add(position?: { x: number; y: number }, from = selected) {
     if (states.length >= 20) return;
     const id = "stage_" + crypto.randomUUID().slice(0, 8),
-      label = name.trim() || "新阶段 " + (states.length + 1);
+      label = name.trim() || uiText("新阶段 ", "New stage ") + (states.length + 1);
     const r = viewport.current.getBoundingClientRect();
     const p = position || world(r.left + r.width / 2 - 64, r.top + r.height / 2 - 30);
     setFlow((f) => ({
@@ -583,7 +630,12 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
   }
   function restore() {
     if (!defaultWorkflow().states.some((s) => s.id === doc.status)) {
-      setError("当前需求处于自建阶段，请先流转到默认阶段后再恢复默认流程。");
+      setError(
+        uiText(
+          "当前需求处于自建阶段，请先流转到默认阶段后再恢复默认流程。",
+          "Move the requirement to a default stage before restoring the default workflow.",
+        ),
+      );
       return;
     }
     setFlow(defaultWorkflow());
@@ -600,7 +652,12 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
       onSubmit={(e) => {
         e.preventDefault();
         if (states.some((s) => !s.label.trim()) || !flow.transitions.length) {
-          setError("请填写节点名称并至少保留一条流转关系。");
+          setError(
+            uiText(
+              "请填写节点名称并至少保留一条流转关系。",
+              "Name each stage and keep at least one transition.",
+            ),
+          );
           return;
         }
         onSave({ workflow: flow });
@@ -608,9 +665,14 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
     >
       <div className="workflow-designer-body">
         <div className="workflow-graph-toolbar">
-          <span>拖动空白处平移，滚轮缩放；双击空白处新增阶段，拖动节点右侧圆点连线。</span>
+          <span>
+            {uiText(
+              "拖动空白处平移，滚轮缩放；双击空白处新增阶段，拖动节点右侧圆点连线。",
+              "Drag blank space to pan and scroll to zoom. Double-click to add a stage, or drag its right handle to connect it.",
+            )}
+          </span>
           <Button type="button" onClick={restore}>
-            恢复默认流程
+            {uiText("恢复默认流程", "Restore default workflow")}
           </Button>
         </div>
         <div className="workflow-designer-layout">
@@ -619,7 +681,7 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
               <div
                 className="workflow-graph-viewport"
                 ref={viewport}
-                aria-label="状态流程画布"
+                aria-label={uiText("状态流程画布", "Workflow canvas")}
                 tabIndex={0}
                 onDoubleClick={(e) => {
                   if (!(e.target as Element).closest("button,[role=button],.workflow-node"))
@@ -681,7 +743,7 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
                     width={width}
                     height={height}
                     className="workflow-edges"
-                    aria-label="状态流转连线"
+                    aria-label={uiText("状态流转连线", "Workflow transitions")}
                   >
                     <defs>
                       <marker
@@ -720,10 +782,16 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
                             tabIndex={0}
                             role="button"
                             aria-label={
-                              "删除流转 " +
-                              states.find((s) => s.id === edge.from)?.label +
-                              " 到 " +
-                              states.find((s) => s.id === edge.to)?.label
+                              uiText("删除流转 ", "Delete transition from ") +
+                              requirementStatus(
+                                edge.from,
+                                states.find((s) => s.id === edge.from)?.label,
+                              ) +
+                              uiText(" 到 ", " to ") +
+                              requirementStatus(
+                                edge.to,
+                                states.find((s) => s.id === edge.to)?.label,
+                              )
                             }
                             onClick={() => toggle(edge.from, edge.to)}
                             onKeyDown={(e) => {
@@ -757,7 +825,11 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
                     >
                       <button
                         type="button"
-                        aria-label={"选择阶段 " + s.label}
+                        aria-label={uiText(
+                          "选择阶段 {0}",
+                          "Select stage {0}",
+                          requirementStatus(s.id, s.label),
+                        )}
                         aria-pressed={s.id === selected}
                         onPointerDown={(e) => {
                           if (e.button !== 0) return;
@@ -810,17 +882,32 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
                         }}
                       >
                         <i />
-                        <strong>{s.label || "未命名阶段"}</strong>
+                        <strong>
+                          {s.label
+                            ? requirementStatus(s.id, s.label)
+                            : uiText("未命名阶段", "Untitled stage")}
+                        </strong>
                         <small>
-                          {s.id === doc.status ? "当前状态" : s.terminal ? "完成状态" : "处理阶段"}
+                          {s.id === doc.status
+                            ? uiText("当前状态", "Current status")
+                            : s.terminal
+                              ? uiText("完成状态", "Completion stage")
+                              : uiText("处理阶段", "Work stage")}
                         </small>
                       </button>
                       <button
                         type="button"
                         className="workflow-connect"
-                        aria-label={"从 " + s.label + " 添加流转"}
+                        aria-label={uiText(
+                          "从 {0} 添加流转",
+                          "Add transition from {0}",
+                          requirementStatus(s.id, s.label),
+                        )}
                         aria-pressed={source === s.id}
-                        title="拖动到目标节点连线，或点击后选择目标"
+                        title={uiText(
+                          "拖动到目标节点连线，或点击后选择目标",
+                          "Drag to the destination stage, or click and select it",
+                        )}
                         onPointerDown={(e) => {
                           e.stopPropagation();
                           linkDragged.current = false;
@@ -872,21 +959,33 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
                       <div className="workflow-node-actions">
                         <button
                           type="button"
-                          aria-label={"在 " + s.label + " 后添加节点"}
+                          aria-label={uiText(
+                            "在 {0} 后添加节点",
+                            "Add stage after {0}",
+                            requirementStatus(s.id, s.label),
+                          )}
                           disabled={states.length >= 20}
                           onClick={() =>
                             add({ x: coords[s.id].x + 50, y: coords[s.id].y + 145 }, s.id)
                           }
-                          title="添加后续阶段"
+                          title={uiText("添加后续阶段", "Add next stage")}
                         >
                           <Plus size={13} />
                         </button>
                         <button
                           type="button"
-                          aria-label={"从画布删除阶段 " + s.label}
+                          aria-label={uiText(
+                            "从画布删除阶段 {0}",
+                            "Remove stage from canvas: {0}",
+                            requirementStatus(s.id, s.label),
+                          )}
                           disabled={s.id === doc.status || states.length <= 2}
                           onClick={() => remove(s.id)}
-                          title={s.id === doc.status ? "当前阶段不能删除" : "删除阶段"}
+                          title={
+                            s.id === doc.status
+                              ? uiText("当前阶段不能删除", "The current stage cannot be removed")
+                              : uiText("删除阶段", "Delete stage")
+                          }
                         >
                           <X size={13} />
                         </button>
@@ -898,42 +997,58 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
               <div className="workflow-canvas-actions">
                 <Button
                   type="button"
-                  aria-label="在画布添加节点"
+                  aria-label={uiText("在画布添加节点", "Add a stage to the canvas")}
                   disabled={states.length >= 20}
                   onClick={() => add()}
                 >
                   <Plus size={14} />
-                  添加节点
+                  {uiText("添加节点", "Add stage")}
                 </Button>
               </div>
             </div>
             <div className="workflow-canvas-controls">
               <span>
                 {source
-                  ? "拖动连线到目标节点，或点击目标节点"
-                  : "点击连线删除 · 节点下方可添加或删除阶段"}
+                  ? uiText(
+                      "拖动连线到目标节点，或点击目标节点",
+                      "Drag to connect, or select the destination stage",
+                    )
+                  : uiText(
+                      "点击连线删除 · 节点下方可添加或删除阶段",
+                      "Click a transition to delete it. Add or remove stages below each stage.",
+                    )}
               </span>
-              <Button type="button" aria-label="适应画布" onClick={fit}>
+              <Button type="button" aria-label={uiText("适应画布", "Fit canvas")} onClick={fit}>
                 <Maximize2 size={14} />
               </Button>
-              <Button type="button" aria-label="缩小流程图" onClick={() => zoomAt(zoom - 0.1)}>
+              <Button
+                type="button"
+                aria-label={uiText("缩小流程图", "Zoom out")}
+                onClick={() => zoomAt(zoom - 0.1)}
+              >
                 −
               </Button>
               <span>{Math.round(zoom * 100)}%</span>
-              <Button type="button" aria-label="放大流程图" onClick={() => zoomAt(zoom + 0.1)}>
+              <Button
+                type="button"
+                aria-label={uiText("放大流程图", "Zoom in")}
+                onClick={() => zoomAt(zoom + 0.1)}
+              >
                 ＋
               </Button>
             </div>
           </div>
-          <aside className="workflow-inspector" aria-label="阶段属性">
+          <aside className="workflow-inspector" aria-label={uiText("阶段属性", "Stage properties")}>
             {current && (
               <>
-                <h3>阶段属性</h3>
+                <h3>{uiText("阶段属性", "Stage properties")}</h3>
                 <label>
-                  名称
+                  {uiText("名称", "Name")}
                   <Input
-                    aria-label={"阶段名称 " + current.id}
-                    value={current.label}
+                    aria-label={uiText("阶段名称 ", "Stage name ") + current.id}
+                    value={
+                      current.label ? requirementStatus(current.id, current.label) : current.label
+                    }
                     maxLength={30}
                     onChange={(e) =>
                       setFlow((f) => ({
@@ -959,9 +1074,11 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
                       }))
                     }
                   />
-                  设为完成状态
+                  {uiText("设为完成状态", "Mark as a completion stage")}
                 </label>
-                <span className="workflow-inspector-caption">允许流转到</span>
+                <span className="workflow-inspector-caption">
+                  {uiText("允许流转到", "Allow transitions to")}
+                </span>
                 <div className="workflow-targets">
                   {states
                     .filter((s) => s.id !== selected)
@@ -974,38 +1091,46 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
                         )}
                         onClick={() => toggle(selected, t.id)}
                       >
-                        {t.label}
+                        {requirementStatus(t.id, t.label)}
                       </Button>
                     ))}
                 </div>
                 <Button
                   type="button"
                   className="workflow-delete"
-                  aria-label={"删除阶段 " + current.label}
+                  aria-label={uiText(
+                    "删除阶段 {0}",
+                    "Delete stage {0}",
+                    requirementStatus(current.id, current.label),
+                  )}
                   disabled={current.id === doc.status || states.length <= 2}
                   onClick={() => remove()}
                 >
-                  删除节点
+                  {uiText("删除节点", "Delete stage")}
                 </Button>
-                {current.id === doc.status && <small>当前所在阶段不能删除。</small>}
+                {current.id === doc.status && (
+                  <small>
+                    {uiText("当前所在阶段不能删除。", "The current stage cannot be deleted.")}
+                  </small>
+                )}
               </>
             )}
             <div className="workflow-add">
               <Input
-                aria-label="新增阶段名称"
-                placeholder="新增阶段名称"
+                aria-label={uiText("新增阶段名称", "New stage name")}
+                placeholder={uiText("新增阶段名称", "New stage name")}
                 maxLength={30}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
               <Button
                 type="button"
-                aria-label="添加阶段"
+                aria-label={uiText("添加阶段", "Add stage")}
                 disabled={states.length >= 20}
                 onClick={() => add()}
               >
                 <Plus size={14} />
-                添加节点
+                {uiText("添加节点", "Add stage")}
               </Button>
             </div>
           </aside>
@@ -1014,10 +1139,10 @@ export function WorkflowForm({ doc, onSave, onCancel, saving }: any) {
       </div>
       <footer>
         <Button type="button" onClick={onCancel}>
-          取消
+          {uiText("取消", "Cancel")}
         </Button>
         <Button className="primary" type="submit" disabled={saving}>
-          {saving ? "保存中…" : "保存流程"}
+          {saving ? uiText("保存中…", "Saving…") : uiText("保存流程", "Save workflow")}
         </Button>
       </footer>
     </form>

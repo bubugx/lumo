@@ -1,5 +1,12 @@
 import type { RemoteModelOptions } from "@lumo/protocol/remote-types";
-export { reasoningEffortLabel } from "@lumo/protocol/reasoning-effort";
+import {
+  reasoningEffortLabel as formatReasoningEffort,
+  type ReasoningEffort,
+} from "@lumo/protocol/reasoning-effort";
+import { localize } from "./mobile-copy";
+
+export const reasoningEffortLabel = (value: string, choices?: ReasoningEffort[]) =>
+  formatReasoningEffort(value, choices, localize);
 
 export function selectedReasoningModel(catalog: RemoteModelOptions | undefined, value: string) {
   const model = value.startsWith("custom:")

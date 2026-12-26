@@ -29,9 +29,16 @@ impl RelayState {
         self.desktop.screen.clear(Some(channel));
     }
 }
+fn device_channel(channel: &str, kind: &str) -> bool {
+    channel == kind
+        || channel
+            .split_once(':')
+            .is_some_and(|(prefix, id)| prefix == kind && uuid::Uuid::parse_str(id).is_ok())
+}
 fn remote_channel(channel: Option<String>) -> Result<String, String> {
     let channel = channel.unwrap_or_else(|| "desktop".into());
-    if !matches!(channel.as_str(), "desktop" | "mobile") && !channel.strip_prefix("assisted:").is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()) {
+    if !["mobile", "desktop"].iter().any(|kind| device_channel(&channel, kind))
+        && !channel.strip_prefix("assisted:").is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()) {
         return Err("连接类型无效".into());
     }
     Ok(channel)
@@ -54,7 +61,7 @@ pub fn device_controller_storage(
         .is_some_and(|(id, part)| {
             uuid::Uuid::parse_str(id).is_ok() && part.parse::<u8>().is_ok_and(|index| index < 40)
         });
-    if !matches!(key.as_str(), "registry" | "coordination" | "pairing-delegation" | "assisted-registry")
+    if !matches!(key.as_str(), "registry" | "coordination" | "pairing-delegation" | "assisted-registry" | "incoming-pairings")
         && !coordination_part
         && !key
             .strip_prefix("link.")
@@ -574,6 +581,21 @@ mod usage_tests {
         assert_eq!(rx.recv().await.unwrap().text, "full");
         assert!(rx.try_recv().is_err());
         relay.0.lock().await.connections.remove("desktop").unwrap().1.abort();
+    }
+
+    #[test]
+    fn direct_device_pairings_have_independent_credentials() {
+        let first = format!("mobile:{}", uuid::Uuid::new_v4());
+        let second = format!("mobile:{}", uuid::Uuid::new_v4());
+        let computer = format!("desktop:{}", uuid::Uuid::new_v4());
+        for channel in [&first, &second, &computer] {
+            assert_eq!(remote_channel(Some(channel.clone())).unwrap(), *channel);
+            assert_ne!(credential_key(channel), credential_key("mobile"));
+            assert_ne!(credential_key(channel), credential_key("desktop"));
+        }
+        assert_ne!(credential_key(&first), credential_key(&second));
+        assert!(device_channel(&first, "mobile"));
+        assert!(!device_channel(&computer, "mobile"));
     }
 
     #[test]

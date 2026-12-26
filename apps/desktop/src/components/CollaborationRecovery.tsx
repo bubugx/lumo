@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useRef, useState } from "react";
 import { Button, Checkbox, Input, Textarea } from "@lumo/ui";
 import { call, errorText, uid } from "../lib/bridge";
@@ -54,7 +55,12 @@ export function CollaborationRecovery({
           receiptId: string;
         }>(task.deviceId, "device_task_state", { taskId });
         if (proof.taskId !== task.id || proof.sessionId !== task.sessionId || !proof.quiescent)
-          throw Error("原执行尚未确认停止，请继续等待或在源会话处理");
+          throw Error(
+            translate(
+              "原执行尚未确认停止，请继续等待或在源会话处理",
+              "The original execution has not been confirmed to stop. Please continue waiting or processing the source session",
+            ),
+          );
         const view = await call<TeamView>("host_collaboration_track_remote", {
           id: run.id,
           sessionId,
@@ -108,11 +114,21 @@ export function CollaborationRecovery({
     }
   };
   return (
-    <Modal title="核对并安排接续" onClose={() => !busy && onClose()}>
-      <p>先从原电脑核对终止回执，再明确安排后续工作。原任务、已取回成果和本次处理记录都会保留。</p>
+    <Modal
+      title={translate("核对并安排接续", "Verify and Schedule Continuation")}
+      onClose={() => !busy && onClose()}
+    >
       <p>
-        <strong>{task?.deviceName || "原电脑"}</strong> ·{" "}
-        {confirmation ? "已收到终止回执" : "尚未核对原执行"}
+        {translate(
+          "先从原电脑核对终止回执，再明确安排后续工作。原任务、已取回成果和本次处理记录都会保留。",
+          "First verify the termination confirmation from the original computer, then clearly arrange subsequent work. Original tasks, retrieved results, and current processing records will be retained.",
+        )}
+      </p>
+      <p>
+        <strong>{task?.deviceName || translate("原电脑", "Source computer")}</strong> ·{" "}
+        {confirmation
+          ? translate("已收到终止回执", "Stop confirmed")
+          : translate("尚未核对原执行", "Original run status unverified")}
       </p>
       <Button
         className="secondary"
@@ -120,7 +136,7 @@ export function CollaborationRecovery({
         disabled={!!busy && busy !== "check"}
         onClick={() => void perform("check")}
       >
-        核对原任务
+        {translate("核对原任务", "Reconcile original task")}
       </Button>
       {confirmation && (
         <div className="collaboration-recovery-form">
@@ -130,14 +146,20 @@ export function CollaborationRecovery({
             disabled={!!busy && busy !== "receive"}
             onClick={() => void perform("receive")}
           >
-            取回已保存的阶段成果
+            {translate("取回已保存的阶段成果", "Retrieve saved phase results")}
           </Button>
           <Select
-            label="后续安排"
+            label={translate("后续安排", "Follow-up arrangements")}
             value={action}
             options={[
-              { value: "reassign-local", label: "在本机创建接续任务" },
-              { value: "abandon", label: "放弃此远端尝试" },
+              {
+                value: "reassign-local",
+                label: translate("在本机创建接续任务", "Create follow-up task on this computer"),
+              },
+              {
+                value: "abandon",
+                label: translate("放弃此远端尝试", "Abandon this remote attempt"),
+              },
             ]}
             onValueChange={(value) => {
               setAction(value);
@@ -147,29 +169,37 @@ export function CollaborationRecovery({
           {action === "reassign-local" && (
             <>
               <Select
-                label="本机接续角色"
+                label={translate("本机接续角色", "Host local role")}
                 value={roleId}
                 options={roles.map((r) => ({ value: r.id, label: r.name }))}
-                placeholder="选择本机角色"
+                placeholder={translate("选择本机角色", "Select Host Role")}
                 onValueChange={(value) => {
                   setRoleId(value);
                   command.current = "";
                 }}
               />
               <label>
-                接续任务
+                {translate("接续任务", "Resume task")}
                 <Textarea
                   value={instruction}
                   onChange={(event) => {
                     setInstruction(event.target.value);
                     command.current = "";
                   }}
-                  placeholder="明确本机接下来完成什么，以及如何验收"
+                  placeholder={translate(
+                    "明确本机接下来完成什么，以及如何验收",
+                    "Clarify what the local machine will do next and how it will be verified",
+                  )}
                 />
               </label>
               {!!manifests.length && (
                 <div>
-                  <strong>复用已取回成果</strong>
+                  <strong>
+                    {translate(
+                      "复用已取回成果",
+                      "CollaborationRecovery. Reuse recovered deliverables",
+                    )}
+                  </strong>
                   {manifests.map((item) => (
                     <label className="collaboration-recovery-checkbox" key={item.id}>
                       <Checkbox
@@ -183,20 +213,24 @@ export function CollaborationRecovery({
                           command.current = "";
                         }}
                       />
-                      {item.manifest.commit.slice(0, 12)} · {item.manifest.files.length} 个文件
+                      {item.manifest.commit.slice(0, 12)} · {item.manifest.files.length}
+                      {translate(" 个文件", " 0 files")}
                     </label>
                   ))}
                 </div>
               )}
               {!reuse.length && (
                 <p className="muted">
-                  未选择阶段成果，将从本轮已记录基线重新执行，不会自动复制远端未保存文件。
+                  {translate(
+                    "未选择阶段成果，将从本轮已记录基线重新执行，不会自动复制远端未保存文件。",
+                    "The outcome of the phase was not selected and will be re-executed from the baseline recorded in the current round, without automatically copying remote unsavory files.",
+                  )}
                 </p>
               )}
             </>
           )}
           <label>
-            处理原因
+            {translate("处理原因", "Handle reason")}
             <Input
               value={reason}
               maxLength={1000}
@@ -208,13 +242,16 @@ export function CollaborationRecovery({
           </label>
           <label className="collaboration-recovery-checkbox">
             <Checkbox checked={checked} onChange={(event) => setChecked(event.target.checked)} />
-            我已核对原执行的外部副作用，确认可以进行上述安排
+            {translate(
+              "我已核对原执行的外部副作用，确认可以进行上述安排",
+              "I have checked the external side effects of the original execution and confirmed that the above arrangements can be made",
+            )}
           </label>
         </div>
       )}
       <div className="modal-actions">
         <Button className="secondary" disabled={!!busy} onClick={onClose}>
-          取消
+          {translate("取消", "Cancel")}
         </Button>
         <Button
           className="primary"
@@ -228,7 +265,7 @@ export function CollaborationRecovery({
           }
           onClick={() => void perform("resolve")}
         >
-          确认安排
+          {translate("确认安排", "Confirm arrangement")}
         </Button>
       </div>
     </Modal>

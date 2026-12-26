@@ -1,4 +1,6 @@
 import { call, errorText } from "./bridge";
+import { t } from "./i18n";
+import { settingsMessage } from "./settings-messages";
 import { useHub } from "./store";
 import type { ScheduledTask } from "./types";
 import type { NotificationReceipt, ScheduleNotification } from "./notifications";
@@ -21,20 +23,32 @@ function update(taskId: string, runId: string, notification: ScheduleNotificatio
 export function scheduledNotificationText(task: ScheduledTask, run: Run) {
   const status =
     run.dispatchState === "not-started"
-      ? "未启动"
+      ? t("未启动", "Not started")
       : (
           {
-            completed: "已完成",
-            error: "执行失败",
-            cancelled: "已停止",
+            completed: t("已完成", "Completed"),
+            error: t("执行失败", "Failed"),
+            cancelled: t("已停止", "Stopped"),
           } as Record<string, string>
         )[run.status];
   const files = run.result?.files.map((f) => f.name) || [];
   return {
     title: `Lumo · ${task.name} · ${status}`,
     text: [
-      run.result?.text || run.detail || `定时任务${status}，请在 Lumo 查看执行详情。`,
-      files.length ? `交付文件：${files.join("、")}\n请在 Lumo 中查看完整文件。` : "",
+      run.result?.text ||
+        settingsMessage(run.detail) ||
+        t(
+          "定时任务{0}，请在 Lumo 查看执行详情。",
+          "Scheduled task status: {0}. Open Lumo for run details.",
+          status,
+        ),
+      files.length
+        ? t(
+            "交付文件：{0}\n请在 Lumo 中查看完整文件。",
+            "Output files: {0}\nOpen them in Lumo.",
+            files.join(t("、", ", ")),
+          )
+        : "",
     ]
       .filter(Boolean)
       .join("\n\n"),
@@ -69,7 +83,9 @@ export async function flushScheduledNotifications() {
             // Native adapters shorten for platform limits; keep the full result locally.
             notice.title = notice.title.slice(0, 240);
             if (notice.text.length > 16000)
-              notice.text = notice.text.slice(0, 16000) + "\n…（完整结果见 Lumo）";
+              notice.text =
+                notice.text.slice(0, 16000) +
+                t("\n…（完整结果见 Lumo）", "\n… (See the full result in Lumo.)");
             const receipts = await call<NotificationReceipt[]>("notification_deliver", {
               deliveryId: `schedule:${run.id}`,
               channelIds: intent.channelIds,
@@ -88,19 +104,44 @@ export async function flushScheduledNotifications() {
                 : "sent";
             update(task.id, run.id, { ...intent, state, receipts });
             if (state !== "sent")
-              useHub.getState().notify(`定时任务「${task.name}」通知未全部送达，请查看执行详情。`);
+              useHub
+                .getState()
+                .notify(
+                  t(
+                    "定时任务「{0}」通知未全部送达，请查看执行详情。",
+                    "Some notifications for “{0}” did not reach their recipients. Check the run details.",
+                    task.name,
+                  ),
+                );
           } catch (error) {
             update(task.id, run.id, {
               ...intent,
               state: "error",
               detail: errorText(error),
             });
-            useHub.getState().notify(`定时任务「${task.name}」通知发送未确认：${errorText(error)}`);
+            useHub
+              .getState()
+              .notify(
+                t(
+                  "定时任务「{0}」通知发送未确认：{1}",
+                  "Notification delivery for “{0}” is unconfirmed: {1}",
+                  task.name,
+                  settingsMessage(errorText(error)),
+                ),
+              );
           } finally {
             try {
               await useHub.getState().save();
             } catch (error) {
-              useHub.getState().notify(`通知回执保存未确认：${errorText(error)}`);
+              useHub
+                .getState()
+                .notify(
+                  t(
+                    "通知回执保存未确认：{0}",
+                    "The notification receipt may not have been saved: {0}",
+                    settingsMessage(errorText(error)),
+                  ),
+                );
             }
             dispatching.delete(run.id);
           }

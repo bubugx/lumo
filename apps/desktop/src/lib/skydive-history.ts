@@ -28,8 +28,8 @@ function failedTool(block: ToolBlock) {
     ({ label }) => label === "错误" || label === "输出",
   )?.text;
   if (activityFailed(block)) return toolIssue(detail);
-  // A batch may return a valid receipt with completed steps and a failure.
-  if (!detail || !activityLabel(block).detail.includes("computer_batch")) return;
+  // An open or batch can succeed while its requested observation fails.
+  if (!detail || !/computer_(?:batch|open)$/.test(activityLabel(block).detail)) return;
   try {
     const result = JSON.parse(detail);
     const failure = result.ok === false ? result.error : result.observation?.error;

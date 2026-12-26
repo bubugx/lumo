@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useState, lazy, Suspense } from "react";
 import { Button, MessageFeedback } from "@lumo/ui";
 import { errorText } from "../lib/bridge";
@@ -19,7 +20,7 @@ export function ScheduleNotificationPicker({
   onChange,
   disabled,
   computerId,
-  label = "接收通知",
+  label = translate("接收通知", "Receipt of notifications"),
   help,
 }: {
   value: string[];
@@ -79,11 +80,17 @@ export function ScheduleNotificationPicker({
       <p className="notification-help">
         {help ||
           (value.length
-            ? "任务结束后发送到所选渠道；发送失败时通过系统通知提醒。"
-            : "默认使用客户端系统通知，也可以绑定下面的接收渠道。")}
+            ? translate(
+                "任务结束后发送到所选渠道；发送失败时通过系统通知提醒。",
+                "Sends after the task is over to the selected channel; alerts are notified through the system when sending failed.",
+              )
+            : translate(
+                "默认使用客户端系统通知，也可以绑定下面的接收渠道。",
+                "Default uses client system notifications; you can also bind the following notification channels.",
+              ))}
       </p>
       {loading ? (
-        <p role="status">正在加载通知渠道…</p>
+        <p role="status">{translate("正在加载通知渠道…", "Loading notification channel...")}</p>
       ) : (
         <div className="notification-picker-options">
           {channels.map((channel) => (
@@ -104,7 +111,7 @@ export function ScheduleNotificationPicker({
                 {channel.name}
                 <small>
                   {notificationProvider(channel.kind)?.name}
-                  {!channel.enabled ? " · 已停用" : ""}
+                  {!channel.enabled ? translate(" · 已停用", " · Disabled") : ""}
                 </small>
               </span>
             </label>
@@ -117,7 +124,8 @@ export function ScheduleNotificationPicker({
                 onChange={() => onChange(value.filter((v) => v !== id))}
               />
               <span>
-                渠道已删除或不可用<small>{id}</small>
+                {translate("渠道已删除或不可用", "Channel deleted or not available")}
+                <small>{id}</small>
               </span>
             </label>
           ))}
@@ -125,33 +133,46 @@ export function ScheduleNotificationPicker({
       )}
       {!!value.length && (
         <Button type="button" className="text-button" onClick={() => onChange([])}>
-          恢复系统通知
+          {translate("恢复系统通知", "Resuming system notifications")}
         </Button>
       )}
       <Button
         type="button"
         className="secondary"
         disabled={!!computerId}
-        title={computerId ? `请在 ${computerName(computerId)} 管理通知渠道配置` : undefined}
+        title={
+          computerId
+            ? translate(
+                "请在 {0} 管理通知渠道配置",
+                "Please configure the {0} management notification channel",
+                computerName(computerId),
+              )
+            : undefined
+        }
         onClick={() => setManaging(true)}
       >
-        管理通知渠道
+        {translate("管理通知渠道", "Manage the channels for notification")}
       </Button>
       {computerId && (
         <p className="notification-help">
-          仅使用 {computerName(computerId)} 的通知渠道，渠道配置由该电脑管理。
+          {translate("仅使用 ", "Use only ")}
+          {computerName(computerId)}
+          {translate(
+            " 的通知渠道，渠道配置由该电脑管理。",
+            " the channel of notification, the configuration of which is managed by the computer.",
+          )}
         </p>
       )}
       {error && <MessageFeedback>{error}</MessageFeedback>}
       {managing && (
         <Modal
-          title="管理通知渠道"
+          title={translate("管理通知渠道", "Manage the channels for notification")}
           onClose={() => {
             setManaging(false);
             refresh();
           }}
         >
-          <Suspense fallback={<p>正在加载…</p>}>
+          <Suspense fallback={<p>{translate("正在加载…", "Loading…")}</p>}>
             <NotificationSettings compact onChange={refresh} />
           </Suspense>
         </Modal>

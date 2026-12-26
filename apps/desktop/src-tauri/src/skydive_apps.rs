@@ -1,21 +1,24 @@
 use super::Process;
 use crate::{host_store::HostStore, types::RunRequest};
+use regex::Regex;
 use rusqlite::params;
 use serde_json::{Value, json};
-use std::sync::{Arc, atomic::Ordering};
-use tauri::AppHandle;
+use std::sync::{Arc, LazyLock, atomic::Ordering};
+use tauri::{AppHandle, Manager};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Intent {
     List,
     Count,
     Open(String),
+    Answer(String),
 }
 
 pub(crate) enum Command {
     List,
     Count,
     Open(String),
+    Answer(String),
 }
 
 pub(crate) fn queued_intent(
@@ -94,6 +97,9 @@ fn message_intent(user: &Value) -> Option<Intent> {
         .trim()
         .trim_end_matches(['。', '！', '!', '？', '?', '.']);
     let lower = text.to_ascii_lowercase();
+    if let Some(answer) = arithmetic_answer(&lower) {
+        return Some(Intent::Answer(answer));
+    }
     match lower.as_str() {
         "列出当前运行的桌面应用"
         | "列出正在运行的桌面应用"
@@ -142,6 +148,63 @@ fn message_intent(user: &Value) -> Option<Intent> {
     }
 }
 
+fn arithmetic_answer(text: &str) -> Option<String> {
+    static EXPRESSION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\A(?:请)?(?:帮我)?(?:计算|算一下|calculate[ \t]+)[ \t]*",
+            r"([+-]?[0-9]{1,18})[ \t]*([+＋−－*＊×x/／÷-]|乘以|除以|加|减)[ \t]*",
+            r"([+-]?[0-9]{1,18})(?:[ \t]+([0-9]{1,18})|[ \t]*(?:[=＝]|等于)?)\z",
+        ))
+        .expect("valid arithmetic pattern")
+    });
+    let input = EXPRESSION.captures(text)?;
+    let lhs = input[1].parse::<i128>().ok()?;
+    let rhs = input[3].parse::<i128>().ok()?;
+    let symbol = match &input[2] {
+        "+" | "＋" | "加" => "+",
+        "-" | "−" | "－" | "减" => "−",
+        "*" | "＊" | "×" | "x" | "乘以" => "×",
+        _ => "÷",
+    };
+    if let Some(extra) = input.get(4) {
+        return Some(format!(
+            "「{lhs} {symbol} {rhs}」后面还有「{}」。这个数要怎么参与计算？",
+            extra.as_str()
+        ));
+    }
+    let value = match symbol {
+        "+" => (lhs + rhs).to_string(),
+        "−" => (lhs - rhs).to_string(),
+        "×" => (lhs * rhs).to_string(),
+        _ if rhs == 0 => return Some("除数不能为 0。".into()),
+        _ => exact_quotient(lhs, rhs)?,
+    };
+    Some(format!("{lhs} {symbol} {rhs} = {value}。"))
+}
+
+fn exact_quotient(lhs: i128, rhs: i128) -> Option<String> {
+    let (numerator, denominator) = (lhs.abs(), rhs.abs());
+    let sign = if lhs != 0 && (lhs < 0) != (rhs < 0) {
+        "-"
+    } else {
+        ""
+    };
+    let mut quotient = format!("{sign}{}", numerator / denominator);
+    let mut remainder = numerator % denominator;
+    if remainder != 0 {
+        quotient.push('.');
+        for _ in 0..12 {
+            remainder *= 10;
+            quotient.push(char::from(b'0' + (remainder / denominator) as u8));
+            remainder %= denominator;
+            if remainder == 0 {
+                break;
+            }
+        }
+    }
+    (remainder == 0).then_some(quotient)
+}
+
 pub(crate) async fn resolve(app: &AppHandle, intent: Intent) -> Option<Command> {
     match intent {
         Intent::List => Some(Command::List),
@@ -149,6 +212,7 @@ pub(crate) async fn resolve(app: &AppHandle, intent: Intent) -> Option<Command> 
         Intent::Open(name) => crate::computer_tools::resolve_skydive_application(app, name)
             .await
             .map(Command::Open),
+        Intent::Answer(text) => Some(Command::Answer(text)),
     }
 }
 
@@ -168,9 +232,9 @@ async fn execute_command(
     process: &Process,
     command: Command,
 ) -> Result<(), String> {
-    use tauri::Manager;
     process.authorize_dispatch().await?;
     let text = match command {
+        Command::Answer(text) => text,
         Command::List | Command::Count => {
             let result = tool(app, process, "skydive-local-apps", "computer_apps", json!({})).await?;
             if matches!(command, Command::Count) {
@@ -226,6 +290,7 @@ pub(super) async fn tool(
             "status":"inProgress", "arguments":args,
         }),
     );
+    let started = std::time::Instant::now();
     let result = crate::tool_gateway::agent_call(
         app,
         &process.request.run_id,
@@ -234,6 +299,9 @@ pub(super) async fn tool(
     )
     .await
     .and_then(|receipt| crate::tool_gateway::raw_result(&receipt).map(|value| (value, receipt)));
+    if let Some(log) = app.try_state::<crate::diagnostics::Diagnostics>() {
+        log.outcome("skydive_tool_gateway", started, result.is_ok());
+    }
     if *process.cancel.borrow() || *process.done.borrow() {
         return Err("任务已结束".into());
     }
@@ -281,6 +349,37 @@ fn format_result(result: &Value) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calculates_only_explicit_arithmetic_and_checks_trailing_numbers() {
+        let message = |text: &str| json!({"role":"user","blocks":[{"type":"text","text":text}]});
+        for (text, answer) in [
+            ("计算1020×3000。", "1020 × 3000 = 3060000。"),
+            (
+                "计算1020×3000 50",
+                "「1020 × 3000」后面还有「50」。这个数要怎么参与计算？",
+            ),
+            ("Calculate -5 / 2", "-5 ÷ 2 = -2.5。"),
+            ("帮我算一下 16 减 -9 等于", "16 − -9 = 25。"),
+            ("计算 1 ÷ 0", "除数不能为 0。"),
+        ] {
+            assert_eq!(
+                message_intent(&message(text)),
+                Some(Intent::Answer(answer.into())),
+            );
+        }
+        for text in [
+            "不要计算 1020×3000",
+            "用计算器计算 1020×3000",
+            "计算 1020×3000，然后打开邮件",
+            "计算 1020×3000+50",
+            "计算 12.5×3",
+            "计算 1÷3",
+            "1/2",
+        ] {
+            assert_eq!(message_intent(&message(text)), None, "{text}");
+        }
+    }
 
     #[test]
     fn accepts_only_complete_app_list_messages() {

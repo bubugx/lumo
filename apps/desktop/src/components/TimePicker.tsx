@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
 import { useState } from "react";
 import { Clock3, ChevronDown } from "lucide-react";
@@ -11,7 +12,7 @@ const options = (n: number) =>
 export function TimePicker({
   value,
   onChange,
-  label = "执行时间",
+  label = translate("执行时间", "Implementation time"),
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -21,7 +22,7 @@ export function TimePicker({
   const [hour, minute] = /^\d{2}:\d{2}$/.test(value) ? value.split(":") : ["09", "00"];
   return (
     <Popover
-      label={`选择${label}`}
+      label={translate("选择{0}", "Select {0}", label)}
       open={open}
       onOpenChange={setOpen}
       className="time-picker-popover"
@@ -38,14 +39,14 @@ export function TimePicker({
       <div className="date-time-clock">
         <Clock3 size={15} />
         <Select
-          label={`${label}小时`}
+          label={translate("{0}小时", "{0} hour", label)}
           value={hour}
           options={options(24)}
           onValueChange={(h) => onChange(`${h}:${minute}`)}
         />
         <span>:</span>
         <Select
-          label={`${label}分钟`}
+          label={translate("{0}分钟", "{0} minute", label)}
           value={minute}
           options={options(60)}
           onValueChange={(m) => onChange(`${hour}:${m}`)}
@@ -53,7 +54,7 @@ export function TimePicker({
       </div>
       <div className="date-time-footer">
         <UiButton type="button" className="date-time-confirm" onClick={() => setOpen(false)}>
-          确定
+          {translate("确定", "OK")}
         </UiButton>
       </div>
     </Popover>

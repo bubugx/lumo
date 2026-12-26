@@ -1037,8 +1037,10 @@ fn checkout_paths_preserve_existing_workcopies_and_full_keys() {
 #[cfg(windows)]
 #[test]
 fn windows_workcopy_checks_out_deep_files_without_changing_source() {
+    use std::os::windows::ffi::OsStrExt;
+
     let f = Fixture::new(vec![task("a", "role1", "write", &[], &[])]);
-    let relative = PathBuf::from("nested-component/".repeat(8)).join("deep.txt");
+    let relative = PathBuf::from("nested-component/".repeat(12)).join("deep.txt");
     let file = f.source.join(&relative);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, "original").unwrap();
@@ -1047,7 +1049,7 @@ fn windows_workcopy_checks_out_deep_files_without_changing_source() {
     let (_, target) = f.dispatch();
     let cwd = Path::new(&target.working_directory);
     let copy = cwd.join(&relative);
-    assert!(copy.as_os_str().len() > 260);
+    assert!(copy.as_os_str().encode_wide().count() > 260);
     assert_eq!(fs::read_to_string(&copy).unwrap(), "original");
     workcopy::clean(cwd).unwrap();
     fs::write(copy, "changed").unwrap();

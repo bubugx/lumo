@@ -1,4 +1,5 @@
 import type { ConnectionState } from "./remote-types";
+import { chineseCopy, type Translate } from "./localization.ts";
 import {
   applyContextEvent,
   applyContextEvents,
@@ -99,16 +100,20 @@ const validTask = (task: any): task is DeviceTask =>
       return false;
     }
   })();
-export const deviceTaskStatus = (task: DeviceTask, state?: ConnectionState) =>
+export const deviceTaskStatus = (
+  task: DeviceTask,
+  state?: ConnectionState,
+  translate: Translate = chineseCopy,
+) =>
   !terminal(task) && state?.status !== "connected"
-    ? "等待设备重新上线"
+    ? translate("等待设备重新上线", "Waiting for the device to come online")
     : {
-        dispatching: "正在分派",
-        running: "执行中",
-        approval: "等待审批",
-        completed: "已完成",
-        error: "执行失败",
-        uncertain: "待核对派发结果",
+        dispatching: translate("正在分派", "Dispatching"),
+        running: translate("执行中", "Running"),
+        approval: translate("等待审批", "Awaiting approval"),
+        completed: translate("已完成", "Completed"),
+        error: translate("执行失败", "Execution failed"),
+        uncertain: translate("待核对派发结果", "Dispatch unconfirmed"),
       }[task.status];
 
 /** Acknowledgement means admission, not completion. Observe each computer's

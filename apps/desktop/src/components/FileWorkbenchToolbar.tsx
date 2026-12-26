@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import {
   Children,
   createContext,
@@ -65,7 +66,7 @@ export function FileToolbarHeader() {
     ? Children.toArray(modes.props.children)
         .filter(isValidElement<{ children?: ReactNode; disabled?: boolean }>)
         .map((mode, index) => ({
-          label: `查看${mode.props.children}`,
+          label: translate("查看{0}", "Viewing {0}", mode.props.children),
           disabled: mode.props.disabled,
           onSelect: () =>
             actions.current
@@ -74,18 +75,44 @@ export function FileToolbarHeader() {
         }))
     : [];
   const secondary = [
-    { key: "reveal", label: "在文件夹中显示", node: desktop && reveal },
-    { key: "search", label: "搜索项目内容", node: search },
-    { key: "extensions", label: "安装和管理 VS Code 扩展", node: extensions },
-    { key: "terminal", label: "打开或收起项目终端", node: desktop && terminal },
-    { key: "reference", label: "将文件添加到会话", node: reference },
-    { key: "refresh", label: "刷新文件与变更", node: refresh },
+    {
+      key: "reveal",
+      label: translate("在文件夹中显示", "Show in folder"),
+      node: desktop && reveal,
+    },
+    { key: "search", label: translate("搜索项目内容", "Search project content"), node: search },
+    {
+      key: "extensions",
+      label: translate("安装和管理 VS Code 扩展", "Install and manage VS Code extensions"),
+      node: extensions,
+    },
+    {
+      key: "terminal",
+      label: translate("打开或收起项目终端", "Open or collapse project terminal"),
+      node: desktop && terminal,
+    },
+    {
+      key: "reference",
+      label: translate("将文件添加到会话", "Add File to Session"),
+      node: reference,
+    },
+    {
+      key: "refresh",
+      label: translate("刷新文件与变更", "Refresh files and changes"),
+      node: refresh,
+    },
   ].filter((action) => action.node);
   return (
     <div ref={actions} className="workspace-viewer-header" data-empty={empty || undefined}>
-      {empty && <span className="workspace-toolbar-label">文件预览</span>}
+      {empty && (
+        <span className="workspace-toolbar-label">{translate("文件预览", "File Preview")}</span>
+      )}
       {modeItems.length > 0 && (
-        <div className="workspace-view-modes" role="group" aria-label="文件显示方式">
+        <div
+          className="workspace-view-modes"
+          role="group"
+          aria-label={translate("文件显示方式", "File display mode")}
+        >
           {modes}
         </div>
       )}
@@ -111,7 +138,7 @@ export function FileToolbarHeader() {
       {secondary.length > 0 && (
         <span className="workspace-toolbar-overflow">
           <Menu
-            label="更多文件操作"
+            label={translate("更多文件操作", "More file operations")}
             items={[
               ...modeItems,
               ...secondary.map((action) => ({

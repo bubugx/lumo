@@ -1,13 +1,16 @@
+import { t as translate } from "../lib/i18n";
+import { messageFilePreviewLimit } from "@lumo/protocol/message-files";
 import { useEffect, useMemo, useState } from "react";
 import { useConversationSource } from "../lib/conversation-source";
 import { desktop } from "../lib/bridge";
 import { artifactInventory, cachedArtifactInventory } from "../lib/artifact-inventory";
 import { useHub } from "../lib/store";
 import { Button } from "@lumo/ui";
-import { FileText, Image, Table2, Presentation, FileArchive, ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronRight } from "lucide-react";
 import type { Message } from "../lib/types";
 import { artifactFiles, runMessageArtifacts, type MessageArtifact } from "../lib/message-artifacts";
 import { openArtifact } from "../lib/file-preview";
+import { FileTypeIcon } from "./FileTypeIcon";
 export function MessageArtifacts({ message, sessionId }: { message: Message; sessionId: string }) {
   const source = useConversationSource();
   const session = source?.session || useHub.getState().sessions.find((t) => t.id === sessionId);
@@ -63,46 +66,47 @@ export function MessageArtifacts({ message, sessionId }: { message: Message; ses
       : candidates;
   if (!artifacts.length || message.status === "thinking") return null;
   return (
-    <section className="message-artifacts" aria-label="交付产物">
+    <section className="message-artifacts" aria-label={translate("交付产物", "Deliverables")}>
       <div className="message-artifacts-heading">
-        文件产物 <span>{artifacts.length}</span>
+        {translate("文件产物", "Output files")}
+        <span>{artifacts.length}</span>
       </div>
-      {(expanded ? artifacts : artifacts.slice(0, 5)).map((file) => {
-        const Icon = /^(PPT|PPTX|ODP)$/.test(file.extension)
-          ? Presentation
-          : /^(XLSX?|CSV|TSV|ODS)$/.test(file.extension)
-            ? Table2
-            : /^(PNG|JPE?G|WEBP|SVG|GIF|AVIF|FIG|SKETCH|DESIGN)$/.test(file.extension)
-              ? Image
-              : file.extension === "ZIP"
-                ? FileArchive
-                : FileText;
-        return (
-          <Button
-            key={file.path}
-            className="message-artifact-card"
-            title={file.path}
-            data-message-file={file.path}
-            onClick={() => openArtifact(file.path, false, sessionId, "user", undefined, message.id)}
-          >
-            <span className="message-artifact-icon">
-              <Icon size={22} />
-            </span>
-            <span className="message-artifact-name">
-              {file.name}
-              <small>{file.extension}</small>
-            </span>
-            <ArrowUpRight size={15} />
-          </Button>
-        );
-      })}
-      {artifacts.length > 5 && (
+      {(expanded ? artifacts : artifacts.slice(0, messageFilePreviewLimit)).map((file) => (
+        <Button
+          key={file.path}
+          className="message-artifact-card"
+          title={file.path}
+          data-message-file={file.path}
+          onClick={() => openArtifact(file.path, false, sessionId, "user", undefined, message.id)}
+        >
+          <span className="message-artifact-icon">
+            <FileTypeIcon path={file.path} size={22} />
+          </span>
+          <span className="message-artifact-name">
+            {file.name}
+            <small>{file.extension}</small>
+          </span>
+          <ArrowUpRight size={15} aria-hidden="true" />
+        </Button>
+      ))}
+      {artifacts.length > messageFilePreviewLimit && (
         <Button
           className="changes-expand"
           aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
         >
-          {expanded ? "收起产物" : `展开其余 ${artifacts.length - 5} 个产物`}
+          {expanded
+            ? translate("收起产物", "Collapse outputs")
+            : translate(
+                "再显示 {0} 个产物",
+                "Show {0} more outputs",
+                artifacts.length - messageFilePreviewLimit,
+              )}
+          {expanded ? (
+            <ChevronDown size={14} aria-hidden="true" />
+          ) : (
+            <ChevronRight size={14} aria-hidden="true" />
+          )}
         </Button>
       )}
     </section>

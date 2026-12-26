@@ -19,6 +19,7 @@ import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import shots from "./product-shots.json";
 import { publicMarketplace, publicPlatformFeatures } from "./site-settings";
+import { useWebsiteLanguage } from "./language";
 import "./home.less";
 const OrbitScene = lazy(() => import("./OrbitScene"));
 gsap.registerPlugin(ScrollTrigger);
@@ -40,6 +41,7 @@ function Shot({ name, alt }) {
   );
 }
 export default function Home() {
+  const { t, locale } = useWebsiteLanguage();
   const root = useRef(null);
   const agentPanel = useRef(null);
   const [more, setMore] = useState(false);
@@ -105,43 +107,55 @@ export default function Home() {
     );
     return () => mm.revert();
   }, []);
+  useLayoutEffect(() => {
+    ScrollTrigger.refresh();
+  }, [locale]);
   if (location.hash === "#download") return <Navigate to="/download" replace />;
   return (
     <main className="lumo-home" ref={root}>
       <section className="lh-hero">
         <div className="lh-copy">
           <div className="lh-kicker">
-            <span /> YOUR IDEAS. IN GOOD COMPANY.
+            <span /> {t("好想法，有好搭档。", "YOUR IDEAS. IN GOOD COMPANY.")}
           </div>
           <h1>
-            一个想法，
+            {t("一个想法，", "One idea.")}
             <br />
-            无限<span className="word-purple">可能。</span>
-            <svg viewBox="0 0 300 18" aria-hidden="true">
-              <path d="M4 14 Q140 -5 292 9" />
-            </svg>
+            {t("无限", "Endless ")}
+            <span className="word-purple">
+              {t("可能。", "possibilities.")}
+              <svg viewBox="0 0 300 18" aria-hidden="true">
+                <path d="M4 14 Q140 -5 292 9" />
+              </svg>
+            </span>
           </h1>
           <p>
-            把灵感带进你的个人 AI 工作台。
-            <br />
-            连接 Agent、知识与工具，
-            <br className="mobile-break" />
-            让想法在同一个工作台成为现实。
+            {t(
+              "把灵感带进你的个人 AI 工作台。连接 Agent、知识与工具，让想法在同一个工作台成为现实。",
+              "Bring inspiration to your personal AI workbench. Connect agents, knowledge, and tools to turn ideas into real work in one place.",
+            )}
           </p>
           <div className="lh-actions">
             <Link to="/download" className="lh-button">
-              下载 Lumo <ArrowUpRight size={18} />
+              {t("下载 Lumo", "Download Lumo")} <ArrowUpRight size={18} />
             </Link>
             <a href="#workspace" className="lh-secondary">
-              探索工作台 <ArrowDown size={16} />
+              {t("探索工作台", "Explore the workbench")} <ArrowDown size={16} />
             </a>
           </div>
           <div className="lh-assurance">
-            <ShieldCheck size={14} /> 本地优先 <span>·</span> 无需账户 <span>·</span>{" "}
-            你的工作，由你掌握
+            <ShieldCheck size={14} /> {t("本地优先", "Local-first")} <span>·</span>{" "}
+            {t("无需账户", "No account required")} <span>·</span>{" "}
+            {t("你的工作，由你掌握", "You control your work")}
           </div>
         </div>
-        <div className="lh-art" aria-label="戴着紫色魔法帽、手持魔杖的 Lumo 3D 吉祥物">
+        <div
+          className="lh-art"
+          aria-label={t(
+            "戴着紫色魔法帽、手持魔杖的 Lumo 3D 吉祥物",
+            "Lumo’s 3D mascot wearing a purple wizard hat and holding a wand",
+          )}
+        >
           <div className="art-grid" />
           <div className="art-glow" />
           <Suspense fallback={<div className="scene-loading" />}>
@@ -153,7 +167,7 @@ export default function Home() {
             </span>
             <div>
               <strong>Codex</strong>
-              <small>让想法落地</small>
+              <small>{t("让想法落地", "Bring ideas to life")}</small>
             </div>
             <i />
           </div>
@@ -161,29 +175,33 @@ export default function Home() {
             <span className="agent-logo claude-glyph">✳</span>
             <div>
               <strong>Claude Code</strong>
-              <small>多一种思考方式</small>
+              <small>{t("多一种思考方式", "Think another way")}</small>
             </div>
           </div>
           <div className="agent-float float-context">
             <Layers size={17} />
-            <span>随时接续当前任务</span>
+            <span>{t("随时接续当前任务", "Resume your task anytime")}</span>
           </div>
-          <span className="art-coordinate">LUMO / YOUR AI COMPANION</span>
-          <span className="scene-hint">拖动转一转 · 轻点打招呼</span>
+          <span className="art-coordinate">
+            {t("LUMO / 你的 AI 搭档", "LUMO / YOUR AI COMPANION")}
+          </span>
+          <span className="scene-hint">
+            {t("拖动转一转 · 轻点打招呼", "Drag to rotate · Tap to say hello")}
+          </span>
         </div>
         <div className="hero-baseline">
-          <span>LESS SWITCHING. MORE CREATING.</span>
+          <span>{t("少一点切换，多一点创造。", "LESS SWITCHING. MORE CREATING.")}</span>
           <a href="#workspace">
-            向下探索 <ArrowDown size={13} />
+            {t("向下探索", "Explore below")} <ArrowDown size={13} />
           </a>
-          <span>01 — THE BEGINNING</span>
+          <span>{t("01 — 从这里开始", "01 — THE BEGINNING")}</span>
         </div>
       </section>
-      <section className="lh-agents" aria-label="支持的 Agent">
+      <section className="lh-agents" aria-label={t("支持的 Agent", "Supported agents")}>
         <p>
-          你喜欢的 Agent，
+          {t("你喜欢的 Agent，", "Your favorite agents,")}
           <br />
-          <strong>在同一个工作台使用。</strong>
+          <strong>{t("在同一个工作台使用。", "together in one workbench.")}</strong>
         </p>
         <div className="agent-names">
           <span>
@@ -200,7 +218,8 @@ export default function Home() {
           </span>
         </div>
         <UiButton onClick={() => setMore((v) => !v)} aria-expanded={more} aria-controls="lh-more">
-          {more ? "收起列表" : "更多 Agent"} <ChevronDown size={16} />
+          {more ? t("收起列表", "Show fewer agents") : t("更多 Agent", "More agents")}{" "}
+          <ChevronDown size={16} />
         </UiButton>
       </section>
       <div
@@ -224,7 +243,7 @@ export default function Home() {
             "Pi ACP",
             "oh-my-pi",
             "Hermes Agent",
-            "自定义兼容协议 Agent",
+            t("自定义兼容协议 Agent", "Custom protocol-compatible agents"),
           ].map((agent) => (
             <span key={agent}>{agent}</span>
           ))}
@@ -233,19 +252,16 @@ export default function Home() {
       <section className="lh-workspace lh-container" id="workspace">
         <div className="section-heading" data-reveal>
           <div>
-            <span className="lh-kicker">01 / A SPACE TO CREATE</span>
+            <span className="lh-kicker">{t("01 / 创造空间", "01 / A SPACE TO CREATE")}</span>
             <h2>
-              专注创造，
-              <br />
-              随时接续手头的任务。
+              {t("专注创造，随时接续手头的任务。", "Stay focused. Pick up where you left off.")}
             </h2>
           </div>
           <p>
-            对话、终端、浏览器与代码变更，
-            <br />
-            在一个空间自然流动。
-            <br />
-            让想法一步步成为成果。
+            {t(
+              "对话、终端、浏览器与代码变更，在一个空间自然流动。让想法一步步成为成果。",
+              "Move between conversations, terminals, the browser, and code changes in one place. Take an idea through to a finished result.",
+            )}
           </p>
         </div>
         <div className="workspace-perspective">
@@ -257,18 +273,24 @@ export default function Home() {
                 <i />
               </span>
               <span>
-                <ShieldCheck size={12} /> 你的本地工作台
+                <ShieldCheck size={12} /> {t("你的本地工作台", "Your local workbench")}
               </span>
               <span>Lumo ↗</span>
             </div>
-            <Shot name="workbench" alt="Lumo 实际工作台：Agent 会话、任务计划与成果交付界面" />
+            <Shot
+              name="workbench"
+              alt={t(
+                "Lumo 实际工作台：Agent 会话、任务计划与成果交付界面",
+                "The Lumo workbench showing an agent session, task plan, and deliverables",
+              )}
+            />
           </div>
         </div>
         <div className="workspace-caption">
           <span>
-            <i /> REAL WORKSPACE. REAL POSSIBILITIES.
+            <i /> {t("真实的工作台，更多可能。", "REAL WORKSPACE. REAL POSSIBILITIES.")}
           </span>
-          <span>你的工具，终于在一起。</span>
+          <span>{t("你的工具，终于在一起。", "Your tools, together at last.")}</span>
         </div>
         <div className="lh-features">
           {(
@@ -276,22 +298,36 @@ export default function Home() {
               [
                 Command,
                 "01",
-                "熟悉的 Agent，更顺手。",
-                "在客户端管理 Agent 安装与更新，自由切换模型，引用文件、检查变更。",
+                t("熟悉的 Agent，更顺手。", "Familiar agents, easier to use."),
+                t(
+                  "在客户端管理 Agent 安装与更新，自由切换模型，引用文件、检查变更。",
+                  "Install and update agents, switch models, reference files, and review changes from the desktop app.",
+                ),
               ],
               [
                 Layers,
                 "02",
-                publicPlatformFeatures ? "不同的视角，同一个目标。" : "任务进展，一目了然。",
                 publicPlatformFeatures
-                  ? "为不同角色安排任务，在右侧工作流查看依赖、实时执行与复核返工。"
-                  : "在任务列表查看执行进度，回到对应会话继续处理。",
+                  ? t("不同的视角，同一个目标。", "Different perspectives, one goal.")
+                  : t("任务进展，一目了然。", "See how your tasks are progressing."),
+                publicPlatformFeatures
+                  ? t(
+                      "为不同角色安排任务，在右侧工作流查看依赖、实时执行与复核返工。",
+                      "Assign tasks to different roles and follow dependencies, live execution, and review cycles in the workflow panel.",
+                    )
+                  : t(
+                      "在任务列表查看执行进度，回到对应会话继续处理。",
+                      "Track progress in the task list and open the linked conversation to continue the work.",
+                    ),
               ],
               [
                 BookOpen,
                 "03",
-                "让积累，成为下一步。",
-                "本地解析文档，结合全文与语义检索，把属于你的知识带入每一次对话。",
+                t("让积累，成为下一步。", "Build on what you know."),
+                t(
+                  "本地解析文档，结合全文与语义检索，把属于你的知识带入每一次对话。",
+                  "Parse documents locally and bring your knowledge into conversations with full-text and semantic search.",
+                ),
               ],
             ] as const
           ).map(([Icon, n, title, text]) => (
@@ -309,38 +345,43 @@ export default function Home() {
       <section className="lh-extension">
         <div className="lh-container extension-inner">
           <div className="extension-copy" data-reveal>
-            <span className="lh-kicker">02 / MAKE IT YOURS</span>
-            <h2>
-              你的工作方式，
-              <br />
-              不必设限。
-            </h2>
+            <span className="lh-kicker">{t("02 / 你的工作方式", "02 / MAKE IT YOURS")}</span>
+            <h2>{t("你的工作方式，不必设限。", "Make the workbench your own.")}</h2>
             <p>
-              知识空间、专属工具、下一种灵感。
-              <br />
-              用插件拓展能力，让工作台长成你想要的样子。
+              {t(
+                "知识空间、专属工具、下一种灵感。用插件拓展能力，让工作台长成你想要的样子。",
+                "Add knowledge spaces, your own tools, and room for the next idea. Plugins make the workbench fit the way you work.",
+              )}
             </p>
             {publicMarketplace && (
               <Link to="/plugins" className="lh-button light">
-                探索插件市场 <Puzzle size={17} />
+                {t("探索插件市场", "Explore the marketplace")} <Puzzle size={17} />
               </Link>
             )}
             {publicPlatformFeatures && (
               <Link to="/docs/plugins" className="extension-doc">
-                也可以，亲手创造一种可能 <ArrowUpRight size={14} />
+                {t("也可以，亲手创造一种可能", "Or build a plugin of your own")}{" "}
+                <ArrowUpRight size={14} />
               </Link>
             )}
             <div className="extension-tags">
-              <span>知识管理</span>
-              <span>工具集成</span>
-              <span>自由扩展</span>
+              <span>{t("知识管理", "Knowledge management")}</span>
+              <span>{t("工具集成", "Tool integration")}</span>
+              <span>{t("自由扩展", "Extensible")}</span>
             </div>
           </div>
           <div className="extension-shot" data-reveal>
             <div className="extension-label">
-              <BookOpen size={16} /> 知识空间 <span>PLUGIN / 001</span>
+              <BookOpen size={16} /> {t("知识空间", "Knowledge Space")}{" "}
+              <span>{t("插件 / 001", "PLUGIN / 001")}</span>
             </div>
-            <Shot name="knowledge" alt="Lumo 知识空间插件的 Markdown 编辑、知识库与预览界面" />
+            <Shot
+              name="knowledge"
+              alt={t(
+                "Lumo 知识空间插件的 Markdown 编辑、知识库与预览界面",
+                "Markdown editor, knowledge library, and preview in the Lumo Knowledge Space plugin",
+              )}
+            />
           </div>
         </div>
       </section>
@@ -348,54 +389,59 @@ export default function Home() {
         <div className="mobile-art" data-reveal>
           <div className="mobile-orbit" />
           <div className="phone-frame">
-            <Shot name="mobile-chat" alt="Lumo 手机端连接桌面后继续 Codex 会话的真实界面" />
+            <Shot
+              name="mobile-chat"
+              alt={t(
+                "Lumo 手机端连接桌面后继续 Codex 会话的真实界面",
+                "The Lumo mobile app continuing a Codex session from a paired desktop",
+              )}
+            />
           </div>
           <div className="connection-pill">
-            <span /> 安全连接到你的桌面 <Check size={13} />
+            <span /> {t("安全连接到你的桌面", "Securely connected to your desktop")}{" "}
+            <Check size={13} />
           </div>
         </div>
         <div className="mobile-copy" data-reveal>
-          <span className="lh-kicker">03 / STAY IN THE FLOW</span>
-          <h2>
-            离开桌面，
-            <br />
-            灵感继续在线。
-          </h2>
+          <span className="lh-kicker">{t("03 / 灵感在线", "03 / STAY IN THE FLOW")}</span>
+          <h2>{t("离开桌面，灵感继续在线。", "Step away from the desk. Keep the idea going.")}</h2>
           <p>
-            换一块屏幕，不中断思路。
-            <br />
-            在手机上查看任务、继续对话、回应授权，
-            <br />
-            随时回到正在发生的创造。
+            {t(
+              "换一块屏幕，不中断思路。在手机上查看任务、继续对话、回应授权，随时回到正在发生的创造。",
+              "Switch screens without losing your train of thought. Check tasks, continue conversations, and respond to approval requests on your phone.",
+            )}
           </p>
           <ul>
             <li>
-              <Smartphone size={17} /> iOS 与 Android，随手连接
+              <Smartphone size={17} />{" "}
+              {t("iOS 与 Android，随手连接", "Connect from iOS or Android")}
             </li>
             <li>
-              <ShieldCheck size={17} /> 加密配对，桌面确认后开放远程操作
+              <ShieldCheck size={17} />{" "}
+              {t(
+                "加密配对，桌面确认后开放远程操作",
+                "Encrypted pairing with desktop approval for remote access",
+              )}
             </li>
           </ul>
           <a href="/connect" className="lh-button mobile-connect-button">
-            探索移动连接 <ArrowUpRight size={16} />
+            {t("探索移动连接", "Explore mobile connection")} <ArrowUpRight size={16} />
           </a>
         </div>
       </section>
       <section className="lh-cta">
         <div className="cta-orbit" />
         <div data-reveal>
-          <span className="lh-kicker">GREAT THINGS START WITH AN IDEA.</span>
-          <h2>
-            下一个好想法，
-            <br />
-            我们一起完成。
-          </h2>
+          <span className="lh-kicker">
+            {t("好成果，从一个想法开始。", "GREAT THINGS START WITH AN IDEA.")}
+          </span>
+          <h2>{t("下一个好想法，我们一起完成。", "Let’s bring your next idea to life.")}</h2>
           <Link to="/download" className="lh-button">
-            开始使用 Lumo <Download size={17} />
+            {t("开始使用 Lumo", "Get started with Lumo")} <Download size={17} />
           </Link>
-          <p>为你的下一次创造，留一个位置。</p>
+          <p>{t("为你的下一次创造，留一个位置。", "Make room for your next project.")}</p>
         </div>
-        <span className="cta-signature">Made for your next idea.</span>
+        <span className="cta-signature">{t("为你的下一个想法。", "Made for your next idea.")}</span>
       </section>
     </main>
   );

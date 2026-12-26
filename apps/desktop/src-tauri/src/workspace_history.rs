@@ -180,8 +180,9 @@ pub(crate) fn restore_session(
     file: &Path,
     session: &mut Value,
     db: &mut Option<Connection>,
+    cancelled: impl Fn() -> bool,
 ) -> Result<(), String> {
-    restore_session_with_pages(file, session, db, 0, None)
+    restore_session_with_pages(file, session, db, 0, None, cancelled)
 }
 
 // Reuse the actual validated compressed bytes. An index is only eligible if
@@ -222,6 +223,7 @@ fn restore_session_with_pages(
     db: &mut Option<Connection>,
     si: usize,
     mut pages: Option<&mut StartupPages>,
+    cancelled: impl Fn() -> bool,
 ) -> Result<(), String> {
     for (mi, message) in session
         .get_mut("messages")
@@ -230,6 +232,9 @@ fn restore_session_with_pages(
         .flatten()
         .enumerate()
     {
+        if cancelled() {
+            return Err("会话历史读取已取消".into());
+        }
         if message.get("_history").is_none() {
             continue;
         }
@@ -245,6 +250,9 @@ fn restore_session_with_pages(
         let mut deferred = pages.as_deref_mut().filter(|_| !active(message));
         let mut parts = Vec::new();
         for id in refs(message)? {
+            if cancelled() {
+                return Err("会话历史读取已取消".into());
+            }
             let hash = id.as_str().ok_or(INVALID)?;
             let (page, body, len) = read_page(&mut query, hash)?;
             if let Some(packet) = deferred.as_deref_mut() {
@@ -283,7 +291,7 @@ fn restore_session_with_pages(
 }
 
 pub(crate) fn hydrate_session(file: &Path, session: &mut Value) -> Result<(), String> {
-    restore_session(file, session, &mut None)
+    restore_session(file, session, &mut None, || false)
 }
 // Only hand the renderer a base for the exact validated on-disk generation.
 // Externally edited metadata can still be loaded, but requires a full save.
@@ -343,7 +351,7 @@ fn hydrate_inner(
         .enumerate()
     {
         if session_id.is_none_or(|id| session["id"] == id) {
-            restore_session_with_pages(file, session, &mut db, si, pages.as_deref_mut())?;
+            restore_session_with_pages(file, session, &mut db, si, pages.as_deref_mut(), || false)?;
         }
     }
     if session_id.is_none() {

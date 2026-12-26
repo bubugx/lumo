@@ -1,3 +1,5 @@
+import { ThemedTextInput } from "./MobileControls";
+import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
 import {
   View,
@@ -5,26 +7,47 @@ import {
   Pressable,
   ScrollView,
   ActivityIndicator,
-  TextInput,
   useWindowDimensions,
 } from "react-native";
 import { connection, type MobileSession } from "./connection";
-import { colors } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import Ionicons from "./MobileIcon";
 const labels: Record<string, string> = {
-  active: "协作中",
-  paused: "已暂停",
-  waiting: "待补充",
-  complete: "已完成",
-  error: "执行失败",
-  pending: "待执行",
-  running: "执行中",
-  completed: "已完成",
-  cancelled: "已停止",
-  superseded: "已调整",
+  get active() {
+    return localize("协作中", "Collaborating");
+  },
+  get paused() {
+    return localize("已暂停", "Paused");
+  },
+  get waiting() {
+    return localize("待补充", "Needs more details");
+  },
+  get complete() {
+    return localize("已完成", "Completed");
+  },
+  get error() {
+    return localize("执行失败", "Execution failed");
+  },
+  get pending() {
+    return localize("待执行", "Ready to run");
+  },
+  get running() {
+    return localize("执行中", "Running");
+  },
+  get completed() {
+    return localize("已完成", "Completed");
+  },
+  get cancelled() {
+    return localize("已停止", "Stopped");
+  },
+  get superseded() {
+    return localize("已调整", "Revised");
+  },
 };
 export function TeamTasks({ session, connected }: { session?: MobileSession; connected: boolean }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const { height } = useWindowDimensions();
   const [expanded, setExpanded] = useState(false),
     [busy, setBusy] = useState(false);
@@ -61,7 +84,13 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
       });
     } catch (error) {
       if (current.current === owner && generation.current === version)
-        setError(`操作结果尚未确认，请核对团队状态后手动重试。${(error as Error).message}`);
+        setError(
+          localize(
+            "操作结果尚未确认，请核对团队状态后手动重试。{1}",
+            "The result is unconfirmed. Review the team's status before trying again. {1}",
+            (error as Error).message,
+          ),
+        );
     } finally {
       setBusy(false);
     }
@@ -77,7 +106,7 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="团队任务清单"
+            accessibilityLabel={localize("团队任务清单", "Team task list")}
             accessibilityState={{ expanded }}
             aria-expanded={expanded}
             onPress={() => setExpanded((v) => !v)}
@@ -91,8 +120,10 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
           >
             <Ionicons name="people-outline" size={18} color={colors.accent} />
             <Text style={[styles.contextText, { flex: 1 }]} numberOfLines={1}>
-              团队 · {labels[team.status] || "协作任务"} · {team.completedCount}/{team.taskCount}
-              {team.interaction ? " · 待确认" : ""}
+              {localize("团队 ·", "Team ·")}{" "}
+              {labels[team.status] || localize("协作任务", "Team tasks")} · {team.completedCount}/
+              {team.taskCount}
+              {team.interaction ? localize(" · 待确认", " · Awaiting confirmation") : ""}
             </Text>
             <Ionicons
               name={expanded ? "chevron-up" : "chevron-down"}
@@ -103,7 +134,11 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
           {team.hostManaged && (team.status === "active" || team.status === "paused") && (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={team.status === "active" ? "暂停团队协作" : "继续团队协作"}
+              accessibilityLabel={
+                team.status === "active"
+                  ? localize("暂停团队协作", "Pause team")
+                  : localize("继续团队协作", "Resume team")
+              }
               disabled={!connected || busy}
               onPress={() => void control(team.status === "active" ? "pause" : "resume")}
               style={{
@@ -127,7 +162,7 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
           )}
         </View>
         <ScrollView
-          accessibilityLabel="团队执行详情"
+          accessibilityLabel={localize("团队执行详情", "Team execution details")}
           style={{ maxHeight: Math.min(280, height * 0.3), display: expanded ? "flex" : "none" }}
           keyboardShouldPersistTaps="handled"
           nestedScrollEnabled
@@ -141,7 +176,7 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
               showsHorizontalScrollIndicator={false}
               style={{ marginTop: 6 }}
               contentContainerStyle={{ gap: 6 }}
-              accessibilityLabel="成员工作状态"
+              accessibilityLabel={localize("成员工作状态", "Team member status")}
             >
               {team.members.map((member) => (
                 <View
@@ -188,14 +223,21 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
                     { fontSize: 11, color: colors.muted, paddingVertical: 6 },
                   ]}
                 >
-                  设备离线 · 显示上次同步状态
+                  {localize(
+                    "设备离线 · 显示上次同步状态",
+                    "Device offline · Showing last synced status",
+                  )}
                 </Text>
               )}
               <View
                 style={{ flexDirection: "row", gap: 6, paddingVertical: 10 }}
-                accessibilityLabel="执行阶段"
+                accessibilityLabel={localize("执行阶段", "Execution stage")}
               >
-                {["规划分工", "成员执行", "交付复核"].map((name, index) => (
+                {[
+                  localize("规划分工", "Planning"),
+                  localize("成员执行", "Team execution"),
+                  localize("交付复核", "Delivery review"),
+                ].map((name, index) => (
                   <Text
                     key={name}
                     style={[
@@ -232,7 +274,8 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
                   }}
                 >
                   <Text style={[styles.contextText, { fontSize: 12 }]}>
-                    {member.name} · {member.label} · {member.completed}/{member.total} 项完成
+                    {member.name} · {member.label} · {member.completed}/{member.total}{" "}
+                    {localize("项完成", "completed")}
                   </Text>
                   <Text
                     style={[
@@ -284,7 +327,7 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
                         style={[styles.contextText, { fontSize: 11, color: colors.muted }]}
                         numberOfLines={1}
                       >
-                        {task.name} · {labels[task.status] || "待执行"}
+                        {task.name} · {labels[task.status] || localize("待执行", "Ready to run")}
                       </Text>
                       {!!task.waitingReason && (
                         <Text
@@ -301,7 +344,11 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
                 ))}
                 {team.taskCount > team.tasks.length && (
                   <Text style={[styles.contextText, { fontSize: 11, color: colors.muted }]}>
-                    显示最近 {team.tasks.length} 项，完整历史可在电脑查看
+                    {localize("显示最近", "Showing the latest")} {team.tasks.length}{" "}
+                    {localize(
+                      "项，完整历史可在电脑查看",
+                      "items. See the full history on your computer.",
+                    )}
                   </Text>
                 )}
               </View>
@@ -316,11 +363,12 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
                 >
                   <Text style={[styles.contextText, { fontSize: 12 }]}>
                     {team.review.verdict === "pass"
-                      ? "最近复核通过"
+                      ? localize("最近复核通过", "Latest review passed")
                       : team.review.verdict === "changes_requested"
-                        ? "最近复核要求返工"
-                        : "最近复核存在阻塞"}{" "}
-                    · 返工 {team.reworkRounds || 0}/{team.maxReworkRounds ?? 2} 轮
+                        ? localize("最近复核要求返工", "Latest review requested changes")
+                        : localize("最近复核存在阻塞", "Latest review is blocked")}{" "}
+                    {localize("· 返工", "· Rework:")} {team.reworkRounds || 0}/
+                    {team.maxReworkRounds ?? 2} {localize("轮", "rounds")}
                   </Text>
                   {team.review.evidence.map((item, index) => (
                     <Text
@@ -344,6 +392,8 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
 }
 
 function TeamDecision({ session, connected }: { session: MobileSession; connected: boolean }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const request = session.teamRun!.interaction!,
     [answer, setAnswer] = useState(""),
     [busy, setBusy] = useState(false);
@@ -375,7 +425,13 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
       });
     } catch (e) {
       if (current.current === owner && generation.current === version)
-        setError(`操作结果尚未确认，请核对团队状态后手动重试。${(e as Error).message}`);
+        setError(
+          localize(
+            "操作结果尚未确认，请核对团队状态后手动重试。{1}",
+            "The result is unconfirmed. Review the team's status before trying again. {1}",
+            (e as Error).message,
+          ),
+        );
     } finally {
       setBusy(false);
     }
@@ -401,11 +457,13 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
   );
   return (
     <View
-      accessibilityLabel="团队需要你的确认"
+      accessibilityLabel={localize("团队需要你的确认", "The team needs your confirmation")}
       style={{ gap: 10, paddingTop: 12, paddingBottom: 6 }}
     >
       <Text style={{ color: colors.text, fontWeight: "600" }}>
-        {question ? "确认需求后继续" : "补充团队角色"}
+        {question
+          ? localize("确认需求后继续", "Confirm requirements to continue")
+          : localize("补充团队角色", "Add team roles")}
       </Text>
       {!!error && (
         <Text accessibilityRole="alert" style={styles.smallMuted}>
@@ -433,11 +491,15 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
           {request.draft.name}：{request.draft.identity}
         </Text>
       )}
-      <TextInput
-        accessibilityLabel="团队确认回答"
+      <ThemedTextInput
+        accessibilityLabel={localize("团队确认回答", "Team confirmation response")}
         value={answer}
         onChangeText={setAnswer}
-        placeholder={question ? "输入需求细节" : "补充说明（可选）"}
+        placeholder={
+          question
+            ? localize("输入需求细节", "Enter requirement details")
+            : localize("补充说明（可选）", "Additional details (optional)")
+        }
         placeholderTextColor={colors.muted}
         multiline
         maxLength={12000}
@@ -452,11 +514,13 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
         }}
       />
       {question
-        ? button("确认并继续", true)
+        ? button(localize("确认并继续", "Confirm and continue"), true)
         : request.kind === "create_role"
-          ? button("创建并加入群聊", true)
-          : request.roleIds.map((id) => button("确认加入角色", true, id))}
-      {!question && button("暂不加入，调整方案", false)}
+          ? button(localize("创建并加入群聊", "Create and join group chat"), true)
+          : request.roleIds.map((id) =>
+              button(localize("确认加入角色", "Confirm roles"), true, id),
+            )}
+      {!question && button(localize("暂不加入，调整方案", "Revise the plan before joining"), false)}
       {busy && <ActivityIndicator color={colors.accent} />}
     </View>
   );

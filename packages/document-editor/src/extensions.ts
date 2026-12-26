@@ -1,4 +1,5 @@
-import { Node, mergeAttributes } from "@tiptap/core";
+import { t as translate } from "./locale.ts";
+import { Node, mergeAttributes, type Extensions } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Markdown } from "@tiptap/markdown";
@@ -56,10 +57,10 @@ export const Media = Node.create({
       "data-lumo-media": "",
       class: "lde-media",
     }),
-    ["span", {}, HTMLAttributes.name || "媒体"],
+    ["span", {}, HTMLAttributes.name || translate("媒体", "Media")],
   ],
   renderMarkdown: (node) =>
-    `[${node.attrs.caption || node.attrs.name || "媒体"}](lumo-asset:${node.attrs.assetId || ""})`,
+    `[${node.attrs.caption || node.attrs.name || translate("媒体", "Media")}](lumo-asset:${node.attrs.assetId || ""})`,
   addNodeView() {
     return ({ node, editor, getPos }) => {
       const dom = document.createElement("figure");
@@ -68,40 +69,62 @@ export const Media = Node.create({
       let disposed = false,
         objectUrl;
       const media = document.createElement(node.attrs.mime.startsWith("video/") ? "video" : "img");
-      media.setAttribute("aria-label", node.attrs.name || "文档媒体");
       if (media instanceof HTMLVideoElement) {
         media.controls = true;
         media.preload = "metadata";
       } else {
-        media.alt = node.attrs.name || "图片";
         media.loading = "lazy";
       }
       media.style.width = node.attrs.width;
       dom.append(media);
       const caption = document.createElement("figcaption");
-      caption.textContent = node.attrs.caption || node.attrs.name;
+      const originalCaption = () => node.attrs.caption || node.attrs.name;
+      let captionCopy = originalCaption;
+      let importButton: HTMLButtonElement | undefined;
+      function localize() {
+        media.setAttribute(
+          "aria-label",
+          node.attrs.name || translate("文档媒体", "Document media"),
+        );
+        if (media instanceof HTMLImageElement)
+          media.alt = node.attrs.name || translate("图片", "Image");
+        caption.textContent = captionCopy();
+        if (importButton)
+          importButton.textContent = translate("导入并显示网络媒体", "Import and display media");
+      }
+      function setCaption(copy: () => string) {
+        captionCopy = copy;
+        caption.textContent = copy();
+      }
       dom.append(caption);
       media.onerror = () => {
-        if (!disposed) caption.textContent = "媒体无法解码，请检查文件格式或换用兼容的图片/视频。";
+        if (!disposed)
+          setCaption(() =>
+            translate(
+              "媒体无法解码，请检查文件格式或换用兼容的图片/视频。",
+              "Could not decode this media. Check the file type or use a compatible image or video.",
+            ),
+          );
       };
       if (node.attrs.assetId) {
-        caption.textContent = "加载媒体…";
+        setCaption(() => translate("加载媒体…", "Loading media…"));
         invoke("editor.asset", { action: "read", id: node.attrs.assetId })
           .then((value) => {
             if (disposed) return;
             const bytes = Uint8Array.from(atob(value.data), (c) => c.charCodeAt(0));
             objectUrl = URL.createObjectURL(new Blob([bytes], { type: value.mime }));
             media.src = objectUrl;
-            caption.textContent = node.attrs.caption || node.attrs.name;
+            setCaption(originalCaption);
           })
           .catch((e) => {
-            if (!disposed) caption.textContent = "媒体不可用：" + e.message;
+            if (!disposed)
+              setCaption(() => translate("媒体不可用：", "Media unavailable: ") + e.message);
           });
       } else if (safeUrl(node.attrs.src, true)) {
         media.hidden = true;
         const button = document.createElement("button");
         button.type = "button";
-        button.textContent = "导入并显示网络媒体";
+        importButton = button;
         button.onclick = async () => {
           button.disabled = true;
           try {
@@ -120,16 +143,19 @@ export const Media = Node.create({
               }),
             );
           } catch (e) {
-            caption.textContent = e.message;
+            if (!disposed) setCaption(() => e.message);
             button.disabled = false;
           }
         };
         dom.prepend(button);
-      } else caption.textContent = "媒体地址不可用";
+      } else setCaption(() => translate("媒体地址不可用", "Media address unavailable"));
+      localize();
+      window.addEventListener("lumo:language-change", localize);
       return {
         dom,
         destroy() {
           disposed = true;
+          window.removeEventListener("lumo:language-change", localize);
           if (objectUrl) URL.revokeObjectURL(objectUrl);
         },
       };
@@ -168,8 +194,13 @@ export const Image = Node.create({
       dom.className = "lde-media";
       dom.contentEditable = "false";
       button.type = "button";
-      button.textContent = "导入并显示图片";
-      label.textContent = node.attrs.alt || "网络图片";
+      let failure = "";
+      function localize() {
+        button.textContent = translate("导入并显示图片", "Import and display image");
+        label.textContent = failure || node.attrs.alt || translate("网络图片", "Online image");
+      }
+      localize();
+      window.addEventListener("lumo:language-change", localize);
       let disposed = false;
       button.onclick = async () => {
         button.disabled = true;
@@ -192,7 +223,10 @@ export const Image = Node.create({
               ),
             );
         } catch (e) {
-          label.textContent = e.message;
+          if (!disposed) {
+            failure = e.message;
+            localize();
+          }
           button.disabled = false;
         }
       };
@@ -201,6 +235,7 @@ export const Image = Node.create({
         dom,
         destroy() {
           disposed = true;
+          window.removeEventListener("lumo:language-change", localize);
         },
       };
     };
@@ -253,7 +288,7 @@ export const Toggle = Node.create({
   group: "block",
   content: "block+",
   defining: true,
-  addAttributes: () => ({ summary: { default: "展开内容" } }),
+  addAttributes: () => ({ summary: { default: translate("展开内容", "Expand content") } }),
   parseHTML: () => [{ tag: "section[data-toggle]" }],
   renderHTML: ({ node }) => [
     "section",
@@ -282,9 +317,13 @@ export const Toggle = Node.create({
   renderMarkdown: (node, helpers) => helpers.renderChildren(node.content || [], "\n\n"),
 });
 export function documentExtensions({
-  placeholder = "输入内容，/ 插入模块，@ 关注角色…",
+  placeholder = () =>
+    translate(
+      "输入内容，/ 插入模块，@ 关注角色…",
+      "Start typing. Use / to insert a block and @ to mention a role.",
+    ),
   extensions = [],
-} = {}) {
+}: { placeholder?: string | (() => string); extensions?: Extensions } = {}) {
   return [
     StarterKit.configure({
       link: {

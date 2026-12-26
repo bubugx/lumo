@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Loader2, XCircle } from "lucide-react";
@@ -25,18 +26,40 @@ type Task = {
 const terminal = (phase: Phase) =>
   ["succeeded", "failed", "cancelled", "interrupted"].includes(phase);
 const duration = (seconds: number) =>
-  seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
-const labels: Record<Phase, string> = {
-  queued: "等待安装",
-  downloading: "正在下载",
-  executing: "正在安装",
-  verifying: "正在校验",
-  activating: "正在切换版本",
-  succeeded: "安装完成",
-  failed: "安装失败",
-  cancelled: "已取消",
-  interrupted: "安装中断",
-};
+  seconds < 60
+    ? translate("{0} 秒", "{0} seconds", seconds)
+    : translate("{0} 分 {1} 秒", "{0} minutes {1} seconds", Math.floor(seconds / 60), seconds % 60);
+function installationLabel(phase: Phase, operation: "install" | "update") {
+  const updating = operation === "update";
+  switch (phase) {
+    case "queued":
+      return updating
+        ? translate("等待更新", "Waiting to update")
+        : translate("等待安装", "Waiting to install");
+    case "downloading":
+      return translate("正在下载", "Downloading");
+    case "executing":
+      return updating ? translate("正在更新", "Updating") : translate("正在安装", "Installing");
+    case "verifying":
+      return translate("正在校验", "Currently validating");
+    case "activating":
+      return translate("正在切换版本", "Switching versions");
+    case "succeeded":
+      return updating
+        ? translate("更新完成", "Update complete")
+        : translate("安装完成", "Installation complete");
+    case "failed":
+      return updating
+        ? translate("更新失败", "Update failed")
+        : translate("安装失败", "Installation failed");
+    case "cancelled":
+      return translate("已取消", "Canceled");
+    case "interrupted":
+      return updating
+        ? translate("更新中断", "Update interrupted")
+        : translate("安装中断", "Installation interrupted");
+  }
+}
 /** CLI and plugin strategies expose the same lifecycle without sharing permissions. */
 export function InstallationProgress({
   taskId,
@@ -111,7 +134,7 @@ export function InstallationProgress({
   const log = task?.logs && (
     <pre
       ref={logView}
-      aria-label="安装日志"
+      aria-label={translate("安装日志", "Installation Log")}
       tabIndex={0}
       onScroll={(event) => {
         const view = event.currentTarget;
@@ -126,7 +149,7 @@ export function InstallationProgress({
   return (
     <section
       className={`installation-progress${inline ? " installation-progress-inline" : ""}`}
-      aria-label="安装进度"
+      aria-label={translate("安装进度", "Installation Progress")}
     >
       <div className="installation-progress-heading">
         <span role="status" aria-live="polite">
@@ -139,10 +162,11 @@ export function InstallationProgress({
           ) : (
             <Loader2 size={15} className="spin" />
           )}
-          {(task ? labels[task.phase] : "正在准备安装").replaceAll(
-            "安装",
-            operation === "update" ? "更新" : "安装",
-          )}
+          {task
+            ? installationLabel(task.phase, operation)
+            : operation === "update"
+              ? translate("正在准备更新", "Preparing update")
+              : translate("正在准备安装", "Preparing installation")}
         </span>
         {!done && (
           <UiButton
@@ -151,10 +175,10 @@ export function InstallationProgress({
             onClick={() => void cancel()}
           >
             {cancelling || task?.cancelRequested
-              ? "正在取消"
+              ? translate("正在取消", "Canceling")
               : operation === "update"
-                ? "取消更新"
-                : "取消安装"}
+                ? translate("取消更新", "Cancel update")
+                : translate("取消安装", "Cancel installation")}
           </UiButton>
         )}
       </div>
@@ -164,15 +188,17 @@ export function InstallationProgress({
         )}
       {inline && !done && elapsed > 0 && (
         <p>
-          已用时 {duration(elapsed)}
-          {quiet >= 15 && ` · ${duration(quiet)}未收到新日志`}
+          {translate("已用时 ", "Used ")}
+          {duration(elapsed)}
+          {quiet >= 15 &&
+            translate(" · {0}未收到新日志", " {0} No new logs received", duration(quiet))}
         </p>
       )}
       {inline
         ? log
         : log && (
             <details onToggle={scrollToLatest}>
-              <summary>安装日志</summary>
+              <summary>{translate("安装日志", "Installation Log")}</summary>
               {log}
             </details>
           )}

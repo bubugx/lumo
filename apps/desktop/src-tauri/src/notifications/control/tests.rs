@@ -228,6 +228,7 @@ async fn onebot_ingress_to_durable_inbox_and_origin_reply_uses_plain_text_segmen
         &Notice {
             title: "任务完成".into(),
             text: "[CQ:at,qq=all] 只是文本".into(),
+            locale: crate::language::Locale::Chinese,
         },
     )
     .await
@@ -242,6 +243,37 @@ async fn onebot_ingress_to_durable_inbox_and_origin_reply_uses_plain_text_segmen
     server.abort();
     std::fs::remove_dir_all(&state.root).unwrap();
 }
+#[tokio::test]
+async fn wecom_reply_truncates_in_the_notice_language() {
+    let c = channel("wecom");
+    let state = service(&c);
+    ingest(&state, &c, event()).unwrap();
+    let (item, route) = load(&state, &pending(&state).unwrap()[0].id).unwrap();
+    let (tx, mut rx) = mpsc::channel(1);
+    state.control.sockets.lock().await.insert(c.id.clone(), tx);
+    let notice = Notice {
+        title: "Task completed".into(),
+        text: "结果".repeat(3000),
+        locale: crate::language::Locale::English,
+    };
+    let (result, payload) = tokio::join!(
+        adapters::reply(&state, &c, &item, &route, "result", &notice),
+        async {
+            let (payload, ack) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            ack.send(Ok(())).unwrap();
+            payload
+        },
+    );
+    std::fs::remove_dir_all(&state.root).unwrap();
+    result.unwrap();
+    let content = payload["body"]["markdown"]["content"].as_str().unwrap();
+    assert!(content.len() <= 14000);
+    assert!(content.ends_with("… (See the full result in Lumo.)"));
+}
+
 #[tokio::test]
 async fn control_policy_changes_rotate_epoch_and_preserve_redacted_credentials() {
     let mut c = channel("qq-onebot");

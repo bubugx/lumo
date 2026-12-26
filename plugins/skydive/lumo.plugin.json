@@ -2,10 +2,10 @@
   "apiVersion": 1,
   "id": "lumo.skydive",
   "name": "Skydive 电脑操作",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "minimumClientVersion": "0.2.1",
-  "description": "原生电脑操作，启用后优先接管 computer 工具并支持批量执行；可按需开启仅后台执行，停用后恢复 Computer Use。",
-  "permissions": ["computer.control"],
+  "description": "原生电脑操作，支持语音指令、批量执行和仅后台执行；启用后优先接管 computer 工具。",
+  "permissions": ["computer.control", "skydive.voice"],
   "entry": "index.js",
   "icon": "icon.svg"
 }

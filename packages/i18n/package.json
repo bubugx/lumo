@@ -1,0 +1,11 @@
+{
+  "name": "@lumo/i18n",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./official-plugins": "./official-plugins.ts",
+    "./remote-messages": "./remote-messages.ts"
+  }
+}

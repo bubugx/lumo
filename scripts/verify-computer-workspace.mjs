@@ -178,6 +178,124 @@ acceptance: try {
         .computers.map((computer) => [computer.computerId.slice(-1), computer.id]),
     ),
   );
+  if (process.argv.includes("--session-results")) {
+    const currentName = "当前会话完成验收";
+    const backgroundName = "后台会话完成验收";
+    const row = (name) => page.locator(".chat-open").filter({ hasText: name }).first();
+    const dot = (name) => row(name).locator(".session-completed");
+
+    for (const [owner, scope] of [
+      [page, "local"],
+      [hostPages.B, ids.B],
+    ]) {
+      const fallbackName = await owner.evaluate(
+        ({ currentName, backgroundName }) => {
+          const hub = window.__computerQA.hub.getState();
+          const base = hub.sessions[0];
+          hub.update({
+            sessions: [
+              ...hub.sessions,
+              ...[
+                ["live-result", currentName],
+                ["background-result", backgroundName],
+              ].map(([id, name]) => ({
+                ...base,
+                id,
+                name,
+                created: Date.now(),
+                status: "thinking",
+                messages: [],
+                viewedResultId: undefined,
+              })),
+            ],
+          });
+          return base.name;
+        },
+        { currentName, backgroundName },
+      );
+      const publish = async () => {
+        if (scope !== "local") await owner.evaluate(() => window.__computerQA.push());
+      };
+      const complete = async (id, text) => {
+        await owner.evaluate(
+          ({ id, text }) => {
+            const hub = window.__computerQA.hub.getState();
+            hub.update({
+              sessions: hub.sessions.map((session) =>
+                session.id === id
+                  ? {
+                      ...session,
+                      status: "completed",
+                      messages: [
+                        {
+                          id: id + "-reply",
+                          role: "assistant",
+                          time: Date.now(),
+                          status: "completed",
+                          blocks: [{ id: "answer", type: "text", text }],
+                        },
+                      ],
+                    }
+                  : session,
+              ),
+            });
+          },
+          { id, text },
+        );
+        await publish();
+      };
+      await page.evaluate((scope) => window.__computerQA.setScope("sessions", scope), scope);
+      await publish();
+      await row(currentName).click();
+      const conversation = page.locator('.workbench .conversation[data-session-id="live-result"]');
+      await conversation.waitFor();
+      if (scope !== "local")
+        await page.waitForFunction(
+          (id) =>
+            window.__computerQA.devices
+              .snapshotFor(id)
+              ?.snapshot.sessions.some(
+                (session) => session.id === "live-result" && session.messageView === "full",
+              ),
+          scope,
+        );
+      await complete("live-result", "当前会话的完整结果已显示。");
+      await conversation.getByText("当前会话的完整结果已显示。", { exact: true }).waitFor();
+      await row(fallbackName).click();
+      await complete("background-result", "未打开会话的结果已完成。");
+      await dot(backgroundName).waitFor();
+      assert.equal(
+        await owner.evaluate(
+          () =>
+            !!window.__computerQA.hub
+              .getState()
+              .sessions.find((session) => session.id === "live-result").viewedResultId,
+        ),
+        true,
+        `${scope}: result displayed in the current chat must be read after switching away`,
+      );
+      await publish();
+      await dot(currentName).waitFor({ state: "hidden" });
+      await row(backgroundName).click();
+      await page
+        .locator('.workbench .conversation[data-session-id="background-result"]')
+        .getByText("未打开会话的结果已完成。", { exact: true })
+        .waitFor();
+      await owner.waitForFunction(
+        () =>
+          !!window.__computerQA.hub
+            .getState()
+            .sessions.find((session) => session.id === "background-result").viewedResultId,
+      );
+      await publish();
+      await dot(backgroundName).waitFor({ state: "hidden" });
+      checks.push(
+        `${scope === "local" ? "Local" : "Remote"} chat: live results are marked read when visible, background completions stay unread until opened`,
+      );
+    }
+    await report();
+    break acceptance;
+  }
   if (process.argv.includes("--schedule-cleanup")) {
     await hostPages.B.evaluate(() => {
       const hub = window.__computerQA.hub;
@@ -615,15 +733,27 @@ acceptance: try {
       "local and remote use the virtual history and scroll-to-latest after relay pagination",
     );
     const changes = remote.getByRole("region", { name: "本次文件变更" });
-    await changes.getByText("已修改 65 个文件", { exact: true }).waitFor();
-    await changes.getByRole("button", { name: "展开其余 55 个文件", exact: true }).click();
-    await changes.getByRole("button", { name: "source-60.txt", exact: true }).waitFor();
+    await changes.getByText("已编辑 65 个文件", { exact: true }).waitFor();
+    assert.equal(await changes.locator(".message-change-row").count(), 3);
+    await changes.getByRole("button", { name: "再显示 62 个文件", exact: true }).click();
+    await changes.locator('.message-change-row[title="source-60.txt"]').waitFor();
     await changes.getByRole("button", { name: "加载更多变更", exact: true }).click();
-    await changes.getByRole("button", { name: "source-65.txt", exact: true }).waitFor();
-    await changes.getByRole("button", { name: "收起变更", exact: true }).click();
-    assert.equal(await changes.getByRole("button", { name: "source-65.txt" }).count(), 0);
+    const changedFile = changes.locator('.message-change-row[title="source-65.txt"]');
+    await changedFile.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "将文件添加到会话", exact: true }).click();
+    const draftFile = remote.getByRole("button", { name: "移除附件 source-65.txt", exact: true });
+    await draftFile.waitFor();
+    await hostPages.B.waitForFunction(() =>
+      window.__computerQA.calls.some(
+        ({ command, args }) =>
+          command === "read_preview_page" && args.path === "source-65.txt" && args.text === false,
+      ),
+    );
+    await draftFile.click();
+    await changes.getByRole("button", { name: "收起文件", exact: true }).click();
+    assert.equal(await changedFile.count(), 0);
     checks.push(
-      "the shared change summary expands both source-authorized pages and collapses again",
+      "the shared change summary expands both source-authorized pages, attaches a changed file to the remote draft, and collapses again",
     );
     await chooseSkill(remote);
     await hostPages.B.waitForFunction(() =>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowUpRight, Check, Copy, HeartHandshake, MessageCircle } from "lucide-react";
 import { api } from "@lumo/web-shared";
+import { useWebsiteLanguage } from "./language";
 import "./sponsors.less";
 
 type Entry = { id: number; name: string; description: string; url: string; imageUrl: string };
@@ -81,19 +82,20 @@ function Portrait({ entry }: { entry: Entry }) {
 }
 
 export default function SponsorsPage() {
-  const [state, setState] = useState<{ data?: SponsorData; error?: string }>({});
+  const { t, locale } = useWebsiteLanguage();
+  const [state, setState] = useState<{ data?: SponsorData; error?: boolean }>({});
   const [revision, setRevision] = useState(0);
-  const [copyStatus, setCopyStatus] = useState("");
+  const [copyStatus, setCopyStatus] = useState<"success" | "failed">();
   useEffect(() => {
     let active = true;
     api("/v1/sponsors", { credentials: "omit" })
       .then((data: SponsorData) => {
         if (!Array.isArray(data?.sponsors) || !Array.isArray(data?.supporters))
-          throw new Error("暂时无法读取赞助名单，请稍后重试。");
+          throw new Error("Invalid sponsors response");
         if (active) setState({ data });
       })
-      .catch((error: Error) => {
-        if (active) setState({ error: error.message });
+      .catch(() => {
+        if (active) setState({ error: true });
       });
     return () => {
       active = false;
@@ -103,9 +105,9 @@ export default function SponsorsPage() {
   async function copyWechat() {
     try {
       await navigator.clipboard.writeText(wechat);
-      setCopyStatus("已复制微信号");
+      setCopyStatus("success");
     } catch {
-      setCopyStatus(`请手动复制微信号 ${wechat}`);
+      setCopyStatus("failed");
     }
   }
 
@@ -116,14 +118,24 @@ export default function SponsorsPage() {
         <span className="sponsors-heading-icon">
           <HeartHandshake size={28} aria-hidden="true" />
         </span>
-        <h1>感谢你支持 Lumo</h1>
-        <p>感谢每一位支持者，和我们一起维护这款开源工作台。</p>
+        <h1>{t("感谢你支持 Lumo", "Thank you for supporting Lumo")}</h1>
+        <p>
+          {t(
+            "感谢每一位支持者，和我们一起维护这款开源工作台。",
+            "Thank you to everyone who helps us keep this open-source workbench going.",
+          )}
+        </p>
       </div>
       <section className="sponsors-section" aria-labelledby="sponsors-title">
-        <h2 id="sponsors-title">赞助商</h2>
+        <h2 id="sponsors-title">{t("赞助商", "Sponsors")}</h2>
         {error && (
           <div className="sponsors-status">
-            <p role="alert">{error}</p>
+            <p role="alert">
+              {t(
+                "暂时无法读取赞助名单，请稍后重试。",
+                "The sponsor list couldn’t be loaded. Try again in a moment.",
+              )}
+            </p>
             <button
               className="button"
               onClick={() => {
@@ -131,16 +143,18 @@ export default function SponsorsPage() {
                 setRevision((n) => n + 1);
               }}
             >
-              重试
+              {t("重试", "Retry")}
             </button>
           </div>
         )}
         {!data && !error && (
           <p className="sponsors-status" role="status">
-            正在加载赞助名单…
+            {t("正在加载赞助名单…", "Loading sponsors…")}
           </p>
         )}
-        {data?.sponsors.length === 0 && <p className="sponsors-status">暂无公开赞助商。</p>}
+        {data?.sponsors.length === 0 && (
+          <p className="sponsors-status">{t("暂无公开赞助商。", "No public sponsors yet.")}</p>
+        )}
         {!!data?.sponsors.length && (
           <ul className="sponsor-grid">
             {data.sponsors.map((entry) => (
@@ -150,8 +164,11 @@ export default function SponsorsPage() {
                   <h3>{entry.name}</h3>
                   {entry.description && <p>{entry.description}</p>}
                   {entry.url && (
-                    <SponsorLink entry={entry} label={`访问 ${entry.name} 网站`}>
-                      访问网站 <ArrowUpRight size={14} aria-hidden="true" />
+                    <SponsorLink
+                      entry={entry}
+                      label={t(`访问 ${entry.name} 网站`, `Visit the ${entry.name} website`)}
+                    >
+                      {t("访问网站", "Visit website")} <ArrowUpRight size={14} aria-hidden="true" />
                     </SponsorLink>
                   )}
                 </div>
@@ -162,7 +179,7 @@ export default function SponsorsPage() {
       </section>
       {!!data?.supporters.length && (
         <section className="sponsors-section" aria-labelledby="supporters-title">
-          <h2 id="supporters-title">赞助者</h2>
+          <h2 id="supporters-title">{t("赞助者", "Supporters")}</h2>
           <ul className="supporter-grid">
             {data.supporters.map((entry) => (
               <li key={entry.id}>
@@ -181,16 +198,29 @@ export default function SponsorsPage() {
       <section className="sponsor-contact" aria-labelledby="sponsor-contact-title">
         <MessageCircle size={28} aria-hidden="true" />
         <div>
-          <h2 id="sponsor-contact-title">成为赞助商</h2>
+          <h2 id="sponsor-contact-title">{t("成为赞助商", "Become a sponsor")}</h2>
           <p>
-            添加微信 <strong>{wechat}</strong>，备注 <strong>lumo</strong>，联系项目作者。
+            {locale === "en" ? (
+              <>
+                To contact the project author, add <strong>{wechat}</strong> on WeChat with the note{" "}
+                <strong>lumo</strong>.
+              </>
+            ) : (
+              <>
+                添加微信 <strong>{wechat}</strong>，备注 <strong>lumo</strong>，联系项目作者。
+              </>
+            )}
           </p>
         </div>
         <button type="button" className="button" onClick={() => void copyWechat()}>
-          {copyStatus === "已复制微信号" ? <Check size={15} /> : <Copy size={15} />} 复制微信号
+          {copyStatus === "success" ? <Check size={15} /> : <Copy size={15} />}{" "}
+          {t("复制微信号", "Copy WeChat ID")}
         </button>
         <span className="sponsor-copy-status" aria-live="polite">
-          {copyStatus}
+          {copyStatus === "success"
+            ? t("已复制微信号", "WeChat ID copied")
+            : copyStatus === "failed" &&
+              t(`请手动复制微信号 ${wechat}`, `Copy the WeChat ID manually: ${wechat}`)}
         </span>
       </section>
     </main>

@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { createContext, useCallback, useContext, type ComponentProps } from "react";
 import { useConversationSource } from "../lib/conversation-source";
 import { artifactPath, previewKind } from "../lib/file-preview";
@@ -67,7 +68,7 @@ function FileMarkdownImage({
   }, [cwd, path, readRemote, sessionId]);
   const { url, error, setError } = useArtifactMedia({ cwd, path, readAsset });
   if (error) return <UnavailableImage alt={alt} error={error} />;
-  if (!url) return <span role="status">正在加载图片…</span>;
+  if (!url) return <span role="status">{translate("正在加载图片…", "Loading pictures...")}</span>;
   return (
     <ImageCopyMenu>
       <img
@@ -77,7 +78,7 @@ function FileMarkdownImage({
         alt={alt || ""}
         decoding="async"
         onError={(event) => {
-          setError("图片格式无效或文件已损坏");
+          setError(translate("图片格式无效或文件已损坏", "Image format invalid or file corrupted"));
           onError?.(event);
         }}
       />
@@ -88,7 +89,9 @@ function FileMarkdownImage({
 function UnavailableImage({ alt, error }: { alt?: string; error?: string }) {
   return (
     <span role="status" title={error}>
-      {alt ? `无法显示图片（${alt}）` : "无法显示图片"}
+      {alt
+        ? translate("无法显示图片（{0}）", "Unable to show pictures ({0})", alt)
+        : translate("无法显示图片", "Could not display image")}
     </span>
   );
 }

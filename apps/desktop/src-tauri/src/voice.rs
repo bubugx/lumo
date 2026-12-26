@@ -48,8 +48,11 @@ pub async fn voice_start(
         return Err("无效的语音请求".into());
     }
     let continuous = continuous.unwrap_or(false);
-    if continuous && !cfg!(target_os = "macos") {
-        return Err("Skydive 连续语音需要 macOS".into());
+    if continuous {
+        if !cfg!(target_os = "macos") {
+            return Err("Skydive 连续语音需要 macOS".into());
+        }
+        crate::computer_tools::skydive::require_voice(&app.state::<crate::Hub>().file)?;
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
     for _ in 0..100 {

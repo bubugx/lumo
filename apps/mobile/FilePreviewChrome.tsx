@@ -1,16 +1,18 @@
+import { localize } from "./mobile-copy";
 import React, { type ComponentProps } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "./MobileIcon";
-import { colors } from "./mobile-theme";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 
 export function FilePreviewSurface({ style, ...props }: ComponentProps<typeof View>) {
+  const filePreviewStyles = useFilePreviewStyles();
   const { top, bottom, left, right } = useSafeAreaInsets();
   return (
     <View
       {...props}
       style={[
-        styles.surface,
+        filePreviewStyles.surface,
         { paddingTop: top, paddingBottom: bottom, paddingLeft: left, paddingRight: right },
         style,
       ]}
@@ -41,18 +43,20 @@ export function FilePreviewNavigation({
   onToggle: () => void;
   onStep: (direction: -1 | 1) => void;
 }) {
+  const { colors } = useMobileTheme();
+  const filePreviewStyles = useFilePreviewStyles();
   return (
-    <View style={styles.navigation}>
+    <View style={filePreviewStyles.navigation}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={listLabel}
         accessibilityState={{ expanded }}
         aria-expanded={expanded}
         onPress={onToggle}
-        style={[styles.action, styles.fileTrigger]}
+        style={[filePreviewStyles.action, filePreviewStyles.fileTrigger]}
       >
         <Ionicons name={icon} size={18} color={colors.text} />
-        <Text numberOfLines={1} style={[styles.text, styles.label]}>
+        <Text numberOfLines={1} style={[filePreviewStyles.text, filePreviewStyles.label]}>
           {title} · {count}
         </Text>
         <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={16} color={colors.muted} />
@@ -63,14 +67,20 @@ export function FilePreviewNavigation({
         return (
           <React.Fragment key={direction}>
             {!previous && (
-              <Text style={styles.counter}>{index < 0 ? "" : `${index + 1} / ${count}`}</Text>
+              <Text style={filePreviewStyles.counter}>
+                {index < 0 ? "" : `${index + 1} / ${count}`}
+              </Text>
             )}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${previous ? "上" : "下"}一个${fileLabel}`}
+              accessibilityLabel={
+                previous
+                  ? localize("上一个{1}", "Previous {1}", fileLabel)
+                  : localize("下一个{1}", "Next {1}", fileLabel)
+              }
               disabled={disabled}
               onPress={() => onStep(direction)}
-              style={[styles.action, disabled && styles.disabled]}
+              style={[filePreviewStyles.action, disabled && filePreviewStyles.disabled]}
             >
               <Ionicons
                 name={previous ? "chevron-back" : "chevron-forward"}
@@ -85,7 +95,7 @@ export function FilePreviewNavigation({
   );
 }
 
-export const filePreviewStyles = StyleSheet.create({
+export const useFilePreviewStyles = createThemedStyles(({ colors }) => ({
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -102,10 +112,7 @@ export const filePreviewStyles = StyleSheet.create({
     justifyContent: "center",
   },
   text: { color: colors.text, fontSize: 14 },
-});
 
-const styles = StyleSheet.create({
-  ...filePreviewStyles,
   surface: { flex: 1, backgroundColor: colors.surface },
   navigation: {
     flexDirection: "row",
@@ -124,4 +131,4 @@ const styles = StyleSheet.create({
   label: { flexShrink: 1 },
   counter: { color: colors.muted, fontSize: 12, fontVariant: ["tabular-nums"] },
   disabled: { opacity: 0.35 },
-});
+}));

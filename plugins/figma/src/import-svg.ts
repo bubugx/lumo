@@ -1,3 +1,4 @@
+import { t as tr } from "./locale.ts";
 import { baseNode, emptyDocument, bytesBase64 } from "./document.ts";
 import { pathBox, transformPath } from "./geometry.ts";
 const num = (el, k, fallback = 0) => {
@@ -6,11 +7,19 @@ const num = (el, k, fallback = 0) => {
 };
 // Parse inert XML and reconstruct allowlisted geometry. Never insert source SVG in the DOM.
 export function importSvg(source, name) {
-  if (source.length > 8 * 1024 * 1024) throw Error("SVG 源文件不能超过 8 MB");
-  if (/<!DOCTYPE|<!ENTITY/i.test(source)) throw Error("SVG 不支持文档类型或实体声明");
+  if (source.length > 8 * 1024 * 1024)
+    throw Error(tr("SVG 源文件不能超过 8 MB", "SVG files must be 8 MB or smaller."));
+  if (/<!DOCTYPE|<!ENTITY/i.test(source))
+    throw Error(
+      tr(
+        "SVG 不支持文档类型或实体声明",
+        "SVG document type and entity declarations are unsupported.",
+      ),
+    );
   const xml = new DOMParser().parseFromString(source, "image/svg+xml"),
     root = xml.documentElement;
-  if (root.localName !== "svg" || xml.querySelector("parsererror")) throw Error("SVG 文件无法解析");
+  if (root.localName !== "svg" || xml.querySelector("parsererror"))
+    throw Error(tr("SVG 文件无法解析", "The SVG file could not be parsed."));
   const d = emptyDocument(name),
     page = d.nodes[d.pageIds[0]],
     vb = (root.getAttribute("viewBox") || "").trim().split(/[ ,]+/).map(Number),
@@ -74,7 +83,8 @@ export function importSvg(source, name) {
     transforms = "",
     inherited: any = { fill: "#000000", stroke: "none", opacity: 1 },
   ) => {
-    if (++count > 20000) throw Error("SVG 超过 20,000 个元素");
+    if (++count > 20000)
+      throw Error(tr("SVG 超过 20,000 个元素", "The SVG has more than 20,000 elements."));
     const tag = el.localName;
     if (["defs", "style", "title", "desc", "metadata"].includes(tag)) return;
     if (
@@ -133,7 +143,7 @@ export function importSvg(source, name) {
     else if (tag === "polygon" || tag === "polyline") {
       const points = (attr("points") || "").trim().split(/[ ,]+/).map(Number);
       if (points.length % 2 || points.some((v) => !Number.isFinite(v)))
-        throw Error("SVG 多边形坐标无效");
+        throw Error(tr("SVG 多边形坐标无效", "Invalid SVG polygon coordinates."));
       path =
         points.reduce((s, v, i) => s + (i % 2 ? " " : i ? " L " : "M ") + v, "") +
         (tag === "polygon" ? " Z" : "");
@@ -141,7 +151,7 @@ export function importSvg(source, name) {
     if (tag === "text") {
       const fontSize = parseFloat(attr("font-size")) || 16;
       n = baseNode("TEXT", parent, {
-        name: attr("id") || "文本",
+        name: attr("id") || tr("文本", "Text"),
         x,
         y: y - fontSize,
         width: Math.max(1, (el.textContent || "").length * fontSize * 0.7),
@@ -179,7 +189,17 @@ export function importSvg(source, name) {
       : "";
   visit(root, frame.id, rootTransform);
   d.warnings = [
-    `SVG 已重建为可编辑路径与文字；脚本、外部资源、滤镜、渐变、蒙版和 CSS 样式表不会执行或载入。${skipped ? "有 " + skipped + " 个效果、元素或文字变换未还原。" : ""}`,
+    tr(
+      "SVG 已重建为可编辑路径与文字；脚本、外部资源、滤镜、渐变、蒙版和 CSS 样式表不会执行或载入。{0}",
+      "The SVG was rebuilt as editable paths and text. Scripts, external resources, filters, gradients, masks, and CSS stylesheets are not executed or loaded.{0}",
+      skipped
+        ? tr(
+            "有 {0} 个效果、元素或文字变换未还原。",
+            " Skipped effects, elements, or text transforms: {0}.",
+            skipped,
+          )
+        : "",
+    ),
   ];
   return d;
 }
@@ -188,10 +208,12 @@ export async function importImage(bytes, name, mime) {
     image = new Image();
   await new Promise((resolve, reject) => {
     image.onload = resolve;
-    image.onerror = () => reject(Error("无法解码图片文件"));
+    image.onerror = () =>
+      reject(Error(tr("无法解码图片文件", "The image file could not be decoded.")));
     image.src = url;
   });
-  if (image.naturalWidth * image.naturalHeight > 64e6) throw Error("图片不能超过 6,400 万像素");
+  if (image.naturalWidth * image.naturalHeight > 64e6)
+    throw Error(tr("图片不能超过 6,400 万像素", "Images must be 64 megapixels or smaller."));
   const d = emptyDocument(name),
     page = d.nodes[d.pageIds[0]],
     n = baseNode("IMAGE", page.id, {

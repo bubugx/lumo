@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { usesCursorModelVariants } from "@lumo/protocol/reasoning-effort";
 import type { RemoteAgentSelection, RemoteModelOptions } from "@lumo/protocol/remote-types";
@@ -105,7 +106,10 @@ export function ComputerModelPicker({
         allowReasoning: !!allowReasoning,
         profiles:
           profileId && !profiles.some((profile) => profile.id === profileId)
-            ? [...profiles, { id: profileId, name: "当前模型配置" }]
+            ? [
+                ...profiles,
+                { id: profileId, name: translate("当前模型配置", "Current Model Configuration") },
+              ]
             : profiles,
         agentName: connection?.snapshot.agents.find((agent) => agent.id === agentId)?.name,
         loading: online && !!current?.loading,

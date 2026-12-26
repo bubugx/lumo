@@ -68,7 +68,7 @@ impl Execution {
         if self.kind == "loop" {
             return "每次只执行一次检查或操作并报告实际结果；不要在 CLI 内再次创建计时器或循环。";
         }
-        "当前处于持续目标模式。持续推进实现和验证，不能只给计划。仅当目标已经实现并通过相关验证时，在回复最后单独输出 <lumo-goal>complete</lumo-goal>；需要用户提供无法自行取得的信息或外部条件时输出 <lumo-goal>blocked</lumo-goal> 并说明原因；还有可执行工作时输出 <lumo-goal>continue</lumo-goal>。不要因单次回复结束而宣称目标已完成。"
+        "当前处于持续目标模式。按用户的目标和验收要求推进实现和验证，不能只给计划。目标已实现且所需验证通过时，在回复最后单独输出 <lumo-goal>complete</lumo-goal>。还有可执行工作时输出 <lumo-goal>continue</lumo-goal>。只有缺少达成目标必需的信息或外部条件且无法自行补齐时，才在最后输出 <lumo-goal>blocked</lumo-goal>，并在标记前一行用“阻塞原因：”说明具体缺什么。补充验证的限制可以在结果中注明。"
     }
     fn prompt(&self) -> String {
         if self.kind == "loop" {
@@ -687,6 +687,24 @@ fn outcome(text: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+fn blocker(text: &str) -> Option<String> {
+    if outcome(text) != Some("blocked") {
+        return None;
+    }
+    let line = text
+        .trim()
+        .lines()
+        .rev()
+        .skip(1)
+        .find(|line| !line.trim().is_empty())?
+        .trim();
+    let reason = line
+        .strip_prefix("阻塞原因：")
+        .or_else(|| line.strip_prefix("阻塞原因:"))
+        .or_else(|| line.strip_prefix("Blocker:"))?
+        .trim();
+    (!reason.is_empty()).then(|| reason.chars().take(240).collect())
+}
 fn advance(mut value: Workflow, result: TurnResult) -> Workflow {
     if let Some(thread) = result.thread {
         value.resume_id = Some(thread)
@@ -724,8 +742,19 @@ fn advance(mut value: Workflow, result: TurnResult) -> Workflow {
     };
     match state {
         Some("complete") => task.pause("complete", None),
-        Some("blocked" | "paused") => task.pause(
-            state.unwrap(),
+        Some("blocked") => {
+            let detail = match result.goal.as_deref() {
+                Some("budgetLimited") => Some("已达到 Token 预算".into()),
+                Some("usageLimited") => Some("已达到模型用量限制".into()),
+                _ => blocker(&result.text),
+            };
+            task.pause(
+                "blocked",
+                Some(detail.unwrap_or_else(|| "需要补充信息或外部条件，处理后继续。".into())),
+            );
+        }
+        Some("paused") => task.pause(
+            "paused",
             Some("需要补充信息或外部条件，处理后继续。".into()),
         ),
         _ => {
@@ -1364,6 +1393,21 @@ mod tests {
             result("succeeded", "explanation\n<lumo-goal>blocked</lumo-goal>"),
         );
         assert_eq!(blocked.spec.execution.status, "blocked");
+        let mut native_blocked = result(
+            "succeeded",
+            "桌面端和 Android 已验收。\n\n阻塞原因：缺少 iOS 模拟器。\n\n<lumo-goal>blocked</lumo-goal>",
+        );
+        native_blocked.goal = Some("blocked".into());
+        let blocked = advance(value.clone(), native_blocked);
+        assert_eq!(blocked.view()["lifecycle"], "blocked");
+        assert_eq!(blocked.view()["execution"]["detail"], "缺少 iOS 模拟器。");
+        assert!(blocked.spec.execution.next_run.is_none());
+        let completed = advance(
+            value.clone(),
+            result("succeeded", "所需验证已通过。\n<lumo-goal>complete</lumo-goal>"),
+        );
+        assert_eq!(completed.view()["lifecycle"], "complete");
+        assert!(completed.view()["execution"].is_null());
         let mut looped = value;
         looped.spec.execution.kind = "loop".into();
         looped.spec.execution.interval_ms = Some(10000);

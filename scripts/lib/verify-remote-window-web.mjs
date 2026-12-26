@@ -1049,7 +1049,7 @@ async function verifyScreen(page, host, phone, capture) {
     await button("切换会话").waitFor();
     const unavailable = page.getByTestId("remote-access-unavailable");
     const title = unavailable.getByRole("heading", {
-      name: "当前电脑的 Lumo 远程连接不可用",
+      name: "当前电脑的远程协作未开启",
       exact: true,
     });
     await title.waitFor();
@@ -1224,8 +1224,13 @@ export async function verifyRemoteWindowWeb({
       try {
         const page = await browser.newPage(
           phone
-            ? { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true }
-            : { viewport: { width: 1280, height: 800 } },
+            ? {
+                locale: "zh-CN",
+                viewport: { width: 375, height: 812 },
+                isMobile: true,
+                hasTouch: true,
+              }
+            : { locale: "zh-CN", viewport: { width: 1280, height: 800 } },
         );
         page.setDefaultTimeout(10000);
         const errors = [];

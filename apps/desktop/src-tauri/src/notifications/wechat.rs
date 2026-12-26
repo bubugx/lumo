@@ -120,7 +120,7 @@ pub(super) async fn send(
     let v=post(c,"/ilink/bot/sendmessage",json!({"base_info":base_info(),"msg":{
         "from_user_id":"","to_user_id":c.get("targetId"),"client_id":format!("lumo-{}",uuid::Uuid::new_v4()),
         "message_type":2,"message_state":2,"context_token":c.get("contextToken"),
-        "item_list":[{"type":1,"text_item":{"text":providers::truncate(&format!("{}\n\n{}",notice.title,notice.text),3800)}}]
+        "item_list":[{"type":1,"text_item":{"text":notice.truncate(&format!("{}\n\n{}",notice.title,notice.text),3800)}}]
     }}),fixture,15).await?;
     if !v.is_object() {
         return Err("微信未返回有效发送回执".into());
@@ -537,6 +537,7 @@ mod tests {
             &Notice {
                 title: "微信定时通知".into(),
                 text: "真实 HTTP 协议测试".into(),
+                locale: crate::language::Locale::Chinese,
             },
             Some(&base),
         )

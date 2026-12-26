@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { projectResourcePaths } from "../lib/projects";
 import { useEffect, useRef, useState } from "react";
 import { Button, message } from "@lumo/ui";
@@ -172,14 +173,22 @@ export function TaskInboxComposer({
   return (
     <div className="inbox-field inbox-supplementary-field">
       <span>
-        补充说明<small>可选</small>
+        {translate("补充说明", "Supplementary explanation")}
+        <small>{translate("可选", "Optional")}</small>
       </span>
       <div ref={surface} aria-busy={importing || undefined}>
         <ComposerSurface
           className={`inbox-composer${fileDrop ? " is-file-drop" : ""}`}
           onFiles={addFiles}
         >
-          {fileDrop && <div className="composer-drop-hint">松开即可添加文件或图片</div>}
+          {fileDrop && (
+            <div className="composer-drop-hint">
+              {translate(
+                "松开即可添加文件或图片",
+                "You can add files or pictures if you release them.",
+              )}
+            </div>
+          )}
           {computerId ? (
             <ComposerAttachmentList
               attachments={attachments}
@@ -200,7 +209,7 @@ export function TaskInboxComposer({
           )}
           <RichEditor
             ref={editor}
-            label="补充说明"
+            label={translate("补充说明", "Supplementary explanation")}
             value={draft.note}
             disabled={disabled}
             submitOnEnter={false}
@@ -223,14 +232,17 @@ export function TaskInboxComposer({
                     if (kind === "file") void pickFiles();
                   }
             }
-            placeholder="补充范围、验收要求，输入 @ 引用 Skill、MCP 等资源…"
+            placeholder={translate(
+              "补充范围、验收要求，输入 @ 引用 Skill、MCP 等资源…",
+              "Supplementary Scope, Receiving and Inspection Requirements, Enter @Reference Skill, MCP, etc....",
+            )}
           />
           <div className="inbox-composer-toolbar">
             <Button
               className="icon-button"
               type="button"
-              aria-label="添加文件或图片"
-              title="添加文件或图片"
+              aria-label={translate("添加文件或图片", "Add files or images")}
+              title={translate("添加文件或图片", "Add files or images")}
               disabled={disabled || importing}
               onClick={() => void pickFiles()}
             >
@@ -241,7 +253,16 @@ export function TaskInboxComposer({
       </div>
       {(importing || catalogError) && (
         <p className="inbox-composer-hint" role="status">
-          {importing ? "正在添加附件，完成后即可保存或执行。" : `资源建议暂不可用：${catalogError}`}
+          {importing
+            ? translate(
+                "正在添加附件，完成后即可保存或执行。",
+                "An attachment is being added that can be saved or executed after completion.",
+              )
+            : translate(
+                "资源建议暂不可用：{0}",
+                "Resource proposal not available: {0}",
+                catalogError,
+              )}
         </p>
       )}
     </div>
