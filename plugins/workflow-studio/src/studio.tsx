@@ -1,3 +1,4 @@
+import { uiText as t, useUiLocale } from "@lumo/ui/locale";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   Button,
@@ -31,7 +32,7 @@ import { Inspector, Settings } from "./inspector";
 import { WorkflowAssistant } from "./assistant";
 
 const initialCatalog: Record<string, any> = { agents: [], roles: [], resources: [] };
-const order = (a, b) => a.name.localeCompare(b.name, "zh-CN");
+const order = (a, b) => a.name.localeCompare(b.name, document.documentElement.lang || "zh-CN");
 const minSidebarWidth = 280;
 const minCanvasWidth = 300;
 
@@ -120,20 +121,24 @@ function NodePalette({ canAsk, placement, onAdd, onClose, anchor }: any) {
       ref={popup}
       className={`palette ${at ? "canvas-palette" : ""}`}
       style={location}
-      aria-label="节点类型"
+      aria-label={t("节点类型", "Node type")}
       onKeyDown={(event) => {
         if (event.key === "Enter" && event.target === search.current && entries.length === 1)
           onAdd(entries[0][0]);
       }}
     >
       <div className="palette-heading">
-        <strong>{placement.source ? "选择要接入的节点" : "添加节点"}</strong>
+        <strong>
+          {placement.source
+            ? t("选择要接入的节点", "Choose a node to connect")
+            : t("添加节点", "Add node")}
+        </strong>
       </div>
       <SearchInput
         className="palette-search"
         ref={search}
-        aria-label="搜索节点类型"
-        placeholder="搜索节点…"
+        aria-label={t("搜索节点类型", "Search node types")}
+        placeholder={t("搜索节点…", "Search nodes…")}
         value={query}
         onChange={(event) => setQuery(event.target.value)}
       />
@@ -143,7 +148,7 @@ function NodePalette({ canAsk, placement, onAdd, onClose, anchor }: any) {
             key={kind}
             type="button"
             className="palette-option"
-            aria-label={`添加${entry.label}节点`}
+            aria-label={t("添加{0}节点", "Add {0} node", entry.label)}
             onClick={() => onAdd(kind)}
           >
             <span className={`node-icon ${kind}`}>
@@ -155,13 +160,14 @@ function NodePalette({ canAsk, placement, onAdd, onClose, anchor }: any) {
             </span>
           </Button>
         ))}
-        {!entries.length && <p>没有匹配的节点类型</p>}
+        {!entries.length && <p>{t("没有匹配的节点类型", "No matching node types")}</p>}
       </div>
     </div>
   );
 }
 
 export function Studio() {
+  useUiLocale();
   const [library, setLibrary] = useState<any>([]);
   const [catalog, setCatalog] = useState(initialCatalog);
   const [history, dispatch] = useReducer(editHistory, emptyHistory);
@@ -299,15 +305,24 @@ export function Studio() {
   openArtifact.current = async (id) => {
     if (
       dirty &&
-      !(await confirmAction("打开工作流产物会放弃当前尚未保存的更改。", {
-        title: "放弃本次更改",
-        confirmText: "放弃更改",
-      }))
+      !(await confirmAction(
+        t(
+          "打开工作流产物会放弃当前尚未保存的更改。",
+          "Opening this workflow will discard your unsaved changes.",
+        ),
+        {
+          title: t("放弃本次更改", "Discard unsaved changes?"),
+          confirmText: t("放弃更改", "Discard changes"),
+        },
+      ))
     )
       return;
     const items = await invoke<any>("workflow.list");
     const workflow = items.find((item) => item.id === id);
-    if (!workflow) throw Error("工作流已删除，请重新整理");
+    if (!workflow)
+      throw Error(
+        t("工作流已删除，请重新整理", "This workflow was deleted. Start the capture again."),
+      );
     setLibrary(items);
     open(workflow);
   };
@@ -333,10 +348,13 @@ export function Studio() {
   async function back() {
     if (
       dirty &&
-      !(await confirmAction("返回后，本次尚未保存的更改将丢失。", {
-        title: "放弃本次更改",
-        confirmText: "放弃更改",
-      }))
+      !(await confirmAction(
+        t("返回后，本次尚未保存的更改将丢失。", "Going back will discard your unsaved changes."),
+        {
+          title: t("放弃本次更改", "Discard unsaved changes?"),
+          confirmText: t("放弃更改", "Discard changes"),
+        },
+      ))
     )
       return;
     closeAssistant();
@@ -383,10 +401,16 @@ export function Studio() {
   async function openCapture() {
     if (
       dirty &&
-      !(await confirmAction("开始需求整理会放弃当前工作流尚未保存的更改。", {
-        title: "放弃本次更改",
-        confirmText: "放弃更改",
-      }))
+      !(await confirmAction(
+        t(
+          "开始需求整理会放弃当前工作流尚未保存的更改。",
+          "Starting requirements capture will discard this workflow's unsaved changes.",
+        ),
+        {
+          title: t("放弃本次更改", "Discard unsaved changes?"),
+          confirmText: t("放弃更改", "Discard changes"),
+        },
+      ))
     )
       return;
     closeAssistant();
@@ -407,7 +431,13 @@ export function Studio() {
       const issue = issues[0];
       revealNode(issue.node.id);
       setNotice({
-        text: `「${issue.node.name}」${issue.port ? "的「" + portLabel(issue.node, issue.port) + "」" : ""}${issue.reason}。连接该节点后再保存。`,
+        text: t(
+          "「{0}」{1}{2}。连接该节点后再保存。",
+          "{0}{1}: {2}. Connect this node before saving.",
+          issue.node.name,
+          issue.port ? t("的「{0}」", " · {0}", portLabel(issue.node, issue.port)) : "",
+          issue.reason,
+        ),
         error: true,
       });
       return;
@@ -417,7 +447,7 @@ export function Studio() {
       const saved = await invoke<any>("workflow.save", { workflow: { ...draft, version: 2 } });
       setLibrary((items) => [...items.filter((item) => item.id !== saved.id), saved].sort(order));
       dispatch({ type: "save", workflow: saved });
-      setNotice({ text: "工作流已保存" });
+      setNotice({ text: t("工作流已保存", "Workflow saved") });
     } catch (error) {
       setNotice({ text: String(error?.message || error), error: true });
       if (!draft.name.trim()) setTimeout(() => nameRef.current?.focus(), 0);
@@ -428,18 +458,24 @@ export function Studio() {
 
   async function remove(workflow) {
     if (
-      !(await confirmAction("删除后，此工作流将从对话的 @ 建议中移除。", {
-        title: `删除「${workflow.name}」`,
-        confirmText: "删除",
-        danger: true,
-      }))
+      !(await confirmAction(
+        t(
+          "删除后，此工作流将从对话的 @ 建议中移除。",
+          "This workflow will be removed from @ suggestions in chats.",
+        ),
+        {
+          title: t("删除「{0}」", "Delete “{0}”?", workflow.name),
+          confirmText: t("删除", "Delete"),
+          danger: true,
+        },
+      ))
     )
       return;
     setBusy(true);
     try {
       await invoke<any>("workflow.delete", { id: workflow.id });
       setLibrary((items) => items.filter((item) => item.id !== workflow.id));
-      setNotice({ text: "工作流已删除" });
+      setNotice({ text: t("工作流已删除", "Workflow deleted") });
     } catch (error) {
       setNotice({ text: String(error?.message || error), error: true });
     } finally {
@@ -449,7 +485,10 @@ export function Studio() {
 
   function add(kind) {
     if (draft.nodes.length >= 40) {
-      setNotice({ text: "每条工作流最多包含 40 个节点", error: true });
+      setNotice({
+        text: t("每条工作流最多包含 40 个节点", "A workflow can contain up to 40 nodes."),
+        error: true,
+      });
       return;
     }
     const next = makeNode(kind, draft.nodes.length);
@@ -503,10 +542,12 @@ export function Studio() {
             </span>
             <div>
               <h1 ref={libraryHeading} tabIndex={-1}>
-                工作流
+                {t("工作流", "Workflows")}
               </h1>
               <p>
-                管理可复用的流程。在对话中输入 <kbd>@</kbd> 选择并运行。
+                {t("管理可复用的流程。在对话中输入 ", "Manage reusable workflows. Type ")}
+                <kbd>@</kbd>
+                {t(" 选择并运行。", " in a chat to run one.")}
               </p>
             </div>
           </div>
@@ -517,19 +558,19 @@ export function Studio() {
             onClick={() => open(createWorkflow())}
           >
             <Plus size={17} />
-            新建工作流
+            {t("新建工作流", "New workflow")}
           </Button>
         </header>
         {feedback}
-        <section className="collection" aria-label="我的工作流">
+        <section className="collection" aria-label={t("我的工作流", "My workflows")}>
           <div className="collection-head">
             <h2>
-              我的工作流 <span>{library.length}</span>
+              {t("我的工作流", "My workflows")} <span>{library.length}</span>
             </h2>
             <SearchInput
               className="library-search"
-              aria-label="搜索工作流"
-              placeholder="搜索工作流"
+              aria-label={t("搜索工作流", "Search workflows")}
+              placeholder={t("搜索工作流", "Search workflows")}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
@@ -552,7 +593,11 @@ export function Studio() {
                     <div className="card-meta">
                       <span>
                         <GitBranch size={14} />
-                        {workflow.nodes.length} 个节点
+                        {t(
+                          "{0} 个节点",
+                          workflow.nodes.length === 1 ? "{0} node" : "{0} nodes",
+                          workflow.nodes.length,
+                        )}
                       </span>
                       {icons.slice(0, 4).map((kind) => (
                         <span className="category" key={kind}>
@@ -562,13 +607,13 @@ export function Studio() {
                     </div>
                     <footer>
                       <Button type="button" className="secondary" onClick={() => open(workflow)}>
-                        打开编排
+                        {t("打开编排", "Open editor")}
                         <ArrowUpRight size={14} />
                       </Button>
                       <Button
                         type="button"
                         className="icon-button"
-                        aria-label={`删除 ${workflow.name}`}
+                        aria-label={t("删除 {0}", "Delete {0}", workflow.name)}
                         disabled={busy}
                         onClick={() => void remove(workflow)}
                       >
@@ -581,9 +626,18 @@ export function Studio() {
             </div>
           ) : (
             <Empty
-              title={query ? "没有匹配的工作流" : "还没有工作流"}
+              title={
+                query
+                  ? t("没有匹配的工作流", "No matching workflows")
+                  : t("还没有工作流", "No workflows yet")
+              }
               description={
-                query ? "试试按名称或说明搜索。" : "新建工作流后，可在独立画布编排节点和数据流。"
+                query
+                  ? t("试试按名称或说明搜索。", "Try searching by name or description.")
+                  : t(
+                      "新建工作流后，可在独立画布编排节点和数据流。",
+                      "Create a workflow to connect nodes and define how data moves through them.",
+                    )
               }
               image={<Workflow size={32} />}
             />
@@ -600,19 +654,19 @@ export function Studio() {
           <Button
             type="button"
             className="secondary back"
-            aria-label="返回工作流管理"
+            aria-label={t("返回工作流管理", "Back to workflows")}
             disabled={busy}
             onClick={() => void back()}
           >
             <ArrowLeft size={16} />
-            <span>工作流</span>
+            <span>{t("工作流", "Workflows")}</span>
           </Button>
           <span className="header-divider" aria-hidden="true" />
           <Input
             ref={nameRef}
             id="workflow-name"
-            aria-label="工作流名称"
-            placeholder="未命名工作流"
+            aria-label={t("工作流名称", "Workflow name")}
+            placeholder={t("未命名工作流", "Untitled workflow")}
             maxLength={80}
             value={draft.name}
             disabled={busy}
@@ -627,10 +681,12 @@ export function Studio() {
               disabled={busy}
               onClick={() => void openCapture()}
             >
-              开始需求整理
+              {t("开始需求整理", "Capture requirements")}
             </Button>
           )}
-          <span className="save-state">{dirty ? "有未保存的更改" : "已保存"}</span>
+          <span className="save-state">
+            {dirty ? t("有未保存的更改", "Unsaved changes") : t("已保存", "Saved")}
+          </span>
           <Button
             type="button"
             className="editor-panel-toggle"
@@ -642,7 +698,7 @@ export function Studio() {
             }}
           >
             <Settings2 size={16} />
-            流程设置
+            {t("流程设置", "Workflow settings")}
           </Button>
           <Button
             type="button"
@@ -651,7 +707,7 @@ export function Studio() {
             disabled={busy}
             onClick={() => void save()}
           >
-            {busy ? "保存中…" : "保存工作流"}
+            {busy ? t("保存中…", "Saving…") : t("保存工作流", "Save workflow")}
           </Button>
           {catalog.authoring && (
             <Button
@@ -663,18 +719,18 @@ export function Studio() {
               onClick={() => void toggleAssistant()}
             >
               <Sparkles size={16} />
-              Agent 编排
+              {t("Agent 编排", "Workflow assistant")}
             </Button>
           )}
         </div>
       </header>
-      <nav className="workflow-surface-tabs" aria-label="工作流视图">
+      <nav className="workflow-surface-tabs" aria-label={t("工作流视图", "Workflow views")}>
         <Button
           type="button"
           aria-pressed={surface === "canvas"}
           onClick={() => setSurface("canvas")}
         >
-          画布
+          {t("画布", "Canvas")}
         </Button>
         <Button
           type="button"
@@ -684,7 +740,7 @@ export function Studio() {
             setSurface("inspector");
           }}
         >
-          节点配置
+          {t("节点配置", "Node settings")}
         </Button>
         <Button
           type="button"
@@ -694,7 +750,7 @@ export function Studio() {
             setSurface("inspector");
           }}
         >
-          流程设置
+          {t("流程设置", "Workflow settings")}
         </Button>
         {catalog.authoring && (
           <Button
@@ -705,7 +761,7 @@ export function Studio() {
               else setSurface("inspector");
             }}
           >
-            Agent 编排
+            {t("Agent 编排", "Workflow assistant")}
           </Button>
         )}
       </nav>
@@ -715,10 +771,19 @@ export function Studio() {
         style={sidebarWidth ? { "--sidebar-width": sidebarWidth + "px" } : undefined}
         inert={busy}
       >
-        <section className={`graph ${generated ? "generated-graph" : ""}`} aria-label="流水线画布">
+        <section
+          className={`graph ${generated ? "generated-graph" : ""}`}
+          aria-label={t("流水线画布", "Workflow canvas")}
+        >
           {!!issues.length && (
             <details className="workflow-issues">
-              <summary>{issues.length} 处需要处理</summary>
+              <summary>
+                {t(
+                  "{0} 处需要处理",
+                  issues.length === 1 ? "{0} issue to resolve" : "{0} issues to resolve",
+                  issues.length,
+                )}
+              </summary>
               <div>
                 {issues.map((issue, index) => (
                   <Button
@@ -729,7 +794,7 @@ export function Studio() {
                       setPanel("node");
                     }}
                   >
-                    <span>{issue.node.name || "未命名节点"}</span>
+                    <span>{issue.node.name || t("未命名节点", "Untitled node")}</span>
                     <small>
                       {issue.port ? portLabel(issue.node, issue.port) + " · " : ""}
                       {issue.reason}
@@ -768,15 +833,15 @@ export function Studio() {
                   onClick={() => (palette ? closePalette() : setPalette({}))}
                 >
                   <Plus size={16} />
-                  添加节点
+                  {t("添加节点", "Add node")}
                   <ChevronDown size={13} />
                 </Button>
                 <span className="tool-divider" />
                 <Button
                   type="button"
                   className="icon-button"
-                  title="撤销 (⌘ Z)"
-                  aria-label="撤销"
+                  title={t("撤销 (⌘ Z)", "Undo (⌘ Z)")}
+                  aria-label={t("撤销", "Undo")}
                   disabled={!history.past.length}
                   onClick={() => timeline("undo")}
                 >
@@ -785,8 +850,8 @@ export function Studio() {
                 <Button
                   type="button"
                   className="icon-button"
-                  title="重做 (⇧ ⌘ Z)"
-                  aria-label="重做"
+                  title={t("重做 (⇧ ⌘ Z)", "Redo (⇧ ⌘ Z)")}
+                  aria-label={t("重做", "Redo")}
                   disabled={!history.future.length}
                   onClick={() => timeline("redo")}
                 >
@@ -796,11 +861,15 @@ export function Studio() {
             }
             status={
               <span className="graph-status">
-                {draft.nodes.length} 个节点
+                {t(
+                  "{0} 个节点",
+                  draft.nodes.length === 1 ? "{0} node" : "{0} nodes",
+                  draft.nodes.length,
+                )}
                 {issues.length ? (
                   <span className="graph-warning" role="status">
                     {" "}
-                    · {issues.length} 处待连接
+                    {t("· {0} 处待连接", "· {0} to connect", issues.length)}
                   </span>
                 ) : (
                   ""
@@ -824,7 +893,7 @@ export function Studio() {
         <div
           className="sidebar-resize"
           role="separator"
-          aria-label="调整右侧面板宽度"
+          aria-label={t("调整右侧面板宽度", "Resize right panel")}
           aria-orientation="vertical"
           aria-controls="workflow-sidebar"
           tabIndex={0}
@@ -864,7 +933,11 @@ export function Studio() {
         <aside
           id="workflow-sidebar"
           className="inspector"
-          aria-label={panel === "assistant" ? "Agent 编排" : "编排设置"}
+          aria-label={
+            panel === "assistant"
+              ? t("Agent 编排", "Workflow assistant")
+              : t("编排设置", "Workflow settings")
+          }
         >
           <Button
             type="button"
@@ -872,7 +945,8 @@ export function Studio() {
             onClick={() => setSurface("canvas")}
           >
             <ArrowLeft size={14} />
-            返回画布{node && <span> · {node.name}</span>}
+            {t("返回画布", "Back to canvas")}
+            {node && <span> · {node.name}</span>}
           </Button>
           <div
             id="workflow-assistant-panel"
@@ -893,7 +967,12 @@ export function Studio() {
                   }));
                   setSelected(workflow.start);
                   setGenerated(true);
-                  setNotice({ text: "已将 Agent 的编排应用到画布，可继续对话修改或保存工作流。" });
+                  setNotice({
+                    text: t(
+                      "已将 Agent 的编排应用到画布，可继续对话修改或保存工作流。",
+                      "The workflow is on the canvas. Continue in the assistant to revise it, or save the workflow.",
+                    ),
+                  });
                 }}
               />
             ) : (
@@ -924,8 +1003,11 @@ export function Studio() {
           {panel === "node" && !node && (
             <Empty
               size="compact"
-              title="选择一个节点"
-              description="点击画布上的节点来编辑配置和输出。"
+              title={t("选择一个节点", "Select a node")}
+              description={t(
+                "点击画布上的节点来编辑配置和输出。",
+                "Select a node on the canvas to edit its settings and outputs.",
+              )}
               image={<Workflow size={32} />}
             />
           )}

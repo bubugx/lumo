@@ -1,8 +1,10 @@
 import React, { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { useWebsiteLanguage } from "./language";
 
 export default function OrbitScene() {
+  const { t } = useWebsiteLanguage();
   const host = useRef(null);
   useEffect(() => {
     const element = host.current;
@@ -422,10 +424,17 @@ export default function OrbitScene() {
       ref={host}
       className="lumo-scene"
       role="group"
-      aria-label="Lumo 3D 模型，可拖动旋转，轻点切换表情"
+      aria-label={t(
+        "Lumo 3D 模型，可拖动旋转，轻点切换表情",
+        "Lumo 3D model. Drag to rotate, or tap to change the expression.",
+      )}
     >
       <div className="scene-fallback">
-        <div className="scene-loader" role="status" aria-label="正在加载 Lumo 模型">
+        <div
+          className="scene-loader"
+          role="status"
+          aria-label={t("正在加载 Lumo 模型", "Loading the Lumo model")}
+        >
           <span />
         </div>
         <img data-src="/mascot/lumo.png" alt="" width="1100" height="1100" loading="lazy" />

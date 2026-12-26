@@ -55,7 +55,7 @@ export function pausedExecution(
 export function executionInstructions(task: TaskExecution) {
   if (task.kind === "loop")
     return "每次只执行一次检查或操作并报告实际结果；不要在 CLI 内再次创建计时器或循环。";
-  return "当前处于持续目标模式。持续推进实现和验证，不能只给计划。仅当目标已经实现并通过相关验证时，在回复最后单独输出 <lumo-goal>complete</lumo-goal>；需要用户提供无法自行取得的信息或外部条件时输出 <lumo-goal>blocked</lumo-goal> 并说明原因；还有可执行工作时输出 <lumo-goal>continue</lumo-goal>。不要因单次回复结束而宣称目标已完成。";
+  return "当前处于持续目标模式。按用户的目标和验收要求推进实现和验证，不能只给计划。目标已实现且所需验证通过时，在回复最后单独输出 <lumo-goal>complete</lumo-goal>。还有可执行工作时输出 <lumo-goal>continue</lumo-goal>。只有缺少达成目标必需的信息或外部条件且无法自行补齐时，才在最后输出 <lumo-goal>blocked</lumo-goal>，并在标记前一行用“阻塞原因：”说明具体缺什么。补充验证的限制可以在结果中注明。";
 }
 export function executionPrompt(task: TaskExecution) {
   if (task.kind === "loop")
@@ -67,6 +67,15 @@ export function goalOutcome(text: string): "complete" | "blocked" | "continue" |
     (text.match(/(?:^|\n)\s*<lumo-goal>(complete|blocked|continue)<\/lumo-goal>\s*$/)?.[1] as
       "complete" | "blocked" | "continue" | undefined) || null
   );
+}
+
+export function goalBlocker(text: string) {
+  const reason = text
+    .match(
+      /(?:^|\n)[ \t]*(?:阻塞原因[：:]|Blocker:)([^\r\n]+)\r?\n\s*<lumo-goal>blocked<\/lumo-goal>\s*$/,
+    )?.[1]
+    ?.trim();
+  if (reason) return Array.from(reason).slice(0, 240).join("");
 }
 
 export function reconcileCompletedExecution(session: Session): Session {

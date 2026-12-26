@@ -1,3 +1,4 @@
+import { t as tr, useLocale } from "./locale.ts";
 import { MessageFeedback, Empty } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput, Textarea as UiTextarea } from "@lumo/ui";
 import React, { useEffect, useRef, useState } from "react";
@@ -32,7 +33,19 @@ const storage: Record<string, any> = {
   set: (key, value) => lumo.invoke("storage.set", { key, value }),
 };
 const annotationKey = (key, id) => `annotations:${key}:${id}`;
-function Spinner({ label = "正在加载" }: any) {
+const annotationTriggers = [
+  ["点击", "Click"],
+  ["悬停", "Hover"],
+  ["输入", "Input"],
+  ["滑动", "Swipe"],
+  ["页面加载", "Page load"],
+  ["其他", "Other"],
+] as const;
+function triggerLabel(value: string) {
+  const trigger = annotationTriggers.find(([id]) => id === value);
+  return trigger ? tr(trigger[0], trigger[1]) : value;
+}
+function Spinner({ label = tr("正在加载", "Loading") }: any) {
   return <Loader2 className="spinner" size={18} role="status" aria-label={label} />;
 }
 function Pick({ value, onChange, options, label }: any) {
@@ -76,7 +89,7 @@ function Modal({ open, onOpenChange, title, id, children }: any) {
         <Dialog.Content id={id} className="modal" aria-describedby={undefined}>
           <header className="modal-header">
             <Dialog.Title>{title}</Dialog.Title>
-            <Dialog.Close className="icon-button" aria-label={`关闭${title}`}>
+            <Dialog.Close className="icon-button" aria-label={tr("关闭{0}", "Close {0}", title)}>
               <X size={17} />
             </Dialog.Close>
           </header>
@@ -127,7 +140,7 @@ function Preview({
   return (
     <div
       className={`canvas${marking ? " marking" : ""}`}
-      aria-label="设计画布"
+      aria-label={tr("设计画布", "Design canvas")}
       aria-busy={!image && !error}
     >
       {image ? (
@@ -148,7 +161,7 @@ function Preview({
               key={a.id}
               className="pin"
               style={{ left: a.x * 100 + "%", top: a.y * 100 + "%" }}
-              aria-label={`编辑标注 ${i + 1}`}
+              aria-label={tr("编辑标注 {0}", "Edit annotation {0}", i + 1)}
               onClick={(e) => {
                 e.stopPropagation();
                 onEdit?.(a);
@@ -162,14 +175,19 @@ function Preview({
         <div className="preview-error">
           <ImageIcon size={26} />
           <MessageFeedback>{error}</MessageFeedback>
-          <p>暂时无法加载预览，请重新加载。</p>
+          <p>
+            {tr(
+              "暂时无法加载预览，请重新加载。",
+              "The preview could not be loaded. Reload to try again.",
+            )}
+          </p>
           <UiButton className="secondary" onClick={() => setAttempt((v) => v + 1)}>
             <RefreshCw size={14} />
-            重新加载
+            {tr("重新加载", "Reload")}
           </UiButton>
         </div>
       ) : (
-        <Spinner label={`加载预览：${node.name}`} />
+        <Spinner label={tr("加载预览：{0}", "Loading preview: {0}", node.name)} />
       )}
       {onChoose && (
         <UiButton className="frame-caption" onClick={() => onChoose(node.id)}>
@@ -189,7 +207,7 @@ function SidebarSplitter({ width, onChange, onCommit }: any) {
     <div
       className="design-splitter"
       role="separator"
-      aria-label="调整设计稿列表宽度"
+      aria-label={tr("调整设计稿列表宽度", "Resize design list")}
       aria-orientation="vertical"
       aria-valuemin={110}
       aria-valuemax={400}
@@ -247,13 +265,14 @@ function SidebarSplitter({ width, onChange, onCommit }: any) {
   );
 }
 function App() {
+  useLocale();
   const [sidebarWidth, setSidebarWidth] = useState(180);
   const saveSidebar = (width) =>
     void storage.set("layout", { sidebarWidth: width }).catch(() => {});
 
   const [config, setConfig] = useState<any>({ items: [], active: "" }),
     [connected, setConnected] = useState(false),
-    [account, setAccount] = useState("尚未连接"),
+    [account, setAccount] = useState(""),
     [initial, setInitial] = useState(true);
   const [file, setFile] = useState<any>(null),
     [selected, setSelected] = useState<any>(null),
@@ -307,11 +326,11 @@ function App() {
         if (Number.isFinite(layout?.sidebarWidth))
           setSidebarWidth(Math.max(110, Math.min(400, layout.sidebarWidth)));
         setConnected(status.connected);
-        setAccount(status.name || "尚未连接");
+        setAccount(status.name || "");
         let next = Array.isArray(saved?.items) ? saved : { items: [], active: "" };
         if (!next.items.length && legacy?.url) {
           const link = parseDesignLink(legacy.url);
-          next = { items: [{ ...link, name: "设计稿" }], active: link.fileKey };
+          next = { items: [{ ...link, name: tr("设计稿", "Design") }], active: link.fileKey };
           await storage.set("designs", next);
         }
         configRef.current = next;
@@ -349,7 +368,8 @@ function App() {
       if (stamp !== nodeEpoch.current || doc !== epoch.current) return;
       if (result._lumoCache?.message) setNotice(result._lumoCache.message);
       const node = result.nodes?.[id]?.document;
-      if (!node) throw Error("节点已被删除或无法读取");
+      if (!node)
+        throw Error(tr("节点已被删除或无法读取", "The node was removed or could not be read."));
       if (shallow) Object.assign(shallow, node);
       setSelected(node);
       if (source) setFile({ ...source });
@@ -390,7 +410,8 @@ function App() {
           force,
         });
         if (stamp !== epoch.current) return;
-        if (!next.document) throw Error("设计稿没有可读取的页面");
+        if (!next.document)
+          throw Error(tr("设计稿没有可读取的页面", "The design has no readable pages."));
         setNotice(next._lumoCache?.message || "");
         setFile(next);
         const saved = configRef.current;
@@ -427,7 +448,12 @@ function App() {
       const value = await api("credential");
       setToken(value.token || "");
     } catch (e) {
-      setTokenError("无法读取已保存的令牌，请重试或输入新令牌");
+      setTokenError(
+        tr(
+          "无法读取已保存的令牌，请重试或输入新令牌",
+          "Could not read the saved token. Try again or enter a new token.",
+        ),
+      );
     } finally {
       setSecretLoading(false);
     }
@@ -448,11 +474,12 @@ function App() {
       const link = parseDesignLink(url),
         next = configRef.current,
         old = next.items.find((d) => d.fileKey === link.fileKey);
-      if (!old && next.items.length >= 100) throw Error("最多管理 100 个设计稿");
+      if (!old && next.items.length >= 100)
+        throw Error(tr("最多管理 100 个设计稿", "You can manage up to 100 designs."));
       const item: Record<string, any> = {
         ...old,
         ...link,
-        name: designName.trim() || old?.name || "设计稿",
+        name: designName.trim() || old?.name || tr("设计稿", "Design"),
         customName: designName.trim() || old?.customName,
       };
       await save({
@@ -510,9 +537,15 @@ function App() {
       });
       await lumo.invoke("composer.write", {
         mode: "append",
-        text: `请根据设计稿「${current.name}」中的「${selected.name}」实现页面。设计引用：${reference.id}。请通过 lumo_plugins 提供的设计节点、预览和交互标注工具按需查询；先核对交互标注，再实现并验证。`,
+        text: tr(
+          "请根据设计稿「{0}」中的「{1}」实现页面。设计引用：{2}。请通过 lumo_plugins 提供的设计节点、预览和交互标注工具按需查询；先核对交互标注，再实现并验证。",
+          "Implement the page based on “{1}” in “{0}”. Design reference: {2}. Use the design node, preview, and annotation tools from lumo_plugins as needed. Check the interaction annotations before implementing and validating.",
+          current.name,
+          selected.name,
+          reference.id,
+        ),
       });
-      setNotice("设计引用已添加到会话");
+      setNotice(tr("设计引用已添加到会话", "Design reference added to chat"));
     } catch (e) {
       setError(e.message);
     } finally {
@@ -533,22 +566,28 @@ function App() {
       <header className="bar">
         <div className="brand">
           <FilePenLine size={17} />
-          <strong>设计稿</strong>
+          <strong>{tr("设计稿", "Design")}</strong>
           <span
             className={`connection-dot ${connected ? "connected" : ""}`}
-            title={connected ? `已连接：${account}` : "尚未连接"}
+            title={
+              connected
+                ? account
+                  ? tr("已连接：{0}", "Connected: {0}", account)
+                  : tr("已连接", "Connected")
+                : tr("尚未连接", "Not connected")
+            }
           />
         </div>
         <div className="bar-actions">
           <UiButton id="add-design" className="secondary compact" onClick={() => setAddOpen(true)}>
             <Plus size={15} />
-            <span>添加设计稿</span>
+            <span>{tr("添加设计稿", "Add design")}</span>
           </UiButton>
           <UiButton
             id="settings"
             className="icon-button"
-            title="令牌设置"
-            aria-label="令牌设置"
+            title={tr("令牌设置", "Token settings")}
+            aria-label={tr("令牌设置", "Token settings")}
             onClick={() => void openSettings()}
           >
             <Settings2 size={17} />
@@ -566,16 +605,17 @@ function App() {
           <div className="search">
             <Search size={14} />
             <UiInput
-              aria-label="搜索设计稿"
-              placeholder="搜索设计稿"
+              aria-label={tr("搜索设计稿", "Search designs")}
+              placeholder={tr("搜索设计稿", "Search designs")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
           <h3>
-            我的设计稿 <span>{config.items.length}</span>
+            {tr("我的设计稿 ", "My designs ")}
+            <span>{config.items.length}</span>
           </h3>
-          <div id="designs" aria-label="设计稿列表">
+          <div id="designs" aria-label={tr("设计稿列表", "Design list")}>
             {config.items
               .filter((d) => d.name?.toLowerCase().includes(query.toLowerCase()))
               .map((d) => (
@@ -588,12 +628,12 @@ function App() {
                     onClick={() => void save({ ...config, active: d.fileKey })}
                   >
                     <FilePenLine size={14} />
-                    <span>{d.name || "未命名设计稿"}</span>
+                    <span>{d.name || tr("未命名设计稿", "Untitled design")}</span>
                   </UiButton>
                   <UiButton
                     className="remove-source"
-                    aria-label={`移除设计稿：${d.name}`}
-                    title="移除设计稿"
+                    aria-label={tr("移除设计稿：{0}", "Remove design: {0}", d.name)}
+                    title={tr("移除设计稿", "Remove design")}
                     onClick={() => void remove(d.fileKey)}
                   >
                     <X size={13} />
@@ -604,17 +644,21 @@ function App() {
               <Empty
                 image={<Frame />}
                 size="compact"
-                title="暂无设计稿"
-                description="添加 Figma 链接后开始。"
+                title={tr("暂无设计稿", "No designs yet")}
+                description={tr("添加 Figma 链接后开始。", "Add a Figma link to get started.")}
               />
             )}
             {!!query &&
               !config.items.some((d) => d.name?.toLowerCase().includes(query.toLowerCase())) && (
-                <Empty image={<Frame />} size="compact" title="没有匹配的设计稿" />
+                <Empty
+                  image={<Frame />}
+                  size="compact"
+                  title={tr("没有匹配的设计稿", "No matching designs")}
+                />
               )}
           </div>
-          <h3>页面</h3>
-          <div id="pages" aria-label="设计页面">
+          <h3>{tr("页面", "Page")}</h3>
+          <div id="pages" aria-label={tr("设计页面", "Design pages")}>
             {file?.document?.children?.map((page) => (
               <UiButton
                 key={page.id}
@@ -632,25 +676,33 @@ function App() {
         <main id="content" className="main">
           {initial || loading ? (
             <div className="empty">
-              <Spinner label="加载设计稿" />
+              <Spinner label={tr("加载设计稿", "Loading design")} />
             </div>
           ) : !connected ? (
             <Empty
               image={<Frame />}
-              title="连接你的设计工作区"
-              description="保存 Figma 令牌后打开设计稿。"
+              title={tr("连接你的设计工作区", "Connect your design workspace")}
+              description={tr(
+                "保存 Figma 令牌后打开设计稿。",
+                "Save a Figma token to open designs.",
+              )}
             >
-              <UiButton onClick={() => void openSettings()}>设置令牌</UiButton>
+              <UiButton onClick={() => void openSettings()}>
+                {tr("设置令牌", "Set up token")}
+              </UiButton>
             </Empty>
           ) : !current ? (
             <Empty
               image={<Frame />}
-              title="暂无设计稿"
-              description="添加设计稿链接，交给 Agent 继续工作。"
+              title={tr("暂无设计稿", "No designs yet")}
+              description={tr(
+                "添加设计稿链接，交给 Agent 继续工作。",
+                "Add a design link so your agent can use it.",
+              )}
             >
               <UiButton onClick={() => setAddOpen(true)}>
                 <Plus size={15} />
-                添加设计稿
+                {tr("添加设计稿", "Add design")}
               </UiButton>
             </Empty>
           ) : (
@@ -659,13 +711,15 @@ function App() {
                 <div className="design-heading">
                   <strong title={current.name}>{current.name}</strong>
                   <span className="muted">
-                    {gallery ? `${frames.length} 个可见图层` : selected?.name || "选择设计内容"}
+                    {gallery
+                      ? tr("{0} 个可见图层", "Visible layers: {0}", frames.length)
+                      : selected?.name || tr("选择设计内容", "Select design content")}
                   </span>
                 </div>
                 <UiButton
                   className="icon-button"
-                  aria-label="同步设计稿"
-                  title="同步设计稿"
+                  aria-label={tr("同步设计稿", "Sync design")}
+                  title={tr("同步设计稿", "Sync design")}
                   onClick={sync}
                 >
                   <RefreshCw size={15} />
@@ -680,9 +734,11 @@ function App() {
                       options={
                         nodes.some((n) => n.id === selected.id) ? nodes : [...nodes, selected]
                       }
-                      label="选择设计内容"
+                      label={tr("选择设计内容", "Select design content")}
                     />
-                    <span className="canvas-type">{gallery ? "页面总览" : "画框预览"}</span>
+                    <span className="canvas-type">
+                      {gallery ? tr("页面总览", "Page overview") : tr("画框预览", "Frame preview")}
+                    </span>
                   </div>
                   {gallery ? (
                     <>
@@ -701,7 +757,12 @@ function App() {
                       {!frames.length && (
                         <div className="empty small">
                           <ImageIcon size={28} />
-                          <p>这个页面没有可见图层，请选择其他页面。</p>
+                          <p>
+                            {tr(
+                              "这个页面没有可见图层，请选择其他页面。",
+                              "This page has no visible layers. Select another page.",
+                            )}
+                          </p>
                         </div>
                       )}
                       {frames.length > frameLimit && (
@@ -709,7 +770,7 @@ function App() {
                           className="secondary"
                           onClick={() => setFrameLimit((v) => v + 12)}
                         >
-                          加载更多画框
+                          {tr("加载更多画框", "Load more frames")}
                         </UiButton>
                       )}
                     </>
@@ -740,42 +801,56 @@ function App() {
                       onClick={() => setMarking((v) => !v)}
                     >
                       <MousePointer2 size={14} />
-                      {marking ? "退出标注" : "标注交互"}
+                      {marking
+                        ? tr("退出标注", "Exit annotation")
+                        : tr("标注交互", "Add annotation")}
                     </UiButton>
                     <UiButton
                       className="icon-button"
-                      aria-label="重载预览"
-                      title="重载预览"
+                      aria-label={tr("重载预览", "Reload preview")}
+                      title={tr("重载预览", "Reload preview")}
                       onClick={() => setRevision((v) => v + 1)}
                     >
                       <RefreshCw size={14} />
                     </UiButton>
                     <UiButton id="add-context" disabled={saving} onClick={() => void attach()}>
-                      {saving ? <Spinner /> : <Plus size={15} />}添加到会话
+                      {saving ? <Spinner /> : <Plus size={15} />}
+                      {tr("添加到会话", "Add to chat")}
                     </UiButton>
                   </div>
-                  {marking && <p className="marking-hint">点击预览中的位置，添加交互说明</p>}
+                  {marking && (
+                    <p className="marking-hint">
+                      {tr(
+                        "点击预览中的位置，添加交互说明",
+                        "Click a point in the preview to describe an interaction.",
+                      )}
+                    </p>
+                  )}
                   {!!annotations.length && (
-                    <section className="annotations" aria-label="交互标注">
+                    <section
+                      className="annotations"
+                      aria-label={tr("交互标注", "Interaction annotations")}
+                    >
                       <h3>
-                        交互标注 <span>{annotations.length}</span>
+                        {tr("交互标注 ", "Interaction annotations ")}
+                        <span>{annotations.length}</span>
                       </h3>
                       {annotations.map((a, i) => (
                         <div key={a.id} className="annotation">
                           <strong className="annotation-number">{i + 1}</strong>
                           <div>
                             <small>
-                              {a.trigger}
+                              {triggerLabel(a.trigger)}
                               {a.target ? " → " + a.target : ""}
                             </small>
                             <p>{a.description}</p>
                           </div>
                           <UiButton className="text-button" onClick={() => edit(a)}>
-                            编辑
+                            {tr("编辑", "Edit")}
                           </UiButton>
                           <UiButton
                             className="icon-button"
-                            aria-label={`删除标注 ${i + 1}`}
+                            aria-label={tr("删除标注 {0}", "Delete annotation {0}", i + 1)}
                             onClick={() =>
                               void persistAnnotations(
                                 annotations.filter((v) => v.id !== a.id),
@@ -792,14 +867,19 @@ function App() {
               )}
               {!selected && error && (
                 <UiButton className="secondary" onClick={() => setRevision((v) => v + 1)}>
-                  重试加载
+                  {tr("重试加载", "Try again")}
                 </UiButton>
               )}
             </>
           )}
         </main>
       </div>
-      <Modal open={settings} onOpenChange={closeSettings} title="令牌设置" id="token-dialog">
+      <Modal
+        open={settings}
+        onOpenChange={closeSettings}
+        title={tr("令牌设置", "Token settings")}
+        id="token-dialog"
+      >
         <form
           id="connect-form"
           onSubmit={async (e) => {
@@ -810,7 +890,7 @@ function App() {
               const status = await api("connect", { token });
               client.clear();
               setConnected(status.connected);
-              setAccount(status.name || "已连接");
+              setAccount(status.name || "");
               closeSettings(false);
               setRevision((v) => v + 1);
             } catch (e) {
@@ -822,9 +902,9 @@ function App() {
         >
           <p id="account-status" className="account-status">
             <span className={`connection-dot ${connected ? "connected" : ""}`} />
-            {account}
+            {account || (connected ? tr("已连接", "Connected") : tr("尚未连接", "Not connected"))}
           </p>
-          <label htmlFor="token">Figma 个人访问令牌</label>
+          <label htmlFor="token">{tr("Figma 个人访问令牌", "Figma personal access token")}</label>
           <div className="secret-input">
             <UiInput
               id="token"
@@ -834,12 +914,16 @@ function App() {
               value={token}
               onChange={(e) => setToken(e.target.value)}
               disabled={secretLoading}
-              placeholder={secretLoading ? "正在读取已保存的令牌…" : "输入 Figma 个人访问令牌"}
+              placeholder={
+                secretLoading
+                  ? tr("正在读取已保存的令牌…", "Loading saved token…")
+                  : tr("输入 Figma 个人访问令牌", "Enter a Figma personal access token")
+              }
             />
             <UiButton
               type="button"
               className="icon-button"
-              aria-label={showToken ? "隐藏令牌" : "显示令牌"}
+              aria-label={showToken ? tr("隐藏令牌", "Hide token") : tr("显示令牌", "Show token")}
               aria-pressed={showToken}
               disabled={secretLoading || !token}
               onClick={() => setShowToken((v) => !v)}
@@ -848,7 +932,10 @@ function App() {
             </UiButton>
           </div>
           <p className="form-hint">
-            令牌只保存在本机，不会发送给 Agent。需开启账号与文件读取权限。
+            {tr(
+              "令牌只保存在本机，不会发送给 Agent。需开启账号与文件读取权限。",
+              "The token stays on this device. It requires account and file-read permissions.",
+            )}
           </p>
           <MessageFeedback id="token-error">{tokenError}</MessageFeedback>
           <footer className="modal-actions">
@@ -862,27 +949,33 @@ function App() {
                   await api("disconnect");
                   client.clear();
                   setConnected(false);
-                  setAccount("尚未连接");
+                  setAccount("");
                   closeSettings(false);
                 } catch (e) {
                   setTokenError(e.message);
                 }
               }}
             >
-              断开连接
+              {tr("断开连接", "Disconnect")}
             </UiButton>
             <UiButton type="button" className="secondary" onClick={() => closeSettings(false)}>
-              取消
+              {tr("取消", "Cancel")}
             </UiButton>
             <UiButton id="connect" disabled={saving || secretLoading || !token}>
-              {saving ? <Spinner /> : null}保存令牌
+              {saving ? <Spinner /> : null}
+              {tr("保存令牌", "Save token")}
             </UiButton>
           </footer>
         </form>
       </Modal>
-      <Modal open={addOpen} onOpenChange={setAddOpen} title="添加设计稿" id="design-dialog">
+      <Modal
+        open={addOpen}
+        onOpenChange={setAddOpen}
+        title={tr("添加设计稿", "Add design")}
+        id="design-dialog"
+      >
         <form id="source-form" onSubmit={add}>
-          <label htmlFor="design-url">Figma 链接</label>
+          <label htmlFor="design-url">{tr("Figma 链接", "Figma link")}</label>
           <UiInput
             id="design-url"
             type="url"
@@ -891,20 +984,23 @@ function App() {
             onChange={(e) => setUrl(e.target.value)}
             placeholder="https://www.figma.com/design/…"
           />
-          <label htmlFor="design-name">名称（可选）</label>
+          <label htmlFor="design-name">{tr("名称（可选）", "Name (optional)")}</label>
           <UiInput
             id="design-name"
             maxLength={120}
             value={designName}
             onChange={(e) => setDesignName(e.target.value)}
-            placeholder="使用设计稿名称"
+            placeholder={tr("使用设计稿名称", "Use design name")}
           />
           <MessageFeedback id="design-error">{addError}</MessageFeedback>
           <footer className="modal-actions">
             <UiButton className="secondary" type="button" onClick={() => setAddOpen(false)}>
-              取消
+              {tr("取消", "Cancel")}
             </UiButton>
-            <UiButton disabled={saving}>{saving ? <Spinner /> : <Plus size={14} />}添加</UiButton>
+            <UiButton disabled={saving}>
+              {saving ? <Spinner /> : <Plus size={14} />}
+              {tr("添加", "Add")}
+            </UiButton>
           </footer>
         </form>
       </Modal>
@@ -913,7 +1009,7 @@ function App() {
         onOpenChange={(value) => {
           if (!value) setAnnotation(null);
         }}
-        title="交互标注"
+        title={tr("交互标注", "Interaction annotations")}
         id="annotation-dialog"
       >
         {annotation && (
@@ -923,7 +1019,8 @@ function App() {
               e.preventDefault();
               setSaving(true);
               try {
-                if (!annotation.description.trim()) throw Error("请填写交互说明");
+                if (!annotation.description.trim())
+                  throw Error(tr("请填写交互说明", "Enter an interaction description."));
                 await persistAnnotations([
                   ...annotations.filter((a) => a.id !== annotation.id),
                   { ...annotation, nodeId: selected.id, updatedAt: Date.now() },
@@ -936,39 +1033,45 @@ function App() {
               }
             }}
           >
-            <label htmlFor="trigger">触发方式</label>
+            <label htmlFor="trigger">{tr("触发方式", "Trigger")}</label>
             <Pick
-              label="触发方式"
+              label={tr("触发方式", "Trigger")}
               value={annotation.trigger}
               onChange={(trigger) => setAnnotation({ ...annotation, trigger })}
-              options={["点击", "悬停", "输入", "滑动", "页面加载", "其他"].map((name) => ({
-                id: name,
-                name,
+              options={annotationTriggers.map(([id, label]) => ({
+                id,
+                name: tr(id, label),
               }))}
             />
-            <label htmlFor="target">目标页面或节点</label>
+            <label htmlFor="target">{tr("目标页面或节点", "Target page or node")}</label>
             <UiInput
               id="target"
               maxLength={200}
               value={annotation.target}
               onChange={(e) => setAnnotation({ ...annotation, target: e.target.value })}
-              placeholder="例如：详情页、保存按钮"
+              placeholder={tr("例如：详情页、保存按钮", "e.g. Details page or Save button")}
             />
-            <label htmlFor="description">交互说明</label>
+            <label htmlFor="description">{tr("交互说明", "Interaction description")}</label>
             <UiTextarea
               id="description"
               required
               maxLength={4000}
               value={annotation.description}
               onChange={(e) => setAnnotation({ ...annotation, description: e.target.value })}
-              placeholder="描述操作后的状态变化或跳转"
+              placeholder={tr(
+                "描述操作后的状态变化或跳转",
+                "Describe what changes or where the action leads",
+              )}
             />
             <MessageFeedback>{annotationError}</MessageFeedback>
             <footer className="modal-actions">
               <UiButton type="button" className="secondary" onClick={() => setAnnotation(null)}>
-                取消
+                {tr("取消", "Cancel")}
               </UiButton>
-              <UiButton disabled={saving}>{saving ? <Spinner /> : null}保存标注</UiButton>
+              <UiButton disabled={saving}>
+                {saving ? <Spinner /> : null}
+                {tr("保存标注", "Save annotation")}
+              </UiButton>
             </footer>
           </form>
         )}

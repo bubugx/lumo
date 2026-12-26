@@ -3,6 +3,7 @@ import { modelReasoningEfforts } from "@lumo/protocol/reasoning-effort";
 import { modelCacheKey, restoreModels } from "./agent-models";
 import type { AgentSelection } from "./agent-selection";
 import type { Hub } from "./hub-types";
+import { skydiveVoiceSupported } from "./plugin-permissions";
 import type { Agent, Profile } from "./types";
 
 const storageKey = "lumo.skydive.voice.v1";
@@ -38,8 +39,12 @@ export function setSkydiveSelection(selection: SkydiveSelection) {
   useSkydiveSelection.setState({ selection });
 }
 
-export const skydiveEnabled = (hub: Pick<Hub, "plugins">) =>
-  hub.plugins.some((plugin) => plugin.id === "lumo.skydive" && plugin.enabled);
+export function skydiveVoiceEnabled(hub: Pick<Hub, "plugins">) {
+  const installed = hub.plugins.filter((plugin) => plugin.id === "lumo.skydive");
+  return (
+    installed.length === 1 && installed[0].enabled && skydiveVoiceSupported(installed[0].manifest)
+  );
+}
 
 export function skydiveAgents(hub: Pick<Hub, "agents" | "detections">) {
   return hub.agents.filter((agent) =>

@@ -1,3 +1,4 @@
+import { t as tr } from "./locale.ts";
 import { useEffect, useRef, useState } from "react";
 import { GripVertical } from "lucide-react";
 
@@ -17,7 +18,11 @@ export function PanelResize({ side, width, onChange }: any) {
     <div
       className="design-panel-resize"
       role="separator"
-      aria-label={side === "left" ? "调整图层面板宽度" : "调整属性面板宽度"}
+      aria-label={
+        side === "left"
+          ? tr("调整图层面板宽度", "Resize layers panel")
+          : tr("调整属性面板宽度", "Resize properties panel")
+      }
       aria-orientation="vertical"
       aria-valuemin={200}
       aria-valuemax={480}
@@ -103,8 +108,11 @@ export function FloatingToolbar({ children }: any) {
       <button
         type="button"
         className="design-toolbar-grip"
-        aria-label="拖动工具栏"
-        title="拖动调整工具栏位置；方向键移动，Home 复位"
+        aria-label={tr("拖动工具栏", "Drag toolbar")}
+        title={tr(
+          "拖动调整工具栏位置；方向键移动，Home 复位",
+          "Drag or use the arrow keys to move the toolbar. Press Home to reset.",
+        )}
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           event.preventDefault();

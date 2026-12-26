@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getLocale, t } from "./i18n";
 import { listen } from "@tauri-apps/api/event";
 import { call, desktop, errorText, uid } from "./bridge";
 import { useHub } from "./store";
@@ -8,7 +9,7 @@ import {
   resolveSkydiveExecution,
   skydiveDirectId,
   skydiveDirectProfiles,
-  skydiveEnabled,
+  skydiveVoiceEnabled,
   useSkydiveSelection,
 } from "./skydive-settings";
 import { finishSkydiveTiming, skydiveStage, startSkydiveTiming } from "./skydive-timing";
@@ -33,6 +34,7 @@ let skydive:
       sequence: number;
       sessionReady?: Promise<void>;
       admission?: Promise<void>;
+      accepted?: boolean;
     }
   | undefined;
 export async function closeVoice() {
@@ -41,6 +43,15 @@ export async function closeVoice() {
   skydive = undefined;
   useSkydiveWarm.setState({ status: "idle" });
   useVoice.setState({ state: emptyVoice });
+  const discardUnusedSession = () => {
+    if (!capture.state.target?.sessionId || capture.accepted) return;
+    const hub = useHub.getState();
+    const session = hub.sessions.find((entry) => entry.id === capture.sessionId);
+    if (session && !session.messages.length && !session.queuedMessages?.length)
+      hub.removeSession(session.id);
+  };
+  if (capture.admission) void capture.admission.then(discardUnusedSession);
+  else discardUnusedSession();
   const id = capture.state.id;
   await Promise.allSettled([
     ...(capture.selection.agentId === skydiveDirectId
@@ -51,35 +62,49 @@ export async function closeVoice() {
 }
 
 type VoiceLanguage = "zh-CN" | "en-US";
+type VoiceLanguagePreference = VoiceLanguage | "system";
 const languageKey = "lumo.voice";
-function readLanguage(): VoiceLanguage {
+function readLanguage(): VoiceLanguagePreference {
   try {
-    return JSON.parse(localStorage.getItem(languageKey) || "null")?.language === "en-US"
-      ? "en-US"
-      : "zh-CN";
+    const language = JSON.parse(localStorage.getItem(languageKey) || "null")?.language;
+    return language === "en-US" || language === "zh-CN" ? language : "system";
   } catch {
-    return "zh-CN";
+    return "system";
   }
 }
-export const useVoiceLanguage = create<{ language: VoiceLanguage }>(() => ({
+export const useVoiceLanguage = create<{ language: VoiceLanguagePreference }>(() => ({
   language: readLanguage(),
 }));
-export function setVoiceLanguage(language: VoiceLanguage) {
+export function setVoiceLanguage(language: VoiceLanguagePreference) {
   localStorage.setItem(languageKey, JSON.stringify({ language }));
   useVoiceLanguage.setState({ language });
+}
+function recognitionLanguage(): VoiceLanguage {
+  const { language } = useVoiceLanguage.getState();
+  return language === "system" ? (getLocale() === "zh-CN" ? "zh-CN" : "en-US") : language;
 }
 
 function validTarget(target: VoiceTarget) {
   const hub = useHub.getState();
   if (target.workspaceId && !hub.workspaces.some((w) => w.id === target.workspaceId))
-    throw new Error("目标项目已移除，请取消后选择其他项目。");
+    throw new Error(
+      t(
+        "目标项目已移除，请取消后选择其他项目。",
+        "The project was removed. Cancel and select another project.",
+      ),
+    );
   if (
     target.sessionId &&
     !hub.sessions.some(
       (s) => s.id === target.sessionId && !s.archivedAt && s.workspaceId === target.workspaceId,
     )
   )
-    throw new Error("目标会话已归档或移除。请先恢复会话，或复制文本后取消。");
+    throw new Error(
+      t(
+        "目标会话已归档或移除。请先恢复会话，或复制文本后取消。",
+        "The chat was archived or removed. Restore it, or copy your text and cancel.",
+      ),
+    );
 }
 export type VoiceComposer = {
   read: () => string;
@@ -97,7 +122,13 @@ export function registerVoiceComposer(id: string, composer: VoiceComposer) {
 }
 function voiceComposer(target: VoiceTarget) {
   const composer = target.composerId && composers.get(target.composerId);
-  if (!composer) throw new Error("语音输入框已关闭。已转写的文字保留在原草稿中。");
+  if (!composer)
+    throw new Error(
+      t(
+        "语音输入框已关闭。已转写的文字保留在原草稿中。",
+        "The voice input box was closed. Your transcript is still in the original draft.",
+      ),
+    );
   return composer;
 }
 export function matchesVoiceTarget(id: string) {
@@ -122,7 +153,7 @@ async function startSkydiveMicrophone() {
     await call("voice_start", {
       id,
       continuous: true,
-      language: useVoiceLanguage.getState().language,
+      language: recognitionLanguage(),
     });
     if (skydive?.state.id !== id || ["review", "error"].includes(skydive.state.phase))
       await call("voice_stop", { id, cancel: true });
@@ -137,17 +168,23 @@ export async function openSkydive() {
   try {
     await initVoice();
     if (skydive) return;
-    if (voice.state.phase !== "idle") throw new Error("请先结束当前语音输入。");
+    if (voice.state.phase !== "idle")
+      throw new Error(t("请先结束当前语音输入。", "Finish the current dictation first."));
     const hub = useHub.getState();
-    if (!desktop || !/Mac/.test(navigator.platform) || !skydiveEnabled(hub)) return;
+    if (!desktop || !/Mac/.test(navigator.platform) || !skydiveVoiceEnabled(hub)) return;
     const saved = useSkydiveSelection.getState().selection;
     if (saved.direct && !skydiveDirectProfiles(hub.profiles).length) {
       openSearchTarget({ kind: "settings", target: { tab: "models" } });
-      hub.notify("添加支持工具调用的 API 模型后，请回到 Skydive 设置选择该模型。");
+      hub.notify(
+        t(
+          "添加支持工具调用的 API 模型后，请回到 Skydive 设置选择该模型。",
+          "Add an API model that supports tool calls, then select it in Skydive settings.",
+        ),
+      );
       return;
     }
     const agent = await resolveSkydiveExecution(hub, saved);
-    if (skydive || voice.state.phase !== "idle" || !skydiveEnabled(useHub.getState())) return;
+    if (skydive || voice.state.phase !== "idle" || !skydiveVoiceEnabled(useHub.getState())) return;
     const { selection } = agent;
     const sessionId = uid();
     const capture = (skydive = {
@@ -236,40 +273,20 @@ async function submitSkydive(text: string, started: number, admitted: () => void
   let accepted = false;
   startSkydiveTiming(messageId, started);
   try {
-    const hub = useHub.getState();
-    if (!skydiveEnabled(hub)) throw new Error("Skydive 已停用。");
-    let target = capture.state.target!;
-    if (!target.sessionId) {
-      const session = hub.newSession("single", "", {
-        activate: false,
-        id: capture.sessionId,
-        skydive: true,
-      });
-      if (!session) throw new Error("无法创建 Skydive 会话。");
-      const name = `Skydive · ${target.name}`;
-      hub.update({
-        sessions: useHub
-          .getState()
-          .sessions.map((entry) =>
-            entry.id === session.id
-              ? { ...entry, ...capture.selection, name, renamed: true }
-              : entry,
-          ),
-      });
-      target = { ...target, sessionId: session.id, name };
-      updateSkydive({ target });
-    }
-    // Register the session before handing even the first utterance to the
-    // durable queue. The scheduler then owns ordering across every turn.
-    await (capture.sessionReady ??= hub.save().catch((error) => {
-      capture.sessionReady = undefined;
-      throw error;
-    }));
+    await prepareSkydiveSession(capture);
     if (skydive !== capture) {
       finishSkydiveTiming(messageId);
       return;
     }
-    if (!skydiveEnabled(useHub.getState())) throw new Error("Skydive 已停用。");
+    const hub = useHub.getState();
+    if (!skydiveVoiceEnabled(hub))
+      throw new Error(
+        t(
+          "请升级并启用支持语音指令的 Skydive 插件。",
+          "Update and enable the Skydive plugin to use voice commands.",
+        ),
+      );
+    const target = capture.state.target!;
     validTarget(target);
     skydiveStage(messageId, "session_ready");
     await hub.send(text, [], {
@@ -278,23 +295,73 @@ async function submitSkydive(text: string, started: number, admitted: () => void
       enqueue: true,
       onAccepted: () => {
         accepted = true;
+        capture.accepted = true;
         skydiveStage(messageId, "accepted");
         admitted();
       },
     });
-    if (!accepted) throw new Error("指令尚未提交，请检查会话后重试。");
+    if (!accepted)
+      throw new Error(
+        t(
+          "指令尚未提交，请检查会话后重试。",
+          "The command was not submitted. Check the chat and try again.",
+        ),
+      );
   } catch (error) {
     skydiveStage(messageId, "submit_failed", "native_error");
     finishSkydiveTiming(messageId);
     if (skydive !== capture) return;
     if (capture.state.text.trim()) {
-      useHub.getState().notify(`Skydive 指令提交失败：${errorText(error)}\n${text}`);
+      useHub
+        .getState()
+        .notify(
+          t(
+            "Skydive 指令提交失败：{0}\n{1}",
+            "Could not send the Skydive command: {0}\n{1}",
+            errorText(error),
+            text,
+          ),
+        );
       return;
     }
     const id = capture.state.id;
     updateSkydive({ phase: "error", text, level: 0, error: errorText(error) });
     await call("voice_stop", { id, cancel: true }).catch(() => {});
   }
+}
+
+async function prepareSkydiveSession(capture: NonNullable<typeof skydive>) {
+  const hub = useHub.getState();
+  if (!skydiveVoiceEnabled(hub))
+    throw new Error(
+      t(
+        "请升级并启用支持语音指令的 Skydive 插件。",
+        "Update and enable the Skydive plugin to use voice commands.",
+      ),
+    );
+  const target = capture.state.target!;
+  if (!target.sessionId) {
+    const session = hub.newSession("single", "", {
+      activate: false,
+      id: capture.sessionId,
+      skydive: true,
+    });
+    if (!session) throw new Error(t("无法创建 Skydive 会话。", "Could not create a Skydive chat."));
+    const name = `Skydive · ${target.name}`;
+    hub.update({
+      sessions: useHub
+        .getState()
+        .sessions.map((entry) =>
+          entry.id === session.id ? { ...entry, ...capture.selection, name, renamed: true } : entry,
+        ),
+    });
+    updateSkydive({ target: { ...target, sessionId: session.id, name } });
+  }
+  // The first confirmed command waits for this save before entering the durable queue.
+  await (capture.sessionReady ??= hub.save().catch((error) => {
+    capture.sessionReady = undefined;
+    throw error;
+  }));
 }
 
 function receiveSkydive(event: VoiceEvent) {
@@ -307,8 +374,11 @@ function receiveSkydive(event: VoiceEvent) {
   if (event.kind === "ready" && skydive.state.phase === "starting") {
     diagnostic("native_ok", "skydive_mic_ready", performance.now() - skydive.started);
     updateSkydive({ phase: "listening" });
+    if (skydive && !skydive.sessionReady) void prepareSkydiveSession(skydive).catch(() => {});
   } else if (event.kind === "partial") {
     updateSkydive({ text: event.text || "" });
+    if (skydive && event.text?.trim() && !skydive.sessionReady)
+      void prepareSkydiveSession(skydive).catch(() => {});
   } else if (event.kind === "level") {
     updateSkydive({ level: Math.max(0, Math.min(1, event.level || 0)) });
   } else if (event.kind === "endpoint") {
@@ -333,14 +403,23 @@ function receiveSkydive(event: VoiceEvent) {
       phase: "error",
       level: 0,
       text: event.kind === "final" ? event.text || "" : skydive.state.text,
-      error: event.kind === "error" ? event.text : "转写未确认。检查文字后可手动发送。",
+      error:
+        event.kind === "error"
+          ? event.text
+          : t("转写未确认。检查文字后可手动发送。", "Review the transcript before sending it."),
     });
   }
 }
 export const voice = new VoiceController({
   start: async (id) => {
-    if (!desktop) throw new Error("语音输入需要 Lumo 桌面应用及系统麦克风权限。");
-    await call("voice_start", { id, language: useVoiceLanguage.getState().language });
+    if (!desktop)
+      throw new Error(
+        t(
+          "语音输入需要 Lumo 桌面应用及系统麦克风权限。",
+          "Dictation requires the Lumo desktop app and microphone access.",
+        ),
+      );
+    await call("voice_start", { id, language: recognitionLanguage() });
   },
   stop: async (id, cancel) => {
     if (desktop) await call("voice_stop", { id, cancel });
@@ -394,8 +473,8 @@ export function initVoice() {
       useHub.subscribe((state, previous) => {
         if (
           state.plugins !== previous.plugins &&
-          skydiveEnabled(previous) &&
-          !skydiveEnabled(state)
+          skydiveVoiceEnabled(previous) &&
+          !skydiveVoiceEnabled(state)
         ) {
           if (skydive) void closeVoice();
           for (const session of state.sessions) {

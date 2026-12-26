@@ -1,3 +1,4 @@
+import { uiText, useUiLocale } from "./locale.ts";
 /** @jsxRuntime automatic */
 import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { Check, Undo2, X } from "lucide-react";
@@ -34,6 +35,7 @@ export function VisualAnnotation({
   onClose: () => void;
   onAttach: (image: Blob) => Promise<void>;
 }) {
+  useUiLocale();
   const dialog = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
@@ -135,7 +137,7 @@ export function VisualAnnotation({
       output.width = Math.ceil(size.width * ratio);
       output.height = Math.ceil(size.height * ratio);
       const context = output.getContext("2d");
-      if (!context) throw Error("无法生成标注图");
+      if (!context) throw Error(uiText("无法生成标注图", "Could not generate an annotated image."));
       context.scale(ratio, ratio);
       context.fillStyle = "#fff";
       context.fillRect(0, 0, size.width, size.height);
@@ -144,7 +146,10 @@ export function VisualAnnotation({
       for (const stroke of strokes.current) drawStroke(context, stroke);
       const blob = await new Promise<Blob>((resolve, reject) =>
         output.toBlob(
-          (value) => (value ? resolve(value) : reject(Error("无法生成标注图"))),
+          (value) =>
+            value
+              ? resolve(value)
+              : reject(Error(uiText("无法生成标注图", "Could not generate an annotated image."))),
           "image/png",
         ),
       );
@@ -163,7 +168,7 @@ export function VisualAnnotation({
       tabIndex={-1}
       className="lumo-visual-annotation"
       role="dialog"
-      aria-label="圈画提问"
+      aria-label={uiText("圈画提问", "Annotate and ask")}
       onPointerDown={(event) => event.stopPropagation()}
       onWheel={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
@@ -179,11 +184,11 @@ export function VisualAnnotation({
       }}
     >
       <div className="lumo-visual-annotation-toolbar">
-        <span>圈画要提问的位置</span>
+        <span>{uiText("圈画要提问的位置", "Mark the area you want to ask about")}</span>
         <button
           type="button"
-          title="撤销上一笔"
-          aria-label="撤销上一笔"
+          title={uiText("撤销上一笔", "Undo last stroke")}
+          aria-label={uiText("撤销上一笔", "Undo last stroke")}
           disabled={!count || busy}
           onClick={undo}
         >
@@ -196,12 +201,12 @@ export function VisualAnnotation({
           onClick={() => void attach()}
         >
           <Check size={15} />
-          {busy ? "正在添加…" : "加入会话"}
+          {busy ? uiText("正在添加…", "Adding…") : uiText("加入会话", "Add to chat")}
         </button>
         <button
           type="button"
-          title="取消 · Esc"
-          aria-label="取消圈画"
+          title={uiText("取消 · Esc", "Cancel · Esc")}
+          aria-label={uiText("取消圈画", "Cancel annotation")}
           disabled={busy}
           onClick={onClose}
         >
@@ -214,7 +219,9 @@ export function VisualAnnotation({
         </div>
       )}
       <div className="lumo-visual-annotation-viewport" ref={viewport}>
-        {!size.width && !error && <span role="status">正在加载画面…</span>}
+        {!size.width && !error && (
+          <span role="status">{uiText("正在加载画面…", "Loading image…")}</span>
+        )}
         <div
           className="lumo-visual-annotation-stage"
           style={{ width: size.width * scale, height: size.height * scale }}
@@ -225,19 +232,26 @@ export function VisualAnnotation({
             crossOrigin="anonymous"
             src={source}
             draggable={false}
-            alt="待圈画的图片"
+            alt={uiText("待圈画的图片", "Image to annotate")}
             onLoad={(event) =>
               setSize({
                 width: event.currentTarget.naturalWidth,
                 height: event.currentTarget.naturalHeight,
               })
             }
-            onError={() => setError("无法读取画面，请关闭后重试")}
+            onError={() =>
+              setError(
+                uiText(
+                  "无法读取画面，请关闭后重试",
+                  "Could not load the image. Close this view and try again.",
+                ),
+              )
+            }
           />
           {scale > 0 && (
             <canvas
               ref={canvas}
-              aria-label="圈画区域"
+              aria-label={uiText("圈画区域", "Annotation area")}
               className="lumo-visual-annotation-ink"
               onPointerDown={(event) => {
                 if (submitting.current || current.current || event.button !== 0) return;

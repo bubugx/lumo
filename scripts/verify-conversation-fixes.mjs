@@ -230,6 +230,7 @@ export async function call(command,args={}){
  if(command==='open_chat_image_preview'&&args.attachmentId==='menu-image')
    return {id:'menu-image-preview',url:'data:image/png;base64,'+${JSON.stringify(previewPng)}};
  if(command==='read_chat_attachment'){const text=window.__qaSourceTexts?.[args.attachmentId] || '# 上传资料\\n\\n用户上传的文件。';return {data:btoa(Array.from(new TextEncoder().encode(text),b=>String.fromCharCode(b)).join(''))};}
+ if(command==='read_preview_asset'){const text=window.__qaArtifactTexts?.[args.path] || 'File content: '+args.path;return {data:btoa(Array.from(new TextEncoder().encode(text),b=>String.fromCharCode(b)).join(''))};}
  if(command==='read_tool_image')return {data:${JSON.stringify(previewPng)},mime:'image/png'};
  if(command==='git_changes'||command==='git_change_baseline')return {repository:true,branch:'main',files:window.__changed?[{path:'src/main.ts',status:'M',additions:7,deletions:1,fingerprint:'after'}]:[]};
  if(command==='list_workspace_files')return args.path==='src'?[{name:'main.ts',path:'src/main.ts',directory:false}]:[{name:'src',path:'src',directory:true}];
@@ -1093,12 +1094,13 @@ try {
         ],
       });
     });
-    assert.equal(await page.locator(".message-changes button[title]").count(), 10);
-    await page.getByRole("button", { name: "展开其余 4 个文件", exact: true }).click();
-    assert.equal(await page.locator(".message-changes button[title]").count(), 14);
-    await page.getByRole("button", { name: "收起变更", exact: true }).click();
-    assert.equal(await page.locator(".message-changes button[title]").count(), 10);
-    pass("N11", "文件变更默认10项，可展开全部并收起");
+    const changedFiles = page.locator(".message-changes .message-change-row");
+    assert.equal(await changedFiles.count(), 3);
+    await page.getByRole("button", { name: "再显示 11 个文件", exact: true }).click();
+    assert.equal(await changedFiles.count(), 14);
+    await page.getByRole("button", { name: "收起文件", exact: true }).click();
+    assert.equal(await changedFiles.count(), 3);
+    pass("N11", "文件变更默认3项，可展开全部并收起");
     await page.getByRole("button", { name: "查看变更", exact: true }).click();
     await page.locator(".monaco-diff-editor .line-delete").waitFor();
     const layout = await page.evaluate(() => ({

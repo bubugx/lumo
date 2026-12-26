@@ -31,6 +31,39 @@ test("a failed save blocks native reads but can be retried", async () => {
   expect(state.save).toHaveBeenCalledTimes(2);
 });
 
+test("switching to an existing session can read deliveries without another workspace save", async () => {
+  const save = vi.fn(async () => {});
+  const state = {
+    save,
+    plugins: [],
+    sessions: [
+      { id: "a", workspaceId: "first" },
+      { id: "b", workspaceId: "second" },
+    ],
+    workspaces: [],
+    resources: [],
+    activeSession: "a",
+    activeWorkspace: "first",
+  } as any;
+  const switched = { ...state, activeSession: "b", activeWorkspace: "second" };
+  const readDeliveries = { includeSelection: false };
+  await syncPluginState(state, readDeliveries);
+  await syncPluginState(switched, readDeliveries);
+  expect(save).toHaveBeenCalledTimes(1);
+
+  await syncPluginState(switched);
+  expect(save).toHaveBeenCalledTimes(2);
+  const updated = {
+    ...switched,
+    sessions: [
+      state.sessions[0],
+      { ...state.sessions[1], pluginContexts: [{ pluginId: "design" }] },
+    ],
+  };
+  await syncPluginState(updated, readDeliveries);
+  expect(save).toHaveBeenCalledTimes(3);
+});
+
 test("streamed messages and navigation share authorization, permission changes require a new barrier", async () => {
   const save = vi.fn(async () => {});
   const initial = {

@@ -49,6 +49,7 @@ await build({
   packages: "external",
   alias: {
     "@lumo/document-editor": resolve("../../packages/document-editor/src/index.tsx"),
+    "@lumo/i18n": resolve("../../packages/i18n/index.ts"),
     "@lumo/ui": resolve("../../packages/ui"),
   },
   outfile: output,

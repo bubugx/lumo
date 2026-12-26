@@ -35,7 +35,7 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const checks = [];
 try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } }),
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: "zh-CN" }),
     errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   for (const phase of ["first-load", "repeat-load"]) {

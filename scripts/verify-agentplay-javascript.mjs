@@ -39,10 +39,11 @@ const catalog = {
     },
   ],
 };
-const markup = `<!doctype html><html><body style="margin:0;height:100vh"><iframe title="执行分析" style="width:100%;height:100%;border:0" sandbox="allow-scripts allow-forms allow-downloads"></iframe><script>const storage=new Map();addEventListener('message',async e=>{if(!e.data?.rpc)return;const{id,method,args}=e.data;let result,error;try{if(method==='execution.catalog')result=${JSON.stringify(catalog)};else if(method==='execution.projects'||method==='execution.journals'||method==='execution.history.roots')result=[];else if(method==='storage.get')result=storage.get(args.key)||null;else if(method==='storage.set')storage.set(args.key,args.value);else throw Error(method);}catch(x){error=x.message;}e.source.postMessage({id,result,error},'*');});document.querySelector('iframe').srcdoc=${JSON.stringify(`<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'nonce-test';style-src 'unsafe-inline';font-src data:;img-src data: blob:;connect-src 'none';worker-src blob:;base-uri 'none'">${panel}<script nonce="test">let seq=0;const pending=new Map();window.lumo={invoke:(method,args={})=>new Promise((resolve,reject)=>{let id=++seq;pending.set(id,{resolve,reject});parent.postMessage({rpc:true,id,method,args},'*');})};addEventListener('message',e=>{const p=pending.get(e.data?.id);if(p){pending.delete(e.data.id);e.data.error?p.reject(Error(e.data.error)):p.resolve(e.data.result);}});${script.replace(/<\/script/gi, "<\\/script")}</script>`).replace(/<\/script/gi, "<\\/script")};</script></body></html>`;
+const markup = (locale) =>
+  `<!doctype html><html><body style="margin:0;height:100vh"><iframe title="执行分析" style="width:100%;height:100%;border:0" sandbox="allow-scripts allow-forms allow-downloads"></iframe><script>const storage=new Map();addEventListener('message',async e=>{if(!e.data?.rpc)return;const{id,method,args}=e.data;let result,error;try{if(method==='execution.catalog')result=${JSON.stringify(catalog)};else if(method==='execution.projects'||method==='execution.journals'||method==='execution.history.roots')result=[];else if(method==='storage.get')result=storage.get(args.key)||null;else if(method==='storage.set')storage.set(args.key,args.value);else throw Error(method);}catch(x){error=x.message;}e.source.postMessage({id,result,error},'*');});document.querySelector('iframe').srcdoc=${JSON.stringify(`<!doctype html><html lang="${locale}" data-lumo-plugin><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'nonce-test';style-src 'unsafe-inline';font-src data:;img-src data: blob:;connect-src 'none';worker-src blob:;base-uri 'none'">${panel}<script nonce="test">window.__drawnLabels=[];const originalFillText=CanvasRenderingContext2D.prototype.fillText;CanvasRenderingContext2D.prototype.fillText=function(text,...args){window.__drawnLabels.push(text);if(window.__drawnLabels.length>50)window.__drawnLabels.shift();return originalFillText.call(this,text,...args);};let seq=0;const pending=new Map();window.lumo={invoke:(method,args={})=>new Promise((resolve,reject)=>{let id=++seq;pending.set(id,{resolve,reject});parent.postMessage({rpc:true,id,method,args},'*');})};addEventListener('message',e=>{const p=pending.get(e.data?.id);if(p){pending.delete(e.data.id);e.data.error?p.reject(Error(e.data.error)):p.resolve(e.data.result);}});${script.replace(/<\/script/gi, "<\\/script")}</script>`).replace(/<\/script/gi, "<\\/script")};</script></body></html>`;
 const server = createServer((req, res) => {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.end(markup);
+  res.end(markup(req.url === "/?lang=en" ? "en" : "zh-CN"));
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 await mkdir("work/deploy/screenshots", { recursive: true });
@@ -136,6 +137,42 @@ try {
       await frame.getByText("会话", { exact: true }).first().click();
       await frame.getByRole("button", { name: "播放速度", exact: true }).waitFor();
       assert.equal(errors.length, 0, errors.join("\n"));
+      await page.setViewportSize({ width: 960, height: 760 });
+      await page.goto(`http://127.0.0.1:${server.address().port}/?lang=en`);
+      const englishFrame = page.frames().find((f) => f.parentFrame());
+      await englishFrame.getByText("Lumo 项目验收", { exact: true }).first().click();
+      await englishFrame.getByRole("button", { name: "Export JSON", exact: true }).waitFor();
+      await englishFrame.waitForFunction(() => window.__drawnLabels.includes("Events"));
+      const selectedHash = await englishFrame.evaluate(() => {
+        window.__originalTimeline = document.querySelector("canvas");
+        return location.hash;
+      });
+      assert.equal(await englishFrame.title(), "AgentPlay · Execution Analytics");
+      assert.equal(
+        await englishFrame.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        true,
+      );
+      const switchLanguage = (locale) =>
+        englishFrame.evaluate((next) => {
+          window.__drawnLabels.length = 0;
+          document.documentElement.lang = next;
+          window.dispatchEvent(new Event("lumo:language-change"));
+        }, locale);
+      await switchLanguage("zh-CN");
+      await englishFrame.getByRole("button", { name: "导出 JSON", exact: true }).waitFor();
+      await englishFrame.waitForFunction(() => window.__drawnLabels.includes("事件"));
+      await switchLanguage("en");
+      await englishFrame.getByRole("button", { name: "Export JSON", exact: true }).waitFor();
+      await englishFrame.waitForFunction(() => window.__drawnLabels.includes("Events"));
+      assert.equal(
+        await englishFrame.evaluate(
+          () => document.querySelector("canvas") === window.__originalTimeline,
+        ),
+        true,
+      );
+      assert.equal(await englishFrame.evaluate(() => location.hash), selectedHash);
+      assert.equal(errors.length, 0, errors.join("\n"));
+      await page.screenshot({ path: "work/deploy/screenshots/agentplay-js-english.png" });
       assert.deepEqual(external, []);
       results.push({
         engine: name,
@@ -143,6 +180,7 @@ try {
         privacySwitch: true,
         exportAndImport: true,
         themeBridge: true,
+        liveLanguageAndCanvas: true,
         insightsHealthAutotune: true,
         externalRequests: external,
         errors,

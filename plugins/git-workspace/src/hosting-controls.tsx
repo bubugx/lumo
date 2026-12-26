@@ -1,3 +1,4 @@
+import { uiText } from "@lumo/ui/locale";
 export function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
@@ -36,7 +37,11 @@ export function ManagementSearch({
         onChange={(event) => onChange(event.target.value)}
       />
       {value && (
-        <UiButton className="icon-button" aria-label="清除搜索" onClick={() => onChange("")}>
+        <UiButton
+          className="icon-button"
+          aria-label={uiText("清除搜索", "Clear search")}
+          onClick={() => onChange("")}
+        >
           <X size={14} />
         </UiButton>
       )}

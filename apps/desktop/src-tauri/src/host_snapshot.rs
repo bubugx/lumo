@@ -81,6 +81,38 @@ pub fn load(file: &Path, store: &HostStore) -> Result<Value, String> {
 pub fn load_compact(file: &Path, store: &HostStore) -> Result<Value,String> {
     load_profiled(file,store,None,|_,_|{}).map(|(snapshot,_)| snapshot)
 }
+
+/// Authorize built-in computer calls from the latest validated workspace metadata.
+/// A new/changed file or pending host revision requires the regular snapshot read.
+#[cfg(unix)]
+pub(crate) fn current_tool_permissions(file: &Path, store: &HostStore) -> Option<Value> {
+    let stamp = std::fs::metadata(file).ok()?;
+    let cursor = {
+        let saved = SAVED_GENERATION.lock().ok()?;
+        let (path, known, cursor) = saved.as_ref()?;
+        if path != file || !same_metadata(&stamp, known) {
+            return None;
+        }
+        *cursor
+    };
+    tool_permissions_at(file, store, &stamp, cursor)
+}
+
+#[cfg(unix)]
+fn tool_permissions_at(
+    file: &Path,
+    store: &HostStore,
+    stamp: &std::fs::Metadata,
+    cursor: Option<u64>,
+) -> Option<Value> {
+    let permissions = crate::plugin_authorization::read(file).ok()?;
+    if projection_cursor(&permissions).ok()? != cursor {
+        return None;
+    }
+    store.validate_projection(&permissions).ok()?;
+    same_generation(file, stamp).then_some(permissions)
+}
+
 pub fn load_profiled(file: &Path, store: &HostStore, pages: Option<&mut crate::workspace_history::StartupPages>, phase: impl Fn(&str,std::time::Instant)) -> Result<(Value,Option<String>),String> {
     let root = file.parent().ok_or("会话目录不存在")?;
     let current = read_profiled(file,pages,&phase);
@@ -321,6 +353,30 @@ mod tests {
         store.transition("a", "succeeded", &Value::Null).unwrap();
         let snapshot = json!({"version":1,"sessions":[{"id":"s","messages":[{"text":"kept"}]}],"workspaces":[],"agents":[],"profiles":[],"roles":[],"resources":[],"plugins":[],"hostEventCursor":3});
         (root, store, snapshot)
+    }
+    #[cfg(unix)]
+    #[test]
+    fn tool_permissions_require_the_validated_file_and_current_host_revision() {
+        let (root, store, mut snapshot) = setup();
+        let file = root.join("workspace.json");
+        save(&file, &store, &mut snapshot).unwrap();
+        let cursor = projection_cursor(&snapshot).unwrap();
+        let stamp = std::fs::metadata(&file).unwrap();
+        let data = tool_permissions_at(&file, &store, &stamp, cursor).unwrap();
+        assert_eq!(data["sessions"][0]["id"], "s");
+        assert!(data["sessions"][0].get("messages").is_none());
+        store.connection().unwrap().execute(
+            "UPDATE host_meta SET value=1 WHERE key='session_revision'", [],
+        ).unwrap();
+        assert!(tool_permissions_at(&file, &store, &stamp, cursor).is_none());
+        snapshot["hostSessionRevision"] = json!(1);
+        snapshot["sessions"][0]["archivedAt"] = json!(1);
+        save(&file, &store, &mut snapshot).unwrap();
+        assert!(tool_permissions_at(&file, &store, &stamp, cursor).is_none());
+        let stamp = std::fs::metadata(&file).unwrap();
+        let archived = tool_permissions_at(&file, &store, &stamp, cursor).unwrap();
+        assert_eq!(archived["sessions"][0]["archivedAt"], 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn missing_stale_and_corrupt_files_recover_without_losing_original_bytes() {

@@ -65,12 +65,15 @@ await build({
           return "\0qa-bridge";
         if (source === "@tauri-apps/api/event") return "\0qa-events";
         if (source === "@tauri-apps/api/window") return "\0qa-window";
+        if (source === "@tauri-apps/api/webview") return "\0qa-webview";
       },
       load(id) {
         if (id === "\0qa-events")
-          return `export const listen=async()=>()=>{};export const emit=async()=>{};`;
+          return `export const listen=async()=>()=>{};export const emit=async()=>{};export const emitTo=async()=>{};`;
         if (id === "\0qa-window")
           return `export const getCurrentWindow=()=>({onDragDropEvent:async fn=>{window.__drop=fn;return()=>{}},startDragging:async()=>{},minimize:async()=>{},toggleMaximize:async()=>{},hide:async()=>{}});`;
+        if (id === "\0qa-webview")
+          return `export const getCurrentWebview=()=>({onDragDropEvent:async fn=>{window.__webviewDrop=fn;return()=>{}}});`;
         if (id !== "\0qa-bridge") return;
         return `export const desktop=true;export const uid=()=>crypto.randomUUID();export const errorText=e=>e.message||String(e);export const formatTime=v=>new Date(v).toLocaleTimeString('zh-CN');export const chooseDirectory=async()=>window.__pickedDirectory||null;export const chooseFile=async()=>window.__pickedFile||null;
   const snapshot=${JSON.stringify(snapshot)};window.__calls=[];
@@ -78,20 +81,22 @@ await build({
    window.__calls.push({command,args});
    if(command==='save_state'&&window.__qaSaveDelay){window.__qaSaveCount=(window.__qaSaveCount||0)+1;await new Promise(r=>setTimeout(r,window.__qaSaveDelay));return;}
    if(command==='plugin_design'&&window.__qaDesign){if(args.action==='list')return [window.__qaDesign];if(args.action==='get')return window.__qaDesign;throw Error('Unexpected design action '+args.action);}
+   if(command==='inspect_attachment_path')return {path:args.path,directory:false};
    if(command==='import_attachment'||command==='import_attachment_path')return {id:crypto.randomUUID(),name:args.name||args.path.split('/').pop(),path:args.path||'/qa/'+args.name,size:args.data?atob(args.data).length:32,mime:'text/plain'};
    if(command==='mcp_inspect')return{tools:40,toolList:Array.from({length:40},(_,i)=>({name:'tool_'+i,description:'工具功能说明 '+i}))};
    if(command==='plugin_deploy')return{environment:{id:'staging',name:'测试环境'}};
    if(command==='load_state')return structuredClone(snapshot);
    if(command==='host_event_head')return 0;
    if(command==='host_event_replay')return {events:[],nextCursor:args.cursor||0,snapshotRequired:false,hasMore:false};
-   if(command==='host_team_list'||command==='host_execution_list')return [];
+   if(['host_team_list','host_execution_list','task_inbox_summary_list'].includes(command))return [];
    if(command==='host_queue_snapshot')return {entries:[],sessions:[]};
    if(command==='claim_onboarding')return false;
    if(command==='detect_agents')return args.agents.map(a=>({id:a.id,installed:['codex','cursor','claude'].includes(a.id)}));
    if(command==='library_directory')return '/qa/library';
    if(command==='terminal_open')return {bytes:[],start:0,end:0};
    if(['terminal_list','task_checkpoint_restores','task_checkpoint_seed_pending'].includes(command))return [];
-   if(command==='scan_resources'||command==='agent_commands'||command==='detect_project_apps')return [];
+   if(command==='scan_resources')return args.cwd==='/qa/library'&&window.__mcpResource?[window.__mcpResource]:[];
+   if(command==='agent_commands'||command==='detect_project_apps')return [];
    if(command==='load_model_key')return 'qa-saved-model-key';
    if(command==='discover_agent_models') {await new Promise(r=>setTimeout(r,200));return args.agent.id==='codex'?[{id:'model-a',name:'模型 A',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}],defaultReasoningEffort:'high'}]:[{id:'auto',name:'自动',isDefault:true},{id:'model-b',name:'模型 B'}];}
    if(command==='workspace_target')return {path:'/qa/files',filePath:args.path,name:args.path.split('/').pop()};
@@ -188,7 +193,7 @@ const browser = await chromium.launch({ channel: "chrome", headless: true });
 const results = [];
 let page;
 try {
-  page = await browser.newPage({ viewport: { width: 1440, height: 950 } });
+  page = await browser.newPage({ viewport: { width: 1440, height: 950 }, locale: "zh-CN" });
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", (e) => {
@@ -212,27 +217,67 @@ try {
     results.push(id);
     console.log("PASS", id);
   };
-  await page.evaluate(() => {
-    const transfer = new DataTransfer();
-    transfer.items.add(new File(["拖入内容"], "drag.txt", { type: "text/plain" }));
-    document
-      .querySelector(".composer-wrap")
-      .dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer: transfer }));
-  });
+  const dropHint = page.locator(".conversation-file-drop-hint");
+  const fileDrag = (type, selector, name, x = 0.5, y = 0.5) =>
+    page.evaluate(
+      ({ type, selector, name, x, y }) => {
+        const box = document.querySelector(selector).getBoundingClientRect();
+        const clientX = box.left + box.width * x;
+        const clientY = box.top + box.height * y;
+        const target = document.elementFromPoint(clientX, clientY);
+        const transfer = new DataTransfer();
+        transfer.items.add(new File(["拖入内容"], name));
+        return !target.dispatchEvent(
+          new DragEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            clientX,
+            clientY,
+            dataTransfer: transfer,
+          }),
+        );
+      },
+      { type, selector, name, x, y },
+    );
+  assert(await fileDrag("dragenter", ".context-bar", "drag.txt"));
+  await dropHint.waitFor();
+  await fileDrag("dragleave", ".tiptap", "drag.txt");
+  assert(await dropHint.isVisible(), "A leave event within the composer cleared the hint");
+  assert(await fileDrag("drop", ".tiptap", "drag.txt", 0.8));
+  await dropHint.waitFor({ state: "hidden" });
   await page.locator('.composer-attachments [title="drag.txt"]').waitFor();
   assert.equal(await page.locator('.composer-attachments [title="drag.txt"]').count(), 1);
-  await page.evaluate(() => {
-    const box = document.querySelector(".composer-wrap").getBoundingClientRect();
-    window.__drop({
-      payload: {
-        type: "drop",
-        paths: ["/qa/native.txt"],
-        position: { x: (box.x + 20) * devicePixelRatio, y: (box.y + 20) * devicePixelRatio },
+  pass("file drag feedback persists across composer controls until drop");
+
+  for (const [index, [selector, x]] of [
+    [".context-bar", 0.25],
+    [".tiptap", 0.2],
+    [".tiptap", 0.8],
+    [".composer-bottom", 0.15],
+    [".composer-bottom .send-button", 0.5],
+  ].entries()) {
+    const name = `native-${index}.txt`;
+    await page.evaluate(
+      ({ selector, x, name }) => {
+        const box = document.querySelector(selector).getBoundingClientRect();
+        const scale = /Mac/i.test(navigator.platform) ? 1 : devicePixelRatio;
+        const position = {
+          x: (box.left + box.width * x) * scale,
+          y: (box.top + box.height / 2) * scale,
+        };
+        const paths = [`/qa/${name}`];
+        window.__drop({ payload: { type: "enter", paths, position } });
+        const drop = { payload: { type: "drop", paths, position } };
+        window.__drop(drop);
+        window.__webviewDrop(drop);
       },
-    });
-  });
-  await page.locator('.composer-attachments [title="native.txt"]').waitFor();
-  pass("browser and native drag/drop import exactly once");
+      { selector, x, name },
+    );
+    const card = page.locator(`.composer-attachments [title="${name}"]`);
+    await card.waitFor();
+    assert.equal(await card.count(), 1);
+  }
+  pass("native files drop once across the full composer");
   await page.evaluate(() => {
     const h = window.__qa.hub;
     h.getState().update({
@@ -272,10 +317,27 @@ try {
     window.confirm = () => true;
   });
   const stopped = page.locator("#message-stopped-user");
+  const overview = page.getByRole("complementary", { name: "会话执行概览" });
+  await overview.waitFor();
+  await page.getByRole("button", { name: "执行概览浮窗", exact: true }).click();
+  await overview.waitFor({ state: "hidden" });
   await stopped.getByRole("button", { name: "编辑", exact: true }).click();
-  await page.locator(".tiptap").filter({ hasText: "停止后重新编辑" }).waitFor();
-  await page.locator('.composer-attachments [title="original.txt"]').waitFor();
-  pass("cancelled user turn can restore text and attachments for editing");
+  await stopped.locator(".tiptap").filter({ hasText: "停止后重新编辑" }).waitFor();
+  await stopped.getByRole("button", { name: "预览附件 original.txt", exact: true }).waitFor();
+  await page.evaluate(() => (window.__autoComplete = true));
+  await stopped.getByRole("button", { name: "保存并重新发送", exact: true }).click();
+  await page.waitForFunction(() => {
+    const session = window.__qa.hub.getState().sessions.find((item) => item.id === "qa");
+    const user = session?.messages.find((message) => message.role === "user");
+    return (
+      !!window.__request &&
+      session?.status === "completed" &&
+      user?.attachments?.length === 1 &&
+      user.attachments[0].id === "old" &&
+      user.attachments[0].path === "/qa/original.txt"
+    );
+  });
+  pass("cancelled user turn can be edited and resent with its original attachment");
   await page.evaluate(() => {
     const h = window.__qa.hub;
     h.getState().update({
@@ -285,12 +347,18 @@ try {
       sidebarWidth: 260,
     });
   });
-  await page.waitForTimeout(100);
+  await page.waitForFunction(() => {
+    const sidebar = document.querySelector(".sidebar")?.getBoundingClientRect();
+    const tools = document.querySelector(".app-tools")?.getBoundingClientRect();
+    return sidebar && tools && tools.width > 0 && tools.left >= sidebar.right - 1;
+  });
   const side = await page.locator(".sidebar").boundingBox(),
     tools = await page.locator(".app-tools").boundingBox();
   assert.ok(tools.x >= side.x + side.width - 1, JSON.stringify({ side, tools }));
   await page.evaluate(() => window.__qa.hub.getState().update({ sidebarCollapsed: true }));
-  await page.waitForTimeout(100);
+  await page.waitForFunction(
+    () => (document.querySelector(".app-tools")?.getBoundingClientRect().left ?? Infinity) < 100,
+  );
   const expanded = await page.locator(".app-tools").boundingBox();
   assert.ok(expanded.x < 100);
   pass("tool resize respects visible sidebar and extends when it is closed");
@@ -335,24 +403,19 @@ try {
   await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
   pass("deployment view is read-only and composer has no binding selector");
   await page.evaluate(() => {
-    const h = window.__qa.hub;
-    h.getState().update({
-      page: "tools",
-      resources: [
-        {
-          id: "mcp",
-          name: "QA MCP",
-          kind: "mcp",
-          enabled: true,
-          path: "/qa/.lumo/mcp/qa.json",
-          content: JSON.stringify({ mcpServers: { qa: { command: "qa" } } }),
-        },
-      ],
-    });
+    window.__mcpResource = {
+      id: "mcp",
+      name: "QA MCP",
+      kind: "mcp",
+      enabled: true,
+      path: "/qa/library/mcp/qa.json",
+      content: JSON.stringify({ mcpServers: { qa: { command: "qa" } } }),
+    };
+    window.__qa.hub.getState().update({ page: "tools" });
   });
   const inspect = page.getByRole("button", { name: "qa 查看工具列表", exact: true });
+  await page.getByRole("button", { name: "qa 刷新工具", exact: true }).click();
   await inspect.waitFor();
-  await page.waitForTimeout(120);
   const card = page.locator(".mcp-inventory").first(),
     before = await card.boundingBox();
   await inspect.click();

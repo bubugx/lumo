@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { uiText, useUiLocale } from "./locale.ts";
 
 /** Shared plugin dialog: native focus containment, Escape and focus restoration. */
 export function Modal({
@@ -15,6 +16,7 @@ export function Modal({
   initialFocus?: string;
   className?: string;
 }) {
+  useUiLocale();
   const dialog = useRef<HTMLDialogElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
@@ -44,7 +46,7 @@ export function Modal({
           <button
             type="button"
             className="lumo-button lumo-dialog-close"
-            aria-label="关闭窗口"
+            aria-label={uiText("关闭窗口", "Close dialog")}
             onClick={() => close.current()}
           >
             <X size={16} aria-hidden="true" />

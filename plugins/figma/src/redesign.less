@@ -381,7 +381,7 @@
     width: 100%;
     flex: 1;
   }
-  .header-actions .lumo-button[aria-label="导入设计稿"] {
+  .header-actions .design-import-button {
     display: none;
   }
   .studio-brand {
@@ -404,12 +404,12 @@
   .studio-header {
     padding-inline: 9px;
   }
-  .header-actions > .lumo-button[aria-label="导出设计稿"] {
+  .header-actions > .design-export-button {
     padding: 5px 7px;
     min-width: 29px;
     font-size: 0;
   }
-  .header-actions > .lumo-button[aria-label="导出设计稿"] svg {
+  .header-actions > .design-export-button svg {
     width: 14px;
   }
   .project-title > button {
@@ -468,7 +468,7 @@
 .design-controls .studio-toolbar {
   flex-wrap: nowrap;
 }
-.header-actions > .lumo-button[aria-label="导出设计稿"] {
+.header-actions > .design-export-button {
   width: auto;
   min-width: 60px;
   white-space: nowrap;
@@ -477,7 +477,7 @@
   font-size: 12px;
 }
 @media (max-width: 430px) {
-  .header-actions > .lumo-button[aria-label="导出设计稿"] {
+  .header-actions > .design-export-button {
     font-size: 0;
     min-width: 30px;
     padding-inline: 6px;
@@ -604,6 +604,7 @@
 .design-studio .sidebar-tabs {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 2px;
   padding: 8px 5px;
 }
@@ -613,8 +614,7 @@
 }
 .design-studio .sidebar-tabs > .lumo-button:not(.design-pane-toggle) {
   padding: 4px 6px;
-  min-width: 0;
-  flex: 1;
+  flex: 1 0 auto;
   font-size: 11px;
 }
 .design-studio .inspector > header {
@@ -654,6 +654,7 @@
   margin-bottom: 10px;
 }
 .design-studio .studio-body > .layers-panel {
+  container-type: inline-size;
   display: flex;
   position: relative;
   inset: auto;
@@ -664,6 +665,7 @@
   box-shadow: none;
 }
 .design-studio .studio-body > .inspector {
+  container-type: inline-size;
   position: relative;
   inset: auto;
   width: var(--design-right-width, 280px);
@@ -678,8 +680,43 @@
   flex: 1 1 0;
 }
 .design-studio .sidebar-tabs {
-  overflow-x: auto;
   flex: none;
+}
+.design-studio .save-recovery {
+  flex-wrap: wrap;
+}
+.design-studio .save-recovery > span {
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 239px) {
+  .sidebar-tabs > .lumo-button:not(.design-pane-toggle) > svg {
+    display: none;
+  }
+}
+@container (max-width: 170px) {
+  .resource-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 195px) {
+  .inspector .property-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inspector .align-tools,
+  .inspector .color-property {
+    flex-wrap: wrap;
+  }
+  .inspector .layout-alignment {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .inspector .layout-alignment > .alignment-grid {
+    align-self: start;
+  }
+  .inspector .color-property > .property {
+    flex-basis: 100%;
+  }
 }
 .design-studio .studio-header .header-actions > .primary,
 .design-studio .studio-header .header-actions > .design-agent-menu > summary {

@@ -6,6 +6,18 @@ const second = "apps/mobile/FileDiff.tsx";
 const slow = "apps/mobile/ArtifactViewer.tsx";
 const last = "apps/desktop/src/components/settings/remote/project/workspace/native/FileAccess.tsx";
 const single = "docs/mobile.md";
+const report = ["report.md", "summary.pdf", "table.csv", "slides.pptx"];
+const sample = [
+  "已完成文件查看器的测试改动。",
+  "",
+  "参见 [MessageChanges.tsx](apps/mobile/MessageChanges.tsx#L10) 和 [外部说明](https://example.com/docs)。",
+  "",
+  "```json",
+  '{"status":"ready","files":4}',
+  "```",
+  "",
+  ...report.map((file) => `[${file}](reports/${file})`),
+].join("\n");
 
 export function createMobileFileDiffFixture(useHub) {
   const message = (id, text, paths) => ({
@@ -29,7 +41,7 @@ export function createMobileFileDiffFixture(useHub) {
         created: Date.now(),
         roleIds: [],
         messages: [
-          message("diff-batch", "已完成文件查看器的测试改动。", [
+          message("diff-batch", sample, [
             first,
             second,
             slow,
@@ -38,6 +50,16 @@ export function createMobileFileDiffFixture(useHub) {
           ]),
           message("diff-single", "已更新移动端说明。", [single]),
         ],
+      },
+      {
+        id: "file-diff-other",
+        name: "文件返回前的另一个会话",
+        agentId: "codex",
+        mode: "single",
+        status: "completed",
+        created: Date.now() - 1000,
+        roleIds: [],
+        messages: [message("diff-other", "另一个会话的正文。", [])],
       },
     ],
   });
@@ -49,6 +71,19 @@ export function createMobileFileDiffFixture(useHub) {
     release: release.resolve,
     updateDiff: () => {
       updated = true;
+    },
+    replaceBatchChanges() {
+      const { sessions } = useHub.getState();
+      useHub.setState({
+        sessions: sessions.map((session) => ({
+          ...session,
+          messages: session.messages.map((entry) =>
+            entry.id === "diff-batch"
+              ? { ...entry, fileChanges: entry.fileChanges.slice(0, 4) }
+              : entry,
+          ),
+        })),
+      });
     },
     async read({ cwd, path, offset }) {
       assert.equal(cwd, "/qa/mobile-diff");
@@ -75,7 +110,15 @@ export function createMobileFileDiffFixture(useHub) {
   };
 }
 
-export async function verifyMobileFileDiff({ page, fixture, output, engine }) {
+export async function verifyMobileFileDiff({
+  page,
+  fixture,
+  output,
+  engine,
+  send,
+  dispatch,
+  sent,
+}) {
   const button = (name, scope = page) => scope.getByRole("button", { name, exact: true });
   const viewer = page.getByTestId("mobile-file-diff");
   const file = (path) => button(`查看变更 ${path}`, viewer);
@@ -84,8 +127,47 @@ export async function verifyMobileFileDiff({ page, fixture, output, engine }) {
   const refresh = button("刷新文件差异", viewer);
   const previous = button("上一个变更文件", viewer);
   const next = button("下一个变更文件", viewer);
+  const sessionHash = "#/chat/file-diff-qa";
+  const otherHash = "#/chat/file-diff-other";
+  const expectSession = (hash) => assert.equal(new URL(page.url()).hash, hash);
+  await button("切换会话").tap();
+  await button("打开会话：文件返回前的另一个会话").tap();
+  await page.getByText("另一个会话的正文。", { exact: true }).waitFor();
   await button("切换会话").tap();
   await button("打开会话：移动端文件差异验收").tap();
+  await page.getByText("已编辑 67 个文件", { exact: true }).waitFor();
+  await page.getByText("+268", { exact: true }).waitFor();
+  await page.getByText("JSON", { exact: true }).waitFor();
+  await button(`查看变更 ${slow}`).waitFor();
+  const fourth = "apps/mobile/fixtures/feature-1.tsx";
+  assert.equal(await button(`查看变更 ${fourth}`).count(), 0);
+  await button("再显示 64 个文件").tap();
+  await button(`查看变更 ${fourth}`).waitFor();
+  await button("收起文件列表").tap();
+  await button(`查看变更 ${fourth}`).waitFor({ state: "detached" });
+  await button(`查看产物 ${report[2]}`).waitFor();
+  assert.equal(await button(`查看产物 ${report[3]}`).count(), 0);
+  await button("再显示 1 个产物").tap();
+  await button(`查看产物 ${report[3]}`).waitFor();
+  await button("收起产物").tap();
+  await button(`查看产物 ${report[3]}`).waitFor({ state: "detached" });
+  await page.screenshot({ path: join(output, `mobile-message-files-${engine}.png`) });
+  await page
+    .getByText("JSON", { exact: true })
+    .evaluate((node) => node.scrollIntoView({ block: "center" }));
+  await page.screenshot({ path: join(output, `mobile-message-markdown-${engine}.png`) });
+  await button(`查看变更 ${first}`).tap();
+  await viewer.getByText("+// MessageChanges.tsx · 第 1 段", { exact: true }).waitFor();
+  await page.goBack();
+  await viewer.waitFor({ state: "hidden" });
+  expectSession(sessionHash);
+  console.log("PASS: browser Back closes the diff and leaves the original conversation selected");
+  await button(`查看变更 ${first}`).tap();
+  await viewer.getByText("+// MessageChanges.tsx · 第 1 段", { exact: true }).waitFor();
+  await page.evaluate(() => history.go(-2));
+  await viewer.waitFor({ state: "hidden" });
+  expectSession(sessionHash);
+  console.log("PASS: a browser that skips the same-URL entry still closes the owning preview");
   await button(`查看变更 ${first}`).tap();
   await viewer.getByText("+// MessageChanges.tsx · 第 1 段", { exact: true }).waitFor();
   await viewer.getByText("变更文件 · 67", { exact: true }).waitFor();
@@ -172,7 +254,7 @@ export async function verifyMobileFileDiff({ page, fixture, output, engine }) {
   await close.tap();
   await viewer.waitFor({ state: "hidden" });
   assert.equal(await button(`查看变更 ${last}`).count(), 0);
-  await button("展开其余 57 个文件").tap();
+  await button("再显示 64 个文件").tap();
   await button(`查看变更 ${last}`).waitFor();
   await button("收起文件列表").tap();
   await button(`查看变更 ${single}`).tap();
@@ -183,7 +265,76 @@ export async function verifyMobileFileDiff({ page, fixture, output, engine }) {
   await button(`查看变更 ${first}`).tap();
   await viewer.getByText("+// MessageChanges.tsx · 第 1 段", { exact: true }).waitFor();
   await close.tap();
+  fixture.replaceBatchChanges();
+  send({ type: "snapshot", result: await dispatch({ type: "request", method: "snapshot" }) });
+  await page.getByText("已编辑 4 个文件", { exact: true }).waitFor();
+  await button("再显示 1 个文件").tap();
+  await button(`查看变更 ${fourth}`).waitFor();
+  assert.equal(await button(`查看变更 ${last}`).count(), 0, "earlier pages belong to the old list");
+  await button(`查看变更 ${first}`).tap();
+  await trigger.tap();
+  await file(first).waitFor();
+  await page.goBack();
+  await file(first).waitFor({ state: "hidden" });
+  await viewer.getByText("+// MessageChanges.tsx · 第 1 段", { exact: true }).waitFor();
+  expectSession(sessionHash);
+  await page.waitForFunction(() => history.state?.overlay);
+  await page.goBack();
+  await viewer.waitFor({ state: "hidden" });
+  expectSession(sessionHash);
+
+  const editor = page.getByRole("textbox", { name: "任务消息", exact: true });
+  const draft = "确认返回后发送到原会话";
+  const sentMessage = page
+    .getByTestId("conversation-message-history")
+    .getByText(draft, { exact: true });
+  await editor.fill(draft);
+  const artifact = page.getByTestId("mobile-artifact-preview");
+  await button(`查看产物 ${report[0]}`).tap();
+  await artifact.getByText("文件返回验收正文").waitFor();
+  await page.goBack();
+  await artifact.waitFor({ state: "hidden" });
+  expectSession(sessionHash);
+  assert.equal(await editor.inputValue(), draft);
+  await button("发送消息").tap();
+  await sentMessage.waitFor();
+  assert.equal(sent()?.sessionId, "file-diff-qa");
+
+  await button(`查看产物 ${report[0]}`).tap();
+  await artifact.getByText("文件返回验收正文").waitFor();
+  await button("关闭产物预览", artifact).tap();
+  await artifact.waitFor({ state: "hidden" });
+  await page.goBack();
+  await page.getByText("另一个会话的正文。", { exact: true }).waitFor();
+  expectSession(otherHash);
+  await page.goForward();
+  await sentMessage.waitFor();
+  expectSession(sessionHash);
+  assert.equal(await artifact.count(), 0, "forward should not resurrect a dismissed preview");
+  await button("切换会话").tap();
+  await button("搜索会话").tap();
+  const query = page.getByRole("textbox", { name: "搜索会话", exact: true });
+  await query.fill("文件差异验收");
+  const searchUrl = page.url();
+  await button("管理会话：移动端文件差异验收").tap();
+  const management = page.getByRole("dialog", { name: "编辑会话", exact: true });
+  await button("重命名", management).tap();
+  await management.getByRole("textbox").waitFor();
+  await page.goBack();
+  assert.equal(page.url(), searchUrl, "browser back closes the rename step without leaving search");
+  await button("重命名", management).waitFor();
+  await page.waitForFunction(() => history.state?.overlay);
+  await page.goBack();
+  await management.waitFor({ state: "hidden" });
+  assert.equal(page.url(), searchUrl);
+  assert.equal(await query.inputValue(), "文件差异验收");
+  await page.goBack();
+  await query.waitFor({ state: "hidden" });
+  expectSession(sessionHash);
   console.log(
-    "PASS: compact file header, refresh fetches the current file from the start, direct and paginated file stepping, same-file page retention, stale response, single-file view and reopen",
+    "PASS: Back retreats from rename to management, then restores search with the query before exiting search",
+  );
+  console.log(
+    "PASS: file and artifact navigation, nested Back, draft and send stay in the original chat, and ordinary Back/Forward works after closing the preview",
   );
 }

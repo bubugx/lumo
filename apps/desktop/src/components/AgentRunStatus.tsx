@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import type { Message } from "../lib/types";
 import { agentHealthLabel } from "../lib/agent-health";
 import { stoppedPendingRecord } from "@lumo/protocol/message-text";
@@ -16,12 +17,19 @@ export function AgentRunStatus({ message }: { message: Message }) {
       {configuration?.model && (
         <small className="execution-runtime-config">
           {configuration.model}
-          {configuration.reasoningEffort ? ` · 思考深度 ${configuration.reasoningEffort}` : ""}
+          {configuration.reasoningEffort
+            ? translate(" · 思考深度 {0}", " · Reasoning effort {0}", configuration.reasoningEffort)
+            : ""}
         </small>
       )}
       {awaiting && !health && (
         <p className="execution-current" role="status">
-          {message.agentReadyAt ? "Agent 已连接，等待模型首段回复…" : "正在连接 Agent…"}
+          {message.agentReadyAt
+            ? translate(
+                "Agent 已连接，等待模型首段回复…",
+                "Agent connected. Waiting for the model’s first response…",
+              )
+            : translate("正在连接 Agent…", "Connecting to Agent…")}
         </p>
       )}
       {health && (
@@ -29,7 +37,11 @@ export function AgentRunStatus({ message }: { message: Message }) {
           {stopped ? `${agentHealthLabel(message)} · ` : ""}
           {health.detail}
           {!stopped && health.idleMs >= 1000
-            ? ` · ${Math.floor(health.idleMs / 1000)} 秒无新进展`
+            ? translate(
+                " · {0} 秒无新进展",
+                " {0} seconds of no new progress.",
+                Math.floor(health.idleMs / 1000),
+              )
             : ""}
         </p>
       )}

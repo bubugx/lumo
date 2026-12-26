@@ -1,3 +1,5 @@
+import { chineseCopy, type Translate } from "./localization.ts";
+
 export interface ToolBlock {
   id: string;
   type: "text" | "thought" | "tool" | "plan" | "log";
@@ -21,7 +23,35 @@ export function toolImagePath(block: ToolBlock): string {
   const path = data.path || input?.path;
   return typeof path === "string" ? path : "";
 }
-export function activityLabel(block: ToolBlock): {
+const activityLabels: Readonly<Record<string, string>> = {
+  思考摘要: "Reasoning summary",
+  连接信息: "Connection details",
+  更新执行计划: "Updated execution plan",
+  查看图片: "View image",
+  压缩了上下文: "Compacted context",
+  已读取: "Read",
+  已搜索: "Searched",
+  运行命令: "Run command",
+  修改文件: "Edit files",
+  调用了工具: "Tool call",
+  工具调用: "Tool call",
+  执行计划: "Execution plan",
+  命令: "Command",
+  参数: "Arguments",
+  错误: "Error",
+  输出: "Output",
+  退出码: "Exit code",
+  详细信息: "Details",
+};
+
+export function activityLabelText(label: string, translate: Translate = chineseCopy) {
+  return Object.hasOwn(activityLabels, label) ? translate(label, activityLabels[label]) : label;
+}
+
+export function activityLabel(
+  block: ToolBlock,
+  translate: Translate = chineseCopy,
+): {
   label: string;
   detail: string;
   kind: "thought" | "log" | "compact" | "command" | "read" | "search" | "edit" | "plan" | "tool";
@@ -29,22 +59,26 @@ export function activityLabel(block: ToolBlock): {
   if (block.type === "thought") {
     const label =
       block.title && block.title !== "工具调用" && block.title !== "reasoning"
-        ? block.title
-        : "思考摘要";
+        ? activityLabelText(block.title, translate)
+        : activityLabelText("思考摘要", translate);
     return { label, detail: "", kind: "thought" };
   }
-  if (block.type === "log") return { label: "连接信息", detail: "", kind: "log" };
-  if (block.type === "plan") return { label: "更新执行计划", detail: "", kind: "plan" };
+  if (block.type === "log")
+    return { label: activityLabelText("连接信息", translate), detail: "", kind: "log" };
+  if (block.type === "plan")
+    return { label: activityLabelText("更新执行计划", translate), detail: "", kind: "plan" };
   const data = dataFor(block);
   const type = String(data.type || "");
   if (type === "imageView" || toolImagePath(block))
     return {
-      label: "查看图片",
+      label: activityLabelText("查看图片", translate),
       detail: toolImagePath(block).split(/[\\/]/).pop() || "",
       kind: "tool",
     };
-  if (type === "reasoning") return { label: "思考摘要", detail: "", kind: "thought" };
-  if (type === "contextCompaction") return { label: "压缩了上下文", detail: "", kind: "compact" };
+  if (type === "reasoning")
+    return { label: activityLabelText("思考摘要", translate), detail: "", kind: "thought" };
+  if (type === "contextCompaction")
+    return { label: activityLabelText("压缩了上下文", translate), detail: "", kind: "compact" };
   const input = data.input || data.arguments || data.args || data.rawInput || {};
   let args = typeof input === "object" && input ? (input as Record<string, unknown>) : {};
   if (typeof input === "string") {
@@ -66,24 +100,24 @@ export function activityLabel(block: ToolBlock): {
       : [];
     if (actions.length && actions.every((a) => a.type === "read"))
       return {
-        label: "已读取",
+        label: activityLabelText("已读取", translate),
         detail: actions
           .map((a) => String(a.name || a.path || ""))
           .filter(Boolean)
-          .join("、"),
+          .join(translate("、", ", ")),
         kind: "read",
       };
     if (actions.length && actions.every((a) => a.type === "search" || a.type === "listFiles"))
       return {
-        label: "已搜索",
+        label: activityLabelText("已搜索", translate),
         detail: actions
           .map((a) => String(a.query || a.path || a.command || ""))
           .filter(Boolean)
-          .join("、"),
+          .join(translate("、", ", ")),
         kind: "search",
       };
     return {
-      label: "运行命令",
+      label: activityLabelText("运行命令", translate),
       detail: command.replace(/\s+/g, " ").trim(),
       kind: "command",
     };
@@ -91,35 +125,38 @@ export function activityLabel(block: ToolBlock): {
   if (type === "fileChange" || /edit|write|patch/i.test(name)) {
     const changes = Array.isArray(data.changes) ? (data.changes as { path?: string }[]) : [];
     return {
-      label: "修改文件",
+      label: activityLabelText("修改文件", translate),
       detail:
         changes
           .map((c) => c.path)
           .filter(Boolean)
-          .join("、") || String(args.path || args.file_path || ""),
+          .join(translate("、", ", ")) || String(args.path || args.file_path || ""),
       kind: "edit",
     };
   }
   if (/read|file/i.test(name))
     return {
-      label: "已读取",
+      label: activityLabelText("已读取", translate),
       detail: String(args.path || args.file_path || ""),
       kind: "read",
     };
   if (/search|grep|glob/i.test(name))
     return {
-      label: "已搜索",
+      label: activityLabelText("已搜索", translate),
       detail: String(args.pattern || args.query || ""),
       kind: "search",
     };
   if (type === "mcpToolCall")
     return {
-      label: "调用了工具",
+      label: activityLabelText("调用了工具", translate),
       detail: [data.server, data.tool].filter(Boolean).join(" · "),
       kind: "tool",
     };
   return {
-    label: block.title === "工具调用" ? "调用了工具" : block.title || "调用了工具",
+    label:
+      block.title === "工具调用"
+        ? activityLabelText("调用了工具", translate)
+        : activityLabelText(block.title || "调用了工具", translate),
     detail: "",
     kind: "tool",
   };
@@ -169,9 +206,12 @@ function contentText(value: unknown): string {
       .join("\n");
   return value == null ? "" : JSON.stringify(value, null, 2);
 }
-export function activityDetails(block: ToolBlock): { label: string; text: string }[] {
+export function activityDetails(
+  block: ToolBlock,
+  translate: Translate = chineseCopy,
+): { label: string; text: string }[] {
   const data = dataFor(block),
-    { kind, label } = activityLabel(block);
+    { kind, label } = activityLabel(block, translate);
   if (kind === "thought") {
     const text =
       contentText(data.summary || data.content || data.text) ||
@@ -191,7 +231,7 @@ export function activityDetails(block: ToolBlock): { label: string; text: string
         }
       })
       .join("\n");
-    return text.trim() ? [{ label: "连接信息", text }] : [];
+    return text.trim() ? [{ label: activityLabelText("连接信息", translate), text }] : [];
   }
   if (kind === "plan") {
     const steps = data.plan || data.entries;
@@ -203,7 +243,7 @@ export function activityDetails(block: ToolBlock): { label: string; text: string
           )
           .join("\n")
       : contentText(data.explanation || data);
-    return text ? [{ label: "执行计划", text }] : [];
+    return text ? [{ label: activityLabelText("执行计划", translate), text }] : [];
   }
   const input = data.input || data.arguments || data.args || data.rawInput;
   const args = typeof input === "object" && input ? (input as Record<string, unknown>) : {};
@@ -225,18 +265,26 @@ export function activityDetails(block: ToolBlock): { label: string; text: string
       data.error,
   );
   const sections: { label: string; text: string }[] = [];
-  if (command) sections.push({ label: "命令", text: command });
+  if (command) sections.push({ label: activityLabelText("命令", translate), text: command });
   else if (input && (typeof input === "string" || Object.keys(input).length))
-    sections.push({ label: "参数", text: contentText(input) });
+    sections.push({ label: activityLabelText("参数", translate), text: contentText(input) });
   if (output)
     sections.push({
-      label: data.is_error || data.error ? "错误" : "输出",
+      label:
+        data.is_error || data.error
+          ? activityLabelText("错误", translate)
+          : activityLabelText("输出", translate),
       text: output,
     });
-  if (data.exitCode != null) sections.push({ label: "退出码", text: String(data.exitCode) });
+  if (data.exitCode != null)
+    sections.push({ label: activityLabelText("退出码", translate), text: String(data.exitCode) });
   if (!sections.length && Object.keys(data).length)
-    sections.push({ label: "详细信息", text: JSON.stringify(data, null, 2) });
-  if (!sections.length && block.text.trim()) sections.push({ label: "输出", text: block.text });
+    sections.push({
+      label: activityLabelText("详细信息", translate),
+      text: JSON.stringify(data, null, 2),
+    });
+  if (!sections.length && block.text.trim())
+    sections.push({ label: activityLabelText("输出", translate), text: block.text });
   return sections;
 }
 export function isToolActivity(block: ToolBlock): boolean {

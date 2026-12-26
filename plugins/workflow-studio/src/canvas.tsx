@@ -1,3 +1,4 @@
+import { uiText as t } from "@lumo/ui/locale";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@lumo/ui";
 import {
@@ -58,7 +59,7 @@ function linkPath(from, to, kind) {
 }
 
 function edgeDescription(edge) {
-  return `${edge.node.name || "未命名节点"} · ${portLabel(edge.node, edge.port)} → ${edge.target.name || "未命名节点"}`;
+  return `${edge.node.name || t("未命名节点", "Untitled node")} · ${portLabel(edge.node, edge.port)} → ${edge.target.name || t("未命名节点", "Untitled node")}`;
 }
 
 export function Canvas({
@@ -408,15 +409,15 @@ export function Canvas({
 
   return (
     <>
-      <div className="graph-toolbar" aria-label="画布操作">
+      <div className="graph-toolbar" aria-label={t("画布操作", "Canvas actions")}>
         {toolbar}
         <span className="tool-divider" aria-hidden="true" />
-        <div className="tool-group mode-picker" aria-label="画布工具">
+        <div className="tool-group mode-picker" aria-label={t("画布工具", "Canvas tools")}>
           <Button
             type="button"
             className="icon-button"
-            aria-label="选择模式"
-            title="选择模式"
+            aria-label={t("选择模式", "Select")}
+            title={t("选择模式", "Select")}
             aria-pressed={!hand}
             onClick={() => setHand(false)}
           >
@@ -425,8 +426,8 @@ export function Canvas({
           <Button
             type="button"
             className="icon-button"
-            aria-label="平移画布"
-            title="平移画布（也可按空格）"
+            aria-label={t("平移画布", "Pan canvas")}
+            title={t("平移画布（也可按空格）", "Pan canvas (Space)")}
             aria-pressed={hand}
             onClick={() => {
               clearConnection();
@@ -438,8 +439,8 @@ export function Canvas({
           <Button
             type="button"
             className="icon-button"
-            aria-label="自动排列"
-            title="自动排列"
+            aria-label={t("自动排列", "Auto layout")}
+            title={t("自动排列", "Auto layout")}
             onClick={onArrange}
           >
             <Workflow size={16} />
@@ -453,7 +454,7 @@ export function Canvas({
         ref={view}
         className={`viewport ${panMode ? "pan-mode" : ""}`}
         tabIndex={0}
-        aria-label="流程画布"
+        aria-label={t("流程画布", "Workflow canvas")}
         style={{ backgroundPosition: `${pan.x}px ${pan.y}px` }}
         onPointerDownCapture={startPan}
         onPointerMove={moveGesture}
@@ -600,8 +601,8 @@ export function Canvas({
                         <Button
                           type="button"
                           className="icon-button"
-                          aria-label="在线上插入节点"
-                          title="在线上插入节点"
+                          aria-label={t("在线上插入节点", "Insert node on connection")}
+                          title={t("在线上插入节点", "Insert node on connection")}
                           onClick={(event) => {
                             pickEdge(item);
                             const bounds = event.currentTarget.getBoundingClientRect();
@@ -619,8 +620,8 @@ export function Canvas({
                       <Button
                         type="button"
                         className="icon-button danger-action"
-                        aria-label="删除连线"
-                        title="删除连线"
+                        aria-label={t("删除连线", "Delete connection")}
+                        title={t("删除连线", "Delete connection")}
                         onClick={() => removeEdge(item)}
                       >
                         <Trash2 size={15} aria-hidden="true" />
@@ -631,8 +632,8 @@ export function Canvas({
                     <Button
                       type="button"
                       className="edge-end"
-                      title="拖动端点更改目标"
-                      aria-label="更改连线目标"
+                      title={t("拖动端点更改目标", "Drag the endpoint to change the target")}
+                      aria-label={t("更改连线目标", "Change connection target")}
                       style={{ left: item.endX, top: item.endY }}
                       onPointerDown={(event) => reconnect(event, item)}
                       onClick={(event) => {
@@ -671,7 +672,7 @@ export function Canvas({
                   {start && (
                     <span className="entry-mark">
                       <Play size={11} aria-hidden="true" />
-                      入口
+                      {t("入口", "Start")}
                     </span>
                   )}
                   <span className="input-port" aria-hidden="true" />
@@ -679,7 +680,7 @@ export function Canvas({
                     type="button"
                     className="node"
                     data-node={node.id}
-                    title={node.name || "未命名节点"}
+                    title={node.name || t("未命名节点", "Untitled node")}
                     aria-pressed={selected === node.id}
                     onFocus={() => {
                       if (!connection) {
@@ -715,7 +716,7 @@ export function Canvas({
                       <Icon size={16} aria-hidden="true" />
                     </span>
                     <span className="node-copy">
-                      <strong>{node.name || "未命名节点"}</strong>
+                      <strong>{node.name || t("未命名节点", "Untitled node")}</strong>
                       <small>
                         {mode}
                         {node.outputKey && (
@@ -731,8 +732,8 @@ export function Canvas({
                     <Button
                       type="button"
                       className="icon-button node-remove danger-action"
-                      aria-label={`删除节点「${node.name}」`}
-                      title="删除节点"
+                      aria-label={t("删除节点「{0}」", "Delete node “{0}”", node.name)}
+                      title={t("删除节点", "Delete node")}
                       onClick={() => {
                         onDelete(node.id);
                         view.current.focus();
@@ -751,10 +752,14 @@ export function Canvas({
                           ? { top: height / 2 + portOffset(node, port) }
                           : undefined
                       }
-                      aria-label={node.name + " · " + portLabel(node, port) + "连线"}
+                      aria-label={
+                        node.name + " · " + portLabel(node, port) + t("连线", " connector")
+                      }
                       title={
                         portLabel(node, port) +
-                        (portTargets(node, port).includes(null) ? " · 未连接" : "")
+                        (portTargets(node, port).includes(null)
+                          ? t(" · 未连接", " · Disconnected")
+                          : "")
                       }
                       aria-pressed={Boolean(source?.id === node.id && connection.port === port)}
                       onPointerDown={(event) => {
@@ -775,8 +780,16 @@ export function Canvas({
                         type="button"
                         key={"add-" + port}
                         className={`port-add ${port}`}
-                        aria-label={`从「${portLabel(node, port)}」添加节点`}
-                        title={`从「${portLabel(node, port)}」添加节点`}
+                        aria-label={t(
+                          "从「{0}」添加节点",
+                          "Add a node from “{0}”",
+                          portLabel(node, port),
+                        )}
+                        title={t(
+                          "从「{0}」添加节点",
+                          "Add a node from “{0}”",
+                          portLabel(node, port),
+                        )}
                         style={
                           port.startsWith("choice:")
                             ? { top: height / 2 + portOffset(node, port) - 13 }
@@ -829,8 +842,11 @@ export function Canvas({
         <Button
           className="canvas-map"
           type="button"
-          title="点击缩略图跳转，按 Enter 适应画布"
-          aria-label="画布缩略图"
+          title={t(
+            "点击缩略图跳转，按 Enter 适应画布",
+            "Click the minimap to jump. Press Enter to fit the canvas.",
+          )}
+          aria-label={t("画布缩略图", "Canvas minimap")}
           onClick={jumpMap}
         >
           <svg
@@ -870,18 +886,24 @@ export function Canvas({
       <footer className="canvas-footer">
         <span role="status">
           {source
-            ? "选择目标节点，Esc 取消"
+            ? t("选择目标节点，Esc 取消", "Choose a target node. Esc to cancel.")
             : edge
-              ? "拖动终点改线，Delete 删除"
+              ? t(
+                  "拖动终点改线，Delete 删除",
+                  "Drag an endpoint to reconnect. Press Delete to remove the connection.",
+                )
               : panMode
-                ? "拖动平移画布"
-                : "滚轮平移 · ⌘/Ctrl + 滚轮缩放 · 双击添加节点"}
+                ? t("拖动平移画布", "Drag to pan")
+                : t(
+                    "滚轮平移 · ⌘/Ctrl + 滚轮缩放 · 双击添加节点",
+                    "Scroll to pan · ⌘/Ctrl + scroll to zoom · Double-click to add a node",
+                  )}
         </span>
-        <div className="zoom-controls" aria-label="画布缩放">
+        <div className="zoom-controls" aria-label={t("画布缩放", "Canvas zoom")}>
           <Button
             className="icon-button"
             type="button"
-            aria-label="缩小"
+            aria-label={t("缩小", "Zoom out")}
             disabled={zoom <= zoomMin}
             onClick={() => zoomAt(zoom - 0.1)}
           >
@@ -890,8 +912,8 @@ export function Canvas({
           <Button
             className="icon-button zoom-value"
             type="button"
-            aria-label="恢复实际大小"
-            title="恢复实际大小"
+            aria-label={t("恢复实际大小", "Reset zoom")}
+            title={t("恢复实际大小", "Reset zoom")}
             onClick={() => zoomAt(1)}
           >
             {Math.round(zoom * 100)}%
@@ -899,7 +921,7 @@ export function Canvas({
           <Button
             className="icon-button"
             type="button"
-            aria-label="放大"
+            aria-label={t("放大", "Zoom in")}
             disabled={zoom >= zoomMax}
             onClick={() => zoomAt(zoom + 0.1)}
           >
@@ -908,8 +930,8 @@ export function Canvas({
           <Button
             className="icon-button"
             type="button"
-            aria-label="画布导航"
-            title="画布导航"
+            aria-label={t("画布导航", "Canvas navigation")}
+            title={t("画布导航", "Canvas navigation")}
             aria-pressed={showMap}
             onClick={() => setShowMap((value) => !value)}
           >
@@ -918,8 +940,8 @@ export function Canvas({
           <Button
             className="icon-button"
             type="button"
-            aria-label="适应画布"
-            title="适应画布"
+            aria-label={t("适应画布", "Fit canvas")}
+            title={t("适应画布", "Fit canvas")}
             onClick={fit}
           >
             <Focus size={15} />

@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { MessageFeedback, Button, Textarea } from "@lumo/ui";
 import { MessageCircleQuestion } from "lucide-react";
 import { useId, useState } from "react";
@@ -32,7 +33,7 @@ export function WorkflowQuestion({
   return (
     <form
       className="team-decision workflow-question"
-      aria-label="工作流询问用户"
+      aria-label={translate("工作流询问用户", "Workflow question")}
       onSubmit={(event) => {
         event.preventDefault();
         respond(confirm ? true : undefined);
@@ -47,14 +48,20 @@ export function WorkflowQuestion({
           <span>{question.workflowName}</span>
         </div>
         <span className="decision-status" role="status">
-          {confirm ? "等待确认" : "等待回答"}
+          {confirm
+            ? translate("等待确认", "Waiting for confirmation")
+            : translate("等待回答", "Waiting for answer")}
         </span>
       </header>
       <div className="decision-body">
         <p className="decision-question">{question.prompt}</p>
         {question.choices ? (
           <fieldset className="workflow-answer-options">
-            <legend>{multiple ? "选择一项或多项" : "选择一项"}</legend>
+            <legend>
+              {multiple
+                ? translate("选择一项或多项", "Select one or more options")
+                : translate("选择一项", "Select One")}
+            </legend>
             {question.choices.map((option) => (
               <label key={option.id}>
                 <input
@@ -79,7 +86,9 @@ export function WorkflowQuestion({
           </fieldset>
         ) : (
           <label className="decision-note" htmlFor={field}>
-            {confirm ? "补充说明（可选）" : "你的回答"}
+            {confirm
+              ? translate("补充说明（可选）", "Additional notes (optional)")
+              : translate("你的回答", "Your answer")}
             <Textarea
               id={field}
               value={text}
@@ -98,15 +107,17 @@ export function WorkflowQuestion({
           className="secondary"
           onClick={() => void useHub.getState().stop(sessionId)}
         >
-          停止流程
+          {translate("停止流程", "Stop Workflow")}
         </Button>
         {confirm && (
           <Button type="button" className="secondary" onClick={() => respond(false)}>
-            拒绝执行
+            {translate("拒绝执行", "Reject Execution")}
           </Button>
         )}
         <Button type="submit" className="primary" disabled={!ready}>
-          {confirm ? "确认执行" : "提交回答"}
+          {confirm
+            ? translate("确认执行", "Confirm Execution")
+            : translate("提交回答", "Submit answer")}
         </Button>
       </footer>
     </form>

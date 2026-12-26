@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useState, useSyncExternalStore } from "react";
 import { Monitor } from "lucide-react";
 import { Button as UiButton, Checkbox } from "@lumo/ui";
@@ -32,19 +33,25 @@ export function DevicePicker({
     });
   return (
     <Popover
-      label="协作电脑"
+      label={translate("协作电脑", "Collaboration computers")}
       open={open}
       onOpenChange={setOpen}
       trigger={
         <UiButton className="plain" disabled={disabled}>
           <Monitor size={14} />
-          协作电脑{session.deviceTargets?.length ? ` ${session.deviceTargets.length}` : ""}
+          {translate("协作电脑", "Collaboration computers")}
+          {session.deviceTargets?.length ? ` ${session.deviceTargets.length}` : ""}
         </UiButton>
       }
     >
       <div className="device-picker">
-        <strong>当前会话可调度的电脑</strong>
-        <p className="muted">勾选后，Agent 可分配子任务，你也可以在当前会话中 @ 这台电脑。</p>
+        <strong>{translate("当前会话可调度的电脑", "Computers available to this session")}</strong>
+        <p className="muted">
+          {translate(
+            "勾选后，Agent 可分配子任务，你也可以在当前会话中 @ 这台电脑。",
+            "Select a computer to let the agent assign subtasks to it. You can also mention it with @ in this session.",
+          )}
+        </p>
         {targets.map((t) => (
           <div className="device-picker-item" key={t.deviceId}>
             <label>
@@ -53,15 +60,23 @@ export function DevicePicker({
                 onChange={(e) => update(t.deviceId, t.workspaceId, t.agentId, e.target.checked)}
               />
               <span>{t.deviceName}</span>
-              <small className="muted">{t.online ? "已连接" : "离线"}</small>
+              <small className="muted">
+                {t.online ? translate("已连接", "Connected") : translate("离线", "Offline")}
+              </small>
             </label>
             {t.enabled && (
               <>
                 <Select
-                  label={`${t.deviceName} 执行项目`}
+                  label={translate("{0} 执行项目", "Project for {0}", t.deviceName)}
                   value={t.workspaceId}
                   options={[
-                    { value: "", label: "选择目标电脑的项目" },
+                    {
+                      value: "",
+                      label: translate(
+                        "选择目标电脑的项目",
+                        "Choose a project on the target computer",
+                      ),
+                    },
                     ...(t.state?.snapshot.workspaces || []).map((w) => ({
                       value: w.id,
                       label: w.name,
@@ -70,10 +85,16 @@ export function DevicePicker({
                   onValueChange={(value) => update(t.deviceId, value, t.agentId)}
                 />
                 <Select
-                  label={`${t.deviceName} 执行器`}
+                  label={translate("{0} 执行器", "Agent for {0}", t.deviceName)}
                   value={t.agentId}
                   options={[
-                    { value: "", label: "选择目标电脑的执行器" },
+                    {
+                      value: "",
+                      label: translate(
+                        "选择目标电脑的执行器",
+                        "Choose an agent on the target computer",
+                      ),
+                    },
                     ...(t.state?.snapshot.agents || []).map((a) => ({
                       value: a.id,
                       label: a.name,

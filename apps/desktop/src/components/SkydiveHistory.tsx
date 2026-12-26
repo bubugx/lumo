@@ -1,3 +1,4 @@
+import { getLocale, t as translate } from "../lib/i18n";
 import { Button } from "@lumo/ui";
 import {
   activityDetails,
@@ -61,12 +62,19 @@ export function SkydiveHistory({ onClose }: { onClose: () => void }) {
       .catch((error) => useHub.getState().notify(errorText(error)));
   };
   return (
-    <Modal title="Skydive 执行历史" onClose={onClose}>
+    <Modal
+      title={translate("Skydive 执行历史", "SkyDive Implementation History")}
+      className="skydive-panel-modal"
+      onClose={onClose}
+    >
       <div className="skydive-history">
-        {turns.length === 0 && <p>暂无执行记录。</p>}
+        {turns.length === 0 && (
+          <p>{translate("暂无执行记录。", "No record of implementation is available.")}</p>
+        )}
         {turns.slice(0, limit).map(({ user, replies, session, queued }) => {
           const result = skydiveTurnStatus(user, replies, queued);
-          const status = queued && session.queuePaused ? "队列已暂停" : result.label;
+          const status =
+            queued && session.queuePaused ? translate("队列已暂停", "Queue paused") : result.label;
           const last = replies.at(-1);
           const command = user.blocks
             .filter((block) => block.type === "text")
@@ -75,9 +83,11 @@ export function SkydiveHistory({ onClose }: { onClose: () => void }) {
           return (
             <details key={`${session.id}:${user.id}`} className="skydive-history__turn">
               <summary>
-                <span title={command}>{command || "Skydive 指令"}</span>
+                <span title={command}>
+                  {command || translate("Skydive 指令", "Skydive Command")}
+                </span>
                 <small>
-                  {status} · {new Date(user.time).toLocaleString()}
+                  {status} · {new Date(user.time).toLocaleString(getLocale())}
                 </small>
               </summary>
               <div className="skydive-history__details">
@@ -100,7 +110,7 @@ export function SkydiveHistory({ onClose }: { onClose: () => void }) {
                       )
                     }
                   >
-                    打开系统设置
+                    {translate("打开系统设置", "Open System Settings")}
                   </Button>
                 )}
                 {last?.status === "approval" && last.approval && <ApprovalCard message={last} />}
@@ -109,7 +119,7 @@ export function SkydiveHistory({ onClose }: { onClose: () => void }) {
                     className="secondary"
                     onClick={() => act(() => useHub.getState().removeQueued(session.id, user.id))}
                   >
-                    取消排队
+                    {translate("取消排队", "Cancel queuing")}
                   </Button>
                 )}
                 {queued && session.queuePaused && !session.archivedAt && (
@@ -117,7 +127,7 @@ export function SkydiveHistory({ onClose }: { onClose: () => void }) {
                     className="secondary"
                     onClick={() => act(() => useHub.getState().sendQueued(session.id, user.id))}
                   >
-                    继续执行
+                    {translate("继续执行", "Continue execution")}
                   </Button>
                 )}
                 {(last?.status === "thinking" || last?.status === "approval") && (
@@ -125,7 +135,7 @@ export function SkydiveHistory({ onClose }: { onClose: () => void }) {
                     className="secondary"
                     onClick={() => act(() => useHub.getState().stop(session.id))}
                   >
-                    停止执行
+                    {translate("停止执行", "Stop execution")}
                   </Button>
                 )}
               </div>
@@ -134,7 +144,7 @@ export function SkydiveHistory({ onClose }: { onClose: () => void }) {
         })}
         {turns.length > limit && (
           <Button className="secondary" onClick={() => setLimit(limit + pageSize)}>
-            加载更多
+            {translate("加载更多", "Load more")}
           </Button>
         )}
       </div>

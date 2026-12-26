@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import * as DocumentPicker from "expo-document-picker";
 import { File } from "expo-file-system";
 import { Platform } from "react-native";
@@ -10,10 +11,15 @@ export async function pickAttachments(
   progress: (value: string) => void,
 ) {
   const deviceId = connection.state.activeDeviceId;
-  if (!deviceId) throw Error("请先选择电脑");
+  if (!deviceId) throw Error(localize("请先选择电脑", "Choose a computer first"));
   const request = async <T>(method: string, args: Record<string, unknown>): Promise<T> => {
     if (connection.snapshotFor(deviceId)?.status !== "connected") {
-      progress("连接中断，正在恢复附件上传…");
+      progress(
+        localize(
+          "连接中断，正在恢复附件上传…",
+          "Connection interrupted. Restoring attachment upload…",
+        ),
+      );
       await new Promise<void>((resolve, reject) => {
         const finish = (error?: Error) => {
           clearTimeout(timer);
@@ -24,11 +30,26 @@ export async function pickAttachments(
         const check = () => {
           const state = connection.snapshotFor(deviceId);
           if (!state || state.authorization === "revoked")
-            finish(Error("电脑授权已失效，请重新连接后选择文件"));
+            finish(
+              Error(
+                localize(
+                  "电脑授权已失效，请重新连接后选择文件",
+                  "Computer authorization expired. Reconnect before choosing a file.",
+                ),
+              ),
+            );
           else if (state.status === "connected") finish();
         };
         const timer = setTimeout(
-          () => finish(Error("附件上传连接未恢复，请稍后重新选择文件")),
+          () =>
+            finish(
+              Error(
+                localize(
+                  "附件上传连接未恢复，请稍后重新选择文件",
+                  "The upload connection has yet to recover. Choose the file again in a moment.",
+                ),
+              ),
+            ),
           20000,
         );
         const unsubscribe = connection.subscribe(check);
@@ -48,21 +69,28 @@ export async function pickAttachments(
       (asset) =>
         asset.size ?? (Platform.OS === "web" ? asset.file?.size : new File(asset.uri).size) ?? 0,
     );
-    if (sizes.some((size) => size > 20 * 1024 * 1024)) throw new Error("单个附件不能超过 20 MB");
+    if (sizes.some((size) => size > 20 * 1024 * 1024))
+      throw new Error(
+        localize("单个附件不能超过 20 MB", "Each attachment must be 20 MB or smaller"),
+      );
     if (
       existing.reduce((sum, file) => sum + file.size, 0) + sizes.reduce((a, b) => a + b, 0) >
       50 * 1024 * 1024
     )
-      throw new Error("附件总大小不能超过 50 MB");
+      throw new Error(localize("附件总大小不能超过 50 MB", "Attachments must total 50 MB or less"));
     for (const [index, asset] of selection.assets.entries()) {
-      progress(`准备 ${asset.name}…`);
+      progress(localize("准备 {1}…", "Preparing {1}…", asset.name));
       const data =
         Platform.OS === "web"
           ? await new Promise<string>((resolve, reject) => {
-              if (!asset.file) return reject(new Error("无法读取所选文件"));
+              if (!asset.file)
+                return reject(
+                  new Error(localize("无法读取所选文件", "Could not read the selected file")),
+                );
               const reader = new FileReader();
               reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
-              reader.onerror = () => reject(new Error("读取文件失败"));
+              reader.onerror = () =>
+                reject(new Error(localize("读取文件失败", "File read failed")));
               reader.readAsDataURL(asset.file);
             })
           : await new File(asset.uri).base64();

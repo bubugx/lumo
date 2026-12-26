@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@lumo/ui";
@@ -157,13 +158,13 @@ export function MessageSelection({
       ref={actions}
       className="message-selection-actions"
       role="group"
-      aria-label="引用所选对话"
+      aria-label={translate("引用所选对话", "Quote selected dialogue")}
       style={{ left: selection.left, top: selection.top }}
       onMouseDown={(e) => e.preventDefault()}
     >
-      <Button onClick={() => act(false)}>添加到对话</Button>
+      <Button onClick={() => act(false)}>{translate("添加到对话", "Add to Dialogue")}</Button>
       <Button disabled={sideDisabled} onClick={() => act(true)}>
-        在侧边聊天中提问
+        {translate("在侧边聊天中提问", "Ask Questions in the Side Chat")}
       </Button>
     </div>,
     document.body,

@@ -183,7 +183,7 @@ export interface TeamInteraction {
   requestedBy: string;
 }
 export interface ToolBlock {
-  textReference?: Omit<import("./text-references").TextReference, "id" | "text">;
+  textReference?: Omit<import("./text-references").DraftReference, "id" | "text">;
   textSource?: string;
   textBytes?: number;
   titleSource?: string;
@@ -303,13 +303,9 @@ export interface Message {
   queueRevision?: number;
   queueOrdinal?: number;
   providerInstanceId?: string;
-  fileChanges?: {
-    path: string;
-    status: string;
-    additions?: number;
-    deletions?: number;
-  }[];
+  fileChanges?: import("@lumo/protocol/message-files").FileChange[];
   fileChangeCount?: number;
+  fileChangeSummary?: import("@lumo/protocol/message-files").FileChangeSummary;
   id: string;
   sendError?: string;
   role: "user" | "assistant" | "system";

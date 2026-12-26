@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { MessageFeedback } from "@lumo/ui";
 import { useEffect, useState } from "react";
 import { call, desktop, errorText } from "../lib/bridge";
@@ -35,18 +36,27 @@ export function DeploymentContext({ sessionId }: { sessionId: string }) {
       active = false;
     };
   }, [plugin?.id, sessionId]);
-  if (!plugin) return <p>尚未启用部署空间插件。</p>;
+  if (!plugin)
+    return <p>{translate("尚未启用部署空间插件。", "Deployment space plugin is not enabled.")}</p>;
   if (error) return <MessageFeedback>{error}</MessageFeedback>;
   return (
     <div className="session-deployment-context">
       <p>
         {environment === undefined
-          ? "正在读取关联环境…"
+          ? translate("正在读取关联环境…", "Reading associated environment…")
           : environment
-            ? `当前关联：${environment.name}`
-            : "此会话尚未关联部署环境。"}
+            ? translate("当前关联：{0}", "Currently linked: {0}", environment.name)
+            : translate(
+                "此会话尚未关联部署环境。",
+                "This session has not been linked to the deployment environment.",
+              )}
       </p>
-      <p className="muted">在部署空间内管理环境和会话绑定。</p>
+      <p className="muted">
+        {translate(
+          "在部署空间内管理环境和会话绑定。",
+          "Manage the environment and bind conversations within deployment space.",
+        )}
+      </p>
     </div>
   );
 }

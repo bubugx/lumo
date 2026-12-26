@@ -16,6 +16,17 @@ export function useComposerDropZone(
   const current = useRef(options);
   current.current = options;
   const [dragging, setDragging] = useState(false);
+  const acceptFileDrag = (event: DragEvent<HTMLElement>) => {
+    if (
+      current.current.enabled === false ||
+      !event.currentTarget.contains(event.target as Node) ||
+      !event.dataTransfer.types.includes("Files")
+    )
+      return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setDragging(true);
+  };
   useEffect(() => {
     if (!desktop) return;
     let disposed = false;
@@ -29,18 +40,10 @@ export function useComposerDropZone(
         setDragging(false);
         return;
       }
-      const rect = surface.current?.getBoundingClientRect();
       const point = event.payload.position;
       const scale = /Mac/i.test(navigator.platform) ? 1 : window.devicePixelRatio;
       const inside =
         current.current.enabled !== false &&
-        !!rect &&
-        rect.width > 0 &&
-        rect.height > 0 &&
-        point.x / scale >= rect.left &&
-        point.x / scale <= rect.right &&
-        point.y / scale >= rect.top &&
-        point.y / scale <= rect.bottom &&
         !!surface.current?.contains(document.elementFromPoint(point.x / scale, point.y / scale));
       setDragging(inside && event.payload.type !== "drop");
       if (!inside || event.payload.type !== "drop" || !event.payload.paths.length) return;
@@ -73,17 +76,15 @@ export function useComposerDropZone(
   }, [surface]);
   return {
     dragging,
-    onDragOverCapture: (event: DragEvent<HTMLElement>) => {
-      if (current.current.enabled !== false && event.dataTransfer.types.includes("Files")) {
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "copy";
-        setDragging(true);
-      }
-    },
-    onDragLeave: (event: DragEvent<HTMLElement>) => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+    onDragEnterCapture: acceptFileDrag,
+    onDragOverCapture: acceptFileDrag,
+    onDragLeaveCapture: (event: DragEvent<HTMLElement>) => {
+      // WebKit can omit relatedTarget when crossing controls during a file drag.
+      const next = event.relatedTarget ?? document.elementFromPoint(event.clientX, event.clientY);
+      if (!(next instanceof Node) || !event.currentTarget.contains(next)) setDragging(false);
     },
     onDropCapture: (event: DragEvent<HTMLElement>) => {
+      if (!event.currentTarget.contains(event.target as Node)) return;
       setDragging(false);
       const files = [...event.dataTransfer.files];
       if (!files.length || current.current.enabled === false) return;

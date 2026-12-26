@@ -151,7 +151,7 @@ pub(crate) async fn skydive_prewarm(
     let result = async {
         let hub = app.state::<Hub>();
         let root = hub.file.parent().ok_or("应用目录不可用")?;
-        if !crate::computer_tools::skydive::enabled_at(&hub.file) { return Ok(None); }
+        if crate::computer_tools::skydive::require_voice(&hub.file).is_err() { return Ok(None); }
         let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
         let find = |list: &str, id: &str| snapshot[list].as_array().into_iter().flatten().find(|item| item["id"] == id).cloned();
         let mut agent: crate::types::Agent = serde_json::from_value(find("agents", &agent_id).ok_or("Agent 配置已被移除")?)

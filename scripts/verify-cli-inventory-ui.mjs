@@ -116,7 +116,7 @@ if(agentsPage||new URLSearchParams(location.search).has('activeInstall')){
   window.__inventoryInvoke=(command,args)=>{
     if(command==='deveco_agreement'){auth.push({command,...args});return agreement;}
     if(command==='deveco_login'){
-      auth.push({command,agent:args.agent});
+      auth.push({command,agent:args.agent,restart:args.restart});
       if(!finishLogin){
         const result=new Promise((resolve,reject)=>{finishLogin=(error)=>{
           finishLogin=undefined;progress=[];
@@ -133,10 +133,11 @@ if(agentsPage||new URLSearchParams(location.search).has('activeInstall')){
   };
   window.inventoryQa.auth=()=>auth;
   window.inventoryQa.finishLogin=(error)=>finishLogin(error);
-  window.inventoryQa.openLoginBrowser=()=>{
+  window.inventoryQa.openLoginBrowser=(state='browserRequested')=>{
     const next=progress.shift();
     if(!next)throw Error('Missing browser-open request');
-    browserOpens++;next('browserOpened');
+    if(state==='browserRequested')browserOpens++;
+    next(state);
   };
   window.inventoryQa.browserOpens=()=>browserOpens;
   window.inventoryQa.appendLog=(text,done=false)=>{
@@ -594,9 +595,9 @@ try {
   const agreements = setup.getByText("华为 DevEco Code 产品协议", { exact: true });
   const closeSetup = setup.getByRole("button", { name: "关闭弹窗" });
   const login = setup.getByRole("button", { name: "登录华为账号", exact: true });
-  const reopenBrowser = setup.getByRole("button", { name: "重新打开浏览器", exact: true });
-  const opening = setup.getByRole("status").filter({ hasText: "正在打开浏览器" });
-  const waiting = setup.getByRole("status").filter({ hasText: "请在浏览器完成华为账号授权" });
+  const reopenBrowser = setup.getByRole("button", { name: "重新发起登录", exact: true });
+  const opening = setup.getByRole("status").filter({ hasText: "正在启动 DevEco Code 登录" });
+  const waiting = setup.getByRole("status").filter({ hasText: "请在系统浏览器完成华为账号授权" });
   await login.waitFor();
   assert.equal(await setup.getByRole("button", { name: "隐私声明" }).count(), 0);
   await setup.screenshot({ path: join(shots, "deveco-setup-light.png") });
@@ -624,6 +625,9 @@ try {
   await opening.waitFor();
   assert.equal(await login.isEnabled(), false);
   assert.equal(await waiting.count(), 0);
+  await page.evaluate(() => window.inventoryQa.openLoginBrowser("browserUnconfirmed"));
+  await setup.getByRole("status").filter({ hasText: "尚未报告浏览器启动" }).waitFor();
+  assert.equal(await reopenBrowser.isEnabled(), true);
   await page.evaluate(() => window.inventoryQa.finishLogin("默认浏览器打开失败"));
   await setup.getByRole("alert").filter({ hasText: "默认浏览器打开失败" }).waitFor();
   await login.click();
@@ -634,6 +638,7 @@ try {
   await reopenBrowser.click();
   await opening.waitFor();
   assert.equal(await reopenBrowser.getAttribute("aria-busy"), "true");
+  assert.equal((await auth()).at(-1).restart, true);
   await page.evaluate(() => window.inventoryQa.openLoginBrowser());
   await waiting.waitFor();
   await closeSetup.click();
@@ -660,6 +665,7 @@ try {
   await setup.getByRole("status").filter({ hasText: "华为账号已登录" }).waitFor();
   const entry = (await auth()).at(-1);
   assert.equal(entry.command, "deveco_login");
+  assert.equal(entry.restart, false, "reopening settings should attach to a pending login");
   assert.equal(entry.agent.command, "deveco", "the native host must resolve managed CLI paths");
   await closeSetup.click();
   await setup.waitFor({ state: "hidden" });

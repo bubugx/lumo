@@ -52,7 +52,7 @@ export function detectPlatform(nav: PlatformNavigator, hints: PlatformHints = {}
       linux: "Linux",
       ios: "iOS / iPadOS",
       android: "Android",
-      unknown: "未识别的系统",
+      unknown: "Unknown",
     }[os],
   };
 }
@@ -64,10 +64,14 @@ export const platforms = [
     variants: [
       {
         id: "mac-arm64",
-        label: "Apple 芯片",
-        requirement: "macOS 12 或更高版本 · M 系列芯片",
+        label: ["Apple 芯片", "Apple silicon"],
+        requirement: ["macOS 12 或更高版本 · M 系列芯片", "macOS 12 or later · M-series chip"],
       },
-      { id: "mac-x64", label: "Intel 芯片", requirement: "macOS 12 或更高版本 · Intel 芯片" },
+      {
+        id: "mac-x64",
+        label: ["Intel 芯片", "Intel chip"],
+        requirement: ["macOS 12 或更高版本 · Intel 芯片", "macOS 12 or later · Intel chip"],
+      },
     ],
   },
   {
@@ -76,8 +80,8 @@ export const platforms = [
     variants: [
       {
         id: "windows-x64",
-        label: "x64",
-        requirement: "Windows 10 或更高版本 · x64 处理器",
+        label: ["x64", "x64"],
+        requirement: ["Windows 10 或更高版本 · x64 处理器", "Windows 10 or later · x64 processor"],
       },
     ],
   },
@@ -87,8 +91,11 @@ export const platforms = [
     variants: [
       {
         id: "ios",
-        label: "iPhone / iPad",
-        requirement: "适用于 iPhone / iPad，使用 Safari 打开网页版",
+        label: ["iPhone / iPad", "iPhone / iPad"],
+        requirement: [
+          "适用于 iPhone / iPad，使用 Safari 打开网页版",
+          "For iPhone and iPad · Open the web app in Safari",
+        ],
       },
     ],
   },
@@ -98,12 +105,15 @@ export const platforms = [
     variants: [
       {
         id: "android",
-        label: "Android",
-        requirement: "Android 7 或更高版本 · ARM64 处理器",
+        label: ["Android", "Android"],
+        requirement: [
+          "Android 7 或更高版本 · ARM64 处理器",
+          "Android 7 or later · ARM64 processor",
+        ],
       },
     ],
   },
-];
+] as const;
 
 export function suggestedVariant(detected) {
   if (detected.os === "mac") return detected.arch === "x64" ? "mac-x64" : "mac-arm64";
