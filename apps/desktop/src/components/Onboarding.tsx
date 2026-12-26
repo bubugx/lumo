@@ -19,6 +19,7 @@ import {
 } from "../lib/launch-selection";
 import { loadOnboardingProgress, saveOnboardingProgress, useOnboarding } from "../lib/onboarding";
 import type { Agent, Detection, Profile } from "../lib/types";
+import { A2aConnectionForm, newA2aAgent } from "./A2aAgents";
 import { CliManager } from "./CliManager";
 import { ProviderAccounts } from "./ProviderAccounts";
 import { ModelProfileForm } from "./ModelProfileForm";
@@ -45,6 +46,9 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   const s = useHub();
   const { progress, loaded, error: storageError } = useOnboarding();
   const [requestedChoice, setChoice] = useState<LaunchSelection>({ agentId: "", profileId: "" });
+  const [a2aActive, setA2aActive] = useState(false);
+  const [a2aId, setA2aId] = useState("");
+  const [addingA2a, setAddingA2a] = useState<Agent>();
   const [panel, setPanel] = useState<"install" | "tour" | "import">();
   const [installAgentId, setInstallAgentId] = useState<string>();
   const [account, setAccount] = useState<{ agent: Agent; choice: LaunchSelection }>();
@@ -57,25 +61,40 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   const request = useRef(0);
   const local = localLaunchState(s);
   const detected = detectedLaunchAgents(local);
-  const choice =
+  const localChoice =
     detected.length && !detected.some(({ agent }) => agent.id === requestedChoice.agentId)
       ? recommendedLaunchSelection(local) || { agentId: detected[0].agent.id, profileId: "" }
       : requestedChoice;
-  const agent = local.agents.find((item) => item.id === choice.agentId);
+  const agent = local.agents.find((item) => item.id === localChoice.agentId);
+  const a2aAgents = s.agents.filter((item) => item.protocol === "a2a");
+  const a2aAgent = a2aAgents.find((item) => item.id === a2aId) || a2aAgents[0];
+  const a2aChoice = { agentId: a2aAgent?.id || "", profileId: "" };
+  const choice = a2aActive ? a2aChoice : localChoice;
   let accountKey = "";
   try {
     if (agent)
       accountKey = agentDetectionKey(
-        instanceAgent(agent, s.providerInstances, choice.providerInstanceId),
+        instanceAgent(agent, s.providerInstances, localChoice.providerInstanceId),
       );
   } catch {
     /* The connection view explains a removed account. */
   }
-  const accountDetection = detected.some(({ agent }) => agent.id === choice.agentId)
+  const accountDetection = detected.some(({ agent }) => agent.id === localChoice.agentId)
     ? accountChecks[accountKey]
     : undefined;
-  const status = inspectLaunchSelection(local, choice, accountDetection);
-  const apiNeedsConfiguration = Boolean(choice.profileId) && status.state === "configure";
+  const localStatus = inspectLaunchSelection(local, localChoice, accountDetection);
+  const status = a2aActive ? inspectLaunchSelection(s, a2aChoice) : localStatus;
+  const a2aNeedsConnection = a2aActive && !canStartLaunch(status);
+  const a2aHint =
+    !a2aNeedsConnection || !a2aAgent
+      ? ""
+      : s.detecting
+        ? translate("正在检测连接…", "Checking connection…")
+        : status.state === "unavailable"
+          ? status.reason
+          : translate("请重新检测 A2A 连接。", "Check the A2A connection again.");
+  const apiNeedsConfiguration =
+    !a2aActive && Boolean(choice.profileId) && status.state === "configure";
   const apiNeedsAgent = apiNeedsConfiguration && !supportsCustomModel(agent?.protocol);
   const act = (operation: () => Promise<void>) => {
     if (acting.current) return;
@@ -92,10 +111,10 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   const refresh = async () => {
     const current = ++request.current;
     await refreshAgentDetections();
-    if (agent && choice.providerInstanceId && accountKey) {
+    if (!a2aActive && agent && localChoice.providerInstanceId && accountKey) {
       const [detection] = await call<Detection[]>("detect_agents", {
         agents: [
-          instanceAgent(agent, useHub.getState().providerInstances, choice.providerInstanceId),
+          instanceAgent(agent, useHub.getState().providerInstances, localChoice.providerInstanceId),
         ],
       });
       if (request.current === current && detection)
@@ -109,8 +128,16 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
         await loadOnboardingProgress();
         await refreshAgentDetections();
         if (!active) return;
-        const local = localLaunchState(useHub.getState());
+        const state = useHub.getState();
+        const local = localLaunchState(state);
         const saved = useOnboarding.getState().progress.selection;
+        if (
+          saved &&
+          state.agents.some((item) => item.id === saved.agentId && item.protocol === "a2a")
+        ) {
+          setA2aId(saved.agentId);
+          setA2aActive(true);
+        }
         const recommended = recommendedLaunchSelection(
           local,
           Object.fromEntries(local.agents.map((item) => [item.id, agentSelection(item.id)])),
@@ -137,12 +164,21 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
       request.current++;
     };
   }, []);
-  const change = (next: LaunchSelection) => {
+  const persistSelection = (next: LaunchSelection) => {
     request.current++;
-    setChoice(next);
     setError("");
     if (loaded && !useOnboarding.getState().error)
       void saveOnboardingProgress({ selection: next }).catch((error) => setError(errorText(error)));
+  };
+  const change = (next: LaunchSelection) => {
+    setA2aActive(false);
+    setChoice(next);
+    persistSelection(next);
+  };
+  const selectA2a = (agentId: string) => {
+    setA2aActive(true);
+    setA2aId(agentId);
+    persistSelection({ agentId, profileId: "" });
   };
   const rememberAccountDetection = useCallback((checkedAgent: Agent, detection: Detection) => {
     const key = agentDetectionKey(checkedAgent);
@@ -150,7 +186,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   }, []);
   const closePanel = () => setPanel(undefined);
   const openAccount = () => {
-    if (agent) setAccount({ agent, choice });
+    if (agent) setAccount({ agent, choice: localChoice });
   };
   const openModel = (selection: LaunchSelection) => {
     const profile = s.profiles.find((item) => item.id === selection.profileId) || {
@@ -196,6 +232,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   const proceed = () =>
     act(async () => {
       if (!canStartLaunch(status)) {
+        if (a2aActive) return;
         if (status.state === "login" && !supportsInstances(agent)) {
           throw Error(
             translate(
@@ -206,9 +243,10 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
           );
         }
         if (
-          choice.providerInstanceId &&
+          localChoice.providerInstanceId &&
           !s.providerInstances?.some(
-            (item) => item.id === choice.providerInstanceId && item.agentId === choice.agentId,
+            (item) =>
+              item.id === localChoice.providerInstanceId && item.agentId === localChoice.agentId,
           ) &&
           supportsInstances(agent)
         ) {
@@ -236,14 +274,16 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
     });
   if (panel === "tour") return <FeatureTour onClose={closePanel} />;
   if (panel === "import")
-    return <SetupImport agentId={choice.agentId} onClose={closePanel} onOpenSession={onClose} />;
+    return (
+      <SetupImport agentId={localChoice.agentId} onClose={closePanel} onOpenSession={onClose} />
+    );
   if (panel === "install")
     return <CliManager initialAgent={installAgentId} onClose={closeConnectionPanel} />;
   return (
     <Dialog.Root
       open
       onOpenChange={(open) => {
-        if (!open && !busy && !account && !model) skip();
+        if (!open && !busy && !account && !model && !addingA2a) skip();
       }}
     >
       <Dialog.Portal>
@@ -335,11 +375,19 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
               ) : (
                 <SetupConnection
                   agent={agent}
-                  choice={choice}
+                  choice={localChoice}
                   onChange={change}
                   detected={detected}
-                  status={status}
+                  status={localStatus}
                   busy={busy}
+                  a2a={{
+                    active: a2aActive,
+                    agents: a2aAgents,
+                    selectedId: a2aChoice.agentId,
+                    hint: a2aHint,
+                    onSelect: selectA2a,
+                    onAdd: () => setAddingA2a(newA2aAgent()),
+                  }}
                   onAccount={openAccount}
                   onModel={openModel}
                 />
@@ -374,14 +422,18 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
               <Button
                 className="primary setup-primary"
                 disabled={
-                  busy || !loaded || !!storageError || (apiNeedsConfiguration && !apiNeedsAgent)
+                  busy ||
+                  !loaded ||
+                  !!storageError ||
+                  a2aNeedsConnection ||
+                  (apiNeedsConfiguration && !apiNeedsAgent)
                 }
                 loading={busy}
                 onClick={proceed}
               >
                 {canStartLaunch(status)
                   ? translate("进入工作台", "Open workspace")
-                  : status.state === "install" || apiNeedsAgent
+                  : !a2aActive && (status.state === "install" || apiNeedsAgent)
                     ? translate("安装并连接", "Install and connect")
                     : status.state === "login"
                       ? translate("连接账号", "Connect account")
@@ -413,6 +465,15 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
           profile={model.profile}
           onSaved={(profileId) => change({ ...model.choice, profileId })}
           onClose={() => setModel(undefined)}
+          className="setup-modal"
+          overlayClassName="setup-modal-shade"
+        />
+      )}
+      {addingA2a && (
+        <A2aConnectionForm
+          agent={addingA2a}
+          onSaved={(saved) => selectA2a(saved.id)}
+          onClose={() => setAddingA2a(undefined)}
           className="setup-modal"
           overlayClassName="setup-modal-shade"
         />

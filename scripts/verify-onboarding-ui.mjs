@@ -38,6 +38,7 @@ export async function call(command,args={}) {
  }
  if(command==='preview_agent_history')return {items:[],warnings:[]};
  if(command==='save_model_key')return;
+ if(command==='a2a_save_auth')return;
  if(command==='load_model_key')return 'qa-test-only';
  if(command==='discover_agent_models')return [];
  if(command==='cli_install_inventory')return {installations:[],discovered:[]};
@@ -53,7 +54,7 @@ import'./styles.less';import'./theme.less';import'./onboarding.less';import'./qu
 const agents=[{id:'codex',name:'Codex',command:'codex',args:[],env:{},protocol:'codex',color:'#587963',description:'QA'},{id:'claude',name:'Claude Code',command:'claude',args:[],env:{},protocol:'claude',color:'#c67b57',description:'QA'},{id:'opencode',name:'OpenCode',command:'opencode',args:[],env:{},protocol:'acp',color:'#555',description:'QA'},{id:'qwen',name:'Qwen Code',command:'qwen',args:[],env:{},protocol:'acp',color:'#555',description:'QA'}];
 const scenario=new URLSearchParams(location.search).get('scenario')||'connected';
 if(scenario==='saved-a2a'){
- agents.unshift({id:'remote-qa',name:'Remote QA',command:'',args:[],env:{},protocol:'a2a',color:'#555',description:'QA'});
+ agents.unshift({id:'remote-qa',name:'Remote QA',command:'',args:[],env:{},protocol:'a2a',color:'#555',description:'QA',a2a:{url:'https://remote.example.test/a2a',version:'1.0',binding:'JSONRPC',streaming:true}});
  if(!localStorage.getItem('lumo.onboarding.progress.v1')){
   const selection={agentId:'remote-qa',profileId:''};
   localStorage.setItem('lumo.onboarding.progress.v1',JSON.stringify({version:1,step:'connect',selection}));
@@ -156,7 +157,7 @@ function assertHeaderAlignment(setup, tour) {
 }
 let passed = false;
 try {
-  let { context, page } = await open("saved-a2a");
+  let { context, page } = await open();
   await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
   const connection = page.getByRole("region", { name: "连接 Agent", exact: true });
   assert.equal(await connection.getByRole("button", { name: /管理账号|A2A/ }).count(), 0);
@@ -176,9 +177,6 @@ try {
   assert.equal(
     await detected.getByRole("button", { name: /^Claude Code/ }).getAttribute("aria-pressed"),
     "true",
-  );
-  checks.push(
-    "A previously selected A2A Agent is excluded from onboarding, along with the duplicate account and A2A buttons",
   );
   await detected.getByRole("button", { name: /^Codex/ }).click();
   await page.getByRole("button", { name: "连接账号", exact: true }).waitFor();
@@ -455,12 +453,20 @@ try {
   await page.keyboard.press("ArrowRight");
   assert(await apiTab.evaluate((element) => document.activeElement === element));
   assert.equal(await accountTab.getAttribute("aria-selected"), "true");
+  const nativePanel = page.getByRole("tabpanel", { name: "沿用 Agent 账号" });
+  await nativePanel.locator(".model-picker--form").waitFor();
+  assert.equal(await nativePanel.locator("details").count(), 0);
+  const getPanelBounds = () => page.locator(".setup-panel").boundingBox();
+  const nativeBounds = await getPanelBounds();
   const addModel = page.getByRole("dialog", { name: "添加模型配置", exact: true });
   const addModelButton = page.getByRole("button", { name: "添加模型配置", exact: true });
   const beforeModel = await detectionCount();
   await page.keyboard.press("Enter");
   await addModelButton.waitFor();
   assert.equal(await addModel.count(), 0);
+  const apiBounds = await getPanelBounds();
+  assert(Math.abs(apiBounds.height - nativeBounds.height) < 1);
+  assert(Math.abs(apiBounds.y - nativeBounds.y) < 1);
   assert.equal(await apiTab.getAttribute("aria-selected"), "true");
   assert.equal(
     await page.getByRole("button", { name: "完成连接配置", exact: true }).isDisabled(),
@@ -545,6 +551,58 @@ try {
     "Native login is optional for a compatible saved API model; save does not run a probe",
   );
   await context.close();
+  ({ context, page } = await open("saved-a2a"));
+  const remoteTab = page.getByRole("tab", { name: "A2A Agent", exact: true });
+  const remotePicker = page.getByRole("combobox", { name: "选择 A2A Agent", exact: true });
+  const addRemote = page.getByRole("button", { name: "添加 A2A Agent", exact: true });
+  const remoteForm = page.getByRole("dialog", { name: "添加 A2A Agent", exact: true });
+  const guide = page.locator(".setup-guide");
+  const guideBeforeRemote = await guide.elementHandle();
+  await remotePicker.waitFor();
+  assert.equal(await remoteTab.getAttribute("aria-selected"), "true");
+  assert.equal((await remotePicker.innerText()).trim(), "Remote QA");
+  const remoteBounds = await getPanelBounds();
+  await page.getByRole("tab", { name: "沿用 Agent 账号", exact: true }).click();
+  const localBounds = await getPanelBounds();
+  assert(Math.abs(remoteBounds.height - localBounds.height) < 1);
+  assert(Math.abs(remoteBounds.y - localBounds.y) < 1);
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await addRemote.waitFor();
+  assert.equal(await remoteForm.count(), 0);
+  await addRemote.click();
+  await remoteForm.waitFor();
+  assert.equal(await guide.getAttribute("aria-hidden"), "true");
+  await page.keyboard.press("Escape");
+  await remoteForm.waitFor({ state: "detached" });
+  await page.waitForFunction(
+    () => document.activeElement?.textContent?.trim() === "添加 A2A Agent",
+  );
+  await addRemote.click();
+  await remoteForm.getByLabel("名称", { exact: true }).fill("新增远端 QA");
+  await remoteForm.getByLabel("服务地址", { exact: true }).fill("https://new.example.test/a2a");
+  await remoteForm.getByRole("button", { name: "保存", exact: true }).click();
+  await remoteForm.waitFor({ state: "detached" });
+  assert(
+    await guideBeforeRemote.evaluate((node) => node === document.querySelector(".setup-guide")),
+  );
+  assert.equal((await remotePicker.innerText()).trim(), "新增远端 QA");
+  await remotePicker.click();
+  await page.getByRole("option", { name: "Remote QA", exact: true }).click();
+  assert.equal((await remotePicker.innerText()).trim(), "Remote QA");
+  await page.getByRole("button", { name: "进入工作台", exact: true }).click();
+  await guide.waitFor({ state: "detached" });
+  assert.equal(
+    await page.evaluate(() => window.__onboardingQA.state().sessions[0]?.agentId),
+    "remote-qa",
+  );
+  checks.push(
+    "A2A selection is restored, can be added or changed in place, and opens a remote session",
+  );
+  checks.push(
+    "The account model picker starts expanded and switching connection tabs keeps the panel stationary",
+  );
+  await context.close();
   for (const reversed of [false, true]) {
     ({ context, page } = await open(reversed ? "accounts-reversed" : "accounts"));
     const accountDialog = page.getByRole("dialog", { name: /账号管理/ });
@@ -561,7 +619,7 @@ try {
       await page.getByRole("button", { name: "重新检测连接", exact: true }).click();
       await page.waitForFunction(() => !document.querySelector(".setup-header button")?.disabled);
     };
-    const reason = page.locator(".setup-connection > [role=status]");
+    const reason = page.locator(".setup-connection-flow .setup-hint");
     const tag = page.getByRole("button", { name: /^Codex/ }).getByText("未登录", { exact: true });
     const checkConnection = async (ready) => {
       await page
@@ -622,7 +680,14 @@ try {
       }),
     );
   }
+  const narrowBounds = await getPanelBounds();
+  for (const name of ["I have an API key", "A2A Agent"]) {
+    await page.getByRole("tab", { name, exact: true }).click();
+    await page.getByRole("tabpanel", { name, exact: true }).waitFor();
+    assert(Math.abs((await getPanelBounds()).height - narrowBounds.height) < 1);
+  }
   checks.push("The localized sign-in tag fits between the Agent name and selection check");
+  checks.push("All three English connection tabs fit the same panel height at 320px");
   await context.close();
   ({ context, page } = await open("login"));
   await page.getByRole("button", { name: "暂时跳过", exact: true }).click();

@@ -2,7 +2,7 @@ import { t as translate, useLocale } from "../lib/i18n";
 import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
 import { ModelProfileForm } from "./ModelProfileForm";
 import { ModelRecommendations, modelProtocols, type ModelEndpoints } from "./ModelRecommendations";
-import { A2aAgents } from "./A2aAgents";
+import { A2aAgents, newA2aAgent } from "./A2aAgents";
 import { LumoSettingsPanel } from "./LumoSettings";
 import { saveRole } from "../lib/role-persistence";
 import { DictationSettings } from "./VoiceInput";
@@ -69,7 +69,6 @@ import {
 } from "lucide-react";
 import { useHub } from "../lib/store";
 import { call, errorText, uid } from "../lib/bridge";
-import { defaultA2aConnection } from "../lib/a2a";
 import type { Agent, Profile, Role } from "../lib/types";
 import { Companion } from "./Companion";
 import { Select, SelectField } from "./Select";
@@ -463,24 +462,9 @@ function Agents() {
               {translate("安装管理", "Installation management")}
             </UiButton>
           ) : (
-            <UiButton
-              className="primary"
-              onClick={() =>
-                setEditingA2a({
-                  id: uid(),
-                  protocol: "a2a",
-                  command: "",
-                  args: [],
-                  env: {},
-                  name: "",
-                  description: "",
-                  color: "var(--accent)",
-                  a2a: defaultA2aConnection,
-                })
-              }
-            >
+            <UiButton className="primary" onClick={() => setEditingA2a(newA2aAgent())}>
               <Plus size={14} />
-              {translate("添加 A2A Agent", "Adding A2A Agent")}
+              {translate("添加 A2A Agent", "Add A2A Agent")}
             </UiButton>
           )}
         </div>

@@ -20,6 +20,20 @@ import "./A2aAgents.less";
 
 type HeaderRow = { id: string; name: string; value: string };
 
+export function newA2aAgent(): Agent {
+  return {
+    id: uid(),
+    protocol: "a2a",
+    command: "",
+    args: [],
+    env: {},
+    name: "",
+    description: "",
+    color: "var(--accent)",
+    a2a: defaultA2aConnection,
+  };
+}
+
 export function A2aAgents({
   editing,
   onEdit,
@@ -104,12 +118,24 @@ export function A2aAgents({
           <Empty title={translate("尚未连接 A2A Agent", "Unconnected A2A Agent")} size="compact" />
         )}
       </div>
-      {editing && <ConnectionForm agent={editing} onClose={() => onEdit(undefined)} />}
+      {editing && <A2aConnectionForm agent={editing} onClose={() => onEdit(undefined)} />}
     </>
   );
 }
 
-function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void }) {
+export function A2aConnectionForm({
+  agent,
+  onClose,
+  onSaved,
+  className,
+  overlayClassName,
+}: {
+  agent: Agent;
+  onClose: () => void;
+  onSaved?: (agent: Agent) => void;
+  className?: string;
+  overlayClassName?: string;
+}) {
   const [form, setForm] = useState(agent);
   const [card, setCard] = useState("");
   const [token, setToken] = useState<string>();
@@ -189,8 +215,10 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
       title={
         existing
           ? translate("配置 {0}", "Configure {0}", agent.name)
-          : translate("添加 A2A Agent", "Adding A2A Agent")
+          : translate("添加 A2A Agent", "Add A2A Agent")
       }
+      className={className}
+      overlayClassName={overlayClassName}
       onClose={() => !busy && onClose()}
     >
       <form
@@ -203,6 +231,7 @@ function ConnectionForm({ agent, onClose }: { agent: Agent; onClose: () => void 
               token: token?.trim(),
               headers,
             });
+            onSaved?.(clean);
             onClose();
           });
         }}

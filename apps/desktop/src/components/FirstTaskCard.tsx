@@ -219,14 +219,10 @@ export function FirstTaskCard() {
         <small>
           {translate("当前连接：", "Current connection: ")}
           {connection.agent} · {connection.model}
-          {translate(
-            "。点击后使用当前模型额度。",
-            ". Running the example uses your current model quota.",
-          )}
           {!connection.remote &&
             translate(
-              "示例在新的独立会话目录保存，操作需要批准。",
-              "The example is saved in a new session folder and requires approval.",
+              "。示例使用当前模型额度，文件保存在独立会话目录，操作需要批准。",
+              ". The example uses your current model quota, saves files in a separate session folder, and requires approval.",
             )}
         </small>
       )}
