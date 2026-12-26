@@ -315,7 +315,7 @@ fn windows_long_source_exports_and_imports_a_real_bundle() {
     use std::os::windows::ffi::OsStrExt;
     // Even a short TEMP should put the original loose export ref beyond MAX_PATH.
     let temp_len = std::env::temp_dir().as_os_str().encode_wide().count();
-    let project = format!("项目 & {}", "x".repeat(52usize.saturating_sub(temp_len)));
+    let project = format!("项目 & x{}", "x".repeat(51usize.saturating_sub(temp_len)));
     check_bundle_transfer(&project);
 }
 
@@ -1053,5 +1053,24 @@ fn windows_workcopy_checks_out_deep_files_without_changing_source() {
     fs::write(copy, "changed").unwrap();
     assert!(workcopy::clean(cwd).is_err());
     assert_eq!(fs::read_to_string(file).unwrap(), "original");
+    workcopy::clean(&f.source).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_long_worktree_root_populates_index_and_preserves_local_edits() {
+    use std::os::windows::ffi::OsStrExt;
+    let f = Fixture::new(vec![task("code", "role1", "write", &[], &[])]);
+    let commit = workcopy::head(&f.source).unwrap();
+    let parent = f.root.join("项目 & long worktree");
+    let len = parent.as_os_str().encode_wide().count();
+    let path = parent.join("w".repeat(230usize.saturating_sub(len).max(1)));
+    workcopy::create(&f.source, &path, &commit).unwrap();
+    workcopy::clean(&path).unwrap();
+    let file = path.join("base.txt");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "baseline\n");
+    fs::write(&file, "local edit").unwrap();
+    assert!(workcopy::create(&f.source, &path, &commit).is_err());
+    assert_eq!(fs::read_to_string(file).unwrap(), "local edit");
     workcopy::clean(&f.source).unwrap();
 }

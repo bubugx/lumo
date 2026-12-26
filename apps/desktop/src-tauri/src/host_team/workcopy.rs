@@ -204,7 +204,32 @@ pub(crate) fn create(cwd: &Path, path: &Path, commit: &str) -> Result<(), String
     fs::create_dir_all(path.parent().ok_or("工作副本位置无效")?)
         .map_err(|_| "无法建立工作副本目录")?;
     let target = path.to_str().ok_or("工作副本路径不是有效 UTF-8")?;
+    #[cfg(not(windows))]
     git(cwd, &["worktree", "add", "--detach", "--", target, commit])?;
+    #[cfg(windows)]
+    {
+        // Git for Windows passes the absolute .git path to a child reset.
+        // That can hit "$GIT_DIR too big" even with core.longpaths enabled.
+        // Discover .git from the new directory instead. Only populate a
+        // freshly created worktree, never an existing or interrupted one.
+        git(
+            cwd,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                "--no-checkout",
+                "--",
+                target,
+                commit,
+            ],
+        )?;
+        if let Err(error) = git(path, &["read-tree", "-mu", "HEAD"]) {
+            // Let Git refuse removal if there are local changes.
+            let _ = git(cwd, &["worktree", "remove", "--", target]);
+            return Err(error);
+        }
+    }
     Ok(())
 }
 
