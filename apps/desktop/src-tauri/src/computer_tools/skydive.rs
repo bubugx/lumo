@@ -493,7 +493,9 @@ mod tests {
         let updated = original.replace("\"backgroundOnly\":false", "\"backgroundOnly\":true ");
         assert_eq!(original.len(), updated.len());
         std::fs::write(&file, updated).unwrap();
-        std::fs::File::open(&file)
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
             .unwrap()
             .set_times(std::fs::FileTimes::new().set_modified(modified))
             .unwrap();
@@ -530,7 +532,9 @@ mod tests {
         assert!(enabled_at(&file));
         let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
         std::fs::write(&file, &off).unwrap();
-        std::fs::File::open(&file)
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
             .unwrap()
             .set_times(std::fs::FileTimes::new().set_modified(modified))
             .unwrap();
