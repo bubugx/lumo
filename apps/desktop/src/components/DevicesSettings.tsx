@@ -1,4 +1,5 @@
 import { getLocale, t as translate } from "../lib/i18n";
+import { settingsMessage } from "../lib/settings-messages";
 import { ComputerConversation } from "./ComputerConversation";
 import { useComputerWorkspace } from "../lib/computer-workspace";
 import {
@@ -35,10 +36,10 @@ const statuses = {
     return translate("已连接", "Connected");
   },
   get connecting() {
-    return translate("连接中", "Connected");
+    return translate("连接中", "Connecting");
   },
   get waiting() {
-    return translate("等待上线或确认", "Waiting for online or confirmation");
+    return translate("等待上线或确认", "Waiting for the device or confirmation");
   },
   get offline() {
     return translate("离线", "Offline");
@@ -336,7 +337,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
               </div>
             )}
             {!collaboration && device.status !== "connected" && connection?.error && (
-              <p className="device-row-feedback">{connection.error}</p>
+              <p className="device-row-feedback">{settingsMessage(connection.error)}</p>
             )}
             {collaboration && (
               <label className="device-task-checkbox">
@@ -475,7 +476,9 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                       />
                     ))}
                 </section>
-                {feedback && <MessageFeedback>{feedback}</MessageFeedback>}
+                {feedback && (
+                  <MessageFeedback>{settingsMessage(feedback || undefined)}</MessageFeedback>
+                )}
                 <RemoteConnectionOptions />
               </>
             ) : (
@@ -621,7 +624,9 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                               )
                             : task.instruction}
                         </p>
-                        {task.error && <MessageFeedback>{task.error}</MessageFeedback>}
+                        {task.error && (
+                          <MessageFeedback>{settingsMessage(task.error)}</MessageFeedback>
+                        )}
                         {task.result && (
                           <details>
                             <summary>
@@ -677,7 +682,9 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                     ))}
                   </article>
                 ))}
-                {feedback && <MessageFeedback>{feedback}</MessageFeedback>}
+                {feedback && (
+                  <MessageFeedback>{settingsMessage(feedback || undefined)}</MessageFeedback>
+                )}
               </>
             )}
           </DeviceSettingsTabs>
@@ -739,7 +746,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                 </small>
               </div>
             )}
-            {error && <MessageFeedback>{error}</MessageFeedback>}
+            {error && <MessageFeedback>{settingsMessage(error)}</MessageFeedback>}
             <UiButton
               loading={busy === "connect"}
               className="primary"
@@ -773,7 +780,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
                 onChange={(event) => setName(event.target.value)}
               />
             </label>
-            {error && <MessageFeedback>{error}</MessageFeedback>}
+            {error && <MessageFeedback>{settingsMessage(error)}</MessageFeedback>}
             <UiButton className="primary" disabled={!!busy || !name.trim()}>
               {translate("保存名称", "Save name")}
             </UiButton>
@@ -799,7 +806,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
               "Tasks that have been started will continue to execute, and collaboration records will still be retained.",
             )}
           </p>
-          {error && <MessageFeedback>{error}</MessageFeedback>}
+          {error && <MessageFeedback>{settingsMessage(error)}</MessageFeedback>}
           <div className="modal-actions">
             <UiButton className="secondary" disabled={!!busy} onClick={() => setRemove(undefined)}>
               {translate("取消", "Cancel")}
@@ -880,7 +887,7 @@ export function RemoteDeviceSession({
             "Recent session content is displayed here, and task results are summarized in collaborative records.",
           )}
         </p>
-        {error && <MessageFeedback>{error}</MessageFeedback>}
+        {error && <MessageFeedback>{settingsMessage(error)}</MessageFeedback>}
       </div>
     </Modal>
   );
@@ -1002,7 +1009,7 @@ function DeviceApproval({
           </UiButton>
         )}
       </div>
-      {error && <MessageFeedback>{error}</MessageFeedback>}
+      {error && <MessageFeedback>{settingsMessage(error)}</MessageFeedback>}
     </div>
   );
 }

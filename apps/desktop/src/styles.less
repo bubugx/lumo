@@ -1755,16 +1755,20 @@ kbd {
 .markdown p {
   margin: 0 0 12px;
 }
-.message .markdown :is(a[href], .message-load-full) {
-  color: var(--message-link);
-  text-decoration: underline;
-  text-decoration-thickness: 0.08em;
-  text-underline-offset: 0.16em;
+.markdown li > p:last-child {
+  margin-bottom: 0;
 }
-.message .markdown :is(a[href], .message-load-full):is(:hover, :focus-visible) {
+.markdown a[href],
+.message .markdown .message-load-full {
+  color: var(--message-link);
+  text-decoration: none;
+}
+.markdown a[href]:is(:hover, :focus-visible),
+.message .markdown .message-load-full:is(:hover, :focus-visible) {
   color: var(--message-link-hover);
 }
-.message .markdown :is(a[href], .message-load-full):focus-visible {
+.markdown a[href]:focus-visible,
+.message .markdown .message-load-full:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
   border-radius: 2px;
@@ -1828,13 +1832,25 @@ kbd {
 .markdown-code-block {
   margin: 1em 0;
   min-width: 0;
-  border-radius: 8px;
-  background: var(--hover);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--soft);
+  overflow: hidden;
 }
 .markdown-code-toolbar {
   display: flex;
-  justify-content: flex-end;
-  padding: 6px 8px 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px 0 13px;
+}
+.markdown-code-language {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-secondary);
 }
 .markdown-code-toolbar .markdown-code-copy {
   display: inline-flex;
@@ -1852,7 +1868,25 @@ kbd {
 }
 .markdown-code-block > pre {
   margin: 0;
-  padding-top: 6px;
+  padding: 8px 13px 12px;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+}
+[data-theme="dark"] .markdown-code-block {
+  --code-comment: #a6aebc;
+  --code-keyword: #d3a4eb;
+  --code-string: #9bd3a9;
+  --code-number: #f0ac88;
+  --code-name: #9cc7f5;
+  --code-property: #e9c17c;
+  --code-removed: #f1abae;
+}
+.message-file-link > .workspace-file-icon {
+  display: inline-block;
+  margin-inline-end: 0.32em;
+  vertical-align: middle;
+  transform: translateY(-0.1em);
 }
 .markdown table {
   border-collapse: collapse;
@@ -2001,6 +2035,13 @@ kbd {
 }
 .assistant-message-actions {
   margin-top: 16px;
+}
+:is(.user-message-footer, .assistant-message-actions)
+  :is(button, .message-execution-tag)
+  > .lucide {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
 }
 :is(.user-message-actions, .assistant-message-actions) button {
   display: inline-flex;
@@ -4510,9 +4551,28 @@ html.is-dragging-float iframe {
 .message.user .message-heading {
   display: none;
 }
+.user-message-footer {
+  display: flex;
+  align-self: stretch;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 6px;
+}
 .user-message-actions {
   justify-content: flex-end;
-  margin-top: 6px;
+  min-width: 0;
+  margin-inline-start: auto;
+}
+.message-execution-tag {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding-inline: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
 }
 .agent-readiness {
   max-width: 680px;
@@ -4773,42 +4833,94 @@ html.is-dragging-float iframe {
   border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
+  background: var(--surface);
 }
 .message-changes header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 14px;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
   border-bottom: 1px solid var(--border);
 }
-.message-changes button {
+.message-change-heading,
+.message-change-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 14px;
-  width: 100%;
-  text-align: left;
 }
-.message-changes button span {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.message-change-symbol {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  color: var(--muted);
+  background: var(--soft);
+}
+.message-change-totals {
+  display: flex;
+  gap: 7px;
+  margin-top: 4px;
+  font-size: 12px;
 }
 .message-changes ins {
   text-decoration: none;
   color: var(--diff-added-text);
+  font-variant-numeric: tabular-nums;
 }
 .message-changes del {
   text-decoration: none;
   color: var(--diff-removed-text);
+  font-variant-numeric: tabular-nums;
 }
 .message-changes header strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.message-change-actions button {
+  min-height: 29px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+.message-change-actions button:enabled:hover,
+.message-change-row:hover,
+.message-changes > .changes-expand:hover {
+  background: var(--hover);
+}
+.message-change-review {
+  border: 1px solid var(--border);
+}
+.message-change-row,
+.message-changes > .changes-expand {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 14px;
+  text-align: left;
+}
+.message-change-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
-.message-changes header button {
-  width: auto;
-  flex-shrink: 0;
+.message-change-path > span {
+  color: var(--text-secondary);
+}
+.message-change-row:focus-visible,
+.message-changes > .changes-expand:focus-visible {
+  outline-offset: -2px;
+}
+.message-artifacts > .changes-expand,
+.message-plugin-deliveries > .changes-expand {
+  justify-self: start;
+  padding: 5px 0;
 }
 .tool-history summary small {
   margin-left: 8px;
@@ -7041,7 +7153,6 @@ html.is-dragging-float iframe {
   color: var(--muted);
 }
 .text-reference-remove:hover {
-  background: var(--border);
   color: var(--text);
 }
 .text-reference-remove:focus-visible {
@@ -7226,17 +7337,6 @@ html.is-dragging-float iframe {
   font-size: 12px;
   line-height: 1.6;
   color: var(--text-secondary);
-}
-
-.message-execution-tag {
-  align-self: flex-start;
-  display: inline-flex;
-  padding: 2px 8px;
-  border-radius: 5px;
-  color: var(--text-secondary);
-  background: var(--surface-hover);
-  font-size: 11px;
-  margin-bottom: 6px;
 }
 
 .model-offers {

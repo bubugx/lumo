@@ -1,6 +1,8 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { Plugin } from "../src/lib/types";
+import { setLanguagePreference } from "../src/lib/i18n";
 import { pluginContributions, resolvePluginSurface } from "../src/lib/plugin-surfaces";
+import { toolTabTitle } from "../src/lib/tool-dock";
 
 const plugin = (id: string): Plugin => ({
   id,
@@ -57,4 +59,26 @@ test("single-surface historical manifests retain a reachable navigation entry", 
   expect(resolvePluginSurface(figma, "sidebar")).toBe("tool");
   expect(pluginContributions(figma)?.tool?.label).toBe("Side");
   expect(figma.manifest.contributes?.tool).toBeUndefined();
+});
+
+test("open official tool tabs follow language changes without rewriting their title", async () => {
+  const official = {
+    id: "git",
+    kind: "plugin",
+    pluginId: "lumo.git-workspace",
+    title: "代码托管",
+  } as const;
+  const other = { ...official, pluginId: "third.party" };
+  vi.stubGlobal("localStorage", { setItem: vi.fn() });
+  try {
+    await setLanguagePreference("en");
+    expect(toolTabTitle(official)).toBe("Git Workspace");
+    expect(toolTabTitle(other)).toBe("代码托管");
+    await setLanguagePreference("zh-CN");
+    expect(toolTabTitle(official)).toBe("代码托管");
+    expect(official.title).toBe("代码托管");
+  } finally {
+    await setLanguagePreference("system");
+    vi.unstubAllGlobals();
+  }
 });

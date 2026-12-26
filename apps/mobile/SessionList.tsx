@@ -5,8 +5,8 @@ import { projectGroups } from "@lumo/protocol/project-groups";
 import type { MobileSession, Snapshot } from "./connection-types";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { navigationColors as nav } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import {
   TaskIndicator,
   indicatorLabels,
@@ -45,6 +45,7 @@ export function SessionFilters({
   value: SessionFilter;
   onChange: (value: SessionFilter) => void;
 }) {
+  const styles = useMobileStyles();
   return (
     <View style={styles.sessionFilters}>
       {(["all", "active", "archived"] as const).map((filter) => (
@@ -103,6 +104,8 @@ export function SessionList({
   showEmptyProjects?: boolean;
   empty?: string;
 }) {
+  const { nav } = useMobileTheme();
+  const styles = useMobileStyles();
   const listId = useId();
   const pinned = sessions
     .filter((session) => session.pinnedAt)

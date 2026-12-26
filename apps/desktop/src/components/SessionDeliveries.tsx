@@ -152,7 +152,8 @@ export function SessionDeliveries({
   const read = useCallback(() => {
     if (!desktop || !id || !signature) return Promise.resolve();
     return refreshSessionDeliveries(id, async () => {
-      await syncPluginState(useHub.getState());
+      // The host looks up this explicit session, regardless of the workbench selection.
+      await syncPluginState(useHub.getState(), { includeSelection: false });
       return call<DeliverySnapshot>("session_deliveries", { sessionId: id });
     }).then(
       () => {

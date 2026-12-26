@@ -8,8 +8,8 @@ import type {
 } from "@lumo/protocol/remote-types";
 import { mentionGroup, mentionMatches } from "@lumo/ui/mention-suggestions";
 import { connection } from "./connection";
-import { colors } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import { Pressable } from "./MobileControls";
 import {
   composerScopeKey,
@@ -86,6 +86,8 @@ export function ComposerSuggestions({
   onDismiss: () => void;
   onRefresh: () => void;
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const [limit, setLimit] = useState(20);
   useEffect(() => setLimit(20), [token.trigger, token.query]);
   const items = (token.trigger === "@" ? catalog?.mentions : catalog?.commands) || [];

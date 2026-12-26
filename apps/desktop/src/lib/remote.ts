@@ -3,6 +3,7 @@ import { workspaceResourceFilter } from "./resource-scope";
 import { computerSessionIndex, computerExecutionToken } from "./computer-session-index";
 import { approvalDetails, lumoApproval } from "@lumo/protocol/approval-details";
 import { isLumoReceiptMessage } from "@lumo/protocol/message-text";
+import { summarizeFileChanges } from "@lumo/protocol/message-files";
 import { taskInboxStage } from "@lumo/protocol/task-inbox";
 import { messageTextRevision } from "./message-text";
 import { createShareUpload, shareUploadCapability } from "@lumo/protocol/conversation-share";
@@ -799,6 +800,10 @@ export function createRemote(
                 )?.slice(0, 30)
               : undefined,
             fileChangeCount: messageChangesReady(m, session) ? m.fileChanges?.length : undefined,
+            fileChangeSummary:
+              m.fileChanges && messageChangesReady(m, session)
+                ? summarizeFileChanges(m.fileChanges)
+                : undefined,
             attachments: m.attachments?.map((file) => ({
               id: file.id,
               name: file.name.slice(0, 255),

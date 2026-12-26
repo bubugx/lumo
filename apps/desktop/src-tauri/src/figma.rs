@@ -1,12 +1,12 @@
 //! A read-only, Figma-specific plugin bridge. Credentials never leave this module.
 use crate::figma_cache::FetchError;
-use crate::{credentials, plugin_api, Hub};
+use crate::{credentials, language, plugin_api, Hub};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::StreamExt;
 use reqwest::{Client, Url};
 use serde_json::{json, Value};
 use std::{path::Path, time::Duration};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 struct FigmaClient {
     client: Client,
@@ -321,16 +321,108 @@ pub(crate) async fn dispatch(
     .await
 }
 
+fn english_error(error: &str) -> String {
+    if let Some(code) = error
+        .strip_prefix("Figma 服务暂不可用（HTTP ")
+        .and_then(|detail| detail.strip_suffix("），请稍后重试"))
+    {
+        return format!("Figma is unavailable (HTTP {code}). Try again later.");
+    }
+    if let Some((wait, reason)) = error
+        .strip_prefix("Figma API 配额已受限，服务端要求等待约 ")
+        .and_then(|detail| detail.split_once('。'))
+    {
+        let wait = wait
+            .split_once(' ')
+            .and_then(|(count, unit)| {
+                let unit = match unit {
+                    "天" => "day",
+                    "小时" => "hour",
+                    "分钟" => "minute",
+                    _ => return None,
+                };
+                let plural = if count == "1" { "" } else { "s" };
+                Some(format!(" Try again in about {count} {unit}{plural}."))
+            })
+            .unwrap_or_default();
+        let reason = if reason.starts_with("此设计稿属于免费套餐") {
+            "This file is on the free plan, which gives your seat a small monthly quota."
+        } else {
+            "The limit depends on the file’s plan, your seat, and the API endpoint."
+        };
+        return format!("Figma has rate-limited this account.{wait} {reason} Repeated requests are paused. Replacing a token for the same account does not increase the quota.");
+    }
+    match error {
+        "请输入有效的 Figma 个人访问令牌" => "Enter a valid Figma personal access token.",
+        "无法初始化设计连接" => "Could not initialize the Figma connection.",
+        "Figma 访问被拒绝，请检查令牌是否过期、读取权限以及设计稿的共享权限" => "Figma denied access. Check the token expiration, read permissions, and file sharing settings.",
+        "找不到设计稿或节点，请检查链接以及当前账号的访问权限" => "The design or layer was not found. Check the link and your account’s access permissions.",
+        "设计内容过大，请选择更小的画框后重试" => "The design is too large. Select a smaller frame and try again.",
+        "设计内容下载中断，请重新同步" => "The download was interrupted. Sync the design again.",
+        "设计接口无效" => "The Figma API endpoint is invalid.",
+        "无法连接 Figma，请检查网络后重试" => "Could not connect to Figma. Check your internet connection and try again.",
+        "Figma 返回了无法识别的设计数据" => "Figma returned data that could not be read.",
+        "Figma 图片地址无效" => "The Figma image URL is invalid.",
+        "Figma 返回了不受支持的图片来源" => "Figma returned an unsupported image source.",
+        "设计预览下载失败，请重试" => "Could not download the preview. Try again.",
+        "设计矢量文件无效" => "The vector preview file is invalid.",
+        "设计预览不是有效的 PNG 图片" => "The design preview is not a valid PNG.",
+        "此节点无法生成预览，请选择一个可见画框或图层" => "This layer cannot be previewed. Select a visible frame or layer.",
+        "预览无法生成" => "Could not generate a preview.",
+        "设计稿标识无效，请粘贴 Figma 文件链接" => "The design ID is invalid. Paste the Figma file link.",
+        "设计节点标识无效" => "The design layer ID is invalid.",
+        "请先连接 Figma 账号" => "Connect your Figma account first.",
+        "请选择 1 至 12 个设计节点" => "Select 1 to 12 design layers.",
+        "仅支持 PNG 或 SVG 导出" => "Choose PNG or SVG for export.",
+        "不支持的 Figma 操作" => "This Figma action is unsupported.",
+        _ => error,
+    }
+    .into()
+}
+
+fn localize_panel_result(
+    result: Result<Value, String>,
+    locale: language::Locale,
+) -> Result<Value, String> {
+    if locale == language::Locale::Chinese {
+        return result;
+    }
+    let mut value = result.map_err(|error| english_error(&error))?;
+    if let Some(errors) = value.get_mut("errors").and_then(Value::as_object_mut) {
+        for error in errors.values_mut() {
+            if let Some(message) = error.as_str() {
+                *error = json!(english_error(message));
+            }
+        }
+    }
+    if let Some(cache) = value
+        .get_mut("_lumoCache")
+        .filter(|cache| cache["stale"] == true)
+    {
+        cache["message"] = json!(if cache["retryAt"].as_u64().unwrap_or(0) == 0 {
+            "Could not connect to Figma. Showing the local copy. Sync again when the connection returns."
+        } else {
+            "Figma is temporarily rate-limited. Showing the local copy. Sync again when access returns."
+        });
+    }
+    Ok(value)
+}
+
 #[tauri::command]
 pub async fn plugin_figma(
+    app: AppHandle,
     state: State<'_, Hub>,
     plugin_id: String,
     action: String,
     args: Value,
 ) -> Result<Value, String> {
+    let locale = language::current_locale(&app);
     plugin_api::authorize(&state, &plugin_id, "figma.read")?;
-    let root = state.file.parent().ok_or("应用目录不存在")?;
-    let result = dispatch(root, &plugin_id, &action, &args).await?;
+    let root = state
+        .file
+        .parent()
+        .ok_or(locale.text("应用目录不存在", "The application directory was not found."))?;
+    let result = localize_panel_result(dispatch(root, &plugin_id, &action, &args).await, locale)?;
     plugin_api::authorize(&state, &plugin_id, "figma.read")?;
     Ok(result)
 }
@@ -338,6 +430,42 @@ pub async fn plugin_figma(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn figma_panel_localizes_cached_notices_and_errors() {
+        use language::Locale::{Chinese, English};
+        let response = json!({
+            "errors": {"1:2": "预览无法生成"},
+            "_lumoCache": {"stale": true, "retryAt": 123, "message": "Figma 暂时受限"},
+            "name": "用户设计"
+        });
+        assert_eq!(
+            localize_panel_result(Ok(response.clone()), Chinese).unwrap(),
+            response
+        );
+        let localized = localize_panel_result(Ok(response), English).unwrap();
+        assert_eq!(localized["errors"]["1:2"], "Could not generate a preview.");
+        assert_eq!(localized["_lumoCache"]["retryAt"], 123);
+        assert_eq!(localized["name"], "用户设计");
+        assert!(localized["_lumoCache"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Figma is temporarily rate-limited."));
+        let offline = localize_panel_result(
+            Ok(json!({"_lumoCache": {"stale": true, "retryAt": 0}})),
+            English,
+        )
+        .unwrap();
+        assert_eq!(offline["_lumoCache"]["retryAt"], 0);
+        assert!(offline["_lumoCache"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Could not connect to Figma."));
+        let limited = "Figma API 配额已受限，服务端要求等待约 2 分钟。此设计稿属于免费套餐，当前席位的设计读取接口按月提供少量额度";
+        let error = localize_panel_result(Err(limited.into()), English).unwrap_err();
+        assert!(error.contains("about 2 minutes"));
+        assert!(error.contains("free plan"));
+    }
     #[tokio::test]
     async fn real_http_transport_handles_auth_nodes_limits_and_redirects() {
         use axum::{

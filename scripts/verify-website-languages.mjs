@@ -192,6 +192,16 @@ try {
       await page.setViewportSize({ width, height: 1000 });
       await assertFits(page, `${item.name} English at ${width}px`);
       if (screenshotDir && [390, 1440].includes(width)) {
+        if (item.name === "home") {
+          await page.locator('main img[src^="/screenshots/"]').evaluateAll(async (images) => {
+            await Promise.all(
+              images.map(async (image) => {
+                image.loading = "eager";
+                await image.decode();
+              }),
+            );
+          });
+        }
         await page.screenshot({
           path: join(screenshotDir, `web-en-${item.name}-${width}.png`),
           fullPage: item.name === "home",

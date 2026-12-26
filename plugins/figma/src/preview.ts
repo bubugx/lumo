@@ -1,3 +1,4 @@
+import { t as tr } from "./locale.ts";
 import { bounds } from "./document.ts";
 import { exportSvg } from "./formats.ts";
 import { textHeight } from "./text-layout.ts";
@@ -17,7 +18,12 @@ export function inspectDesign(doc, rootId) {
       report(
         "text_overflow",
         n,
-        `文字需要约 ${Math.ceil(textHeight(n))}px 高度，节点仅 ${n.height}px；增加高度、使用 hug 或调整字号。`,
+        tr(
+          "文字需要约 {0}px 高度，节点仅 {1}px；增加高度、使用 hug 或调整字号。",
+          "Text needs about {0}px but the layer is only {1}px tall. Increase the height, use Hug, or adjust the font size.",
+          Math.ceil(textHeight(n)),
+          n.height,
+        ),
       );
     const children = n.children.map((id) => doc.nodes[id]).filter((n) => n && n.visible !== false);
     if (n.type !== "PAGE")
@@ -32,7 +38,14 @@ export function inspectDesign(doc, rootId) {
           report(
             n.clip ? "clipped_child" : "outside_parent",
             child,
-            `超出父图层 ${n.id} 的 ${n.width}×${n.height} 边界${n.clip ? "，内容会被裁剪" : ""}；检查尺寸和自动布局。`,
+            tr(
+              "超出父图层 {0} 的 {1}×{2} 边界{3}；检查尺寸和自动布局。",
+              "Extends beyond parent layer {0} ({1} × {2}){3}. Check sizing and auto layout.",
+              n.id,
+              n.width,
+              n.height,
+              n.clip ? tr("，内容会被裁剪", " and will be clipped") : "",
+            ),
           );
       }
     const texts = children.filter((c) => c.type === "TEXT");
@@ -51,7 +64,15 @@ export function inspectDesign(doc, rootId) {
             Math.max(a.y, b.y) >
             2
         )
-          report("text_overlap", a, `与文字图层 ${b.id} 重叠；检查间距和定位。`);
+          report(
+            "text_overlap",
+            a,
+            tr(
+              "与文字图层 {0} 重叠；检查间距和定位。",
+              "Overlaps text layer {0}. Check spacing and positioning.",
+              b.id,
+            ),
+          );
       }
     children.forEach((c) => visit(c.id));
   }
@@ -59,14 +80,23 @@ export function inspectDesign(doc, rootId) {
   return {
     issues,
     inspectedNodes: visited.size,
-    scope: "几何检查；视觉质量仍需查看返回图片。旋转图层和有意叠放需人工判断。",
+    scope: tr(
+      "几何检查；视觉质量仍需查看返回图片。旋转图层和有意叠放需人工判断。",
+      "These checks cover geometry. Review the rendered image for visual quality, including rotated and intentionally overlapping layers.",
+    ),
   };
 }
 
 export async function previewDesign(doc, nodeId) {
   const target = nodeId || doc.pageIds[0];
   const node = doc.nodes[target];
-  if (!node) throw Error("预览节点不存在，请读取最新 design_document 后重试");
+  if (!node)
+    throw Error(
+      tr(
+        "预览节点不存在，请读取最新 design_document 后重试",
+        "The preview node is missing. Read the latest design_document and try again.",
+      ),
+    );
   await document.fonts?.ready;
   let scene = doc,
     page = target;
@@ -97,7 +127,8 @@ export async function previewDesign(doc, nodeId) {
   try {
     await new Promise((resolve, reject) => {
       image.onload = resolve;
-      image.onerror = () => reject(Error("设计预览渲染失败"));
+      image.onerror = () =>
+        reject(Error(tr("设计预览渲染失败", "Design preview could not be rendered.")));
       image.src = url;
     });
     const ctx = canvas.getContext("2d");
@@ -105,7 +136,13 @@ export async function previewDesign(doc, nodeId) {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
     const data = canvas.toDataURL("image/png").split(",")[1];
-    if (data.length > 5 * 1024 * 1024) throw Error("预览过大，请指定单个画框 nodeId");
+    if (data.length > 5 * 1024 * 1024)
+      throw Error(
+        tr(
+          "预览过大，请指定单个画框 nodeId",
+          "The preview is too large. Specify a single frame nodeId.",
+        ),
+      );
     return {
       projectId: doc.id,
       revision: doc.revision,
@@ -116,7 +153,10 @@ export async function previewDesign(doc, nodeId) {
       height: canvas.height,
       scale,
       ...inspectDesign(doc, target),
-      next: "查看图片并修复布局问题；有多页面/画框时分别预览。修正后再次预览最新 revision，不能只凭保存成功宣称效果通过。",
+      next: tr(
+        "查看图片并修复布局问题；有多页面/画框时分别预览。修正后再次预览最新 revision，不能只凭保存成功宣称效果通过。",
+        "Review the image and fix layout issues. Preview each page or frame separately. After making corrections, preview the latest revision again. A successful save does not verify the design.",
+      ),
     };
   } finally {
     URL.revokeObjectURL(url);

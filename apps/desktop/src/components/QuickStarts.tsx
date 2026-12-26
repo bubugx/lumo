@@ -5,28 +5,23 @@ import {
   Textarea as UiTextarea,
   MessageFeedback,
 } from "@lumo/ui";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { ArrowUpRight, ImagePlus, SlidersHorizontal } from "lucide-react";
 import {
-  ArrowUpRight,
-  Bug,
-  Code2,
-  FileText,
-  Search,
-  SlidersHorizontal,
-  Sparkles,
-  Trash2,
-} from "lucide-react";
-import { defaultQuickStarts, useQuickStarts, type QuickStart } from "../lib/quick-starts";
+  defaultQuickStarts,
+  getQuickStartIcon,
+  isQuickStartImage,
+  isQuickStartPreset,
+  quickStartIcons,
+  useQuickStarts,
+  type QuickStart,
+} from "../lib/quick-starts";
 import { errorText, uid } from "../lib/bridge";
+import { avatarFromFile } from "./Avatar";
 import { Modal } from "./Modal";
+import { QuickStartIcon } from "./QuickStartIcon";
 import { QuickStartList } from "./QuickStartList";
 
-const icons = {
-  requirements: FileText,
-  debug: Bug,
-  project: Code2,
-  research: Search,
-};
 export function QuickStarts({ onChoose }: { onChoose: (prompt: string) => void }) {
   const { items, save } = useQuickStarts();
   const [editing, setEditing] = useState(false);
@@ -41,24 +36,21 @@ export function QuickStarts({ onChoose }: { onChoose: (prompt: string) => void }
         </UiButton>
       </div>
       <div className="quick-starts-grid">
-        {(expanded ? items : items.slice(0, 4)).map((item) => {
-          const Icon = icons[item.id as keyof typeof icons] || Sparkles;
-          return (
-            <UiButton
-              key={item.id}
-              className="quick-start-card"
-              onClick={() => onChoose(item.prompt)}
-              title={item.prompt}
-            >
-              <Icon size={17} />
-              <span>
-                <strong>{item.title}</strong>
-                <small>{item.prompt.split("\n").filter(Boolean).at(-1)}</small>
-              </span>
-              <ArrowUpRight size={13} className="quick-start-arrow" />
-            </UiButton>
-          );
-        })}
+        {(expanded ? items : items.slice(0, 4)).map((item) => (
+          <UiButton
+            key={item.id}
+            className="quick-start-card"
+            onClick={() => onChoose(item.prompt)}
+            title={item.prompt}
+          >
+            <QuickStartIcon value={getQuickStartIcon(item)} size={17} />
+            <span>
+              <strong>{item.title}</strong>
+              <small>{item.prompt.split("\n").filter(Boolean).at(-1)}</small>
+            </span>
+            <ArrowUpRight size={13} className="quick-start-arrow" aria-hidden="true" />
+          </UiButton>
+        ))}
       </div>
       {items.length > 4 && (
         <UiButton className="text-button quick-start-more" onClick={() => setExpanded(!expanded)}>
@@ -69,6 +61,7 @@ export function QuickStarts({ onChoose }: { onChoose: (prompt: string) => void }
       )}
       {editing && (
         <Modal
+          className="quick-start-modal"
           title={translate("自定义快速开始", "Customize quick starts")}
           onClose={() => setEditing(false)}
         >
@@ -97,10 +90,14 @@ function QuickStartForm({
   const [items, setItems] = useState(() => initial.map((item) => ({ ...item })));
   const [selected, setSelected] = useState(initial[0]?.id || "");
   const [error, setError] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [iconError, setIconError] = useState<{ id: string; message: string }>();
+  const iconInput = useRef<HTMLInputElement>(null);
   const current = items.find((item) => item.id === selected);
-  const index = items.findIndex((item) => item.id === selected);
-  const patch = (data: Partial<QuickStart>) =>
-    setItems((all) => all.map((item) => (item.id === selected ? { ...item, ...data } : item)));
+  const icon = current ? getQuickStartIcon(current) : "";
+  const customIcon = !!icon && !isQuickStartPreset(icon);
+  const patch = (data: Partial<QuickStart>, id = selected) =>
+    setItems((all) => all.map((item) => (item.id === id ? { ...item, ...data } : item)));
   const move = (from: number, to: number) =>
     setItems((all) => {
       const next = [...all];
@@ -108,10 +105,36 @@ function QuickStartForm({
       next.splice(to, 0, item);
       return next;
     });
+  function remove(id: string) {
+    const index = items.findIndex((item) => item.id === id);
+    const next = items.filter((item) => item.id !== id);
+    setItems(next);
+    if (id === selected) setSelected(next[Math.min(index, next.length - 1)]?.id || "");
+  }
+
+  async function uploadIcon(file: File, id: string) {
+    setUploading(true);
+    setIconError(undefined);
+    const invalidImage = translate("无法读取图标图片。", "Could not read the icon image.");
+    try {
+      const image = await avatarFromFile(file, "contain");
+      if (!isQuickStartImage(image)) throw Error(invalidImage);
+      patch({ icon: image }, id);
+    } catch (error) {
+      setIconError({
+        id,
+        message: error instanceof DOMException ? invalidImage : errorText(error),
+      });
+    } finally {
+      setUploading(false);
+    }
+  }
+
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
+        if (uploading) return;
         try {
           onSave(items);
         } catch (e) {
@@ -131,6 +154,7 @@ function QuickStartForm({
           selected={selected}
           onSelect={setSelected}
           onReorder={move}
+          onDelete={remove}
           onAdd={() => {
             const item = { id: uid(), title: "", prompt: "" };
             setItems([...items, item]);
@@ -150,6 +174,61 @@ function QuickStartForm({
                   placeholder={translate("例如：检查代码变更", "Example: Review code changes")}
                 />
               </label>
+              <fieldset className="quick-start-icon-picker">
+                <legend>{translate("图标", "Icon")}</legend>
+                <div className="quick-start-icon-options">
+                  {Object.entries(quickStartIcons).map(([value, preset]) => {
+                    const label = preset.label();
+                    return (
+                      <UiButton
+                        type="button"
+                        key={value}
+                        title={label}
+                        aria-label={label}
+                        aria-pressed={icon === value}
+                        disabled={uploading}
+                        onClick={() => {
+                          setIconError(undefined);
+                          patch({ icon: value });
+                        }}
+                      >
+                        <QuickStartIcon value={value} size={16} />
+                      </UiButton>
+                    );
+                  })}
+                  <UiButton
+                    type="button"
+                    className="quick-start-upload-icon"
+                    data-custom={customIcon || undefined}
+                    loading={uploading}
+                    onClick={() => iconInput.current?.click()}
+                  >
+                    {!uploading &&
+                      (customIcon ? (
+                        <QuickStartIcon value={icon} size={16} />
+                      ) : (
+                        <ImagePlus size={15} aria-hidden="true" />
+                      ))}
+                    {customIcon
+                      ? translate("更换图片", "Replace image")
+                      : translate("上传图片", "Upload image")}
+                  </UiButton>
+                </div>
+                <input
+                  ref={iconInput}
+                  type="file"
+                  hidden
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = "";
+                    if (file && !uploading) void uploadIcon(file, current.id);
+                  }}
+                />
+                {iconError?.id === current.id && (
+                  <MessageFeedback>{iconError.message}</MessageFeedback>
+                )}
+              </fieldset>
               <label>
                 {translate("提示词", "Prompt")}
                 <UiTextarea
@@ -164,20 +243,6 @@ function QuickStartForm({
                   )}
                 />
               </label>
-              <div className="quick-start-edit-actions">
-                <UiButton
-                  type="button"
-                  className="text-button danger"
-                  onClick={() => {
-                    const next = items.filter((item) => item.id !== selected);
-                    setItems(next);
-                    setSelected(next[Math.min(index, next.length - 1)]?.id || "");
-                  }}
-                >
-                  <Trash2 size={14} />
-                  {translate("删除提示", "Delete prompt")}
-                </UiButton>
-              </div>
             </>
           ) : (
             <div className="quick-start-empty">
@@ -194,10 +259,12 @@ function QuickStartForm({
         <UiButton
           type="button"
           className="text-button"
+          disabled={uploading}
           onClick={() => {
             setItems(defaultQuickStarts.map((item) => ({ ...item })));
             setSelected(defaultQuickStarts[0].id);
             setError("");
+            setIconError(undefined);
           }}
         >
           {translate("恢复默认", "Restore defaults")}
@@ -205,7 +272,7 @@ function QuickStartForm({
         <UiButton type="button" className="secondary" onClick={onClose}>
           {translate("取消", "Cancel")}
         </UiButton>
-        <UiButton type="submit" className="primary">
+        <UiButton type="submit" className="primary" disabled={uploading}>
           {translate("保存", "Save")}
         </UiButton>
       </div>

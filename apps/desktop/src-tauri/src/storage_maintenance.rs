@@ -891,8 +891,21 @@ mod tests {
             if name == "business" {
                 write(&generation.join("important.design"), 10, now);
             }
-            fs::File::open(&generation)
-                .unwrap()
+            #[cfg(windows)]
+            let directory = {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::{
+                    FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+                };
+                fs::OpenOptions::new()
+                    .access_mode(FILE_WRITE_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                    .open(&generation)
+                    .unwrap()
+            };
+            #[cfg(not(windows))]
+            let directory = fs::File::open(&generation).unwrap();
+            directory
                 .set_times(fs::FileTimes::new().set_modified(now - Duration::from_secs(age * DAY)))
                 .unwrap();
         }

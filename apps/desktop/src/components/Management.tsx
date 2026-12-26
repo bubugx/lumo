@@ -1,4 +1,5 @@
 import { t as translate, useLocale } from "../lib/i18n";
+import { agentStatusText, agentVersionText } from "../lib/agent-status-text";
 import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
 import { ModelProfileForm } from "./ModelProfileForm";
 import { ModelRecommendations, modelProtocols, type ModelEndpoints } from "./ModelRecommendations";
@@ -488,8 +489,11 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
   const [query, setQuery] = useState("");
   const s = useHub(),
     [editing, setEditing] = useState<Agent | null>(null);
-  const missingDesktop = s.detections.find(
-    (d) => d.id === "zcode" && d.desktopBundle && !d.installed && matchesSearch(query, "ZCode"),
+  const missingDesktop = s.agents.filter(
+    (a) =>
+      (a.id === "zcode" || a.id === "opencode") &&
+      matchesSearch(query, a.name) &&
+      s.detections.some((d) => d.id === a.id && d.desktopBundle && !d.installed),
   );
   const installed = s.agents.filter(
     (a) => a.protocol !== "a2a" && s.detections.some((d) => d.id === a.id && d.installed),
@@ -502,29 +506,40 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
         label={translate("搜索 Agent", "Searching for Agent")}
       />
       <div className="settings-list">
-        {missingDesktop && (
-          <article className="setting-row">
+        {missingDesktop.map((a) => (
+          <article className="setting-row" key={a.id}>
             <div>
-              <strong>ZCode</strong>
-              <p>{missingDesktop.detail}</p>
+              <strong>{a.name}</strong>
+              <p>
+                {a.id === "opencode"
+                  ? translate(
+                      "OpenCode 桌面版的内置 ACP 未通过检查。请更新桌面版后重新检测，或安装独立 CLI。",
+                      "OpenCode Desktop failed its ACP check. Update the app and scan again, or install the standalone CLI.",
+                    )
+                  : agentStatusText(s.detections.find((d) => d.id === a.id)?.detail)}
+              </p>
             </div>
-            <UiButton className="secondary" onClick={() => onInstall("zcode")}>
-              {translate("安装独立 CLI", "Installing a standalone CLI")}
+            <UiButton className="secondary" onClick={() => onInstall(a.id)}>
+              {translate("安装独立 CLI", "Install standalone CLI")}
             </UiButton>
           </article>
-        )}
+        ))}
         {installed
           .filter((a) => matchesSearch(query, a.name, a.command, a.description))
           .map((a) => {
             const d = s.detections.find((d) => d.id === a.id);
             const desktopZcode = a.id === "zcode" && d?.desktopBundle;
+            const desktopOpenCode = a.id === "opencode" && d?.desktopBundle;
+            const version = d?.version
+              ? agentVersionText(d.version, !!desktopZcode)
+              : d?.path || a.command;
             const detail =
               d?.readiness === "login_required" && a.protocol === "claude"
                 ? translate(
                     "可选择已配置 API Key 的自定义模型直接运行。使用 Claude 原生模型时，请从「账号」登录。",
                     'Select a custom model that has been configured for API Key to run directly. If using the Claude original model, log in from " account ".',
                   )
-                : d?.detail;
+                : agentStatusText(d?.detail);
             return (
               <article className="setting-row" key={a.id}>
                 <AgentMark agent={a} />
@@ -536,30 +551,36 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
                         {
                           {
                             ready: translate("已就绪", "Ready"),
-                            login_required: translate("CLI 账号未登录", "CLI account not login"),
+                            login_required: translate("CLI 账号未登录", "Not signed in"),
                             unknown:
                               a.id === "deveco"
                                 ? translate("已安装", "Installed")
-                                : translate(
-                                    "状态待确认",
-                                    "Management status is pending confirmation",
-                                  ),
-                            unavailable: translate("需要修复", "Need repair."),
+                                : translate("状态待确认", "Unverified"),
+                            unavailable: translate("需要修复", "Needs attention"),
                           }[d?.readiness || "unknown"]
                         }
                       </span>
                     </span>
                   </div>
-                  <p className="agent-version" title={d?.version || d?.path || a.command}>
-                    {d?.version || d?.path || a.command}
+                  <p className="agent-version" title={version}>
+                    {desktopOpenCode && translate("桌面版 · 内置 ACP ", "Desktop · Bundled ACP ")}
+                    {version}
                   </p>
+                  {desktopOpenCode && (
+                    <p className="agent-readiness unknown">
+                      {translate(
+                        "已连接内置 ACP。请在 OpenCode 中确认模型和账号，首次对话将验证模型是否可用。",
+                        "Bundled ACP connected. Check your model and account in OpenCode. The first chat verifies model access.",
+                      )}
+                    </p>
+                  )}
                   {detail && d?.readiness !== "ready" && (
                     <p className={`agent-readiness ${d?.readiness || "unknown"}`}>{detail}</p>
                   )}
                 </div>
                 {desktopZcode ? (
                   <UiButton className="secondary" onClick={() => onInstall(a.id)}>
-                    {translate("安装独立 CLI", "Installing a standalone CLI")}
+                    {translate("安装独立 CLI", "Install standalone CLI")}
                   </UiButton>
                 ) : (
                   <UiButton className="secondary" onClick={() => setAccounts(a)}>
@@ -574,7 +595,7 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
               </article>
             );
           })}
-        {!missingDesktop &&
+        {!missingDesktop.length &&
           !installed.filter((a) => matchesSearch(query, a.name, a.command, a.description)).length &&
           (s.detecting ? (
             <div className="empty-state" role="status">

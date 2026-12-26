@@ -7,6 +7,12 @@ import { decodeWorkspaceSnapshot } from "../src/lib/snapshot-decoding";
 import { createSnapshotTransfer } from "../src/lib/snapshot-delta";
 import { encodeSnapshot } from "../src/lib/snapshot-encoding";
 import { pendingBlocks, coldEstimate, readSearchBlocks } from "../src/lib/snapshot-pages";
+import { executionSources, pendingFilePages } from "../src/lib/execution-overview";
+import {
+  pendingSubagentPages,
+  rememberSubagentRecords,
+  sessionSubagents,
+} from "../src/lib/subagents";
 import type { SnapshotPart } from "../src/lib/snapshot-parts";
 import type { Snapshot } from "../src/lib/types";
 
@@ -27,7 +33,7 @@ function wire(entries: unknown[] = [entry], missing = false) {
         id: "s",
         name: "sample",
         messages: [
-          { id: "m", status: "completed" },
+          { id: "m", role: "assistant", status: "completed" },
           { id: "live", status: "thinking", blocks: missing ? undefined : [] },
         ],
       },
@@ -158,4 +164,50 @@ it("estimates the window and searches across pages without expanding the stored 
   expect(historyWindowStart(messages, messages.length, budget)).toBe(1);
   expect(heights(240)).toEqual(narrow);
   expect(heights(860)).toEqual(wide);
+});
+
+it("reads attachment sources and queues file inference without inflating unopened tool pages", async () => {
+  const state = await decodeWorkspaceSnapshot<Snapshot>(wire());
+  const session = state.sessions[0];
+  const [historical] = session.messages;
+  const attachment = {
+    id: "file",
+    name: "brief.md",
+    path: "brief.md",
+    mime: "text/markdown",
+    size: 5,
+  };
+  session.messages.push({
+    id: "source",
+    name: "User",
+    role: "user",
+    time: 1,
+    blocks: [],
+    attachments: [attachment],
+  });
+
+  expect(executionSources(session)).toEqual([{ ...attachment, messageId: "source", time: 1 }]);
+  expect(pendingFilePages(historical)?.pages).toEqual(spans);
+  expect(pendingBlocks(historical)).toEqual([]);
+  historical.fileChanges = [];
+  expect(pendingFilePages(historical)).toBeUndefined();
+  expect(pendingBlocks(historical)).toEqual([]);
+  expect(pendingSubagentPages(historical)?.pages).toEqual(spans);
+  rememberSubagentRecords(historical, [
+    {
+      id: "child-tool",
+      type: "tool",
+      text: JSON.stringify({
+        type: "collabAgentToolCall",
+        tool: "spawnAgent",
+        receiverThreadIds: ["child"],
+        agentsStates: { child: { status: "completed" } },
+      }),
+    },
+  ]);
+  expect(sessionSubagents(session).map((agent) => [agent.id, agent.state])).toEqual([
+    ["child", "completed"],
+  ]);
+  expect(pendingSubagentPages(historical)).toBeUndefined();
+  expect(pendingBlocks(historical)).toEqual([]);
 });

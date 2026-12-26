@@ -12,6 +12,7 @@ import { Menu, Select } from "./Select";
 import { Modal } from "./Modal";
 import { DesignReferences } from "./DesignReferences";
 import { MessageArtifacts } from "./MessageArtifacts";
+import { MessageFileChanges } from "./MessageFileChanges";
 import { MessagePluginDeliveries } from "./MessagePluginDeliveries";
 import { Button as UiButton } from "@lumo/ui";
 import {
@@ -23,6 +24,7 @@ import {
 import {
   ArrowUpRight,
   CornerDownLeft,
+  Infinity as InfinityIcon,
   ListTodo,
   MessageSquare,
   MessagesSquare,
@@ -30,6 +32,7 @@ import {
   Puzzle,
   RotateCcw,
   SquareTerminal,
+  Target,
   Workflow,
 } from "lucide-react";
 import { ApprovalCard } from "./ApprovalCard";
@@ -56,7 +59,6 @@ import {
   messageText,
   truncatedMessageSuffix,
 } from "../lib/message-text";
-import { openArtifact } from "../lib/file-preview";
 import { openSearchTarget } from "../lib/search-navigation";
 import { MessageAttachment } from "./MessageAttachment";
 import { lazy, memo, Suspense, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -301,12 +303,6 @@ export const MessageView = memo(function MessageView({
         : message,
     [message],
   );
-  const [allChanges, setAllChanges] = useState(false);
-  const [remoteChanges, setRemoteChanges] = useState<{
-    key: string;
-    files: NonNullable<Message["fileChanges"]>;
-  }>();
-  const [readingChanges, setReadingChanges] = useState(false);
   const [editingText, setEditingText] = useState<string | null>(null);
   const [branching, setBranching] = useState(false);
   const [branchStart, setBranchStart] = useState("");
@@ -394,7 +390,7 @@ export const MessageView = memo(function MessageView({
       aria-label={translate("查看任务", "View task")}
       onClick={() => useHub.getState().update({ page: "inbox", inboxTargetId: trackedTask.id })}
     >
-      <ListTodo size={13} />
+      <ListTodo aria-hidden="true" />
       <span>{translate("查看任务", "View task")}</span>
     </UiButton>
   );
@@ -428,44 +424,14 @@ export const MessageView = memo(function MessageView({
       title={translate("查看执行详情", "View executor details")}
       onClick={() => openLumoMessageTool("lumo-execution", ownerId, m.id)}
     >
-      <SquareTerminal size={13} aria-hidden="true" />
+      <SquareTerminal viewBox="1 1 22 22" strokeWidth={1.8} aria-hidden="true" />
       <span>
         <span className="lumo-execution-verb">{translate("查看", "View")}</span>
         {translate("执行详情", "Run details")}
       </span>
     </UiButton>
   );
-  const initialChanges = m.fileChanges || [];
-  const changeCount = source ? (m.fileChangeCount ?? initialChanges.length) : initialChanges.length;
-  const changesKey = source
-    ? JSON.stringify([source.session.id, m.id, changeCount, initialChanges])
-    : "";
-  const changes = remoteChanges?.key === changesKey ? remoteChanges.files : initialChanges;
-  const hasMoreChanges = changes.length < changeCount;
-  const readMoreChanges = async () => {
-    if (!source || readingChanges || !source.online) return;
-    setReadingChanges(true);
-    try {
-      const page = await source.readChanges(m.id, changes.length);
-      if (
-        page.total !== changeCount ||
-        !page.changes.length ||
-        (page.nextOffset ?? changeCount) !== changes.length + page.changes.length
-      )
-        throw Error(
-          translate(
-            "文件变更已更新，请刷新后重试。",
-            "Message File changes have been updated. Refresh and retry.",
-          ),
-        );
-      setRemoteChanges({ key: changesKey, files: [...changes, ...page.changes] });
-      setAllChanges(true);
-    } catch (error) {
-      s.notify(errorText(error));
-    } finally {
-      setReadingChanges(false);
-    }
-  };
+  const showChanges = !concierge && changesReady && !!m.fileChanges?.length;
   const editMessage = async () => {
     if (disabled) return;
     if (!source) {
@@ -499,13 +465,13 @@ export const MessageView = memo(function MessageView({
       setSubmitting(false);
     }
   };
-  const viewChange = (path: string) => openArtifact(path, true, ownerId, "user", m.runId, m.id);
   const replyText = m.blocks
     .filter((b) => b.type === "text")
     .map((b) => b.text)
     .join("\n");
   const executionKind =
     m.role === "user" ? m.executionKind || executionMessage(replyText)?.kind : undefined;
+  const ExecutionIcon = executionKind === "goal" ? Target : InfinityIcon;
   const copy = async () => {
     try {
       const fullText = concierge
@@ -572,7 +538,7 @@ export const MessageView = memo(function MessageView({
       {settled && (
         <>
           {taskLink}
-          {checkpointDirectory && m.runId && ownerId && (
+          {!showChanges && checkpointDirectory && m.runId && ownerId && (
             <TaskCheckpoints cwd={checkpointDirectory} sessionId={ownerId} runId={m.runId} />
           )}
           {!!visibleReply &&
@@ -609,7 +575,7 @@ export const MessageView = memo(function MessageView({
                   );
                 }}
               >
-                <CornerDownLeft size={13} />
+                <CornerDownLeft viewBox="2 2 20 20" strokeWidth={1.7} aria-hidden="true" />
                 <span>{translate("回复", "Reply")}</span>
               </UiButton>
             )}
@@ -620,7 +586,7 @@ export const MessageView = memo(function MessageView({
               title={translate("复制回复", "Copy reply")}
               onClick={() => void copy()}
             >
-              <Copy size={13} />
+              <Copy aria-hidden="true" />
             </UiButton>
           )}
           {ownerId && (
@@ -1034,76 +1000,8 @@ export const MessageView = memo(function MessageView({
         {!concierge && showArtifacts && (
           <MessageArtifacts message={m} sessionId={ownerId || sessionId || ""} />
         )}
-        {!concierge && changesReady && !!initialChanges.length && (
-          <section
-            className="message-changes"
-            aria-label={translate("本次文件变更", "Changes to this file")}
-          >
-            <header>
-              <strong>
-                {translate("已修改 ", "Modified ")}
-                {changeCount}
-                {translate(" 个文件", " 0 files")}
-              </strong>
-              <UiButton onClick={() => viewChange(initialChanges[0].path)}>
-                {translate("查看变更", "View changes")}
-              </UiButton>
-            </header>
-            {(allChanges ? changes : initialChanges.slice(0, 10)).map((f) => (
-              <UiButton
-                key={f.path}
-                title={f.path}
-                data-message-file={!m.deviceExecution ? f.path : undefined}
-                data-message-file-deleted={f.status === "D" ? "" : undefined}
-                onClick={() => viewChange(f.path)}
-              >
-                <span>{f.path}</span>
-                {typeof f.additions === "number" && <ins>+{f.additions}</ins>}
-                {typeof f.deletions === "number" && <del>-{f.deletions}</del>}
-              </UiButton>
-            ))}
-            {changeCount > 10 && (
-              <UiButton
-                className="changes-expand"
-                disabled={
-                  !!source &&
-                  !source.online &&
-                  hasMoreChanges &&
-                  changes.length === initialChanges.length &&
-                  !allChanges
-                }
-                loading={readingChanges}
-                onClick={() => {
-                  if (
-                    !allChanges &&
-                    source &&
-                    hasMoreChanges &&
-                    changes.length === initialChanges.length
-                  )
-                    void readMoreChanges();
-                  else setAllChanges((v) => !v);
-                }}
-              >
-                {allChanges
-                  ? translate("收起变更", "Fold changes")
-                  : translate(
-                      "展开其余 {0} 个文件",
-                      "Expand the remaining {0} files",
-                      changeCount - 10,
-                    )}
-              </UiButton>
-            )}
-            {source && allChanges && hasMoreChanges && (
-              <UiButton
-                className="changes-expand"
-                disabled={!source.online}
-                loading={readingChanges}
-                onClick={() => void readMoreChanges()}
-              >
-                {translate("加载更多变更", "Load more changes")}
-              </UiButton>
-            )}
-          </section>
+        {showChanges && (
+          <MessageFileChanges message={m} sessionId={ownerId} cwd={checkpointDirectory} />
         )}
         {m.approval && (
           <ApprovalCard
@@ -1122,13 +1020,6 @@ export const MessageView = memo(function MessageView({
                 "If you have a problem with implementation, please check the information above and try again.",
               )}
           </div>
-        )}
-        {executionKind && (
-          <span className="message-execution-tag">
-            {executionKind === "goal"
-              ? translate("目标执行", "Target Execution")
-              : translate("循环执行", "Loop Execution")}
-          </span>
         )}
         {!source && m.sessionAssignment && (
           <SessionAssignmentLinks assignment={m.sessionAssignment} outgoing={m.role === "system"} />
@@ -1150,91 +1041,101 @@ export const MessageView = memo(function MessageView({
           />
         )}
         {m.role === "user" && (
-          <div className="user-message-actions">
-            {taskLink}
-            <time
-              dateTime={new Date(m.time).toISOString()}
-              title={new Date(m.time).toLocaleString(getLocale())}
-            >
-              {formatTime(m.time)}
-            </time>
-            <UiButton
-              aria-label={translate("复制消息", "Copy message")}
-              title={translate("复制消息", "Copy message")}
-              onClick={() => void copy()}
-            >
-              <Copy size={13} />
-            </UiButton>
-            {session && !disabled && !pluginPush && (
-              <>
-                <UiButton disabled={disabled} onClick={() => void editMessage()}>
-                  <Pencil size={13} />
-                  {translate("编辑", "Edit")}
-                </UiButton>
-                {failed && (
-                  <UiButton
-                    disabled={disabled}
-                    onClick={() =>
-                      void send(
-                        m.blocks
-                          .filter((b) => b.type === "text")
-                          .map((b) => b.text)
-                          .join("\n"),
-                        m.attachments,
-                        {
-                          sessionId: session!.id,
-                          retryMessageId: m.id,
-                          mentionIds: m.mentionIds,
-                          contextIds: m.contextIds,
-                          commands: m.commands,
-                        },
-                      ).catch((error) => s.notify(errorText(error)))
-                    }
-                  >
-                    <RotateCcw size={13} />
-                    {translate("重试", "Try again")}
-                  </UiButton>
-                )}
-              </>
-            )}
-            {ownerId && (
-              <span className="message-more-actions" ref={taskMenu}>
-                <Menu
-                  label={translate("消息操作", "Message operations")}
-                  items={[
-                    ...(!source && !session?.archivedAt
-                      ? [
-                          {
-                            label: translate("创建任务…", "Create Task..."),
-                            onSelect: () =>
-                              requestSessionTask(
-                                ownerId,
-                                m.id,
-                                taskMenu.current?.querySelector("button"),
-                              ),
-                          },
-                        ]
-                      : []),
-                    {
-                      label: translate("从此处创建分支", "Create branch from here"),
-                      onSelect: () => {
-                        setBranchStart(session?.messages[0]?.id || "");
-                        setBranching(true);
-                      },
-                    },
-                    ...(!disabled
-                      ? [
-                          {
-                            label: translate("移除这条消息", "Remove this message"),
-                            danger: true,
-                            onSelect: () => setDeleting(true),
-                          },
-                        ]
-                      : []),
-                  ]}
-                />
+          <div className="user-message-footer">
+            {executionKind && (
+              <span className="message-execution-tag">
+                <ExecutionIcon aria-hidden="true" />
+                {executionKind === "goal"
+                  ? translate("目标执行", "Target Execution")
+                  : translate("循环执行", "Loop Execution")}
               </span>
             )}
+            <div className="user-message-actions">
+              {taskLink}
+              <time
+                dateTime={new Date(m.time).toISOString()}
+                title={new Date(m.time).toLocaleString(getLocale())}
+              >
+                {formatTime(m.time)}
+              </time>
+              <UiButton
+                aria-label={translate("复制消息", "Copy message")}
+                title={translate("复制消息", "Copy message")}
+                onClick={() => void copy()}
+              >
+                <Copy aria-hidden="true" />
+              </UiButton>
+              {session && !disabled && !pluginPush && (
+                <>
+                  <UiButton disabled={disabled} onClick={() => void editMessage()}>
+                    <Pencil aria-hidden="true" />
+                    {translate("编辑", "Edit")}
+                  </UiButton>
+                  {failed && (
+                    <UiButton
+                      disabled={disabled}
+                      onClick={() =>
+                        void send(
+                          m.blocks
+                            .filter((b) => b.type === "text")
+                            .map((b) => b.text)
+                            .join("\n"),
+                          m.attachments,
+                          {
+                            sessionId: session!.id,
+                            retryMessageId: m.id,
+                            mentionIds: m.mentionIds,
+                            contextIds: m.contextIds,
+                            commands: m.commands,
+                          },
+                        ).catch((error) => s.notify(errorText(error)))
+                      }
+                    >
+                      <RotateCcw aria-hidden="true" />
+                      {translate("重试", "Try again")}
+                    </UiButton>
+                  )}
+                </>
+              )}
+              {ownerId && (
+                <span className="message-more-actions" ref={taskMenu}>
+                  <Menu
+                    label={translate("消息操作", "Message operations")}
+                    items={[
+                      ...(!source && !session?.archivedAt
+                        ? [
+                            {
+                              label: translate("创建任务…", "Create Task..."),
+                              onSelect: () =>
+                                requestSessionTask(
+                                  ownerId,
+                                  m.id,
+                                  taskMenu.current?.querySelector("button"),
+                                ),
+                            },
+                          ]
+                        : []),
+                      {
+                        label: translate("从此处创建分支", "Create branch from here"),
+                        onSelect: () => {
+                          setBranchStart(session?.messages[0]?.id || "");
+                          setBranching(true);
+                        },
+                      },
+                      ...(!disabled
+                        ? [
+                            {
+                              label: translate("移除这条消息", "Remove this message"),
+                              danger: true,
+                              onSelect: () => setDeleting(true),
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                </span>
+              )}
+            </div>
           </div>
         )}
         {!concierge && assistantActions}

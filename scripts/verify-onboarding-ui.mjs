@@ -19,12 +19,14 @@ const importItems=[
  {id:'qa-skill',name:'示例 Skill',kind:'skill',source:'/qa/source/skills/example',description:'受控 Skill 包示例',enabled:true,alreadyImported:false}
 ];
 const scenario=new URLSearchParams(location.search).get('scenario')||'connected';
+let detectionAttempts=0;
 export async function call(command,args={}) {
  qa.calls.push(command);
  if(command==='load_state')return JSON.parse(localStorage.getItem('lumo-preview')||'null');
  if(command==='save_state'){localStorage.setItem('lumo-preview',JSON.stringify(args.snapshot));return;}
  if(command==='detect_agents'){
-  if(scenario==='failure')throw Error('连接检测暂时失败，请重试');
+  detectionAttempts++;
+  if(scenario==='failure'||(scenario==='saved-a2a-retry'&&detectionAttempts===1))throw Error('连接检测暂时失败，请重试');
   qa.probes.push(args.agents.map(a=>({id:a.id,instanceId:a.instanceId})));
   return args.agents.filter(a=>a.id!=='qwen').map(a=>({id:a.id,installed:scenario==='unsupported-api'?a.id==='opencode':scenario!=='cold'&&a.id!=='opencode',readiness:scenario.startsWith('accounts')?(!a.instanceId||(a.instanceId==='personal')===(scenario==='accounts-reversed')?'ready':'login_required'):scenario==='login'?'login_required':scenario==='unknown'?'unknown':a.id==='claude'||a.protocol==='a2a'?'ready':'login_required'}));
  }
@@ -53,7 +55,7 @@ import{useHub}from'./lib/store';import{prepareOnboarding,useOnboarding}from'./li
 import'./styles.less';import'./theme.less';import'./onboarding.less';import'./quick-starts.less';import'@lumo/ui/style.less';
 const agents=[{id:'codex',name:'Codex',command:'codex',args:[],env:{},protocol:'codex',color:'#587963',description:'QA'},{id:'claude',name:'Claude Code',command:'claude',args:[],env:{},protocol:'claude',color:'#c67b57',description:'QA'},{id:'opencode',name:'OpenCode',command:'opencode',args:[],env:{},protocol:'acp',color:'#555',description:'QA'},{id:'qwen',name:'Qwen Code',command:'qwen',args:[],env:{},protocol:'acp',color:'#555',description:'QA'}];
 const scenario=new URLSearchParams(location.search).get('scenario')||'connected';
-if(scenario==='saved-a2a'){
+if(scenario.startsWith('saved-a2a')){
  agents.unshift({id:'remote-qa',name:'Remote QA',command:'',args:[],env:{},protocol:'a2a',color:'#555',description:'QA',a2a:{url:'https://remote.example.test/a2a',version:'1.0',binding:'JSONRPC',streaming:true}});
  if(!localStorage.getItem('lumo.onboarding.progress.v1')){
   const selection={agentId:'remote-qa',profileId:''};
@@ -513,10 +515,21 @@ try {
   checks.push(
     "Adding and editing models overlays the same guide; dismissal restores focus and saving selects the profile without new detections",
   );
+  const apiModelPicker = page.getByRole("combobox", { name: "选择已有模型配置", exact: true });
+  const apiAgentPicker = page.getByRole("combobox", { name: "选择接入的 Agent", exact: true });
   await page
     .getByRole("group", { name: "可选 Agent", exact: true })
-    .getByRole("button", { name: /^Claude Code/ })
+    .getByRole("button", { name: /^Codex/ })
     .click();
+  assert.equal(await apiTab.getAttribute("aria-selected"), "true");
+  assert.equal((await apiAgentPicker.innerText()).trim(), "Codex");
+  assert.match(await apiModelPicker.innerText(), /QA 模型/);
+  await apiAgentPicker.click();
+  await page.getByRole("option", { name: "Claude Code", exact: true }).click();
+  assert.equal(await apiTab.getAttribute("aria-selected"), "true");
+  assert.equal((await apiAgentPicker.innerText()).trim(), "Claude Code");
+  assert.match(await apiModelPicker.innerText(), /QA 模型/);
+  checks.push("Switching Agents by card or dropdown preserves the selected API profile");
   await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
   assert.match(
     await page.getByRole("combobox", { name: "选择已有模型配置", exact: true }).innerText(),
@@ -551,13 +564,21 @@ try {
     "Native login is optional for a compatible saved API model; save does not run a probe",
   );
   await context.close();
-  ({ context, page } = await open("saved-a2a"));
+  ({ context, page } = await open("saved-a2a-retry"));
   const remoteTab = page.getByRole("tab", { name: "A2A Agent", exact: true });
   const remotePicker = page.getByRole("combobox", { name: "选择 A2A Agent", exact: true });
   const addRemote = page.getByRole("button", { name: "添加 A2A Agent", exact: true });
   const remoteForm = page.getByRole("dialog", { name: "添加 A2A Agent", exact: true });
   const guide = page.locator(".setup-guide");
   const guideBeforeRemote = await guide.elementHandle();
+  await page.getByRole("alert").filter({ hasText: "连接检测暂时失败" }).waitFor();
+  assert.equal(await remoteTab.getAttribute("aria-selected"), "true");
+  assert(await page.locator(".setup-primary").isDisabled());
+  await page.getByRole("button", { name: "重新检测连接", exact: true }).click();
+  await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
+  checks.push(
+    "A saved A2A selection remains selected when initial detection fails and can be retried",
+  );
   await remotePicker.waitFor();
   assert.equal(await remoteTab.getAttribute("aria-selected"), "true");
   assert.equal((await remotePicker.innerText()).trim(), "Remote QA");

@@ -55,19 +55,26 @@ export function createConversationScroll(
     }
     return items[low] as HTMLElement | undefined;
   };
+  const readingAnchor = (row: Anchor, top: number): Anchor => {
+    if (!row.element || row.offset > 0 || !options.readingSelector) return row;
+    const part = firstBelow(
+      row.element.querySelectorAll<HTMLElement>(options.readingSelector),
+      top,
+    );
+    if (!part) return row;
+    const offset = part.getBoundingClientRect().top - top;
+    return offset <= 12 ? { element: part, id: part.id, offset, fallback: row } : row;
+  };
   const remember = () => {
     anchor = undefined;
     if (follow) return;
     const top = viewport.getBoundingClientRect().top;
     const element = firstBelow(rows(), top);
-    if (!element) return;
-    const row = { element, id: element.id, offset: element.getBoundingClientRect().top - top };
-    anchor = row;
-    if (row.offset > 0 || !options.readingSelector) return;
-    const part = firstBelow(element.querySelectorAll<HTMLElement>(options.readingSelector), top);
-    if (!part) return;
-    const offset = part.getBoundingClientRect().top - top;
-    if (offset <= 12) anchor = { element: part, id: part.id, offset, fallback: row };
+    if (element)
+      anchor = readingAnchor(
+        { element, id: element.id, offset: element.getBoundingClientRect().top - top },
+        top,
+      );
   };
   const findAnchor = (id: string) => content.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`);
   const anchorElement = (saved?: Anchor) => {
@@ -190,8 +197,18 @@ export function createConversationScroll(
     preserve(next) {
       y = viewport.scrollTop;
       follow = next === "bottom";
+      if (next === "bottom") {
+        anchor = undefined;
+        return;
+      }
+      const element = findAnchor(next.id) || undefined;
+      const top = viewport.getBoundingClientRect().top;
+      // Estimated rows may have no measured position before a window commit.
+      const row = { ...next, element };
       anchor =
-        next === "bottom" ? undefined : { ...next, element: findAnchor(next.id) || undefined };
+        element && Math.abs(element.getBoundingClientRect().top - top - next.offset) < 1
+          ? readingAnchor(row, top)
+          : row;
     },
   });
   if (!follow) {

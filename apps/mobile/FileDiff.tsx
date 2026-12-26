@@ -1,18 +1,16 @@
+import { NavigationModal } from "./NavigationModal";
 import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import Ionicons from "./MobileIcon";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { connection } from "./connection";
-import { colors } from "./mobile-theme";
-import { FilePreviewNavigation, FilePreviewSurface, filePreviewStyles } from "./FilePreviewChrome";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
+import {
+  FilePreviewNavigation,
+  FilePreviewSurface,
+  useFilePreviewStyles,
+} from "./FilePreviewChrome";
 
 type DiffPage = { text: string; nextOffset: number | null };
 type DiffTarget = { sessionId: string; messageId: string; path: string };
@@ -37,6 +35,9 @@ export function FileDiff({
   onSelect: (path: string) => void;
   onClose: () => void;
 }) {
+  const { colors } = useMobileTheme();
+  const filePreviewStyles = useFilePreviewStyles();
+  const s = useStyles();
   const [showFiles, setShowFiles] = useState(false);
   const [reload, setReload] = useState(0);
   const navigation = useRef(0);
@@ -72,15 +73,15 @@ export function FileDiff({
     else setShowFiles(true);
   };
   return (
-    <Modal
+    <NavigationModal
       visible
       statusBarTranslucent
       navigationBarTranslucent
       onRequestClose={showFiles ? toggleFiles : close}
     >
       <FilePreviewSurface testID="mobile-file-diff">
-        <View style={s.header} testID="mobile-file-diff-header">
-          <Text numberOfLines={1} style={[s.text, { flex: 1 }]}>
+        <View style={filePreviewStyles.header} testID="mobile-file-diff-header">
+          <Text numberOfLines={1} style={[filePreviewStyles.text, { flex: 1 }]}>
             {canSwitch ? path.split(/[\\/]/).pop() : path}
           </Text>
           <Pressable
@@ -90,7 +91,7 @@ export function FileDiff({
               navigation.current++;
               setReload((value) => value + 1);
             }}
-            style={s.action}
+            style={filePreviewStyles.action}
           >
             <Ionicons name="refresh-outline" size={21} color={colors.text} />
           </Pressable>
@@ -98,7 +99,7 @@ export function FileDiff({
             accessibilityRole="button"
             accessibilityLabel={localize("关闭文件差异", "Close file diff")}
             onPress={close}
-            style={s.action}
+            style={filePreviewStyles.action}
           >
             <Ionicons name="close" size={24} color={colors.text} />
           </Pressable>
@@ -141,11 +142,11 @@ export function FileDiff({
                     selected && s.selected,
                   ]}
                 >
-                  <Ionicons
-                    name={file.status === "D" ? "trash-outline" : "document-text-outline"}
-                    size={18}
-                    color={selected ? colors.accent : colors.secondary}
-                  />
+                  {file.status === "D" ? (
+                    <Ionicons name="trash-outline" size={18} color={colors.danger} aria-hidden />
+                  ) : (
+                    <FileTypeIcon path={file.path} size={18} />
+                  )}
                   <View style={s.fileLabel}>
                     <Text numberOfLines={1} style={s.title}>
                       {name}
@@ -190,11 +191,14 @@ export function FileDiff({
           />
         </View>
       </FilePreviewSurface>
-    </Modal>
+    </NavigationModal>
   );
 }
 
 function DiffContent({ sessionId, messageId, path }: DiffTarget) {
+  const { colors } = useMobileTheme();
+  const s = useStyles();
+  const filePreviewStyles = useFilePreviewStyles();
   const [offset, setOffset] = useState(0);
   const [page, setPage] = useState<DiffPage>();
   const [error, setError] = useState("");
@@ -252,7 +256,7 @@ function DiffContent({ sessionId, messageId, path }: DiffTarget) {
         </Text>
       </ScrollView>
       {(offset > 0 || page.nextOffset !== null) && (
-        <View style={s.pagination}>
+        <View style={[filePreviewStyles.header, s.pagination]}>
           {offset > 0 && (
             <Pressable accessibilityRole="button" onPress={() => setOffset(0)} style={s.button}>
               <Text style={s.context}>{localize("回到开头", "Back to start")}</Text>
@@ -272,10 +276,8 @@ function DiffContent({ sessionId, messageId, path }: DiffTarget) {
     </>
   );
 }
-const s = StyleSheet.create({
-  ...filePreviewStyles,
+const useStyles = createThemedStyles(({ colors }) => ({
   pagination: {
-    ...filePreviewStyles.header,
     minHeight: 44,
     borderBottomWidth: 0,
     borderTopWidth: 1,
@@ -307,4 +309,4 @@ const s = StyleSheet.create({
   context: { fontSize: 12, color: colors.secondary },
   note: { fontSize: 13, color: colors.secondary, paddingVertical: 6, paddingHorizontal: 4 },
   line: { fontSize: 12, fontFamily: "monospace", lineHeight: 20 },
-});
+}));

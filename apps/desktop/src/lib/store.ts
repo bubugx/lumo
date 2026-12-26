@@ -78,7 +78,8 @@ const scanResourceRoot = createResourceScanner((cwd) =>
 const agentDetector = createAgentDetector({
   agents: () => useHub.getState().agents,
   probe: (agents) => call<Detection[]>("detect_agents", { agents }),
-  publish: (detections) => useHub.setState({ detections }),
+  publish: (detections) => useHub.setState({ detections, detectionFailed: false }),
+  onFailure: () => useHub.setState({ detectionFailed: true }),
   setDetecting: (detecting) => useHub.setState({ detecting }),
 });
 /** Setup needs the actual failure, while background detection retains its notifications. */
@@ -399,6 +400,7 @@ export const useHub = create<Hub>((set, get) => ({
   notice: "",
   detections: [],
   detecting: false,
+  detectionFailed: false,
   tool: null,
   pluginId: "",
   pluginSurface: "",
@@ -843,7 +845,7 @@ export const useHub = create<Hub>((set, get) => ({
       }
     }
     startupPhase("host_recovery", recoveryStarted);
-    set({ ready: true });
+    set({ ready: true, detecting: true });
     if (saveAfterRecovery) stateSave.schedule(false);
     startupPhase("store_ready", initStarted);
     void get().detect();

@@ -1,8 +1,9 @@
 import { getLocale, t as translate } from "../lib/i18n";
 import { Button, Empty, SearchInput, confirmAction, message } from "@lumo/ui";
+import { Channel } from "@tauri-apps/api/core";
 import { ArrowUpRight, HardDrive, Loader2, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { call, errorText } from "../lib/bridge";
+import { call, desktop, errorText, uid } from "../lib/bridge";
 import { leaveComputerSession } from "../lib/computer-workspace";
 import type { SettingsTab } from "../lib/settings-navigation";
 import { useHub } from "../lib/store";
@@ -194,6 +195,19 @@ type Inventory = {
     unclassifiedBytes: number;
   };
 };
+const scanPhases = {
+  sessions: () => translate("读取会话记录", "Reading sessions"),
+  database: () => translate("统计数据库占用", "Measuring database usage"),
+  directories: () => translate("扫描存储目录", "Scanning storage folders"),
+  details: () => translate("统计会话和任务占用", "Measuring session and task usage"),
+  backups: () => translate("核对备份引用", "Checking backup references"),
+};
+type Progress = { phase: keyof typeof scanPhases; completed: number; total: number | null };
+type ScanUpdate =
+  | { type: "progress"; data: Progress }
+  | { type: "complete"; data: Inventory }
+  | { type: "error"; data: string };
+const initialProgress: Progress = { phase: "sessions", completed: 0, total: null };
 type Report = {
   removedFiles: number;
   reclaimedBytes: number;
@@ -231,56 +245,89 @@ function openSession(id: string) {
 
 export default function StorageSettings() {
   const [data, setData] = useState<Inventory>();
-  const [busy, setBusy] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [progress, setProgress] = useState<Progress | undefined>(initialProgress);
+  const [scanError, setScanError] = useState("");
+  const [includeBackups, setIncludeBackups] = useState(false);
   const [view, setView] = useState<"locations" | "sessions" | "tasks">("locations");
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(25);
+  const mounted = useRef(false);
   const pending = useRef(false);
-  const inventoryScan = useRef<Promise<void> | undefined>(undefined);
+  const inventoryScan = useRef<{ id: string; started: Promise<void> } | undefined>(undefined);
+  const busy = actionBusy || !!progress;
 
   function refresh(includeBackupReferences = false) {
-    const previous = inventoryScan.current;
-    const scan = (previous?.catch(() => {}) || Promise.resolve())
-      .then(() => call<Inventory>("storage_inventory", { includeBackupReferences }))
-      .then(setData)
-      .finally(() => {
-        if (inventoryScan.current === scan) inventoryScan.current = undefined;
-      });
-    inventoryScan.current = scan;
-    return scan;
+    if (!mounted.current || inventoryScan.current) return;
+    const scanId = uid();
+    setScanError("");
+    setIncludeBackups(includeBackupReferences);
+    setProgress(initialProgress);
+
+    function finish(error = "") {
+      inventoryScan.current = undefined;
+      setProgress(undefined);
+      setScanError(error);
+    }
+
+    const updates = desktop
+      ? new Channel<ScanUpdate>((update) => {
+          if (inventoryScan.current?.id !== scanId) return;
+          if (update.type === "progress") {
+            setProgress(update.data);
+          } else if (update.type === "complete") {
+            setData(update.data);
+            finish();
+          } else {
+            finish(update.data);
+          }
+        })
+      : undefined;
+    const started = call<void>("storage_inventory", { scanId, includeBackupReferences, updates });
+    inventoryScan.current = { id: scanId, started };
+    return started.catch((error) => {
+      if (inventoryScan.current?.id === scanId) finish(errorText(error));
+    });
   }
 
   async function run(action: () => Promise<void>) {
-    if (pending.current) return;
+    if (pending.current || inventoryScan.current) return;
     pending.current = true;
-    setBusy(true);
+    setActionBusy(true);
     try {
       await action();
     } catch (error) {
       message(errorText(error), "error");
     } finally {
       pending.current = false;
-      setBusy(false);
+      setActionBusy(false);
     }
   }
 
   useEffect(() => {
-    void run(refresh);
+    mounted.current = true;
+    void refresh();
+    return () => {
+      mounted.current = false;
+      const scan = inventoryScan.current;
+      inventoryScan.current = undefined;
+      // The start acknowledgement confirms that native has registered this ID.
+      if (scan)
+        void scan.started
+          .then(() => call("cancel_storage_inventory", { scanId: scan.id }))
+          .catch(() => {});
+    };
   }, []);
 
   function cleanup(title: string, description: string, action: () => Promise<string | undefined>) {
     void run(async () => {
-      if (!(await confirmAction(description, { title, confirmText: title }))) return;
+      if (!(await confirmAction(description, { title, confirmText: title })) || !mounted.current)
+        return;
       try {
         const result = await action();
         if (result) message(result, "success");
       } finally {
-        void refresh().catch((error) => {
-          message(
-            translate("刷新统计失败。 ", "Refresh statistics failed. ") + errorText(error),
-            "error",
-          );
-        });
+        void refresh();
       }
     });
   }
@@ -455,16 +502,47 @@ export default function StorageSettings() {
         <RefreshButton
           className="secondary"
           loading={busy}
-          onRefresh={() => run(() => refresh(true))}
+          onRefresh={() => refresh(true)}
           size={15}
         >
           {translate("刷新统计", "Refresh statistics")}
         </RefreshButton>
       </div>
-      {!data && busy && (
-        <p className="storage-scanning" role="status">
-          <Loader2 className="spin" size={16} />
-          {translate(" 正在统计磁盘占用…", " Currently counting disk usage…")}
+      {progress && (
+        <div className="storage-scanning">
+          <div className="storage-scan-heading">
+            <span role="status">
+              <Loader2 className="spin" size={16} aria-hidden="true" />
+              {translate("正在统计存储空间", "Measuring storage usage")}
+            </span>
+            <span className="storage-caption">
+              {translate(
+                "第 {0} 步，共 {1} 步",
+                "Step {0} of {1}",
+                Object.keys(scanPhases).indexOf(progress.phase) + 1,
+                includeBackups ? 5 : 4,
+              )}
+            </span>
+          </div>
+          <progress
+            aria-label={scanPhases[progress.phase]()}
+            max={progress.total || 1}
+            value={progress.total ? progress.completed : undefined}
+          />
+          <div className="storage-scan-detail storage-caption">
+            <span>{scanPhases[progress.phase]()}</span>
+            {!!progress.total && (
+              <span>
+                {progress.completed.toLocaleString(getLocale())} /{" "}
+                {progress.total.toLocaleString(getLocale())}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+      {scanError && (
+        <p className="storage-scan-error" role="alert">
+          {translate("存储统计失败。{0}", "Storage scan failed. {0}", scanError)}
         </p>
       )}
       {data && (

@@ -1,4 +1,5 @@
 import { t as translate } from "../lib/i18n";
+import { settingsMessage } from "../lib/settings-messages";
 import { useEffect, useId, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ChevronDown } from "lucide-react";
@@ -176,7 +177,9 @@ export function RemoteAvailabilitySettings() {
           "Closes the window and continues to run; exits Lumo or cancels connections.",
         )}
       </p>
-      {!!(error || status?.error) && <MessageFeedback>{error || status?.error}</MessageFeedback>}
+      {!!(error || status?.error) && (
+        <MessageFeedback>{settingsMessage(error || status?.error)}</MessageFeedback>
+      )}
     </div>
   );
 }

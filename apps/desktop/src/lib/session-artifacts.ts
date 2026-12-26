@@ -55,7 +55,11 @@ export function sessionArtifactTurns(session: Session | undefined, cwd: string) 
     turns.push({
       id: message.id,
       round: runContext.get(message.runId || "")?.round || Math.max(1, round),
-      title: runContext.get(message.runId || "")?.title || prompt || message.name || t("Agent 交付", "Agent deliverables"),
+      title:
+        runContext.get(message.runId || "")?.title ||
+        prompt ||
+        message.name ||
+        t("Agent 交付", "Agent deliverables"),
       time: message.time,
       query: {
         cwd,

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { reconcileCompletedExecution } from "../src/lib/execution";
+import { goalBlocker, reconcileCompletedExecution } from "../src/lib/execution";
 import { projectExecution } from "../src/lib/host-execution";
 import type { Session } from "../src/lib/types";
 
@@ -78,4 +78,17 @@ it("preserves a new running message when completion of the old goal is projected
   });
   expect(projected[0].execution).toBeUndefined();
   expect(projected[0].status).toBe("thinking");
+});
+
+it("reads the blocker attached to a final blocked marker", () => {
+  expect(
+    goalBlocker(
+      "Android 已验收。\n\n阻塞原因：缺少 iOS 模拟器。\n\n<lumo-goal>blocked</lumo-goal>",
+    ),
+  ).toBe("缺少 iOS 模拟器。");
+  expect(goalBlocker("Blocker: No simulator.\r\n<lumo-goal>blocked</lumo-goal>")).toBe(
+    "No simulator.",
+  );
+  expect(goalBlocker("Blocker: No simulator.\n<lumo-goal>complete</lumo-goal>")).toBeUndefined();
+  expect(goalBlocker("A legacy reply.\n<lumo-goal>blocked</lumo-goal>")).toBeUndefined();
 });

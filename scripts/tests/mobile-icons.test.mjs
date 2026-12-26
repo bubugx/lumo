@@ -19,6 +19,13 @@ test("mobile icon health checks catch missing fonts and images and verify Metro 
       /location (\/assets\/[^\s]+\/)\s*\{\s*alias\s+(\/opt\/lumo\/current\/apps\/mobile\/dist\/assets\/[^;]+\/);\s*\}/g,
     ),
   ].map((match) => ({ prefix: match[1], target: match[2] }));
+  assert.deepEqual(
+    aliases.find(({ prefix }) => prefix === "/assets/_desktop/public/agent-logos/"),
+    {
+      prefix: "/assets/_desktop/public/agent-logos/",
+      target: "/opt/lumo/current/apps/mobile/dist/assets/_desktop/public/agent-logos/",
+    },
+  );
   const assetRequests = [];
   const avatar = await readFile(resolve("apps/mobile/assets/lumo.png"));
   const server = createServer(async (req, res) => {

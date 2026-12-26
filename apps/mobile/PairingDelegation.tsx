@@ -1,6 +1,6 @@
 import { connectionMessage, localize, mobileLanguage } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
-import { AppState, Share, StyleSheet, Switch, Text, View } from "react-native";
+import { AppState, Share, Switch, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import {
   assistedScreenPermissionCapability,
@@ -12,8 +12,8 @@ import type { ConnectionState } from "./connection-types";
 import { connection } from "./connection";
 import { Action, Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { colors } from "./mobile-theme";
-import { deviceLayout as d } from "./device-layout";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
+import { useDeviceLayout } from "./device-layout";
 import {
   invitationUsable,
   requestCanBeAnswered,
@@ -66,6 +66,9 @@ const at = (time: number) =>
 /** Delegation stays within the selected, already paired host. The code itself
  * grants no trust: a matching, current request still needs an explicit click. */
 export function PairingDelegation({ state }: { state: ConnectionState }) {
+  const { colors } = useMobileTheme();
+  const d = useDeviceLayout();
+  const s = useStyles();
   const hostId = state.activeDeviceId || "";
   const supported =
     canControlDesktop(state) && state.snapshot.capabilities?.includes(pairingDelegationCapability);
@@ -685,7 +688,7 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
   );
 }
 
-const s = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors }) => ({
   root: { marginTop: 8, paddingTop: 12 },
   heading: { flexDirection: "row", alignItems: "center", gap: 9, minHeight: 48 },
   content: { gap: 12, paddingTop: 12 },
@@ -708,4 +711,4 @@ const s = StyleSheet.create({
   fingerprint: { color: colors.text, fontSize: 12, lineHeight: 19 },
   confirmation: { gap: 10, paddingTop: 7 },
   notice: { color: colors.secondary, fontSize: 12, lineHeight: 19 },
-});
+}));

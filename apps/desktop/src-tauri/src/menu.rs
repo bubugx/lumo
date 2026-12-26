@@ -8,12 +8,18 @@ use tauri::{
 use tauri_plugin_global_shortcut::{Modifiers, Shortcut};
 
 type Bindings = BTreeMap<String, String>;
+#[cfg(not(target_os = "linux"))]
 type Localize = Box<dyn Fn(Locale) -> tauri::Result<()> + Send + Sync>;
 
-pub struct ShortcutMenu {
-    items: BTreeMap<String, MenuItem<tauri::Wry>>,
-    bindings: Mutex<Bindings>,
+struct MenuItems {
+    shortcuts: BTreeMap<String, MenuItem<tauri::Wry>>,
+    #[cfg(not(target_os = "linux"))]
     labels: Vec<Localize>,
+}
+
+pub struct ShortcutMenu {
+    items: Mutex<MenuItems>,
+    bindings: Mutex<Bindings>,
     #[cfg(target_os = "macos")]
     pub recording: std::sync::atomic::AtomicBool,
 }
@@ -34,7 +40,8 @@ pub fn set_app_shortcuts(app: AppHandle, view: Webview, bindings: Bindings) -> R
         return Err("快捷键设置来源无效".into());
     }
     let menu = app.state::<ShortcutMenu>();
-    if bindings.len() != menu.items.len() || bindings.keys().ne(menu.items.keys()) {
+    let items = menu.items.lock().unwrap();
+    if bindings.len() != items.shortcuts.len() || bindings.keys().ne(items.shortcuts.keys()) {
         return Err("快捷键命令无效".into());
     }
     let mut unique = HashSet::new();
@@ -54,9 +61,9 @@ pub fn set_app_shortcuts(app: AppHandle, view: Webview, bindings: Bindings) -> R
         // The renderer routes Find according to focus, so Monaco keeps its shortcut.
         .filter(|(id, binding)| id.as_str() != "findMessage" && previous[*id] != **binding);
     for (id, binding) in changed.clone() {
-        if let Err(error) = menu.items[id].set_accelerator(Some(binding.as_str())) {
+        if let Err(error) = items.shortcuts[id].set_accelerator(Some(binding.as_str())) {
             for (id, _) in changed {
-                let _ = menu.items[id].set_accelerator(Some(previous[id].as_str()));
+                let _ = items.shortcuts[id].set_accelerator(Some(previous[id].as_str()));
             }
             return Err(error.to_string());
         }
@@ -84,25 +91,23 @@ pub fn set_app_shortcut_recording(
 }
 
 pub fn set_locale(app: &AppHandle, locale: Locale) -> tauri::Result<()> {
-    for set_text in &app.state::<ShortcutMenu>().labels {
+    let menu = app.state::<ShortcutMenu>();
+    #[cfg(target_os = "linux")]
+    {
+        let mut items = menu.items.lock().unwrap();
+        let bindings = menu.bindings.lock().unwrap().clone();
+        // Muda builds GTK submenu labels inside a custom child widget. Updating the
+        // GtkMenuItem label does not update that child, so rebuild from the current bindings.
+        *items = install_items(app, locale, &bindings)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    for set_text in &menu.items.lock().unwrap().labels {
         set_text(locale)?;
     }
     Ok(())
 }
 
 pub fn install(app: &AppHandle, locale: Locale) -> tauri::Result<()> {
-    let mut labels: Vec<Localize> = Vec::new();
-    macro_rules! localized {
-        ($chinese:literal, $english:literal, |$text:ident| $create:expr) => {{
-            let $text = locale.text($chinese, $english);
-            let item = $create?;
-            let handle = item.clone();
-            labels.push(Box::new(move |locale| {
-                handle.set_text(locale.text($chinese, $english))
-            }));
-            item
-        }};
-    }
     let primary = if cfg!(target_os = "macos") {
         "Cmd"
     } else {
@@ -113,6 +118,33 @@ pub fn install(app: &AppHandle, locale: Locale) -> tauri::Result<()> {
             .expect("valid bundled shortcuts");
     for binding in bindings.values_mut() {
         *binding = binding.replace("CmdOrCtrl", primary);
+    }
+    let items = install_items(app, locale, &bindings)?;
+    app.manage(ShortcutMenu {
+        items: Mutex::new(items),
+        bindings: Mutex::new(bindings),
+        #[cfg(target_os = "macos")]
+        recording: Default::default(),
+    });
+    Ok(())
+}
+
+fn install_items(app: &AppHandle, locale: Locale, bindings: &Bindings) -> tauri::Result<MenuItems> {
+    #[cfg(not(target_os = "linux"))]
+    let mut labels: Vec<Localize> = Vec::new();
+    macro_rules! localized {
+        ($chinese:literal, $english:literal, |$text:ident| $create:expr) => {{
+            let $text = locale.text($chinese, $english);
+            let item = $create?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                let handle = item.clone();
+                labels.push(Box::new(move |locale| {
+                    handle.set_text(locale.text($chinese, $english))
+                }));
+            }
+            item
+        }};
     }
     let item = |id: &str, text: &str, shortcut: Option<&str>| {
         MenuItem::with_id(app, id, text, true, shortcut)
@@ -313,13 +345,6 @@ pub fn install(app: &AppHandle, locale: Locale) -> tauri::Result<()> {
             }
         }
     }
-    app.manage(ShortcutMenu {
-        items,
-        bindings: Mutex::new(bindings),
-        labels,
-        #[cfg(target_os = "macos")]
-        recording: Default::default(),
-    });
     app.set_menu(Menu::with_items(
         app,
         &[&application, &file, &edit, &view, &window, &help],
@@ -329,7 +354,11 @@ pub fn install(app: &AppHandle, locale: Locale) -> tauri::Result<()> {
         window.set_as_windows_menu_for_nsapp()?;
         help.set_as_help_menu_for_nsapp()?;
     }
-    Ok(())
+    Ok(MenuItems {
+        shortcuts: items,
+        #[cfg(not(target_os = "linux"))]
+        labels,
+    })
 }
 pub fn action(app: &AppHandle, id: &str) {
     if id == "close" {

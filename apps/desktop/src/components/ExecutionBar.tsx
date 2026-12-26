@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import { useHub } from "../lib/store";
 import { executionElapsed } from "../lib/execution";
+import { revealHistoryMessage } from "../lib/message-focus";
+import { lastMessage } from "../lib/sessions";
 import type { Session } from "../lib/types";
 import { Popover } from "./Popover";
 import { Modal } from "./Modal";
@@ -27,12 +29,27 @@ function duration(ms: number) {
 }
 export function ExecutionBar({ session }: { session?: Session }) {
   const [, tick] = useState(0);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   useEffect(() => {
     const timer = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(timer);
   }, []);
   const task = session?.execution;
   if (!task || !session) return null;
+  const goalBlocked = task.kind === "goal" && task.status === "blocked";
+  const reply = goalBlocked
+    ? lastMessage(
+        session.messages,
+        (message) =>
+          message.role === "assistant" &&
+          message.executionId === task.id &&
+          message.status === "completed",
+      )
+    : undefined;
+  const detail = executionDetail(task.detail);
+  const summary = goalBlocked
+    ? detail || translate("查看本轮回复了解原因", "See the last reply for details.")
+    : task.objective;
   const labels = {
     active:
       task.kind === "goal"
@@ -40,7 +57,9 @@ export function ExecutionBar({ session }: { session?: Session }) {
         : translate("循环任务", "Loop Tasks"),
     paused: translate("已暂停", "Paused"),
     complete: translate("目标已完成", "Target Completed"),
-    blocked: translate("等待处理", "Waiting for Processing"),
+    blocked: goalBlocked
+      ? translate("目标受阻", "Goal blocked")
+      : translate("等待处理", "Waiting for Processing"),
     error: translate("执行失败", "Run failed"),
   };
   const Icon =
@@ -62,11 +81,13 @@ export function ExecutionBar({ session }: { session?: Session }) {
     >
       <Popover
         label={translate("持续任务详情", "Details of a continuous task.")}
+        open={detailsOpen}
+        onOpenChange={setDetailsOpen}
         trigger={
-          <UiButton type="button" className="execution-mode-summary" title={task.objective}>
+          <UiButton type="button" className="execution-mode-summary" title={summary}>
             <Icon size={15} />
             <strong>{labels[task.status]}</strong>
-            <span>{task.objective}</span>
+            <span>{summary}</span>
           </UiButton>
         }
       >
@@ -85,7 +106,19 @@ export function ExecutionBar({ session }: { session?: Session }) {
             ? translate(" · 用量 {0}", " Usage {0}.", task.tokensUsed.toLocaleString(getLocale()))
             : ""}
         </p>
-        {task.detail && <p className="popover-footnote">{task.detail}</p>}
+        {detail && <p className="popover-footnote">{detail}</p>}
+        {reply && (
+          <UiButton
+            type="button"
+            className="popover-action"
+            onClick={() => {
+              setDetailsOpen(false);
+              revealHistoryMessage(session.id, reply.id);
+            }}
+          >
+            {translate("查看本轮回复", "View the last reply")}
+          </UiButton>
+        )}
       </Popover>
       <small>
         {task.nextRun
@@ -131,6 +164,20 @@ export function ExecutionBar({ session }: { session?: Session }) {
     </div>
   );
 }
+
+function executionDetail(detail?: string) {
+  switch (detail) {
+    case "需要补充信息或外部条件，处理后继续。":
+      return translate(detail, "Waiting for information or an external requirement.");
+    case "已达到 Token 预算":
+      return translate(detail, "The token budget has been reached.");
+    case "已达到模型用量限制":
+      return translate(detail, "The model usage limit has been reached.");
+    default:
+      return detail;
+  }
+}
+
 export function ExecutionForm({
   kind,
   onStart,

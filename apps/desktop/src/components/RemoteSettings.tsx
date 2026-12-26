@@ -1,4 +1,5 @@
 import { t as translate } from "../lib/i18n";
+import { settingsMessage } from "../lib/settings-messages";
 import {
   Button as UiButton,
   Empty,
@@ -81,7 +82,7 @@ export function RemoteSettings({ kind }: { kind: PairingKind }) {
       </div>
       {(loadError || authorized.error) && (
         <div className="remote-pairing-feedback">
-          <MessageFeedback>{loadError || authorized.error}</MessageFeedback>
+          <MessageFeedback>{settingsMessage(loadError || authorized.error)}</MessageFeedback>
           <UiButton
             className="secondary"
             onClick={() => {
@@ -192,7 +193,7 @@ function DirectPairingRow({ host, mobile }: { host: RemotePairing; mobile: boole
               value={name}
               onChange={(event) => setName(event.target.value)}
             />
-            {error && <MessageFeedback>{error}</MessageFeedback>}
+            {error && <MessageFeedback>{settingsMessage(error)}</MessageFeedback>}
             <div className="modal-actions">
               <UiButton className="secondary" type="button" onClick={() => setName(undefined)}>
                 {translate("取消", "Cancel")}
@@ -228,7 +229,9 @@ function PairingModal({ kind, onClose }: { kind: PairingKind; onClose: () => voi
     return () => {
       abort.abort();
       if (host)
-        void cancelPairing(host).catch((error) => useHub.getState().notify(errorText(error)));
+        void cancelPairing(host).catch((error) =>
+          useHub.getState().notify(settingsMessage(errorText(error))),
+        );
     };
   }, [kind, attempt]);
   const regenerate = () => {
@@ -255,7 +258,7 @@ function PairingModal({ kind, onClose }: { kind: PairingKind; onClose: () => voi
         />
       ) : error ? (
         <>
-          <MessageFeedback>{error}</MessageFeedback>
+          <MessageFeedback>{settingsMessage(error)}</MessageFeedback>
           <div className="modal-actions">
             <UiButton className="primary" onClick={regenerate}>
               {translate("重新生成", "Generate again")}
@@ -326,7 +329,7 @@ function PairingInvitation({
     return (
       <>
         {qrError ? (
-          <MessageFeedback>{qrError}</MessageFeedback>
+          <MessageFeedback>{settingsMessage(qrError)}</MessageFeedback>
         ) : (
           <p role="status">
             {translate("此配对邀请已结束。", "This pairing invitation has expired.")}
@@ -385,7 +388,7 @@ function PairingInvitation({
               "This invitation expires in 5 minutes. Share it only with trusted devices.",
             )}
           </small>
-          {error && <MessageFeedback>{error}</MessageFeedback>}
+          {error && <MessageFeedback>{settingsMessage(error)}</MessageFeedback>}
         </div>
       )}
       {!pending && (
@@ -400,7 +403,7 @@ function PairingInvitation({
                 void navigator.clipboard
                   .writeText(code)
                   .then(() => setCopied(true))
-                  .catch((error) => notify(errorText(error)))
+                  .catch((error) => notify(settingsMessage(errorText(error))))
               }
             >
               <Copy size={14} aria-hidden="true" />
@@ -497,7 +500,7 @@ function PairingConsent({ host, inline = false }: { host: RemotePairing; inline?
     try {
       await host.approveRemote(allow);
     } catch (error) {
-      useHub.getState().notify(errorText(error));
+      useHub.getState().notify(settingsMessage(errorText(error)));
     } finally {
       lock.current = false;
       setBusy(false);
@@ -566,7 +569,7 @@ export function RemoteAccessSettings() {
           );
       }
     } catch (error) {
-      useHub.getState().notify(errorText(error));
+      useHub.getState().notify(settingsMessage(errorText(error)));
     } finally {
       setBusy(false);
     }
@@ -626,7 +629,7 @@ function MobileDownloadEntry() {
         if (live) setQr(value);
       })
       .catch((error) => {
-        if (live) notify(errorText(error));
+        if (live) notify(settingsMessage(errorText(error)));
       });
     return () => {
       live = false;
@@ -676,7 +679,7 @@ function MobileDownloadEntry() {
             void call("remote_open_mobile_download", { platform }).catch((error) =>
               notify(
                 translate("无法打开移动端入口：", "Could not open the mobile connection page: ") +
-                  errorText(error),
+                  settingsMessage(errorText(error)),
               ),
             );
           }}

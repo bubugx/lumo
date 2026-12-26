@@ -1,4 +1,5 @@
 import { t as translate } from "../lib/i18n";
+import { settingsMessage } from "../lib/settings-messages";
 import { Button, confirmAction } from "@lumo/ui";
 import { Monitor, Smartphone } from "lucide-react";
 import { useRef, useState } from "react";
@@ -44,7 +45,7 @@ export function PairedDeviceRow({
     try {
       await action();
     } catch (error) {
-      useHub.getState().notify(errorText(error));
+      useHub.getState().notify(settingsMessage(errorText(error)));
     } finally {
       pending.current = false;
       setBusy(false);
@@ -66,7 +67,7 @@ export function PairedDeviceRow({
               : online
                 ? translate("已连接", "Connected")
                 : connecting
-                  ? translate("连接中", "Connected")
+                  ? translate("连接中", "Connecting")
                   : translate("未连接", "Not connected")}
           </span>
         </div>

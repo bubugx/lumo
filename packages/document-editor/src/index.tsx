@@ -1108,6 +1108,7 @@ export function DocumentEditor({
     const hit = hits.find((h) => h.from > editor.state.selection.from) || hits[0];
     if (hit) editor.chain().focus().setTextSelection(hit).scrollIntoView().run();
   }
+  const selectedCharacters = editor.state.selection.to - editor.state.selection.from;
   return (
     <div
       className={
@@ -1214,7 +1215,7 @@ export function DocumentEditor({
                 label={translate("文字颜色", "Text color")}
                 value={editor.getAttributes("textStyle").color || "default"}
                 options={[
-                  { value: "default", label: translate("文字色", "Default text color") },
+                  { value: "default", label: translate("文字色", "Text color") },
                   { value: "#d14343", label: translate("红色", "Red") },
                   { value: "#2766cf", label: translate("蓝色", "Blue") },
                   { value: "#397a54", label: translate("绿色", "Green") },
@@ -1452,8 +1453,9 @@ export function DocumentEditor({
               ))}
               {!entries.length && (
                 <p>
-                  {translate("没有匹配的", "No matching ")}
-                  {menu.kind === "role" ? translate("角色", "role") : translate("模块", "block")}
+                  {menu.kind === "role"
+                    ? translate("没有匹配的角色", "No matching roles")
+                    : translate("没有匹配的模块", "No matching blocks")}
                 </p>
               )}
             </div>
@@ -1462,9 +1464,11 @@ export function DocumentEditor({
         {!editor.state.selection.empty && editing && !dialog && !menu && (
           <AnchoredPanel editor={editor} revision={tick} className="lde-selection-tools">
             <span>
-              {translate("已选 ", "Selected ")}
-              {editor.state.selection.to - editor.state.selection.from}
-              {translate(" 字符", " characters")}
+              {translate(
+                "已选 {0} 字符",
+                selectedCharacters === 1 ? "Selected {0} character" : "Selected {0} characters",
+                selectedCharacters,
+              )}
             </span>
             <Tool
               icon={Bold}

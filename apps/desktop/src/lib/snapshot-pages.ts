@@ -21,7 +21,7 @@ export function coldEstimate(message: Pick<Message, "blocks">) {
 }
 export function readSearchBlocks(message: Message): Blocks {
   const history = pending.get(message);
-  return history ? readBlocks(history.bytes, history.pages) : message.blocks;
+  return history ? readSnapshotBlocks(history) : message.blocks;
 }
 
 // The same array identity survives the first access. Never expose a placeholder
@@ -46,7 +46,7 @@ export function decodeSnapshotPage({ bytes, length, count }: SnapshotPage): Bloc
   return blocks;
 }
 
-function readBlocks(bytes: Uint8Array, pages: Page[]): Blocks {
+export function readSnapshotBlocks({ bytes, pages }: { bytes: Uint8Array; pages: Page[] }): Blocks {
   const blocks: Blocks = [];
   let offset = 0;
   for (const [size, length, count] of pages) {
@@ -75,7 +75,7 @@ function attach(message: Message, bytes: Uint8Array, pages: Page[], estimate: Es
     enumerable: true,
     configurable: true,
     get() {
-      const decoded = readBlocks(bytes, pages);
+      const decoded = readSnapshotBlocks({ bytes, pages });
       for (const block of decoded) identity.push(block);
       return install(identity);
     },

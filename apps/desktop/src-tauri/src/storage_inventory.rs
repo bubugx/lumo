@@ -5,10 +5,38 @@ use std::{
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::Mutex,
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
 };
-use tauri::{Manager, Webview};
+use tauri::{ipc::Channel, Manager, Webview};
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Phase {
+    Sessions,
+    Database,
+    Directories,
+    Details,
+    Backups,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Progress {
+    phase: Phase,
+    completed: usize,
+    total: Option<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "camelCase")]
+pub(crate) enum ScanUpdate {
+    Progress(Progress),
+    Complete(Inventory),
+    Error(String),
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,6 +117,7 @@ struct PayloadAudit {
 
 #[derive(Default)]
 struct Scan {
+    cancelled: Arc<AtomicBool>,
     skipped: u64,
     #[cfg(unix)]
     links: HashSet<(u64, u64)>,
@@ -107,6 +136,10 @@ pub(crate) fn allocated(meta: &fs::Metadata) -> u64 {
 }
 
 impl Scan {
+    fn check(&self) -> Option<()> {
+        (!self.cancelled.load(Ordering::Relaxed)).then_some(())
+    }
+
     fn metadata(&mut self, path: &Path) -> Option<fs::Metadata> {
         match fs::symlink_metadata(path) {
             Ok(meta) if !meta.file_type().is_symlink() => Some(meta),
@@ -123,6 +156,7 @@ impl Scan {
     fn entries(&mut self, path: &Path) -> Vec<PathBuf> {
         match fs::read_dir(path) {
             Ok(entries) => entries
+                .take_while(|_| !self.cancelled.load(Ordering::Relaxed))
                 .filter_map(|entry| match entry {
                     Ok(entry) => Some(entry.path()),
                     Err(_) => {
@@ -150,6 +184,9 @@ impl Scan {
         let mut directories = vec![root.to_owned()];
         let mut bytes = 0;
         while let Some(path) = directories.pop() {
+            if self.check().is_none() {
+                break;
+            }
             let Some(meta) = self.metadata(&path) else {
                 continue;
             };
@@ -303,6 +340,7 @@ struct WorkspaceIndex<'a> {
 fn read_index(
     file: &Path,
     warnings: &mut Vec<String>,
+    cancelled: &AtomicBool,
 ) -> Result<Vec<(SessionIndex, u64, Option<PathBuf>)>, String> {
     let raw = match fs::read(file) {
         Ok(raw) => raw,
@@ -327,13 +365,19 @@ fn read_index(
     let sessions = index
         .sessions
         .into_iter()
+        .take_while(|_| !cancelled.load(Ordering::Relaxed))
         .filter_map(|raw| {
             // Resolve one session at a time so external payloads remain attributable
             // without keeping the entire reconstructed workspace in memory.
             let parsed = if split_history {
                 serde_json::from_str::<Value>(raw.get()).and_then(|mut value| {
-                    if crate::workspace_history::restore_session(file, &mut value, &mut history)
-                        .is_err()
+                    if crate::workspace_history::restore_session(
+                        file,
+                        &mut value,
+                        &mut history,
+                        || cancelled.load(Ordering::Relaxed),
+                    )
+                    .is_err()
                     {
                         unavailable += 1;
                     }
@@ -375,9 +419,13 @@ impl Attribution {
         file: &Path,
         root: &Path,
         warnings: &mut Vec<String>,
+        cancelled: &AtomicBool,
     ) -> Result<Vec<SessionUsage>, String> {
         let mut result = Vec::new();
-        for (session, snapshot, project) in read_index(file, warnings)? {
+        for (session, snapshot, project) in read_index(file, warnings, cancelled)? {
+            if cancelled.load(Ordering::Relaxed) {
+                break;
+            }
             if !id_component(&session.id) || self.session_ids.contains_key(&session.id) {
                 continue;
             }
@@ -509,6 +557,7 @@ fn database_rows(
     ids: &HashMap<String, usize>,
     sessions: &mut [SessionUsage],
     warnings: &mut Vec<String>,
+    cancelled: Arc<AtomicBool>,
 ) -> (Option<DatabaseUsage>, Vec<TaskUsage>) {
     let path = crate::client_storage::path(root);
     if without_symlinks(root, Path::new("host-runtime/host.sqlite")).is_none() {
@@ -527,6 +576,8 @@ fn database_rows(
             return (None, Vec::new());
         }
     };
+    let cancel_query = cancelled.clone();
+    let _ = db.progress_handler(1000, Some(move || cancel_query.load(Ordering::Relaxed)));
     let database = db
         .query_row(
             "SELECT freelist_count*page_size FROM pragma_freelist_count,pragma_page_size",
@@ -542,8 +593,12 @@ fn database_rows(
         })
         .map_err(|error| warnings.push(format!("数据库空页：{error}")))
         .ok();
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    let _ = db.progress_handler(1000, Some(move || std::time::Instant::now() >= deadline));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let cancel_events = cancelled.clone();
+    let _ = db.progress_handler(
+        1000,
+        Some(move || cancel_events.load(Ordering::Relaxed) || Instant::now() >= deadline),
+    );
     let events = (|| -> rusqlite::Result<()> {
         let mut statement = db.prepare(
             "SELECT session_id,COALESCE(SUM(bytes),0) FROM (
@@ -568,7 +623,10 @@ fn database_rows(
     if let Err(error) = events {
         warnings.push(format!("会话事件：{error}"));
     }
-    let _ = db.progress_handler(0, None::<fn() -> bool>);
+    if cancelled.load(Ordering::Relaxed) {
+        return (None, Vec::new());
+    }
+    let _ = db.progress_handler(1000, Some(move || cancelled.load(Ordering::Relaxed)));
     let tasks = task_rows(&db).unwrap_or_else(|error| {
         warnings.push(format!("任务统计：{error}"));
         Vec::new()
@@ -595,6 +653,8 @@ fn audit_backups(
     current_files: u64,
     mut copies: Vec<PathBuf>,
     warnings: &mut Vec<String>,
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(usize),
 ) -> PayloadAudit {
     let mut audit = PayloadAudit {
         current_files,
@@ -602,11 +662,12 @@ fn audit_backups(
     };
     copies.sort_unstable();
     let mut remaining = 1024 * 1024 * 1024u64;
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(5);
     for (i, copy) in copies.into_iter().enumerate() {
-        if pending.is_empty() {
+        if pending.is_empty() || cancelled.load(Ordering::Relaxed) {
             break;
         }
+        progress(i);
         let Ok(meta) = fs::symlink_metadata(&copy) else {
             audit.skipped_backups += 1;
             continue;
@@ -614,14 +675,14 @@ fn audit_backups(
         if i >= 64
             || !meta.is_file()
             || meta.len() > remaining.min(160 * 1024 * 1024)
-            || std::time::Instant::now() >= deadline
+            || Instant::now() >= deadline
         {
             audit.skipped_backups += 1;
             continue;
         }
         remaining -= meta.len();
         let mut issues = Vec::new();
-        let Ok(sessions) = read_index(&copy, &mut issues) else {
+        let Ok(sessions) = read_index(&copy, &mut issues, cancelled) else {
             audit.skipped_backups += 1;
             continue;
         };
@@ -629,6 +690,9 @@ fn audit_backups(
             audit.skipped_backups += 1;
         }
         for (session, _, _) in sessions {
+            if cancelled.load(Ordering::Relaxed) {
+                break;
+            }
             for id in session.payload_keys() {
                 if let Some(bytes) = pending.remove(&id) {
                     audit.backup_files += 1;
@@ -653,11 +717,29 @@ fn inspect(
     mut system: Vec<(&'static str, PathBuf)>,
     disk_cache_cleanup: bool,
     include_backup_references: bool,
-) -> Inventory {
+    cancelled: Arc<AtomicBool>,
+    mut report: impl FnMut(Progress),
+) -> Option<Inventory> {
     let root = file.parent().expect("workspace file has a parent");
-    let mut scan = Scan::default();
+    let mut scan = Scan {
+        cancelled,
+        ..Scan::default()
+    };
+    let mut last_progress = Instant::now();
+    let mut progress = |phase, completed, total| {
+        if completed == 0 || last_progress.elapsed() >= Duration::from_millis(100) {
+            last_progress = Instant::now();
+            report(Progress {
+                phase,
+                completed,
+                total,
+            });
+        }
+    };
+    scan.check()?;
+    progress(Phase::Sessions, 0, None);
     if !scan.metadata(root).is_some_and(|meta| meta.is_dir()) {
-        return Inventory {
+        return Some(Inventory {
             groups: Vec::new(),
             sessions: Vec::new(),
             tasks: Vec::new(),
@@ -667,27 +749,43 @@ fn inspect(
             skipped: scan.skipped,
             warnings: vec!["本机数据目录不可用".into()],
             disk_cache_cleanup,
-        };
+        });
     }
     let mut attribution = Attribution::default();
     let mut warnings = Vec::new();
     let mut sessions = attribution
-        .sessions(file, root, &mut warnings)
+        .sessions(file, root, &mut warnings, &scan.cancelled)
         .unwrap_or_else(|error| {
             warnings.push(format!("会话统计：{error}"));
             attribution = Attribution::default();
             Vec::new()
         });
-    let (database, mut tasks) =
-        database_rows(root, &attribution.session_ids, &mut sessions, &mut warnings);
+    scan.check()?;
+    progress(Phase::Database, 0, None);
+    let (database, mut tasks) = database_rows(
+        root,
+        &attribution.session_ids,
+        &mut sessions,
+        &mut warnings,
+        scan.cancelled.clone(),
+    );
+    scan.check()?;
     let mut groups = Vec::new();
     let payload_dir = root.join("transcript-payloads");
     let mut pending = HashMap::new();
     let mut current_files = 0;
     let mut copies = Vec::new();
+    progress(Phase::Directories, 0, None);
     let mut roots = scan.entries(root);
     roots.sort_unstable();
+    let mut external = attribution.external.into_iter().collect::<Vec<_>>();
+    external.sort_unstable();
+    let total = Some(roots.len() + external.len() + system.len());
+    let mut completed = 0;
     for path in roots {
+        scan.check()?;
+        progress(Phase::Directories, completed, total);
+        completed += 1;
         let kind = data_kind(&path);
         let bytes = scan.tree(&path, |file, bytes| {
             if include_backup_references {
@@ -749,13 +847,12 @@ fn inspect(
             });
         }
     }
-    let payload_audit = include_backup_references
-        .then(|| audit_backups(pending, current_files, copies, &mut warnings));
     let mut external_bytes = 0;
-    let mut external = attribution.external.into_iter().collect::<Vec<_>>();
-    external.sort_unstable();
     let mut measured: Vec<PathBuf> = vec![root.to_owned()];
     for path in external {
+        scan.check()?;
+        progress(Phase::Directories, completed, total);
+        completed += 1;
         if !measured.iter().any(|parent| path.starts_with(parent)) {
             external_bytes += scan.tree(&path, |_, _| {});
             measured.push(path);
@@ -772,6 +869,9 @@ fn inspect(
     // On Windows the suggested cache and local data paths can coincide.
     system.sort_by_key(|(_, path)| path.components().count());
     for (kind, path) in system {
+        scan.check()?;
+        progress(Phase::Directories, completed, total);
+        completed += 1;
         if measured.iter().any(|parent| path.starts_with(parent)) {
             continue;
         }
@@ -792,8 +892,18 @@ fn inspect(
             measured.push(path);
         }
     }
-    let mut detail_scan = Scan::default();
+    scan.check()?;
+    let total = Some(attribution.files.len() + tasks.len());
+    let mut completed = 0;
+    progress(Phase::Details, completed, total);
+    let mut detail_scan = Scan {
+        cancelled: scan.cancelled.clone(),
+        ..Scan::default()
+    };
     for (path, owners) in attribution.files {
+        scan.check()?;
+        progress(Phase::Details, completed, total);
+        completed += 1;
         if let Some(attachment) = owners
             .first()
             .filter(|_| {
@@ -831,8 +941,12 @@ fn inspect(
         }
     }
     for task in &mut tasks {
+        scan.check()?;
+        progress(Phase::Details, completed, total);
+        completed += 1;
         if id_component(&task.id) {
             for index in 0..=task.additional {
+                scan.check()?;
                 let id = if index == 0 {
                     task.id.clone()
                 } else {
@@ -854,8 +968,26 @@ fn inspect(
             sessions[*index].workspace += task.workspace;
         }
     }
+    scan.check()?;
+    let payload_audit = include_backup_references.then(|| {
+        let total = Some(copies.len());
+        progress(Phase::Backups, 0, total);
+        audit_backups(
+            pending,
+            current_files,
+            copies,
+            &mut warnings,
+            &scan.cancelled,
+            |completed| {
+                if completed > 0 {
+                    progress(Phase::Backups, completed, total);
+                }
+            },
+        )
+    });
+    scan.check()?;
     groups.sort_unstable_by_key(|group| std::cmp::Reverse(group.bytes));
-    Inventory {
+    Some(Inventory {
         groups,
         sessions,
         tasks,
@@ -865,7 +997,7 @@ fn inspect(
         skipped: scan.skipped + detail_scan.skipped,
         warnings,
         disk_cache_cleanup,
-    }
+    })
 }
 
 pub(crate) fn require_main(view: &Webview) -> Result<(), String> {
@@ -876,12 +1008,55 @@ pub(crate) fn require_main(view: &Webview) -> Result<(), String> {
     }
 }
 
+#[derive(Default)]
+struct ScanRequests {
+    active: Mutex<Option<(String, Arc<AtomicBool>)>>,
+}
+
+impl ScanRequests {
+    fn start(&self, id: String) -> Arc<AtomicBool> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        if let Some((_, previous)) = self.active.lock().unwrap().replace((id, cancelled.clone())) {
+            previous.store(true, Ordering::Relaxed);
+        }
+        cancelled
+    }
+
+    fn take(&self, id: &str) -> Option<Arc<AtomicBool>> {
+        let mut active = self.active.lock().unwrap();
+        if active.as_ref().is_some_and(|(current, _)| current == id) {
+            return active.take().map(|(_, cancelled)| cancelled);
+        }
+        None
+    }
+
+    fn cancel(&self, id: &str) {
+        if let Some(cancelled) = self.take(id) {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+static SCANS: ScanRequests = ScanRequests {
+    active: Mutex::new(None),
+};
+static SCAN_WORKER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tauri::command]
-pub(crate) async fn storage_inventory(
+pub(crate) fn cancel_storage_inventory(view: Webview, scan_id: String) -> Result<(), String> {
+    require_main(&view)?;
+    SCANS.cancel(&scan_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn storage_inventory(
     view: Webview,
     state: tauri::State<'_, crate::Hub>,
+    scan_id: String,
     include_backup_references: Option<bool>,
-) -> Result<Inventory, String> {
+    updates: Channel<ScanUpdate>,
+) -> Result<(), String> {
     require_main(&view)?;
     let app = view.app_handle();
     let file = state.file.clone();
@@ -911,20 +1086,38 @@ pub(crate) async fn storage_inventory(
         ));
     }
 
-    tauri::async_runtime::spawn_blocking(move || {
-        static SCANNING: Mutex<()> = Mutex::new(());
-        let _guard = SCANNING
-            .try_lock()
-            .map_err(|_| "正在统计存储，请稍后刷新")?;
-        Ok(inspect(
-            &file,
-            system,
-            cfg!(target_os = "macos"),
-            include_backup_references.unwrap_or(false),
-        ))
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    let cancelled = SCANS.start(scan_id.clone());
+    tauri::async_runtime::spawn(async move {
+        // A replacement can wait for the previous worker's last filesystem operation
+        // while its cancellation is being observed.
+        let _worker = SCAN_WORKER.lock().await;
+        if cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+        let progress_updates = updates.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            inspect(
+                &file,
+                system,
+                cfg!(target_os = "macos"),
+                include_backup_references.unwrap_or(false),
+                cancelled,
+                |progress| {
+                    let _ = progress_updates.send(ScanUpdate::Progress(progress));
+                },
+            )
+        })
+        .await;
+        if SCANS.take(&scan_id).is_some() {
+            let update = match result {
+                Ok(Some(inventory)) => ScanUpdate::Complete(inventory),
+                Ok(None) => return,
+                Err(error) => ScanUpdate::Error(error.to_string()),
+            };
+            let _ = updates.send(update);
+        }
+    });
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -998,6 +1191,67 @@ mod tests {
         assert_eq!(data_kind(Path::new("workspace.user.tmp")), "other");
     }
 
+    fn inventory(file: &Path, include_backup_references: bool) -> Inventory {
+        inspect(
+            file,
+            vec![],
+            false,
+            include_backup_references,
+            Arc::default(),
+            |_| {},
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn cancelling_an_old_scan_does_not_cancel_its_replacement() {
+        let scans = ScanRequests::default();
+        let old = scans.start("old".into());
+        let current = scans.start("current".into());
+        scans.cancel("old");
+        assert!(old.load(Ordering::Relaxed));
+        assert!(scans.take("old").is_none());
+        assert!(!current.load(Ordering::Relaxed));
+
+        scans.cancel("current");
+        assert!(current.load(Ordering::Relaxed));
+        assert!(scans.take("current").is_none());
+    }
+
+    #[test]
+    fn cancelled_walk_stops_before_remaining_files_and_does_not_publish_partial_inventory() {
+        let root =
+            std::env::temp_dir().join(format!("lumo-inventory-cancel-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        for name in ["first", "second"] {
+            fs::write(root.join(name), b"test").unwrap();
+        }
+        let cancelled = Arc::<AtomicBool>::default();
+        let mut scan = Scan {
+            cancelled: cancelled.clone(),
+            ..Scan::default()
+        };
+        let mut visited = 0;
+        scan.tree(&root, |_, _| {
+            visited += 1;
+            cancelled.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(visited, 1);
+
+        let file = root.join("workspace.json");
+        cancelled.store(false, Ordering::Relaxed);
+        assert!(
+            inspect(&file, vec![], false, false, cancelled.clone(), |progress| {
+                if matches!(progress.phase, Phase::Directories) {
+                    cancelled.store(true, Ordering::Relaxed);
+                }
+            })
+            .is_none()
+        );
+        assert_eq!(inventory(&file, false).groups.len(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn only_manual_refresh_checks_backup_references_without_changing_total_or_deleting_orphans() {
         let root = std::env::temp_dir().join(format!("lumo-audit-{}", uuid::Uuid::new_v4()));
@@ -1032,10 +1286,10 @@ mod tests {
             .unwrap()
             .set_len(161 * 1024 * 1024)
             .unwrap();
-        let ordinary = inspect(&file, vec![], false, false);
+        let ordinary = inventory(&file, false);
         assert!(ordinary.payload_audit.is_none());
         assert!(ordinary.warnings.is_empty());
-        let manual = inspect(&file, vec![], false, true);
+        let manual = inventory(&file, true);
         let audit = manual.payload_audit.unwrap();
         assert_eq!(
             (
@@ -1079,7 +1333,7 @@ mod tests {
             ]
         });
         crate::workspace_history::save(&file, &state).unwrap();
-        let inventory = inspect(&file, vec![], false, false);
+        let inventory = inventory(&file, false);
         let bytes = allocated(&fs::metadata(&payload).unwrap());
         assert_eq!(inventory.sessions[0].payloads, bytes);
         assert!(inventory
@@ -1091,7 +1345,7 @@ mod tests {
         disk["sessions"][0]["messages"][0]["_history"] = json!(["0".repeat(64)]);
         fs::write(&file, disk.to_string()).unwrap();
         let mut warnings = Vec::new();
-        let sessions = read_index(&file, &mut warnings).unwrap();
+        let sessions = read_index(&file, &mut warnings, &AtomicBool::default()).unwrap();
         assert_eq!(warnings.len(), 1);
         assert_eq!(sessions[0].0.messages[0].time, 123);
         assert_eq!(
@@ -1152,7 +1406,7 @@ mod tests {
             INSERT INTO host_events VALUES ('first','事件');
             INSERT INTO host_commands VALUES ('first','结果');
             INSERT INTO task_inbox VALUES ('task',5,'{\"title\":\"Task\",\"sessionId\":\"first\",\"stage\":\"done\",\"management\":{\"workspace\":{\"status\":\"ready\",\"kind\":\"worktree\",\"additional\":[{}]}}}');").unwrap();
-        let inventory = inspect(&file, vec![], false, false);
+        let inventory = inventory(&file, false);
         assert_eq!(inventory.sessions.len(), 2);
         assert_eq!(inventory.warnings.len(), 1);
         let first = &inventory.sessions[0];

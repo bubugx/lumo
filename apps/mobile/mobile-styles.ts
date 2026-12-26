@@ -1,6 +1,6 @@
 import { StyleSheet, Platform } from "react-native";
-import { colors, navigationColors as nav } from "./mobile-theme";
-export const styles = StyleSheet.create({
+import { createThemedStyles } from "./mobile-theme";
+export const useMobileStyles = createThemedStyles(({ colors, nav }) => ({
   lumoToolbar: {
     minHeight: 46,
     flexDirection: "row",
@@ -82,15 +82,6 @@ export const styles = StyleSheet.create({
   },
   settingsCard: { padding: 14, borderRadius: 16 },
   settingsRow: { minHeight: 52, flexDirection: "row", alignItems: "center", gap: 12 },
-  languageCard: { marginBottom: 12 },
-  languageHeading: { minHeight: 40, flexDirection: "row", alignItems: "center", gap: 12 },
-  languageOption: {
-    minHeight: 48,
-    paddingLeft: 33,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
   switchTrack: {
     width: 44,
     height: 26,
@@ -177,7 +168,7 @@ export const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
-    shadowColor: "#272727",
+    shadowColor: colors.shadow,
     shadowOpacity: 0.1,
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 2 },
@@ -256,10 +247,11 @@ export const styles = StyleSheet.create({
   stopButton: { marginLeft: "auto", minWidth: 44 },
   sheetOverlay: {
     flex: 1,
-    backgroundColor: "#00000030",
+    backgroundColor: colors.softScrim,
     justifyContent: "flex-end",
   },
   drawerOverlay: { justifyContent: "flex-start", alignItems: "flex-start" },
+  drawerBackdrop: { backgroundColor: colors.softScrim },
   modalOverlay: { justifyContent: "center", alignItems: "center" },
   drawerHeading: { flexDirection: "row", alignItems: "center", paddingBottom: 4 },
   drawerTitle: { flex: 1, fontSize: 23, fontWeight: "700", letterSpacing: -0.45, color: nav.text },
@@ -442,7 +434,7 @@ export const styles = StyleSheet.create({
     justifyContent: "center",
     borderRadius: 9,
   },
-  sessionActionButtonText: { fontSize: 14, fontWeight: "600", color: colors.surface },
+  sessionActionButtonText: { fontSize: 14, fontWeight: "600", color: colors.onAccent },
   sessionRenameInput: {
     minHeight: 44,
     paddingHorizontal: 10,
@@ -463,8 +455,8 @@ export const styles = StyleSheet.create({
   headerGlassShadow: {
     flexShrink: 0,
     borderRadius: 24,
-    backgroundColor: "#ffffffb8",
-    shadowColor: "#303448",
+    backgroundColor: colors.composerGlass,
+    shadowColor: colors.shadow,
     shadowOpacity: 0.09,
     shadowRadius: 10,
     shadowOffset: { width: 0, height: 3 },
@@ -472,11 +464,11 @@ export const styles = StyleSheet.create({
   },
   headerMore: {
     borderRadius: 24,
-    borderColor: "#dedfe580",
+    borderColor: colors.glassBorder,
   },
   headerActions: {
     borderRadius: 24,
-    borderColor: "#dedfe580",
+    borderColor: colors.glassBorder,
     flexDirection: "row",
     alignItems: "center",
     gap: 2,
@@ -563,7 +555,7 @@ export const styles = StyleSheet.create({
     borderRadius: 24,
     paddingVertical: 11,
     paddingHorizontal: 12,
-    backgroundColor: "#ffffff90",
+    backgroundColor: colors.quietGlass,
     minHeight: 44,
   },
   statusDot: { width: 6, height: 6, borderRadius: 3 },
@@ -600,8 +592,8 @@ export const styles = StyleSheet.create({
     backgroundColor: "transparent",
     overflow: "hidden",
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: "#dcd7e6",
-    boxShadow: "0 3px 12px rgba(36, 27, 58, 0.09), 0 1px 2px rgba(36, 27, 58, 0.05)",
+    borderColor: colors.floatingBorder,
+    boxShadow: `0 3px 12px ${colors.shadow}17, 0 1px 2px ${colors.shadow}0d`,
   },
   webGlassBlur: {
     ...(Platform.OS === "web"
@@ -654,7 +646,7 @@ export const styles = StyleSheet.create({
     flexDirection: "row",
     gap: 8,
   },
-  actionText: { fontSize: 14, fontWeight: "500", color: colors.surface },
+  actionText: { fontSize: 14, fontWeight: "500", color: colors.onStrong },
   secondary: {
     backgroundColor: colors.surface,
     borderWidth: 1,
@@ -771,7 +763,7 @@ export const styles = StyleSheet.create({
     flexDirection: "row",
     padding: 6,
     borderRadius: 30,
-    backgroundColor: "#ffffffb0",
+    backgroundColor: colors.ambientGlass,
   },
   tab: {
     flex: 1,
@@ -942,7 +934,7 @@ export const styles = StyleSheet.create({
     gap: 10,
     alignItems: "flex-end",
     borderRadius: 20,
-    backgroundColor: "#ffffffc0",
+    backgroundColor: colors.cardGlass,
     flexShrink: 0,
   },
   voiceButton: {
@@ -996,4 +988,4 @@ export const styles = StyleSheet.create({
     gap: 8,
     justifyContent: "flex-end",
   },
-});
+}));

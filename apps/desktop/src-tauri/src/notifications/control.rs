@@ -448,8 +448,9 @@ pub async fn notification_control_reply(
     state: State<'_, Notifications>,
     id: String,
     phase: String,
-    notice: Notice,
+    mut notice: Notice,
 ) -> Result<Delivery, String> {
+    notice.locale = crate::language::current_locale(&app);
     reply(&app, &state, &id, &phase, &notice).await
 }
 async fn reply(
@@ -513,15 +514,22 @@ async fn reply(
             .map_err(storage_error)?;
     }
     if receipt.status != "sent" {
+        let locale = notice.locale;
         let _ = super::system(
             app,
             &Notice {
-                title: "Lumo · 聊天任务回复失败".into(),
+                title: locale
+                    .text("Lumo · 聊天任务回复失败", "Lumo · Task reply failed")
+                    .into(),
                 text: format!(
                     "{}\n{}",
                     c.name,
-                    receipt.detail.as_deref().unwrap_or("请检查连接")
+                    receipt
+                        .detail
+                        .as_deref()
+                        .unwrap_or(locale.text("请检查连接", "Check the connection"))
                 ),
+                locale,
             },
         );
     }

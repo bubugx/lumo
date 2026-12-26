@@ -73,6 +73,7 @@
 .git-shell > .git-navigation {
   width: 100%;
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
   min-height: 44px;
   padding: 5px 16px;
@@ -80,6 +81,12 @@
   border-inline-end: 0;
   border-bottom: 1px solid var(--git-line);
   background: var(--git-toolbar);
+}
+@container (max-width: 900px) {
+  .git-shell > .git-navigation {
+    gap: 4px;
+    padding-inline: 10px;
+  }
 }
 .git-shell .git-navigation button:not([data-ui]) {
   flex: none;
@@ -939,8 +946,7 @@
   }
   .git-header-actions .git-toolbar-action > span,
   .git-upstream,
-  .git-top-commit > svg,
-  .git-header-actions [aria-label="选择仓库"] > span {
+  .git-top-commit > svg {
     display: none;
   }
   .git-app .git-branch-open {
@@ -1150,9 +1156,7 @@
   }
 }
 @container (max-width:430px) {
-  .git-header-actions [aria-label="获取"],
-  .git-header-actions [aria-label="选择仓库"],
-  .git-header-actions [aria-label="刷新 Git"] {
+  .git-header-actions .git-refresh-button {
     display: none;
   }
   .git-app .git-branch-open {
@@ -1526,7 +1530,8 @@
   font-size: 11px;
 }
 .git-app .forge-view-tabs {
-  gap: 22px;
+  flex-wrap: wrap;
+  gap: 0 22px;
   padding-bottom: 0;
   margin-top: 18px;
 }
@@ -1535,7 +1540,7 @@
     display: flex;
   }
   .git-app .forge-view-tabs {
-    gap: 17px;
+    gap: 0 10px;
   }
   .git-app .forge-view-tabs > .lumo-button {
     font-size: 11px;
@@ -1628,10 +1633,7 @@
   }
 }
 @container (max-width:430px) {
-  .git-header-actions .git-toolbar-action:first-of-type,
-  .git-header-actions button[aria-label="获取"],
-  .git-header-actions button[aria-label="选择仓库"],
-  .git-header-actions button[aria-label="刷新 Git"] {
+  .git-header-actions .git-toolbar-action:first-of-type {
     display: none;
   }
   .git-header-actions {

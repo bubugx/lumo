@@ -1775,21 +1775,35 @@ mod tests {
     mod concurrency_cases;
     mod governance_cases;
     use super::*;
+
+    // Keep this field after HostStore. Rust drops fields in declaration order,
+    // and Windows cannot remove the directory while SQLite is still open.
+    pub(super) struct TestRoot(pub(super) std::path::PathBuf);
+    impl std::ops::Deref for TestRoot {
+        type Target = std::path::Path;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     struct Fixture {
-        root: std::path::PathBuf,
         store: HostStore,
+        root: TestRoot,
     }
     impl Fixture {
         fn new() -> Self {
             let root = std::env::temp_dir().join(format!("lumo-team-{}", uuid::Uuid::new_v4()));
             let store = HostStore::open(&root).unwrap();
             schema(&store).unwrap();
-            Self { root, store }
-        }
-    }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
+            Self {
+                store,
+                root: TestRoot(root),
+            }
         }
     }
     pub(super) fn spec() -> Spec {
@@ -2776,6 +2790,7 @@ mod permission_tests {
             crate::types::PermissionMode::Full
         ));
         assert!(b.request.prompt.contains("实际") || b.request.prompt.contains("团队已交付结果"));
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
@@ -2813,6 +2828,7 @@ mod migration_tests {
             )
             .unwrap();
         assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), original);
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

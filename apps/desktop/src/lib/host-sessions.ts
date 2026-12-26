@@ -23,17 +23,30 @@ export function projectHostSessions(
     !Number.isSafeInteger(revision) ||
     (revision as number) < 1
   )
-    throw new Error(t("宿主会话变更版本无效，当前会话未被修改", "The host returned an invalid chat revision. This chat was preserved."));
+    throw new Error(
+      t(
+        "宿主会话变更版本无效，当前会话未被修改",
+        "The host returned an invalid chat revision. This chat was preserved.",
+      ),
+    );
   const previous = snapshot.hostSessionRevision ?? 0;
   if (!Number.isSafeInteger(previous) || previous < 0)
-    throw new Error(t("本地会话变更版本无效，当前会话未被修改", "The local chat revision is invalid. This chat was preserved."));
+    throw new Error(
+      t(
+        "本地会话变更版本无效，当前会话未被修改",
+        "The local chat revision is invalid. This chat was preserved.",
+      ),
+    );
   if ((revision as number) <= previous)
     return {
       sessions: snapshot.sessions,
       hostSessionRevision: previous,
       hostEventCursor: event.sequence,
     };
-  if (revision !== previous + 1) throw new Error(t("宿主会话变更缺失，请重新同步会话", "A host chat update is missing. Resync the chat."));
+  if (revision !== previous + 1)
+    throw new Error(
+      t("宿主会话变更缺失，请重新同步会话", "A host chat update is missing. Resync the chat."),
+    );
   const mutation = event.data.mutation as
     | {
         create?: unknown;
@@ -66,7 +79,12 @@ export function projectHostSessions(
       !Object.keys(mutation.archive || {}).length &&
       !Object.keys(mutation.relocate || {}).length)
   )
-    throw new Error(t("宿主会话变更格式无效，当前会话未被修改", "The host returned an invalid update. This chat was preserved."));
+    throw new Error(
+      t(
+        "宿主会话变更格式无效，当前会话未被修改",
+        "The host returned an invalid update. This chat was preserved.",
+      ),
+    );
   const validId = (id: unknown): id is string =>
     typeof id === "string" &&
     id.length > 0 &&
@@ -75,22 +93,36 @@ export function projectHostSessions(
     !/[\u0000-\u001f\u007f-\u009f]/u.test(id);
   const ids = new Set(snapshot.sessions.map((s) => s.id));
   if (ids.size !== snapshot.sessions.length || snapshot.sessions.some((s) => !validId(s.id)))
-    throw new Error(t("本地会话列表存在重复或无效标识", "The local chat list contains duplicate or invalid IDs."));
+    throw new Error(
+      t("本地会话列表存在重复或无效标识", "The local chat list contains duplicate or invalid IDs."),
+    );
   const invalidated = new Set<string>();
   for (const id of mutation.invalidateNative) {
     if (!validId(id) || !ids.has(id) || invalidated.has(id))
-      throw new Error(t("需要失效的原生会话不存在或重复", "The native chat to retire is missing or duplicated."));
+      throw new Error(
+        t("需要失效的原生会话不存在或重复", "The native chat to retire is missing or duplicated."),
+      );
     invalidated.add(id);
   }
   for (const value of mutation.create) {
     const session = value as Session | null;
     if (!session || !validId(session.id) || !Array.isArray(session.messages) || ids.has(session.id))
-      throw new Error(t("新会话无效或标识已存在，原会话未被覆盖", "The new chat is invalid or its ID is already in use. The original chat was preserved."));
+      throw new Error(
+        t(
+          "新会话无效或标识已存在，原会话未被覆盖",
+          "The new chat is invalid or its ID is already in use. The original chat was preserved.",
+        ),
+      );
     ids.add(session.id);
   }
   for (const [id, at] of Object.entries(mutation.archive || {}))
     if (!validId(id) || !ids.has(id) || !Number.isSafeInteger(at) || at <= 0)
-      throw new Error(t("归档会话不存在或时间无效", "The archived chat is missing or has an invalid archive date."));
+      throw new Error(
+        t(
+          "归档会话不存在或时间无效",
+          "The archived chat is missing or has an invalid archive date.",
+        ),
+      );
   const validPath = (path: unknown): path is string =>
     typeof path === "string" &&
     /^(\/|[A-Za-z]:[\\/]|\\\\)/u.test(path) &&
@@ -105,7 +137,12 @@ export function projectHostSessions(
       !Array.isArray(location.projectDirectories) ||
       location.projectDirectories.some((project) => !project || !validPath(project.path))
     )
-      throw new Error(t("迁移会话不存在或执行目录无效", "The chat to move is missing or its working folder is invalid."));
+      throw new Error(
+        t(
+          "迁移会话不存在或执行目录无效",
+          "The chat to move is missing or its working folder is invalid.",
+        ),
+      );
   let sessions = snapshot.sessions.map((session) =>
     invalidated.has(session.id) || mutation.relocate?.[session.id]
       ? {

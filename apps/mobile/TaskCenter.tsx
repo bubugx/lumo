@@ -1,12 +1,11 @@
+import { NavigationModal } from "./NavigationModal";
 import { connectionMessage, localize, mobileLanguage } from "./mobile-copy";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   View,
   Text,
-  TextInput,
   ScrollView,
   StyleSheet,
-  Modal,
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
@@ -30,8 +29,8 @@ import {
 } from "@lumo/protocol/task-center";
 import { scheduleExclusionText } from "@lumo/protocol/schedule-exclusions";
 import { connection, type Snapshot } from "./connection";
-import { Pressable } from "./MobileControls";
-import { colors, navigationColors as nav } from "./mobile-theme";
+import { Pressable, ThemedTextInput } from "./MobileControls";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import Ionicons from "./MobileIcon";
 import { TaskInboxGuide } from "./TaskInboxGuide";
 import { TaskIndicator, type TaskIndicators } from "./TaskIndicator";
@@ -123,6 +122,8 @@ function Action({
   danger?: boolean;
   onPress: () => void;
 }) {
+  const { colors } = useMobileTheme();
+  const s = useStyles();
   return (
     <Pressable
       accessibilityRole="button"
@@ -136,14 +137,14 @@ function Action({
           <Ionicons
             name={icon as never}
             size={14}
-            color={primary ? colors.surface : danger ? colors.danger : colors.secondary}
+            color={primary ? colors.onStrong : danger ? colors.danger : colors.secondary}
           />
         )}
         {!iconOnly && (
           <Text
             style={[
               s.actionText,
-              primary && { color: colors.surface },
+              primary && { color: colors.onStrong },
               danger && { color: colors.danger },
             ]}
           >
@@ -173,13 +174,15 @@ function Field({
   placeholder?: string;
   numeric?: boolean;
 }) {
+  const { colors } = useMobileTheme();
+  const s = useStyles();
   return (
     <View style={s.field}>
       <Text style={s.label}>
         {label}
         {optional && <Text style={s.muted}> {localize("· 可选", "· Optional")}</Text>}
       </Text>
-      <TextInput
+      <ThemedTextInput
         accessibilityLabel={label}
         value={value}
         onChangeText={onChange}
@@ -251,6 +254,8 @@ export function TaskCenter({
   target?: TaskCenterTarget;
   onTargetOpened?: () => void;
 }) {
+  const { colors, nav } = useMobileTheme();
+  const s = useStyles();
   const [section, setSection] = useState<"inbox" | "schedules">("inbox"),
     [state, setState] = useState<TaskFilter>("all");
   const [visibleCount, setVisibleCount] = useState(30);
@@ -1494,7 +1499,7 @@ export function TaskCenter({
                 </ScrollView>
                 <View style={s.search}>
                   <Ionicons name="search-outline" size={14} color={colors.muted} />
-                  <TextInput
+                  <ThemedTextInput
                     value={query}
                     onChangeText={setQuery}
                     accessibilityLabel={localize("搜索任务", "Search tasks")}
@@ -1885,7 +1890,7 @@ export function TaskCenter({
         </>
       )}
       {managedTask && (
-        <Modal
+        <NavigationModal
           visible
           transparent
           animationType="none"
@@ -1995,10 +2000,10 @@ export function TaskCenter({
               />
             </View>
           </View>
-        </Modal>
+        </NavigationModal>
       )}
       {confirmation && (
-        <Modal
+        <NavigationModal
           visible
           transparent
           animationType="none"
@@ -2046,10 +2051,10 @@ export function TaskCenter({
               </View>
             </View>
           </View>
-        </Modal>
+        </NavigationModal>
       )}
       {reviewTask && (
-        <Modal
+        <NavigationModal
           visible
           transparent
           animationType="none"
@@ -2126,9 +2131,9 @@ export function TaskCenter({
               </View>
             </View>
           </KeyboardAvoidingView>
-        </Modal>
+        </NavigationModal>
       )}
-      <Modal
+      <NavigationModal
         visible={!!choice}
         transparent
         animationType="none"
@@ -2165,12 +2170,12 @@ export function TaskCenter({
             <Action title={localize("取消", "Cancel")} onPress={() => setChoice(undefined)} />
           </View>
         </View>
-      </Modal>
+      </NavigationModal>
     </View>
   );
 }
 
-const s = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors, nav }) => ({
   root: { flex: 1, minHeight: 0, backgroundColor: colors.surface },
   content: { paddingBottom: 20, paddingHorizontal: 16 },
   sectionBar: {
@@ -2391,7 +2396,7 @@ const s = StyleSheet.create({
   deleteArea: { flexDirection: "row", gap: 10, marginTop: 6 },
   days: { flexDirection: "row", gap: 4 },
   day: { minHeight: 40, flex: 1, alignItems: "center", justifyContent: "center", borderRadius: 6 },
-  overlay: { flex: 1, justifyContent: "flex-end", backgroundColor: "#27272740" },
+  overlay: { flex: 1, justifyContent: "flex-end", backgroundColor: colors.softScrim },
   sheet: {
     backgroundColor: colors.surface,
     borderTopLeftRadius: 17,
@@ -2409,4 +2414,4 @@ const s = StyleSheet.create({
     justifyContent: "space-between",
     gap: 12,
   },
-});
+}));

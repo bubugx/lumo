@@ -7,6 +7,7 @@ import {
 } from "@lumo/i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useSyncExternalStore } from "react";
 import { isLumoDesktop } from "./desktop-surface";
 
@@ -69,16 +70,19 @@ export function initializeLocale() {
     };
     subscribeLocale(updateDocument);
     updateDocument();
-    window.addEventListener("languagechange", store.refreshSystemLanguage);
     if (isLumoDesktop()) {
       const refresh = () => invoke<NativeLanguage>("get_app_language").then(applyNativeLanguage);
-      const guardedRefresh = () => refresh().catch(() => {});
-      await listen<NativeLanguage>("lumo-language-changed", ({ payload }) =>
-        applyNativeLanguage(payload),
+      const guardedRefresh = () => refresh().catch(store.refreshSystemLanguage);
+      await listen<NativeLanguage>(
+        "lumo-language-changed",
+        ({ payload }) => applyNativeLanguage(payload),
+        { target: getCurrentWindow().label },
       ).catch(() => {});
       window.addEventListener("focus", guardedRefresh);
+      window.addEventListener("languagechange", guardedRefresh);
       await guardedRefresh();
     } else {
+      window.addEventListener("languagechange", store.refreshSystemLanguage);
       window.addEventListener("storage", (event) => {
         if (event.key === storageKey || event.key === null) {
           store.setPreference(parseLanguagePreference(event.newValue));

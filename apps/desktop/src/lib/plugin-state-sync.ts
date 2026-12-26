@@ -3,10 +3,7 @@ import type { Hub } from "./hub-types";
 /** Only authorization changes need a persistence barrier. Streaming messages,
  * UI navigation and usage updates cannot change plugin permissions or roots. */
 export function pluginAuthorizationKey(
-  state: Pick<
-    Hub,
-    "plugins" | "sessions" | "workspaces" | "resources" | "activeWorkspace" | "activeSession"
-  > &
+  state: Pick<Hub, "plugins" | "sessions" | "workspaces" | "resources"> &
     Partial<Pick<Hub, "profiles" | "roles">>,
 ) {
   return JSON.stringify({
@@ -27,8 +24,6 @@ export function pluginAuthorizationKey(
     })),
     workspaces: state.workspaces.map((w) => ({ id: w.id, path: w.path })),
     resources: state.resources,
-    activeWorkspace: state.activeWorkspace,
-    activeSession: state.activeSession,
     profiles: state.profiles?.map(({ id, name, model, protocol, baseUrl }) => ({
       id,
       name,
@@ -40,7 +35,7 @@ export function pluginAuthorizationKey(
   });
 }
 const synced = new WeakMap<object, Promise<void>>();
-const latest = new WeakMap<object, { key: string; pending: Promise<void> }>();
+const latest = new WeakMap<object, { key: string; selection: string; pending: Promise<void> }>();
 export function syncPluginState(
   state: { save: () => Promise<void> } & Partial<
     Pick<
@@ -55,18 +50,21 @@ export function syncPluginState(
       | "roles"
     >
   >,
+  { includeSelection = true } = {},
 ): Promise<void> {
   if (state.plugins && state.sessions && state.workspaces && state.resources) {
     const key = pluginAuthorizationKey(state as Hub);
+    const selection = JSON.stringify([state.activeWorkspace, state.activeSession]);
     const previous = latest.get(state.save);
-    if (previous?.key === key) return previous.pending;
+    if (previous?.key === key && (!includeSelection || previous.selection === selection))
+      return previous.pending;
     const pending = Promise.resolve()
       .then(() => state.save())
       .catch((error) => {
         if (latest.get(state.save)?.pending === pending) latest.delete(state.save);
         throw error;
       });
-    latest.set(state.save, { key, pending });
+    latest.set(state.save, { key, selection, pending });
     return pending;
   }
   let pending = synced.get(state);

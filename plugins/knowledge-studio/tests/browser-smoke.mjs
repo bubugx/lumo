@@ -187,6 +187,9 @@ try {
   const mobile = await geometry();
   assert.ok(mobile.hit && mobile.bottom <= mobile.viewport && !mobile.overflow);
   await page.screenshot({ path: fileURLToPath(new URL("knowledge-mobile.png", out)) });
+  await f
+    .locator(".lumo-message-close")
+    .evaluateAll((items) => items.forEach((item) => item.click()));
   await f.locator("html").evaluate((node) => {
     node.lang = "en";
     window.dispatchEvent(new Event("lumo:language-change"));

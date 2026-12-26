@@ -360,18 +360,6 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   useEffect(() => {
     if (!activeShare) setShareTarget(undefined);
   }, [activeShare]);
-  const visibleLocalSession =
-    chatPage && !remoteTarget && !desktopDevice && !activeShare ? s.activeSession : "";
-  useEffect(() => {
-    if (!s.ready || !visibleLocalSession) return;
-    const acknowledge = () => {
-      if (document.visibilityState === "visible")
-        useHub.getState().markSessionViewed(visibleLocalSession);
-    };
-    acknowledge();
-    document.addEventListener("visibilitychange", acknowledge);
-    return () => document.removeEventListener("visibilitychange", acknowledge);
-  }, [s.ready, visibleLocalSession]);
   const taskBrowserSessionId = useTaskBrowser((state) => state.sessionId);
   const toolsPage = chatPage || (s.page === "inbox" && taskBrowserSessionId !== undefined);
   const toolSessionId =
@@ -444,6 +432,28 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   };
   const nativeMac = desktop && /Mac/.test(navigator.platform);
   const isPet = new URLSearchParams(location.search).has("pet");
+  const visibleLocalSession =
+    chatPage &&
+    !remoteTarget &&
+    !desktopDevice &&
+    !activeShare &&
+    !toolsExpanded &&
+    !isPet &&
+    !onboarding
+      ? s.activeSession
+      : "";
+  const localResult = s.sessions.find((session) => session.id === visibleLocalSession)?.result;
+  const unreadLocalResultId = localResult?.viewed ? undefined : localResult?.id;
+  useEffect(() => {
+    if (!s.ready || !visibleLocalSession || !unreadLocalResultId) return;
+    const acknowledge = () => {
+      if (!document.hidden)
+        useHub.getState().markSessionViewed(visibleLocalSession, unreadLocalResultId);
+    };
+    acknowledge();
+    document.addEventListener("visibilitychange", acknowledge);
+    return () => document.removeEventListener("visibilitychange", acknowledge);
+  }, [s.ready, visibleLocalSession, unreadLocalResultId]);
   const searchBinding = useAppShortcuts((state) => state.bindings.search);
   const searchTitle = t(
     "全局搜索（{0} / 双击 Shift）",

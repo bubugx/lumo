@@ -20,12 +20,14 @@ import { TerminalPane } from "./TerminalPane";
 import { AccountQuota } from "./AccountQuota";
 import { invalidateModelCatalogs } from "../lib/agent-models";
 import { agentDetectionKey } from "../lib/agent-detection";
+import { agentStatusText } from "../lib/agent-status-text";
 import { agentSelection, rememberAgentSelection } from "../lib/agent-selection";
 import { providerAccountSelection } from "../lib/provider-account-selection";
 import { useTerminals, watchTerminals } from "../lib/tool-resources";
 import "../provider-accounts.less";
 
 type PendingAccountAction = "login" | "logout" | "check" | "cancel";
+type AccountNotice = [chinese: string, english: string];
 const loginRequests = new Map<string, Promise<void>>();
 
 async function queueLogin(account: string, start: () => Promise<void>) {
@@ -101,6 +103,43 @@ export function ProviderInstancePicker({
   );
 }
 
+function HarnessSetup({ command }: { command: string }) {
+  return (
+    <>
+      <p>
+        {translate(
+          "默认模型需要 DeepSeek API Key。请在 Harness 中保存密钥，或设置环境变量 DEEPSEEK_API_KEY 后重启 Lumo。发送一条消息即可验证。",
+          "The default model needs a DeepSeek API key. Start Lumo with DEEPSEEK_API_KEY set or save the key in Harness. Send a message to verify access.",
+        )}
+      </p>
+      <details>
+        <summary>
+          <ChevronRight size={14} aria-hidden="true" />
+          {translate("在本机配置 Harness", "Configure Harness locally")}
+        </summary>
+        <p>
+          {translate("启动程序", "Launcher")} <code>{command}</code>
+        </p>
+        <p>
+          {translate(
+            "在终端运行上述程序并附加以下参数。如果自定义了 DSH_HOME，请确保与 Lumo 一致。",
+            "Run the launcher above in a terminal with these arguments. If you set a custom DSH_HOME, use the same one as Lumo.",
+          )}
+        </p>
+        <p>
+          <code>--profile web --host 127.0.0.1 --port 0</code>
+        </p>
+        <p>
+          {translate(
+            "在浏览器的「设置 → 模型」中保存 DeepSeek API Key，然后回到终端按 Ctrl+C 停止服务。",
+            "Save your DeepSeek API key under Settings → Models in the browser. Then press Ctrl+C in the terminal to stop the service.",
+          )}
+        </p>
+      </details>
+    </>
+  );
+}
+
 export function ProviderAccounts({
   agent,
   initialInstanceId,
@@ -134,7 +173,7 @@ export function ProviderAccounts({
   );
   const [name, setName] = useState("");
   const [newName, setNewName] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | AccountNotice>("");
   const [pending, setPending] = useState<PendingAccountAction>();
   const pendingAction = useRef<PendingAccountAction>(undefined);
   const busy = pending !== undefined;
@@ -148,7 +187,7 @@ export function ProviderAccounts({
   const [authError, setAuthError] = useState("");
   const [authRequest, setAuthRequest] = useState(0);
   const [confirmLogout, setConfirmLogout] = useState(false);
-  const [resultHint, setResultHint] = useState("");
+  const [resultHint, setResultHint] = useState<AccountNotice>();
   const hasInstances = supportsInstances(agent);
   const [loggingIn, setLoggingIn] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -194,7 +233,7 @@ export function ProviderAccounts({
     setAuth(undefined);
     setAuthError("");
     setConfirmLogout(false);
-    setResultHint("");
+    setResultHint(undefined);
     setError("");
     const current = { ...agent, instanceId: instance?.id };
     void call<typeof auth>("provider_account_options", { agent: current })
@@ -234,7 +273,7 @@ export function ProviderAccounts({
       setDetailsOpen(false);
       if (cancel) {
         setError("");
-        setResultHint(translate("已取消认证。", "Authentication cancelled."));
+        setResultHint(["已取消认证。", "Authentication cancelled."]);
       }
       return true;
     } catch (cause) {
@@ -291,59 +330,49 @@ export function ProviderAccounts({
       setDetailsOpen(false);
       setError(
         (current) =>
-          current ||
-          translate(
-            "认证进程已关闭，请重新登录。",
-            "The authentication process is closed. Please re-log in.",
-          ),
+          current || ["认证进程已关闭，请重新登录。", "Authentication closed. Sign in again."],
       );
       return;
     }
     void read(exitSuccess === true, exitSuccess === false).then((result) => {
       if (!exitSuccess || !mounted.current || loginTerminal.current !== login.id) return;
       if (auth?.interactive) {
-        setResultHint(
-          translate(
-            "认证命令已结束，模型访问权限将在执行任务时验证。",
-            "Authentication command has ended, model access permissions will be validated when executing tasks.",
-          ),
-        );
+        setResultHint([
+          "认证命令已结束，模型访问权限将在执行任务时验证。",
+          "The authentication command finished. Your next task will verify model access.",
+        ]);
       } else if (result?.readiness === (login.signOut ? "login_required" : "ready")) {
         const hub = useHub.getState();
         hub.update({ sessions: invalidateInstanceSessions(hub.sessions, agent.id, instance?.id) });
         setResultHint(
-          login.signOut
-            ? translate("已退出登录。", "Exiting login.")
-            : translate("账号认证已完成。", "Authentication for Account Completed."),
+          login.signOut ? ["已退出登录。", "Signed out."] : ["账号认证已完成。", "Signed in."],
         );
       } else if (result) {
         setResultHint(
           login.signOut
-            ? translate(
+            ? [
                 "已执行退出命令，请核对账号状态。",
-                "The exit command has been executed. Please check the account number status.",
-              )
-            : translate(
+                "Sign-out command finished. Check your account status.",
+              ]
+            : [
                 "登录状态待确认，可查看认证详情。",
-                "Login status to be confirmed. You can see the authentication details.",
-              ),
+                "Sign-in is unverified. Review the authentication details.",
+              ],
         );
       }
     });
     if (exitSuccess === false)
-      setError(
-        translate(
-          "认证未完成。可展开认证详情查看原因后重试。",
-          "Authentication is incomplete. Review the details and try again.",
-        ),
-      );
+      setError([
+        "认证未完成。可展开认证详情查看原因后重试。",
+        "Authentication is incomplete. Review the details and try again.",
+      ]);
   }, [agent.id, auth?.interactive, busy, instance?.id, loggingIn, login, read, terminal]);
   const start = useCallback(
     async (signOut = false) => {
       if (!auth || (selected && !instance) || (loggingIn && (signOut || login?.signOut))) return;
       if (!begin(signOut ? "logout" : "login")) return;
       setError("");
-      setResultHint("");
+      setResultHint(undefined);
       try {
         // A dialog closed during CLI startup still owns cleanup of its result.
         await queueLogin(accountKey(agent.id, instance?.id), async () => {
@@ -379,14 +408,16 @@ export function ProviderAccounts({
     },
     [agent, auth, begin, closeLogin, finish, instance, loggingIn, login?.signOut, selected],
   );
+  // Harness ships ACP independently of the optional TUI profile.
+  const harness = agent.id === "dsh" && agent.protocol === "acp";
   useEffect(() => {
-    if (!launchLogin || !auth || launched.current) return;
+    if (!launchLogin || !auth || harness || launched.current) return;
     launched.current = true;
     void start();
-  }, [auth, launchLogin, start]);
+  }, [auth, harness, launchLogin, start]);
   const accountLabel = instance?.name || translate("本机默认账号", "Default account");
   const statusDetail =
-    status?.detail ||
+    agentStatusText(status?.detail) ||
     (status?.installed === false ? translate("未找到 CLI。", "No CLI found.") : "");
   const activeLabel =
     instances.find((item) => item.id === activeAccount)?.name ||
@@ -410,7 +441,7 @@ export function ProviderAccounts({
           "Please manage certification through CLI or service provider.",
         )
       : auth?.interactive
-        ? auth.hint
+        ? agentStatusText(auth.hint)
         : !selected && auth
           ? translate(
               "可沿用现有 CLI 登录、API Key 或自定义模型配置。",
@@ -434,7 +465,11 @@ export function ProviderAccounts({
           <AgentMark agent={agent} size={32} />
           <div>
             <h3>{accountLabel}</h3>
-            {accountHint && <p>{accountHint}</p>}
+            {harness && auth ? (
+              <HarnessSetup command={status?.path || "dsh"} />
+            ) : (
+              accountHint && <p>{accountHint}</p>
+            )}
             {!auth && auth !== null && !authError && (
               <p role="status">
                 {translate("正在读取认证方式…", "Reading authentication mode...")}
@@ -541,15 +576,35 @@ export function ProviderAccounts({
                 </>
               ) : (
                 <>
-                  <UiButton
-                    className="primary"
-                    loading={pending === "login"}
-                    disabled={busy || (loggingIn && !canRetry)}
-                    onClick={() => void start()}
-                  >
-                    {pending !== "login" && <LogIn size={14} aria-hidden="true" />}
-                    {loginLabel}
-                  </UiButton>
+                  {harness ? (
+                    <details>
+                      <summary>
+                        <ChevronRight size={14} aria-hidden="true" />
+                        {translate(
+                          "已安装可选的 tui 配置？",
+                          "Already installed the optional tui profile?",
+                        )}
+                      </summary>
+                      <UiButton
+                        className="secondary"
+                        loading={pending === "login"}
+                        disabled={busy || loggingIn}
+                        onClick={() => void start()}
+                      >
+                        {translate("打开 TUI", "Open TUI")}
+                      </UiButton>
+                    </details>
+                  ) : (
+                    <UiButton
+                      className="primary"
+                      loading={pending === "login"}
+                      disabled={busy || (loggingIn && !canRetry)}
+                      onClick={() => void start()}
+                    >
+                      {pending !== "login" && <LogIn size={14} aria-hidden="true" />}
+                      {loginLabel}
+                    </UiButton>
+                  )}
                   {auth.canLogout && (
                     <UiButton
                       className="text-button"
@@ -563,11 +618,13 @@ export function ProviderAccounts({
                     className="secondary provider-auth-refresh"
                     disabled={busy || loggingIn}
                     onRefresh={() => {
-                      setResultHint("");
+                      setResultHint(undefined);
                       return read();
                     }}
                   >
-                    {translate("检查登录", "Check login")}
+                    {harness
+                      ? translate("重新检测", "Detect again")
+                      : translate("检查登录", "Check login")}
                   </RefreshButton>
                 </>
               )}
@@ -581,7 +638,7 @@ export function ProviderAccounts({
             {pending === "check" && (
               <p role="status">{translate("正在检查登录状态…", "Checking login status...")}</p>
             )}
-            {resultHint && <p role="status">{resultHint}</p>}
+            {resultHint && <p role="status">{translate(...resultHint)}</p>}
             {statusDetail && !loggingIn && <p role="status">{statusDetail}</p>}
             {login && (
               <section
@@ -667,7 +724,7 @@ export function ProviderAccounts({
             )}
           </div>
         )}
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert">{typeof error === "string" ? error : translate(...error)}</p>}
         {hasInstances && auth && (
           <AccountQuota
             agentId={agent.id}
@@ -767,12 +824,10 @@ export function ProviderAccounts({
                             ),
                           )
                         ) {
-                          setError(
-                            translate(
-                              "该账号仍有任务执行中，请先停止任务再移除。",
-                              "The account still has tasks running. Please stop the tasks first before removing.",
-                            ),
-                          );
+                          setError([
+                            "该账号仍有任务执行中，请先停止任务再移除。",
+                            "Stop this account’s running tasks before removing it.",
+                          ]);
                           return;
                         }
                         void dismissLogin().then((closed) => {

@@ -22,6 +22,7 @@ import {
   type UsageRecord,
   type UsageTrendPoint,
 } from "../lib/agent-usage";
+import { agentDiscoveryLabel, initialAgentDiscovery } from "../lib/agent-detection";
 import { agentSelection, rememberAgentSelection } from "../lib/agent-selection";
 import {
   useComputerConnection,
@@ -71,7 +72,15 @@ export function UsageViewer({
   const remoteSession =
     snapshot?.sessions.find((session) => session.id === remote?.sessionId) ||
     (connection?.authorization === "revoked" ? undefined : remoteSummary);
-  const { agents, detections, instances, selectedAgentId, selectedInstanceId, profileId } = useHub(
+  const {
+    agents,
+    discovery,
+    detections,
+    instances,
+    selectedAgentId,
+    selectedInstanceId,
+    profileId,
+  } = useHub(
     useShallow((state) => {
       const selected =
         showCurrentAgent && !remote
@@ -79,6 +88,7 @@ export function UsageViewer({
           : undefined;
       return {
         agents: state.agents,
+        discovery: initialAgentDiscovery(state),
         detections: state.detections,
         instances: state.providerInstances,
         selectedAgentId: selected?.agentId,
@@ -157,7 +167,9 @@ export function UsageViewer({
   else if (!agent || !supportsQuota(agent, instanceId))
     status = translate("暂不支持查询订阅额度", "Subscription quota checks are unavailable");
   else if (!installed)
-    status = translate("未检测到 CLI，暂无法查询额度", "CLI not detected, cannot query amount");
+    status =
+      agentDiscoveryLabel(discovery) ??
+      translate("未检测到 CLI，暂无法查询额度", "CLI not detected, cannot query amount");
   else if (summary)
     status = `${summary.name} ${read?.error ? translate("上次剩余", "Tasks remaining from last round") : translate("剩余", "Remaining")} ${quotaRemaining(summary.window.usedPercent)}`;
   else if (read?.error) status = read.error;
@@ -290,11 +302,12 @@ function UsageOverview({
   refreshAccounts: () => Promise<void>;
 }) {
   const state = useHub(
-    useShallow(({ agents, detections, providerInstances, usageRecords }) => ({
-      agents,
-      detections,
-      providerInstances,
-      usageRecords,
+    useShallow((hub) => ({
+      agents: hub.agents,
+      discovery: initialAgentDiscovery(hub),
+      detections: hub.detections,
+      providerInstances: hub.providerInstances,
+      usageRecords: hub.usageRecords,
     })),
   );
   const quotas = useHub((hub) => hub.agentQuotas);
@@ -338,7 +351,8 @@ function UsageOverview({
           ? translate("账号已移除", "Account removed")
           : !supported
             ? translate("暂不支持查询订阅额度", "Subscription quota checks are unavailable")
-            : translate("未检测到 CLI", "CLI not detected");
+            : (agentDiscoveryLabel(state.discovery) ??
+              translate("未检测到 CLI", "CLI not detected"));
       return {
         ...row,
         key,
@@ -382,6 +396,15 @@ function UsageOverview({
           )}
         </div>
         <div className="usage-overview-actions">
+          {state.discovery === "failed" && (
+            <RefreshButton
+              className="text-button"
+              aria-label={translate("重新检测 Agent", "Recheck agents")}
+              onRefresh={() => useHub.getState().detect()}
+            >
+              {translate("重新检测", "Recheck")}
+            </RefreshButton>
+          )}
           {someQueryable && (
             <RefreshButton className="text-button" onRefresh={refreshAccounts}>
               {translate("刷新全部", "Refresh All")}

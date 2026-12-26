@@ -1,18 +1,10 @@
+import { NavigationModal } from "./NavigationModal";
 import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Image,
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { ActivityIndicator, Image, Pressable, ScrollView, Text, View } from "react-native";
 import Ionicons from "./MobileIcon";
 import { connection } from "./connection";
-import { colors } from "./mobile-theme";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import { messageImageCache, type MessageImageScope } from "./message-image-cache";
 
 type Props = {
@@ -31,6 +23,8 @@ export function MessageImage({
   name = localize("图片", "Image"),
   version,
 }: Props) {
+  const { colors } = useMobileTheme();
+  const s = useStyles();
   const deviceId = connection.state.activeDeviceId || "";
   const scope: MessageImageScope = {
     deviceId,
@@ -160,7 +154,7 @@ export function MessageImage({
         </Pressable>
       )}
       {open && (
-        <Modal
+        <NavigationModal
           visible
           transparent
           animationType="fade"
@@ -226,12 +220,12 @@ export function MessageImage({
               />
             </ScrollView>
           </View>
-        </Modal>
+        </NavigationModal>
       )}
     </View>
   );
 }
-const s = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors }) => ({
   root: { marginVertical: 8, alignSelf: "flex-start", maxWidth: "100%" },
   thumbnail: { width: 148, height: 104, borderRadius: 10, backgroundColor: colors.rail },
   placeholder: {
@@ -251,4 +245,4 @@ const s = StyleSheet.create({
   close: { minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center" },
   imageBody: { flexGrow: 1, justifyContent: "center", alignItems: "center" },
   large: { width: "100%", height: 540 },
-});
+}));

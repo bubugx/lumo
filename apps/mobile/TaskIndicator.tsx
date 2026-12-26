@@ -1,13 +1,13 @@
 import { localize } from "./mobile-copy";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { taskInboxStage, type TaskInboxItem } from "@lumo/protocol/task-inbox";
 import { sessionResultReadCapability } from "@lumo/protocol/remote-types";
 import type { MobileSession } from "./connection-types";
 import { connection } from "./connection";
-import { colors } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import { taskArchived } from "./task-center-state";
 
 type ResultIndicator = {
@@ -36,14 +36,15 @@ export const indicatorLabels = {
   },
 };
 
-const dotColors = {
-  approval: "#e0a11b",
-  review: "#e0a11b",
-  completed: "#287848",
-  error: colors.danger,
-};
-
 export function TaskIndicator({ kind }: { kind: Indicator["kind"] }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
+  const dotColors = {
+    approval: colors.warning,
+    review: colors.warning,
+    completed: colors.mint,
+    error: colors.danger,
+  };
   return (
     <View aria-hidden style={styles.sessionStatus} testID={`task-indicator-${kind}`}>
       {kind === "running" ? (
@@ -118,6 +119,7 @@ const storageKey = "lumo.viewed-task-results.v1";
 
 export function useTaskIndicators(deviceId?: string) {
   const [viewed, setViewed] = useState<Record<string, string>>({});
+  const lastSessionReceipt = useRef<string | undefined>(undefined);
   useEffect(() => {
     void AsyncStorage.getItem(storageKey)
       .then((raw) => {
@@ -160,17 +162,29 @@ export function useTaskIndicators(deviceId?: string) {
     const indicator = sessionIndicator(session);
     if (!indicator || !("id" in indicator)) return;
     markViewed(indicator);
+    const device = deviceId ? connection.snapshotFor(deviceId) : undefined;
     if (
       deviceId &&
       indicator.resultId &&
-      connection.snapshotFor(deviceId)?.snapshot.capabilities?.includes(sessionResultReadCapability)
+      device?.snapshot.capabilities?.includes(sessionResultReadCapability)
     ) {
+      // Keep live snapshots of the same result from sending the receipt again.
+      const receipt = JSON.stringify([
+        deviceId,
+        device.connectionEpoch,
+        session.id,
+        indicator.resultId,
+      ]);
+      if (lastSessionReceipt.current === receipt) return;
+      lastSessionReceipt.current = receipt;
       void connection
         .requestToDevice(deviceId, "mark_session_viewed", {
           sessionId: session.id,
           resultId: indicator.resultId,
         })
-        .catch(() => {});
+        .catch(() => {
+          if (lastSessionReceipt.current === receipt) lastSessionReceipt.current = undefined;
+        });
     }
   };
   return {

@@ -1,23 +1,28 @@
+import { ThemedTextInput } from "./MobileControls";
+import { NavigationModal } from "./NavigationModal";
 import { localize } from "./mobile-copy";
+import { messageFilePreviewLimit } from "@lumo/protocol/message-files";
 import React, { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Image,
   Linking,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
-  StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { connection, type MobileSession } from "./connection";
-import { colors } from "./mobile-theme";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import Ionicons from "./MobileIcon";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { listenForArtifactSwipe, useArtifactSwipe } from "./artifact-swipe";
-import { FilePreviewNavigation, FilePreviewSurface, filePreviewStyles } from "./FilePreviewChrome";
+import {
+  FilePreviewNavigation,
+  FilePreviewSurface,
+  useFilePreviewStyles,
+} from "./FilePreviewChrome";
 
 type ArtifactPage = { data: string; bytes: number; revision?: string; nextOffset: number | null };
 type CachedArtifact = {
@@ -45,17 +50,35 @@ function remember(key: string, page: ArtifactPage, plain: boolean, blob?: Blob) 
 }
 type Artifact = { path: string; name: string; extension: string };
 const ArtifactContext = createContext<((href: string) => void) | undefined>(undefined);
-export function ArtifactTextLink({ href, children }: { href: string; children: React.ReactNode }) {
+export function ArtifactTextLink({
+  href,
+  children,
+  showFileIcon = false,
+}: {
+  href: string;
+  children: React.ReactNode;
+  showFileIcon?: boolean;
+}) {
+  const { colors } = useMobileTheme();
   const open = useContext(ArtifactContext);
+  const localFile =
+    /^(?:file:|[a-z]:[\\/])/i.test(href) || !/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(href);
+  const path = showFileIcon && localFile ? pathOf(href) : "";
   return (
     <Text
       accessibilityRole="link"
-      style={{ color: colors.accent }}
+      style={{ color: colors.messageLink, textDecorationLine: "none" }}
       onPress={() => {
         if (/^https?:\/\//i.test(href)) void Linking.openURL(href);
         else open?.(href);
       }}
     >
+      {path ? (
+        <>
+          <FileTypeIcon path={path} size={14} />
+          {"\u00a0"}
+        </>
+      ) : null}
       {children}
     </Text>
   );
@@ -105,8 +128,12 @@ export function ArtifactScope({
   sessionId: string;
   children: React.ReactNode;
 }) {
+  const { colors } = useMobileTheme();
+  const s = useStyles();
+  const filePreviewStyles = useFilePreviewStyles();
   const [selected, setSelected] = useState<Artifact & { messageId: string; time: number }>();
   const [showFiles, setShowFiles] = useState(false);
+  const [expandedArtifacts, setExpandedArtifacts] = useState(false);
   const [search, setSearch] = useState("");
   const session = connection.state.snapshot.sessions.find((s) => s.id === sessionId);
   const groups: {
@@ -423,6 +450,14 @@ export function ArtifactScope({
       setDownloadBusy(false);
     }
   };
+  const artifactCount = message.artifacts?.length || 0;
+  const toggleArtifacts = expandedArtifacts
+    ? localize("收起产物", "Collapse outputs")
+    : localize(
+        "再显示 {1} 个产物",
+        "Show {1} more outputs",
+        artifactCount - messageFilePreviewLimit,
+      );
   return (
     <ArtifactContext.Provider value={open}>
       {children}
@@ -434,7 +469,10 @@ export function ArtifactScope({
           <Text style={s.muted}>
             {localize("交付产物 ·", "Deliverables ·")} {message.artifacts.length}
           </Text>
-          {message.artifacts.map((file) => (
+          {(expandedArtifacts
+            ? message.artifacts
+            : message.artifacts.slice(0, messageFilePreviewLimit)
+          ).map((file) => (
             <Pressable
               key={file.path}
               accessibilityRole="button"
@@ -442,9 +480,9 @@ export function ArtifactScope({
               onPress={() => open(file.path)}
               style={s.card}
             >
-              <Ionicons name="document-text-outline" color={colors.secondary} size={21} />
+              <FileTypeIcon path={file.path} size={21} />
               <View style={{ flex: 1, minWidth: 0 }}>
-                <Text numberOfLines={2} style={s.text}>
+                <Text numberOfLines={2} style={filePreviewStyles.text}>
                   {file.name}
                 </Text>
                 <Text style={s.muted}>{file.extension}</Text>
@@ -452,10 +490,26 @@ export function ArtifactScope({
               <Ionicons name="chevron-forward" size={17} color={colors.muted} />
             </Pressable>
           ))}
+          {message.artifacts.length > messageFilePreviewLimit && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={toggleArtifacts}
+              accessibilityState={{ expanded: expandedArtifacts }}
+              onPress={() => setExpandedArtifacts(!expandedArtifacts)}
+              style={s.moreArtifacts}
+            >
+              <Text style={filePreviewStyles.text}>{toggleArtifacts}</Text>
+              <Ionicons
+                name={expandedArtifacts ? "chevron-down" : "chevron-forward"}
+                size={14}
+                color={colors.muted}
+              />
+            </Pressable>
+          )}
         </View>
       )}
       {!!selected && (
-        <Modal
+        <NavigationModal
           visible
           animationType="slide"
           statusBarTranslucent
@@ -463,8 +517,8 @@ export function ArtifactScope({
           onRequestClose={closePreview}
         >
           <FilePreviewSurface {...swipe} testID="mobile-artifact-preview">
-            <View style={s.header} testID="mobile-artifact-header">
-              <Text numberOfLines={1} style={[s.text, { flex: 1 }]}>
+            <View style={filePreviewStyles.header} testID="mobile-artifact-header">
+              <Text numberOfLines={1} style={[filePreviewStyles.text, { flex: 1 }]}>
                 {selected.name}
               </Text>
               <Pressable
@@ -472,7 +526,7 @@ export function ArtifactScope({
                 accessibilityLabel={localize("下载产物", "Download artifact")}
                 disabled={!displayReady || downloadBusy}
                 onPress={() => void save()}
-                style={s.action}
+                style={filePreviewStyles.action}
               >
                 <Ionicons name="download-outline" size={22} color={colors.text} />
               </Pressable>
@@ -480,7 +534,7 @@ export function ArtifactScope({
                 accessibilityRole="button"
                 accessibilityLabel={localize("刷新产物预览", "Refresh artifact preview")}
                 disabled={busy || downloadBusy}
-                style={s.action}
+                style={filePreviewStyles.action}
                 onPress={() => {
                   for (const key of artifactCache.keys()) {
                     const [scope, path] = JSON.parse(key) as [string, string];
@@ -496,7 +550,7 @@ export function ArtifactScope({
                 accessibilityRole="button"
                 accessibilityLabel={localize("关闭产物预览", "Close artifact preview")}
                 onPress={closePreview}
-                style={s.action}
+                style={filePreviewStyles.action}
               >
                 <Ionicons name="close" size={24} color={colors.text} />
               </Pressable>
@@ -522,14 +576,14 @@ export function ArtifactScope({
                   "Artifacts grouped by conversation turn",
                 )}
               >
-                <TextInput
+                <ThemedTextInput
                   accessibilityLabel={localize("搜索会话产物", "Search conversation artifacts")}
                   placeholder={localize("搜索产物或本轮需求…", "Search artifacts or requests…")}
                   placeholderTextColor={colors.muted}
                   value={search}
                   onChangeText={setSearch}
                   style={[
-                    s.text,
+                    filePreviewStyles.text,
                     {
                       minHeight: 44,
                       borderWidth: 1,
@@ -551,7 +605,7 @@ export function ArtifactScope({
                   .filter((group) => group.files.length)
                   .map((group) => (
                     <View key={group.round} style={{ gap: 8 }}>
-                      <Text style={s.text}>
+                      <Text style={filePreviewStyles.text}>
                         {group.round ? localize("第 {1} 轮", "Turn {1}", group.round) : group.title}{" "}
                         · {group.files.length} {localize("个产物", "artifacts")}
                       </Text>
@@ -580,13 +634,9 @@ export function ArtifactScope({
                               },
                           ]}
                         >
-                          <Ionicons
-                            name="document-text-outline"
-                            size={20}
-                            color={colors.secondary}
-                          />
+                          <FileTypeIcon path={file.path} size={21} />
                           <View style={{ flex: 1, minWidth: 0 }}>
-                            <Text numberOfLines={2} style={s.text}>
+                            <Text numberOfLines={2} style={filePreviewStyles.text}>
                               {file.name}
                             </Text>
                             <Text style={s.muted}>{file.extension}</Text>
@@ -614,7 +664,9 @@ export function ArtifactScope({
                       color={colors.accent}
                     />
                   )}
-                  {!!error && <Text style={[s.text, { padding: 16 }]}>{error}</Text>}
+                  {!!error && (
+                    <Text style={[filePreviewStyles.text, { padding: 16 }]}>{error}</Text>
+                  )}
                   {displayReady && (
                     <ArtifactBody
                       key={`${selected.messageId}:${selected.path}:${offset}`}
@@ -633,23 +685,27 @@ export function ArtifactScope({
                   )}
                 </View>
                 {displayReady && (offset > 0 || nextOffset !== null) && (
-                  <View style={s.header}>
+                  <View style={filePreviewStyles.header}>
                     {offset > 0 && (
                       <Pressable
                         accessibilityRole="button"
-                        style={s.action}
+                        style={filePreviewStyles.action}
                         onPress={() => setOffset(0)}
                       >
-                        <Text style={s.text}>{localize("回到开头", "Back to start")}</Text>
+                        <Text style={filePreviewStyles.text}>
+                          {localize("回到开头", "Back to start")}
+                        </Text>
                       </Pressable>
                     )}
                     {nextOffset !== null && (
                       <Pressable
                         accessibilityRole="button"
-                        style={s.action}
+                        style={filePreviewStyles.action}
                         onPress={() => setOffset(nextOffset)}
                       >
-                        <Text style={s.text}>{localize("下一段", "Next section")}</Text>
+                        <Text style={filePreviewStyles.text}>
+                          {localize("下一段", "Next section")}
+                        </Text>
                       </Pressable>
                     )}
                   </View>
@@ -657,7 +713,7 @@ export function ArtifactScope({
               </>
             )}
           </FilePreviewSurface>
-        </Modal>
+        </NavigationModal>
       )}
     </ArtifactContext.Provider>
   );
@@ -675,6 +731,8 @@ function ArtifactBody({
   plain: boolean;
   onSwipe?: (direction: -1 | 1) => void;
 }) {
+  const { colors } = useMobileTheme();
+  const filePreviewStyles = useFilePreviewStyles();
   const frame = useRef<HTMLIFrameElement>(null);
   const swipeId = useId();
   const relayTouch = (event: React.TouchEvent<HTMLIFrameElement>) => {
@@ -764,7 +822,10 @@ function ArtifactBody({
       : new TextDecoder().decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
     return (
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }}>
-        <Text selectable style={[s.text, { fontFamily: "monospace", lineHeight: 23 }]}>
+        <Text
+          selectable
+          style={[filePreviewStyles.text, { fontFamily: "monospace", lineHeight: 23 }]}
+        >
           {text}
         </Text>
       </ScrollView>
@@ -781,7 +842,7 @@ function ArtifactBody({
       }}
     >
       <Ionicons name="document-outline" size={40} color={colors.muted} />
-      <Text style={s.text}>
+      <Text style={filePreviewStyles.text}>
         {localize(
           "使用右上角下载，在设备上的应用中查看此文件。",
           "Download this file from the top-right corner to open it in an app on your device.",
@@ -790,8 +851,15 @@ function ArtifactBody({
     </View>
   );
 }
-const s = StyleSheet.create({
-  ...filePreviewStyles,
+const useStyles = createThemedStyles(({ colors }) => ({
+  moreArtifacts: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 8,
+    minHeight: 44,
+    paddingHorizontal: 4,
+  },
   muted: { color: colors.muted, fontSize: 12 },
   card: {
     flexDirection: "row",
@@ -803,4 +871,4 @@ const s = StyleSheet.create({
     borderRadius: 12,
     minHeight: 60,
   },
-});
+}));

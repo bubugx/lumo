@@ -9,15 +9,14 @@ export async function verifySettingsReadability({ page, origin, output }) {
       await page.goto(`${origin}?panel=${panel}&theme=${theme}`);
       await page.waitForLoadState("networkidle");
       if (panel === "general") {
-        const trigger = page.getByRole("button", { name: "使用说明", exact: true });
+        const trigger = page.getByRole("combobox", { name: "界面语言", exact: true });
         await trigger.focus();
-        assert.notEqual(
-          await trigger.evaluate((element) => getComputedStyle(element).boxShadow),
-          "none",
-        );
         await page.keyboard.press("Enter");
-        await page.getByRole("dialog", { name: "语音输入使用说明" }).waitFor();
-        await page.screenshot({ path: join(output, `after-keyboard-help-${theme}.png`) });
+        await page.getByRole("listbox").waitFor();
+        await page.screenshot({ path: join(output, `after-keyboard-language-${theme}.png`) });
+        await page.keyboard.press("Escape");
+        await page.getByRole("listbox").waitFor({ state: "hidden" });
+        assert(await trigger.evaluate((element) => document.activeElement === element));
       }
       const result = await page.evaluate(() => {
         const canvas = document.createElement("canvas");
@@ -40,7 +39,7 @@ export async function verifySettingsReadability({ page, origin, output }) {
         };
         return [
           ...document.querySelectorAll(
-            ".voice-settings-actions button,.voice-settings-help strong,.voice-settings-help p,.settings-help summary,.settings-help p,.setting-row strong,.setting-row p",
+            ".dictation-actions button,.settings-help summary,.settings-help p,.setting-row strong,.setting-row p",
           ),
         ]
           .filter(

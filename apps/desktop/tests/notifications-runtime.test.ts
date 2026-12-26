@@ -19,6 +19,8 @@ import {
   flushScheduledNotifications,
   scheduledNotificationText,
 } from "../src/lib/schedule-notifications";
+import { setLanguagePreference } from "../src/lib/i18n";
+import { settingsMessage } from "../src/lib/settings-messages";
 import { runDueSchedules, runScheduledTask, saveScheduledTask } from "../src/lib/schedules";
 function plan(patch: Partial<ScheduledTask> = {}): ScheduledTask {
   return {
@@ -40,7 +42,8 @@ function plan(patch: Partial<ScheduledTask> = {}): ScheduledTask {
 }
 const current = () => fixture.state.schedules[0] as ScheduledTask;
 const record = () => current().runs[0];
-beforeEach(() => {
+beforeEach(async () => {
+  await setLanguagePreference("zh-CN");
   fixture.call.mockReset().mockImplementation(async (command: string, args: any) => {
     if (command !== "notification_deliver") return null;
     return (args.channelIds.length ? args.channelIds : ["system"]).map((channelId: string) => ({
@@ -294,6 +297,52 @@ describe("scheduled notifications", () => {
         }),
       }),
     );
+  });
+  it("uses English for notification titles, fallbacks, and file labels while preserving task output", async () => {
+    await setLanguagePreference("en");
+    const task = plan();
+    const run = {
+      id: "run",
+      sessionId: "session",
+      started: 1,
+      status: "completed" as const,
+      result: {
+        text: "日报已经生成",
+        files: [{ path: "/private/日报.md", name: "日报.md", extension: "MD" }],
+      },
+    };
+    expect(scheduledNotificationText(task, run)).toEqual({
+      title: "Lumo · 日报 · Completed",
+      text: "日报已经生成\n\nOutput files: 日报.md\nOpen them in Lumo.",
+    });
+    expect(scheduledNotificationText(task, { ...run, result: undefined }).text).toBe(
+      "Scheduled task status: Completed. Open Lumo for run details.",
+    );
+    expect(
+      scheduledNotificationText(task, {
+        ...run,
+        result: undefined,
+        detail: "Agent 未安装",
+      }).text,
+    ).toBe("The agent is not installed.");
+  });
+
+  it("localizes native messages using the current language while preserving unknown diagnostics", async () => {
+    const validation = "快捷键无效或重复";
+    expect(settingsMessage(validation)).toBe(validation);
+    await setLanguagePreference("en");
+    expect(settingsMessage(validation)).toBe(
+      "Choose a valid shortcut that is not already assigned.",
+    );
+    expect(settingsMessage("平台拒绝通知（错误码 403）")).toContain("code 403");
+    expect(settingsMessage("请填写 webhookUrl")).toBe("Enter the webhook URL.");
+    const diagnostic = "Vendor: 网络错误 (error 53)";
+    expect(settingsMessage(diagnostic)).toBe(diagnostic);
+    expect(settingsMessage("Error: Lumo 远程连接未开启或已关闭")).toBe(
+      "Remote connections are off. Turn them on to continue.",
+    );
+    await setLanguagePreference("zh-CN");
+    expect(settingsMessage(validation)).toBe(validation);
   });
   it("saves binding changes with normal schedule conflict protection and rejects malformed IDs", async () => {
     const original = current();

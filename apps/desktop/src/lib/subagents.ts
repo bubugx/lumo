@@ -1,3 +1,4 @@
+import { coldEstimate, pendingBlockPages, readSearchBlocks } from "./snapshot-pages";
 import type { Message, Session, ToolBlock } from "./types";
 
 export type Subagent = {
@@ -21,6 +22,7 @@ export const subagentStateLabels: Record<Subagent["state"], string> = {
 };
 type Data = Record<string, unknown>;
 const parsed = new WeakMap<ToolBlock, Data | null>();
+const historicalRecords = new WeakMap<Message, ToolBlock[]>();
 function record(value: unknown): Data {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Data) : {};
 }
@@ -67,6 +69,23 @@ function toolData(block: ToolBlock): Data | null {
   parsed.set(block, data);
   return data;
 }
+
+export function subagentToolBlocks(blocks: ToolBlock[]) {
+  return blocks.filter(toolData);
+}
+
+export function pendingSubagentPages(message: Message) {
+  if (
+    message.role === "assistant" &&
+    !historicalRecords.has(message) &&
+    coldEstimate(message)?.lengths.includes(-1)
+  )
+    return pendingBlockPages(message);
+}
+
+export function rememberSubagentRecords(message: Message, blocks: ToolBlock[]) {
+  historicalRecords.set(message, blocks);
+}
 function childState(value: unknown): Subagent["state"] | undefined {
   switch (value) {
     case "pendingInit":
@@ -107,7 +126,12 @@ export function sessionSubagents(session?: Pick<Session, "messages">): Subagent[
   );
   for (const message of session?.messages || []) {
     if (message.role !== "assistant") continue;
-    for (const block of message.blocks) {
+    const records =
+      historicalRecords.get(message) ??
+      (coldEstimate(message)?.lengths.every((length) => length >= 0)
+        ? []
+        : readSearchBlocks(message));
+    for (const block of records) {
       const data = toolData(block);
       if (!data) continue;
       const native = data.type === "collabAgentToolCall";

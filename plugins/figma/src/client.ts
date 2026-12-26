@@ -1,3 +1,5 @@
+import { t as tr } from "./locale.ts";
+
 // A panel owns one credential context. Reopening is covered by the host's
 // credential-scoped disk cache; switching nodes shares both data and requests.
 export function createDesignClient(invoke) {
@@ -58,7 +60,13 @@ export function createDesignClient(invoke) {
               if (image) item.resolve(image);
               else
                 item.reject(
-                  Error(result.errors?.[item.args.nodeId] || "此节点无法生成预览，请选择其他画框"),
+                  Error(
+                    result.errors?.[item.args.nodeId] ||
+                      tr(
+                        "此节点无法生成预览，请选择其他画框",
+                        "This node cannot be previewed. Select another frame.",
+                      ),
+                  ),
                 );
             }
           } catch (error) {

@@ -1,4 +1,5 @@
-import { getLocale, t as translate } from "../lib/i18n";
+import { t as translate, useLocale } from "../lib/i18n";
+import { settingsMessage } from "../lib/settings-messages";
 import { PagedFilePreview } from "./PagedFilePreview";
 import { Button, ErrorState, MessageFeedback } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
@@ -41,6 +42,7 @@ function LocalScheduleRunDetails({
   onClose: () => void;
   initialPath?: string;
 }) {
+  const locale = useLocale();
   const s = useHub();
   const session = s.sessions.find((t) => t.id === run.sessionId);
   const state = scheduledRunState(run, session);
@@ -129,7 +131,7 @@ function LocalScheduleRunDetails({
     >
       <div className="schedule-detail">
         <div className="schedule-detail-meta">
-          <time>{new Date(run.started).toLocaleString(getLocale())}</time>
+          <time>{new Date(run.started).toLocaleString(locale)}</time>
           <span>
             {state.dispatchState === "unknown"
               ? translate("派发待核对", "Dispatch for review")
@@ -148,36 +150,44 @@ function LocalScheduleRunDetails({
                         : translate("待执行", "Ready to run")}
           </span>
         </div>
-        {state.detail && <p className="schedule-muted">{state.detail}</p>}
+        {state.detail && <p className="schedule-muted">{settingsMessage(state.detail)}</p>}
         {run.notification && (
           <section
             className="notification-receipts"
-            aria-label={translate("通知发送状态", "Notify status")}
+            aria-label={translate("通知发送状态", "Notification delivery")}
           >
             <h3>
               {translate("消息通知 ·", "Message notification ·")}{" "}
               {
                 {
-                  pending: translate("等待任务结束", "Waiting for the mission to end."),
+                  pending: translate("等待任务结束", "Waiting for the task to finish"),
                   sending: translate("发送中", "Sending"),
-                  sent: translate("已提交发送", "Submitted and sent"),
-                  error: translate("发送失败或未确认", "Sending failed or not confirmed"),
-                  unknown: translate("发送结果待核对", "Send results to be verified"),
+                  sent: translate("已提交发送", "Sent"),
+                  error: translate("发送失败或未确认", "Failed or unconfirmed"),
+                  unknown: translate("发送结果待核对", "Delivery needs verification"),
                 }[run.notification.state]
               }
             </h3>
-            {run.notification.detail && <p className="schedule-muted">{run.notification.detail}</p>}
+            {run.notification.detail && (
+              <p className="schedule-muted">{settingsMessage(run.notification.detail)}</p>
+            )}
             {!!run.notification.receipts?.length && (
               <ul>
                 {run.notification.receipts.map((receipt) => (
                   <li key={receipt.channelId}>
-                    {receipt.name} ·{" "}
+                    {receipt.channelId === "system"
+                      ? translate("系统通知", "System notification")
+                      : receipt.name === "渠道已删除" &&
+                          receipt.detail === "通知渠道已删除，请重新绑定"
+                        ? translate("渠道已删除", "Deleted channel")
+                        : receipt.name}{" "}
+                    ·{" "}
                     {receipt.status === "sent"
-                      ? translate("已提交发送", "Submitted and sent")
+                      ? translate("已提交发送", "Sent")
                       : receipt.status === "unknown"
-                        ? translate("结果待核对", "Results to be verified")
-                        : translate("发送失败", "Send failed")}
-                    {receipt.detail && <p>{receipt.detail}</p>}
+                        ? translate("结果待核对", "Delivery unconfirmed")
+                        : translate("发送失败", "Delivery failed")}
+                    {receipt.detail && <p>{settingsMessage(receipt.detail)}</p>}
                   </li>
                 ))}
               </ul>

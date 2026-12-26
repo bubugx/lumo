@@ -21,6 +21,7 @@
     ".": "./index.ts",
     "./native-wire": "./native-wire.ts",
     "./message-text": "./message-text.ts",
+    "./message-files": "./message-files.ts",
     "./conversation-share": "./conversation-share.ts",
     "./approval-details": "./approval-details.ts",
     "./activity": "./activity.ts",

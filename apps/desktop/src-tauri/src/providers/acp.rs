@@ -65,18 +65,21 @@ impl ProviderAdapter for Acp {
                 |message| p.emit("notice", json!({"message":message})),
             );
             let mut params = json!({"cwd":r.cwd,"mcpServers":mcp});
-            let method = if let Some(id) = &r.resume_id {
-                if p.reused_thread.is_none() && init["agentCapabilities"]["loadSession"] != true {
-                    return Err("该 ACP Agent 不支持恢复，请新建会话".into());
-                }
-                params["sessionId"] = json!(id);
-                "session/load"
+            let result = if let Some(id) = &p.reused_thread {
+                json!({"sessionId":id})
             } else {
-                "session/new"
+                let method = if let Some(id) = &r.resume_id {
+                    params["sessionId"] = json!(id);
+                    restore_method(&init["agentCapabilities"])
+                        .ok_or("该 ACP Agent 不支持恢复，请新建会话")?
+                } else {
+                    "session/new"
+                };
+                start_with_optional_mcp(&p, params, |params| {
+                    acp_session(&p, &init, method, params)
+                })
+                .await?
             };
-            let result = if let Some(id) = &p.reused_thread { json!({"sessionId":id}) } else { start_with_optional_mcp(&p, params, |params| {
-                acp_session(&p, &init, method, params)
-            }).await? };
             if r.agent.id == "deveco"
                 && result["configOptions"].as_array().is_some_and(|options| {
                     options.iter().any(|option| {
@@ -148,20 +151,36 @@ impl ProviderAdapter for Acp {
 
     fn incoming(&self, p: Arc<Process>, v: Value) -> EventFuture {
         Box::pin(async move {
+            let method = v["method"].as_str().unwrap_or("");
+            let data = &v["params"];
+            // A reconnect may receive session events before the agent replies.
+            let thread = p.thread.lock().await.clone();
+            let expected = (!thread.is_empty())
+                .then_some(thread.as_str())
+                .or(p.reused_thread.as_deref())
+                .or(p.request.resume_id.as_deref());
+            // Some older agents send permission requests without a sessionId.
+            // Preserve their normal approval flow, but never route a different ID.
+            let scoped = method == "session/update"
+                || (method == "session/request_permission" && data.get("sessionId").is_some());
+            if scoped
+                && expected.is_some_and(|id| data["sessionId"].as_str() != Some(id))
+            {
+                // Requests need a response even when their session is no longer active.
+                if method == "session/request_permission" && v.get("id").is_some() {
+                    let _ = p
+                        .reply(v["id"].clone(), json!({"outcome":{"outcome":"cancelled"}}))
+                        .await;
+                }
+                return;
+            }
             if handle_client_request(&p, &v).await {
                 return;
             }
-            let method = v["method"].as_str().unwrap_or("");
-            let data = &v["params"];
             match method {
                 "session/update" => {
                     let u = &data["update"];
                     let update = u["sessionUpdate"].as_str().unwrap_or("");
-                    let thread = p.thread.lock().await.clone();
-                    let expected = (!thread.is_empty()).then_some(thread.as_str()).or(p.reused_thread.as_deref());
-                    if expected.is_some_and(|id| data["sessionId"].as_str() != Some(id)) {
-                        return;
-                    }
                     if update == "config_option_update" && expected.is_some() {
                         acp_models::adopt_options(&mut *p.connection.acp_options.lock().await, u);
                         return;
@@ -234,6 +253,36 @@ fn emit_message_chunk(p: &Process, text: &str) {
         }
     }
     p.emit("text", json!({"id":"acp","text":text,"delta":true}));
+}
+
+// ACP v1 resume continues a session without replay. History import still requires loadSession.
+fn restore_method(capabilities: &Value) -> Option<&'static str> {
+    if capabilities["loadSession"] == true {
+        Some("session/load")
+    } else if capabilities["sessionCapabilities"]["resume"].is_object() {
+        Some("session/resume")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn restore_only_uses_advertised_acp_methods() {
+    let mut caps = json!({"sessionCapabilities":{"resume":{}}});
+    assert_eq!(restore_method(&caps), Some("session/resume"));
+    caps["loadSession"] = json!(true);
+    assert_eq!(restore_method(&caps), Some("session/load"));
+    assert_eq!(
+        restore_method(&json!({"loadSession":true})),
+        Some("session/load")
+    );
+    assert_eq!(restore_method(&json!({})), None);
+    for invalid in [Value::Null, json!(false), json!("yes")] {
+        assert_eq!(
+            restore_method(&json!({"sessionCapabilities":{"resume":invalid}})),
+            None
+        );
+    }
 }
 
 async fn authenticate_acp(p: &Process, init: &Value) -> Result<(), String> {

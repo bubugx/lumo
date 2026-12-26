@@ -44,7 +44,7 @@ const emptyColumn: Record<InboxBoardStage, string> = {
     return translate("暂无待执行任务", "No pending tasks");
   },
   get running() {
-    return translate("暂无执行中的任务", "No ongoing task at present");
+    return translate("暂无执行中的任务", "No tasks running");
   },
   get review() {
     return translate("暂无待审核交付", "No pending delivery");

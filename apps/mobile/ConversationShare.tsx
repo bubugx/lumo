@@ -1,3 +1,7 @@
+import type { TextInput } from "react-native";
+import { ThemedTextInput } from "./MobileControls";
+import { NavigationModal } from "./NavigationModal";
+import { useBrowserOverlayBack } from "./navigation";
 import { localize, mobileLanguage } from "./mobile-copy";
 import {
   useEffect,
@@ -13,7 +17,6 @@ import {
   Animated,
   BackHandler,
   Image,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -21,7 +24,6 @@ import {
   StyleSheet,
   Switch,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -49,8 +51,8 @@ import { ShareSelection } from "@lumo/ui/share-selection";
 import { connection } from "./connection";
 import Ionicons from "./MobileIcon";
 import { MarkdownMessage } from "./MarkdownMessage";
-import { styles as mobileStyles } from "./mobile-styles";
-import { colors, navigationColors as nav, warn } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
+import { warn, useMobileTheme, createThemedStyles } from "./mobile-theme";
 
 export type ConversationShareTarget = ShareDraftTarget & { deviceId: string };
 const web = Platform.OS === "web";
@@ -90,6 +92,9 @@ function Action({
   kind?: "plain" | "primary" | "danger" | "muted";
   compact?: boolean;
 }) {
+  const { nav, colors } = useMobileTheme();
+  const mobileStyles = useMobileStyles();
+  const styles = useStyles();
   return (
     <Pressable
       accessibilityRole="button"
@@ -99,7 +104,7 @@ function Action({
       onPress={onPress}
       style={({ pressed }) => [
         styles.action,
-        icon && styles.iconAction,
+        icon && mobileStyles.iconButton,
         icon && compact && styles.compactIconAction,
         kind === "primary" && styles.primary,
         pressed && { opacity: 0.8 },
@@ -141,6 +146,8 @@ function Expiry({
   disabled?: boolean;
   iconOnly?: boolean;
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useStyles();
   const [open, setOpen] = useState(false);
   const [clock, setClock] = useState({ day: "", hour: "", minute: "" });
   const now = Date.now();
@@ -190,7 +197,12 @@ function Expiry({
           <Ionicons name="chevron-down-outline" size={13} color={colors.muted} />
         </Pressable>
       )}
-      <Modal transparent visible={open} animationType="none" onRequestClose={() => setOpen(false)}>
+      <NavigationModal
+        transparent
+        visible={open}
+        animationType="none"
+        onRequestClose={() => setOpen(false)}
+      >
         <View style={styles.scrim}>
           <View style={styles.picker} accessibilityViewIsModal>
             <Text accessibilityRole="header" style={styles.heading}>
@@ -214,7 +226,7 @@ function Expiry({
             </ScrollView>
             <View style={styles.actions}>
               <Text style={styles.muted}>{localize("时间", "Time")}</Text>
-              <TextInput
+              <ThemedTextInput
                 accessibilityLabel={localize("小时", "Hour")}
                 inputMode="numeric"
                 maxLength={2}
@@ -223,7 +235,7 @@ function Expiry({
                 onChangeText={(hour) => setClock({ ...clock, hour: hour.replace(/\D/g, "") })}
               />
               <Text style={styles.text}>:</Text>
-              <TextInput
+              <ThemedTextInput
                 accessibilityLabel={localize("分钟", "Minute")}
                 inputMode="numeric"
                 maxLength={2}
@@ -247,40 +259,10 @@ function Expiry({
             </View>
           </View>
         </View>
-      </Modal>
+      </NavigationModal>
     </>
   );
 }
-
-const webMenuStyle: CSSProperties = {
-  zIndex: 9999,
-  display: "flex",
-  gap: 6,
-  alignItems: "center",
-  padding: "4px 6px",
-  background: colors.surface,
-  borderRadius: 8,
-  border: `1px solid ${colors.border}`,
-  boxShadow: "0 4px 16px #0002",
-  fontSize: 13,
-};
-
-const webMenuButtons = `
-  .mobile-share-selection > button {
-    appearance: none;
-    min-height: 30px;
-    padding: 0 8px;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: ${colors.text};
-    font: inherit;
-    font-weight: 500;
-    cursor: pointer;
-  }
-  .mobile-share-selection > button:is(:hover, :active) { background: ${colors.hover}; }
-  .mobile-share-selection > button:focus-visible { outline: 2px solid currentColor; }
-`;
 
 export function MobileShareMessageControls({
   id,
@@ -291,7 +273,9 @@ export function MobileShareMessageControls({
   role: DraftMessage["role"];
   draft: ReturnType<typeof useShareDraft>;
 }) {
+  const styles = useStyles();
   const [annotating, setAnnotating] = useState(false);
+  const { colors } = useMobileTheme();
   const row = draft.byId.get(id);
   return (
     <View style={styles.inlineControls}>
@@ -310,7 +294,7 @@ export function MobileShareMessageControls({
           hitSlop={8}
           style={[styles.checkbox, row?.included && styles.checked]}
         >
-          {row?.included && <Ionicons name="checkmark" size={13} color="#fff" />}
+          {row?.included && <Ionicons name="checkmark" size={13} color={colors.onStrong} />}
         </Pressable>
         {!!row?.masks.length && (
           <Text style={styles.muted}>{localize("已标注遮盖", "Marked for redaction")}</Text>
@@ -349,6 +333,8 @@ function ShareMessage({
   raw: boolean;
   draft: ReturnType<typeof useShareDraft>;
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useStyles();
   const [annotating, setAnnotating] = useState(false);
   const user = row.role === "user";
   const logo =
@@ -420,6 +406,7 @@ function NativeShareText({
   draft: ReturnType<typeof useShareDraft>;
   preview?: boolean;
 }) {
+  const styles = useStyles();
   const parts = shareTextParts(row, preview);
   const body = parts.map(({ text }) => text).join("");
   const [selection, setSelection] = useState<TextSelection>();
@@ -433,7 +420,7 @@ function NativeShareText({
   };
   return (
     <View style={styles.nativeAnnotation}>
-      <TextInput
+      <ThemedTextInput
         ref={input}
         multiline
         scrollEnabled={false}
@@ -469,7 +456,7 @@ function NativeShareText({
             </Text>
           ))}
         </Text>
-      </TextInput>
+      </ThemedTextInput>
       {selection && (
         <View
           style={styles.actions}
@@ -546,14 +533,15 @@ export function useMobileConversationShare(
     if (web) window.getSelection()?.removeAllRanges();
     setPreviewOwner(next ? target : undefined);
   }
+  function back() {
+    if (preview && draft.working) return true;
+    if (preview && !draft.published) showPreview(false);
+    else onClose();
+    return true;
+  }
+  useBrowserOverlayBack(!!target, back);
   useEffect(() => {
     if (!target) return;
-    function back() {
-      if (preview && draft.working) return true;
-      if (preview && !draft.published) showPreview(false);
-      else onClose();
-      return true;
-    }
     if (web) {
       function escape(event: KeyboardEvent) {
         if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -593,6 +581,7 @@ export function MobileShareSelectionHeader({
   share: MobileShareMode;
   boundary: () => string | undefined;
 }) {
+  const styles = useStyles();
   const { draft, onClose, motion } = share;
   return (
     <Animated.View style={{ opacity: motion }}>
@@ -629,6 +618,7 @@ export function MobileShareSelectionHeader({
 }
 
 export function MobileShareSelectionFooter({ share }: { share: MobileShareMode }) {
+  const styles = useStyles();
   const { draft, motion, showPreview } = share;
   return (
     <Animated.View style={[styles.footer, { opacity: motion }]}>
@@ -673,13 +663,43 @@ export function MobileShareTextSelection({
   host: RefObject<HTMLElement | null>;
   preview?: boolean;
 }) {
+  const { colors } = useMobileTheme();
+  const webMenuStyle: CSSProperties = {
+    zIndex: 9999,
+    display: "flex",
+    gap: 6,
+    alignItems: "center",
+    padding: "4px 6px",
+    background: colors.surface,
+    borderRadius: 8,
+    border: `1px solid ${colors.border}`,
+    boxShadow: `0 4px 16px ${colors.shadow}22`,
+    fontSize: 13,
+  };
+
+  const webMenuButtons = `
+    .mobile-share-selection > button {
+      appearance: none;
+      min-height: 30px;
+      padding: 0 8px;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: ${colors.text};
+      font: inherit;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .mobile-share-selection > button:is(:hover, :active) { background: ${colors.hover}; }
+    .mobile-share-selection > button:focus-visible { outline: 2px solid currentColor; }
+  `;
   return web ? (
     <>
       <style>
         {webMenuButtons +
           (preview
             ? `::highlight(share-preview-annotation) { background: ${colors.canvas}; }`
-            : "::highlight(share-annotation) { color: inherit; background: #f5db9f; }")}
+            : `::highlight(share-annotation) { color: inherit; background: ${colors.annotationSelection}; }`)}
       </style>
       <ShareSelection
         host={host}
@@ -693,6 +713,7 @@ export function MobileShareTextSelection({
 }
 
 export function ConversationShare({ share }: { share: MobileShareMode }) {
+  const styles = useStyles();
   const { draft, onClose, showPreview, motion } = share;
   const webHost = useRef<HTMLElement>(null);
   const [copied, setCopied] = useState(false);
@@ -773,7 +794,7 @@ export function ConversationShare({ share }: { share: MobileShareMode }) {
           <>
             <View style={styles.fields}>
               <Text style={styles.muted}>{localize("分享标题", "Share title")}</Text>
-              <TextInput
+              <ThemedTextInput
                 accessibilityLabel={localize("分享标题", "Share title")}
                 style={styles.input}
                 maxLength={shareLimits.title}
@@ -865,6 +886,8 @@ export function ConversationShareManager({
   deviceId: string;
   onBack: () => void;
 }) {
+  const mobileStyles = useMobileStyles();
+  const styles = useStyles();
   const list = useShareManager(shareCall(deviceId));
   const [copied, setCopied] = useState("");
   function remove(id: string) {
@@ -967,7 +990,7 @@ export function ConversationShareManager({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors }) => ({
   grow: { flex: 1, minWidth: 0 },
   sheet: { ...StyleSheet.absoluteFillObject, backgroundColor: colors.surface, zIndex: 16 },
   toolbar: {
@@ -985,11 +1008,10 @@ const styles = StyleSheet.create({
   range: { flexDirection: "row", alignItems: "center", paddingHorizontal: 8 },
   line: { flex: 1, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
   action: { paddingHorizontal: 8, minHeight: 36, justifyContent: "center", borderRadius: 8 },
-  iconAction: mobileStyles.iconButton,
   compactIconAction: { width: 32, paddingHorizontal: 0 },
   actionText: { color: colors.text, fontWeight: "500", fontSize: 13 },
   primary: { backgroundColor: colors.strong, paddingHorizontal: 12 },
-  primaryText: { color: "#fff" },
+  primaryText: { color: colors.onStrong },
   actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 },
   thread: { gap: 8, padding: 8 },
   row: { flexDirection: "row", alignItems: "flex-start", gap: 8, padding: 8, borderRadius: 8 },
@@ -1001,7 +1023,7 @@ const styles = StyleSheet.create({
     height: 20,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: "#adadad",
+    borderColor: colors.inputBorder,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1027,8 +1049,8 @@ const styles = StyleSheet.create({
     lineHeight: 24,
     textAlignVertical: "top",
   },
-  marked: { backgroundColor: "#f8e4b9" },
-  masked: { backgroundColor: "#e4e4e4" },
+  marked: { backgroundColor: colors.annotation },
+  masked: { backgroundColor: colors.redaction },
   nativeAnnotation: {
     padding: 8,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1058,7 +1080,7 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "#0004",
+    backgroundColor: colors.softScrim,
     padding: 16,
   },
   picker: {
@@ -1096,4 +1118,4 @@ const styles = StyleSheet.create({
   recordMeta: { flexDirection: "row", flexWrap: "wrap", columnGap: 8, rowGap: 2 },
   recordMetaText: { color: colors.secondary, fontSize: 11, lineHeight: 15 },
   recordActions: { flexDirection: "row", alignItems: "center", flexShrink: 0 },
-});
+}));

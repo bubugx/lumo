@@ -1,12 +1,12 @@
 import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
-import { View, Text, TextInput, Pressable } from "react-native";
+import { View, Text, Pressable } from "react-native";
 import type { RemoteApproval } from "@lumo/protocol/remote-types";
 import { lumoApproval } from "@lumo/protocol/approval-details";
 import { connection } from "./connection";
-import { Glass, Action } from "./MobileControls";
-import { colors } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { Glass, Action, ThemedTextInput } from "./MobileControls";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import { approvalResponseIssue } from "./session-sync";
 export function ApprovalRemote({
   sessionId,
@@ -19,6 +19,8 @@ export function ApprovalRemote({
   approval: RemoteApproval;
   connected?: boolean;
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -162,7 +164,7 @@ export function ApprovalRemote({
                 </Pressable>
               ))}
             </View>
-            <TextInput
+            <ThemedTextInput
               value={answers[q.id] || ""}
               onChangeText={(text) => setAnswers((a) => ({ ...a, [q.id]: text }))}
               placeholder={localize("输入你的回答…", "Enter your answer…")}

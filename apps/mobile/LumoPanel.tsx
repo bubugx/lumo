@@ -1,9 +1,9 @@
+import { NavigationModal } from "./NavigationModal";
 import { localize } from "./mobile-copy";
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
   KeyboardAvoidingView,
-  Modal,
   PanResponder,
   Platform,
   ScrollView,
@@ -22,7 +22,7 @@ import {
 import type { ConnectionState } from "./connection";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { colors, navigationColors as nav } from "./mobile-theme";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import { lumoWorkActive } from "./lumo-state";
 import { LumoSettingsForm } from "./LumoSettingsForm";
 
@@ -57,6 +57,8 @@ export function LumoPanel({
   messageKey?: string;
   onBackToDiscussion?: () => void;
 }) {
+  const { nav, colors } = useMobileTheme();
+  const s = useStyles();
   const inset = useSafeAreaInsets();
   const [filter, setFilter] = useState<"all" | "active">("all");
   const translateY = useRef(new Animated.Value(0)).current;
@@ -131,7 +133,7 @@ export function LumoPanel({
           ? localize("执行详情", "Execution details")
           : localize("已安排的工作", "Scheduled work");
   return (
-    <Modal
+    <NavigationModal
       visible={!!panel}
       transparent
       animationType="none"
@@ -389,16 +391,16 @@ export function LumoPanel({
           </ScrollView>
         </Animated.View>
       </KeyboardAvoidingView>
-    </Modal>
+    </NavigationModal>
   );
 }
 
-const s = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors, nav }) => ({
   overlay: {
     flex: 1,
     justifyContent: "flex-end",
     overflow: "hidden",
-    backgroundColor: "rgba(32,29,38,0.28)",
+    backgroundColor: colors.softScrim,
   },
   sheet: {
     width: "100%",
@@ -455,4 +457,4 @@ const s = StyleSheet.create({
   taskButtonText: { color: nav.accent, fontSize: 13 },
   empty: { paddingVertical: 36, gap: 12, alignItems: "center" },
   emptyTitle: { color: colors.text, fontSize: 16, fontWeight: "500" },
-});
+}));

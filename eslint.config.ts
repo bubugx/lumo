@@ -15,6 +15,8 @@ export default tseslint.config(
       "**/gen/**",
       "work/**",
       ".lumo/sessions/**",
+      ".lumo/worktrees/**",
+      "**/.editor-test-*/**",
       ".tools/**",
       "**/.expo/**",
       "**/.cache/**",

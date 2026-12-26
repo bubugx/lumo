@@ -228,6 +228,125 @@ export async function verifyHistoryViewport(page, output) {
     assert(snapshot.mounted < 100);
     checks.push({ name: "history jump " + fraction, passed: true, ...snapshot });
   }
+
+  await page.evaluate(() => {
+    const hub = window.__qa.hub;
+    const session = hub.getState().sessions[0];
+    window.__holdMarkdown = true;
+    const message = {
+      id: "reading-anchor",
+      role: "assistant",
+      name: "Codex",
+      status: "thinking",
+      time: 1,
+      blocks: [
+        {
+          id: "format-above",
+          type: "text",
+          text: Array.from(
+            { length: 60 },
+            (_, i) =>
+              `[Delayed reference ${i}](https://example.com/${"long-path/".repeat(75)}${i})`,
+          ).join("\n\n"),
+        },
+        {
+          id: "reading-target",
+          type: "text",
+          text: "Keep this section at the same place in the viewport. ".repeat(50),
+        },
+      ],
+    };
+    hub.setState({
+      activeSession: "reading",
+      sessions: [
+        {
+          ...session,
+          id: "reading",
+          messages: [
+            message,
+            ...Array.from({ length: 12 }, (_, i) => ({
+              id: "reading-next-" + i,
+              role: "user",
+              name: "你",
+              time: i + 2,
+              blocks: [{ id: "next-text-" + i, type: "text", text: "Later message " + i }],
+            })),
+          ],
+        },
+      ],
+    });
+  });
+  const block = page.locator("#message-reading-anchor [data-message-body]").last();
+  await block.waitFor();
+  const readSection = (el) => {
+    const viewport = el.closest(".conversation-scroll");
+    const previous = el.parentElement.querySelector("[data-message-body]");
+    return {
+      offset: el.getBoundingClientRect().top - viewport.getBoundingClientRect().top,
+      previousHeight: previous.getBoundingClientRect().height,
+    };
+  };
+  await block.evaluate(async (el) => {
+    const viewport = el.closest(".conversation-scroll");
+    viewport.scrollTop +=
+      el.getBoundingClientRect().top - viewport.getBoundingClientRect().top + 40;
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
+  await page.waitForFunction(() => window.__pendingMarkdown.length > 0);
+  const beforeSection = await block.evaluate(readSection);
+  assert(Math.abs(beforeSection.offset + 40) <= 1);
+  await block.evaluate((el) => {
+    const viewport = el.closest(".conversation-scroll");
+    window.__readingOffsets = [];
+    const record = () => {
+      if (!window.__readingOffsets) return;
+      window.__readingOffsets.push(
+        el.getBoundingClientRect().top - viewport.getBoundingClientRect().top,
+      );
+      requestAnimationFrame(record);
+    };
+    requestAnimationFrame(record);
+    window.__releaseMarkdown();
+  });
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#message-reading-anchor [data-message-body]")?.querySelectorAll("a")
+        .length === 60,
+  );
+  const afterSection = await block.evaluate(readSection);
+  assert(beforeSection.previousHeight - afterSection.previousHeight > 500);
+  await page.evaluate(() => {
+    const hub = window.__qa.hub;
+    const session = hub.getState().sessions[0];
+    const older = Array.from({ length: 25 }, (_, i) => ({
+      id: "prepended-" + i,
+      role: "user",
+      name: "你",
+      time: 0,
+      blocks: [{ id: "older-text-" + i, type: "text", text: "Earlier message " + i }],
+    }));
+    hub.setState({ sessions: [{ ...session, messages: [...older, ...session.messages] }] });
+  });
+  await page.waitForFunction(() => document.getElementById("message-prepended-24"));
+  const offsets = await page.evaluate(async () => {
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const offsets = window.__readingOffsets;
+    window.__readingOffsets = undefined;
+    return offsets;
+  });
+  const maxDrift = Math.max(
+    ...[...offsets, afterSection.offset].map((offset) => Math.abs(offset - beforeSection.offset)),
+  );
+  assert(
+    maxDrift <= 1,
+    `updating history above the reading section moved it: ${JSON.stringify({ beforeSection, afterSection, maxDrift })}`,
+  );
+  checks.push({
+    name: "formatting and prepending history above the reading section",
+    beforeSection,
+    afterSection,
+    maxDrift,
+  });
   const errors = await page.evaluate(() => window.__viewportErrors);
   assert.deepEqual(errors, []);
   const result = { passed: true, checks, errors };

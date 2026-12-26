@@ -1,9 +1,10 @@
 import { localize } from "./mobile-copy";
 import React from "react";
-import { View, Text, StyleSheet } from "react-native";
-import { colors } from "./mobile-theme";
+import { View, Text } from "react-native";
+import { createThemedStyles } from "./mobile-theme";
 
 export function TaskInboxGuide() {
+  const s = useStyles();
   return (
     <View style={s.guide}>
       <Text style={s.title}>{localize("任务如何进入收件箱", "How tasks reach the inbox")}</Text>
@@ -130,7 +131,7 @@ export function TaskInboxGuide() {
     </View>
   );
 }
-const s = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors }) => ({
   guide: { gap: 12, paddingBottom: 20 },
   title: { fontSize: 18, fontWeight: "600", color: colors.text, lineHeight: 27 },
   section: { gap: 10, paddingTop: 16 },
@@ -144,4 +145,4 @@ const s = StyleSheet.create({
     color: colors.text,
     borderRadius: 7,
   },
-});
+}));

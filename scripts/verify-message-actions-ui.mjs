@@ -12,12 +12,17 @@ import{Button,MessageNotice}from'@lumo/ui';import{FolderOpen}from'lucide-react';
 import{LumoExecutionDetails,MessageView}from'./components/Message';import{Modal}from'./components/Modal';
 import{RichEditor}from'./components/RichEditor';import{useHub}from'./lib/store';
 import{useTaskInbox}from'./lib/task-inbox';
+import{useFileRequest}from'./lib/file-preview';
 import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
 const now=Date.now();
 const text='已检查当前设置，结果如下：\\n\\n- **屏幕保护程序**：设为 **1 小时**。\\n- **关闭显示器**：接电和用电池的选项均为 **30 分钟**。\\n- **屏幕关闭后要求密码**：设为 **立即**。\\n- **系统睡眠**：接电时的 \\x60sleep 0\\x60 表示没有空闲睡眠倒计时。\\n\\n需要调整相应的设备管理策略。\\n\\n\\x60\\x60\\x60sh\\npmset -g custom\\n\\x60\\x60\\x60';
 const make=(id,role,text,status)=>({id,role,name:role==='assistant'?'Codex':'你',agentId:'codex',time:now,runId:'run-'+id,status,blocks:[{id:'text-'+id,type:'text',text}]});
 const messages=[make('reply','assistant',text,'completed'),make('question','user','那在其他状态下，能否保持活跃？'),make('failed','assistant','执行遇到问题，仍可查看检查点和复制已有结果。','error'),make('stopped','assistant','任务已停止，已生成的结果仍然保留。','cancelled')];
-messages[3].fileChanges=[{path:'settings.json',status:'M',additions:12,deletions:3}];
+messages[3].fileChanges=['settings.json','src/run.ts','src/worker.ts','src/view.tsx'].map(path=>({path,status:'M',additions:12,deletions:3}));
+messages.push(
+  {...make('goal','user','检查当前设备的电源设置，并验证不同供电状态下的休眠行为。'),executionKind:'goal'},
+  make('loop','user','定期检查设备状态 /loop'),
+);
 useHub.setState({ready:true,page:'chat',activeSession:'actions-session',workspaces:[{id:'git-project',path:'/qa/repo'},{id:'plain-project',path:'/qa/plain'}],sessions:[{id:'actions-session',name:'Skydive 能力演示',workspaceId:'git-project',created:now,mode:'single',agentId:'codex',profileId:'',nativeIds:{},status:'idle',messages}],plugins:[],resources:[],save:async()=>{}});
 useTaskInbox.setState({page:{items:[{id:'tracked-task',title:'检查系统设置',source:{sessionId:'actions-session',eventId:'reply'}}],total:1,counts:{pending:0,started:1,dismissed:0}},error:''});
 const phases = ['before','after'];
@@ -27,6 +32,7 @@ window.messageActionsQA = {
   pending: null,
   events: new EventTarget(),
   hub: useHub,
+  fileRequest: useFileRequest.getState,
   async invoke(command, args) {
     this.calls.push({command,args});
     if (command === 'project_git_info')
@@ -39,11 +45,14 @@ window.messageActionsQA = {
         return phases.map(phase => ({phase,state:'unavailable',reason:'快照超出存储上限。'}));
       return (this.mode === 'before-only' ? ['before'] : phases).map(phase => ({phase,state:'captured'}));
     }
-    if (command === 'task_checkpoint_preview') return {changes: this.mode === 'unchanged' ? [] : [
-      {path:'src/settings.ts',status:'modified'},
-      {path:'assets/icon.png',status:'added'},
-      {path:'docs/legacy.md',status:'deleted'},
-    ]};
+    if (command === 'task_checkpoint_preview') {
+      const changes = [
+        {path:'src/settings.ts',status:'modified'},
+        {path:'assets/icon.png',status:'added'},
+        {path:'docs/legacy.md',status:'deleted'},
+      ];
+      return {changes: this.mode === 'unchanged' ? [] : this.mode === 'single' ? changes.slice(0, 1) : changes};
+    }
     if (command === 'task_checkpoint_file') {
       if (args.path.endsWith('.png')) return {path:args.path,binary:true,reason:'二进制文件已完整保存，暂不提供文本差异预览。'};
       return {path:args.path,binary:false,before:'export const timeout = 30;\\n',after:args.path.endsWith('.md')?'':'export const timeout = 60;\\n'};
@@ -51,6 +60,7 @@ window.messageActionsQA = {
     if (command === 'task_checkpoint_preflight') return {
       fingerprint:'qa',fileReady:true,conversationReady:true,conflicts:[],indexChanged:false,
     };
+    if (command === 'list_session_artifacts') return args.runId === 'run-stopped' ? ['report.md','summary.pdf','table.csv','slides.pptx'].map(path=>({path})) : [];
     if (['artifact_inventory','task_checkpoint_restores'].includes(command)) return [];
     return null;
   }
@@ -234,6 +244,37 @@ else {
       await writeFile(join(output, "before.json"), JSON.stringify(measurements, null, 2));
       console.log(JSON.stringify({ before: measurements }));
     } else {
+      const stopped = page.locator("#message-stopped");
+      const changes = stopped.getByRole("region", { name: "本次文件变更" });
+      const outputs = stopped.getByRole("region", { name: "交付产物" });
+      await changes.getByText("已编辑 4 个文件", { exact: true }).waitFor();
+      await outputs.waitFor();
+      assert.equal(await changes.locator(".message-change-row").count(), 3);
+      assert.equal(await outputs.locator(".message-artifact-card").count(), 3);
+      assert.equal(await changes.getByText("+48", { exact: true }).count(), 1);
+      assert.equal(await changes.getByText("−12", { exact: true }).count(), 1);
+      await changes.getByRole("button", { name: "再显示 1 个文件" }).click();
+      assert.equal(await changes.locator(".message-change-row").count(), 4);
+      await changes.getByRole("button", { name: "收起文件" }).click();
+      await outputs.getByRole("button", { name: "再显示 1 个产物" }).click();
+      assert.equal(await outputs.locator(".message-artifact-card").count(), 4);
+      await outputs.getByRole("button", { name: "收起产物" }).click();
+      await changes.getByRole("button", { name: "查看变更", exact: true }).click();
+      const { path, diff, diffRunId } = await page.evaluate(() =>
+        window.messageActionsQA.fileRequest(),
+      );
+      assert.deepEqual(
+        { path, diff, diffRunId },
+        { path: "settings.json", diff: true, diffRunId: "run-stopped" },
+      );
+      const undo = changes.getByRole("button", { name: "撤销", exact: true });
+      await undo.click();
+      await page.getByRole("dialog", { name: "撤销本轮文件变更" }).waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog", { name: "撤销本轮文件变更" }).waitFor({ state: "hidden" });
+      checks.push(
+        "file changes and deliverables preview exactly three items, retain totals, and support review and undo",
+      );
       for (const value of ["dark", "light"]) {
         await theme(value);
         await page.evaluate(() => window.messageActionsQA.hub.getState().notify(""));
@@ -365,6 +406,8 @@ else {
       const fileList = dialog.getByRole("navigation", { name: "检查点变更文件" });
       const settings = fileList.getByRole("button", { name: /src\/settings\.ts/ });
       const svg = fileList.getByRole("button", { name: /assets\/icon\.png/ });
+      // A cold Vite server compiles Monaco's modules when this view first opens.
+      await code.waitFor({ timeout: 30_000 });
       await code.locator(".view-line").getByText("60", { exact: true }).first().waitFor();
       assert.equal(await settings.getAttribute("aria-pressed"), "true");
       assert.equal(await dialog.getByText(/执行前 \d+ 个文件/).count(), 0);
@@ -418,6 +461,11 @@ else {
         "checkpoint refresh, capture events, diff, binary and no-diff states, restore preflight, and light/narrow layouts",
       );
       await page.evaluate(() => window.messageActionsQA.hub.getState().notify(""));
+      const iconSizes = await page
+        .locator("#message-reply .assistant-message-actions button > svg")
+        .evaluateAll((icons) => icons.map((icon) => [icon.clientWidth, icon.clientHeight]));
+      assert(iconSizes.length >= 3);
+      assert(iconSizes.every(([width, height]) => width === 14 && height === 14));
       for (const width of [1050, 600, 390, 320]) {
         await page.setViewportSize({ width, height: 900 });
         await page.evaluate(
@@ -443,11 +491,42 @@ else {
               row.buttons.every((b) => b.width >= 28 && b.height >= 28),
           ),
         );
+        for (const [id, label, icon] of [
+          ["goal", "目标执行", "target"],
+          ["loop", "循环执行", "infinity"],
+        ]) {
+          const message = page.locator(`#message-${id}`);
+          const tag = message.locator(".message-execution-tag");
+          assert.equal(await tag.innerText(), label);
+          assert.equal(await tag.locator(`.lucide-${icon}`).count(), 1);
+          const layout = await message.locator(".user-message-footer").evaluate((footer) => {
+            const tag = footer.querySelector(".message-execution-tag");
+            const actions = footer.querySelector(".user-message-actions");
+            const controls = [...actions.querySelectorAll("button, time")];
+            const center = (node) => {
+              const bounds = node.getBoundingClientRect();
+              return bounds.top + bounds.height / 2;
+            };
+            return {
+              left: tag.getBoundingClientRect().left - footer.getBoundingClientRect().left,
+              right: footer.getBoundingClientRect().right - actions.getBoundingClientRect().right,
+              gap: actions.getBoundingClientRect().left - tag.getBoundingClientRect().right,
+              sameRow: controls.every((control) => Math.abs(center(control) - center(tag)) < 1),
+              sameSize: [...footer.querySelectorAll(".lucide")].every(
+                (icon) => icon.clientWidth === 14 && icon.clientHeight === 14,
+              ),
+            };
+          });
+          assert(Math.abs(layout.left) < 1 && Math.abs(layout.right) < 1 && layout.gap >= 0);
+          assert(layout.sameSize);
+          if (width >= 600) assert(layout.sameRow, `${label} is not aligned at ${width}px`);
+        }
         if (width === 390)
           await page.screenshot({ path: join(output, "message-actions-narrow-dark.png") });
       }
       checks.push(
         "320–1440px action rows keep complete labels and 28px minimum hit areas without overflow",
+        "goal and legacy loop labels align with user actions, and message footer icons share a 14px size",
       );
       await page.setViewportSize({ width: 1440, height: 1000 });
       await page.getByRole("button", { name: "编辑定时任务", exact: true }).click();
@@ -502,6 +581,24 @@ else {
         await checkpoint.evaluate((el) => getComputedStyle(el).transitionDuration),
         "0s",
       );
+      await page.evaluate(() => localStorage.setItem("lumo.language", "en"));
+      await page.reload();
+      const englishCheckpoint = reply.getByRole("button", { name: "Checkpoints", exact: true });
+      const englishDialog = page.getByRole("dialog", { name: "File Checkpoint", exact: true });
+      await englishCheckpoint.waitFor();
+      for (const [mode, count] of [
+        ["single", "1 file change"],
+        ["diff", "3 file changes"],
+      ]) {
+        await setCheckpointMode(mode);
+        await englishCheckpoint.click();
+        const fileCount = englishDialog.locator(".checkpoint-file-count");
+        await fileCount.waitFor();
+        assert.equal(await fileCount.innerText(), count);
+        await page.keyboard.press("Escape");
+        await englishDialog.waitFor({ state: "hidden" });
+      }
+      checks.push("English checkpoint counts use the correct singular and plural labels");
       assert.deepEqual(errors, []);
       passed = true;
     }

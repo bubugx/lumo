@@ -16,6 +16,7 @@ export function useConversationScroll(
     if (!scroll.current || !content.current) return;
     const current = createConversationScroll(scroll.current, content.current, {
       rowSelector: ".messages > .message",
+      readingSelector: "[data-conversation-reading]",
       onChange: (position) => setAtBottom(position.follow),
     });
     controller.current = current;

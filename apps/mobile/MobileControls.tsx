@@ -6,12 +6,13 @@ import {
   Platform,
   AccessibilityInfo,
   StyleSheet,
+  TextInput,
 } from "react-native";
 import { BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
 import Ionicons from "./MobileIcon";
-import { colors } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 
 /** Keep compact controls tactile without changing their layout bounds. */
 export function Pressable({ style, ...props }: React.ComponentProps<typeof NativePressable>) {
@@ -27,10 +28,18 @@ export function Pressable({ style, ...props }: React.ComponentProps<typeof Nativ
   );
 }
 export function Glass({ children, style }: { children: React.ReactNode; style?: any }) {
+  const styles = useMobileStyles();
   return <View style={[styles.glass, style]}>{children}</View>;
 }
 
+export function ThemedTextInput(props: React.ComponentPropsWithRef<typeof TextInput>) {
+  const { colors, scheme } = useMobileTheme();
+  return <TextInput keyboardAppearance={scheme} placeholderTextColor={colors.muted} {...props} />;
+}
+
 export function GlassMaterial() {
+  const { colors, scheme } = useMobileTheme();
+  const styles = useMobileStyles();
   const [appearance, setAppearance] = useState<"regular" | "opaque" | "contrast">("opaque");
   useEffect(() => {
     if (Platform.OS === "web") {
@@ -91,10 +100,10 @@ export function GlassMaterial() {
       {translucent && (
         <>
           {Platform.OS === "ios" && (
-            <BlurView intensity={56} tint="light" style={StyleSheet.absoluteFill} />
+            <BlurView intensity={56} tint={scheme} style={StyleSheet.absoluteFill} />
           )}
           <LinearGradient
-            colors={["#fffffff5", "#fbfaffed", "#f3eefae6"]}
+            colors={colors.glassGradient}
             locations={[0, 0.47, 1]}
             start={{ x: 0.15, y: 0 }}
             end={{ x: 0.85, y: 1 }}
@@ -124,7 +133,9 @@ export function Action({
   disabled?: boolean;
   compact?: boolean;
 }) {
-  const foreground = destructive ? colors.danger : secondary ? colors.accent : "#fff";
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
+  const foreground = destructive ? colors.danger : secondary ? colors.accent : colors.onStrong;
   return (
     <Pressable
       accessibilityRole="button"

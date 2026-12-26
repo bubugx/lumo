@@ -11,8 +11,8 @@ import {
   activityFailed,
 } from "@lumo/protocol/activity";
 import { MarkdownMessage, markdownExcerpt } from "./MarkdownMessage";
-import { styles } from "./mobile-styles";
-import { colors } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
 import { connection, type MobileSession } from "./connection";
 import { MessageImage } from "./MessageImage";
 import { MessageChanges } from "./MessageChanges";
@@ -40,6 +40,8 @@ function ProcessItem({
   mentionNames?: readonly string[];
   compact?: boolean;
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const deviceId = connection.state.activeDeviceId || "";
   const view = conversationCache.view(deviceId, sessionId);
   const expansionKey = `${messageId}:block:${block.id}`;
@@ -314,6 +316,8 @@ export function MessageContent({
   fallback: string;
   compact?: boolean;
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const failure = messageFailureText(message);
   const stopped = stoppedPendingRecord(message);
   const processStopped =
@@ -415,6 +419,8 @@ export function MessageAttachments({
   message: MobileSession["messages"][number];
   sessionId: string;
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   if (!message.attachments?.length) return null;
   return (
     <View style={{ gap: 6, marginTop: 8 }}>
@@ -462,6 +468,7 @@ function ProcessGroup({
   messageId: string;
   messageStopped?: boolean;
 }) {
+  const { colors } = useMobileTheme();
   const view = conversationCache.view(connection.state.activeDeviceId || "", sessionId);
   const expansionKey = `${messageId}:group:${blocks[0].id}`;
   const [open, setOpen] = useState(() => view.expanded.has(expansionKey));

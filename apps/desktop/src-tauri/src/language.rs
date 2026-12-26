@@ -65,6 +65,18 @@ pub struct Language {
     current: Mutex<AppLanguage>,
 }
 
+pub(crate) fn current_locale(app: &AppHandle) -> Locale {
+    if let Some(language) = app.try_state::<Language>() {
+        return language.current.lock().unwrap().locale();
+    }
+    AppLanguage {
+        preference: Preference::System,
+        system_language: system_language(),
+        revision: 0,
+    }
+    .locale()
+}
+
 pub fn install(app: &AppHandle) -> tauri::Result<Locale> {
     let path = app.path().app_config_dir()?.join("language.json");
     let preference = fs::read(&path)
@@ -98,7 +110,7 @@ fn update(app: &AppHandle, preference: Option<Preference>) -> Result<AppLanguage
         crate::storage::save(&language.path, &serde_json::json!(next.preference))?;
     }
     if previous_locale != next_locale {
-        // The persistent setting remains usable even if macOS rejects a native menu refresh.
+        // The persistent setting remains usable even if the native menu cannot refresh.
         if let Err(error) = crate::menu::set_locale(app, next_locale) {
             eprintln!("Could not refresh the application menu language: {error}");
         }

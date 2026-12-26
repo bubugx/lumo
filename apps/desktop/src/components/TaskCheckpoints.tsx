@@ -4,7 +4,7 @@ import { RefreshButton } from "./RefreshButton";
 import { Empty, Button as UiButton } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { FileDiff, FileWarning, History, Loader2, X } from "lucide-react";
+import { FileDiff, FileWarning, History, Loader2, Undo2, X } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useOverlayScope } from "../lib/overlay-scope";
@@ -67,10 +67,12 @@ export function TaskCheckpoints({
   cwd,
   sessionId,
   runId,
+  undo = false,
 }: {
   cwd: string;
   sessionId: string;
   runId: string;
+  undo?: boolean;
 }) {
   const [worktree, setWorktree] = useState<string>();
   useEffect(() => {
@@ -89,17 +91,39 @@ export function TaskCheckpoints({
       window.removeEventListener("lumo:project-git-change", refresh);
     };
   }, [cwd]);
-  if (!desktop || worktree !== cwd) return null;
+  if (!desktop || worktree !== cwd)
+    return undo ? (
+      <UiButton
+        className="message-change-undo"
+        disabled
+        title={translate(
+          "撤销需要本机 Git 文件检查点",
+          "Undo requires a local Git file checkpoint",
+        )}
+      >
+        <Undo2 size={14} aria-hidden="true" />
+        {translate("撤销", "Undo")}
+      </UiButton>
+    ) : null;
   return (
     <CheckpointDialog
       key={JSON.stringify([cwd, sessionId, runId])}
       sessionId={sessionId}
       runId={runId}
+      undo={undo}
     />
   );
 }
 
-function CheckpointDialog({ sessionId, runId }: { sessionId: string; runId: string }) {
+function CheckpointDialog({
+  sessionId,
+  runId,
+  undo,
+}: {
+  sessionId: string;
+  runId: string;
+  undo: boolean;
+}) {
   const scope = useOverlayScope();
   const [open, setOpen] = useState(false);
   const [generation, refresh] = useState(0);
@@ -341,17 +365,27 @@ function CheckpointDialog({ sessionId, runId }: { sessionId: string; runId: stri
   return (
     <Dialog.Root open={open} onOpenChange={updateOpen}>
       <Dialog.Trigger asChild>
-        <UiButton
-          className="copy-response"
-          aria-label={translate("检查点", "Checkpoints")}
-          title={translate(
-            "查看本轮执行前后的文件检查点",
-            "View the document check points before and after this round",
-          )}
-        >
-          <History size={12} aria-hidden="true" />
-          <span>{translate("检查点", "Checkpoints")}</span>
-        </UiButton>
+        {undo ? (
+          <UiButton
+            className="message-change-undo"
+            title={translate("检查本轮文件变更能否撤销", "Check whether this run can be undone")}
+          >
+            <Undo2 size={14} aria-hidden="true" />
+            {translate("撤销", "Undo")}
+          </UiButton>
+        ) : (
+          <UiButton
+            className="copy-response"
+            aria-label={translate("检查点", "Checkpoints")}
+            title={translate(
+              "查看本轮执行前后的文件检查点",
+              "View the document check points before and after this round",
+            )}
+          >
+            <History aria-hidden="true" />
+            <span>{translate("检查点", "Checkpoints")}</span>
+          </UiButton>
+        )}
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-shade" />
@@ -360,7 +394,11 @@ function CheckpointDialog({ sessionId, runId }: { sessionId: string; runId: stri
         >
           <div className="modal-header">
             <div className="checkpoint-heading">
-              <Dialog.Title>{translate("文件检查点", "File Checkpoint")}</Dialog.Title>
+              <Dialog.Title>
+                {undo
+                  ? translate("撤销本轮文件变更", "Undo file changes from this run")
+                  : translate("文件检查点", "File Checkpoint")}
+              </Dialog.Title>
               <Dialog.Description className="checkpoint-description">
                 {translate(
                   "对比执行前后的文件，包含同期其他改动。",
@@ -409,8 +447,11 @@ function CheckpointDialog({ sessionId, runId }: { sessionId: string; runId: stri
                 <div className="checkpoint-workspace">
                   <nav aria-label={translate("检查点变更文件", "Checkpoint change file")}>
                     <div className="checkpoint-file-count">
-                      {view.changes.length}
-                      {translate(" 个文件变更", " 1 file change")}
+                      {translate(
+                        "{0} 个文件变更",
+                        view.changes.length === 1 ? "{0} file change" : "{0} file changes",
+                        view.changes.length,
+                      )}
                     </div>
                     {view.changes.map((change) => (
                       <UiButton

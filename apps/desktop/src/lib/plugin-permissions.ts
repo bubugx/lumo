@@ -1,9 +1,21 @@
 import { lt, valid } from "semver";
 import { version as clientVersion } from "../../package.json";
 import contract from "@lumo/protocol/plugin-contract";
+import { isLumoDesktop } from "./desktop-surface";
 import type { Plugin } from "./types";
 import { t } from "./i18n";
+
+// A browser may manage a different host. Only infer capabilities for a local desktop.
+function withoutSkydiveExecutor() {
+  return isLumoDesktop() && /^(Win|Linux)/i.test(navigator.platform);
+}
+
 export function skydivePermissionNotice() {
+  if (withoutSkydiveExecutor())
+    return t(
+      "当前客户端未内置 Skydive 桌面执行器。安装插件后仍无法在本机使用 Skydive 浮层和桌面操作。如需使用，请在 macOS 客户端启用。启用后，Skydive 指令默认使用完全访问权限，所选 Agent 可访问本机文件、运行命令和操作桌面应用，Lumo 不会逐次审批。",
+      "This client has no built-in Skydive desktop executor. Installing the plugin will not enable the overlay or desktop control here. To use these features, enable Skydive in the macOS app. Skydive commands use full access by default. The selected agent can access local files, run commands, and control desktop apps without individual approval prompts from Lumo.",
+    );
   return t(
     "启用后，从 Skydive 发出的指令默认使用完全访问权限。所选 Agent 可以访问本机文件、运行命令和操作桌面应用，Lumo 不会逐次弹出权限审批。麦克风、语音识别、辅助功能和屏幕录制仍由 macOS 授权。",
     "When enabled, Skydive commands use full access by default. The selected agent can access local files, run commands, and control desktop apps without individual approval prompts from Lumo. macOS still manages microphone, speech recognition, accessibility, and screen recording permissions.",
@@ -116,6 +128,18 @@ const permissionCopy: Record<string, [chinese: string, english: string]> = {
 };
 
 export function permissionName(permission: string): string {
+  if (withoutSkydiveExecutor()) {
+    if (permission === "computer.control")
+      return t(
+        "请求操作电脑应用，受会话授权和系统权限限制。当前客户端不支持 Skydive 桌面操作。",
+        "Request desktop control, subject to session and system permissions. Skydive desktop control is unavailable on this client.",
+      );
+    if (permission === "skydive.voice")
+      return t(
+        "当前客户端不支持 Skydive 语音指令浮层。支持该功能的客户端默认使用完全访问权限。",
+        "The Skydive voice overlay is unavailable on this client. Commands use full access by default on supported clients.",
+      );
+  }
   return Object.hasOwn(permissionCopy, permission) ? t(...permissionCopy[permission]) : permission;
 }
 

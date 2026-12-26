@@ -1,3 +1,5 @@
+import type { TextInput } from "react-native";
+import { ThemedTextInput } from "./MobileControls";
 import { connectionMessage, localize, mobileDeviceLabel } from "./mobile-copy";
 import {
   useCallback,
@@ -18,7 +20,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
   useWindowDimensions,
   type GestureResponderEvent,
@@ -896,7 +897,7 @@ export function RemoteWindow({
           ]}
         >
           <View style={styles.inputRow}>
-            <TextInput
+            <ThemedTextInput
               ref={editor}
               value={text}
               onChangeText={setText}

@@ -4,7 +4,7 @@ import { View, Text } from "react-native";
 import { Glass, Action } from "./MobileControls";
 import { DeviceList } from "./DeviceList";
 import { PairingDelegation } from "./PairingDelegation";
-import { deviceLayout as d } from "./device-layout";
+import { useDeviceLayout } from "./device-layout";
 import type { ConnectionState, SavedDevice } from "./connection-types";
 interface Props {
   state: ConnectionState;
@@ -30,6 +30,7 @@ export function DevicePage({
   onSelect,
   onMore,
 }: Props) {
+  const d = useDeviceLayout();
   const device = state.devices?.find(({ id }) => id === state.activeDeviceId);
   const restricted = state.snapshot.capabilities?.includes("approval_only_v1");
   const paired = !!(device || state.pairing);

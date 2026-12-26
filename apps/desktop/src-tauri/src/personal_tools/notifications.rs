@@ -58,12 +58,18 @@ pub(super) async fn dispatch(context: &Context, tool: &str, args: &Value) -> Res
             Ok(json!({"id":id,"deleted":true}))
         }
         "notification_channel_test" | "notification_send" => {
+            let locale = crate::language::current_locale(&context.app);
             let (ids, notice) = if tool == "notification_channel_test" {
                 (
                     vec![required(args, "id")?.to_owned()],
                     Notice {
-                        title: "Lumo · 通知连接测试".into(),
-                        text: "通知渠道已连接。".into(),
+                        title: locale
+                            .text("Lumo · 通知连接测试", "Lumo · Test notification")
+                            .into(),
+                        text: locale
+                            .text("通知渠道已连接。", "This channel is connected.")
+                            .into(),
+                        locale,
                     },
                 )
             } else {
@@ -73,6 +79,7 @@ pub(super) async fn dispatch(context: &Context, tool: &str, args: &Value) -> Res
                     Notice {
                         title: name(args, "title", 300)?,
                         text: required(args, "text")?.into(),
+                        locale,
                     },
                 )
             };

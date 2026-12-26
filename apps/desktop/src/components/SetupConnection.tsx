@@ -6,6 +6,7 @@ import type { Agent, Detection } from "../lib/types";
 import { useHub } from "../lib/store";
 import { instanceAgent, supportsInstances } from "../lib/provider-instances";
 import {
+  applyLaunchModelPatch,
   canStartLaunch,
   supportsCustomModel,
   type LaunchSelection,
@@ -71,6 +72,7 @@ export function SetupConnection({
     const target = compatible || (detected.length ? agent : claude);
     onChange({ agentId: target?.id ?? choice.agentId, profileId: s.profiles[0]?.id || "__new__" });
   };
+  const changeAgent = (agentId: string) => onChange({ agentId, profileId: choice.profileId });
   return (
     <div className="setup-connection">
       <div
@@ -120,7 +122,7 @@ export function SetupConnection({
             selectedId={choice.agentId}
             selectedNeedsLogin={status.state === "login"}
             busy={busy}
-            onSelect={(agentId) => onChange({ agentId, profileId: "" })}
+            onSelect={changeAgent}
           />
           <label>
             {translate("执行工具", "Execution tool")}
@@ -130,7 +132,7 @@ export function SetupConnection({
               placeholder={translate("暂无可选 Agent", "No agents available")}
               disabled={busy || !detected.length}
               options={detected.map(({ agent }) => ({ value: agent.id, label: agent.name }))}
-              onValueChange={(agentId) => onChange({ agentId, profileId: "" })}
+              onValueChange={changeAgent}
             />
           </label>
           <div className="setup-connection-panels">
@@ -159,7 +161,7 @@ export function SetupConnection({
                   session={choice}
                   disabled={busy}
                   variant="form"
-                  patch={(patch) => onChange({ ...choice, ...patch })}
+                  patch={(patch) => onChange(applyLaunchModelPatch(choice, patch))}
                 />
               )}
             </div>

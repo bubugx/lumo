@@ -58,7 +58,7 @@ flowchart TD
 
 ## 一次性仓库配置
 
-仓库 Settings → Branches 中，`main` 要求通过 PR 合入，必需检查为 GitHub Actions 的 `Verified`，管理员也受此规则限制。禁用强推和删除。为配合单维护者和 CI 回合，PR 无固定审批人数，且无需先更新到最新 `main`；GitHub 仍检查合并冲突。发布分支只承载版本相关文件。Settings → Rulesets 中，`v*` tag 禁止修改和删除。Settings → Actions → General 中，允许 GitHub Actions 创建 PR，并保留默认只读权限。发布工作流按 job 申请所需的写权限。仓库需允许 merge commit。
+仓库 Settings → Branches 中，`main` 要求通过 PR 合入，必需检查为 GitHub Actions 的 `Verified`，管理员也受此规则限制。禁用强推和删除。为配合单维护者和 CI 回合，PR 无固定审批人数，且无需先更新到最新 `main`；GitHub 仍检查合并冲突。发布分支只承载版本相关文件。Settings → Rulesets 中，`v*` tag 仅允许仓库管理员创建，禁止修改和删除。Settings → Actions → General 中，允许 GitHub Actions 创建 PR，并保留默认只读权限。发布工作流按 job 申请所需的写权限。仓库需允许 merge commit。
 
 默认使用 `GITHUB_TOKEN` 进行发布及回合。若 Release 写入被 GitHub 拒绝，可配置仓库专用的 `LUMO_RELEASE_TOKEN` 供发布和同步使用。它需要 Contents 写入及 Actions 读取，历史 Release Please 标签登记另用到 Issues 写入和 Pull requests 读取。
 
@@ -69,14 +69,12 @@ flowchart TD
 | `LUMO_PUBLIC_ORIGIN` | 客户端内嵌服务与官网的 HTTPS origin |
 | `LUMO_UPDATER_PUBLIC_KEY` | 已分发客户端使用的 Tauri / Minisign 公钥，继续沿用现有密钥 |
 | `LUMO_MACOS_ARM64_RUNNER` | 可选；留空使用 `LUMO_MACOS_INTEL_RUNNER`，两者都为空时使用 `macos-26-intel` 交叉构建。只有确认本仓库可获得原生 ARM runner 后，才设置为 `macos-26` 等已验证标签 |
-| `LUMO_MACOS_INTEL_RUNNER` | 统一选择 Intel 原生验证、签名预检、Intel 构建及默认 ARM 交叉构建主机；未设置为 `macos-26-intel`，本仓库已验证备用 `macos-15-intel` |
+| `LUMO_MACOS_INTEL_RUNNER` | 统一选择 Intel 原生验证、Intel 构建及默认 ARM 交叉构建主机；未设置为 `macos-26-intel`，本仓库已验证备用 `macos-15-intel` |
 
 配置以下 Actions Secrets：
 
 | Secret | 用途 |
 | --- | --- |
-| `APPLE_CERTIFICATE` | 现有持久 macOS 签名 P12 的 base64 |
-| `APPLE_CERTIFICATE_PASSWORD` | P12 密码 |
 | `TAURI_SIGNING_PRIVATE_KEY` | 与更新公钥配对的签名私钥 |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 更新私钥密码；无密码时可为空 |
 | `LUMO_DEPLOY_SSH_KEY` | 官网现有部署账号的 SSH 私钥 |
@@ -87,11 +85,22 @@ flowchart TD
 
 服务器继续使用现有 `/opt/lumo` 目录、`lumo-api-1` 容器和部署账号权限。签名与官网同步的配置在构建前检查，缺少配置会停止，不生成替代密钥。
 
-macOS 预检使用临时 keychain，并在成功或失败后清理。预检和构建都继续使用 `apps/desktop/src-tauri/macos-signing.json` 中的固定身份。预检不会保存 P12、签名私钥或其密码到日志、附件和源码。
+正式 macOS 发布使用 `macos-release` GitHub Environment，仅允许受保护的 `main` 发布入口及受限的 `v*` tag。环境 Secret 单独配置如下。
 
-临时 keychain 必须加入用户搜索列表，供 `codesign` 取得已导入的私钥；仅传 `--keychain` 不足以避免授权等待。预检保存并在退出时恢复原搜索列表，再删除临时 keychain。2026-12-17 使用既有加密 P12 的真实签名检查定位并修复了这一问题；可在配置既有签名备份的 macOS 上以 `LUMO_VERIFY_RELEASE_P12=1` 运行对应回归，其他环境默认跳过该凭据集成检查。
+| Secret | 用途 |
+| --- | --- |
+| `LUMO_DEVELOPER_ID_P12` | Apple Developer ID Application 证书与私钥的 P12，单行 base64 |
+| `LUMO_DEVELOPER_ID_P12_PASSWORD` | P12 导入密码 |
+| `LUMO_NOTARY_APPLE_ID` | 可访问 Apple Developer Team `F26KA296D2` 的 Apple 账户邮箱 |
+| `LUMO_NOTARY_APP_PASSWORD` | 该 Apple 账户生成的 CI 专用 App 密码 |
+
+macOS 编译阶段只上传待签应用。独立发布 job 使用固定 SHA-256 的 `rcodesign` 完成 Developer ID 签名，签名凭据仅传入签名步骤和权限受限的临时目录。公证步骤单独读取 Apple 账户和 App 专用密码，Apple 返回 `Accepted` 后才贴票据并评估 Gatekeeper。Tauri 更新签名应用于贴票据后重新生成的最终 `.app.tar.gz`，安装包和更新包均复核票据和签名身份后才进入发布汇总。CI 用一次性的钥匙串提交公证。公开 Actions 仅显示每个架构的验收状态；团队维护者可以凭本机钥匙串配置运行 `xcrun notarytool history --keychain-profile lumo-notary`，在 Apple 公证服务中查看提交详情。历史归档和复用产物也须通过 Mac 签名与票据检查。
+
+首次切换 Developer ID 时，已安装的旧自签名 macOS 客户端需要从官网下载公证版并覆盖安装一次。新版继续使用原来的更新签名公钥，并检查后续候选应用的 Apple Developer ID Team 和 Bundle ID。
 
 ## 手动检查和失败恢复
+
+轮换 Apple 凭据或切换 runner 后，可以从 `main` 手动运行 **Test macOS release signing**。它用当前已公开版本的 ARM64 和 Intel 安装 ZIP 检验真实 Developer ID 签名、公证凭据、贴票据和 Gatekeeper，验证结果显示在 Actions 任务状态中，公证提交记录保存在 Apple 服务端。
 
 在 Actions → Client release → Run workflow，工作流分支选择 `main`，正式发布恢复时在 `ref` 填原 tag。四平台检查构建可使用通过 Verify 的 `main` 提交，留空使用当前工作流提交。
 
@@ -100,15 +109,15 @@ macOS 预检使用临时 keychain，并在成功或失败后清理。预检和�
 | `check` | 四平台检查构建，桌面使用临时更新密钥，macOS 使用独立检查身份；不创建 tag 或 Release |
 | `draft` | 构建并完整校验，上传为草稿 Release，不同步官网 |
 | `publish` | 构建、校验、公开 Release 并同步官网；已有公开 Release 时直接进入同步，不重建附件 |
-| `sync` | 仅从既有公开 Release 重试官网同步与公网验证 |
+| `sync` | 从已公开的 Release 重试官网同步与公网验证。有对应发布分支时，成功后继续处理合入 main 的 PR |
 
 构建失败时可重跑失败 job；同一 workflow run 已成功的平台产物保留 14 天。版号 tag 和预检创建的私有草稿固定到原始已验证提交。修复构建环境或发布工具时可以继续重试同一版本；若必须改变产品源码，需要递增版本，不能移动既有 tag。上传失败时，已创建的同源 tag 与草稿继续使用；草稿中的不完整或不匹配附件可以替换。正式公开后，附件不允许删除、替换或改变源提交。
 
 例如，只有 macOS Intel 构建失败时，在该运行选择 **Re-run failed jobs**。不要选择 Re-run all jobs，否则会主动重编译另外三个已经成功的平台。
 
-四个平台已构建成功、发布步骤失败时，可以在新的手动运行中选择 `source=build`，`ref` 保持原始源 SHA，`artifact_run_id` 填原 `Client release` 运行 ID，并使用 `mode=draft` 或 `publish`。工作流验证原运行来自本仓库，且对应来源通过 Verify、四个平台 build 均成功后，直接下载同一批产物，再完整核对来源、版本、哈希与签名。产物过期或任一平台未成功时，需要重新构建。
+四个平台已构建成功、发布步骤失败时，可以在新的手动运行中选择 `source=build`，`ref` 填原版本标签 `vX.Y.Z`，`artifact_run_id` 填原 `Client release` 运行 ID，并使用 `mode=draft` 或 `publish`。工作流验证原运行来自本仓库，且对应来源通过 Verify、四个平台 build 均成功后，直接下载同一批产物，再完整核对来源、版本、哈希与签名。产物过期或任一平台未成功时，需要重新构建。
 
-这一恢复入口使用当前已通过主分支 Verify 的工作流提交中的发布工具，客户端版本配置和产物仍固定在原源 SHA；因此发布脚本修复后可以恢复既有版本，无需重新编译。`mode=sync` 配合原运行 ID，也可以使用已验证的新工具修复既有版本的分发。GitHub 的按标签查询不返回草稿；发布器会另外分页查找草稿，同标签有多个草稿时稳定恢复最早的一个。
+这一恢复入口使用当前已通过主分支 Verify 的工作流提交中的发布工具，客户端版本配置和产物仍固定在原标签指向的提交。发布分支尚未合入 `main` 时，直接填写提交 SHA 会导致版本计划失败。已公开版本的分发可以用 `mode=sync` 和原版本标签恢复，无需填写原运行 ID。GitHub 的按标签查询不返回草稿；发布器会另外分页查找草稿，同标签有多个草稿时稳定恢复最早的一个。
 
 官网同步失败后优先重跑 `sync` job，或者用 `mode=sync`、`ref=v<version>` 发起新运行。下载清单发布与更新数据库登记均可重试；旧运行不能把较新官网下载或签名更新清单回退。两个登记步骤不承诺跨文件系统与 SQLite 的分布式事务，部分完成时以相同版本重试收敛。
 
