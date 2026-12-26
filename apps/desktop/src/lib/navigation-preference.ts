@@ -20,7 +20,7 @@ export function rememberNavigation(value: Navigation) {
 }
 export function restoreNavigation(
   state: Navigation & {
-    sessions: { id: string; workspaceId: string }[];
+    sessions: { id: string; workspaceId: string; skydive?: true }[];
     workspaces: { id: string }[];
   },
 ): Navigation | undefined {
@@ -29,7 +29,7 @@ export function restoreNavigation(
   if (
     value.activeSession &&
     !state.sessions.some(
-      (s) => s.id === value.activeSession && s.workspaceId === value.activeWorkspace,
+      (s) => s.id === value.activeSession && s.workspaceId === value.activeWorkspace && !s.skydive,
     )
   )
     return;

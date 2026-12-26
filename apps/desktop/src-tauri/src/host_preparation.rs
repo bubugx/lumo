@@ -238,9 +238,11 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
     // The renderer truncates historical retries before invoking this strategy.
     // An external caller also supplies only the intended logical boundary.
     let last = &messages[user];
+    let direct = session["skydive"] == true && session["agentId"] == crate::engine::skydive_direct::ID;
     let mentions = array(last, "mentionIds")
         .iter()
         .filter_map(Value::as_str)
+        .filter(|_| !direct)
         .collect::<Vec<_>>();
     let mentioned_roles = array(config, "roles")
         .iter()
@@ -321,12 +323,18 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
         .filter_map(|project| project["path"].as_str())
         .filter(|path| *path != input.cwd)
         .map(String::from).collect();
-    let saved_agent = array(config, "agents")
-        .iter()
-        .find(|a| a["id"] == agent_id)
-        .ok_or("Agent 配置已被移除")?;
-    let mut agent: Agent =
-        serde_json::from_value(saved_agent.clone()).map_err(|_| "Agent 配置格式无效")?;
+    let mut agent: Agent = if direct {
+        if agent_id != crate::engine::skydive_direct::ID || profile_id != string(session, "profileId") {
+            return Err("Skydive 直连模型配置已变更，请重新提交指令".into());
+        }
+        crate::engine::skydive_direct::agent()
+    } else {
+        let saved = array(config, "agents")
+            .iter()
+            .find(|a| a["id"] == agent_id)
+            .ok_or("Agent 配置已被移除")?;
+        serde_json::from_value(saved.clone()).map_err(|_| "Agent 配置格式无效")?
+    };
     let a2a = agent.protocol == "a2a";
     if remote.is_some() && !a2a {
         return Err("A2A Agent 已移除或连接配置不可用".into());
@@ -335,7 +343,7 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
         return Err("管家需要可调用 Lumo 工具的本地 Agent，A2A 可以作为派发目标".into());
     }
     // Stored base configuration cannot silently select a different account.
-    agent.instance_id = if a2a { None } else { optional(selection, "providerInstanceId") };
+    agent.instance_id = if a2a || direct { None } else { optional(selection, "providerInstanceId") };
     if let Some(instance) = &agent.instance_id {
         if !["codex", "claude"].contains(&agent.id.as_str())
             || !["codex", "claude"].contains(&agent.protocol.as_str())
@@ -603,7 +611,7 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
     let mut assistant = json!({
         "id": input.assistant_id,
         "role": "assistant",
-        "name": if lumo { "Lumo" } else { role.map_or(agent.name.as_str(), |r| string(r, "name")) },
+        "name": if direct { profile.as_ref().ok_or("请选择 Skydive 直连模型")?.name.as_str() } else if lumo { "Lumo" } else { role.map_or(agent.name.as_str(), |r| string(r, "name")) },
         "agentId": agent.id,
         "profileId": profile_id,
         "runId": input.run_id,

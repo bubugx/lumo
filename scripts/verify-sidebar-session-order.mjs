@@ -40,7 +40,7 @@ const sessions=[make('history-a','历史任务一'),make('history-b','历史任�
 let saved;try{saved=JSON.parse(localStorage.getItem('lumo-preview'))}catch{}
 useHub.setState({...initial,...saved,workspaces:saved?.workspaces||workspaces,sessions:saved?.sessions||sessions,activeSession:'history-b',ready:true,detections:[{id:'codex',installed:true}]});
 const navigation=createNavigationSelector();
-window.__qa={hub:useHub,status(changes){const hub=useHub.getState();hub.update({sessions:hub.sessions.map(session=>changes[session.id]?{...session,status:changes[session.id]}:session)});},finish(id,time,finishedAt){const hub=useHub.getState();hub.update({sessions:hub.sessions.map(session=>session.id===id?{...session,status:'completed',messages:[{id:id+'-'+finishedAt,role:'assistant',time,finishedAt,status:'completed',blocks:[]}]}:session)});},save:()=>useHub.getState().save()};
+window.__qa={hub:useHub,status(changes){const hub=useHub.getState();hub.update({sessions:hub.sessions.map(session=>changes[session.id]?{...session,status:changes[session.id]}:session)});},finish(id,time,finishedAt,status='completed'){const hub=useHub.getState();hub.update({sessions:hub.sessions.map(session=>session.id===id?{...session,status,messages:[{id:id+'-'+finishedAt,role:'assistant',time,finishedAt,status,blocks:[]}]}:session)});},save:()=>useHub.getState().save()};
 window.__qa.agent = ({ sessionId, runId }) => new Promise((resolve, reject) => {
   window.__qa.finishSend = (fail) => {
     delete window.__qa.finishSend;
@@ -394,6 +394,19 @@ acceptance: try {
     assert.equal(await dots.count(), 0);
     assert.equal(await page.locator('[data-sort-id="run-c"] .session-completed').count(), 0);
     pass("项目和最近共用完成绿点，点击或按 Enter 即清除，重载保留已读，再执行完成可重新提示");
+    if (!baseline) {
+      const errors = copies.locator(".session-error");
+      await page.evaluate(
+        (at) => window.__qa.finish("run-a", at + 300, at + 400, "error"),
+        finishAt,
+      );
+      await errors.first().waitFor();
+      assert.equal(await errors.count(), 2);
+      await page.evaluate(() => window.__qa.hub.getState().markSessionViewed("run-a"));
+      await errors.first().waitFor({ state: "hidden" });
+      assert.equal(await errors.count(), 0);
+      pass("收到会话已查看记录后，项目和最近列表同时清除本轮异常红点");
+    }
     assert.deepEqual(evidence.errors, []);
     evidence.passed = true;
   }

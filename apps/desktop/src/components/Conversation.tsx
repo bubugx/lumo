@@ -4,12 +4,12 @@ import { a2aAgentId, a2aMentions } from "../lib/a2a";
 import { projectRoots } from "../lib/projects";
 import { initialAgentDiscovery } from "../lib/agent-detection";
 import { VoiceButton } from "./VoiceInput";
+import { useComposerVoice } from "../lib/use-composer-voice";
 import { LumoActivity } from "./LumoActivity";
 import { FirstTaskCard } from "./FirstTaskCard";
 import { watchLumoWork } from "../lib/lumo-work-host";
 import { useComposerDropZone } from "../lib/use-composer-drop-zone";
 import { browserReferenceFile } from "../lib/composer-browser-reference";
-import { voice, matchesVoiceTarget, registerVoiceComposer } from "../lib/voice";
 import { resourceCandidates } from "../lib/mention-suggestions";
 import { lumoMention } from "../lib/lumo-guide";
 import type { MentionCandidate } from "../lib/mention-suggestions";
@@ -325,15 +325,6 @@ export const Conversation = memo(function Conversation({
   const [executionForm, setExecutionForm] = useState<"goal" | "loop" | null>(null);
   const [contextKind, setContextKind] = useState<ContextKind | null>(null);
   const editorRef = useRef<RichEditorHandle>(null);
-  useEffect(() => {
-    const focus = (event: Event) => {
-      const target = (event as CustomEvent<{ sessionId?: string; workspaceId: string }>).detail;
-      if (!hidden && target.sessionId === session?.id && target.workspaceId === workspaceId)
-        editorRef.current?.focus();
-    };
-    window.addEventListener("lumo:voice-inserted", focus);
-    return () => window.removeEventListener("lumo:voice-inserted", focus);
-  }, [session?.id, workspaceId, hidden]);
   useEffect(() => {
     const focus = () => editorRef.current?.focus();
     window.addEventListener("lumo:collaboration-compose", focus);
@@ -794,37 +785,27 @@ export const Conversation = memo(function Conversation({
       release();
     }
   };
-  const voiceSubmitRef = useRef<(value: string) => Promise<void>>(async () => {});
-  voiceSubmitRef.current = async (value) => {
-    if (sendingDrafts.current.has(draftOwner) || importing || pendingDesignReferences.length)
-      throw new Error("输入内容仍在处理中，请稍后发送。");
-    const { mentionIds } = getDraft();
-    if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE))
-      throw new Error(noAgentMessage + "。文字已保留。");
-    if (/^\/(?:new|status|goal|loop)(?:\s|$)/.test(value.trim()))
-      throw new Error("这条输入需要在会话中确认后执行。");
-    if (!(await submitDraft(value, true)))
-      throw new Error("消息尚未提交，文字已保留，请检查输入框中的提示。");
-  };
-  useEffect(() => {
-    if (hidden) return;
-    return registerVoiceComposer(
-      { sessionId: session?.id, workspaceId, name: session?.name || "新会话" },
-      (value) => voiceSubmitRef.current(value),
-    );
-  }, [session?.id, workspaceId, hidden]);
+  const share = useConversationShareMode(session?.id);
+  const canDictate = !hidden && !inert && !share?.preview && !session?.archivedAt;
+  const dictation = useComposerVoice(draftOwner, canDictate, {
+    read: () => getDraft().text,
+    write: (text) => updateDraft((draft) => (draft.text === text ? draft : { ...draft, text })),
+    submit: async (value) => {
+      if (sendingDrafts.current.has(draftOwner) || importing || pendingDesignReferences.length)
+        throw new Error("输入内容仍在处理中，请稍后发送。");
+      const { mentionIds } = getDraft();
+      if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE))
+        throw new Error(noAgentMessage + "。文字已保留。");
+      if (/^\/(?:new|status|goal|loop)(?:\s|$)/.test(value.trim()))
+        throw new Error("这条输入需要在会话中确认后执行。");
+      if (!(await submitDraft(value, true)))
+        throw new Error("消息尚未提交，文字已保留，请检查输入框中的提示。");
+    },
+  });
   const submit = async (override?: string) => {
-    if (
-      matchesVoiceTarget({ sessionId: session?.id, workspaceId, name: "" }) &&
-      ["starting", "listening", "processing"].includes(voice.state.phase)
-    ) {
-      await voice.requestSend();
-      return;
-    }
-    await submitDraft(override);
+    if (!dictation.sendIfRecording()) await submitDraft(override);
   };
 
-  const share = useConversationShareMode(session?.id);
   return (
     <section
       hidden={hidden}
@@ -1139,14 +1120,7 @@ export const Conversation = memo(function Conversation({
                     ) : undefined
                   }
                 >
-                  <VoiceButton
-                    target={{
-                      sessionId: session?.id,
-                      workspaceId,
-                      name: session?.name || "新会话",
-                    }}
-                    disabled={hidden || !!session?.archivedAt}
-                  />
+                  <VoiceButton composerId={dictation.id} disabled={!canDictate} />
                   <ConversationDraftAction
                     draft={draftStore}
                     hasOtherInput={hasAttachments || references.length > 0}

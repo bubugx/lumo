@@ -40,6 +40,7 @@ import {
   computerName,
   computerRequest,
   leaveComputerSession,
+  markComputerSessionViewed,
   openComputerSession,
   refreshComputerIndex,
   useComputerWorkspace,
@@ -58,6 +59,8 @@ import {
 } from "../lib/computer-conversation";
 import { ApprovalCard } from "./ApprovalCard";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
+import { VoiceButton } from "./VoiceInput";
+import { useComposerVoice } from "../lib/use-composer-voice";
 import { RichEditor, type RichEditorHandle } from "./RichEditor";
 import { Select } from "./Select";
 import { ComposerAddMenu, ComposerToolbarLayout } from "./ConversationComposerToolbar";
@@ -366,17 +369,27 @@ export function ComputerConversation({
     if (target.sessionId)
       return refreshComputerConversation(deviceId, target.sessionId, keepParentSelected);
   }, [deviceId, keepParentSelected, target.sessionId]);
+  const viewing = !inert && !share?.preview && !share?.draft.published;
   useEffect(() => {
     let active = true;
     if (!online || !target.sessionId) {
       setLoading(false);
       return;
     }
+    let viewed: MobileSession | undefined;
+    const acknowledge = () => {
+      if (viewing && !document.hidden && viewed?.messageView === "full")
+        markComputerSessionViewed(deviceId, target.sessionId, viewed.result);
+    };
+    if (viewing) document.addEventListener("visibilitychange", acknowledge);
     setLoading(true);
     void update()
       .then(
-        () => {
-          if (active) setError("");
+        (session) => {
+          if (!active) return;
+          setError("");
+          viewed = session;
+          acknowledge();
         },
         (error) => {
           if (active) setError(errorText(error));
@@ -387,8 +400,9 @@ export function ComputerConversation({
       });
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", acknowledge);
     };
-  }, [online, update, target.sessionId]);
+  }, [deviceId, online, update, target.sessionId, viewing]);
   useEffect(() => {
     let active = true;
     if (!online) {
@@ -449,14 +463,18 @@ export function ComputerConversation({
         : "发送任务";
   const queueActions = sourceSnapshot?.capabilities?.includes("desktop_queue_tray_v1");
   const queued = session?.queuedMessages || [];
-  const perform = async (label: string, action: () => Promise<void>) => {
-    if (operating.current) return;
+  const perform = async (label: string, action: () => Promise<void>, reportToVoice = false) => {
+    if (operating.current) {
+      if (reportToVoice) throw Error("已有操作正在进行，请稍后发送。");
+      return;
+    }
     operating.current = true;
     setPending(label);
     setError("");
     try {
       await action();
     } catch (error) {
+      if (reportToVoice) throw error;
       setError(errorText(error));
     } finally {
       operating.current = false;
@@ -497,70 +515,87 @@ export function ComputerConversation({
         computerObjectId(deviceId, created.id),
       );
     });
-  const send = () =>
-    void perform("send", async () => {
-      const draft = computerDraft(deviceId, draftSessionId);
+  const sendDraft = async (voiceSubmission = false) => {
+    const draft = computerDraft(deviceId, draftSessionId);
+    if (
+      !online ||
+      !capable ||
+      inert ||
+      !!session?.archivedAt ||
+      importing ||
+      draft.upload?.active ||
+      draft.pending ||
+      !(draft.text.trim() || files.length || references.length)
+    ) {
+      if (voiceSubmission) throw Error("暂时无法发送到执行电脑。识别文字已保留。");
+      return;
+    }
+    let sessionId = target.sessionId;
+    if (!sessionId) {
+      if (!agentId) throw Error("请选择这台电脑上的执行器。");
+      const clientSessionId = draft.creationId || crypto.randomUUID();
+      patchDraft({ creationId: clientSessionId });
+      const created = await computerRequest<{ id: string }>(deviceId, "new_session", {
+        workspaceId,
+        agentId,
+        ...model,
+        ...(contextEnabled && { contextIds }),
+        clientSessionId,
+        mode: draftMode,
+        permissionMode,
+      });
+      sessionId = created.id;
+      updateComputerDraft(deviceId, sessionId, {
+        ...computerDraft(deviceId, draftSessionId),
+        files,
+      });
+      updateComputerDraft(deviceId, draftSessionId, {
+        text: "",
+        mentionIds: [],
+        files: [],
+        textReferences: undefined,
+        creationId: undefined,
+      });
+      const active = useComputerWorkspace.getState().active;
       if (
-        !online ||
-        !capable ||
-        importing ||
-        draft.upload?.active ||
-        draft.pending ||
-        !(draft.text.trim() || files.length || references.length)
+        !embedded &&
+        active?.deviceId === deviceId &&
+        active.sessionId === target.sessionId &&
+        active.workspaceId === target.workspaceId &&
+        useHub.getState().page === "workbench"
       )
-        return;
-      let sessionId = target.sessionId;
-      if (!sessionId) {
-        if (!agentId) throw Error("请选择这台电脑上的执行器。");
-        const clientSessionId = draft.creationId || crypto.randomUUID();
-        patchDraft({ creationId: clientSessionId });
-        const created = await computerRequest<{ id: string }>(deviceId, "new_session", {
-          workspaceId,
-          agentId,
-          ...model,
-          ...(contextEnabled && { contextIds }),
-          clientSessionId,
-          mode: draftMode,
-          permissionMode,
-        });
-        sessionId = created.id;
-        updateComputerDraft(deviceId, sessionId, {
-          ...computerDraft(deviceId, draftSessionId),
-          files,
-        });
-        updateComputerDraft(deviceId, draftSessionId, {
-          text: "",
-          mentionIds: [],
-          files: [],
-          textReferences: undefined,
-          creationId: undefined,
-        });
-        const active = useComputerWorkspace.getState().active;
-        if (
-          !embedded &&
-          active?.deviceId === deviceId &&
-          active.sessionId === target.sessionId &&
-          active.workspaceId === target.workspaceId &&
-          useHub.getState().page === "workbench"
-        )
-          openComputerSession(deviceId, sessionId);
-      }
-      await sendComputerMessage(
-        deviceId,
-        sessionId,
-        undefined,
-        {
-          text: draft.text,
-          mentionIds: draft.mentionIds,
-          files,
-          textReferences: references,
-        },
-        keepParentSelected,
-      );
-      if (capturedTarget.current.sessionId === target.sessionId)
-        setFiles(computerDraft(deviceId, sessionId).files);
-      void refreshComputerIndex(deviceId, true);
-    });
+        openComputerSession(deviceId, sessionId);
+    }
+    await sendComputerMessage(
+      deviceId,
+      sessionId,
+      undefined,
+      {
+        text: draft.text,
+        mentionIds: draft.mentionIds,
+        files,
+        textReferences: references,
+      },
+      keepParentSelected,
+    );
+    if (capturedTarget.current.sessionId === target.sessionId)
+      setFiles(computerDraft(deviceId, sessionId).files);
+    void refreshComputerIndex(deviceId, true);
+  };
+  const canDictate =
+    online &&
+    capable &&
+    !inert &&
+    !share?.preview &&
+    (!target.sessionId || (!!session && !session.archivedAt));
+  const dictation = useComposerVoice(draftKey, canDictate, {
+    read: () => computerDraft(deviceId, draftSessionId).text,
+    write: (text) => patchDraft({ text }),
+    submit: () => perform("send", () => sendDraft(true), true),
+  });
+  const send = () => {
+    if (!dictation.sendIfRecording()) void perform("send", sendDraft);
+  };
   const stop = () =>
     void perform("stop", async () => {
       if (!session?.executionToken) throw Error("请先刷新并核对当前执行状态。");
@@ -1241,6 +1276,12 @@ export function ComputerConversation({
                         )
                       }
                     >
+                      <VoiceButton
+                        composerId={dictation.id}
+                        disabled={
+                          !canDictate || !!pending || sending || importing || !!draft.pending
+                        }
+                      />
                       <ComposerSendButton
                         busy={showStop}
                         title={showStop ? stopLabel : sendTitle}

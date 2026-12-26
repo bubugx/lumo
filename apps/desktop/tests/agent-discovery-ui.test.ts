@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Conversation } from "../src/components/Conversation";
 import { UsageViewer } from "../src/components/UsageViewer";
 import { useHub } from "../src/lib/store";
+import * as voice from "../src/lib/voice";
 import type { Detection, Session } from "../src/lib/types";
 
 const probe = vi.hoisted(() => vi.fn<() => Promise<Detection[]>>());
@@ -159,4 +160,23 @@ test("only a successful negative detection reports a missing CLI", async () => {
   expect(accounts()).toContain("未检测到 CLI");
   await detect(new Error("rescan failed"));
   expect(quota()).toContain("未检测到 CLI");
+});
+
+test("voice submission keeps the transcript while discovery changes in an unbound session", async () => {
+  const registration = vi.spyOn(voice, "registerVoiceComposer");
+  try {
+    await render({ ...session, agentId: "" });
+    const composer = registration.mock.calls.at(-1)![1];
+    const transcript = "保留这一段语音";
+    await act(async () => composer.write(transcript));
+    await expect(composer.submit(transcript)).rejects.toThrow("检测 Agent 中");
+    await detect(new Error("offline"));
+    await expect(composer.submit(transcript)).rejects.toThrow("检测失败，请重新检测");
+    await detect([ready]);
+    await expect(composer.submit(transcript)).rejects.toThrow("请选择 Agent");
+    expect(composer.read()).toBe(transcript);
+    expect(useHub.getState().sessions[0].agentId).toBe("");
+  } finally {
+    registration.mockRestore();
+  }
 });

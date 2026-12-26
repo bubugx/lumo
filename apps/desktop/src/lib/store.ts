@@ -364,14 +364,21 @@ export function restoreHostSnapshot(recovered: Snapshot) {
   validateHostSnapshot(recovered);
   recovered = migrateRoleCatalog(recovered);
   const current = useHub.getState();
-  const activeSession = recovered.sessions.find((session) => session.id === current.activeSession);
+  const activeSession = recovered.sessions.find(
+    (session) => session.id === current.activeSession && !session.skydive,
+  );
+  const restoredSelection = recovered.sessions.some(
+    (session) => session.id === recovered.activeSession && session.skydive,
+  )
+    ? ""
+    : recovered.activeSession;
   // Restoring a canonical projection is not a configuration edit. update()
   // deliberately invalidates native IDs on agent/profile edits, which would
   // discard the recovered CLI thread identity here.
   useHub.setState({
     ...snapshot({ ...current, ...recovered }),
     providerInstances: validInstances(recovered),
-    activeSession: activeSession?.id || recovered.activeSession,
+    activeSession: activeSession?.id || restoredSelection,
     activeWorkspace: activeSession?.workspaceId || recovered.activeWorkspace,
     defaultPermissionMode: permissionPreference(recovered),
     teamConcurrency: resolveTeamConcurrency(recovered),
@@ -574,6 +581,10 @@ export const useHub = create<Hub>((set, get) => ({
     else if (saved === null) set(initial);
     const navigation = restoreNavigation(get());
     if (navigation) set(navigation);
+    else if (
+      get().sessions.some((session) => session.id === get().activeSession && session.skydive)
+    )
+      set({ activeSession: "", activeWorkspace: "" });
     if (saved?.recoveryNotice) get().notify(saved.recoveryNotice);
     startupPhase("hydrate", hydrateStarted);
     const recoveryStarted = performance.now();
@@ -783,8 +794,8 @@ export const useHub = create<Hub>((set, get) => ({
           await listen<string>("pet-open-session", (e) => {
             if (!get().ready) return;
             const t = get().sessions.find((t) => t.id === e.payload);
-            if (t?.archivedAt) get().archiveSession(t.id, false);
-            if (t)
+            if (t?.archivedAt && !t.skydive) get().archiveSession(t.id, false);
+            if (t && !t.skydive)
               get().update({
                 activeSession: t.id,
                 activeWorkspace: t.workspaceId,
@@ -1548,7 +1559,7 @@ export const useHub = create<Hub>((set, get) => ({
       return;
     }
     if (
-      busy &&
+      (busy || options.enqueue) &&
       !steering &&
       !retry &&
       !executionCommand &&
@@ -2633,6 +2644,7 @@ export const useHub = create<Hub>((set, get) => ({
         ],
       });
       get().notify("插件已导入。检查权限后启用，即可加载界面和逻辑。");
+      return plugin;
     } catch (e) {
       get().notify(errorText(e));
     }

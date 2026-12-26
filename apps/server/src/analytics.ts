@@ -1,6 +1,10 @@
+import semver from "semver";
+import type { DatabaseSync } from "node:sqlite";
+
 // Fixed-size HyperLogLog (4096 registers). No installation identifiers or raw
 // events are stored. Small cardinalities use linear-counting correction.
 const SIZE = 4096;
+const MAX_DAILY_CLIENT_VERSIONS = 32;
 export function mergeRegisters(sketches) {
   const merged = Buffer.alloc(SIZE);
   for (const sketch of sketches) {
@@ -33,4 +37,74 @@ export function estimate(registers) {
   let n = ((0.7213 / (1 + 1.079 / SIZE)) * SIZE * SIZE) / sum;
   if (n <= 2.5 * SIZE && zeros) n = SIZE * Math.log(SIZE / zeros);
   return Math.round(n);
+}
+
+export function addClientVersion(
+  db: DatabaseSync,
+  day: string,
+  platform: string,
+  reported: string | string[] | undefined,
+  client: string,
+) {
+  // Build metadata can vary across binaries of the same release.
+  const version = typeof reported === "string" && reported.length <= 64 && semver.valid(reported);
+  if (!version) return;
+  const previous = db
+    .prepare(
+      "SELECT registers FROM client_version_sketches WHERE day=? AND platform=? AND version=?",
+    )
+    .get(day, platform, version);
+  if (!previous) {
+    const { count } = db
+      .prepare("SELECT count(*) AS count FROM client_version_sketches WHERE day=? AND platform=?")
+      .get(day, platform) as { count: number };
+    // A version is client-reported. Bound new sketches while keeping existing
+    // version and overall installation counts available for later reports.
+    if (count >= MAX_DAILY_CLIENT_VERSIONS) return;
+  }
+  const { changed, registers } = addRegister(previous?.registers, client);
+  if (changed)
+    db.prepare(
+      "INSERT INTO client_version_sketches VALUES(?,?,?,?) ON CONFLICT(day,platform,version) DO UPDATE SET registers=excluded.registers",
+    ).run(day, platform, version, registers);
+}
+
+export function clientVersionDistribution(
+  db: DatabaseSync,
+  since: string,
+  until: string,
+  platform: string,
+  total: number,
+) {
+  const groups = new Map<string, Buffer>();
+  const covered = Buffer.alloc(SIZE);
+  const allPlatforms = platform === "all";
+  const rows = db
+    .prepare(
+      "SELECT version,registers FROM client_version_sketches WHERE day BETWEEN ? AND ?" +
+        (allPlatforms ? "" : " AND platform=?"),
+    )
+    .iterate(since, until, ...(allPlatforms ? [] : [platform]));
+  for (const row of rows) {
+    const version = row.version as string;
+    const registers = row.registers as Uint8Array;
+    let group = groups.get(version);
+    if (!group) {
+      group = Buffer.alloc(SIZE);
+      groups.set(version, group);
+    }
+    for (let index = 0; index < SIZE; index++) {
+      group[index] = Math.max(group[index], registers[index]);
+      covered[index] = Math.max(covered[index], registers[index]);
+    }
+  }
+  return {
+    rows: [...groups]
+      .map(([version, registers]) => ({ version, activeInstallations: estimate(registers) }))
+      .sort(
+        (a, b) =>
+          b.activeInstallations - a.activeInstallations || semver.rcompare(a.version, b.version),
+      ),
+    unreported: Math.max(0, total - estimate(covered)),
+  };
 }

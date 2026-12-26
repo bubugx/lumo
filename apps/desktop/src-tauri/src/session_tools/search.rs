@@ -101,6 +101,7 @@ fn search_page(
     let mut sessions = entries(snapshot, "sessions")
         .filter(|session| {
             local_session(session)
+                && (session["skydive"] != true || args["sourceSessionId"] == session["id"])
                 && args["sourceSessionId"]
                     .as_str()
                     .is_none_or(|source| session["id"] == source)

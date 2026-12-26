@@ -1,6 +1,8 @@
 use super::*;
 use crate::model_selection::codex_default_model;
 use tokio::sync::mpsc;
+#[path = "engine_tests/a2a_stream.rs"]
+mod a2a_stream;
 #[path = "engine_tests/acp_history.rs"]
 mod acp_history;
 #[path = "engine_tests/mcp_approval.rs"]

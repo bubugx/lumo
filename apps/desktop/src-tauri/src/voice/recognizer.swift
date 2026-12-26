@@ -3,6 +3,7 @@ import Speech
 import AVFoundation
 
 let language = CommandLine.arguments.dropFirst().first ?? "zh-CN"
+let continuous = CommandLine.arguments.contains("--continuous")
 let outputLock = NSLock()
 func emit(_ value: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: value) else { return }
@@ -21,12 +22,47 @@ var generation = 0
 var finishing = false
 var completed = false
 var transcript = SpeechTranscript()
+var continuousText = ""
 var audioTimeline = SpeechAudioTimeline()
+var skydiveEndpoint = SkydiveSpeechEndpoint()
 var lastTranscriptChange = ProcessInfo.processInfo.systemUptime
 var finalConfirmed = false
 var tapped = false
 var commandCandidate = ""
 var commandWork: DispatchWorkItem?
+var endpointStarted: Double?
+var speechWasQuietFor: Double?
+var segment = 0
+var lastSegmentAt = ProcessInfo.processInfo.systemUptime
+var bufferedAudio: [(AVAudioPCMBuffer, Double)] = []
+
+func audioLevel(_ buffer: AVAudioPCMBuffer) -> Double {
+    guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
+    var sum: Float = 0
+    for index in 0..<Int(buffer.frameLength) { sum += channel[index] * channel[index] }
+    return min(1, max(0, Double(sqrt(sum / Float(buffer.frameLength))) * 12))
+}
+
+// Called under requestLock, including when replaying buffers into a new task.
+func trackAudio(_ buffer: AVAudioPCMBuffer, level: Double) {
+    let rate = buffer.format.sampleRate
+    if continuous {
+        skydiveEndpoint.append(seconds: Double(buffer.frameLength) / rate, level: level)
+    } else {
+        audioTimeline.append(frames: Int(buffer.frameLength), sampleRate: rate, level: level)
+    }
+}
+
+func copyAudio(_ source: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+    guard let copy = AVAudioPCMBuffer(pcmFormat: source.format, frameCapacity: source.frameLength) else { return nil }
+    copy.frameLength = source.frameLength
+    for (input, output) in zip(UnsafeMutableAudioBufferListPointer(source.mutableAudioBufferList),
+                               UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)) {
+        guard let from = input.mData, let to = output.mData else { continue }
+        memcpy(to, from, Int(input.mDataByteSize))
+    }
+    return copy
+}
 
 func releaseAudio() {
     engine.stop()
@@ -45,7 +81,7 @@ func finish(_ error: String? = nil) {
     if let error = error {
         emit(["kind": "error", "text": error])
     } else {
-        emit(["kind": "final", "text": transcript.text, "utterance": transcript.utterance, "confirmed": finalConfirmed])
+        emit(["kind": "final", "text": continuous ? continuousText : transcript.text, "utterance": transcript.utterance, "confirmed": finalConfirmed])
     }
     task?.cancel()
     exit(error == nil ? 0 : 1)
@@ -83,8 +119,19 @@ func recognize(_ recognizer: SFSpeechRecognizer) {
     generation += 1
     let currentGeneration = generation
     requestLock.lock()
+    if continuous {
+        skydiveEndpoint.resetUtterance()
+        continuousText = ""
+        finalConfirmed = false
+        lastTranscriptChange = ProcessInfo.processInfo.systemUptime
+    }
     let initialAudio = audioTimeline.snapshot
     request = audioRequest
+    for (buffer, level) in bufferedAudio {
+        trackAudio(buffer, level: level)
+        audioRequest.append(buffer)
+    }
+    bufferedAudio.removeAll(keepingCapacity: true)
     requestLock.unlock()
     transcript.beginGeneration(currentGeneration, audio: initialAudio)
     let delegate = SpeechTaskDelegate(generation: currentGeneration, recognizer: recognizer)
@@ -94,9 +141,71 @@ func recognize(_ recognizer: SFSpeechRecognizer) {
     task = recognizer.recognitionTask(with: audioRequest, delegate: delegate)
 }
 
+func completeSegment(_ recognizer: SFSpeechRecognizer) {
+    let text = continuousText
+    let confirmed = finalConfirmed
+    let finalizeMs = endpointStarted.map { (ProcessInfo.processInfo.systemUptime - $0) * 1000 }
+    let endpointMs = speechWasQuietFor.map { $0 * 1000 }
+    endpointStarted = nil
+    speechWasQuietFor = nil
+    if !text.isEmpty && !confirmed {
+        finish()
+        return
+    }
+    if !text.isEmpty {
+        lastSegmentAt = ProcessInfo.processInfo.systemUptime
+        segment += 1
+        var event: [String: Any] = ["kind": "segment", "text": text, "sequence": segment, "confirmed": true]
+        if let finalizeMs = finalizeMs { event["finalizeMs"] = finalizeMs }
+        if let endpointMs = endpointMs { event["endpointMs"] = endpointMs }
+        emit(event)
+    }
+    // Deliver the confirmed command before creating the next Speech task.
+    // Audio arriving after endAudio stays buffered until that task is ready.
+    let previousTask = task
+    recognize(recognizer)
+    previousTask?.cancel()
+}
+
+func checkEndpoint(_ recognizer: SFSpeechRecognizer) {
+    guard !finishing && !completed && endpointStarted == nil && !continuousText.isEmpty else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    requestLock.lock()
+    guard skydiveEndpoint.shouldFinalize(stableFor: now - lastTranscriptChange), let current = request else {
+        requestLock.unlock()
+        return
+    }
+    endpointStarted = now
+    speechWasQuietFor = skydiveEndpoint.quiet
+    request = nil
+    requestLock.unlock()
+    let owner = generation
+    emit(["kind": "endpoint"])
+    current.endAudio()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
+        guard !completed && !finishing && generation == owner else { return }
+        completeSegment(recognizer)
+    }
+}
+
 func receiveTranscription(_ best: SFTranscription, isFinal: Bool, generation currentGeneration: Int) {
     guard !completed && generation == currentGeneration else { return }
     let raw = best.formattedString
+    if continuous {
+        // Each request covers one command. Speech can shift its timestamps
+        // when flushing a result, so replace the hypothesis with bestTranscription.
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if continuousText != text {
+            continuousText = text
+            lastTranscriptChange = ProcessInfo.processInfo.systemUptime
+            finalConfirmed = isFinal
+            emit(["kind": "partial", "text": text])
+        } else if isFinal {
+            finalConfirmed = true
+        }
+        return
+    }
     let segments = best.segments
     var lastStart = 0
     for index in segments.indices.dropFirst() {
@@ -159,7 +268,7 @@ final class SpeechTaskDelegate: NSObject, SFSpeechRecognitionTaskDelegate {
 
     func speechRecognitionDidDetectSpeech(_ task: SFSpeechRecognitionTask) {
         guard !completed && ownerGeneration == generation else { return }
-        transcript.markSpeechDetected(generation: ownerGeneration)
+        if !continuous { transcript.markSpeechDetected(generation: ownerGeneration) }
     }
 
     func speechRecognitionTask(_ task: SFSpeechRecognitionTask, didHypothesizeTranscription transcription: SFTranscription) {
@@ -173,6 +282,15 @@ final class SpeechTaskDelegate: NSObject, SFSpeechRecognitionTaskDelegate {
     func speechRecognitionTask(_ task: SFSpeechRecognitionTask, didFinishSuccessfully successfully: Bool) {
         guard !completed && ownerGeneration == generation else { return }
         if finishing { finish(); return }
+        if continuous {
+            let error = task.error as NSError?
+            // Apple can end an idle recognition task while the microphone is still available.
+            if successfully || endpointStarted != nil || (continuousText.isEmpty &&
+                error?.domain == "kAFAssistantErrorDomain" && error?.code == 1110) {
+                completeSegment(recognizer)
+                return
+            }
+        }
         if !successfully {
             finish("语音识别中断：\(task.error?.localizedDescription ?? "系统未完成识别")。请检查麦克风和系统听写设置后重试。")
             return
@@ -206,15 +324,14 @@ func startRecognition() {
     recognize(speechRecognizer)
     var lastMeter = -Double.infinity
     input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-        var sum: Float = 0
-        if let channel = buffer.floatChannelData?[0] {
-            for index in 0..<Int(buffer.frameLength) { sum += channel[index] * channel[index] }
-        }
-        let rms = sqrt(sum / Float(max(1, buffer.frameLength)))
-        let level = min(1, max(0, Double(rms) * 12))
+        let level = audioLevel(buffer)
         requestLock.lock()
-        audioTimeline.append(frames: Int(buffer.frameLength), sampleRate: format.sampleRate, level: level)
-        request?.append(buffer)
+        if let request = request {
+            trackAudio(buffer, level: level)
+            request.append(buffer)
+        } else if continuous && bufferedAudio.count < 128, let copy = copyAudio(buffer) {
+            bufferedAudio.append((copy, level))
+        }
         requestLock.unlock()
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastMeter >= 0.09, buffer.floatChannelData != nil {
@@ -227,6 +344,16 @@ func startRecognition() {
         engine.prepare()
         try engine.start()
         emit(["kind": "ready"])
+        if continuous {
+            lastSegmentAt = ProcessInfo.processInfo.systemUptime
+            Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
+                if ProcessInfo.processInfo.systemUptime - lastSegmentAt >= 300 {
+                    finish("连续收音因长时间没有确认指令而暂停。")
+                } else {
+                    checkEndpoint(speechRecognizer)
+                }
+            }
+        }
     } catch {
         finish("无法启动麦克风：\(error.localizedDescription)")
     }
@@ -269,7 +396,9 @@ struct SpeechInput {
                 }
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 92) { stopRecognition(timeout: 5) }
+        if !continuous {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 92) { stopRecognition(timeout: 5) }
+        }
         RunLoop.main.run()
     }
 }

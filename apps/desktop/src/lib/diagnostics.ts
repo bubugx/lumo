@@ -54,8 +54,8 @@ export async function collectLogs(start: number, end: number): Promise<ClientLog
 let stopEventLoopMonitor: (() => void) | undefined;
 export function initDiagnostics() {
   const params = new URLSearchParams(location.search);
-  const surface = params.has("voice")
-    ? "frontend_voice"
+  const surface = params.has("skydive")
+    ? "frontend_skydive"
     : params.has("pet")
       ? "frontend_pet"
       : "frontend_main";

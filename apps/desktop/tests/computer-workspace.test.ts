@@ -72,6 +72,7 @@ import {
 import {
   clearComputerScheduledRuns,
   readComputerSchedule,
+  runComputerScheduledTask,
   setComputerScheduledTaskEnabled,
   useComputerSchedules,
 } from "../src/lib/computer-schedules";
@@ -466,6 +467,25 @@ test("scheduled action uses displayed source revision and explicit desired enabl
     "schedule_action",
     expect.objectContaining({ id: "same", revision: "old", enabled: true }),
   );
+});
+
+test("starting a remote plan needs its revision without paging through its execution history", async () => {
+  const plan = {
+    id: "plan",
+    name: "远程定时计划",
+    runsTotal: 1297,
+    revision: "plan-revision",
+    runs: [],
+  };
+  mock.request.mockImplementation(async (_device, method) => {
+    if (method === "schedule_get" || method === "schedule_action") return plan;
+    throw Error(`unexpected request: ${method}`);
+  });
+  await runComputerScheduledTask(computerObjectId("B", "plan"));
+  expect(mock.request.mock.calls).toEqual([
+    ["B", "schedule_get", { id: "plan" }],
+    ["B", "schedule_action", { id: "plan", revision: "plan-revision", action: "run" }],
+  ]);
 });
 
 test("schedule cleanup sends scoped source IDs and reloads remaining history beyond the first page", async () => {

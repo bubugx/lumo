@@ -13,7 +13,13 @@ import { promisify } from "node:util";
 import semver from "semver";
 import { database } from "./database.ts";
 import { isRetiredPlugin } from "./retired-plugins.ts";
-import { addRegister, estimate, mergeRegisters } from "./analytics.ts";
+import {
+  addClientVersion,
+  addRegister,
+  clientVersionDistribution,
+  estimate,
+  mergeRegisters,
+} from "./analytics.ts";
 import { addPluginUsage, pluginAnalytics, pluginUsageSchema } from "./plugin-analytics.ts";
 import { registerRecommendations } from "./recommendations.ts";
 import { registerSponsors } from "./sponsors.ts";
@@ -249,7 +255,12 @@ export async function createApp(options: AppOptions = {}) {
     db.prepare("DELETE FROM daily_stats WHERE day<?").run(
       new Date(now() - 400 * 86400000).toISOString().slice(0, 10),
     );
-    for (const table of ["plugin_daily_stats", "plugin_daily_sketches", "sponsor_daily_clicks"])
+    for (const table of [
+      "plugin_daily_stats",
+      "plugin_daily_sketches",
+      "sponsor_daily_clicks",
+      "client_version_sketches",
+    ])
       db.prepare(`DELETE FROM ${table} WHERE day<?`).run(
         new Date(now() - 400 * 86400000).toISOString().slice(0, 10),
       );
@@ -585,8 +596,10 @@ export async function createApp(options: AppOptions = {}) {
       estimate(
         mergeRegisters(sketches.filter((row) => row.day >= since).map((row) => row.registers)),
       );
+    const activeInstallations = activeSince(since);
     return {
-      activeInstallations: activeSince(since),
+      activeInstallations,
+      clientVersions: clientVersionDistribution(db, since, until, platform, activeInstallations),
       dailyActiveUsers: Array.from({ length: dayCount }, (_, index) => {
         const day = startDay(dayCount - index);
         return {
@@ -745,6 +758,7 @@ export async function createApp(options: AppOptions = {}) {
             .run(day, metric, platform, value);
         for (const [metric, value] of Object.entries(metrics))
           if (metric !== "plugins" && value) add(metric, value);
+        addClientVersion(db, day, platform, request.headers["x-lumo-app-version"], client);
         addPluginUsage(db, pluginRows, day, platform, client, now());
         if (receipt) db.prepare("INSERT INTO telemetry_receipts VALUES(?,?)").run(receipt, now());
         db.prepare(

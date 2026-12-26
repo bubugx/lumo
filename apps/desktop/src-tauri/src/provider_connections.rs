@@ -60,7 +60,7 @@ pub(crate) fn invalidate_worktree(stamp: &crate::engine::context::WorkspaceStamp
         let keep = entry
             .connection
             .native_stamp
-            .as_ref()
+            .get()
             .is_none_or(|saved| saved.scope != stamp.scope || saved.epoch >= current);
         if !keep {
             retire(entry);
@@ -140,7 +140,7 @@ pub(crate) fn release(connection: Arc<Connection>, identity: String, slot: Strin
         let mut entries = entries().lock().unwrap();
         if generation(&connection.agent_id, connection.instance_id.as_deref())
             != connection.account_generation
-            || connection.native_stamp.as_ref().is_some_and(|saved| {
+            || connection.native_stamp.get().is_some_and(|saved| {
                 worktree_epochs()
                     .lock()
                     .unwrap()
@@ -223,6 +223,7 @@ pub(crate) fn close_all() {
     for entry in entries().lock().unwrap().drain(..) {
         entry.connection.close();
     }
+    crate::engine::skydive_warm::close_all();
 }
 
 #[cfg(test)]

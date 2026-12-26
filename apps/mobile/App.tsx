@@ -956,8 +956,11 @@ function Mobile() {
     if (!token) return;
     let cancelled = false;
     void refreshSession(sessionId, deviceId)
-      .then(() => {
-        if (!cancelled && syncReads.owns(token, liveSyncScope())) syncAttempts.current = 0;
+      .then((session) => {
+        if (!cancelled && syncReads.owns(token, liveSyncScope())) {
+          syncAttempts.current = 0;
+          if (session.messageView !== "preview") indicators.markSessionViewed(session);
+        }
       })
       .catch((error: Error) => {
         if (!cancelled && syncReads.owns(token, liveSyncScope()))
@@ -1626,7 +1629,7 @@ function Mobile() {
   };
   const open = (session: MobileSession) => {
     if (busy) return;
-    indicators.markViewed(indicators.session(session));
+    if (session.id === sessionId || !session.result) indicators.markSessionViewed(session);
     if (tab === "search") setPickerState(null);
     clearFiles();
     navigate(session.kind === "lumo" ? "lumo" : "new", session.id);
@@ -1918,7 +1921,6 @@ function Mobile() {
         if (!owns()) return;
         if (session.messageView === "preview" || (session.messageTotal && !session.messages.length))
           throw Error("电脑未返回完整的会话内容。");
-        indicators.markViewed(indicators.session(session));
         closeLumoPanels();
         clearFiles();
         setDraft("");

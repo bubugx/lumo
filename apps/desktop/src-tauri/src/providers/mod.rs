@@ -159,6 +159,7 @@ pub(super) fn adapter(protocol: &str) -> Result<&'static dyn ProviderAdapter, St
         "codex" => Ok(&codex::Codex),
         "claude" => Ok(&claude::Claude),
         "a2a" => Ok(&a2a::A2a),
+        super::skydive_direct::ID => Ok(&super::skydive_direct::Adapter),
         "acp" => Ok(&acp::Acp),
         "zcode" => Ok(&zcode::Zcode),
         _ => Err("不支持的 Agent 协议".into()),

@@ -54,6 +54,30 @@ fn input() -> SingleTurnPreparation {
 }
 
 #[test]
+fn skydive_direct_prepares_without_an_agent_and_binds_the_saved_model() {
+    let mut input = input();
+    let id = crate::engine::skydive_direct::ID;
+    input.configuration["agents"] = json!([]);
+    input.configuration["profiles"] = json!([{"id":"direct","name":"QA 模型","baseUrl":"http://localhost:8080/v1","protocol":"openai","model":"test"}]);
+    input.session["skydive"] = json!(true);
+    input.session["agentId"] = json!(id);
+    input.session["profileId"] = json!("direct");
+    input.session["nativeIds"] = json!({});
+    input.agent_id = id.into();
+    input.profile_id = "direct".into();
+    input.queued = true;
+    let plan = prepare(input.clone()).unwrap();
+    assert_eq!(plan.request.agent.protocol, id);
+    assert_eq!(plan.assistant["name"], "QA 模型");
+    assert_eq!(plan.request.logical_turn.as_ref().unwrap().kind, "queue");
+    let mut snapshot = json!({"sessions":[input.session],"profiles":input.configuration["profiles"]});
+    assert!(crate::engine::skydive_direct::authorize(&plan.request, &snapshot, true).is_ok());
+    assert!(crate::engine::skydive_direct::authorize(&plan.request, &snapshot, false).is_err());
+    snapshot["profiles"][0]["baseUrl"] = json!("http://localhost:9090/v1");
+    assert!(crate::engine::skydive_direct::authorize(&plan.request, &snapshot, true).is_err());
+}
+
+#[test]
 fn large_catalog_keeps_discovery_and_explicit_resources_available() {
     let mut request = input();
     let root = fixture_path("/library");
