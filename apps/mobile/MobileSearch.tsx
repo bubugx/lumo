@@ -167,7 +167,7 @@ export function MobileSearch({
             <TextInput
               ref={input}
               accessibilityLabel={localize("搜索会话", "Search conversations")}
-              placeholder={localize("搜索会话或项目名称", "Search by conversation or project name")}
+              placeholder={localize("搜索会话或项目名称", "Search chats or projects")}
               placeholderTextColor={colors.muted}
               value={query}
               onChangeText={onQuery}

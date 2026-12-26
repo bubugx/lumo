@@ -77,7 +77,8 @@ export function DevicePage({
           (canDisconnect ? (
             <Action
               compact
-              title={localize("断开本次连接", "Disconnect this session")}
+              title={localize("断开本次连接", "Disconnect")}
+              accessibilityLabel={localize("断开本次连接", "Disconnect this session")}
               secondary
               disabled={busy}
               onPress={onDisconnect}

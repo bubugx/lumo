@@ -76,7 +76,7 @@ export async function verifyMobileLanguages({
     await chinese.goto(`${address}/#/settings`);
     await assertSettings(chinese, "zh-CN", "system");
     await capture(chinese, "zh-settings-320");
-    await chinese.getByRole("radio", { name: "English", exact: true }).click();
+    await chinese.getByRole("radio", { name: "English", exact: true }).press("Space");
     await assertSettings(chinese, "en", "en");
     await chinese.reload();
     await assertSettings(chinese, "en", "en");
@@ -101,6 +101,18 @@ export async function verifyMobileLanguages({
     await fallback.getByRole("tab", { name: "Devices", exact: true }).click();
     await fallback.getByRole("button", { name: "Scan to connect", exact: true }).waitFor();
     await capture(fallback, "en-unpaired-320");
+    await fallback.evaluate(() => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        throw new DOMException("Denied", "NotAllowedError");
+      };
+    });
+    await fallback.getByRole("button", { name: "Scan to connect", exact: true }).click();
+    await fallback
+      .getByText("Camera permission is off. Allow access in browser settings and try again.", {
+        exact: true,
+      })
+      .waitFor();
+    await capture(fallback, "en-scan-permission-320");
 
     const paired = await open("en-US", narrow, true);
     await paired.goto(address);
@@ -113,9 +125,17 @@ export async function verifyMobileLanguages({
     await paired.getByRole("button", { name: "Search conversations", exact: true }).click();
     const search = paired.getByRole("textbox", { name: "Search conversations", exact: true });
     await search.waitFor();
-    assert.equal(
-      await search.getAttribute("placeholder"),
-      "Search by conversation or project name",
+    assert.equal(await search.getAttribute("placeholder"), "Search chats or projects");
+    assert(
+      await search.evaluate((input) => {
+        const style = getComputedStyle(input);
+        const line = document.createElement("canvas").getContext("2d");
+        line.font = style.font;
+        const available =
+          input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        return line.measureText(input.placeholder).width <= available;
+      }),
+      "The English search placeholder fits at 320 px",
     );
     await capture(paired, "en-search-320");
     await paired.getByRole("button", { name: "Cancel search", exact: true }).click();
@@ -138,6 +158,18 @@ export async function verifyMobileLanguages({
       await paired.getByText("Computer connected", { exact: true }).waitFor();
       await capture(paired, `en-device-${viewport.width}`);
     }
+
+    await paired.setViewportSize(narrow);
+    await paired.getByRole("tab", { name: "Tasks", exact: true }).click();
+    await paired.getByText("Schedules", { exact: true }).click();
+    await paired.getByText(/schedules · Managed by the connected computer/).waitFor();
+    await capture(paired, "en-schedules-320");
+    await paired.getByRole("button", { name: "New", exact: true }).click();
+    await paired.getByText("Schedule name", { exact: true }).waitFor();
+    await capture(paired, "en-schedule-editor-320");
+    await paired.getByRole("tab", { name: "Lumo Assistant", exact: true }).click();
+    await paired.getByText("Lumo Assistant", { exact: true }).waitFor();
+    await capture(paired, "en-assistant-320");
 
     for (const { errors } of pages) assert.deepEqual(errors, []);
     await writeFile(

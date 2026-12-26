@@ -48,6 +48,7 @@ const artifactKinds = {
   presentation: { label: ["演示文稿", "presentation"], names: /presentation|slide|幻灯|演示/i },
   website: { label: ["网站", "website"], names: /website|网页|前端/i },
 } as const;
+const artifactKindIds = Object.keys(artifactKinds) as (keyof typeof artifactKinds)[];
 
 function createArtifact(kindId: keyof typeof artifactKinds) {
   const hub = useHub.getState();
@@ -198,15 +199,13 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
                       <Plus size={15} />
                     </UiButton>
                   }
-                  items={[
-                    translate("文档", "Document"),
-                    translate("表格", "Spreadsheet"),
-                    translate("演示文稿", "Presentation"),
-                    translate("网站", "Website"),
-                  ].map((kind) => ({
-                    label: translate("创建{0}", "Create {0}", kind),
-                    onSelect: () => createArtifact(kind),
-                  }))}
+                  items={artifactKindIds.map((kindId) => {
+                    const [chinese, english] = artifactKinds[kindId].label;
+                    return {
+                      label: translate("创建{0}", "Create {0}", translate(chinese, english)),
+                      onSelect: () => createArtifact(kindId),
+                    };
+                  })}
                 />
               )}
             </header>
@@ -229,7 +228,10 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
                 </UiButton>
               ))
             ) : (
-              <UiButton className="execution-empty-action" onClick={() => createArtifact("document")}>
+              <UiButton
+                className="execution-empty-action"
+                onClick={() => createArtifact("document")}
+              >
                 <FilePlus2 size={14} />
                 {translate("创建文件或站点", "Create file or site")}
               </UiButton>
