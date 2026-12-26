@@ -26,8 +26,9 @@ export async function call(command,args={}) {
  if(command==='detect_agents'){
   if(scenario==='failure')throw Error('连接检测暂时失败，请重试');
   qa.probes.push(args.agents.map(a=>({id:a.id,instanceId:a.instanceId})));
-  return args.agents.map(a=>({id:a.id,installed:scenario!=='cold',readiness:scenario.startsWith('accounts')?(!a.instanceId||(a.instanceId==='personal')===(scenario==='accounts-reversed')?'ready':'login_required'):scenario==='login'?'login_required':scenario==='unknown'?'unknown':a.id==='claude'?'ready':'login_required'}));
+  return args.agents.filter(a=>a.id!=='qwen').map(a=>({id:a.id,installed:scenario!=='cold'&&a.id!=='opencode',readiness:scenario.startsWith('accounts')?(!a.instanceId||(a.instanceId==='personal')===(scenario==='accounts-reversed')?'ready':'login_required'):scenario==='login'?'login_required':scenario==='unknown'?'unknown':a.id==='claude'||a.protocol==='a2a'?'ready':'login_required'}));
  }
+ if(command==='provider_account_options')return {hint:'登录由本机 CLI 发起。',interactive:false,canLogout:!!args.agent.instanceId};
  if(command==='library_directory')return '/qa/lumo';
  if(command==='scan_resources')return qa.resources;
  if(command==='preview_agent_import')return {directory:'/qa/source/'+args.agent.id,items:importItems.map(item=>({...item,alreadyImported:qa.resources.some(resource=>resource.id===item.id)})),warnings:[]};
@@ -49,8 +50,16 @@ const entry = `
 import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';
 import{useHub}from'./lib/store';import{prepareOnboarding,useOnboarding}from'./lib/onboarding';import{rememberAgentSelection}from'./lib/agent-selection';import{qa,call}from'./lib/bridge';
 import'./styles.less';import'./theme.less';import'./onboarding.less';import'./quick-starts.less';import'@lumo/ui/style.less';
-const agents=[{id:'codex',name:'Codex',command:'codex',args:[],env:{},protocol:'codex',color:'#587963',description:'QA'},{id:'claude',name:'Claude Code',command:'claude',args:[],env:{},protocol:'claude',color:'#c67b57',description:'QA'}];
+const agents=[{id:'codex',name:'Codex',command:'codex',args:[],env:{},protocol:'codex',color:'#587963',description:'QA'},{id:'claude',name:'Claude Code',command:'claude',args:[],env:{},protocol:'claude',color:'#c67b57',description:'QA'},{id:'opencode',name:'OpenCode',command:'opencode',args:[],env:{},protocol:'acp',color:'#555',description:'QA'},{id:'qwen',name:'Qwen Code',command:'qwen',args:[],env:{},protocol:'acp',color:'#555',description:'QA'}];
 const scenario=new URLSearchParams(location.search).get('scenario')||'connected';
+if(scenario==='saved-a2a'){
+ agents.unshift({id:'remote-qa',name:'Remote QA',command:'',args:[],env:{},protocol:'a2a',color:'#555',description:'QA'});
+ if(!localStorage.getItem('lumo.onboarding.progress.v1')){
+  const selection={agentId:'remote-qa',profileId:''};
+  localStorage.setItem('lumo.onboarding.progress.v1',JSON.stringify({version:1,step:'connect',selection}));
+  rememberAgentSelection(selection);
+ }
+}
 const accounts=scenario.startsWith('accounts')?['work','personal'].map(id=>({id,agentId:'codex',name:id==='work'?'工作账号':'个人账号',createdAt:1})):[];
 const saved=await call('load_state');
 useHub.setState({...saved,ready:true,init:async()=>{},agents:saved?.agents||agents,detections:[],profiles:saved?.profiles||[],providerInstances:saved?.providerInstances||accounts,resources:saved?.resources||[],roles:[],plugins:[],workspaces:[],sessions:saved?.sessions||[],activeSession:saved?.activeSession||'',activeWorkspace:'',petEnabled:false,activityFloatEnabled:false,page:'workbench'});
@@ -148,20 +157,38 @@ function assertHeaderAlignment(setup, tour) {
 }
 let passed = false;
 try {
-  let { context, page } = await open();
+  let { context, page } = await open("saved-a2a");
   await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
-  const detected = page.getByRole("group", { name: "已检测到的 Agent", exact: true });
+  const connection = page.getByRole("region", { name: "连接 Agent", exact: true });
+  assert.equal(await connection.getByRole("button", { name: /管理账号|A2A/ }).count(), 0);
+  const detected = page.getByRole("group", { name: "可选 Agent", exact: true });
   assert.equal(await detected.getByRole("button").count(), 2);
+  assert.equal(
+    await detected.getByRole("button", { name: /^Claude Code/ }).getAttribute("aria-pressed"),
+    "true",
+  );
+  checks.push(
+    "A previously selected A2A Agent is excluded from onboarding, along with the duplicate account and A2A buttons",
+  );
   await detected.getByRole("button", { name: /^Codex/ }).click();
   await page.getByRole("button", { name: "连接账号", exact: true }).waitFor();
   assert.equal(
     await detected.getByRole("button", { name: /^Codex/ }).getAttribute("aria-pressed"),
     "true",
   );
-  assert.match(
-    await page.getByRole("combobox", { name: "选择接入的 Agent", exact: true }).innerText(),
-    /Codex/,
-  );
+  const executionTool = page.getByRole("combobox", { name: "选择接入的 Agent", exact: true });
+  assert.equal((await executionTool.innerText()).trim(), "Codex");
+  await executionTool.click();
+  const options = page.getByRole("option");
+  await options.nth(1).waitFor();
+  assert.deepEqual(await options.allTextContents(), ["Codex", "Claude Code"]);
+  await page.screenshot({
+    path: join(output, "detected-agent-options.png"),
+    animations: "disabled",
+  });
+  screenshots.push("detected-agent-options.png");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.getByText("已检测到", { exact: false }).count(), 0);
   await detected.getByRole("button", { name: /^Claude Code/ }).focus();
   await page.keyboard.press("Space");
   await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
@@ -170,7 +197,7 @@ try {
     "true",
   );
   checks.push(
-    "All detected Agents are visible; pointer and keyboard selection update the active connection",
+    "Only detected Agents appear by name; pointer and keyboard selection update the active connection",
   );
   assert.equal(
     await page.evaluate(() =>
@@ -306,7 +333,10 @@ try {
   );
   await context.close();
   ({ context, page } = await open("cold"));
-  assert.equal(await page.getByRole("group", { name: "已检测到的 Agent", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("group", { name: "可选 Agent", exact: true }).count(), 0);
+  const emptyExecutionTool = page.getByRole("combobox", { name: "选择接入的 Agent", exact: true });
+  assert(await emptyExecutionTool.isDisabled());
+  assert.equal((await emptyExecutionTool.innerText()).trim(), "暂无可选 Agent");
   const detectionsBeforeInstall = await page.evaluate(
     () => window.__onboardingQA.qa.calls.filter((command) => command === "detect_agents").length,
   );
@@ -322,10 +352,14 @@ try {
     detectionsBeforeInstall + 1,
     "Returning from installation must still update Agent detections",
   );
-  await page.getByRole("button", { name: "我已有 API Key", exact: true }).click();
-  await page.getByRole("dialog").filter({ hasText: "添加模型配置" }).waitFor();
-  await page.getByRole("button", { name: "取消", exact: true }).click();
-  await page.locator(".setup-guide").waitFor();
+  const coldSetup = await page.locator(".setup-guide").elementHandle();
+  const coldApiTab = page.getByRole("tab", { name: "我已有 API Key", exact: true });
+  const coldModel = page.getByRole("dialog", { name: "添加模型配置", exact: true });
+  await coldApiTab.click();
+  await coldModel.getByRole("button", { name: "取消", exact: true }).click();
+  await coldModel.waitFor({ state: "detached" });
+  assert(await coldSetup.evaluate((node) => node === document.querySelector(".setup-guide")));
+  assert.equal(await coldApiTab.getAttribute("aria-selected"), "true");
   await page.getByRole("button", { name: "暂时跳过", exact: true }).click();
   await page.locator(".setup-guide").waitFor({ state: "detached" });
   checks.push(
@@ -333,19 +367,124 @@ try {
   );
   await context.close();
   ({ context, page } = await open("login"));
-  await page.getByRole("button", { name: "连接账号", exact: true }).click();
-  await page.getByRole("dialog").filter({ hasText: "账号管理" }).waitFor();
-  await page.getByRole("button", { name: "关闭弹窗", exact: true }).click();
-  await page.locator(".setup-guide").waitFor();
-  await page.getByRole("button", { name: "我已有 API Key", exact: true }).click();
-  await page.getByLabel("配置名称", { exact: true }).fill("QA 模型");
-  await page.getByLabel("Base URL", { exact: true }).fill("https://models.example.test/v1");
-  await page.getByLabel("模型 ID", { exact: true }).fill("qa-model");
-  await page.getByLabel("API Key", { exact: true }).fill("qa-test-only");
-  await page.getByRole("button", { name: "保存配置", exact: true }).click();
+  const setup = page.locator(".setup-guide");
+  const setupBeforeAccount = await setup.elementHandle();
+  const primaryAccount = page.getByRole("button", { name: "连接账号", exact: true });
+  const accountDialog = page.getByRole("dialog", { name: /账号管理/ });
+  const detectionCount = () => page.evaluate(() => window.__onboardingQA.qa.probes.length);
+  const beforeAccount = await detectionCount();
+  await primaryAccount.click();
+  await accountDialog.waitFor();
+  assert(await setup.isVisible());
+  assert(
+    await setupBeforeAccount.evaluate((node) => node === document.querySelector(".setup-guide")),
+  );
+  assert(
+    await accountDialog.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      return node.contains(
+        document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+      );
+    }),
+  );
+  await page.screenshot({ path: join(output, "account-over-setup.png"), animations: "disabled" });
+  screenshots.push("account-over-setup.png");
+  await accountDialog.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+  await accountDialog.waitFor({ state: "detached" });
+  await page.waitForFunction(
+    () => document.activeElement === document.querySelector(".setup-primary"),
+  );
+  assert(
+    await setupBeforeAccount.evaluate((node) => node === document.querySelector(".setup-guide")),
+  );
+
+  const accountPicker = page.getByRole("combobox", { name: "本次使用的账号", exact: true });
+  await accountPicker.click();
+  await page.getByRole("option", { name: "管理账号…", exact: true }).click();
+  await accountDialog.waitFor();
+  await page.keyboard.press("Escape");
+  await accountDialog.waitFor({ state: "detached" });
+  await accountPicker.waitFor();
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("aria-label") === "本次使用的账号",
+  );
+  assert(await primaryAccount.isEnabled());
+  assert.equal(
+    await detectionCount(),
+    beforeAccount,
+    "Closing account management re-scanned Agents",
+  );
+  checks.push(
+    "Account management overlays the same guide, restores focus, and closes without detection",
+  );
+  const connectionTabs = page.getByRole("tablist", { name: "模型连接方式" });
+  const accountTab = connectionTabs.getByRole("tab", { name: "沿用 Agent 账号" });
+  const apiTab = connectionTabs.getByRole("tab", { name: "我已有 API Key" });
+  assert(await connectionTabs.evaluate((element) => element.classList.contains("lumo-segmented")));
+  assert.equal(await accountTab.getAttribute("aria-selected"), "true");
+  assert(await page.getByRole("tabpanel", { name: "沿用 Agent 账号" }).isVisible());
+  assert.equal(await page.getByText("沿用所选 Agent 的登录和模型", { exact: false }).count(), 0);
+  await page.screenshot({ path: join(output, "account-tab.png"), animations: "disabled" });
+  screenshots.push("account-tab.png");
+  await accountTab.focus();
+  await page.keyboard.press("ArrowRight");
+  assert(await apiTab.evaluate((element) => document.activeElement === element));
+  assert.equal(await accountTab.getAttribute("aria-selected"), "true");
+  const addModel = page.getByRole("dialog", { name: "添加模型配置", exact: true });
+  const beforeModel = await detectionCount();
+  await page.keyboard.press("Enter");
+  await addModel.waitFor();
+  assert(
+    await setupBeforeAccount.evaluate((node) => node === document.querySelector(".setup-guide")),
+  );
+  assert(await setup.isVisible());
+  assert.equal(await setup.getAttribute("aria-hidden"), "true");
+  assert(
+    await addModel.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      return node.contains(
+        document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+      );
+    }),
+  );
+  await page.screenshot({ path: join(output, "model-over-setup.png"), animations: "disabled" });
+  screenshots.push("model-over-setup.png");
+  await page.keyboard.press("Escape");
+  await addModel.waitFor({ state: "detached" });
+  await page.waitForFunction(
+    () =>
+      document.activeElement?.getAttribute("role") === "tab" &&
+      document.activeElement?.textContent?.trim() === "我已有 API Key",
+  );
+  await page.getByRole("button", { name: "完成连接配置", exact: true }).click();
+  await addModel.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+  await addModel.waitFor({ state: "detached" });
+  await page.waitForFunction(
+    () => document.activeElement === document.querySelector(".setup-primary"),
+  );
+  await page.getByRole("button", { name: "添加模型配置", exact: true }).click();
+  await addModel.getByLabel("配置名称", { exact: true }).fill("QA 模型");
+  await addModel.getByLabel("Base URL", { exact: true }).fill("https://models.example.test/v1");
+  await addModel.getByLabel("模型 ID", { exact: true }).fill("qa-model");
+  await addModel.getByLabel("API Key", { exact: true }).fill("qa-test-only");
+  await addModel.getByRole("button", { name: "保存配置", exact: true }).click();
+  await addModel.waitFor({ state: "detached" });
   await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
+  const editModel = page.getByRole("dialog", { name: "编辑模型配置", exact: true });
+  await page.getByRole("button", { name: "编辑模型配置", exact: true }).click();
+  assert.equal(await editModel.getByLabel("配置名称", { exact: true }).inputValue(), "QA 模型");
+  await editModel.getByLabel("配置名称", { exact: true }).fill("未保存的名称");
+  await editModel.getByRole("button", { name: "取消", exact: true }).click();
+  await editModel.waitFor({ state: "detached" });
+  assert(
+    await setupBeforeAccount.evaluate((node) => node === document.querySelector(".setup-guide")),
+  );
+  assert.equal(await detectionCount(), beforeModel);
+  checks.push(
+    "Adding and editing models overlays the same guide; dismissal restores focus and saving selects the profile without new detections",
+  );
   await page
-    .getByRole("group", { name: "已检测到的 Agent", exact: true })
+    .getByRole("group", { name: "可选 Agent", exact: true })
     .getByRole("button", { name: /^Claude Code/ })
     .click();
   await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
@@ -357,6 +496,18 @@ try {
     await page.evaluate(() => window.__onboardingQA.qa.calls.includes("probe_model")),
     false,
   );
+  assert.equal(await apiTab.getAttribute("aria-selected"), "true");
+  assert(await page.getByRole("tabpanel", { name: "我已有 API Key" }).isVisible());
+  for (const hint of ["模型负责生成内容", "实际可用性将在首次任务中确认", "模型费用遵循"]) {
+    assert.equal(await page.getByText(hint, { exact: false }).count(), 0);
+  }
+  await accountTab.click();
+  await page.getByRole("button", { name: "连接账号", exact: true }).waitFor();
+  await apiTab.click();
+  await page.getByRole("button", { name: "进入工作台", exact: true }).waitFor();
+  checks.push(
+    "Shared connection tabs support pointer and keyboard selection without redundant hints",
+  );
   await page.screenshot({ path: join(output, "api-connected.png") });
   screenshots.push("api-connected.png");
   checks.push(
@@ -365,8 +516,9 @@ try {
   await context.close();
   for (const reversed of [false, true]) {
     ({ context, page } = await open(reversed ? "accounts-reversed" : "accounts"));
+    const accountDialog = page.getByRole("dialog", { name: /账号管理/ });
     await page
-      .getByRole("group", { name: "已检测到的 Agent", exact: true })
+      .getByRole("group", { name: "可选 Agent", exact: true })
       .getByRole("button", { name: /^Codex/ })
       .click();
     const picker = page.getByRole("combobox", { name: "本次使用的账号", exact: true });
@@ -379,17 +531,41 @@ try {
       await page.waitForFunction(() => !document.querySelector(".setup-header button")?.disabled);
     };
     const reason = page.locator(".setup-connection > [role=status]");
+    const checkConnection = async (ready) => {
+      await page
+        .getByRole("button", { name: ready ? "进入工作台" : "连接账号", exact: true })
+        .waitFor();
+      if (ready) assert.equal(await reason.count(), 0);
+      else assert.match(await reason.innerText(), /请先连接/);
+    };
     await choose("工作账号");
     await refresh();
-    assert.match(await reason.innerText(), reversed ? /请先连接/ : /已检测到连接配置/);
+    await checkConnection(!reversed);
+    const beforeManage = await detectionCount();
+    await choose("管理账号…");
+    await accountDialog.waitFor();
+    const currentAccount = accountDialog.getByRole("combobox", { name: "管理账号实例" });
+    assert.match(await currentAccount.innerText(), /工作账号/);
+    await currentAccount.click();
+    await page.getByRole("option", { name: "个人账号", exact: true }).click();
+    await accountDialog.getByRole("button", { name: "检查登录", exact: true }).click();
+    await accountDialog.getByRole("button", { name: "为本次连接选择此账号", exact: true }).click();
+    await accountDialog.waitFor({ state: "detached" });
+    assert.match(await picker.innerText(), /个人账号/);
+    await checkConnection(reversed);
+    assert.equal(await detectionCount(), beforeManage + 1);
+    assert.deepEqual(await page.evaluate(() => window.__onboardingQA.qa.probes.at(-1)), [
+      { id: "codex", instanceId: "personal" },
+    ]);
+    await choose("工作账号");
     await choose("个人账号");
-    assert.match(await reason.innerText(), /请检查所选账号/);
+    await checkConnection(reversed);
     await refresh();
-    assert.match(await reason.innerText(), reversed ? /已检测到连接配置/ : /请先连接/);
+    await checkConnection(reversed);
     await choose("工作账号");
-    assert.match(await reason.innerText(), reversed ? /请先连接/ : /已检测到连接配置/);
+    await checkConnection(!reversed);
     await choose("默认账号");
-    assert.match(await reason.innerText(), /已检测到连接配置/);
+    await checkConnection(true);
     await page.screenshot({
       path: join(output, reversed ? "accounts-reversed.png" : "accounts.png"),
     });
@@ -509,6 +685,9 @@ try {
   await context.close();
   ({ context, page } = await open("failure"));
   await page.getByRole("alert").filter({ hasText: "连接检测暂时失败" }).waitFor();
+  await page.getByRole("button", { name: "安装并连接", exact: true }).click();
+  await page.getByRole("dialog", { name: "Agent 安装管理" }).waitFor();
+  await page.getByRole("button", { name: "关闭安装管理", exact: true }).click();
   await page.getByRole("button", { name: "暂时跳过", exact: true }).click();
   await page.locator(".setup-guide").waitFor({ state: "detached" });
   checks.push("Detection errors remain visible and skip still exits");

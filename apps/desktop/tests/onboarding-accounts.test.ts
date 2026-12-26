@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Agent, Detection } from "../src/lib/types";
-import type { LaunchSelection } from "../src/lib/launch-selection";
+import type { LaunchSelection, LaunchStatus } from "../src/lib/launch-selection";
 import { Onboarding } from "../src/components/Onboarding";
 const f = vi.hoisted(() => ({ probe: vi.fn(), refresh: vi.fn() }));
 vi.mock("../src/lib/bridge", () => ({
@@ -48,47 +48,35 @@ vi.mock("../src/lib/onboarding", () => {
     saveOnboardingProgress: async () => {},
   };
 });
-vi.mock("../src/components/SetupConnection", async () => {
-  const { useHub } = await import("../src/lib/store");
-  const { inspectLaunchSelection } = await import("../src/lib/launch-selection");
-  return {
-    SetupConnection: ({
-      choice,
-      onChange,
-      accountDetection,
-      onRefresh,
-    }: {
-      choice: LaunchSelection;
-      onChange: (next: LaunchSelection) => void;
-      accountDetection?: Detection;
-      onRefresh: () => void;
-    }) =>
-      createElement(
-        "div",
-        {},
+vi.mock("../src/components/SetupConnection", () => ({
+  SetupConnection: ({
+    choice,
+    onChange,
+    status,
+  }: {
+    choice: LaunchSelection;
+    onChange: (next: LaunchSelection) => void;
+    status: LaunchStatus;
+  }) =>
+    createElement(
+      "div",
+      {},
+      createElement("output", { "data-testid": "status" }, status.state),
+      ...["work", "personal", ""].map((id) =>
         createElement(
-          "output",
-          { "data-testid": "status" },
-          inspectLaunchSelection(useHub.getState(), choice, accountDetection).state,
+          "button",
+          {
+            key: id,
+            onClick: () => onChange({ ...choice, providerInstanceId: id || undefined }),
+          },
+          id || "default",
         ),
-        ...["work", "personal", ""].map((id) =>
-          createElement(
-            "button",
-            {
-              key: id,
-              onClick: () => onChange({ ...choice, providerInstanceId: id || undefined }),
-            },
-            id || "default",
-          ),
-        ),
-        createElement("button", { onClick: onRefresh }, "probe"),
       ),
-  };
-});
+    ),
+}));
 vi.mock("../src/components/CliManager", () => ({ CliManager: () => null }));
 vi.mock("../src/components/ProviderAccounts", () => ({ ProviderAccounts: () => null }));
 vi.mock("../src/components/ModelProfileForm", () => ({ ModelProfileForm: () => null }));
-vi.mock("../src/components/A2aAgents", () => ({ A2aAgents: () => null }));
 vi.mock("../src/components/FeatureTour", () => ({ FeatureTour: () => null }));
 vi.mock("../src/components/SetupImport", () => ({ SetupImport: () => null }));
 let root: ReturnType<typeof createRoot>;
@@ -96,7 +84,7 @@ let container: HTMLElement;
 const status = () => document.querySelector('[data-testid="status"]')?.textContent;
 async function click(label: string) {
   const button = [...document.querySelectorAll("button")].find(
-    (item) => item.textContent === label,
+    (item) => item.textContent === label || item.getAttribute("aria-label") === label,
   )!;
   await act(async () => button.click());
 }
@@ -124,11 +112,11 @@ it.each([true, false])(
         readiness: (agents[0].instanceId === "work") === ready ? "ready" : "login_required",
       },
     ]);
-    await click("probe");
+    await click("重新检测连接");
     expect(status()).toBe(ready ? "connected" : "login");
     await click("personal");
     expect(status()).toBe("unverified");
-    await click("probe");
+    await click("重新检测连接");
     expect(status()).toBe(ready ? "login" : "connected");
     await click("work");
     expect(status()).toBe(ready ? "connected" : "login");
@@ -145,7 +133,7 @@ it("discards a late response after the selected account changes", async () => {
       resolve = done;
     }),
   );
-  await click("probe");
+  await click("重新检测连接");
   await click("personal");
   await act(async () => resolve([{ id: "codex", installed: true, readiness: "ready" }]));
   expect(status()).toBe("unverified");
