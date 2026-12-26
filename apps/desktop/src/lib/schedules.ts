@@ -173,6 +173,7 @@ export function isScheduledTaskBusy(id: string) {
       ?.find((t) => t.id === id)
       ?.runs.some(
         (r) =>
+          r.dispatchState === "unknown" &&
           scheduledRunState(
             r,
             s.sessions.find((t) => t.id === r.sessionId),
@@ -579,14 +580,18 @@ export async function resolveUnacceptedScheduledRun(id: string, runId: string) {
     running.delete(id);
   }
 }
-export async function runScheduledTask(id: string, manual = false) {
+export async function runScheduledTask(
+  id: string,
+  manual = false,
+  submission?: { resolve: () => void; reject: (error: unknown) => void },
+) {
   const s = useHub.getState();
   const task = s.schedules?.find((t) => t.id === id);
-  if (
-    !task ||
-    isScheduledTaskBusy(id) ||
-    (!manual && (!task.enabled || !Number.isFinite(task.nextRun) || task.nextRun > Date.now()))
-  )
+  if (!task || isScheduledTaskBusy(id)) {
+    submission?.reject(new Error(task ? "计划仍在执行或排队" : "计划不存在"));
+    return;
+  }
+  if (!manual && (!task.enabled || !Number.isFinite(task.nextRun) || task.nextRun > Date.now()))
     return;
   running.add(id);
   if (!manual) {
@@ -663,6 +668,7 @@ export async function runScheduledTask(id: string, manual = false) {
   };
   let claimed = false;
   let sent = false;
+  let outcome: Partial<Run> | undefined;
   try {
     const nextRun = manual ? task.nextRun : nextOccurrence(task);
     s.update({
@@ -681,6 +687,7 @@ export async function runScheduledTask(id: string, manual = false) {
     });
     await useHub.getState().save();
     claimed = true;
+    submission?.resolve();
     if (!manual) {
       const latest = useHub.getState().schedules?.find((t) => t.id === id);
       if (
@@ -689,11 +696,11 @@ export async function runScheduledTask(id: string, manual = false) {
           scheduleExclusionEnd(latest.exclusions, task.nextRun) !== undefined ||
           scheduleExclusionEnd(latest.exclusions, Date.now()) !== undefined)
       ) {
-        updateRun(id, run.id, {
+        outcome = {
           status: "idle",
           dispatchState: "not-started",
           detail: "启动前已进入禁用时间，本次自动执行已跳过。",
-        });
+        };
         return;
       }
     }
@@ -710,48 +717,49 @@ export async function runScheduledTask(id: string, manual = false) {
     const current = useHub.getState().sessions.find((t) => t.id === session.id);
     const status = confirmedStatus(current);
     if (current && (sessionBusy(current) || current.queuedMessages?.some((m) => m.hostQueued)))
-      updateRun(id, run.id, {
+      outcome = {
         status: current.status === "approval" ? "approval" : "thinking",
-      });
+      };
     else if (status)
-      updateRun(id, run.id, {
+      outcome = {
         status,
         dispatchState: undefined,
         detail: undefined,
         result: scheduledRunResult(current),
-      });
+      };
     else if (current && !current.messages.length)
-      updateRun(id, run.id, {
+      outcome = {
         status: "idle",
         dispatchState: "not-started",
         detail: "未启动，请查看执行详情与通知；本次触发不会自动重发。",
-      });
+      };
     else
-      updateRun(id, run.id, {
+      outcome = {
         dispatchState: "unknown",
         detail: "派发结果待核对，请查看执行详情；收到明确终态前禁止重发。",
-      });
+      };
   } catch (e) {
+    if (!claimed) submission?.reject(new Error(`启动记录保存失败：${errorText(e)}`));
     const current = useHub.getState().sessions.find((t) => t.id === session.id);
     const status = confirmedStatus(current);
-    updateRun(
-      id,
-      run.id,
-      status
-        ? {
-            status,
-            dispatchState: undefined,
-            detail: undefined,
-            result: scheduledRunResult(current),
-          }
-        : {
-            status: !claimed ? "idle" : run.status,
-            dispatchState: !sent || !current?.messages.length ? "not-started" : "unknown",
-            detail: `${!claimed ? "触发保存失败，未启动" : "启动结果待核对"}：${errorText(e)}`,
-          },
-    );
+    outcome = status
+      ? {
+          status,
+          dispatchState: undefined,
+          detail: undefined,
+          result: scheduledRunResult(current),
+        }
+      : {
+          status: !claimed ? "idle" : run.status,
+          dispatchState: !sent || !current?.messages.length ? "not-started" : "unknown",
+          detail: `${!claimed ? "触发保存失败，未启动" : "启动结果待核对"}：${errorText(e)}`,
+        };
     useHub.getState().notify(`定时任务「${task.name}」：${errorText(e)}`);
   } finally {
+    // Final status and the session already fence unresolved dispatches. Publish
+    // the end of this run before the final save can delay controls again.
+    running.delete(id);
+    if (outcome) updateRun(id, run.id, outcome);
     // A storage error after execution must not turn a confirmed result into failure.
     try {
       await useHub.getState().save();
@@ -761,10 +769,18 @@ export async function runScheduledTask(id: string, manual = false) {
       });
       useHub.getState().notify(`定时任务记录保存未确认：${errorText(e)}`);
     }
-    running.delete(id);
     void flushScheduledNotifications();
   }
 }
+
+/** A manual submission returns after its run record is durable. The runner
+ * still owns completion, delivery and reconciliation of ambiguous launches. */
+export function startScheduledTask(id: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    void runScheduledTask(id, true, { resolve, reject }).catch(reject);
+  });
+}
+
 export async function runDueSchedules() {
   try {
     await reconcileScheduledRuns();

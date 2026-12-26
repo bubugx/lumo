@@ -11,7 +11,7 @@ import {
 } from "./AnalyticsDistribution";
 import { PluginAnalytics } from "./PluginAnalytics";
 import { ShareAnalytics } from "./ShareAnalytics";
-import { AdminPagination, useListPagination } from "./AdminPagination";
+import { AdminPagination, DEFAULT_PAGE_SIZE, useListPagination } from "./AdminPagination";
 import "./analytics.less";
 
 const platforms = {
@@ -208,6 +208,10 @@ export default function Analytics({
   const rangeKey = `${days}/${platform}`;
   const dailyPages = useListPagination(daily, `${rangeKey}/${metric}`);
   const agentPages = useListPagination(agentData, rangeKey);
+  const reportedVersions: { version: string; activeInstallations: number }[] =
+    stats.clientVersions?.rows ?? [];
+  const unreportedVersions = stats.clientVersions?.unreported ?? 0;
+  const versionPages = useListPagination(reportedVersions, rangeKey);
 
   return (
     <div className="analytics-content" aria-busy={busy}>
@@ -328,6 +332,67 @@ export default function Analytics({
           <p className="chart-note">共 {number(tasks)} 次 Agent 执行；取消和审批等待不计入。</p>
         </section>
       </div>
+      <section className="card client-version-card" aria-labelledby="client-version-title">
+        <header className="analytics-heading">
+          <h2 id="client-version-title">客户端版本分布</h2>
+          <span>
+            {actualPlatform} · 近 {actualDays} 天
+          </span>
+        </header>
+        {reportedVersions.length || unreportedVersions ? (
+          <>
+            <div className="table-scroll">
+              <table className="client-version-table" aria-labelledby="client-version-title">
+                <thead>
+                  <tr>
+                    <th scope="col">版本</th>
+                    <th scope="col">活跃设备估计</th>
+                    <th scope="col">占活跃设备比例</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {versionPages.items.map(({ version, activeInstallations }) => {
+                    const percent = (activeInstallations / stats.activeInstallations) * 100;
+                    return (
+                      <tr key={version}>
+                        <th scope="row">{version}</th>
+                        <td>{number(activeInstallations)}</td>
+                        <td>
+                          <div className="client-version-share">
+                            <span className="client-version-track" aria-hidden="true">
+                              <span style={{ width: `${percent}%` }} />
+                            </span>
+                            <span>{percent.toFixed(1)}%</span>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                {!!unreportedVersions && (
+                  <tfoot>
+                    <tr>
+                      <th scope="row">未归入版本</th>
+                      <td>{number(unreportedVersions)}</td>
+                      <td>
+                        {((unreportedVersions / stats.activeInstallations) * 100).toFixed(1)}%
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+            {reportedVersions.length > DEFAULT_PAGE_SIZE && (
+              <AdminPagination {...versionPages.pagination} label="客户端版本分页" />
+            )}
+            <p className="chart-note">
+              同一设备在所选时间内使用多个版本时，会计入各版本，比例之和可能超过 100%。
+            </p>
+          </>
+        ) : (
+          <Empty size="compact" title="尚无客户端版本数据" />
+        )}
+      </section>
       <div className="analytics-secondary-grid">
         <section className="card feature-card">
           <header className="analytics-heading">

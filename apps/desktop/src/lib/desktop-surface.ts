@@ -15,6 +15,6 @@ export function isLumoDesktop() {
   const label = metadata.currentWebview?.label;
   return (
     metadata.currentWindow?.label === label &&
-    (label === "main" || label === "pet" || label === "voice")
+    (label === "main" || label === "pet" || label === "voice" || label === "skydive")
   );
 }

@@ -21,6 +21,10 @@ import { verifyMobileComposerInteractions } from "./lib/verify-mobile-composer-i
 import { installMobileSpeechFixture, verifyMobileVoice } from "./lib/verify-mobile-voice.mjs";
 import { verifyMobileModelSettings } from "./lib/verify-mobile-model-settings.mjs";
 import {
+  createMobileFileDiffFixture,
+  verifyMobileFileDiff,
+} from "./lib/verify-mobile-file-diff.mjs";
+import {
   createMobileTaskModelFixture,
   verifyMobileTaskModels,
 } from "./lib/verify-mobile-task-models.mjs";
@@ -56,6 +60,7 @@ const taskStatesOnly = process.argv.includes("--task-states-only");
 const lumoOnly = process.argv.includes("--lumo-only");
 const messageStatusOnly = process.argv.includes("--message-status-only");
 const imagePipelineOnly = process.argv.includes("--image-pipeline-only");
+const fileDiffOnly = process.argv.includes("--file-diff-only");
 const sessionPinsOnly = process.argv.includes("--session-pins-only");
 const keyboardOnly = process.argv.includes("--keyboard-only");
 const sharesOnly = process.argv.includes("--shares-only");
@@ -129,6 +134,7 @@ await build({
       import {writeFile} from 'node:fs/promises';import {join} from 'node:path';
       export const desktop=false;export const uid=()=>crypto.randomUUID();export const chooseDirectory=async()=>null;export const chooseFile=async()=>null;export const errorText=e=>e.message||String(e);
       export async function call(command,args){if(command==='remote_conversation_share')return globalThis.__mobileSmoke.shareRequest(args);
+      if(command==='read_workspace_diff'&&globalThis.__mobileSmoke.fileDiff)return globalThis.__mobileSmoke.fileDiff.read(args);
       if(globalThis.__mobileSmoke.taskModels){const result=await globalThis.__mobileSmoke.taskModels.native(command,args);if(result.handled)return result.value;}if(command==='discover_agent_models'){
         globalThis.__mobileSmoke.modelDiscoveries.push(args.agent.instanceId||'default');
         await new Promise(resolve=>setTimeout(resolve,250));
@@ -245,6 +251,7 @@ if (lumoOnly)
 if (messageStatusOnly)
   globalThis.__mobileSmoke.messageStatus = createMobileMessageStatusFixture(useHub, useTaskInbox);
 if (imagePipelineOnly) createMobileImageFixture(useHub);
+if (fileDiffOnly) globalThis.__mobileSmoke.fileDiff = createMobileFileDiffFixture(useHub);
 if (sessionPinsOnly) globalThis.__mobileSmoke.sessionPins = createMobileSessionPinFixture(useHub);
 if (
   sessionSwitchOnly ||
@@ -429,6 +436,11 @@ verification: try {
             await globalThis.__mobileSmoke.modelRequestGate;
         }
         try {
+          if (
+            request.method === "view_session" &&
+            globalThis.__mobileSmoke.messageStatus?.unavailableSession === request.args?.sessionId
+          )
+            throw Error("验收会话暂时无法读取");
           if (
             sessionSwitch &&
             ["view_session", "snapshot"].includes(request.method) &&
@@ -636,6 +648,17 @@ verification: try {
     await page.screenshot({ path: capture(name) });
   };
   await page.goto(sharesOnly ? address + "/#/chat/share-qa" : address);
+  if (fileDiffOnly) {
+    await verifyMobileFileDiff({
+      page,
+      fixture: globalThis.__mobileSmoke.fileDiff,
+      output: screenshots,
+      engine,
+    });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    break verification;
+  }
   if (sharesOnly) {
     const button = (name) => page.getByRole("button", { name, exact: true });
     const history = page.getByTestId("conversation-message-history");

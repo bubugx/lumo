@@ -23,6 +23,25 @@ use axum::extract::Request;
 const LUMO_SEARCH_TOOL: &str = "mcp__lumo_tools__tools_search";
 
 #[tokio::test]
+async fn direct_completion_reuses_gateway_adapter_and_rejects_partial_tools() {
+    let (_cancel, stop) = watch::channel(false);
+    for upstream in [Api::Chat, Api::Responses, Api::Messages] {
+        let server = fixture(upstream, "hold_after_done").await;
+        let direct = Direct::new(&profile(&server.url, upstream.label()), "upstream-secret", stop.clone()).unwrap();
+        let text = Mutex::new(String::new());
+        let response = tokio::time::timeout(Duration::from_secs(2), direct.complete(&request(Api::Chat, true), &|delta| {
+            text.try_lock().unwrap().push_str(delta);
+        })).await.unwrap().unwrap();
+        let reply = &response["choices"][0]["message"];
+        assert_eq!(reply["tool_calls"][0]["function"]["name"], "fetch_doc");
+        assert_eq!(reply["content"].as_str().unwrap(), text.lock().await.as_str());
+    }
+    let server = fixture(Api::Chat, "done_without_finish").await;
+    let direct = Direct::new(&profile(&server.url, "openai"), "upstream-secret", stop).unwrap();
+    assert!(direct.complete(&request(Api::Chat, true), &|_| {}).await.is_err());
+}
+
+#[tokio::test]
 async fn completed_streams_release_tools_without_waiting_for_http_eof() {
     for to in [Api::Chat, Api::Messages, Api::Responses] {
         for from in [Api::Chat, Api::Messages, Api::Responses] {
@@ -887,7 +906,8 @@ async fn gateway_diagnostics_distinguish_local_and_upstream_auth_errors() {
     assert_eq!(log.matches("model_gateway_local_unauthorized").count(), 3);
     assert_eq!(log.matches("model_gateway_upstream_unauthorized").count(), 2);
     assert_eq!(log.matches("model_gateway_upstream_forbidden").count(), 1);
-    assert_eq!(log.matches("native_error").count(), 6);
+    assert_eq!(log.matches("model_upstream_headers").count(), 3);
+    assert_eq!(log.matches("native_error").count(), 9);
     for private in ["upstream-secret", "stale-token-fixture", "请查资料", "is invalid"] {
         assert!(!log.contains(private));
     }

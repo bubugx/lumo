@@ -1,7 +1,23 @@
 import { expect, it } from "vitest";
 import { createNavigationSelector } from "../src/lib/navigation-sessions";
 import { computerSessionSummaries } from "../src/lib/computer-session-index";
+import { searchConversations } from "../src/lib/conversation-search";
 import type { Session } from "../src/lib/types";
+
+it("keeps existing Skydive executions out of local navigation, remote indexes and search", async () => {
+  const session = {
+    id: "normal",
+    name: "运行应用",
+    status: "completed",
+    created: 1,
+    messages: [],
+  } as Session;
+  const hidden = { ...session, id: "older-skydive", skydive: true as const };
+  const sessions = [hidden, session];
+  expect(createNavigationSelector()({ sessions }).map(({ id }) => id)).toEqual([session.id]);
+  expect(computerSessionSummaries(sessions).map(({ id }) => id)).toEqual([session.id]);
+  expect(await searchConversations(sessions, "运行应用")).toEqual([session.id]);
+});
 
 it("isolates navigation from background tokens but publishes status, activity and title changes", () => {
   const select = createNavigationSelector();

@@ -6456,15 +6456,22 @@ html.is-dragging-float iframe {
   inset-inline-end: calc(var(--list-trailing-inset) + (var(--list-trailing-size) - 14px) / 2);
   pointer-events: none;
 }
-.session-completed {
+.session-completed,
+.session-error {
   display: grid;
   place-items: center;
+}
+.session-completed {
   color: #287848;
+}
+.session-error {
+  color: var(--danger);
 }
 :root[data-theme="dark"] .session-completed {
   color: #6dcc8a;
 }
-.session-completed::after {
+.session-completed::after,
+.session-error::after {
   content: "";
   width: 6px;
   height: 6px;

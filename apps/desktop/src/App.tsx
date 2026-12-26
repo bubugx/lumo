@@ -1,5 +1,6 @@
 import { ProjectEditor } from "./components/ProjectEditor";
 import { VoiceHost } from "./components/VoiceInput";
+import { SkydiveDock, SkydiveLauncher } from "./components/SkydiveDock";
 import { LumoEntry } from "./components/LumoEntry";
 import { useComputerTaskPage } from "./lib/computer-tasks";
 import { WorkspaceCode } from "./components/WorkspaceCode";
@@ -130,7 +131,7 @@ function selectChat(id: string) {
   leaveComputerSession();
   const s = useHub.getState();
   const t = s.sessions.find((t) => t.id === id);
-  if (!t) return;
+  if (!t || t.skydive) return;
   if (t.archivedAt) s.archiveSession(id, false);
   s.update({
     activeSession: id,
@@ -350,6 +351,18 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   useEffect(() => {
     if (!activeShare) setShareTarget(undefined);
   }, [activeShare]);
+  const visibleLocalSession =
+    chatPage && !remoteTarget && !desktopDevice && !activeShare ? s.activeSession : "";
+  useEffect(() => {
+    if (!s.ready || !visibleLocalSession) return;
+    const acknowledge = () => {
+      if (document.visibilityState === "visible")
+        useHub.getState().markSessionViewed(visibleLocalSession);
+    };
+    acknowledge();
+    document.addEventListener("visibilitychange", acknowledge);
+    return () => document.removeEventListener("visibilitychange", acknowledge);
+  }, [s.ready, visibleLocalSession]);
   const taskBrowserSessionId = useTaskBrowser((state) => state.sessionId);
   const toolsPage = chatPage || (s.page === "inbox" && taskBrowserSessionId !== undefined);
   const toolSessionId =
@@ -974,6 +987,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               </UiButton>
             ))}
             <span className="rail-spacer" />
+            <SkydiveLauncher />
             <ClientUpdateEntry />
             <CheckpointRecovery />
             <UiButton
@@ -1097,6 +1111,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                       remoteTarget.sessionId || `new:${remoteTarget.workspaceId || ""}`,
                     )}
                     target={remoteTarget}
+                    inert={!!desktopDevice || toolsExpanded}
                   />
                 )}
               </ConversationShare>
@@ -1160,6 +1175,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
         </Modal>
       )}
       <VoiceHost />
+      <SkydiveDock />
       <ClientUpdateDialog />
       {feedback && (
         <Feedback

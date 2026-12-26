@@ -52,6 +52,7 @@ export const REMOTE_PACKET_MAX_AGE_MS = 120_000;
 export const REMOTE_METHODS = [
   "snapshot",
   "view_session",
+  "mark_session_viewed",
   "message_history",
   "new_session",
   "lumo_open",

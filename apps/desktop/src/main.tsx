@@ -15,9 +15,10 @@ import { prepareOnboarding } from "./lib/onboarding";
 window.addEventListener("contextmenu", (event) => event.preventDefault());
 
 const view = new URLSearchParams(location.search);
-if (view.has("voice")) document.documentElement.classList.add("voice-root");
 if (view.has("pet")) {
   document.documentElement.classList.add("pet-root");
+} else if (view.has("skydive")) {
+  document.documentElement.classList.add("skydive-root");
 }
 initializeTheme();
 initDiagnostics();
@@ -25,14 +26,14 @@ startupPhase("entry");
 const root = createRoot(document.getElementById("root")!);
 async function start() {
   try {
-    if (view.has("voice")) {
-      const { VoiceOverlay } = await import("./components/VoiceInput");
-      root.render(<VoiceOverlay />);
-      return;
-    }
     if (view.has("pet")) {
       const { Pet } = await import("./components/Pet");
       root.render(<Pet />);
+      return;
+    }
+    if (view.has("skydive")) {
+      const { SkydiveWindow } = await import("./components/SkydiveWindow");
+      root.render(<SkydiveWindow />);
       return;
     }
     const startMs = performance.now();

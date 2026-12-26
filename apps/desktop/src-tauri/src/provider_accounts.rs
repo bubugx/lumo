@@ -2,6 +2,7 @@
 //! discovery. Login launches the CLI directly in a PTY, never interpolates shell.
 use crate::{agent_storage, terminal, types::Agent};
 use std::{collections::HashSet, path::Path, sync::Mutex};
+use tauri::{AppHandle, Emitter};
 
 #[derive(Default)]
 pub struct QuotaReads(Mutex<HashSet<String>>);
@@ -161,6 +162,25 @@ pub fn login_in_progress(terminals: &terminal::Terminals, agent: &Agent) -> Resu
                 .map(|output| output.running())
                 .unwrap_or(true)
     }))
+}
+
+pub fn close_previous_login(
+    app: &AppHandle,
+    terminals: &terminal::Terminals,
+    session: &str,
+) -> Result<(), String> {
+    let previous = terminals
+        .lock()
+        .map_err(|_| "终端注册表不可用")?
+        .iter()
+        .filter(|(_, terminal)| terminal.session_id == session)
+        .map(|(id, _)| id.clone())
+        .collect::<Vec<_>>();
+    for id in previous {
+        terminal::close(terminals, &id)?;
+        let _ = app.emit("terminal-state", serde_json::json!({"id": id}));
+    }
+    Ok(())
 }
 
 pub fn login_plan(

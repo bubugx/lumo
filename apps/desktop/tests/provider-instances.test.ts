@@ -70,12 +70,15 @@ describe("provider account identity", () => {
         "codex//": "default",
         [accountKey("codex", first.id) + "//"]: "work",
         [accountKey("codex", second.id) + "//"]: "private",
+        [`/role-history-v1/${accountKey("codex", first.id)}//reviewer`]: "work-role-history",
+        [`/role-history-v1/${accountKey("codex", second.id)}//reviewer`]: "private-role-history",
       },
     } as any;
     const [next] = invalidateInstanceSessions([session], "codex", first.id);
     expect(next.nativeIds).toEqual({
       "codex//": "default",
       [accountKey("codex", second.id) + "//"]: "private",
+      [`/role-history-v1/${accountKey("codex", second.id)}//reviewer`]: "private-role-history",
     });
     expect(next.nativeModel).toBeUndefined();
   });
@@ -89,6 +92,8 @@ describe("provider account identity", () => {
         "codex/custom/": "custom-model",
         [accountKey("codex", first.id) + "//"]: "work",
         "claude//": "other-agent",
+        "/role-history-v1/codex//": "default-role-history",
+        "/role-history-v1/codex/custom/": "custom-model-role-history",
       },
     } as any;
     const [next] = invalidateInstanceSessions([session], "codex");
@@ -97,6 +102,7 @@ describe("provider account identity", () => {
       "codex/custom/": "custom-model",
       [accountKey("codex", first.id) + "//"]: "work",
       "claude//": "other-agent",
+      "/role-history-v1/codex/custom/": "custom-model-role-history",
     });
   });
 });

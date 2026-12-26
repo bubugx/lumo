@@ -7,6 +7,7 @@ import { decodeWorkspaceSnapshot } from "./snapshot-decoding";
 import { createSnapshotTransfer, type SnapshotReceipt } from "./snapshot-delta";
 import type { StartupPreview } from "./types";
 export const desktop = isLumoDesktop();
+export type DevecoLoginProgress = "browserOpened" | "browserRequested";
 const quietCommands = new Set([
   "client_log",
   "collect_client_logs",
@@ -40,7 +41,14 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
               ? await workspaceTransfer.save(args?.snapshot)
               : command === "host_prepare_single_fast"
                 ? await invoke<T>(command, await encodeSnapshot(args?.input))
-                : await invoke<T>(command, args);
+                : command === "deveco_login" && typeof args?.onProgress === "function"
+                  ? await invoke<T>(command, {
+                      ...args,
+                      onProgress: new Channel<DevecoLoginProgress>(
+                        args.onProgress as (progress: DevecoLoginProgress) => void,
+                      ),
+                    })
+                  : await invoke<T>(command, args);
       const elapsed = performance.now() - started;
       if (
         !quietCommands.has(command) &&

@@ -192,6 +192,23 @@ precondition(SpeechFinalizationPolicy.wait(hasText: true, hasCurrentHypothesis: 
 precondition(SpeechFinalizationPolicy.wait(hasText: true, hasCurrentHypothesis: true, hasNewSpeech: false, stableFor: 1.2) == 0.9)
 precondition(SpeechFinalizationPolicy.wait(hasText: true, hasCurrentHypothesis: true, hasNewSpeech: true, stableFor: 0.1) == 1.4)
 precondition(SpeechFinalizationPolicy.wait(hasText: false, hasCurrentHypothesis: false, hasNewSpeech: false, stableFor: 2) == 6)
+
+// A steady room noise level above the old absolute threshold must not block
+// the endpoint. The same pause inside speech must still leave the task open.
+var endpoint = SkydiveSpeechEndpoint()
+for _ in 0..<55 { endpoint.append(seconds: 0.02, level: 0.07) }
+endpoint.append(seconds: 0.12, level: 0.4)
+for _ in 0..<23 { endpoint.append(seconds: 0.02, level: 0.07) }
+precondition(!endpoint.shouldFinalize(stableFor: 0.46))
+endpoint.append(seconds: 0.12, level: 0.35)
+precondition(!endpoint.shouldFinalize(stableFor: 0.7))
+for _ in 0..<32 { endpoint.append(seconds: 0.02, level: 0.07) }
+precondition(endpoint.shouldFinalize(stableFor: 0.64))
+precondition(!endpoint.shouldFinalize(stableFor: 0.12))
+endpoint.resetUtterance()
+precondition(!endpoint.shouldFinalize(stableFor: 0.54))
+precondition(endpoint.shouldFinalize(stableFor: 0.86))
+
 // endAudio may flush multiple finalized utterances before the task completes.
 final class FixtureTranscription: SFTranscription {
     var words = ""

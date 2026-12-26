@@ -6,17 +6,22 @@ import type { Session, Workspace } from "./types";
 
 type ConversationTarget = Pick<
   Session,
-  "id" | "mode" | "kind" | "archivedAt" | "scheduleId" | "deviceTask"
+  "id" | "mode" | "kind" | "archivedAt" | "scheduleId" | "deviceTask" | "skydive"
 >;
 
 export const SESSION_MENTION_PREFIX = "session:";
 export const SESSION_DROP_EVENT = "lumo:session-drop";
 
 export function canReferenceSession(
-  session: Pick<Session, "id" | "archivedAt">,
+  session: Pick<Session, "id" | "archivedAt" | "skydive">,
   sourceId?: string,
 ) {
-  return session.id !== sourceId && !computerReference(session.id) && !session.archivedAt;
+  return (
+    session.id !== sourceId &&
+    !session.skydive &&
+    !computerReference(session.id) &&
+    !session.archivedAt
+  );
 }
 
 export function canMentionSession(session: ConversationTarget, sourceId?: string) {

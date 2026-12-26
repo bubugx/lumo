@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
 import { Conversation } from "../src/components/Conversation";
-import { composerDraftKey, writeVoiceDraft } from "../src/lib/composer-draft";
+import { composerDraftKey } from "../src/lib/composer-draft";
 import { useHub } from "../src/lib/store";
 import type { Session } from "../src/lib/types";
 import { rememberAgentSelection } from "../src/lib/agent-selection";
@@ -77,18 +77,16 @@ test("ordinary typing keeps the conversation stable and submits the latest persi
       mentionIds: [],
     });
 
-    await act(async () => writeVoiceDraft("", session.id, "语音替换"));
-    expect(view.textContent).toBe("语音替换");
     await act(async () => submit.click());
-    expect(send.mock.calls.map(([text]) => text)).toEqual(["语音替换"]);
+    expect(send.mock.calls.map(([text]) => text)).toEqual(["初稿甲乙丙"]);
     await act(async () => {
       view.editor.commands.insertContentAt(view.editor.state.doc.content.size - 1, "继续输入");
       accept?.();
     });
-    expect(view.textContent).toBe("语音替换继续输入");
-    expect(JSON.parse(localStorage.getItem(key)!).text).toBe("语音替换继续输入");
+    expect(view.textContent).toBe("初稿甲乙丙继续输入");
+    expect(JSON.parse(localStorage.getItem(key)!).text).toBe("初稿甲乙丙继续输入");
     await act(async () => submit.click());
-    expect(send.mock.calls.map(([text]) => text)).toEqual(["语音替换", "语音替换继续输入"]);
+    expect(send.mock.calls.map(([text]) => text)).toEqual(["初稿甲乙丙", "初稿甲乙丙继续输入"]);
     await act(async () => accept?.());
     expect(localStorage.getItem(key)).toBeNull();
     expect(submit.disabled).toBe(true);

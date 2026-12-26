@@ -5,12 +5,24 @@ import { resolve, join, extname } from "node:path";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 const output = resolve("work/deploy/marketplace-dialog-ui");
-const source = `import React from'react';import{createRoot}from'react-dom/client';import{Marketplace}from'./components/Marketplace';import{PluginPermissions}from'./components/PluginPermissions';import{useHub}from'./lib/store';import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
+const source = `import React from'react';import{createRoot}from'react-dom/client';import{Marketplace}from'./components/Marketplace';import{PluginPermissions}from'./components/PluginPermissions';import{SettingsPage}from'./components/Management';import{useHub}from'./lib/store';import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
 const manifest={id:'qa.plugin',name:'知识空间',version:'1.0.1',description:'把文档、网页和想法连接起来，检索知识并追溯来源。',permissions:['knowledge.read','knowledge.write','storage','composer.write','execution.read','execution.history','workspace.read','figma.read']};const release={id:'qa.plugin',packageName:'@lumo-app/knowledge-studio',version:'1.0.1',official:true,manifest,author:'管理员',notes:'优化知识检索与插件更新体验。'};const old={id:release.id,enabled:true,manifest:{...manifest,version:'1.0.0'},path:'/tmp/isolated-plugin-fixture'};const tasks=new Map();let installs=0,pending,catalogPending;let catalogDelay=true;const root=createRoot(document.getElementById('root'));
-useHub.setState({plugins:[old],page:'management',save:async()=>{},notify:()=>{}});
-window.__marketInvoke=async(command,args)=>{if(command==='marketplace_catalog'){if(catalogDelay)return new Promise(resolve=>catalogPending=()=>resolve({plugins:[release]}));return{plugins:[release]};}if(command==='marketplace_install'){installs++;tasks.set(args.taskId,{id:args.taskId,phase:'downloading',detail:'正在从 npm 下载并校验插件。',cancelRequested:false,logs:''});return new Promise((resolve,reject)=>pending={resolve,reject,id:args.taskId});}if(command==='installation_task')return tasks.get(args.taskId)||null;if(command==='cancel_installation'){const task={...tasks.get(args.taskId),phase:'cancelled',cancelRequested:true,detail:'安装已取消'};tasks.set(args.taskId,task);pending.reject(Error('安装已取消'));return task;}throw Error('Unexpected IPC: '+command)};
+const skydiveManifest={id:'lumo.skydive',name:'Skydive',version:'0.1.4',description:'语音控制桌面应用。',permissions:['computer.control']};
+const skydive={id:skydiveManifest.id,packageName:'@lumo-app/skydive',version:skydiveManifest.version,official:true,manifest:skydiveManifest,author:'Lumo'};
+let catalogRelease=release;
+const notifications=[];
+useHub.setState({plugins:[old],page:'management',save:async()=>{},notify:message=>notifications.push(message)});
+window.__marketInvoke=async(command,args)=>{if(command==='marketplace_catalog'){if(catalogDelay)return new Promise(resolve=>catalogPending=()=>resolve({plugins:[catalogRelease]}));return{plugins:[catalogRelease]};}if(command==='marketplace_install'){installs++;tasks.set(args.taskId,{id:args.taskId,phase:'downloading',detail:'正在从 npm 下载并校验插件。',cancelRequested:false,logs:''});return new Promise((resolve,reject)=>pending={resolve,reject,id:args.taskId});}if(command==='installation_task')return tasks.get(args.taskId)||null;if(command==='cancel_installation'){const task={...tasks.get(args.taskId),phase:'cancelled',cancelRequested:true,detail:'安装已取消'};tasks.set(args.taskId,task);pending.reject(Error('安装已取消'));return task;}throw Error('Unexpected IPC: '+command)};
 const permissions=()=>{const plugin=useHub.getState().plugins[0];root.render(<PluginPermissions plugin={plugin} onClose={()=>root.render(<div>已安装插件</div>)} onChangeEnabled={enabled=>useHub.setState({plugins:[{...plugin,enabled}]})}/>);};
-window.marketQa={permissionUpdate:()=>{manifest.permissions=[...manifest.permissions,'deploy.read'];useHub.setState({plugins:[old]});root.render(<Marketplace key="permission-update" onInstalled={permissions}/>);},newInstall:()=>{useHub.setState({plugins:[]});root.render(<Marketplace key="new-install" onInstalled={permissions}/>);},permissions,releaseCatalog:()=>{catalogDelay=false;catalogPending();},delayCatalog:()=>catalogDelay=true,installs:()=>installs,complete:()=>{tasks.set(pending.id,{...tasks.get(pending.id),phase:'succeeded',detail:'安装完成'});pending.resolve({...old,enabled:false,manifest});},fail:()=>{tasks.set(pending.id,{...tasks.get(pending.id),phase:'failed',detail:'下载连接已断开，请重试。'});pending.reject(Error('下载连接已断开，请重试。'));},page:p=>useHub.setState({page:p}),unmount:()=>root.render(<div>其他管理页面</div>),plugins:()=>useHub.getState().plugins};root.render(<div style={{padding:24,maxWidth:1000,margin:'0 auto'}}><Marketplace/></div>);`;
+window.marketQa={
+  permissionUpdate:()=>{manifest.permissions=[...manifest.permissions,'deploy.read'];useHub.setState({plugins:[old]});root.render(<Marketplace key="permission-update" onInstalled={permissions}/>);},
+  newInstall:()=>{catalogRelease=release;useHub.setState({plugins:[]});root.render(<Marketplace key="new-install" onInstalled={permissions}/>);},
+  skydiveInstall:()=>{catalogRelease=skydive;useHub.setState({plugins:[],page:'management',settingsTarget:{tab:'plugins',view:'market'}});root.render(<SettingsPage/>);},
+  complete:()=>{tasks.set(pending.id,{...tasks.get(pending.id),phase:'succeeded',detail:'安装完成'});pending.resolve({...old,id:catalogRelease.id,enabled:false,manifest:catalogRelease.manifest});},
+  notifications:()=>notifications,
+  permissions,releaseCatalog:()=>{catalogDelay=false;catalogPending();},delayCatalog:()=>catalogDelay=true,installs:()=>installs,fail:()=>{tasks.set(pending.id,{...tasks.get(pending.id),phase:'failed',detail:'下载连接已断开，请重试。'});pending.reject(Error('下载连接已断开，请重试。'));},page:p=>useHub.setState({page:p}),unmount:()=>root.render(<div>其他管理页面</div>),plugins:()=>useHub.getState().plugins
+};
+root.render(<div style={{padding:24,maxWidth:1000,margin:'0 auto'}}><Marketplace/></div>);`;
 await build({
   root: resolve("apps/desktop"),
   configFile: resolve("apps/desktop/vite.config.ts"),
@@ -204,6 +216,48 @@ try {
   await page.getByText("查看全局服务器、部署环境和当前会话的执行记录", { exact: true }).waitFor();
   await page.getByRole("button", { name: "确认权限并启用", exact: true }).click();
   assert.equal((await page.evaluate(() => window.marketQa.plugins()))[0].enabled, true);
+
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "light";
+    window.marketQa.skydiveInstall();
+  });
+  await page.getByRole("button", { name: "安装", exact: true }).click();
+  const installDialog = page.getByRole("dialog", { name: "安装插件" });
+  await installDialog.getByText("Skydive · 0.1.4", { exact: true }).waitFor();
+  await installDialog.getByRole("button", { name: "确认下载", exact: true }).click();
+  await installDialog.getByRole("button", { name: "正在安装", exact: true }).waitFor();
+  await page.evaluate(() => window.marketQa.complete());
+  await installDialog.getByRole("status").getByText("安装完成", { exact: true }).waitFor();
+  await installDialog.getByText("请确认插件权限后启用。", { exact: true }).waitFor();
+  const done = installDialog.getByRole("button", { name: "完成", exact: true });
+  await done.waitFor();
+  assert.equal(await installDialog.locator(".plugin-install-body > *").count(), 1);
+  assert.equal(await installDialog.locator(".plugin-install-footer > button").count(), 1);
+  assert.equal((await page.evaluate(() => window.marketQa.plugins()))[0].enabled, false);
+  assert.deepEqual(await page.evaluate(() => window.marketQa.notifications()), []);
+  await checkBounds();
+  await page.screenshot({ path: join(shots, "marketplace-skydive-installed.png") });
+  await done.click();
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await page.getByRole("tab", { name: /已安装/ }).click();
+  await page.getByRole("button", { name: "权限与设置", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "插件权限与设置" })
+    .getByRole("switch", {
+      name: "仅后台执行",
+    })
+    .waitFor();
+
+  await page.evaluate(() => window.marketQa.newInstall());
+  await page.getByRole("button", { name: "安装", exact: true }).click();
+  await page.getByRole("button", { name: "确认下载", exact: true }).click();
+  await page.getByRole("button", { name: "正在安装", exact: true }).waitFor();
+  await page.getByRole("button", { name: "关闭插件安装窗口", exact: true }).click();
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await page.evaluate(() => window.marketQa.complete());
+  await page.waitForFunction(() => window.marketQa.notifications().length === 1);
+  assert.equal(await page.getByRole("dialog").count(), 0);
   assert.deepEqual(errors, []);
   const report = {
     passed: true,
@@ -224,6 +278,8 @@ try {
     cancelAndRetry: true,
     inlineModalError: true,
     successAndEnabledState: true,
+    skydiveSuccessDialogAndManualSettings: true,
+    dismissedInstallNotifiesOnCompletion: true,
     pageAndUnmountDismiss: true,
     checkedAt: new Date().toISOString(),
   };

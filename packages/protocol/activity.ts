@@ -26,7 +26,13 @@ export function activityLabel(block: ToolBlock): {
   detail: string;
   kind: "thought" | "log" | "compact" | "command" | "read" | "search" | "edit" | "plan" | "tool";
 } {
-  if (block.type === "thought") return { label: "思考摘要", detail: "", kind: "thought" };
+  if (block.type === "thought") {
+    const label =
+      block.title && block.title !== "工具调用" && block.title !== "reasoning"
+        ? block.title
+        : "思考摘要";
+    return { label, detail: "", kind: "thought" };
+  }
   if (block.type === "log") return { label: "连接信息", detail: "", kind: "log" };
   if (block.type === "plan") return { label: "更新执行计划", detail: "", kind: "plan" };
   const data = dataFor(block);
@@ -165,12 +171,12 @@ function contentText(value: unknown): string {
 }
 export function activityDetails(block: ToolBlock): { label: string; text: string }[] {
   const data = dataFor(block),
-    { kind } = activityLabel(block);
+    { kind, label } = activityLabel(block);
   if (kind === "thought") {
     const text =
       contentText(data.summary || data.content || data.text) ||
-      (Object.keys(data).length ? "" : block.text);
-    return text ? [{ label: "思考摘要", text }] : [];
+      (data.type === "reasoning" ? "" : block.text);
+    return text ? [{ label, text }] : [];
   }
   if (kind === "compact") return [];
   if (kind === "log") {
@@ -202,9 +208,17 @@ export function activityDetails(block: ToolBlock): { label: string; text: string
   const input = data.input || data.arguments || data.args || data.rawInput;
   const args = typeof input === "object" && input ? (input as Record<string, unknown>) : {};
   const command = contentText(data.command || args.command || args.cmd);
+  const result = data.result as { content?: { type?: string; text?: string }[] } | undefined;
+  const mcpText =
+    data.type === "mcpToolCall" &&
+    Array.isArray(result?.content) &&
+    result.content.some((item) => item?.type === "text" && typeof item.text === "string")
+      ? result.content
+      : undefined;
   const output = contentText(
     data.aggregatedOutput ??
       data.output ??
+      mcpText ??
       data.result ??
       data.content ??
       data.rawOutput ??

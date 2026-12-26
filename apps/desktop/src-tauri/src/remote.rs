@@ -448,6 +448,7 @@ pub async fn report_metrics(
         .map_err(|e| e.to_string())?;
     crate::network::client(&url)?
         .post(url)
+        .header("X-Lumo-App-Version", env!("CARGO_PKG_VERSION"))
         .json(&payload)
         .timeout(std::time::Duration::from_secs(10))
         .send()
@@ -630,16 +631,22 @@ mod usage_tests {
 
     #[tokio::test]
     async fn native_report_transmits_only_aggregate_metrics() {
-        let (tx, mut rx) = mpsc::channel::<Value>(1);
+        let (tx, mut rx) = mpsc::channel(1);
         let app = axum::Router::new().route(
             "/v1/telemetry",
-            axum::routing::post(move |axum::Json(value): axum::Json<Value>| {
-                let tx = tx.clone();
-                async move {
-                    let _ = tx.send(value).await;
-                    axum::http::StatusCode::ACCEPTED
-                }
-            }),
+            axum::routing::post(
+                move |headers: axum::http::HeaderMap, axum::Json(value): axum::Json<Value>| {
+                    let tx = tx.clone();
+                    async move {
+                        let version = headers
+                            .get("x-lumo-app-version")
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned);
+                        let _ = tx.send((version, value)).await;
+                        axum::http::StatusCode::ACCEPTED
+                    }
+                },
+            ),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -664,8 +671,10 @@ mod usage_tests {
         let payload = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await;
         job.abort();
         result.unwrap();
+        let (version, payload) = payload.unwrap().unwrap();
+        assert_eq!(version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
         assert_eq!(
-            payload.unwrap().unwrap(),
+            payload,
             json!({"installationId":"synthetic-installation-2026", "platform":"macos", "metrics":{"launch":0,"task_completed":3,"task_failed":1,"feature_knowledge":2,"plugins":[{"id":"lumo.figma","opens":2,"tool_completed":3,"tool_failed":1}]}})
         );
     }

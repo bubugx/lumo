@@ -141,12 +141,16 @@ async function action(
 ) {
   const reference = computerReference(id);
   if (!reference) throw Error("远程计划标识无效。");
-  let task =
+  const task =
     original ||
     useComputerSchedules.getState().pages[reference.deviceId]?.items.find((task) => task.id === id);
-  if (!task || !rawSchedules.get(task)?.revision) task = await readComputerSchedule(id);
-  const source = task && rawSchedules.get(task);
-  if (!source) throw Error("计划已变化，请重新打开。");
+  const saved = task && rawSchedules.get(task);
+  const source = saved?.revision
+    ? saved
+    : await computerRequest<RemoteSchedule>(reference.deviceId, "schedule_get", {
+        id: reference.id,
+      });
+  if (!source?.revision) throw Error("计划已变化，请重新打开。");
   const result = await computerRequest<
     (RemoteSchedule & { clearedRuns?: number }) | { deleted: boolean }
   >(reference.deviceId, "schedule_action", {
@@ -182,11 +186,8 @@ export async function saveComputerScheduledTask(task: ScheduledTask, original?: 
   });
   publishSchedule(reference.deviceId, mapSchedule(reference.deviceId, created));
 }
-export const runComputerScheduledTask = async (
-  id: string,
-  manual?: boolean,
-  original?: ScheduledTask,
-) => (computerReference(id) ? action(id, "run", {}, original) : local.runScheduledTask(id, manual));
+export const runComputerScheduledTask = async (id: string, original?: ScheduledTask) =>
+  computerReference(id) ? action(id, "run", {}, original) : local.startScheduledTask(id);
 export const setComputerScheduledTaskEnabled = async (
   id: string,
   enabled: boolean,

@@ -118,6 +118,7 @@ fn session_view(session: &Value) -> Value {
 
 fn assignable(session: &Value, source: &str) -> bool {
     session["id"] != source
+        && session["skydive"] != true
         && session["mode"].as_str().unwrap_or("single") == "single"
         && session["kind"] != "lumo"
         && !session["archivedAt"].is_number()
@@ -418,6 +419,7 @@ pub(super) async fn dispatch(
                     .map(role_view)
                     .ok_or("角色不存在".into()),
                 "session_get" => record(&snapshot, "sessions", &args["id"])
+                    .filter(|session| session["skydive"] != true || session["id"] == source)
                     .map(session_view)
                     .ok_or("会话不存在".into()),
                 _ => {
@@ -425,7 +427,7 @@ pub(super) async fn dispatch(
                     Ok(page_of(
                         entries(&snapshot, "sessions")
                             .filter(|s| {
-                                args["workspaceId"]
+                                s["skydive"] != true && args["workspaceId"]
                                     .as_str()
                                     .is_none_or(|id| id.is_empty() || s["workspaceId"] == id)
                                     && args["archived"].as_bool().is_none_or(|archived| {

@@ -1,6 +1,6 @@
 [package]
 name = "lumo"
-version = "0.3.1"
+version = "0.3.3"
 description = "A cozy home for your agent team"
 authors = ["Lumo"]
 edition = "2021"

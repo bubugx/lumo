@@ -13,7 +13,7 @@ export function petStatus(
     work: (parentId: string) => Pick<LumoWork, "id" | "status">[];
   },
 ) {
-  const visible = sessions.filter((session) => !session.archivedAt);
+  const visible = sessions.filter((session) => !session.archivedAt && !session.skydive);
   const parentIds = new Set(visible.map((session) => session.lumoDelegation?.parentSessionId));
   const motions = new Map<string, LumoMotionFrame>();
   const tasks = visible
