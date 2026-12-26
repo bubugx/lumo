@@ -26,7 +26,7 @@ export async function call(command,args={}) {
  if(command==='detect_agents'){
   if(scenario==='failure')throw Error('连接检测暂时失败，请重试');
   qa.probes.push(args.agents.map(a=>({id:a.id,instanceId:a.instanceId})));
-  return args.agents.filter(a=>a.id!=='qwen').map(a=>({id:a.id,installed:scenario!=='cold'&&a.id!=='opencode',readiness:scenario.startsWith('accounts')?(!a.instanceId||(a.instanceId==='personal')===(scenario==='accounts-reversed')?'ready':'login_required'):scenario==='login'?'login_required':scenario==='unknown'?'unknown':a.id==='claude'||a.protocol==='a2a'?'ready':'login_required'}));
+  return args.agents.filter(a=>a.id!=='qwen').map(a=>({id:a.id,installed:scenario==='unsupported-api'?a.id==='opencode':scenario!=='cold'&&a.id!=='opencode',readiness:scenario.startsWith('accounts')?(!a.instanceId||(a.instanceId==='personal')===(scenario==='accounts-reversed')?'ready':'login_required'):scenario==='login'?'login_required':scenario==='unknown'?'unknown':a.id==='claude'||a.protocol==='a2a'?'ready':'login_required'}));
  }
  if(command==='provider_account_options')return {hint:'登录由本机 CLI 发起。',interactive:false,canLogout:!!args.agent.instanceId};
  if(command==='library_directory')return '/qa/lumo';
@@ -367,6 +367,10 @@ try {
   const coldApiTab = page.getByRole("tab", { name: "我已有 API Key", exact: true });
   const coldModel = page.getByRole("dialog", { name: "添加模型配置", exact: true });
   await coldApiTab.click();
+  const coldAddModel = page.getByRole("button", { name: "添加模型配置", exact: true });
+  await coldAddModel.waitFor();
+  assert.equal(await coldModel.count(), 0);
+  await coldAddModel.click();
   await coldModel.getByRole("button", { name: "取消", exact: true }).click();
   await coldModel.waitFor({ state: "detached" });
   assert(await coldSetup.evaluate((node) => node === document.querySelector(".setup-guide")));
@@ -375,6 +379,16 @@ try {
   await page.locator(".setup-guide").waitFor({ state: "detached" });
   checks.push(
     "Empty environment opens the real installer and API form, returns to setup, and can skip without a model call",
+  );
+  await context.close();
+  ({ context, page } = await open("unsupported-api"));
+  await page.getByRole("tab", { name: "我已有 API Key", exact: true }).click();
+  await page.getByRole("tabpanel", { name: "我已有 API Key", exact: true }).waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 1);
+  await page.getByRole("button", { name: "安装并连接", exact: true }).click();
+  await page.getByRole("dialog", { name: "Agent 安装管理", exact: true }).waitFor();
+  checks.push(
+    "When the installed Agent uses its own models, API tab selection leaves installation explicit",
   );
   await context.close();
   ({ context, page } = await open("login"));
@@ -442,8 +456,17 @@ try {
   assert(await apiTab.evaluate((element) => document.activeElement === element));
   assert.equal(await accountTab.getAttribute("aria-selected"), "true");
   const addModel = page.getByRole("dialog", { name: "添加模型配置", exact: true });
+  const addModelButton = page.getByRole("button", { name: "添加模型配置", exact: true });
   const beforeModel = await detectionCount();
   await page.keyboard.press("Enter");
+  await addModelButton.waitFor();
+  assert.equal(await addModel.count(), 0);
+  assert.equal(await apiTab.getAttribute("aria-selected"), "true");
+  assert.equal(
+    await page.getByRole("button", { name: "完成连接配置", exact: true }).isDisabled(),
+    true,
+  );
+  await addModelButton.click();
   await addModel.waitFor();
   assert(
     await setupBeforeAccount.evaluate((node) => node === document.querySelector(".setup-guide")),
@@ -462,18 +485,8 @@ try {
   screenshots.push("model-over-setup.png");
   await page.keyboard.press("Escape");
   await addModel.waitFor({ state: "detached" });
-  await page.waitForFunction(
-    () =>
-      document.activeElement?.getAttribute("role") === "tab" &&
-      document.activeElement?.textContent?.trim() === "我已有 API Key",
-  );
-  await page.getByRole("button", { name: "完成连接配置", exact: true }).click();
-  await addModel.getByRole("button", { name: "关闭弹窗", exact: true }).click();
-  await addModel.waitFor({ state: "detached" });
-  await page.waitForFunction(
-    () => document.activeElement === document.querySelector(".setup-primary"),
-  );
-  await page.getByRole("button", { name: "添加模型配置", exact: true }).click();
+  await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "添加模型配置");
+  await addModelButton.click();
   await addModel.getByLabel("配置名称", { exact: true }).fill("QA 模型");
   await addModel.getByLabel("Base URL", { exact: true }).fill("https://models.example.test/v1");
   await addModel.getByLabel("模型 ID", { exact: true }).fill("qa-model");

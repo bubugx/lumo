@@ -13,6 +13,7 @@ import {
   detectedLaunchAgents,
   inspectLaunchSelection,
   recommendedLaunchSelection,
+  supportsCustomModel,
   type LaunchSelection,
   type LaunchState,
 } from "../lib/launch-selection";
@@ -74,6 +75,8 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
     ? accountChecks[accountKey]
     : undefined;
   const status = inspectLaunchSelection(local, choice, accountDetection);
+  const apiNeedsConfiguration = Boolean(choice.profileId) && status.state === "configure";
+  const apiNeedsAgent = apiNeedsConfiguration && !supportsCustomModel(agent?.protocol);
   const act = (operation: () => Promise<void>) => {
     if (acting.current) return;
     acting.current = true;
@@ -212,10 +215,10 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
           openAccount();
           return;
         }
-        if (status.state === "install" || status.state === "unavailable")
+        if (apiNeedsAgent) openInstaller(local.agents.find((item) => item.id === "claude")?.id);
+        else if (status.state === "install" || status.state === "unavailable")
           openInstaller(choice.agentId);
         else if (status.state === "login" && supportsInstances(agent)) openAccount();
-        else openModel(choice);
         return;
       }
       await saveOnboardingProgress({
@@ -337,7 +340,6 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
                   detected={detected}
                   status={status}
                   busy={busy}
-                  onInstall={openInstaller}
                   onAccount={openAccount}
                   onModel={openModel}
                 />
@@ -371,13 +373,15 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
               )}
               <Button
                 className="primary setup-primary"
-                disabled={busy || !loaded || !!storageError}
+                disabled={
+                  busy || !loaded || !!storageError || (apiNeedsConfiguration && !apiNeedsAgent)
+                }
                 loading={busy}
                 onClick={proceed}
               >
                 {canStartLaunch(status)
                   ? translate("进入工作台", "Open workspace")
-                  : status.state === "install"
+                  : status.state === "install" || apiNeedsAgent
                     ? translate("安装并连接", "Install and connect")
                     : status.state === "login"
                       ? translate("连接账号", "Connect account")

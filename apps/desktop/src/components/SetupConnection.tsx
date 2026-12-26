@@ -23,7 +23,6 @@ export function SetupConnection({
   detected,
   status,
   busy,
-  onInstall,
   onAccount,
   onModel,
 }: {
@@ -33,7 +32,6 @@ export function SetupConnection({
   detected: { agent: Agent; detection: Detection }[];
   status: LaunchStatus;
   busy: boolean;
-  onInstall: (agentId?: string) => void;
   onAccount: () => void;
   onModel: (choice: LaunchSelection) => void;
 }) {
@@ -54,16 +52,8 @@ export function SetupConnection({
       ? agent
       : detected.find((item) => supportsCustomModel(item.agent.protocol))?.agent;
     const claude = s.agents.find((item) => item.id === "claude");
-    if (!compatible && detected.length) {
-      onInstall(claude?.id);
-      return;
-    }
-    const target = compatible || claude;
-    const next = target
-      ? { agentId: target.id, profileId: s.profiles[0]?.id || "__new__" }
-      : choice;
-    if (target) onChange(next);
-    if (!s.profiles.length) onModel(next);
+    const target = compatible || (detected.length ? agent : claude);
+    onChange({ agentId: target?.id ?? choice.agentId, profileId: s.profiles[0]?.id || "__new__" });
   };
   return (
     <div className="setup-connection">
