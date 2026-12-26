@@ -6,9 +6,9 @@ import { connection } from "./connection";
 import { deviceCoordinator } from "./device-coordination";
 import { Action } from "./MobileControls";
 import { MarkdownMessage } from "./MarkdownMessage";
-import { styles } from "./mobile-styles";
+import { useMobileStyles } from "./mobile-styles";
 import Ionicons from "./MobileIcon";
-import { colors } from "./mobile-theme";
+import { useMobileTheme } from "./mobile-theme";
 
 export function DeviceTaskReply({
   task,
@@ -17,6 +17,8 @@ export function DeviceTaskReply({
   task: DeviceTask;
   onOpen: (deviceId: string, sessionId: string) => void;
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const state = connection.snapshotFor(task.deviceId);

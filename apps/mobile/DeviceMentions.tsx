@@ -5,7 +5,7 @@ import type { ConnectionState } from "./connection-types";
 import { connection } from "./connection";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { colors } from "./mobile-theme";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 
 export type DeviceMention = {
   deviceId: string;
@@ -29,6 +29,8 @@ export function DeviceMentions({
   agentId?: string;
   onSelect: (target: DeviceMention) => void;
 }) {
+  const { colors } = useMobileTheme();
+  const s = useStyles();
   const [choosingProject, setChoosingProject] = useState("");
   const candidates = devices.filter(
     (device) =>
@@ -139,7 +141,7 @@ export function DeviceMentions({
   );
 }
 
-const s = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors }) => ({
   list: {
     marginHorizontal: 5,
     marginBottom: 3,
@@ -149,4 +151,4 @@ const s = StyleSheet.create({
   row: { minHeight: 44, paddingHorizontal: 8, flexDirection: "row", alignItems: "center", gap: 8 },
   name: { flex: 1, minWidth: 0, fontSize: 14, color: colors.text },
   detail: { maxWidth: "43%", color: colors.muted, fontSize: 12 },
-});
+}));

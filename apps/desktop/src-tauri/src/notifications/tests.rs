@@ -26,6 +26,7 @@ fn notice() -> Notice {
     Notice {
         title: "通知测试".into(),
         text: "测试正文".into(),
+        locale: Locale::Chinese,
     }
 }
 
@@ -278,6 +279,35 @@ async fn external_failures_fall_back_to_system_once_without_repeating_successful
     server.abort();
     std::fs::remove_dir_all(service.root).unwrap();
 }
+#[tokio::test]
+async fn english_delivery_localizes_system_fallback_without_changing_the_result() {
+    let service = fixture();
+    let result = service
+        .deliver(
+            "english-run".into(),
+            vec!["deleted-channel".into()],
+            Notice {
+                locale: Locale::English,
+                ..notice()
+            },
+            |notice| {
+                assert!(notice
+                    .text
+                    .starts_with("Some external notifications were not delivered."));
+                assert!(notice.text.ends_with("测试正文"));
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result[0].detail.as_deref(),
+        Some("通知渠道已删除，请重新绑定")
+    );
+    assert_eq!(result[1].status, "sent");
+    std::fs::remove_dir_all(service.root).unwrap();
+}
+
 #[tokio::test]
 async fn empty_bindings_deliver_to_system_by_default() {
     let service = fixture();

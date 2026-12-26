@@ -1,3 +1,4 @@
+import { t as tr } from "./locale.ts";
 import svgpath from "svgpath";
 // Normalize every SVG command, including arcs and shorthand, before encoding .fig geometry.
 export function normalizedPath(path) {
@@ -5,7 +6,7 @@ export function normalizedPath(path) {
     .abs()
     .unarc()
     .unshort() as ReturnType<typeof svgpath> & { err: string; segments: any[][] };
-  if (parsed.err) throw Error("SVG 路径无效：" + parsed.err);
+  if (parsed.err) throw Error(tr("SVG 路径无效：", "Invalid SVG path:") + parsed.err);
   let x = 0,
     y = 0,
     sx = 0,
@@ -41,7 +42,7 @@ export function normalizedPath(path) {
       !["M", "L", "C", "Z"].includes(out[0]) ||
       out.slice(1).some((v) => !Number.isFinite(v) || Math.abs(v) > 1e7)
     )
-      throw Error("SVG 路径超出支持范围");
+      throw Error(tr("SVG 路径超出支持范围", "The SVG path exceeds supported limits."));
     result.push(out);
   }
   return result;
@@ -49,7 +50,7 @@ export function normalizedPath(path) {
 export const pathString = (segments) => segments.map((s) => s.join(" ")).join(" ");
 export function transformPath(path, transform) {
   const p = svgpath(path).transform(transform) as ReturnType<typeof svgpath> & { err: string };
-  if (p.err) throw Error("SVG 变换无效");
+  if (p.err) throw Error(tr("SVG 变换无效", "Invalid SVG transform."));
   return p.toString();
 }
 export function pathBox(path) {

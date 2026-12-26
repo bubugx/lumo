@@ -3,11 +3,13 @@ import React, { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import Ionicons from "./MobileIcon";
 import { connection } from "./connection";
-import { colors } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 
 type GitInfo = { repository: boolean; branch?: string; worktree?: string };
 export function ProjectGit({ sessionId, deviceId }: { sessionId: string; deviceId?: string }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const [expanded, setExpanded] = useState(false);
   const [info, setInfo] = useState<GitInfo>();
   const [error, setError] = useState("");

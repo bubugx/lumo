@@ -1,14 +1,12 @@
 import { connectionMessage, localize } from "./mobile-copy";
 import React, { useEffect, useState } from "react";
-import { View, Text, TextInput, Switch } from "react-native";
+import { View, Text, Switch } from "react-native";
 import type { ConnectionState, NativeRemoteTask, RemoteAvailability } from "./connection-types";
 import { connection } from "./connection";
-import { Action, Glass, Pressable } from "./MobileControls";
-import { deviceLayout as d } from "./device-layout";
+import { Action, Glass, Pressable, ThemedTextInput } from "./MobileControls";
+import { useDeviceLayout } from "./device-layout";
 import Ionicons from "./MobileIcon";
-import { colors } from "./mobile-theme";
 
-const inputStyle = d.input;
 const statusLabels: Record<string, string> = {
   get queued() {
     return localize("已受理", "Accepted");
@@ -46,6 +44,7 @@ const statusLabels: Record<string, string> = {
 };
 
 export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
+  const d = useDeviceLayout();
   const available = state.availability;
   const connected = state.status === "connected";
   const [busy, setBusy] = useState(false);
@@ -310,6 +309,7 @@ function Choice({
   selected: boolean;
   onPress: () => void;
 }) {
+  const d = useDeviceLayout();
   return (
     <Pressable
       accessibilityRole="radio"
@@ -330,6 +330,7 @@ export function BackgroundTaskReply({
   deviceId: string;
   onUpdate: () => void;
 }) {
+  const d = useDeviceLayout();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
@@ -424,6 +425,7 @@ function Approval({
   busy: boolean;
   onDecision: (allow: boolean, answer?: string) => void;
 }) {
+  const d = useDeviceLayout();
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const input = (approval.data.input || {}) as Record<string, unknown>;
   const questions = (Array.isArray(input.questions) ? input.questions : []) as {
@@ -462,12 +464,12 @@ function Approval({
                 onPress={() => setAnswers((current) => ({ ...current, [key]: option.label }))}
               />
             ))}
-            <TextInput
+            <ThemedTextInput
               accessibilityLabel={question.question || localize("审批回答", "Approval response")}
               placeholder={localize("填写或补充回答", "Enter or add to your response")}
               value={answers[key] || ""}
               onChangeText={(value) => setAnswers((current) => ({ ...current, [key]: value }))}
-              style={inputStyle}
+              style={d.input}
             />
           </View>
         );

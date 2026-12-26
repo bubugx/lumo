@@ -87,9 +87,12 @@ export function Avatar({
     </span>
   );
 }
-export async function avatarFromFile(file: File): Promise<string> {
+export async function avatarFromFile(
+  file: File,
+  fit: "cover" | "contain" = "cover",
+): Promise<string> {
   if (file.size > 5 * 1024 * 1024)
-    throw Error(translate("头像图片不能超过 5 MB", "The image can't exceed 5 MB."));
+    throw Error(translate("图片不能超过 5 MB", "The image can't exceed 5 MB."));
   if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.type))
     throw Error(
       translate(
@@ -99,30 +102,23 @@ export async function avatarFromFile(file: File): Promise<string> {
     );
   const url = URL.createObjectURL(file);
   try {
-    return await avatarFromSource(url);
+    return await avatarFromSource(url, fit);
   } finally {
     URL.revokeObjectURL(url);
   }
 }
-export async function avatarFromSource(source: string): Promise<string> {
+export async function avatarFromSource(
+  source: string,
+  fit: "cover" | "contain" = "cover",
+): Promise<string> {
   const image = new Image();
   image.src = source;
   await image.decode();
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 128;
-  const edge = Math.min(image.naturalWidth, image.naturalHeight);
-  canvas
-    .getContext("2d")!
-    .drawImage(
-      image,
-      (image.naturalWidth - edge) / 2,
-      (image.naturalHeight - edge) / 2,
-      edge,
-      edge,
-      0,
-      0,
-      128,
-      128,
-    );
+  const edge = (fit === "contain" ? Math.max : Math.min)(image.naturalWidth, image.naturalHeight);
+  const width = (image.naturalWidth * 128) / edge;
+  const height = (image.naturalHeight * 128) / edge;
+  canvas.getContext("2d")!.drawImage(image, (128 - width) / 2, (128 - height) / 2, width, height);
   return canvas.toDataURL("image/png");
 }

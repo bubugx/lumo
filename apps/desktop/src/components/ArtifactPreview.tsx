@@ -12,6 +12,7 @@ import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } 
 import { ConversationSessionScope } from "../lib/conversation-scope";
 import ReactMarkdown from "react-markdown";
 import { artifactUrlTransform } from "../lib/file-preview";
+import { FileTypeIcon } from "./FileTypeIcon";
 import remarkGfm from "remark-gfm";
 import { call, desktop, errorText } from "../lib/bridge";
 import {
@@ -118,9 +119,11 @@ function VideoPreview({
 export function ArtifactLink({
   href = "",
   children,
+  showFileIcon = false,
 }: {
   href?: string;
   children?: React.ReactNode;
+  showFileIcon?: boolean;
 }) {
   const sessionId = useContext(ConversationSessionScope);
   const path = href.startsWith("//") ? null : artifactPath(href);
@@ -128,6 +131,7 @@ export function ArtifactLink({
     <a
       href="#"
       data-message-file={path}
+      className={showFileIcon ? "message-file-link" : undefined}
       onClick={(e) => {
         e.preventDefault();
         const article = e.currentTarget.closest<HTMLElement>("article.message");
@@ -135,6 +139,7 @@ export function ArtifactLink({
         openArtifact(path, false, sessionId, "user", undefined, messageId);
       }}
     >
+      {showFileIcon && <FileTypeIcon path={path} size={14} />}
       {children}
     </a>
   ) : (

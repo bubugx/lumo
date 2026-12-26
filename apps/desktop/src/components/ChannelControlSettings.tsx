@@ -1,4 +1,5 @@
 import { t as translate } from "../lib/i18n";
+import { settingsMessage } from "../lib/settings-messages";
 import { useEffect, useState } from "react";
 import { Input, MessageFeedback } from "@lumo/ui";
 import { call, errorText } from "../lib/bridge";
@@ -274,13 +275,13 @@ export function ChannelControlSettings({
           </p>
           <p className="notification-help" role="status">
             {connection
-              ? `${connection.state === "connected" ? translate("已连接", "Connected") : connection.state === "error" ? translate("连接异常", "Connection Malformed") : translate("连接中", "Connected")} · ${connection.detail}`
+              ? `${connection.state === "connected" ? translate("已连接", "Connected") : connection.state === "error" ? translate("连接异常", "Connection error") : translate("连接中", "Connecting")} · ${settingsMessage(connection.detail)}`
               : translate(
                   "保存渠道后建立接收连接。",
                   "After saving the channel, establish a receiving connection.",
                 )}
           </p>
-          {error && <MessageFeedback>{error}</MessageFeedback>}
+          {error && <MessageFeedback>{settingsMessage(error)}</MessageFeedback>}
         </>
       )}
     </fieldset>

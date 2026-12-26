@@ -6,10 +6,11 @@ import React, { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { mermaidTheme } from "@lumo/ui/mermaid-theme";
-import { colors } from "./mobile-theme";
+import { useMobileTheme } from "./mobile-theme";
 import Ionicons from "./MobileIcon";
 let runtime: Promise<string> | undefined;
 export function MermaidDiagram({ source }: { source: string }) {
+  const { colors, scheme } = useMobileTheme();
   const [script, setScript] = useState("");
   const [failed, setFailed] = useState(false);
   const [height, setHeight] = useState(240);
@@ -134,7 +135,7 @@ export function MermaidDiagram({ source }: { source: string }) {
             else if (nativeEvent.data === "error") setFailed(true);
           }}
           source={{
-            html: `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data:;"><style>body{margin:0;padding:16px;text-align:center;--soft:${colors.canvas};--border:${colors.border};--text:${colors.text};--subtle:${colors.muted};--surface:${colors.surface};--accent-soft:${colors.brandSoft}}svg{max-width:100%;height:auto}</style><div id="diagram"></div><script>${script.replace(/<\/script/gi, "<\\/script")}</script><script>mermaid.initialize(${JSON.stringify(mermaidTheme).replace(/</g, "\\u003c")});mermaid.render('mobileDiagram',${input}).then(({svg})=>{document.getElementById('diagram').innerHTML=svg;window.ReactNativeWebView.postMessage(String(document.body.scrollHeight))}).catch(()=>window.ReactNativeWebView.postMessage('error'))</script>`,
+            html: `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data:;"><style>body{color-scheme:${scheme};background:${colors.surface};margin:0;padding:16px;text-align:center;--soft:${colors.canvas};--border:${colors.border};--text:${colors.text};--subtle:${colors.muted};--surface:${colors.surface};--accent-soft:${colors.brandSoft}}svg{max-width:100%;height:auto}</style><div id="diagram"></div><script>${script.replace(/<\/script/gi, "<\\/script")}</script><script>mermaid.initialize(${JSON.stringify(mermaidTheme).replace(/</g, "\\u003c")});mermaid.render('mobileDiagram',${input}).then(({svg})=>{document.getElementById('diagram').innerHTML=svg;window.ReactNativeWebView.postMessage(String(document.body.scrollHeight))}).catch(()=>window.ReactNativeWebView.postMessage('error'))</script>`,
           }}
         />
       )}

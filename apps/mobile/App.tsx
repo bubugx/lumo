@@ -1,10 +1,10 @@
+import type { TextInput } from "react-native";
+import { NavigationModal } from "./NavigationModal";
 import { connectionMessage, localize, mobileDeviceLabel } from "./mobile-copy";
-import type { LanguagePreference, Locale } from "@lumo/i18n";
-import {
-  setMobileLanguagePreference,
-  useMobileLanguageLifecycle,
-  useMobileLanguagePreference,
-} from "./mobile-language";
+import type { Locale } from "@lumo/i18n";
+import { useMobileLanguageLifecycle } from "./mobile-language";
+import { LanguageSettings } from "./LanguageSettings";
+import { AppearanceSettings } from "./AppearanceSettings";
 import { isRecoverableConnectionError } from "@lumo/protocol/device-channel";
 import {
   ScopedSessionReads,
@@ -35,7 +35,7 @@ import {
 } from "@lumo/protocol/message-text";
 import { LinearGradient } from "expo-linear-gradient";
 import { SessionList, SessionFilters, filterSessions, type SessionFilter } from "./SessionList";
-import { Glass, GlassMaterial, Action, Pressable } from "./MobileControls";
+import { Glass, GlassMaterial, Action, Pressable, ThemedTextInput } from "./MobileControls";
 import { ApprovalRemote } from "./ApprovalRemote";
 import { TaskQueue } from "./TaskQueue";
 import { useTaskIndicators } from "./TaskIndicator";
@@ -44,11 +44,12 @@ import { useLumo } from "./use-lumo";
 import { LumoPanel, type LumoMessagePanel } from "./LumoPanel";
 import { LumoMessage } from "./LumoMessage";
 import { LumoAvatar } from "./LumoAvatar";
+import { AgentMark } from "./AgentMark";
 import { mobileLumoConversation } from "./lumo-state";
 import { lumoWorkState, type LumoWork } from "@lumo/protocol/lumo";
 import { TeamTasks } from "./TeamTasks";
-import { colors, navigationColors as nav, warn } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { MobileTheme, useMobileTheme, useMobileThemeLifecycle, warn } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import { DevicePage } from "./DevicePage";
 import { canControlDesktop } from "./device-connections";
 import { canKeepDesktop } from "@lumo/protocol/remote-types";
@@ -92,14 +93,12 @@ import React, {
 import {
   View,
   Text,
-  TextInput,
   ScrollView,
   StyleSheet,
   Platform,
   ActivityIndicator,
   Animated,
   AccessibilityInfo,
-  Modal,
   Alert,
   KeyboardAvoidingView,
   Keyboard,
@@ -168,6 +167,8 @@ function ConversationMessageRow({
   share?: MobileShareMode;
   onLayout?: React.ComponentProps<typeof View>["onLayout"];
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const user = message.role === "user";
   const role = share ? shareableMessageRole(message) : undefined;
   const rowDraft = role ? share?.draft.byId.get(message.id) : undefined;
@@ -194,70 +195,9 @@ function ConversationMessageRow({
   return Platform.OS === "web" ? row : <View style={{ display: "contents" }}>{row}</View>;
 }
 
-const languageArrowOffset: Readonly<Record<string, number | undefined>> = {
-  ArrowUp: -1,
-  ArrowLeft: -1,
-  ArrowDown: 1,
-  ArrowRight: 1,
-};
-
-function LanguageSettings() {
-  const preference = useMobileLanguagePreference();
-  const options: { value: LanguagePreference; label: string }[] = [
-    { value: "system", label: localize("跟随系统", "Follow system") },
-    { value: "zh-CN", label: "简体中文" },
-    { value: "en", label: "English" },
-  ];
-  return (
-    <Glass style={[styles.settingsCard, styles.languageCard]}>
-      <View style={styles.languageHeading}>
-        <Ionicons name="language-outline" size={21} color={colors.secondary} />
-        <Text nativeID="mobile-language-label" style={styles.sheetOptionText}>
-          {localize("界面语言", "Interface language")}
-        </Text>
-      </View>
-      <View accessibilityRole="radiogroup" aria-labelledby="mobile-language-label">
-        {options.map(({ value, label }, index) => (
-          <Pressable
-            key={value}
-            nativeID={`mobile-language-${value}`}
-            accessibilityRole="radio"
-            accessibilityLabel={label}
-            accessibilityState={{ checked: preference === value }}
-            aria-checked={preference === value}
-            accessibilityLanguage={value === "system" ? undefined : value}
-            testID={`mobile-language-${value}`}
-            {...(Platform.OS === "web"
-              ? {
-                  tabIndex: preference === value ? (0 as const) : (-1 as const),
-                  onKeyDown: (event: React.KeyboardEvent) => {
-                    if (event.key === " ") {
-                      event.preventDefault();
-                      if (!event.repeat) void setMobileLanguagePreference(value);
-                      return;
-                    }
-                    const offset = languageArrowOffset[event.key];
-                    if (!offset) return;
-                    event.preventDefault();
-                    const next = options[(index + offset + options.length) % options.length].value;
-                    document.getElementById(`mobile-language-${next}`)?.focus();
-                    void setMobileLanguagePreference(next);
-                  },
-                }
-              : {})}
-            onPress={() => void setMobileLanguagePreference(value)}
-            style={styles.languageOption}
-          >
-            <Text style={styles.sheetOptionText}>{label}</Text>
-            {preference === value && <Ionicons name="checkmark" size={18} color={colors.accent} />}
-          </Pressable>
-        ))}
-      </View>
-    </Glass>
-  );
-}
-
 function Mobile({ locale }: { locale: Locale }) {
+  const { colors, nav, scheme } = useMobileTheme();
+  const styles = useMobileStyles();
   const [conversationShare, setConversationShare] = useState<ConversationShareTarget>();
   const appUpdate = useAndroidUpdate();
   const inset = useSafeAreaInsets();
@@ -396,6 +336,11 @@ function Mobile({ locale }: { locale: Locale }) {
   const [showLatest, setShowLatest] = useState(false);
 
   const [state, setState] = useState(connection.state);
+  const [foreground, setForeground] = useState(() =>
+    Platform.OS === "web"
+      ? document.visibilityState === "visible"
+      : !AppState.currentState || AppState.currentState === "active",
+  );
   const [remoteDesktop, setRemoteDesktop] = useState<string>();
   const [devicesRestored, setDevicesRestored] = useState(false);
   const {
@@ -697,6 +642,7 @@ function Mobile({ locale }: { locale: Locale }) {
       }
     });
     const setActive = (active: boolean) => {
+      setForeground(active);
       if (!active) setRemoteDesktop(undefined);
       connection.setActive(active);
     };
@@ -784,8 +730,27 @@ function Mobile({ locale }: { locale: Locale }) {
   const runs = useSyncExternalStore(deviceCoordinator.subscribe, () => deviceCoordinator.runs);
   const oldRuns = runs.filter((run) => !run.origin && run.tasks[0]?.deviceId === deviceId);
   const currentOldRun = oldRuns.find((run) => run.id === sessionId);
-  const current =
-    desktopSession ?? (backgroundTask ? backgroundSession(backgroundTask) : undefined);
+  const current = useMemo(
+    () => desktopSession ?? (backgroundTask ? backgroundSession(backgroundTask) : undefined),
+    [desktopSession, backgroundTask],
+  );
+  const visibleSession =
+    foreground &&
+    connected &&
+    !remoteApprovalOnly &&
+    !utilityPage &&
+    tab !== "search" &&
+    !searchPresented &&
+    picker === null &&
+    !remoteDesktop &&
+    !scanning &&
+    !activeShare &&
+    current?.messageView !== "preview"
+      ? current
+      : undefined;
+  useEffect(() => {
+    if (visibleSession) indicators.markSessionViewed(visibleSession);
+  }, [visibleSession, deviceId, state.connectionEpoch]);
   const lumoHistoryReady =
     lumoPage &&
     state.authorization !== "revoked" &&
@@ -1041,11 +1006,8 @@ function Mobile({ locale }: { locale: Locale }) {
     if (!token) return;
     let cancelled = false;
     void refreshSession(sessionId, deviceId)
-      .then((session) => {
-        if (!cancelled && syncReads.owns(token, liveSyncScope())) {
-          syncAttempts.current = 0;
-          if (session.messageView !== "preview") indicators.markSessionViewed(session);
-        }
+      .then(() => {
+        if (!cancelled && syncReads.owns(token, liveSyncScope())) syncAttempts.current = 0;
       })
       .catch((error: Error) => {
         if (!cancelled && syncReads.owns(token, liveSyncScope()))
@@ -1767,7 +1729,7 @@ function Mobile({ locale }: { locale: Locale }) {
   };
   const open = (session: MobileSession) => {
     if (busy) return;
-    if (session.id === sessionId || !session.result) indicators.markSessionViewed(session);
+    if (!session.result) indicators.markSessionViewed(session);
     if (tab === "search") setPickerState(null);
     clearFiles();
     navigate(session.kind === "lumo" ? "lumo" : "new", session.id);
@@ -2314,6 +2276,7 @@ function Mobile({ locale }: { locale: Locale }) {
     <View>
       <Text style={styles.utilitySection}>{localize("通用", "General")}</Text>
       <LanguageSettings />
+      <AppearanceSettings />
       <Glass style={[styles.settingsCard, { marginBottom: 16 }]}>
         <Pressable
           accessibilityRole="button"
@@ -2404,7 +2367,7 @@ function Mobile({ locale }: { locale: Locale }) {
           } as unknown as ViewStyle),
       ]}
     >
-      <StatusBar style="dark" />
+      <StatusBar style={scheme === "dark" ? "light" : "dark"} />
       <View
         style={[
           styles.container,
@@ -2925,17 +2888,16 @@ function Mobile({ locale }: { locale: Locale }) {
                             >
                               {m.role !== "user" && (
                                 <View style={styles.messageBy}>
-                                  <View style={styles.messageAvatar}>
-                                    <Ionicons
-                                      name={
-                                        current.mode === "team"
-                                          ? "person-outline"
-                                          : "sparkles-outline"
-                                      }
-                                      size={16}
-                                      color={colors.accent}
-                                    />
-                                  </View>
+                                  <AgentMark
+                                    agentId={
+                                      m.agentId ||
+                                      (m.roleId
+                                        ? roles.find((role) => role.id === m.roleId)?.agentId
+                                        : m.role === "assistant" && current.mode === "single"
+                                          ? current.agentId
+                                          : undefined)
+                                    }
+                                  />
                                   <Text numberOfLines={1} style={styles.messageName}>
                                     {m.name || "Agent"}
                                   </Text>
@@ -3153,7 +3115,10 @@ function Mobile({ locale }: { locale: Locale }) {
               {!activeShare && (
                 <LinearGradient
                   pointerEvents="none"
-                  colors={["#ffffff00", composerOverlap ? "#ffffff66" : colors.surface]}
+                  colors={[
+                    `${colors.surface}00`,
+                    composerOverlap ? `${colors.surface}66` : colors.surface,
+                  ]}
                   style={styles.messageFade}
                 />
               )}
@@ -3584,7 +3549,7 @@ function Mobile({ locale }: { locale: Locale }) {
                     </Text>
                   )}
                   <View style={styles.composerLine}>
-                    <TextInput
+                    <ThemedTextInput
                       ref={composerInput}
                       value={draft}
                       onChangeText={(text) => {
@@ -3682,14 +3647,14 @@ function Mobile({ locale }: { locale: Locale }) {
                         {sending ? (
                           <ActivityIndicator
                             size="small"
-                            color="white"
+                            color={colors.onStrong}
                             accessibilityLabel={localize(
                               "等待电脑接收消息",
                               "Waiting for the computer to receive the message",
                             )}
                           />
                         ) : (
-                          <Ionicons name="arrow-up" size={17} color="white" />
+                          <Ionicons name="arrow-up" size={17} color={colors.onStrong} />
                         )}
                       </View>
                     </Pressable>
@@ -3850,7 +3815,7 @@ function Mobile({ locale }: { locale: Locale }) {
                     style={{
                       fontSize: 9,
                       fontWeight: "600",
-                      color: colors.surface,
+                      color: colors.onAccent,
                       lineHeight: 12,
                     }}
                   >
@@ -3961,8 +3926,14 @@ function Mobile({ locale }: { locale: Locale }) {
         }
       />
       {(remoteDesktop || picker !== null || scanning || searchPresented) && (
-        <Modal
+        <NavigationModal
           visible
+          browserBack={
+            !!remoteDesktop ||
+            scanning ||
+            picker === "manage" ||
+            (tab !== "search" && !searchPresented)
+          }
           transparent={!remoteDesktop}
           presentationStyle={remoteDesktop ? "fullScreen" : "overFullScreen"}
           supportedOrientations={
@@ -4008,18 +3979,26 @@ function Mobile({ locale }: { locale: Locale }) {
                   }
                   style={[
                     StyleSheet.absoluteFill,
-                    styles.sheetOverlay,
                     styles.drawerOverlay,
-                    { paddingStart: (width - appWidth) / 2, backgroundColor: "#24182b3d" },
+                    { paddingStart: (width - appWidth) / 2 },
                     picker === null && { opacity: 0 },
                   ]}
                 >
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={localize("关闭会话列表", "Close conversation list")}
-                    style={StyleSheet.absoluteFill}
-                    onPress={closePicker}
-                  />
+                  <Animated.View
+                    testID="mobile-session-drawer-backdrop"
+                    style={[
+                      StyleSheet.absoluteFill,
+                      styles.drawerBackdrop,
+                      { opacity: drawerProgress },
+                    ]}
+                  >
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={localize("关闭会话列表", "Close conversation list")}
+                      style={StyleSheet.absoluteFill}
+                      onPress={closePicker}
+                    />
+                  </Animated.View>
                   <Animated.View
                     {...drawerGesture.panHandlers}
                     accessibilityViewIsModal={picker === "sessions"}
@@ -4169,8 +4148,8 @@ function Mobile({ locale }: { locale: Locale }) {
                     },
                     (presentedPicker === "device" || (presentedPicker === "manage" && wide)) &&
                       styles.modalOverlay,
-                    presentedPicker === "manage" && { backgroundColor: "#24182b50", zIndex: 1 },
-                    floatingMenu && { backgroundColor: "#00000018" },
+                    presentedPicker === "manage" && { backgroundColor: colors.scrim, zIndex: 1 },
+                    floatingMenu && { backgroundColor: colors.subtleScrim },
                     searchPresented && picker === null && { opacity: 0 },
                   ]}
                 >
@@ -4482,7 +4461,6 @@ function Mobile({ locale }: { locale: Locale }) {
                               id: "agent",
                               label: localize("选择 Agent", "Choose an Agent"),
                               value: agentName,
-                              icon: "terminal-outline",
                             },
                             ...(!background && canConfigureAgent && agentId
                               ? [
@@ -4568,11 +4546,11 @@ function Mobile({ locale }: { locale: Locale }) {
                               setPicker(item.id);
                             }}
                           >
-                            <Ionicons
-                              name={item.icon as React.ComponentProps<typeof Ionicons>["name"]}
-                              size={19}
-                              color={colors.accent}
-                            />
+                            {item.id === "agent" ? (
+                              <AgentMark agentId={agentId} size={22} />
+                            ) : (
+                              <Ionicons name={item.icon} size={19} color={colors.accent} />
+                            )}
                             <View style={{ flex: 1, minWidth: 0 }}>
                               <Text style={styles.sheetOptionText}>{item.label}</Text>
                               <Text numberOfLines={1} style={styles.smallMuted}>
@@ -4649,7 +4627,7 @@ function Mobile({ locale }: { locale: Locale }) {
                         </View>
                       ) : presentedPicker === "device" ? (
                         <View style={{ gap: 16 }}>
-                          <TextInput
+                          <ThemedTextInput
                             accessibilityLabel={localize("设备名称", "Device name")}
                             value={deviceName}
                             onChangeText={setDeviceName}
@@ -4899,9 +4877,7 @@ function Mobile({ locale }: { locale: Locale }) {
                                 setPicker(null);
                               }}
                             >
-                              <View style={styles.messageAvatar}>
-                                <Ionicons name="person-outline" size={17} color={colors.accent} />
-                              </View>
+                              <AgentMark agentId={role.agentId} />
                               <View style={{ flex: 1, minWidth: 0 }}>
                                 <Text style={styles.sheetOptionText}>{role.name}</Text>
                                 <Text style={styles.smallMuted}>
@@ -4924,7 +4900,7 @@ function Mobile({ locale }: { locale: Locale }) {
                             </Text>
                           ) : manageStep === "rename" ? (
                             <>
-                              <TextInput
+                              <ThemedTextInput
                                 accessibilityLabel={localize("会话名称", "Conversation name")}
                                 value={rename}
                                 onChangeText={setRename}
@@ -5217,7 +5193,7 @@ function Mobile({ locale }: { locale: Locale }) {
                               }
                               style={styles.sheetOption}
                             >
-                              <Ionicons name="terminal-outline" size={19} color={colors.accent} />
+                              <AgentMark agentId={a.id} size={22} />
                               <Text style={styles.sheetOptionText}>{a.name}</Text>
                               {agentId === a.id && (
                                 <Ionicons name="checkmark" size={19} color={colors.accent} />
@@ -5312,16 +5288,19 @@ function Mobile({ locale }: { locale: Locale }) {
               )}
             </View>
           )}
-        </Modal>
+        </NavigationModal>
       )}
     </KeyboardAvoidingView>
   );
 }
 export default function App() {
   const { ready, locale } = useMobileLanguageLifecycle();
+  const { ready: themeReady, theme } = useMobileThemeLifecycle();
   return (
-    <SafeAreaProvider style={{ backgroundColor: colors.canvas }}>
-      {ready && <Mobile locale={locale} />}
-    </SafeAreaProvider>
+    <MobileTheme.Provider value={theme}>
+      <SafeAreaProvider style={{ backgroundColor: theme.colors.canvas }}>
+        {ready && themeReady && <Mobile locale={locale} />}
+      </SafeAreaProvider>
+    </MobileTheme.Provider>
   );
 }

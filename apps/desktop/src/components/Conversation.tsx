@@ -200,6 +200,7 @@ export const Conversation = memo(function Conversation({
       addWorkspace: state.addWorkspace,
       agents: state.agents,
       defaultPermissionMode: state.defaultPermissionMode,
+      detecting: state.detecting,
       detections: state.detections,
       libraryRoot: state.libraryRoot,
       newSession: state.newSession,
@@ -624,10 +625,15 @@ export const Conversation = memo(function Conversation({
     }
     if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE)) {
       s.notify(
-        translate(
-          "未检测到可用 Agent，请到设置中配置 CLI",
-          "Available Agent not detected, configure CLI in settings",
-        ),
+        s.detecting
+          ? translate(
+              "正在检测 Agent，请稍后再发送",
+              "Detecting agents. Try sending again shortly.",
+            )
+          : translate(
+              "未检测到可用 Agent，请到设置中配置 CLI",
+              "No available agent detected. Configure a CLI in Settings.",
+            ),
       );
       return;
     }
@@ -834,10 +840,15 @@ export const Conversation = memo(function Conversation({
       const { mentionIds } = getDraft();
       if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE))
         throw new Error(
-          translate(
-            "请先配置可用的 Agent。文字已保留。",
-            "Configure an available agent first. Your text was kept.",
-          ),
+          s.detecting
+            ? translate(
+                "正在检测 Agent，请稍后再发送。文字已保留。",
+                "Detecting agents. Try sending again shortly. Your text was kept.",
+              )
+            : translate(
+                "请先配置可用的 Agent。文字已保留。",
+                "Configure an available agent first. Your text was kept.",
+              ),
         );
       if (/^\/(?:new|status|goal|loop)(?:\s|$)/.test(value.trim()))
         throw new Error(
@@ -1175,6 +1186,7 @@ export const Conversation = memo(function Conversation({
                   session={session}
                   agent={agent}
                   installed={installed}
+                  detecting={s.detecting}
                   permission={session?.permissionMode || s.defaultPermissionMode || "auto"}
                   onPermissionChange={(mode) => {
                     void setSessionPermission(session?.id || "", mode).catch((e) =>

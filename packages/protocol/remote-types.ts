@@ -212,13 +212,9 @@ export type MobileSession = {
     mentionNames?: string[];
     failed?: boolean;
     executionKind?: "goal" | "loop";
-    fileChanges?: {
-      path: string;
-      status: string;
-      additions?: number;
-      deletions?: number;
-    }[];
+    fileChanges?: import("./message-files").FileChange[];
     fileChangeCount?: number;
+    fileChangeSummary?: import("./message-files").FileChangeSummary;
     artifacts?: { path: string; name: string; extension: string }[];
     attachments?: MobileAttachment[];
     approval?: RemoteApproval;

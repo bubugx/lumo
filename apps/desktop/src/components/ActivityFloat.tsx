@@ -6,11 +6,12 @@ import { ConversationTask } from "./ConversationTask";
 import { SessionDeliveries } from "./SessionDeliveries";
 import { Subagents } from "./Subagents";
 import { Button as UiButton } from "@lumo/ui";
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { File, FilePlus2, Image, ListTree, Plus, Terminal } from "lucide-react";
 import { useHub } from "../lib/store";
 import { openArtifact } from "../lib/file-preview";
-import { executionOverview } from "../lib/execution-overview";
+import { executionSources } from "../lib/execution-overview";
+import { useExecutionOverview } from "../lib/use-conversation-tool-records";
 import { openLiveTerminal, openSources, useTerminals, watchTerminals } from "../lib/tool-resources";
 import { Menu } from "./Select";
 import { executionStarted, sessionBusy } from "../lib/sessions";
@@ -85,8 +86,10 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
   const visible = useExecutionFloatVisibility();
   const terminals = useTerminals((s) => s.items);
   const terminalError = useTerminals((s) => s.error);
-  const overview = useMemo(() => executionOverview(session), [session?.messages]);
-  const outputFiles = session && sessionBusy(session) ? [] : overview.files;
+  const { files: outputFiles } = useExecutionOverview(
+    visible && !concierge && session && !sessionBusy(session) ? session.messages : undefined,
+  );
+  const sources = executionSources(session);
   const ref = useRef<HTMLElement>(null);
   const reopenWidth = useRef<number>(undefined);
   useEffect(watchTerminals, []);
@@ -287,7 +290,7 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
             <Plus size={15} />
           </UiButton>
         </header>
-        {overview.sources.slice(0, 2).map((source) => (
+        {sources.slice(0, 2).map((source) => (
           <UiButton
             className="execution-resource"
             key={source.id}
@@ -304,18 +307,16 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
             <span>{source.name}</span>
           </UiButton>
         ))}
-        {!overview.sources.length && (
+        {!sources.length && (
           <p className="execution-empty">
             {translate("本会话发送的图片和文件", "Pictures and files sent by this session")}
           </p>
         )}
-        {!!overview.sources.length && (
+        {!!sources.length && (
           <UiButton className="execution-see-all" onClick={() => openSources(session!.id)}>
             <ListTree size={13} />
             {translate("查看全部", "View All")}
-            {overview.sources.length > 2
-              ? translate(" {0} 项", " {0} item", overview.sources.length)
-              : ""}
+            {sources.length > 2 ? translate(" {0} 项", " {0} item", sources.length) : ""}
           </UiButton>
         )}
       </section>
@@ -324,13 +325,11 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
 }
 export function ChangesSummary({ sessionId }: { sessionId?: string }) {
   const session = useHub((s) => s.sessions.find((t) => t.id === sessionId));
-  const messages = session?.messages;
-  const overview = useMemo(
-    () => executionOverview(messages ? { messages } : undefined),
-    [messages],
+  const overview = useExecutionOverview(
+    session && !sessionBusy(session) ? session.messages : undefined,
   );
   const outputFiles = overview.files;
-  if (!session || sessionBusy(session) || !outputFiles.length) return null;
+  if (!session || !outputFiles.length) return null;
   return (
     <UiButton
       className="composer-changes-summary"

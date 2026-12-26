@@ -16,18 +16,33 @@ export function openLumoLink(target: LumoLinkTarget, deviceId?: string) {
       .getState()
       .computers.some((item) => item.id === deviceId && item.authorized !== false)
   ) {
-    hub.notify(t("来源电脑的连接已移除或授权已失效。", "The source computer was disconnected or its authorization expired."));
+    hub.notify(
+      t(
+        "来源电脑的连接已移除或授权已失效。",
+        "The source computer was disconnected or its authorization expired.",
+      ),
+    );
     return;
   }
   if (target.kind === "task-defaults") {
     if (deviceId) {
       const connection = devices.snapshotFor(deviceId);
       if (connection?.status !== "connected") {
-        hub.notify(t("请连接来源电脑后再打开任务默认设置。", "Connect the source computer to open the task defaults."));
+        hub.notify(
+          t(
+            "请连接来源电脑后再打开任务默认设置。",
+            "Connect the source computer to open the task defaults.",
+          ),
+        );
         return;
       }
       if (!connection.snapshot.capabilities?.includes("task_defaults_v1")) {
-        hub.notify(t("来源电脑的版本不支持全局任务默认设置。", "The version of Lumo on the source computer does not support task defaults."));
+        hub.notify(
+          t(
+            "来源电脑的版本不支持全局任务默认设置。",
+            "The version of Lumo on the source computer does not support task defaults.",
+          ),
+        );
         return;
       }
     }
@@ -38,7 +53,9 @@ export function openLumoLink(target: LumoLinkTarget, deviceId?: string) {
   // The conversation owns the destination. The link text cannot select another computer.
   const id = target.id && deviceId ? computerObjectId(deviceId, target.id) : target.id;
   if (!deviceId && computerReference(id)) {
-    hub.notify(t("这条链接的来源电脑无法确认。", "Could not identify the source computer for this link."));
+    hub.notify(
+      t("这条链接的来源电脑无法确认。", "Could not identify the source computer for this link."),
+    );
     return;
   }
   if (target.kind === "task") {
@@ -52,7 +69,12 @@ export function openLumoLink(target: LumoLinkTarget, deviceId?: string) {
       openSearchTarget({ kind: "session", id });
     else hub.notify(t("这个会话可能已被移除。", "This chat may have been removed."));
   } else if (deviceId) {
-    hub.notify(t("请在来源电脑上的 Lumo 查看这项内容。", "Open Lumo on the source computer to view this item."));
+    hub.notify(
+      t(
+        "请在来源电脑上的 Lumo 查看这项内容。",
+        "Open Lumo on the source computer to view this item.",
+      ),
+    );
   } else if (target.kind === "role") {
     if (!target.id || hub.roles.some((item) => item.id === target.id))
       openSearchTarget({ kind: "settings", target: { tab: "roles", itemId: target.id } });

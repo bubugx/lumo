@@ -1,8 +1,8 @@
 import { localize, mobileDeviceLabel } from "./mobile-copy";
 import { useRef } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import Ionicons from "./MobileIcon";
-import { palette } from "@lumo/design-tokens";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import { Pressable } from "./MobileControls";
 import type { SavedDevice } from "./connection-types";
 
@@ -29,6 +29,8 @@ const statusText = {
   },
 };
 export function DeviceList({ devices, activeId, expandedId, disabled, onSelect, onMore }: Props) {
+  const { colors: palette } = useMobileTheme();
+  const styles = useStyles();
   const anchors = useRef(new Map<string, View>());
   return (
     <View style={styles.list}>
@@ -89,7 +91,7 @@ export function DeviceList({ devices, activeId, expandedId, disabled, onSelect, 
     </View>
   );
 }
-const styles = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors: palette }) => ({
   list: { gap: 4 },
   row: { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: 10 },
   active: { backgroundColor: palette.brandSoft },
@@ -111,4 +113,4 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-});
+}));

@@ -634,29 +634,24 @@ export function SchedulesPage() {
     <div className="schedules-page">
       <div className="page-heading">
         <div>
-          <h1>{translate("定时任务", "Time Tasks")}</h1>
-          <p>
-            {translate(
-              "让 Agent 按计划处理重复的工作。",
-              "Let Agent deal with the duplicate work as planned.",
-            )}
-          </p>
+          <h1>{translate("定时任务", "Scheduled tasks")}</h1>
+          <p>{translate("让 Agent 按计划处理重复的工作。", "Run recurring work with an agent.")}</p>
         </div>
         <div className="schedule-heading-actions">
           <ComputerScopePicker section="schedules" />
           <UiButton
             className="secondary"
-            aria-label={translate("定时任务设置", "Timed Task Settings")}
+            aria-label={translate("定时任务设置", "Scheduled task settings")}
             onClick={() => setShowSettings(true)}
           >
             <Settings2 size={15} />
-            {translate("设置", "Schedules settings")}
+            {translate("设置", "Settings")}
           </UiButton>
           <UiButton
             className="secondary"
             onClick={() => s.update({ page: "inbox", inboxShowSources: true })}
           >
-            {translate("接入说明 ", "Access instructions ")}
+            {translate("接入说明 ", "Integration guide")}
             <ArrowUpRight size={13} />
           </UiButton>
           <UiButton className="primary" onClick={create}>
@@ -670,10 +665,10 @@ export function SchedulesPage() {
       )}
       {!tasks.length && !computerStatus.initial && (
         <Empty
-          title={translate("安排下一件事", "Arrange for the next thing.")}
+          title={translate("安排下一件事", "Schedule your next task")}
           description={translate(
             "在指定时间开始任务，或设置定期执行。",
-            "Start the task at a specified time, or set to perform on a regular basis.",
+            "Choose a start time or set up a recurring task.",
           )}
         >
           <UiButton className="secondary" onClick={create}>
@@ -1569,7 +1564,7 @@ function ScheduleForm({ task, onClose }: { task: ScheduledTask; onClose: () => v
     <Modal
       title={
         task.name
-          ? translate("编辑定时任务", "Edit Time Tasks")
+          ? translate("编辑定时任务", "Edit scheduled task")
           : translate("新建定时任务", "New Timed Task")
       }
       onClose={() => {

@@ -96,7 +96,10 @@ export function refreshComputerSchedules(deviceId: string) {
         }
         offset += page.items.length;
         if (offset >= page.total) break;
-        if (!page.items.length) throw Error(t("定时任务列表尚未取回完整。", "The list of scheduled tasks is incomplete."));
+        if (!page.items.length)
+          throw Error(
+            t("定时任务列表尚未取回完整。", "The list of scheduled tasks is incomplete."),
+          );
       }
       publish({ items: [...items.values()], error: "", loading: false, updated: Date.now() });
     } catch (error) {
@@ -151,7 +154,8 @@ async function action(
     : await computerRequest<RemoteSchedule>(reference.deviceId, "schedule_get", {
         id: reference.id,
       });
-  if (!source?.revision) throw Error(t("计划已变化，请重新打开。", "The schedule changed. Reopen it."));
+  if (!source?.revision)
+    throw Error(t("计划已变化，请重新打开。", "The schedule changed. Reopen it."));
   const result = await computerRequest<
     (RemoteSchedule & { clearedRuns?: number }) | { deleted: boolean }
   >(reference.deviceId, "schedule_action", {
@@ -223,7 +227,12 @@ export async function clearComputerScheduledRuns(
   // Older hosts reject this action instead of interpreting a scoped request as clear-all.
   const result = await action(task.id, "clear-selected", args, task);
   if ("deleted" in result || typeof result.clearedRuns !== "number")
-    throw Error(t("执行电脑未确认清理结果，请重新打开详情。", "The host did not confirm the cleanup. Reopen the details."));
+    throw Error(
+      t(
+        "执行电脑未确认清理结果，请重新打开详情。",
+        "The host did not confirm the cleanup. Reopen the details.",
+      ),
+    );
   if ((result.runsTotal || 0) > result.runs.length) {
     try {
       await readComputerSchedule(task.id);

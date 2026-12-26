@@ -1,4 +1,5 @@
 import { verifyMobileSessionRecovery } from "./lib/verify-mobile-session-recovery.mjs";
+import { verifyMobileAppearance } from "./lib/verify-mobile-appearance.mjs";
 import { verifyMobileLanguages } from "./lib/verify-mobile-languages.mjs";
 import { createMobileLumoFixture, verifyMobileLumo } from "./lib/verify-mobile-lumo.mjs";
 import {
@@ -59,6 +60,7 @@ const sessionSwitchOnly =
   process.argv.includes("--artifacts-only");
 const taskStatesOnly = process.argv.includes("--task-states-only");
 const languagesOnly = process.argv.includes("--languages-only");
+const appearanceOnly = process.argv.includes("--appearance-only");
 const lumoOnly = process.argv.includes("--lumo-only");
 const messageStatusOnly = process.argv.includes("--message-status-only");
 const imagePipelineOnly = process.argv.includes("--image-pipeline-only");
@@ -152,7 +154,7 @@ await build({
  }if(command==='host_queue_lease'){globalThis.__mobileSmoke.leases.push(args);return {ok:true};}if(command==='host_queue_remove'||command==='host_queue_control'){
  const hub=globalThis.__mobileSmoke.hub;const session=hub.getState().sessions.find(s=>s.id===args.sessionId);const item=session?.queuedMessages?.find(m=>m.id===args.messageId);
  if(!item||item.queueRevision!==args.revision)throw Error('queue revision mismatch');
- hub.getState().update({sessions:hub.getState().sessions.map(s=>s.id!==args.sessionId?s:{...s,status:command==='host_queue_control'?'completed':s.status,queuedMessages:s.queuedMessages.filter(m=>m.id!==item.id),messages:command==='host_queue_control'?[...s.messages,item]:s.messages})});return {ok:true};}if(command==='read_preview_page'){return {bytes:Buffer.byteLength(globalThis.__mobileSmoke.artifactHTML),data:'',nextOffset:null};}if(command==='read_workspace_asset'){globalThis.__mobileSmoke.artifactReads=(globalThis.__mobileSmoke.artifactReads||0)+1;const data=Buffer.from(globalThis.__mobileSmoke.artifactFiles?.[args.path] || globalThis.__mobileSmoke.artifactHTML).toString('base64');return{data,bytes:Buffer.byteLength(globalThis.__mobileSmoke.artifactHTML)};}if(command==='read_message_image'){globalThis.__mobileSmoke.media.push(args);return {data:globalThis.__mobileSmoke.image,mime:'image/png',width:320,height:200};}if(command==='import_attachment'){const bytes=Buffer.from(args.data,'base64');const path=join(globalThis.__mobileSmoke.root,crypto.randomUUID());await writeFile(path,bytes);return {id:crypto.randomUUID(),name:args.name,size:bytes.length,mime:'text/plain',path};}if(command==='browse_remote_projects')return {path:args.path||'/home/qa',name:args.path?'Project':'qa',parent:args.path?'/home/qa':null,entries:args.path?[]:[{name:'Project',path:'/home/qa/Project',kind:'directory'},{name:'report.pdf',path:'/home/qa/report.pdf',kind:'file'}]};if(command==='select_remote_project')return args.path.endsWith('.pdf')?{path:'/home/qa',filePath:args.path,name:'report.pdf'}:{path:args.path,name:'Project'};return null;}
+ hub.getState().update({sessions:hub.getState().sessions.map(s=>s.id!==args.sessionId?s:{...s,status:command==='host_queue_control'?'completed':s.status,queuedMessages:s.queuedMessages.filter(m=>m.id!==item.id),messages:command==='host_queue_control'?[...s.messages,item]:s.messages})});return {ok:true};}if(command==='read_preview_page'){if(globalThis.__mobileSmoke.fileDiff && args.path==='reports/report.md'){const data='文件返回验收正文';return {data,bytes:Buffer.byteLength(data),nextOffset:null};}return {bytes:Buffer.byteLength(globalThis.__mobileSmoke.artifactHTML),data:'',nextOffset:null};}if(command==='read_workspace_asset'){globalThis.__mobileSmoke.artifactReads=(globalThis.__mobileSmoke.artifactReads||0)+1;const data=Buffer.from(globalThis.__mobileSmoke.artifactFiles?.[args.path] || globalThis.__mobileSmoke.artifactHTML).toString('base64');return{data,bytes:Buffer.byteLength(globalThis.__mobileSmoke.artifactHTML)};}if(command==='read_message_image'){globalThis.__mobileSmoke.media.push(args);return {data:globalThis.__mobileSmoke.image,mime:'image/png',width:320,height:200};}if(command==='import_attachment'){const bytes=Buffer.from(args.data,'base64');const path=join(globalThis.__mobileSmoke.root,crypto.randomUUID());await writeFile(path,bytes);return {id:crypto.randomUUID(),name:args.name,size:bytes.length,mime:'text/plain',path};}if(command==='browse_remote_projects')return {path:args.path||'/home/qa',name:args.path?'Project':'qa',parent:args.path?'/home/qa':null,entries:args.path?[]:[{name:'Project',path:'/home/qa/Project',kind:'directory'},{name:'report.pdf',path:'/home/qa/report.pdf',kind:'file'}]};if(command==='select_remote_project')return args.path.endsWith('.pdf')?{path:'/home/qa',filePath:args.path,name:'report.pdf'}:{path:args.path,name:'Project'};return null;}
     `,
           loader: "js",
         }));
@@ -253,7 +255,8 @@ if (lumoOnly)
 if (messageStatusOnly)
   globalThis.__mobileSmoke.messageStatus = createMobileMessageStatusFixture(useHub, useTaskInbox);
 if (imagePipelineOnly) createMobileImageFixture(useHub);
-if (fileDiffOnly) globalThis.__mobileSmoke.fileDiff = createMobileFileDiffFixture(useHub);
+if (fileDiffOnly || appearanceOnly)
+  globalThis.__mobileSmoke.fileDiff = createMobileFileDiffFixture(useHub);
 if (sessionPinsOnly) globalThis.__mobileSmoke.sessionPins = createMobileSessionPinFixture(useHub);
 if (
   sessionSwitchOnly ||
@@ -453,6 +456,7 @@ verification: try {
             !process.argv.includes("--models-only") &&
             !lumoOnly &&
             !messageStatusOnly &&
+            !fileDiffOnly &&
             !process.argv.includes("--voice-only") &&
             request.method === "send_message" &&
             !globalThis.__mobileSmoke.sent
@@ -654,6 +658,12 @@ verification: try {
     await page.waitForTimeout(320);
     await page.screenshot({ path: capture(name) });
   };
+  if (appearanceOnly) {
+    await verifyMobileAppearance({ page, address, screenshots, engine });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    break verification;
+  }
   await page.goto(sharesOnly ? address + "/#/chat/share-qa" : address);
   if (fileDiffOnly) {
     await verifyMobileFileDiff({
@@ -661,6 +671,9 @@ verification: try {
       fixture: globalThis.__mobileSmoke.fileDiff,
       output: screenshots,
       engine,
+      send,
+      dispatch,
+      sent: () => globalThis.__mobileSmoke.sent,
     });
     assert.deepEqual(errors, []);
     assert.deepEqual(alerts, []);
@@ -747,7 +760,9 @@ verification: try {
     assert.match(await preview.innerText(), /【已遮盖】/);
     await selectText(preview, "第二段代号");
     await button("遮盖").click();
-    await button("返回选择").click();
+    await page.goBack();
+    await button("预览分享").waitFor();
+    assert.equal(new URL(page.url()).hash, "#/chat/share-qa");
     assert(await history.evaluate((node) => node === window.shareQaHistory));
     assert(await bodyText.evaluate((node) => node === window.shareQaMarkdown));
     await button("预览分享").click();
@@ -1039,12 +1054,15 @@ verification: try {
     window.__drawerFrames = [];
     const start = performance.now();
     const sample = () => {
+      const backdrop = document.querySelector('[data-testid="mobile-session-drawer-backdrop"]');
       for (const d of document.querySelectorAll("[role=dialog]")) {
         const r = d.getBoundingClientRect();
         if (r.width && r.height)
           window.__drawerFrames.push({
             label: d.getAttribute("aria-label"),
             height: r.height,
+            drawerProgress: r.right / r.width,
+            backdropOpacity: backdrop ? Number(getComputedStyle(backdrop).opacity) : null,
           });
       }
       if (performance.now() - start < 500) requestAnimationFrame(sample);
@@ -1059,12 +1077,24 @@ verification: try {
     frames.filter((f) => f.label !== null).every((f) => f.label === "会话列表" && f.height > 800),
     JSON.stringify(frames),
   );
+  const closingFrames = frames.filter((f) => f.label === "会话列表" && f.drawerProgress < 1);
+  assert.ok(closingFrames.some((f) => f.drawerProgress > 0.05 && f.drawerProgress < 0.95));
+  assert.ok(
+    closingFrames.every(
+      ({ backdropOpacity, drawerProgress }, index) =>
+        backdropOpacity !== null &&
+        Math.abs(backdropOpacity - drawerProgress) < 0.02 &&
+        (index === 0 || backdropOpacity <= closingFrames[index - 1].backdropOpacity),
+    ),
+    JSON.stringify(closingFrames),
+  );
+  await page.getByTestId("mobile-session-drawer-backdrop").waitFor({ state: "detached" });
   assert.equal(
     await page.getByText("在你的电脑上执行 · 附件加密传到电脑", { exact: true }).count(),
     0,
   );
   console.log(
-    "PASS: closing session drawer retains full-height layout without a bottom sheet flash; composer footnote removed",
+    "PASS: session drawer retains full height while its backdrop fades with the slide and detaches at dismissal; composer footnote removed",
   );
   await page.getByRole("button", { name: "选择项目", exact: true }).click();
   await page.getByText("浏览电脑目录", { exact: true }).click();
@@ -1394,12 +1424,16 @@ verification: try {
   await page.getByRole("button", { name: "查看大图：设计预览.png", exact: true }).click();
   await page.getByRole("img", { name: "大图：设计预览.png", exact: true }).waitFor();
   await page.getByRole("button", { name: "关闭图片预览", exact: true }).click();
-  await page.getByText("已变更 23 个文件", { exact: true }).waitFor();
-  assert.equal(await page.getByText("src/feature-22.tsx", { exact: true }).count(), 0);
-  await page.getByRole("button", { name: "展开其余 13 个文件", exact: true }).click();
-  await page.getByText("src/feature-22.tsx", { exact: true }).waitFor();
+  await page.getByText("已编辑 23 个文件", { exact: true }).waitFor();
+  const finalChange = page.getByRole("button", {
+    name: "查看变更 src/feature-22.tsx",
+    exact: true,
+  });
+  assert.equal(await finalChange.count(), 0);
+  await page.getByRole("button", { name: "再显示 20 个文件", exact: true }).click();
+  await finalChange.waitFor();
   await page.getByRole("button", { name: "收起文件列表", exact: true }).click();
-  await page.getByText("src/feature-22.tsx", { exact: true }).waitFor({ state: "hidden" });
+  await finalChange.waitFor({ state: "hidden" });
   assert.ok(globalThis.__mobileSmoke.media.some((a) => a.reference === "picture" && !a.attachment));
   assert.ok(
     globalThis.__mobileSmoke.media.some((a) => a.reference === "image-attachment" && a.attachment),
@@ -1409,7 +1443,7 @@ verification: try {
     fullPage: true,
   });
   console.log(
-    "PASS: default collapsed summaries, collapse after paginated output, encrypted tool/attachment image thumbnails and full preview, 10-file summary and complete expandable changes",
+    "PASS: default collapsed summaries, collapse after paginated output, encrypted tool/attachment image thumbnails and full preview, 3-file summary and complete expandable changes",
   );
   // Real mobile React UI and encrypted dispatch; native scheduling itself is
   // covered separately by verify-host-queue-ui-native.mjs.
@@ -2043,18 +2077,25 @@ verification: try {
   const newBounds = await drawer.getByRole("button", { name: "新对话", exact: true }).boundingBox();
   const allBounds = await drawer.getByRole("button", { name: "全部", exact: true }).boundingBox();
   assert.ok(newBounds.y + newBounds.height <= allBounds.y);
-  const cdp = await context.newCDPSession(page);
-  await cdp.send("Input.dispatchTouchEvent", {
-    type: "touchStart",
-    touchPoints: [{ x: 260, y: 300 }],
-  });
-  for (const x of [230, 180, 120, 60]) {
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: 300 }] });
-    await page.waitForTimeout(20);
+  if (engine === "chromium") {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: 260, y: 300 }],
+    });
+    for (const x of [230, 180, 120, 60]) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x, y: 300 }],
+      });
+      await page.waitForTimeout(20);
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await cdp.detach();
+  } else {
+    await closePanel();
   }
-  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await drawer.waitFor({ state: "hidden" });
-  await cdp.detach();
   const oldChatName = useHub.getState().sessions[0].name;
   const oldChatCount = useHub.getState().sessions.length;
   await page.getByRole("button", { name: "新建会话", exact: true }).click();
@@ -2064,7 +2105,7 @@ verification: try {
   await page.getByRole("button", { name: `打开会话：${oldChatName}`, exact: true }).click();
   await page.getByRole("button", { name: "更多", exact: true }).waitFor();
   console.log(
-    "PASS: conversation heading, dedicated search launcher, separate new and filter rows, touch swipe dismissal and header quick new without deleting existing chats",
+    `PASS: conversation heading, dedicated search launcher, separate new and filter rows, ${engine === "chromium" ? "touch swipe" : "backdrop"} dismissal and header quick new without deleting existing chats`,
   );
   await page.screenshot({
     path: capture("mobile-chat-compact"),
@@ -2232,45 +2273,43 @@ verification: try {
     .getByText("复核完成。已补充断网重连、归档恢复和多设备切换检查项。", { exact: true })
     .waitFor();
   await page.emulateMedia({ reducedMotion: "no-preference", contrast: "no-preference" });
-  const composerGlass = page
-    .getByTestId("mobile-composer-dock")
-    .getByTestId("mobile-glass-material");
-  await composerGlass.waitFor();
-  assert.match(
-    await composerGlass.evaluate((element) => getComputedStyle(element).backdropFilter),
-    /blur\(18px\)/,
-  );
+  const waitForComposerGlass = (expected) =>
+    page.waitForFunction(({ filter, background, border }) => {
+      const material = document.querySelector(
+        '[data-testid="mobile-composer-dock"] [data-testid="mobile-glass-material"]',
+      );
+      if (!material) return false;
+      const glass = getComputedStyle(material);
+      const backdrop =
+        glass.getPropertyValue("backdrop-filter") ||
+        glass.getPropertyValue("-webkit-backdrop-filter") ||
+        "none";
+      return (
+        backdrop.startsWith(filter) &&
+        (!background || glass.backgroundColor === background) &&
+        (!border || glass.borderTopWidth === border)
+      );
+    }, expected);
+  await waitForComposerGlass({ filter: "blur(18px)" });
   await page.emulateMedia({ contrast: "more" });
-  await page.waitForFunction(() => {
-    const glass = getComputedStyle(document.querySelector('[data-testid="mobile-glass-material"]'));
-    return (
-      glass.backdropFilter === "none" &&
-      glass.backgroundColor === "rgb(255, 255, 255)" &&
-      glass.borderTopWidth === "1px"
-    );
+  await waitForComposerGlass({
+    filter: "none",
+    background: "rgb(255, 255, 255)",
+    border: "1px",
   });
   await page.emulateMedia({ contrast: "no-preference", reducedMotion: "reduce" });
-  await page.waitForFunction(() => {
-    const glass = getComputedStyle(document.querySelector('[data-testid="mobile-glass-material"]'));
-    return glass.backdropFilter === "none" && glass.backgroundColor === "rgb(245, 244, 248)";
-  });
+  await waitForComposerGlass({ filter: "none", background: "rgb(245, 244, 248)" });
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  const transparencyPreference = await context.newCDPSession(page);
-  await transparencyPreference.send("Emulation.setEmulatedMedia", {
-    features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
-  });
-  await page.waitForFunction(
-    () =>
-      getComputedStyle(document.querySelector('[data-testid="mobile-glass-material"]'))
-        .backdropFilter === "none",
-  );
-  await transparencyPreference.send("Emulation.setEmulatedMedia", { features: [] });
-  await transparencyPreference.detach();
-  await page.waitForFunction(() =>
-    getComputedStyle(
-      document.querySelector('[data-testid="mobile-glass-material"]'),
-    ).backdropFilter.includes("blur(18px)"),
-  );
+  if (engine === "chromium") {
+    const transparencyPreference = await context.newCDPSession(page);
+    await transparencyPreference.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
+    });
+    await waitForComposerGlass({ filter: "none" });
+    await transparencyPreference.send("Emulation.setEmulatedMedia", { features: [] });
+    await transparencyPreference.detach();
+  }
+  await waitForComposerGlass({ filter: "blur(18px)" });
   await capturePanel("mobile-conversation");
   await more();
   const glassMenu = page
@@ -2279,12 +2318,18 @@ verification: try {
   await glassMenu.waitFor();
   await capturePanel("mobile-glass-menu");
   assert.match(
-    await glassMenu.evaluate((element) => getComputedStyle(element).backdropFilter),
+    await glassMenu.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return (
+        style.getPropertyValue("backdrop-filter") ||
+        style.getPropertyValue("-webkit-backdrop-filter")
+      );
+    }),
     /blur\(18px\)/,
   );
   await closePanel();
   console.log(
-    "PASS: composer and menu use backdrop blur with opaque reduced-motion, reduced-transparency and high-contrast fallbacks",
+    `PASS: composer and menu use backdrop blur with opaque reduced-motion, ${engine === "chromium" ? "reduced-transparency and " : "and "}high-contrast fallbacks`,
   );
 
   const longSessionName = "排查输入框滚动和横屏切换时的会话显示问题";
@@ -2354,7 +2399,13 @@ verification: try {
     row.evaluate(
       (node) => document.getElementById(node.getAttribute("aria-describedby"))?.textContent,
     );
-  assert.equal(await describe(demoRow), "角色协作，已置顶，执行成功");
+  assert.equal(await describe(demoRow), "角色协作，已置顶");
+  assert.equal(
+    await describe(
+      drawer.getByRole("button", { name: `打开会话：${longSessionName}`, exact: true }),
+    ),
+    "普通会话，执行成功",
+  );
   assert.equal(
     await describe(drawer.getByRole("button", { name: "打开会话：审阅项目变更", exact: true })),
     "普通会话，执行中",

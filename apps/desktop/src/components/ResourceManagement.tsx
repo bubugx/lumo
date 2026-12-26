@@ -40,7 +40,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
   const [busy, setBusy] = useState("");
   const [query, setQuery] = useState("");
   const handledTarget = useRef<SettingsTarget | undefined>(undefined);
-  const title = kind === "mcp" ? translate("MCP 工具", "MCP tool") : "Skills";
+  const title = kind === "mcp" ? translate("MCP 工具", "MCP tools") : "Skills";
   const Icon = kind === "mcp" ? Plug : Sparkles;
   useEffect(() => {
     if (!target?.itemId || handledTarget.current === target) return;
@@ -144,11 +144,11 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
         <div>
           <h1>{title}</h1>
           <p>
-            {translate("全局", "Global")}
-            {title}
-            {translate("适用于所有会话，项目", "Applies to all sessions, projects")}
-            {title}
-            {translate("仅在关联项目中加载。", "Loads only in associated items.")}
+            {translate(
+              "全局{0}适用于所有会话，项目{0}仅在关联项目中加载。",
+              "Global {0} are available in every chat. Project {0} are loaded in their linked projects.",
+              kind === "mcp" ? translate("MCP 工具", "MCP tools") : translate("Skills", "skills"),
+            )}
           </p>
         </div>
         <RefreshButton
@@ -185,7 +185,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
             onChange={setQuery}
             label={translate(
               "搜索{0}{1}",
-              "Search {0}{1}",
+              "Search {0} {1}",
               state.view === "global" ? translate("全局", "Global") : translate("项目", "Project"),
               title,
             )}
@@ -210,7 +210,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
                 </div>
                 <Button
                   className={`toggle ${resource.enabled ? "on" : ""}`}
-                  aria-label={`${resource.enabled ? translate("停用", "Disabled") : translate("启用", "Enable")} ${label}`}
+                  aria-label={`${resource.enabled ? translate("停用", "Disable") : translate("启用", "Enable")} ${label}`}
                   aria-pressed={resource.enabled}
                   onClick={() => {
                     const hub = useHub.getState();
@@ -323,7 +323,11 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
       </ResourceScopeControls>
       {editor && (
         <Modal
-          title={`${editor.resource ? translate("编辑", "Edit") : translate("添加", "Add")}${scopeLabel(editor.scope, title)}`}
+          title={
+            editor.resource
+              ? translate("编辑{0}", "Edit {0}", scopeLabel(editor.scope, title))
+              : translate("添加{0}", "Add {0}", scopeLabel(editor.scope, title))
+          }
           onClose={() => setEditor(null)}
         >
           {kind === "mcp" ? (

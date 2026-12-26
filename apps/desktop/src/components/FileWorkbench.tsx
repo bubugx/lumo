@@ -33,7 +33,7 @@ import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import { watchGitChanges } from "../lib/run-file-changes";
 import { sameArtifactPath, useSessionArtifacts } from "../lib/session-artifacts";
-import { executionOverview } from "../lib/execution-overview";
+import { executionSources } from "../lib/execution-overview";
 import { SourcePreview } from "./SourceWorkbench";
 import { sessionBusy } from "../lib/sessions";
 import { syncPluginState } from "../lib/plugin-state-sync";
@@ -305,7 +305,7 @@ export function FileWorkbench({
   );
   const sourceSession = source?.session || localSourceSession;
   const sources = useMemo(
-    () => [...executionOverview(sourceSession).sources].sort((a, b) => b.time - a.time),
+    () => [...executionSources(sourceSession)].sort((a, b) => b.time - a.time),
     [sourceSession?.messages],
   );
   const selectedSource = sources.find((source) => source.id === tab.attachmentId) || sources[0];

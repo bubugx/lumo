@@ -88,9 +88,18 @@ export async function readComputerBlock(
       throw Error(t("内容已变化，请重新读取。", "The content changed. Reload it."));
     revision = page.revision;
     text += page.text;
-    if (text.length > 16 * 1024 * 1024) throw Error(t("执行记录过大，请在执行电脑查看。", "This run log is too large to retrieve. Open it on the host computer."));
+    if (text.length > 16 * 1024 * 1024)
+      throw Error(
+        t(
+          "执行记录过大，请在执行电脑查看。",
+          "This run log is too large to retrieve. Open it on the host computer.",
+        ),
+      );
     if (page.nextOffset === null) return { ...block, text, textSource: undefined };
-    if (page.nextOffset <= offset) throw Error(t("内容传输未完成，请重新读取。", "Content transfer was interrupted. Reload it."));
+    if (page.nextOffset <= offset)
+      throw Error(
+        t("内容传输未完成，请重新读取。", "Content transfer was interrupted. Reload it."),
+      );
     offset = page.nextOffset;
   }
 }
@@ -215,14 +224,21 @@ export async function readComputerFile<T>(
       { ...args, offset, text },
     );
     if (page.missing) return null as T;
-    if (page.bytes > 128 * 1024 * 1024) throw Error(t("文件超过远程取回上限，请在执行电脑处理。", "This file is too large to retrieve remotely. Open it on the host computer."));
+    if (page.bytes > 128 * 1024 * 1024)
+      throw Error(
+        t(
+          "文件超过远程取回上限，请在执行电脑处理。",
+          "This file is too large to retrieve remotely. Open it on the host computer.",
+        ),
+      );
     if (size !== undefined && (size !== page.bytes || revision !== page.revision))
       throw Error(t("文件已变化，请重新读取。", "The file changed. Reload it."));
     size = page.bytes;
     revision = page.revision;
     chunks.push(page.data);
     if (page.nextOffset === null) break;
-    if (page.nextOffset <= offset) throw Error(t("文件传输未完成，请重新读取。", "File transfer was interrupted. Reload it."));
+    if (page.nextOffset <= offset)
+      throw Error(t("文件传输未完成，请重新读取。", "File transfer was interrupted. Reload it."));
     offset = page.nextOffset;
   }
   // Binary pages are independently padded base64 strings.
@@ -296,12 +312,16 @@ export function useComputerSessionSource(
             offset,
             ...(revision ? { revision } : {}),
           });
-          if (offset && page.revision !== revision) throw Error(t("图片已更新，请重新读取。", "The image changed. Reload it."));
+          if (offset && page.revision !== revision)
+            throw Error(t("图片已更新，请重新读取。", "The image changed. Reload it."));
           revision = page.revision;
           data += page.data;
           mime = page.mime;
           if (page.nextOffset === null) return { data, mime };
-          if (page.nextOffset <= offset) throw Error(t("图片传输未完成，请重新读取。", "Image transfer was interrupted. Reload it."));
+          if (page.nextOffset <= offset)
+            throw Error(
+              t("图片传输未完成，请重新读取。", "Image transfer was interrupted. Reload it."),
+            );
           offset = page.nextOffset;
         }
       },

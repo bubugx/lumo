@@ -352,8 +352,8 @@ try {
     });
   });
   frame = page.locator('iframe[title="团队执行台"]:visible').contentFrame();
-  await frame.getByRole("button", { name: /交付结果/ }).click();
-  await frame.getByRole("region", { name: "插件成果" }).waitFor();
+  await frame.getByRole("button", { name: /交付成果|Deliverables/ }).click();
+  await frame.getByRole("region", { name: /插件成果|Plugin deliverables/ }).waitFor();
   await frame.getByRole("button").filter({ hasText: "原始需求基线" }).click();
   frame = page.locator('iframe[title="需求空间"]:visible').contentFrame();
   await frame.getByText("最新需求正文：支持直达文档和评论。", { exact: true }).waitFor();

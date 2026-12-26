@@ -1,12 +1,13 @@
 import { Button as UiButton } from "@lumo/ui";
 import { canAnimate } from "@lumo/ui/motion";
-import { GripVertical, Plus } from "lucide-react";
+import { GripVertical, Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { t } from "../lib/i18n";
-import { quickStartLimit, type QuickStart } from "../lib/quick-starts";
+import { getQuickStartIcon, quickStartLimit, type QuickStart } from "../lib/quick-starts";
+import { QuickStartIcon } from "./QuickStartIcon";
 
-type Row = { button: HTMLButtonElement; top: number; height: number };
+type Row = { element: HTMLDivElement; top: number; height: number };
 type Drag = {
   pointer: number;
   startX: number;
@@ -20,8 +21,8 @@ type Drag = {
 };
 
 const reorderAnimationId = "quick-start-reorder";
-const stopReorderAnimation = (button: HTMLButtonElement) =>
-  button
+const stopReorderAnimation = (row: HTMLDivElement) =>
+  row
     .getAnimations()
     .find((animation) => animation.id === reorderAnimationId)
     ?.cancel();
@@ -31,41 +32,43 @@ export function QuickStartList({
   selected,
   onSelect,
   onAdd,
+  onDelete,
   onReorder,
 }: {
   items: QuickStart[];
   selected: string;
   onSelect: (id: string) => void;
   onAdd: () => void;
+  onDelete: (id: string) => void;
   onReorder: (from: number, to: number) => void;
 }) {
   const list = useRef<HTMLDivElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
   const drag = useRef<Drag | null>(null);
   const frame = useRef(0);
   const suppressClick = useRef(false);
   const [announcement, announce] = useState("");
-  const rows = () =>
-    Array.from(list.current!.querySelectorAll<HTMLButtonElement>(".quick-start-row"));
+  const rows = () => Array.from(list.current!.querySelectorAll<HTMLDivElement>(".quick-start-row"));
 
-  const settle = (buttons: HTMLButtonElement[], commit: () => void) => {
+  const settle = (elements: HTMLDivElement[], commit: () => void) => {
     const scroller = list.current!;
     const animate = canAnimate();
     // Commit the DOM order before animating from each row's current visual position.
-    const before = animate ? buttons.map((button) => button.getBoundingClientRect().top) : [];
+    const before = animate ? elements.map((row) => row.getBoundingClientRect().top) : [];
     scroller.setAttribute("data-settling", "");
-    for (const button of buttons) {
-      stopReorderAnimation(button);
-      delete button.dataset.dragging;
-      button.style.removeProperty("transform");
+    for (const row of elements) {
+      stopReorderAnimation(row);
+      delete row.dataset.dragging;
+      row.style.removeProperty("transform");
     }
     commit();
-    const after = animate ? buttons.map((button) => button.getBoundingClientRect().top) : [];
+    const after = animate ? elements.map((row) => row.getBoundingClientRect().top) : [];
     scroller.removeAttribute("data-settling");
     if (animate)
-      buttons.forEach((button, index) => {
+      elements.forEach((row, index) => {
         const delta = before[index] - after[index];
         if (Math.abs(delta) < 1) return;
-        const animation = button.animate(
+        const animation = row.animate(
           [{ transform: `translateY(${delta}px)` }, { transform: "none" }],
           { duration: 180, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
         );
@@ -105,7 +108,7 @@ export function QuickStartList({
       rows[0].top - source.top,
       Math.min(shift, rows[rows.length - 1].top - source.top),
     );
-    source.button.style.transform = `translateY(${offset}px)`;
+    source.element.style.transform = `translateY(${offset}px)`;
     if (to !== active.to) {
       // The original slots stay fixed while neighboring rows slide out of the way.
       rows.forEach((row, index) => {
@@ -113,7 +116,7 @@ export function QuickStartList({
         let slot = index;
         if (index > from && index <= to) slot--;
         if (index < from && index >= to) slot++;
-        row.button.style.transform = `translateY(${rows[slot].top - row.top}px)`;
+        row.element.style.transform = `translateY(${rows[slot].top - row.top}px)`;
       });
     }
     active.to = to;
@@ -133,14 +136,14 @@ export function QuickStartList({
     if (!active.started) return;
     const scroller = list.current!;
     delete scroller.dataset.modalEscape;
-    const button = active.rows[active.from].button;
+    const row = active.rows[active.from].element;
     settle(
-      active.rows.map((row) => row.button),
+      active.rows.map((row) => row.element),
       () => {
         if (commit) reorder(active.from, active.to);
       },
     );
-    button.focus({ preventScroll: true });
+    row.querySelector<HTMLButtonElement>(".quick-start-select")?.focus({ preventScroll: true });
   }
 
   function start(event: PointerEvent<HTMLButtonElement>, index: number) {
@@ -157,10 +160,10 @@ export function QuickStartList({
       from: index,
       to: index,
       started: false,
-      rows: rows().map((button) => ({
-        button,
-        top: button.offsetTop,
-        height: button.offsetHeight,
+      rows: rows().map((element) => ({
+        element,
+        top: element.offsetTop,
+        height: element.offsetHeight,
       })),
     };
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -182,10 +185,12 @@ export function QuickStartList({
           active.started = true;
           suppressClick.current = true;
           event.currentTarget.dataset.modalEscape = "";
-          for (const { button } of active.rows) stopReorderAnimation(button);
-          const button = active.rows[active.from].button;
-          button.dataset.dragging = "";
-          button.focus({ preventScroll: true });
+          for (const { element } of active.rows) stopReorderAnimation(element);
+          const row = active.rows[active.from].element;
+          row.dataset.dragging = "";
+          row
+            .querySelector<HTMLButtonElement>(".quick-start-select")
+            ?.focus({ preventScroll: true });
         }
         active.y = event.clientY;
         if (!frame.current) frame.current = requestAnimationFrame(tick);
@@ -216,35 +221,62 @@ export function QuickStartList({
         }
       }}
     >
-      {items.map((item, index) => (
-        <UiButton
-          type="button"
-          key={item.id}
-          className={`quick-start-row${item.id === selected ? " selected" : ""}`}
-          draggable={false}
-          aria-pressed={item.id === selected}
-          aria-keyshortcuts={items.length > 1 ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
-          onPointerDown={(event) => start(event, index)}
-          onClick={(event) => {
-            if (!suppressClick.current || event.detail === 0) onSelect(item.id);
-          }}
-          onKeyDown={(event) => {
-            if (drag.current || !event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key))
-              return;
-            event.preventDefault();
-            const to = index + (event.key === "ArrowUp" ? -1 : 1);
-            if (to < 0 || to >= items.length) return;
-            const button = event.currentTarget;
-            settle(rows(), () => reorder(index, to));
-            button.focus({ preventScroll: true });
-            button.scrollIntoView({ block: "nearest" });
-          }}
-        >
-          <GripVertical size={14} aria-hidden="true" />
-          <span>{item.title || t("未命名提示", "Untitled prompt")}</span>
-        </UiButton>
-      ))}
+      {items.map((item, index) => {
+        const title = item.title || t("未命名提示", "Untitled prompt");
+        const deleteLabel = t("删除提示「{0}」", 'Delete prompt "{0}"', title);
+        return (
+          <div
+            key={item.id}
+            className={`quick-start-row${item.id === selected ? " selected" : ""}`}
+          >
+            <UiButton
+              type="button"
+              className="quick-start-select"
+              title={title}
+              draggable={false}
+              aria-pressed={item.id === selected}
+              aria-keyshortcuts={items.length > 1 ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+              onPointerDown={(event) => start(event, index)}
+              onClick={(event) => {
+                if (!suppressClick.current || event.detail === 0) onSelect(item.id);
+              }}
+              onKeyDown={(event) => {
+                if (drag.current || !event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key))
+                  return;
+                event.preventDefault();
+                const to = index + (event.key === "ArrowUp" ? -1 : 1);
+                if (to < 0 || to >= items.length) return;
+                const button = event.currentTarget;
+                settle(rows(), () => reorder(index, to));
+                button.focus({ preventScroll: true });
+                button.scrollIntoView({ block: "nearest" });
+              }}
+            >
+              <GripVertical className="quick-start-grip" size={13} aria-hidden="true" />
+              <QuickStartIcon value={getQuickStartIcon(item)} size={14} />
+              <span>{title}</span>
+            </UiButton>
+            <UiButton
+              type="button"
+              className="quick-start-delete"
+              title={deleteLabel}
+              aria-label={deleteLabel}
+              onClick={() => {
+                if (drag.current) return;
+                flushSync(() => onDelete(item.id));
+                const remaining = rows();
+                const next = remaining[Math.min(index, remaining.length - 1)];
+                const focus = next?.querySelector<HTMLButtonElement>(".quick-start-select");
+                (focus ?? addButton.current)?.focus();
+              }}
+            >
+              <Trash2 size={13} aria-hidden="true" />
+            </UiButton>
+          </div>
+        );
+      })}
       <UiButton
+        ref={addButton}
         type="button"
         className="quick-start-add"
         disabled={items.length >= quickStartLimit}

@@ -177,7 +177,7 @@ function feedbackText(value: ReactNode): string {
 export function MessageFeedback({ children, id }: { children?: ReactNode; id?: string }) {
   const content = feedbackText(children);
   useEffect(() => {
-    if (content) message(content, "error");
+    if (content) return message(content, "error");
   }, [content]);
   return id ? createElement("span", { id, hidden: true }, content) : null;
 }

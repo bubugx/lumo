@@ -44,6 +44,7 @@ import {
   markComputerSessionViewed,
   openComputerSession,
   refreshComputerIndex,
+  unreadComputerSessionResultId,
   useComputerWorkspace,
   useComputerConnection,
   setComputerScope,
@@ -376,27 +377,28 @@ export function ComputerConversation({
     if (target.sessionId)
       return refreshComputerConversation(deviceId, target.sessionId, keepParentSelected);
   }, [deviceId, keepParentSelected, target.sessionId]);
-  const viewing = !inert && !share?.preview && !share?.draft.published;
+  const viewing = online && !restricted && !inert && !share?.preview && !share?.draft.published;
+  const unreadResultId = viewing ? unreadComputerSessionResultId(session) : undefined;
+  useEffect(() => {
+    if (!unreadResultId) return;
+    const acknowledge = () => {
+      if (!document.hidden) markComputerSessionViewed(deviceId, target.sessionId, unreadResultId);
+    };
+    acknowledge();
+    document.addEventListener("visibilitychange", acknowledge);
+    return () => document.removeEventListener("visibilitychange", acknowledge);
+  }, [deviceId, target.sessionId, unreadResultId, connection?.connectionEpoch]);
   useEffect(() => {
     let active = true;
     if (!online || !target.sessionId) {
       setLoading(false);
       return;
     }
-    let viewed: MobileSession | undefined;
-    const acknowledge = () => {
-      if (viewing && !document.hidden && viewed?.messageView === "full")
-        markComputerSessionViewed(deviceId, target.sessionId, viewed.result);
-    };
-    if (viewing) document.addEventListener("visibilitychange", acknowledge);
     setLoading(true);
     void update()
       .then(
-        (session) => {
-          if (!active) return;
-          setError("");
-          viewed = session;
-          acknowledge();
+        () => {
+          if (active) setError("");
         },
         (error) => {
           if (active) setError(errorText(error));
@@ -407,9 +409,8 @@ export function ComputerConversation({
       });
     return () => {
       active = false;
-      document.removeEventListener("visibilitychange", acknowledge);
     };
-  }, [deviceId, online, update, target.sessionId, viewing]);
+  }, [online, update, target.sessionId]);
   useEffect(() => {
     let active = true;
     if (!online) {

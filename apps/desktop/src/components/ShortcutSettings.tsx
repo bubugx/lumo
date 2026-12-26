@@ -1,4 +1,5 @@
 import { t as translate } from "../lib/i18n";
+import { settingsMessage } from "../lib/settings-messages";
 import { Button } from "@lumo/ui";
 import { Pencil, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -90,15 +91,18 @@ function ShortcutEditor({ id, onClose }: { id: ShortcutId; onClose: () => void }
 
   return (
     <Modal
-      title={translate("编辑快捷键 · {0}", "Edit Shortcuts {0}", shortcutLabels[id])}
+      title={translate("编辑快捷键 · {0}", "Edit shortcut · {0}", shortcutLabels[id])}
       className="shortcut-editor"
       onClose={() => {
         if (!saving) onClose();
       }}
     >
       <p className="shortcut-instruction">
-        {translate("按下新的组合键，需包含 ", "Press a new combination key, it must include. ")}
-        {macShortcuts ? translate("⌘ 或 Control", "⌘ or Control") : "Ctrl"}。
+        {translate(
+          "按下新的组合键，需包含 {0}。",
+          "Press a new key combination that includes {0}.",
+          macShortcuts ? translate("⌘ 或 Control", "⌘ or Control") : "Ctrl",
+        )}
       </p>
       <div className="shortcut-recording" aria-live="polite">
         <Keys binding={candidate} />
@@ -112,7 +116,7 @@ function ShortcutEditor({ id, onClose }: { id: ShortcutId; onClose: () => void }
                   "This shortcut is already assigned to “{0}”.",
                   conflict,
                 )
-              : error}
+              : settingsMessage(error)}
           </p>
         ) : (
           <span>
@@ -195,7 +199,7 @@ export function ShortcutSettings() {
       </div>
       {error && (
         <p className="shortcut-error" role="alert">
-          {error}
+          {settingsMessage(error)}
         </p>
       )}
       {results.map(

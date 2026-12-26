@@ -1,3 +1,4 @@
+import type { TextInput } from "react-native";
 import { localize } from "./mobile-copy";
 import React, { useEffect, useLayoutEffect, useRef } from "react";
 import {
@@ -7,14 +8,13 @@ import {
   Platform,
   StyleSheet,
   Text,
-  TextInput,
   View,
   ScrollView,
 } from "react-native";
-import { Pressable } from "./MobileControls";
+import { Pressable, ThemedTextInput } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { colors, navigationColors as nav } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import { SessionFilters, SessionList, filterSessions, type SessionFilter } from "./SessionList";
 import type { MobileSession } from "./connection";
 import type { TaskIndicators } from "./TaskIndicator";
@@ -71,6 +71,8 @@ export function MobileSearch({
   onBack: () => void;
   onExited: () => void;
 }) {
+  const { colors, nav } = useMobileTheme();
+  const styles = useMobileStyles();
   const progress = useRef(new Animated.Value(0)).current;
   const panel = useRef<View>(null);
   const input = useRef<TextInput>(null);
@@ -164,7 +166,7 @@ export function MobileSearch({
         <View style={styles.searchHeader}>
           <View style={styles.searchField}>
             <Ionicons name="search-outline" size={18} color={colors.muted} />
-            <TextInput
+            <ThemedTextInput
               ref={input}
               accessibilityLabel={localize("搜索会话", "Search conversations")}
               placeholder={localize("搜索会话或项目名称", "Search chats or projects")}

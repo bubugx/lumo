@@ -1,6 +1,6 @@
 import { localize, mobileLanguage } from "./mobile-copy";
 import React from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Text, View } from "react-native";
 import { lumoMessageTime, lumoStoppedReplyText, lumoSummary } from "@lumo/protocol/lumo-discussion";
 import {
   lumoWorkNeedsAttention,
@@ -15,7 +15,7 @@ import { LumoLinkNavigation, MarkdownMessage, type LumoLinkActions } from "./Mar
 import { MessageAttachments, MessageContent } from "./MessageContent";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { colors, navigationColors as nav } from "./mobile-theme";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 
 type Message = MobileSession["messages"][number];
 const clock = (time: number) =>
@@ -54,6 +54,8 @@ export function LumoMessage({
   onOpenWork?: (item: LumoWork) => void;
   links?: LumoLinkActions;
 }) {
+  const { colors } = useMobileTheme();
+  const s = useStyles();
   const { status, runId, lumoWorkIds, approval, pluginPush } = message;
   const user = message.role === "user" && !pluginPush;
   const settled = status === undefined || ["completed", "cancelled", "error"].includes(status);
@@ -269,7 +271,7 @@ export function LumoMessage({
   );
 }
 
-const s = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors, nav }) => ({
   heading: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 26, marginBottom: 4 },
   name: { flexShrink: 1, color: colors.text, fontSize: 12, fontWeight: "600" },
   pluginTitle: { color: colors.text, fontSize: 15, fontWeight: "600", marginBottom: 4 },
@@ -314,4 +316,4 @@ const s = StyleSheet.create({
   cardBody: { flex: 1, minWidth: 0, gap: 3 },
   cardTitle: { fontSize: 13, color: colors.text, fontWeight: "500" },
   attention: { color: nav.accent },
-});
+}));

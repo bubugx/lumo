@@ -3307,6 +3307,7 @@ pub fn run() {
             client_updates::client_update_install,
             client_updates::client_update_discard,
             storage_inventory::storage_inventory,
+            storage_inventory::cancel_storage_inventory,
             storage_inventory::clear_storage_web_cache,
             storage_maintenance::compact_storage_database,
             storage_cleanup::clear_storage_directory,

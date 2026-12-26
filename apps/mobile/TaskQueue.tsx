@@ -1,19 +1,12 @@
+import { NavigationModal } from "./NavigationModal";
 import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
-import {
-  View,
-  Text,
-  TextInput,
-  Pressable,
-  Modal,
-  ActivityIndicator,
-  ScrollView,
-} from "react-native";
+import { View, Text, Pressable, ActivityIndicator, ScrollView } from "react-native";
 import * as Crypto from "expo-crypto";
 import { connection, type MobileSession } from "./connection";
-import { Glass, Action } from "./MobileControls";
-import { colors } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { Glass, Action, ThemedTextInput } from "./MobileControls";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import Ionicons from "./MobileIcon";
 import type { OutgoingMessage } from "./outgoing-message";
 type Item = NonNullable<MobileSession["queuedMessages"]>[number];
@@ -27,6 +20,8 @@ export function TaskQueue({
   connected: boolean;
   pending?: OutgoingMessage[];
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const [expanded, setExpanded] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [busy, setBusy] = useState(false);
@@ -358,7 +353,7 @@ export function TaskQueue({
           </ScrollView>
         )}
       </View>
-      <Modal
+      <NavigationModal
         visible={!!editor}
         transparent
         animationType="fade"
@@ -369,7 +364,7 @@ export function TaskQueue({
         <View
           style={{
             flex: 1,
-            backgroundColor: "rgba(0,0,0,0.35)",
+            backgroundColor: colors.scrim,
             alignItems: "center",
             justifyContent: "center",
             padding: 20,
@@ -379,7 +374,7 @@ export function TaskQueue({
             <Text style={styles.approvalTitle}>
               {localize("编辑待执行任务", "Edit queued task")}
             </Text>
-            <TextInput
+            <ThemedTextInput
               multiline
               value={editor?.text || ""}
               maxLength={100000}
@@ -431,7 +426,7 @@ export function TaskQueue({
             </View>
           </Glass>
         </View>
-      </Modal>
+      </NavigationModal>
     </View>
   );
 }

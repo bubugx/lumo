@@ -38,6 +38,7 @@ import { projectTeam, type TeamView } from "./host-team";
 import {
   executionInstructions,
   executionPrompt,
+  goalBlocker,
   goalOutcome,
   pausedExecution,
   reconcileCompletedExecution,
@@ -794,7 +795,9 @@ export function createHubRuntime(get: () => Hub) {
                     iterations: t.execution!.iterations + 1,
                     detail:
                       status === "blocked"
-                        ? "需要补充信息或确认，处理后点击继续"
+                        ? t.execution!.detail ||
+                          goalBlocker(replies) ||
+                          "需要补充信息或外部条件，处理后继续。"
                         : t.execution!.detail,
                   },
           }));

@@ -70,6 +70,7 @@ export function ConversationComposerToolbar({
   session,
   agent,
   installed,
+  detecting,
   permission,
   onPermissionChange,
   onPickFiles,
@@ -95,6 +96,7 @@ export function ConversationComposerToolbar({
   >;
   agent?: Agent;
   installed: Agent[];
+  detecting: boolean;
   permission: PermissionMode;
   onPermissionChange: (mode: PermissionMode) => void;
   onPickFiles: () => void;
@@ -136,9 +138,11 @@ export function ConversationComposerToolbar({
               disabled={disabled}
               options={installed.map(({ id, name }) => ({ value: id, label: name }))}
               placeholder={
-                agent
-                  ? translate("当前 Agent 不可用", "Current agent unavailable")
-                  : translate("无可用 Agent", "No agent available")
+                detecting
+                  ? translate("正在检测 Agent…", "Detecting agents…")
+                  : agent
+                    ? translate("当前 Agent 不可用", "Current agent unavailable")
+                    : translate("无可用 Agent", "No agent available")
               }
               onValueChange={(agentId) => {
                 onLeaveAgent?.();

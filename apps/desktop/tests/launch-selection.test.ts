@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { rememberAgentSelection } from "../src/lib/agent-selection";
 import { inspectLaunchSelection, recommendedLaunchSelection } from "../src/lib/launch-selection";
+import { setLanguagePreference } from "../src/lib/i18n";
 import type { Agent, Detection, Profile, ProviderInstance } from "../src/lib/types";
 import type { Hub } from "../src/lib/hub-types";
 import { sessionActions } from "../src/lib/hub-sessions";
@@ -127,6 +128,21 @@ describe("new user launch selection", () => {
     expect(inspectLaunchSelection(s, { agentId: "claude", profileId: "company" }).state).toBe(
       "unverified",
     );
+  });
+  it("shows connection requirements in the manually selected app language", async () => {
+    vi.stubGlobal("localStorage", { setItem() {} });
+    await setLanguagePreference("en");
+    try {
+      const s = state([detected("codex", "login_required"), detected("claude", "ready")]);
+      expect(inspectLaunchSelection(s, { agentId: "codex", profileId: "" }).reason).toBe(
+        "Sign in to the selected agent.",
+      );
+      expect(inspectLaunchSelection(s, { agentId: "claude", profileId: "deleted" }).reason).toBe(
+        "Enter the base URL, model ID, and API key for the custom model.",
+      );
+    } finally {
+      await setLanguagePreference("system");
+    }
   });
   it("keeps unknown CLI auth usable without claiming it has completed a task", () => {
     const s = state([detected("cursor", "unknown")]);

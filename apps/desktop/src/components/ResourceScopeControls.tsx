@@ -13,7 +13,7 @@ export const scopeLabel = (scope: ResourceScope, label: string) =>
   scope.kind === "global"
     ? translate("全局{0}", "Global {0}", label)
     : scope.workspace
-      ? translate("项目{0} · {1}", "Projects {0} · {1}", label, scope.workspace.name)
+      ? translate("项目{0} · {1}", "Project {0} · {1}", label, scope.workspace.name)
       : translate("未关联项目", "Unbound projects");
 
 /** Keep a management selection independent of the conversation's active project. */
@@ -160,7 +160,7 @@ export function ResourceScopeControls({
           >
             {view === "global"
               ? translate("全局{0}", "Global {0}", label)
-              : translate("项目{0}", "Item {0}", label)}
+              : translate("项目{0}", "Project {0}", label)}
           </Button>
         ))}
       </div>

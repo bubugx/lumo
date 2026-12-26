@@ -1,11 +1,12 @@
+import { NavigationModal } from "./NavigationModal";
 import { localize } from "./mobile-copy";
 import { useEffect, useState } from "react";
-import { Modal, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import type { Snapshot } from "./connection";
 import { ModelOptions, useModelCatalog } from "./ModelOptions";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { colors } from "./mobile-theme";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import { reasoningEffortLabel, selectedReasoningModel } from "./model-catalog";
 import { usesCursorModelVariants } from "@lumo/protocol/reasoning-effort";
 import { taskModelPatch, taskModelValue, type TaskModelSelection } from "./task-model-settings";
@@ -27,6 +28,8 @@ export function TaskModelSettings({
   disabled: boolean;
   onChange: (patch: Partial<TaskModelSelection>) => void;
 }) {
+  const { colors } = useMobileTheme();
+  const s = useStyles();
   const [picker, setPicker] = useState<"model" | "effort">();
   const cursorModelVariants = usesCursorModelVariants(value.agentId);
   const customModels = agents.find((agent) => agent.id === value.agentId)?.customModels !== false;
@@ -103,7 +106,7 @@ export function TaskModelSettings({
           {error} {localize("打开模型选择可刷新。", "Open model selection to refresh.")}
         </Text>
       )}
-      <Modal
+      <NavigationModal
         visible={!!picker}
         transparent
         animationType="none"
@@ -153,12 +156,12 @@ export function TaskModelSettings({
             </Pressable>
           </View>
         </View>
-      </Modal>
+      </NavigationModal>
     </View>
   );
 }
 
-const s = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors }) => ({
   root: { gap: 7 },
   columns: { flexDirection: "row", gap: 12 },
   field: { flex: 1, minWidth: 0, gap: 7 },
@@ -178,7 +181,7 @@ const s = StyleSheet.create({
   overlay: {
     flex: 1,
     justifyContent: "flex-end",
-    backgroundColor: "rgba(0,0,0,0.25)",
+    backgroundColor: colors.softScrim,
   },
   sheet: {
     width: "100%",
@@ -193,4 +196,4 @@ const s = StyleSheet.create({
   },
   sheetTitle: { fontSize: 16, fontWeight: "600", color: colors.text, marginBottom: 12 },
   close: { minHeight: 44, alignItems: "center", justifyContent: "center" },
-});
+}));

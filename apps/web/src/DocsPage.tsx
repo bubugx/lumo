@@ -104,6 +104,18 @@ function GuideContent({ source, developer }: { source: string; developer: boolea
                 role="group"
                 aria-label={t("可横向滚动的表格", "Horizontally scrollable table")}
                 tabIndex={0}
+                onKeyDown={(event) => {
+                  const { currentTarget, key, target } = event;
+                  if (
+                    target !== currentTarget ||
+                    currentTarget.scrollWidth <= currentTarget.clientWidth ||
+                    (key !== "ArrowLeft" && key !== "ArrowRight")
+                  ) {
+                    return;
+                  }
+                  event.preventDefault();
+                  currentTarget.scrollLeft += key === "ArrowRight" ? 48 : -48;
+                }}
               >
                 <table>{children}</table>
               </div>

@@ -212,7 +212,8 @@ export const SessionList = memo(function SessionList({
   const viewResult = useCallback((session: NavigationSession, active: boolean) => {
     const reference = computerReference(session.id);
     if (!reference) useHub.getState().markSessionViewed(session.id, session.result?.id);
-    else if (active) markComputerSessionViewed(reference.deviceId, reference.id, session.result);
+    else if (active)
+      markComputerSessionViewed(reference.deviceId, reference.id, session.result?.id);
     if (session.completedAt && !session.result) {
       const at = session.completedAt;
       setCompletionViews((current) => ({

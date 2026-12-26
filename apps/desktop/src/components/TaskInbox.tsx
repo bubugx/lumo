@@ -160,10 +160,10 @@ const viewNames: Record<View, string> = {
     return translate("已归档", "Archived");
   },
   get attention() {
-    return translate("需要我处理", "Need My Attention");
+    return translate("需要我处理", "Needs my attention");
   },
   get running() {
-    return translate("执行中的任务", "Ongoing tasks");
+    return translate("执行中的任务", "Running tasks");
   },
   get review() {
     return translate("待审核", "In review");
@@ -1423,7 +1423,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         >
           <div className="inbox-sidebar-content" inert={!prefs.sidebar}>
             <div className="inbox-sidebar-title">
-              <span>{translate("任务", "Task")}</span>
+              <span>{translate("任务", "Tasks")}</span>
               <Button
                 className="icon-button"
                 aria-label={translate("收起任务导航", "Collapse task navigation")}
@@ -1709,7 +1709,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               </div>
             </Popover>
             <Popover
-              label={translate("任务动态", "Task dynamics")}
+              label={translate("任务动态", "Task activity")}
               className="inbox-activity-menu"
               open={activityOpen}
               onOpenChange={setActivityOpen}
@@ -1718,10 +1718,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               trigger={
                 <Button
                   className="inbox-header-button"
-                  aria-label={translate("任务动态", "Task dynamics")}
+                  aria-label={translate("任务动态", "Task activity")}
                 >
                   <Activity size={15} />
-                  <span>{translate("动态", "Dynamics")}</span>
+                  <span>{translate("动态", "Activity")}</span>
                 </Button>
               }
             >

@@ -1,6 +1,5 @@
-import { t as translate } from "../lib/i18n";
+import { t as translate, useLocale } from "../lib/i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import "monaco-editor/esm/nls.messages.zh-cn.js";
 import { editor, languages, KeyCode, KeyMod } from "monaco-editor/esm/vs/editor/editor.api.js";
 import "monaco-editor/esm/vs/editor/editor.all.js";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker.js?worker";
@@ -82,8 +81,10 @@ export function WorkspaceCode({
   onLocationReady?: (read: CodeLocationReader | undefined) => void;
   reveal?: { line: number; id: string };
 }) {
+  useLocale();
   const host = useRef<HTMLDivElement>(null);
   const active = useRef<editor.IStandaloneCodeEditor | null>(null);
+  const originalEditor = useRef<editor.IStandaloneCodeEditor | null>(null);
   const baseModel = useRef<editor.ITextModel | undefined>(undefined);
   const latest = useRef({ value, original, onChange, onSave, onLocationReady });
   latest.current = { value, original, onChange, onSave, onLocationReady };
@@ -92,6 +93,9 @@ export function WorkspaceCode({
   const diff = original !== undefined;
   const editable = !!onChange && !diff;
   const referenceMenu = !!fileReference?.sessionId;
+  const ariaLabel = translate("文件代码", "File code");
+  const originalAriaLabel = translate("原始文件", "Original file");
+  const modifiedAriaLabel = translate("修改后的文件", "Modified file");
 
   useEffect(() => {
     editor.setTheme(dark ? "lumo-dark" : "lumo-light");
@@ -107,9 +111,7 @@ export function WorkspaceCode({
       overflowWidgetsDomNode: document.body,
       readOnly: !editable,
       contextmenu: !referenceMenu,
-      ariaLabel: diff
-        ? translate("文件差异", "Document differences")
-        : translate("文件代码", "File code"),
+      ariaLabel,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       fontFamily: "SFMono-Regular, Menlo, Monaco, Consolas, monospace",
@@ -124,6 +126,8 @@ export function WorkspaceCode({
       base &&
       editor.createDiffEditor(container, {
         ...options,
+        originalAriaLabel,
+        modifiedAriaLabel,
         renderSideBySide: true,
         originalEditable: false,
         ignoreTrimWhitespace: false,
@@ -133,8 +137,10 @@ export function WorkspaceCode({
     const code = viewer
       ? viewer.getModifiedEditor()
       : editor.create(container, { ...options, model });
+    const before = viewer?.getOriginalEditor();
     active.current = code;
-    for (const pane of viewer ? [viewer.getOriginalEditor(), code] : [code]) {
+    originalEditor.current = before ?? null;
+    for (const pane of before ? [before, code] : [code]) {
       pane.addCommand(
         KeyMod.CtrlCmd | KeyCode.KeyS,
         () => latest.current.onSave?.(),
@@ -219,6 +225,7 @@ export function WorkspaceCode({
     });
     return () => {
       active.current = null;
+      originalEditor.current = null;
       baseModel.current = undefined;
       listener.dispose();
       latest.current.onLocationReady?.(undefined);
@@ -230,10 +237,15 @@ export function WorkspaceCode({
     };
   }, [path, language?.id, diff, referenceMenu]);
 
-  // Permission checks must not rebuild the document and reset its viewport.
+  // Update options in place so language and permissions preserve the editor and its viewport.
   useEffect(() => {
-    active.current?.updateOptions({ readOnly: !editable });
-  }, [editable]);
+    const before = originalEditor.current;
+    before?.updateOptions({ ariaLabel: originalAriaLabel });
+    active.current?.updateOptions({
+      readOnly: !editable,
+      ariaLabel: before ? modifiedAriaLabel : ariaLabel,
+    });
+  }, [editable, ariaLabel, originalAriaLabel, modifiedAriaLabel]);
 
   useEffect(() => {
     const code = active.current;

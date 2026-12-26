@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export function createMobileMessageStatusFixture(useHub, useTaskInbox) {
@@ -91,6 +91,17 @@ export function createMobileMessageStatusFixture(useHub, useTaskInbox) {
         error,
         message("ui-success", "调整已完成"),
       ]),
+      base("ui-agent-brand", "Agent 图标验收", "completed", [
+        message("ui-old-codex", "已有 Codex 回复"),
+        message("ui-claude", "Claude Code 回复", "assistant", {
+          agentId: "claude",
+          name: "Claude Code",
+        }),
+        message("ui-custom-agent", "自定义 Agent 回复", "assistant", {
+          agentId: "qa-custom-agent",
+          name: "自定义 Agent",
+        }),
+      ]),
       base("ui-unavailable", "暂未同步的执行结果", "completed", [
         message("ui-unavailable-result", "重试后可查看的完整交付。"),
       ]),
@@ -172,7 +183,7 @@ export async function verifyMobileMessageStatus({
       (node) => document.getElementById(node.getAttribute("aria-describedby"))?.textContent,
     );
   const shot = (name) => page.screenshot({ path: join(output, `${name}-${engine}.png`) });
-  const update = async (status, complete = false) => {
+  const update = async (status, reply) => {
     useHub.setState({
       sessions: useHub.getState().sessions.map((session) =>
         session.id !== "ui-error"
@@ -180,28 +191,48 @@ export async function verifyMobileMessageStatus({
           : {
               ...session,
               status,
-              ...(complete
-                ? {
-                    messages: [
-                      ...session.messages,
-                      fixture.message("ui-recovered", "已恢复执行并完成检查。"),
-                    ],
-                  }
-                : {}),
+              ...(reply ? { messages: [...session.messages, fixture.message(...reply)] } : {}),
             },
       ),
     });
-    send({
-      type: "snapshot",
-      result: await dispatch({
-        type: "request",
-        method: "snapshot",
-        args: { sessionId: "ui-error" },
-      }),
-    });
+    const snapshot = await dispatch({ type: "request", method: "snapshot" });
+    send({ type: "snapshot", result: snapshot });
+    return snapshot.sessions.find((session) => session.id === "ui-error").result?.id;
   };
   const tag = (name) => page.getByLabel(`内容引用：${name}`, { exact: true });
   try {
+    await open("Agent 图标验收");
+    for (const [messageId, filename] of [
+      ["ui-old-codex", "codex.png"],
+      ["ui-claude", "claude.png"],
+    ]) {
+      const message = page.locator(`#conversation-message-${messageId}`);
+      const mark = message.getByTestId("mobile-agent-logo");
+      await mark.waitFor();
+      const img = mark.locator("img");
+      await img.waitFor({ state: "attached" });
+      await page.waitForFunction(
+        (id) =>
+          document
+            .getElementById(`conversation-message-${id}`)
+            ?.querySelector('[data-testid="mobile-agent-logo"] img')?.naturalWidth > 0,
+        messageId,
+      );
+      const source = await img.evaluate((image) => image.currentSrc || image.src);
+      const response = await page.request.get(source);
+      assert(response.ok(), source);
+      assert.deepEqual(
+        await response.body(),
+        await readFile(
+          new URL(`../../apps/desktop/public/agent-logos/${filename}`, import.meta.url),
+        ),
+      );
+      assert.equal(await message.getByTestId("mobile-agent-fallback").count(), 0);
+    }
+    const custom = page.locator("#conversation-message-ui-custom-agent");
+    await custom.getByTestId("mobile-agent-fallback").waitFor();
+    assert.equal(await custom.getByTestId("mobile-agent-logo").count(), 0);
+    pass("历史 Codex 和 Claude Code 回复使用桌面端品牌资源，自定义 Agent 使用兜底图标");
     const unavailable = "暂未同步的执行结果";
     fixture.unavailableSession = "ui-unavailable";
     await open(unavailable);
@@ -258,19 +289,23 @@ export async function verifyMobileMessageStatus({
     await page.getByText("已调整加载提示的布局，并保留当前文件改动。", { exact: true }).waitFor();
     const viewedOnMobile = () =>
       useHub.getState().sessions.find((session) => session.id === "ui-error")?.viewedResultId;
-    if (!viewedOnMobile())
+    const waitForViewedOnMobile = async (resultId) => {
+      const viewed = () => (resultId ? viewedOnMobile() === resultId : !!viewedOnMobile());
+      if (viewed()) return;
       await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => {
           unsubscribe();
           reject(Error("宿主未收到手机已查看回执"));
         }, 5000);
         const unsubscribe = useHub.subscribe(() => {
-          if (!viewedOnMobile()) return;
+          if (!viewed()) return;
           clearTimeout(timeout);
           unsubscribe();
           resolve();
         });
       });
+    };
+    await waitForViewedOnMobile();
     assert.equal(await tag("unslop").count(), 1);
     await shot("mobile-message-error");
     pass("历史 Agent 与 Lumo 同文错误只保留一处提示，正文和执行过程保留", { fontSize: size });
@@ -318,11 +353,8 @@ export async function verifyMobileMessageStatus({
     for (const [status, label] of [
       ["thinking", "执行中"],
       ["approval", "待授权"],
-      ["completed", "执行成功"],
     ]) {
-      await update(status, status === "completed");
-      if (status === "completed")
-        await page.getByText("已恢复执行并完成检查。", { exact: true }).waitFor();
+      await update(status);
       await button("切换会话").click();
       await page.waitForFunction(
         ({ expected }) => {
@@ -337,7 +369,28 @@ export async function verifyMobileMessageStatus({
       await button("打开会话：修复加载图标与拖动边线").click();
       await drawer.waitFor({ state: "hidden" });
     }
-    pass("原异常会话恢复执行、等待授权和成功完成后，重新显示本轮绿点");
+    const sessionName = "修复加载图标与拖动边线";
+    const completedInView = await update("completed", ["ui-recovered", "已恢复执行并完成检查。"]);
+    await page.getByText("已恢复执行并完成检查。", { exact: true }).waitFor();
+    await open("等待目录访问授权");
+    await button("切换会话").click();
+    await row(sessionName).waitFor();
+    assert.equal(
+      await indicator(sessionName, "completed").count(),
+      0,
+      "当前会话切走后无需再点开清除绿点",
+    );
+    await waitForViewedOnMobile(completedInView);
+
+    await update("thinking");
+    const completedElsewhere = await update("completed", ["ui-next-run", "后台复核已完成。"]);
+    await indicator(sessionName, "completed").waitFor();
+    assert.equal(viewedOnMobile(), completedInView);
+    await row(sessionName).click();
+    await drawer.waitFor({ state: "hidden" });
+    await page.getByText("后台复核已完成。", { exact: true }).waitFor();
+    await waitForViewedOnMobile(completedElsewhere);
+    pass("当前会话收到完成结果后切走即清除绿点，另一轮在别的会话期间完成仍提示未读");
     await open("异常停止后保存记录");
     const pendingRecord = page.getByRole("status").filter({ hasText: "已停止，等待保存记录" });
     await pendingRecord.waitFor();

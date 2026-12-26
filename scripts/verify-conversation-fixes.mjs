@@ -1094,12 +1094,13 @@ try {
         ],
       });
     });
-    assert.equal(await page.locator(".message-changes button[title]").count(), 10);
-    await page.getByRole("button", { name: "展开其余 4 个文件", exact: true }).click();
-    assert.equal(await page.locator(".message-changes button[title]").count(), 14);
-    await page.getByRole("button", { name: "收起变更", exact: true }).click();
-    assert.equal(await page.locator(".message-changes button[title]").count(), 10);
-    pass("N11", "文件变更默认10项，可展开全部并收起");
+    const changedFiles = page.locator(".message-changes .message-change-row");
+    assert.equal(await changedFiles.count(), 3);
+    await page.getByRole("button", { name: "再显示 11 个文件", exact: true }).click();
+    assert.equal(await changedFiles.count(), 14);
+    await page.getByRole("button", { name: "收起文件", exact: true }).click();
+    assert.equal(await changedFiles.count(), 3);
+    pass("N11", "文件变更默认3项，可展开全部并收起");
     await page.getByRole("button", { name: "查看变更", exact: true }).click();
     await page.locator(".monaco-diff-editor .line-delete").waitFor();
     const layout = await page.evaluate(() => ({

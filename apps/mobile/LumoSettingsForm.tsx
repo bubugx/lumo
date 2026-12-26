@@ -1,18 +1,20 @@
 import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, StyleSheet, Switch, Text, View } from "react-native";
 import type { LumoSettings, LumoSettingsView } from "@lumo/protocol/lumo";
 import { usesCursorModelVariants } from "@lumo/protocol/reasoning-effort";
 import type { ConnectionState } from "./connection";
 import { connection } from "./connection";
-import { Pressable } from "./MobileControls";
+import { Pressable, ThemedTextInput } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { colors, navigationColors as nav } from "./mobile-theme";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import { ModelOptions, useModelCatalog } from "./ModelOptions";
 import { reasoningEffortLabel, selectedReasoningModel } from "./model-catalog";
 import { taskModelPatch, taskModelValue } from "./task-model-settings";
 
 export function LumoSettingsForm({ state }: { state: ConnectionState }) {
+  const { nav, colors } = useMobileTheme();
+  const s = useStyles();
   const deviceId = state.activeDeviceId || "";
   const connected = state.status === "connected" && state.authorization !== "revoked";
   const [view, setView] = useState<LumoSettingsView>();
@@ -334,7 +336,7 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
           </View>
           <View style={s.section}>
             <Text style={s.sectionTitle}>{localize("工作偏好", "Work preferences")}</Text>
-            <TextInput
+            <ThemedTextInput
               accessibilityLabel={localize("管家工作偏好", "Assistant work preferences")}
               value={form.instructions || ""}
               multiline
@@ -415,7 +417,7 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
             onPress={() => void save()}
             style={s.save}
           >
-            {saving && <ActivityIndicator color={colors.surface} size="small" />}
+            {saving && <ActivityIndicator color={colors.onAccent} size="small" />}
             <Text style={s.saveText}>
               {saving
                 ? localize("正在保存…", "Saving…")
@@ -428,7 +430,7 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
   );
 }
 
-const s = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors, nav }) => ({
   form: { gap: 20 },
   group: { gap: 2 },
   section: { gap: 10 },
@@ -463,5 +465,5 @@ const s = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  saveText: { fontSize: 15, fontWeight: "600", color: colors.surface },
-});
+  saveText: { fontSize: 15, fontWeight: "600", color: colors.onAccent },
+}));

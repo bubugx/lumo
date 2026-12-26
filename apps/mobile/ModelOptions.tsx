@@ -7,8 +7,8 @@ import { visibleModelReasoningEfforts } from "@lumo/protocol/reasoning-effort";
 import { connection } from "./connection";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { colors } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import {
   createModelCatalogCache,
   modelScopeKey,
@@ -99,6 +99,8 @@ export function ModelOptions({
   onRefresh: () => void;
   customModels?: boolean;
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const model = selectedReasoningModel(catalog, value);
   const efforts = visibleModelReasoningEfforts(model?.id, model?.supportedReasoningEfforts || []);
   const options =

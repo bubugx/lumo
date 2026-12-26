@@ -1,5 +1,5 @@
 import { t as translate } from "../lib/i18n";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button as UiButton } from "@lumo/ui";
 import {
   ArrowLeft,
@@ -14,12 +14,8 @@ import {
 import { MessageMarkdown } from "./MessageMarkdown";
 import { useHub } from "../lib/store";
 import { openSubagents } from "../lib/tool-resources";
-import {
-  expandedSubagent,
-  sessionSubagents,
-  subagentStateLabels,
-  type Subagent,
-} from "../lib/subagents";
+import { expandedSubagent, subagentStateLabels, type Subagent } from "../lib/subagents";
+import { useSessionSubagents } from "../lib/use-conversation-tool-records";
 import { readTranscriptBlock } from "../lib/transcript-text";
 import { errorText } from "../lib/bridge";
 import type { Session } from "../lib/types";
@@ -40,7 +36,7 @@ function StateIcon({ state }: { state: Subagent["state"] }) {
 }
 
 export function Subagents({ session }: { session?: Session }) {
-  const agents = useMemo(() => sessionSubagents(session), [session?.messages]);
+  const agents = useSessionSubagents(session?.messages);
   const active = agents.filter((a) => a.state === "running");
   const unknown = agents.filter((a) => a.state === "unknown");
   const failed = agents.filter((a) => a.state === "error").length;
@@ -79,10 +75,7 @@ export function Subagents({ session }: { session?: Session }) {
 
 export function SubagentsPanel({ sessionId, visible }: { sessionId?: string; visible: boolean }) {
   const session = useHub((s) => s.sessions.find((item) => item.id === sessionId));
-  const agents = useMemo(
-    () => (visible ? sessionSubagents(session) : []),
-    [visible, session?.messages],
-  );
+  const agents = useSessionSubagents(visible ? session?.messages : undefined);
   const [selected, setSelected] = useState<string>();
   const backButton = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLElement>(null);

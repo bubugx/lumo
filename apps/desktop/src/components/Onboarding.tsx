@@ -126,7 +126,9 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
     void (async () => {
       try {
         await loadOnboardingProgress();
-        await refreshAgentDetections();
+        await refreshAgentDetections().catch((error) => {
+          if (active) setError(errorText(error));
+        });
         if (!active) return;
         const state = useHub.getState();
         const local = localLaunchState(state);

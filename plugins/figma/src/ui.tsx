@@ -1,3 +1,4 @@
+import { t as tr } from "./locale.ts";
 import {
   Button as UiButton,
   Input as UiInput,
@@ -151,7 +152,7 @@ export function Select({
         label: React.Children.toArray(o.props.children).join(""),
         disabled: o.props.disabled,
       }))}
-      label={label || "选择配置"}
+      label={label || tr("选择配置", "Select configuration")}
       disabled={disabled}
       className={className}
       classes={{
@@ -247,7 +248,7 @@ export function ColorInput({ label, value, onChange }: any) {
             className="design-color-panel"
             style={{ position: "fixed", left: position.left, top: position.top }}
             role="dialog"
-            aria-label={label + "面板"}
+            aria-label={tr("{0}面板", "{0} panel", label)}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.stopPropagation();
@@ -269,7 +270,7 @@ export function ColorInput({ label, value, onChange }: any) {
               ))}
             </div>
             <Input
-              aria-label={label + "色值"}
+              aria-label={tr("{0}色值", "{0} color value", label)}
               aria-invalid={invalid || undefined}
               aria-describedby={invalid ? id + "-error" : undefined}
               value={draft}
@@ -286,7 +287,12 @@ export function ColorInput({ label, value, onChange }: any) {
               }}
             />
             {invalid && (
-              <MessageFeedback id={id + "-error"}>请输入 #RRGGBB 或 #RRGGBBAA 色值</MessageFeedback>
+              <MessageFeedback id={id + "-error"}>
+                {tr(
+                  "请输入 #RRGGBB 或 #RRGGBBAA 色值",
+                  "Enter a color value in #RRGGBB or #RRGGBBAA format.",
+                )}
+              </MessageFeedback>
             )}
             <div className="design-color-channels">
               {["R", "G", "B"].map((c, i) => (
@@ -316,7 +322,7 @@ export function ColorInput({ label, value, onChange }: any) {
               ))}
             </div>
             <UiButton type="button" onClick={() => apply("none")}>
-              无填充
+              {tr("无填充", "No fill")}
             </UiButton>
           </div>,
           document.body,

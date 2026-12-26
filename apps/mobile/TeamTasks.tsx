@@ -1,3 +1,4 @@
+import { ThemedTextInput } from "./MobileControls";
 import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -6,12 +7,11 @@ import {
   Pressable,
   ScrollView,
   ActivityIndicator,
-  TextInput,
   useWindowDimensions,
 } from "react-native";
 import { connection, type MobileSession } from "./connection";
-import { colors } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import Ionicons from "./MobileIcon";
 const labels: Record<string, string> = {
   get active() {
@@ -46,6 +46,8 @@ const labels: Record<string, string> = {
   },
 };
 export function TeamTasks({ session, connected }: { session?: MobileSession; connected: boolean }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const { height } = useWindowDimensions();
   const [expanded, setExpanded] = useState(false),
     [busy, setBusy] = useState(false);
@@ -390,6 +392,8 @@ export function TeamTasks({ session, connected }: { session?: MobileSession; con
 }
 
 function TeamDecision({ session, connected }: { session: MobileSession; connected: boolean }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const request = session.teamRun!.interaction!,
     [answer, setAnswer] = useState(""),
     [busy, setBusy] = useState(false);
@@ -487,7 +491,7 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
           {request.draft.name}：{request.draft.identity}
         </Text>
       )}
-      <TextInput
+      <ThemedTextInput
         accessibilityLabel={localize("团队确认回答", "Team confirmation response")}
         value={answer}
         onChangeText={setAnswer}

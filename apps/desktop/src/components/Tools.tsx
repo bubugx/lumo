@@ -1,4 +1,5 @@
-import { t as translate } from "../lib/i18n";
+import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
+import { t as translate, useLocale } from "../lib/i18n";
 import { type ReactNode } from "react";
 import { computerReference } from "../lib/computer-identity";
 import { computerRequest } from "../lib/computer-workspace";
@@ -105,6 +106,7 @@ export function ToolPanel({
   onToggleMaximize: () => void;
   onCollapse: () => void;
 }) {
+  const locale = useLocale();
   const tool = useHub((s) => s.tool),
     page = useHub((s) => s.page),
     localSessionId = useHub((s) => s.activeSession),
@@ -358,7 +360,12 @@ export function ToolPanel({
             }
           >
             <PluginIcon plugin={p} size={19} />
-            <span>{pluginContributions(p)!.tool!.label}</span>
+            <span>
+              {
+                officialPluginMetadata(locale, p.id, { name: pluginContributions(p)!.tool!.label })
+                  .name
+              }
+            </span>
           </UiButton>
         ))}
       </div>

@@ -1,6 +1,7 @@
+import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
 import { computerReference } from "./computer-identity";
 import { create } from "zustand";
-import { t } from "./i18n";
+import { getLocale, t } from "./i18n";
 
 export type ToolKind =
   | "browser"
@@ -77,7 +78,10 @@ const englishNames: Record<ToolKind, string> = {
 };
 
 export function toolTabTitle(tab: ToolTab) {
-  return tab.usesDefaultTitle ? t(names[tab.kind], englishNames[tab.kind]) : tab.title;
+  if (tab.usesDefaultTitle) return t(names[tab.kind], englishNames[tab.kind]);
+  return tab.kind === "plugin" && tab.pluginId
+    ? officialPluginMetadata(getLocale(), tab.pluginId, { name: tab.title }).name
+    : tab.title;
 }
 
 export function toolPanelView(kind: ToolKind) {
